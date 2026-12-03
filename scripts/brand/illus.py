@@ -199,6 +199,35 @@ def shadow_model():
     return svg(b)
 
 
+def clowder():
+    """Three sites, one cat each, every cat wearing a collar (its lease). The edge cat's collar is
+    amber: it keeps its lease across a WAN link that drops."""
+    b = []
+    sites = (("dc · hypervisor", 30), ("cloud · vm", 270), ("edge · site", 520))
+    for label, x in sites:
+        b += machine(x, 200, 170, 110, label)
+    # dc and cloud share a steady link; the edge hangs off a dashed, wavy WAN link.
+    b += ['<path class="nl-k" d="M202 255H268"/>']
+    b += ['<path class="nl-k nl-dash" d="M442 255C455 232 468 278 481 255S507 232 518 255"/>',
+          text(480, 228, "wan", "middle")]
+    b += records(166, 390, 7, newest=False)
+    b += [text(151, 402, "log", "end")]
+    for x in (115, 355):
+        b += [f'<path class="nl-k" d="M{x} 312C{x} 345 {x+40 if x < 200 else x-40} 360 {x+80 if x < 200 else x-80} 382"/>']
+    for i, (_, x) in enumerate(sites):
+        cx, cy = x + 85, 174
+        b += cat(cx, cy, eyes="happy" if i == 2 else "open")
+        cls = "nl-new" if i == 2 else "nl-r"
+        b += [f'<rect class="{cls}" x="{cx-14}" y="{cy+15}" width="28" height="6" rx="3"/>',
+              f'<circle class="{cls}" cx="{cx}" cy="{cy+25}" r="3.5"/>']
+    b += [text(605, 340, "lease held", "middle", "nl-t nl-ta")]
+    return svg(b, "Three machines in a row, labelled dc hypervisor, cloud vm and edge site, each "
+                  "with a cat on top wearing a collar. The dc and cloud machines share a solid "
+                  "link and a log below them. The edge machine hangs off a dashed, wavy link "
+                  "labelled wan, and its cat's collar is amber, labelled lease held: it keeps "
+                  "its lease while the link drops.")
+
+
 
 # ---------------------------------------------------------------------------------------------
 # Animated drawings. Each moving part is one CSS keyframe track on a shared loop of T seconds,
@@ -485,4 +514,6 @@ if __name__ == "__main__":
     post = "site/static/img/blog/what-if-every-decision-could-be-replayed/"
     write(post + "1-replay-decision.svg", replay_decision())
     write(post + "2-shadow-model.svg", shadow_model())
+    post = "site/static/img/blog/clowder/"
+    write(post + "1-clowder.svg", clowder())
     write("site/static/img/404.svg", lost_page())

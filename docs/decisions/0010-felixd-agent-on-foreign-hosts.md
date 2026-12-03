@@ -139,7 +139,7 @@ is the expected case, so:
 | **Require the NineLives image on every host** | Simplest and the strongest security, but it rules out existing hypervisors and many cloud accounts, which is most of what a clowder is for. |
 | **NineLives as a VM on each existing hypervisor** | Keeps every NineLives property inside the VM, but the workloads a clowder manages are the hypervisor's own VMs, storage and network, which a guest cannot drive. |
 | **A container image for the agent** | Runs anywhere with a container runtime, but driving QEMU, cgroups and host networking from a container needs so many privileges that the container adds little, and the host's runtime becomes another trusted dependency. Could be offered later for container-only hosts. |
-| **Foreign hosts as storage machines too** | Would let edge sites keep data locally, but puts plaintext records of many tenants on hosts the cluster cannot vouch for (A1). The edge question is a Felix one, drafted separately. |
+| **Foreign hosts as storage machines too** | Would let edge sites keep data locally, but puts plaintext records of many tenants on hosts the cluster cannot vouch for (A1). The edge question is a Felix one ([felix#3610](https://github.com/GetFelix/felix/issues/3610)). |
 
 ## Consequences
 
@@ -178,5 +178,5 @@ These are not decided. Each is a question for review.
 - felixd stops requiring one build per cluster for Wasm workloads.
 - Felix has record signatures or per-lease writes enforced at the broker, so a
   compromised worker can no longer forge output it does not hold a lease for.
-- The edge-site design puts Felix data at the edge, which would ask for a
+- The edge-site design ([felix#3610](https://github.com/GetFelix/felix/issues/3610)) puts Felix data at the edge, which would ask for a
   foreign storage role.

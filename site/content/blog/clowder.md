@@ -22,13 +22,11 @@ This is a proposal. Nothing here is built, and the three designs it links to are
 
 A clowder uses the parts NineLives already has, spread across more than one site. The mapping is short:
 
-- **State lives in caches.** Controllers write what should exist (this VM, with this disk, on this network) into a Felix cache. Hosts write what actually exists into another one.
-- **Events go on streams.** A VM starting, a disk filling up, a host going quiet: each is a record, in order, kept.
-- **Work is handed out with leases.** A host holds a lease on each thing it looks after, and a queue hands out jobs that need doing once. When a host goes away, its leases lapse and someone else can pick the work up.
+- Caches hold state. Controllers write what should exist (this VM, with this disk, on this network) into a Felix cache, and hosts write what actually exists into another one.
+- Events go on streams. A VM starting, a disk filling up or a host going quiet becomes a record, kept in order.
+- Leases hand out work. A host holds a lease on each thing it looks after, and a queue hands out jobs that need doing once. When a host goes away, its leases lapse and someone else can pick the work up.
 
 The scheduler, address management and policy are felixd workloads, so their decisions can be replayed like any other workload's. The hosts carry those decisions out with QEMU/KVM, containerd, OVN, eBPF, WireGuard, and Ceph or LINSTOR.
-
-Three parts of it take real design work.
 
 ## Hosts NineLives doesn't boot
 
@@ -40,13 +38,13 @@ The proposal is [decision record 0010](https://github.com/GetFelix/ninelives/blo
 
 ## Work that can't be replayed
 
-felixd's guarantees rest on replay. A workload's state is a fold over its inputs, so another machine can rebuild it and nothing is written twice. Starting a VM is not like that. Neither is attaching a disk or programming a network port. Doing it twice can leave you with two VMs, and you can't take it back.
+felixd's guarantees rest on replay. A workload's state is a fold over its inputs, so another machine can rebuild it and nothing is written twice. Starting a VM, attaching a disk or programming a network port doesn't work that way: doing it twice can leave you with two VMs, and you can't undo it.
 
-The proposal is a second kind of workload, a driver, in [felixd's design](https://github.com/GetFelix/felixd/blob/main/docs/driver-workloads.md). A driver acts at least once, with an idempotency key built from log offsets, so a retry finds its own earlier work. Every lease carries a fencing token that storage (Ceph or LINSTOR locks) and the network (OVN) check, so a host that lost its lease can't write to a disk someone else now owns or reprogram its port. Its reports of what it sees should be refused too, which needs a write in Felix guarded by the lease's version ([Felix issue #3611](https://github.com/GetFelix/felix/issues/3611)). And a host that loses touch with the cluster keeps its VMs running. Silence alone never kills a VM. They are stopped only once a new owner has fenced them off.
+The proposal is a second kind of workload, a driver, in [felixd's design](https://github.com/GetFelix/felixd/blob/main/docs/driver-workloads.md). A driver acts at least once, with an idempotency key built from log offsets, so a retry finds its own earlier work. Every lease carries a fencing token that storage (Ceph or LINSTOR locks) and the network (OVN) check, so a host that lost its lease can't write to a disk someone else now owns or reprogram its port. Its reports of what it sees should be refused too, which needs a write in Felix guarded by the lease's version ([Felix issue #3611](https://github.com/GetFelix/felix/issues/3611)). A host that loses touch with the cluster keeps its VMs running, because silence alone never kills a VM; they stop only after a new owner has fenced them off.
 
 ## Edge sites over a WAN
 
-An edge site loses its link. Sometimes for seconds, sometimes for an afternoon. Felix today replicates each shard with Raft and expects a majority to answer within a LAN's timings. Leases are judged by one broker's clock. A site cut off from the center can't renew its leases, and the center would hand its work to someone else after a few seconds of silence.
+An edge site loses its link now and then, for a few seconds or for an afternoon. Felix today replicates each shard with Raft and expects a majority to answer within a LAN's timings. Leases are judged by one broker's clock. A site cut off from the center can't renew its leases, and the center would hand its work to someone else after a few seconds of silence.
 
 A site needs to keep local authority while the link is down, reconcile when it comes back, and not lose its leases on every hiccup. There are a few ways to get there: a local broker per site that replicates upstream asynchronously, a read-only local copy with a queue of operations, or a lease authority scoped to the site that the center grants for a long time. Each one has its own way to end up with two owners for the same thing. That question belongs in Felix, and [Felix issue #3610](https://github.com/GetFelix/felix/issues/3610) sets out those approaches and their trade-offs. The diagram shows the shape it recommends: a Felix store at the site that holds the site's leases and observed state while the link is down.
 

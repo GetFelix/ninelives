@@ -14,7 +14,7 @@ controllers over Felix. Felix caches hold desired and observed state, streams
 carry events, and queues hand out leased work.
 
 Clowder is a NineLives configuration, not a separate project, and the word
-names the multi-site cluster, not a product. The name is also used by an
+names the multi-site cluster. The name is also used by an
 existing open-source Kubernetes operator from Red Hat
 ([RedHatInsights/clowder](https://github.com/RedHatInsights/clowder)), which
 is one more reason not to brand anything with it.
@@ -34,7 +34,7 @@ On those hosts only a felixd agent would run. This record proposes what that
 agent needs, how it joins, and what the cluster gives up by trusting a host
 whose operating system it does not control. It is written now so the
 [join design](../components/join.md) and the
-[threat model](../threat-model.md) do not close doors a clowder would need.
+[threat model](../threat-model.md) do not rule out what a clowder needs.
 
 ## Decision (proposed)
 
@@ -60,22 +60,22 @@ can never take the core, storage or issuer role.
 
 The join design applies with these differences:
 
-- **The token arrives differently.** There is no config partition. The
-  operator runs the join once on the host, reading the join config from a file
-  or standard input. The token keeps every S20 property: single use, expires,
-  names one role, refused once used.
-- **The issuer is checked the same way.** The host checks the issuer against
-  the issuer root fingerprint in its config before it sends the token
+- There is no config partition, so the operator runs the join once on the
+  host, which reads the join config from a file or standard input. The token
+  keeps every S20 property: single use, expires, names one role, refused once
+  used.
+- The host checks the issuer against the issuer root fingerprint in its config
+  before it sends the token, as any machine does
   ([0008](0008-ca-keys-and-machine-certificates.md)).
-- **Certificates.** Only a cluster CA client certificate for felixd, as a
-  worker gets. Never an internal or Raft CA certificate. Certificates still
-  live 24 hours and are renewed at half life by presenting the current one.
-- **Felix tokens.** As in [0009](0009-node-tokens-from-felix-exchange.md), with
+- It gets one certificate, a cluster CA client certificate for felixd, as a
+  worker does, and never an internal or Raft CA certificate. The certificate
+  lives 24 hours and is renewed at half life by presenting the current one.
+- Felix tokens come as in [0009](0009-node-tokens-from-felix-exchange.md), with
   the subject `nl/<node id>/<incarnation>/felixd` and an issuer group of its
   own, `group:<iss>#foreign`, so a grant can include or exclude foreign hosts
   as a set.
-- **Keys** stay in files readable only by the agent's user. TPM-backed keys
-  and cloud instance identity are later options, as for every machine.
+- Keys stay in files readable only by the agent's user. TPM-backed keys and
+  cloud instance identity are later options, as for every machine.
 
 ### What a foreign host gives up
 
@@ -91,31 +91,30 @@ The join design applies with these differences:
 
 ### How the threat model changes
 
-A foreign host is treated as **X4 from the start**: whoever administers it is
+A foreign host is treated as X4 from the start: whoever administers it is
 assumed able to read every credential on it and run anything as the agent.
 For these hosts the [worker row](../threat-model.md#what-one-compromised-machine-can-do)
 is the expected case, so:
 
-- **Per-lease tokens are a precondition.** Today any worker can forge any
+- Per-lease tokens are a precondition. Today any worker can forge any
   workload's output in felixd's namespace (T27). A cluster with foreign hosts
   should not run production work until per-lease tokens are in felixd
   ([felixd#74](https://github.com/GetFelix/felixd/issues/74)).
-- **Placement must be able to keep work off foreign hosts.** The scheduler
+- Placement must be able to keep work off foreign hosts. The scheduler
   reads `foreign` as a fact, and a workload's spec can require or refuse it.
-- **No Felix data, no signing keys.** A foreign host never runs a broker or
-  control plane, so T24, T25 and T26 do not grow.
-- **One more trusted party.** The host's own administrators and software join
-  "What we trust" for the work placed on that host, and only for it. The
+- A foreign host never runs a broker or control plane, so it holds no Felix
+  data and no signing keys, and T24, T25 and T26 do not grow.
+- The host's own administrators and software join "What we trust" for the work placed on that host, and only for it. The
   threat model would gain a row for this, and a boundary B7, between a foreign
   host and the cluster, enforced by mutual TLS, per-machine credentials and
   grants (S10, S19), with none of B2's in-machine protections.
-- **Revocation still works.** It is per principal (S19), so revoking a
-  foreign host cuts it off within one certificate lifetime without touching
+- Revocation still works. It is per principal (S19), so revoking a foreign
+  host cuts it off within one certificate lifetime without touching
   anything else.
 
 ### Upgrades and version skew
 
-- **felixd.** The agent is the same felixd release the image pins in
+- The agent is the same felixd release the image pins in
   `components.toml`, never a separate fork. felixd currently requires every
   node to run the same felixd build for Wasm workloads, because fuel and stack
   limits depend on the code wasmtime generates
@@ -124,13 +123,13 @@ is the expected case, so:
   Wasm workload only on nodes whose build matches the one its spec records.
   An agent one release behind may keep running driver workloads (proposed in
   felixd) but takes no Wasm work. Two releases behind, it takes nothing.
-- **Felix.** The agent is a Felix client, and Felix negotiates features with
+- The agent is a Felix client, and Felix negotiates features with
   flag bits rather than versions, so an older agent keeps working against a
   newer broker. The cluster still states a minimum agent version, and the
   issuer refuses renewal below it, which bounds how long an unpatched agent
   can stay.
-- **Order.** The cluster upgrades first, then agents, the same order NineLives
-  machines follow.
+- The cluster upgrades first and its agents after, the order NineLives
+  machines follow too.
 
 ## Options considered
 
@@ -156,21 +155,21 @@ is the expected case, so:
 
 ## Open questions
 
-These are not decided. Each is a question for review.
+None of these is decided.
 
-- **Kernel minimum.** Is 5.15 right, or should RHEL 9's 5.14, with its
+- Is 5.15 the right kernel minimum, or should RHEL 9's 5.14, with its
   backports, count? Does the eBPF networking a clowder wants need more?
-- **Driver privileges.** Driving QEMU/KVM, OVN and Ceph or LINSTOR needs
+- Driving QEMU/KVM, OVN and Ceph or LINSTOR needs
   `CAP_NET_ADMIN`, access to `/dev/kvm` and block devices, and often root.
   Is that the agent, or separate helpers it talks to, each with one job?
-- **Existing management software.** A hypervisor that already runs another
+- A hypervisor that already runs another
   manager (libvirt with its own tooling, OpenStack Nova) cannot have two
   owners for the same VMs. Does the agent adopt existing VMs, or only manage
   ones it created?
-- **Cloud instance identity.** Should a cloud VM join with its provider's
+- Should a cloud VM join with its provider's
   signed identity document instead of a token, as M5 plans for NineLives
   machines?
-- **Attestation.** Is there a cheap check (a TPM quote of the host's boot) that
+- Is there a cheap attestation check (a TPM quote of the host's boot) that
   would let a foreign host earn more trust, or is that a different role?
 
 ## Reopen when

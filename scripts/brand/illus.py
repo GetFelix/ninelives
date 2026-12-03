@@ -199,6 +199,155 @@ def shadow_model():
     return svg(b)
 
 
+def clowder():
+    """Three sites, one cat each, every cat wearing a collar (its lease). The edge cat's collar is
+    amber: it keeps its lease across a WAN link that drops."""
+    b = []
+    sites = (("dc · hypervisor", 30), ("cloud · vm", 270), ("edge · site", 520))
+    for label, x in sites:
+        b += machine(x, 200, 170, 110, label)
+    # dc and cloud share a steady link; the edge hangs off a dashed, wavy WAN link.
+    b += ['<path class="nl-k" d="M202 255H268"/>']
+    b += ['<path class="nl-k nl-dash" d="M442 255C455 232 468 278 481 255S507 232 518 255"/>',
+          text(480, 228, "wan", "middle")]
+    b += records(166, 390, 7, newest=False)
+    b += [text(151, 402, "log", "end")]
+    for x in (115, 355):
+        b += [f'<path class="nl-k" d="M{x} 312C{x} 345 {x+40 if x < 200 else x-40} 360 {x+80 if x < 200 else x-80} 382"/>']
+    for i, (_, x) in enumerate(sites):
+        cx, cy = x + 85, 174
+        b += cat(cx, cy, eyes="happy" if i == 2 else "open")
+        cls = "nl-new" if i == 2 else "nl-r"
+        b += [f'<rect class="{cls}" x="{cx-14}" y="{cy+15}" width="28" height="6" rx="3"/>',
+              f'<circle class="{cls}" cx="{cx}" cy="{cy+25}" r="3.5"/>']
+    b += [text(605, 340, "lease held", "middle", "nl-t nl-ta")]
+    return svg(b, "Three machines in a row, labelled dc hypervisor, cloud vm and edge site, each "
+                  "with a cat on top wearing a collar. The dc and cloud machines share a solid "
+                  "link and a log below them. The edge machine hangs off a dashed, wavy link "
+                  "labelled wan, and its cat's collar is amber, labelled lease held: it keeps "
+                  "its lease while the link drops.")
+
+
+def clowder_architecture():
+    """The whole clowder: a NineLives core site, one bus with three lanes, and three kinds of
+    site. Dashed is proposed, solid is built in Felix today, amber marks fencing-token checks."""
+    w, h = 720, 900
+    b = []
+
+    def t(x, y, s, anchor="start", cls="nl-t", size=12):
+        return f'<text class="{cls}" x="{x}" y="{y}" text-anchor="{anchor}" style="font-size:{size}px">{s}</text>'
+
+    def box(x, y, bw, bh, lines, proposed=False, ticks=True):
+        cls = "nl-o nl-dash" if proposed else "nl-m"
+        out = [f'<rect class="{cls}" x="{x}" y="{y}" width="{bw}" height="{bh}" rx="10"/>']
+        top = y + 20
+        if ticks:
+            out.append(f'<path class="nl-k" d="M{x+12} {y+12}h20M{x+12} {y+20}h12"/>')
+            top = y + 40
+        for i, line in enumerate(lines):
+            out.append(t(x + 12, top + i * 16, line))
+        return out
+
+    def token(x, y):
+        return [f'<rect class="nl-ka" x="{x}" y="{y}" width="46" height="18" rx="6"/>',
+                t(x + 23, y + 13, "token", "middle", "nl-t nl-ta", 11)]
+
+    def frame(x, y, fw, fh, title, axes=()):
+        out = [f'<rect class="nl-k" x="{x}" y="{y}" width="{fw}" height="{fh}" rx="14"/>',
+               t(x + 14, y + 22, title, size=13)]
+        for i, a in enumerate(axes):
+            out.append(t(x + 14, y + 42 + i * 16, a, size=11))
+        return out
+
+    # Core site.
+    b += frame(20, 20, 680, 240, "core site · ninelives os")
+    b += box(36, 92, 176, 152, ["felix control plane", "raft metadata,", "tokens and grants", "", "core machines"])
+    b += box(224, 92, 138, 152, ["felix brokers", "the log", "", "", "storage machines"])
+    b += records(236, 162, 4, newest=False)
+    b += box(374, 92, 182, 152, ["felixd controllers", "wasm, replayable:", "scheduler, ipam,", "placement"])
+    b += cat(530, 70)
+    b += box(568, 92, 116, 152, ["nl-issuer", "cluster ca", "(0008)", "", "no felix"])
+
+    # The bus: one mTLS QUIC connection fabric, three lanes.
+    b += [f'<rect class="nl-k" x="20" y="290" width="680" height="136" rx="14"/>',
+          t(34, 312, "one bus · mtls over quic", size=13)]
+    lanes = ((326, "caches", "desired and observed"),
+             (358, "streams", "events and logs"),
+             (390, "queues and leases", "work, fencing tokens"))
+    for y, name, what in lanes:
+        b += [f'<rect class="nl-m" x="200" y="{y}" width="486" height="24" rx="8"/>',
+              t(34, y + 10, name), t(34, y + 23, what, size=11)]
+    b += [f'<rect class="nl-o nl-dash" x="400" y="329" width="160" height="18" rx="6"/>',
+          t(480, 342, "guarded write #3611", "middle", size=11)]
+
+    def taps(x, y0, y1, dashed=False):
+        """Two lines between a site and the bus, up (writes) and down (reads), each tapping all three lanes."""
+        d = " nl-dash" if dashed else ""
+        out = []
+        for dx, up in ((-8, True), (8, False)):
+            xx = x + dx
+            out.append(f'<path class="nl-k{d}" d="M{xx} {y0}V{y1}"/>')
+            tip = y0 if up else y1
+            s = 1 if up else -1
+            out.append(f'<path class="nl-k" d="M{xx-5} {tip+8*s}L{xx} {tip}L{xx+5} {tip+8*s}"/>')
+            for ly, _, _ in lanes:
+                out.append(f'<circle class="nl-r" cx="{xx}" cy="{ly+12}" r="3.5"/>')
+        return out
+
+    b += taps(312, 260, 338)  # core
+    for x, dashed in ((222, False), (360, False), (600, True)):
+        b += taps(x, 338, 470, dashed=dashed)
+    b += [t(618, 456, "wan", "start", size=11)]
+
+    # Sites. Host OS and workload class are separate lines.
+    fy, fh = 470, 350
+    b += frame(20, fy, 216, fh, "private hypervisors", ("os: ninelives", "work: driver workloads"))
+    b += box(34, 532, 188, 34, ["felixd · driver mode"], proposed=True, ticks=False)
+    b += box(34, 576, 188, 30, ["qemu/kvm vms"], ticks=False)
+    b += box(34, 614, 188, 30, ["ovn · ebpf"], ticks=False) + token(168, 620)
+    b += box(34, 652, 188, 30, ["ceph | linstor"], ticks=False) + token(168, 658)
+    b += [f'<rect class="nl-o nl-dash" x="34" y="700" width="188" height="104" rx="10"/>',
+          t(46, 722, "lease lost:"), t(46, 740, "keep vms running,"),
+          t(46, 758, "take no new work,"), t(46, 776, "fence writes")]
+
+    b += frame(252, fy, 216, fh, "cloud vpc", ("os: foreign linux (0010)", "work: driver workloads"))
+    b += box(266, 532, 188, 50, ["felixd agent", "driver mode"], proposed=True, ticks=False)
+    b += box(266, 592, 188, 30, ["containerd"], ticks=False)
+    b += box(266, 630, 188, 30, ["wireguard · ebpf"], ticks=False)
+    b += [t(266, 700, "no felix data,", size=11), t(266, 716, "no signing keys", size=11)]
+
+    b += frame(484, fy, 216, fh, "edge site over a wan", ("os: ninelives", "work: driver workloads"))
+    b += box(498, 532, 188, 34, ["felixd · driver mode"], proposed=True, ticks=False)
+    b += box(498, 576, 188, 50, ["felix site store", "proposed (#3610)"], proposed=True, ticks=False)
+    b += box(498, 636, 188, 30, ["kvm · oci"], ticks=False)
+    b += box(498, 674, 188, 30, ["local disk"], ticks=False)
+    b += [t(498, 724, "one host: no fencing", size=11), t(498, 740, "needed for its disk", size=11)]
+
+    # Legend.
+    ly = 850
+    b += ['<path class="nl-k" d="M24 846H60"/>', t(68, ly, "built in felix today", size=11)]
+    b += ['<path class="nl-k nl-dash" d="M224 846H260"/>', t(268, ly, "proposed", size=11)]
+    b += token(354, 837) + [t(408, ly, "fencing token checked here", size=11)]
+    b += [t(24, 878, "arrows: up writes observed state and events and takes leases; down reads desired state", size=11)]
+    return svg(b, "The clowder architecture. At the top, a core site running the NineLives OS "
+                  "holds the Felix control plane (Raft metadata, tokens and grants), Felix brokers "
+                  "holding the log, felixd controllers running the scheduler, IPAM and placement "
+                  "as replayable Wasm workloads, and the nl-issuer machine holding the cluster CA "
+                  "(decision 0008), which runs no Felix. Below it, one bus, mutual TLS over QUIC, "
+                  "with three lanes: caches for desired and observed state, streams for events "
+                  "and logs, and queues and leases for work and fencing tokens; a guarded write "
+                  "(#3611) is marked as proposed on the cache lane. The core site and each of the "
+                  "three sites connect to all three lanes in both directions. Private hypervisors "
+                  "run the NineLives OS with felixd in driver mode, QEMU/KVM VMs, OVN and eBPF, and "
+                  "Ceph or LINSTOR; the network and storage both check fencing tokens, and a note "
+                  "says a host that loses its lease keeps its VMs running, takes no new work and "
+                  "fences writes. A cloud VPC runs a foreign Linux with a felixd agent in driver "
+                  "mode, containerd and WireGuard with eBPF, holding no Felix data or signing keys. "
+                  "An edge site over a WAN runs felixd in driver mode, a proposed local Felix site "
+                  "store (#3610), KVM or OCI, and a local disk that needs no fencing. Dashed lines "
+                  "mark proposed parts.", w, h)
+
+
 
 # ---------------------------------------------------------------------------------------------
 # Animated drawings. Each moving part is one CSS keyframe track on a shared loop of T seconds,
@@ -485,4 +634,7 @@ if __name__ == "__main__":
     post = "site/static/img/blog/what-if-every-decision-could-be-replayed/"
     write(post + "1-replay-decision.svg", replay_decision())
     write(post + "2-shadow-model.svg", shadow_model())
+    post = "site/static/img/blog/clowder/"
+    write(post + "1-clowder.svg", clowder())
+    write(post + "0-architecture.svg", clowder_architecture())
     write("site/static/img/404.svg", lost_page())

@@ -16,6 +16,7 @@ the system does. These files say why it is built the way it is.
 | [0007](0007-kernel-from-upstream-source.md) | The kernel is built from upstream source with our own config | Accepted | Open-ended |
 | [0008](0008-ca-keys-and-machine-certificates.md) | CA keys live offline and on issuer machines; machines renew their own certificates | Accepted | M1 |
 | [0009](0009-node-tokens-from-felix-exchange.md) | Node tokens come from Felix's token exchange, with the issuer as identity provider | Accepted | M1 |
+| [0010](0010-felixd-agent-on-foreign-hosts.md) | felixd runs as an agent on hosts NineLives does not boot (clowder profile) | Proposed | Open |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

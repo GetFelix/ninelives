@@ -1,0 +1,169 @@
+# Data partition
+
+The machine's one writable disk: where Felix's data, the machine's identity
+and credentials, and the init's records live
+([#4](https://github.com/GetFelix/ninelives/issues/4)). This page decides
+who makes its filesystem, which filesystem, with which features, and how
+it is mounted. The [init design](init.md#boot-as-root) owns finding and
+mounting it and the directories on it; the [image design](image.md#partition-layout)
+owns the partition table; [#60](https://github.com/GetFelix/ninelives/issues/60)
+owns encryption (S16, M3).
+
+## What it does
+
+The image build writes an empty ext4 filesystem onto the data partition,
+with every feature and option fixed by `images/data-mke2fs.conf` and
+`scripts/image_assemble.py`, and with its UUID, directory hash seed and
+times derived from the target's seed and `SOURCE_DATE_EPOCH`, so two builds
+of one commit write the same bytes. On the machine nothing creates, checks,
+grows or repairs the filesystem. PID 1 mounts it once, before it drops root
+([init design](init.md#boot-as-root), step 4), and from then on services
+write only inside their own directories.
+
+The choice is where the filesystem is made. Making it on the machine at
+first boot would put `mke2fs` and its libraries in the root, run them before
+the drop while the machine is still root (T68), and leave a window in which
+a power cut mid-format leaves a partition that is neither blank nor
+mountable. Making it in the build costs nothing on the machine and is
+checked by the same rebuild comparison as every other byte of the image.
+What it gives up is listed under [Security](#security) and
+[Open questions](#open-questions): every machine of a release shares the
+filesystem UUID and directory hash seed, the filesystem cannot grow with
+the disk before M5, and encryption at M3 brings formatting onto the
+machine anyway.
+
+## What it does not do
+
+- **No filesystem work on the machine.** No `mke2fs`, `e2fsck`,
+  `resize2fs`, `tune2fs` or `debugfs` is in the root, and the executables
+  allowlist keeps them out. The kernel's journal replay at mount is the only
+  repair.
+- **No repair or reformat of a broken partition.** A data partition the
+  kernel will not mount leaves the machine `degraded`
+  ([init design](init.md#failure-modes)), and the machine is replaced
+  (S25), not fixed.
+- **No growth before M5.** The filesystem is exactly the target's
+  `data_mib`. A disk larger than the image leaves the rest unused. Growing
+  is in [Open questions](#open-questions).
+- **No encryption before M3.** The partition is plaintext until S16, as the
+  [threat model](../threat-model.md) says (T52).
+- **No other filesystem.** ext4 is already in the kernel
+  ([kernel design](kernel.md)), has the project quotas the init's
+  per-service limits need, and is what Felix's storage durability tests
+  run on ([0001](../decisions/0001-linux-kernel.md)).
+
+## Interfaces
+
+### The build
+
+`image_assemble.py` makes a file of `data_mib` MiB and runs:
+
+```
+MKE2FS_CONFIG=images/data-mke2fs.conf SOURCE_DATE_EPOCH=<t> E2FSPROGS_FAKE_TIME=<t> \
+mke2fs -q -F -t ext4 -T default -L ninelives-data -U <uuid> \
+  -E hash_seed=<seed>,root_owner=0:0,nodiscard,quotatype=prjquota <file>
+```
+
+then `systemd-repart` copies the file into partition 7 with `CopyBlocks=`,
+the partition fixed at the same size. `<uuid>` is
+`uuid5(disk_seed, "<arch>/data")` and `<seed>` is
+`uuid5(disk_seed, "<arch>/data/hash-seed")`. `mke2fs` comes from the tools
+set in `images/tools.toml`, pinned in the lock like every tool. The profile
+is ours, not Debian's `/etc/mke2fs.conf`, so a newer e2fsprogs cannot
+change the result without a change in this repository; a changed default it
+has no setting for shows up in the rebuild comparison and in the check
+below.
+
+### The filesystem
+
+| Property | Value | Why |
+|---|---|---|
+| Features | `has_journal`, `ext_attr`, `resize_inode`, `dir_index`, `filetype`, `extent`, `64bit`, `flex_bg`, `sparse_super`, `large_file`, `huge_file`, `dir_nlink`, `extra_isize`, `metadata_csum`, `quota`, `project`, and no others | ext4's usual set plus project quotas. Every feature is kernel parser code an offline writer can reach (T68), so none is added without a reason: no `inline_data`, `encrypt`, `casefold`, `ea_inode`, `large_dir`, `mmp`, `verity`, `bigalloc`, `meta_bg` or `orphan_file`. `resize_inode` keeps M5's online growth cheap. |
+| Quota | Project quota tracked from the start (`quotatype=prjquota`); user and group quota off | The init gives every service directory a project id and a limit ([init design](init.md#boot-as-root), step 5) |
+| Block and inode size | 4096 and 256 bytes; one inode per 16 KiB | A 256-byte inode holds the project id |
+| Reserved blocks | 2% | A backstop: the init mounts with `resuid` set to its own uid, so it can still write records once services fill the disk. Its own project quota is the real bound. |
+| Errors | `remount-ro` | A metadata error stops all writes rather than writing on over corruption. The init sees write errors and reports them. |
+| Default mount options | None | No `acl` (the kernel is built without ext4 ACLs) and no `user_xattr` from the superblock |
+| Inode tables and journal | Written in full at build time | The kernel starts no background zeroing on first boot |
+| Root directory | Owner 0:0, mode 0755, holding only `lost+found` (0:0, 0700) | Matches `$DATA` in the init's step 5; the init creates everything else |
+| Label, UUID, hash seed | `ninelives-data`; both derived from the target's `disk_seed` | Reproducible. The init finds the partition by its GPT name, never by these. |
+
+### Mounting
+
+PID 1 mounts it at `data_mount` with
+`nosuid,nodev,noexec,prjquota,resuid=<init_uid>`
+([init design](init.md#boot-as-root), step 4). The error behavior comes from
+the superblock.
+
+## Invariants
+
+- **D1.** Two builds of one commit and target write the same data
+  partition bytes.
+- **D2.** The data partition of a built image holds an ext4 filesystem whose
+  superblock has exactly the features listed above, is clean and never
+  mounted, says `remount-ro` on errors, carries no default mount options,
+  has 256-byte inodes and a project quota inode, and has the label, UUID,
+  hash seed and times the build derives, filling exactly `data_mib` MiB.
+- **D3.** The root holds no program that creates, checks, resizes or edits
+  an ext4 filesystem.
+- **D4.** The filesystem is only ever mounted with `nosuid`, `nodev`,
+  `noexec` and `prjquota`.
+
+## Failure modes
+
+| Failure | What happens | Why it is acceptable |
+|---|---|---|
+| Power cut on first boot | Nothing to finish: the filesystem was complete before the image left the build. The journal covers writes after mount. | No first-boot format window exists. |
+| Metadata corruption at run time | The kernel remounts read-only; services' writes fail; the init counts its dropped records ([init design](init.md#failure-modes)) | A machine whose disk is corrupt is replaced (S25). Writing on would spread the damage. |
+| Disk full | Each service's project quota stops it alone; the reserved 2% keeps the init able to record | The init's design bounds each writer. |
+| Partition missing or unmountable | `degraded`; never formatted ([init design](init.md#failure-modes)) | Formatting on the machine is exactly what this design rules out. |
+| The image's `data_mib` is too small for the workload | Services hit their quotas or the disk fills | qemu targets set `data_mib`; see [Open questions](#open-questions). |
+| A new e2fsprogs or profile change adds a feature | The image check fails the build | The feature list is exact. |
+
+## Security
+
+**What runs.** Nothing on the machine. `mke2fs` runs in the image build, in
+the tools set, on no input but its fixed arguments. Moving it out of the
+machine removes a program that would otherwise run before the drop and
+parse a disk an attacker may have written (T68).
+
+**What the kernel parses.** On first boot, only metadata the build wrote.
+On later boots, whatever earlier boots wrote, and offline tampering (X7)
+can reach the kernel's ext4 parser before the drop. That gap is unchanged
+by this page: S16 closes it at M3 (T52, T68). The exact feature list keeps
+the parser's reach to what the init needs. `metadata_csum` catches
+accidental corruption, not tampering, since a writer can recompute the
+checksums.
+
+**Shared values.** Every machine of one release and architecture has the
+same filesystem UUID and directory hash seed. Neither is a secret, and the
+machine's identity lives in the files the join writes, not in the
+filesystem. A known hash seed lets someone who chooses many names in one
+directory make them collide, which slows lookups in that directory or
+fills its index early. Every directory on the partition belongs to one
+service and sits under that service's quota, so a service can only slow
+itself. This is revisited if Felix ever names files from client input.
+
+**Requirements.** S3 (`noexec`, `nosuid`, `nodev`, with the init), S8 and
+S11 (where credentials and records live), S16 later. **Threats.** T68
+(less code before the drop), T19 and T52 unchanged until S16.
+
+## Test plan
+
+| Test | Where | Proves |
+|---|---|---|
+| A superblock seeded with each violation: no ext4, wrong size, an extra or missing feature in each word, not clean, other error behavior, default mount options, 128-byte inodes, no project quota inode, other label, UUID or hash seed, other time, mounted once | Unit tests in `scripts/tests/test_check_image.py`, CI | D2's check fails on each |
+| `mke2fs` with the profile twice into two files: the bytes match and the check passes | Same file, CI, where `mke2fs` is installed | D1, D2 |
+| The image check reads the built image's superblock | `check_image.py` in the image jobs, CI | D2 |
+| The rebuild comparison of the raw image | `image-compare`, CI | D1 |
+| The executables allowlist holds no `mke2fs`, `e2fsck`, `resize2fs`, `tune2fs` or `debugfs` | `check_image.py`, CI | D3 |
+| Mount with the init's options; `/proc/self/mountinfo` shows them; a project quota stops a writer; the init writes into the reserved blocks after a service filled the disk | qemu, once the init mounts the partition ([#48](https://github.com/GetFelix/ninelives/issues/48)) | D4, quotas, reserved blocks |
+| Corrupt one metadata block in a copy and boot: the filesystem goes read-only or fails to mount, and the machine is `degraded` | qemu fault test ([#50](https://github.com/GetFelix/ninelives/issues/50)) | the corruption rows |
+
+## Open questions
+
+| Question | Proposal | Decides | Needed by |
+|---|---|---|---|
+| Encryption at rest needs a key that exists only on the machine, so the filesystem inside it cannot come from the build | At M3 a short-lived program formats the opened mapping on first boot. It runs under its own uid with no capabilities and writes only the one device node PID 1 hands it; the build-time filesystem is then dropped. | [#60](https://github.com/GetFelix/ninelives/issues/60) | M3 |
+| Growing the partition and filesystem to the disk on clouds | Before the drop, extend the last GPT entry to the disk's end and grow ext4 online with `EXT4_IOC_RESIZE_FS`, from a helper that holds only `CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE`; or build cloud images at the disk's size | Cloud images ([#13](https://github.com/GetFelix/ninelives/issues/13)) | M5 |
+| Is 128 MiB enough for the M1 join test's Felix in qemu? | Measure in the first M1 cluster test and raise `data_mib` in the qemu targets if not | First-boot join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | M1 |

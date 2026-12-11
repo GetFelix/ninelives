@@ -60,10 +60,10 @@ Each of these is left out on purpose. Adding one needs a change to 0002.
   creates the device nodes.
 - **No filesystem creation, checking or resizing, and no mounts after boot.**
   The init mounts a filesystem that exists, once, before it drops privilege.
-  Creating and growing the data partition is
-  [#4](https://github.com/GetFelix/ninelives/issues/4)'s design and runs as a
-  separate program. The init never formats anything, because formatting the
-  wrong disk destroys Felix's data.
+  The image build writes the data partition's filesystem
+  ([data partition design](data.md)), so nothing on the machine formats it.
+  The init never formats anything, because formatting the wrong disk
+  destroys Felix's data.
 - **No unmount at shutdown.** `syncfs` and the filesystem's journal give the
   same durability without `CAP_SYS_ADMIN` (see
   [Ordered shutdown](#ordered-shutdown)).
@@ -139,7 +139,7 @@ version = 1
 init_uid = 900
 init_gid = 900
 data_partition = "ninelives-data"   # GPT partition name, on the root's disk only
-data_fstype = "ext4"                # decided in #4; needs project quotas
+data_fstype = "ext4"                # data.md; needs project quotas
 data_mount = "/var/lib/ninelives"
 data_wait_s = 60
 hostname = "ninelives"
@@ -289,7 +289,9 @@ and reads only the kernel, the read-only root and directory entries on
    whose `PARTNAME` matches `data_partition` **on the same disk as the root
    partition** (the disk under the dm-verity device), up to
    `data_wait_s`, and mount it at `data_mount` with
-   `nosuid,nodev,noexec,prjquota`. Any other disk, including one attached
+   `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, so the init can still
+   write its records into the reserved blocks once services fill the disk
+   ([data partition design](data.md#the-filesystem)). Any other disk, including one attached
    later, is never considered, and there is no retry after the drop because
    the init can no longer mount. Two matches on the root's disk mean neither
    is mounted. The init then opens `$DATA` itself (`O_DIRECTORY`) and keeps
@@ -904,8 +906,8 @@ reading the pipes, because a Felix broker blocked on writing a log line is a
 stalled log.
 
 The init's records and output have their own project quota on `$DATA/init`.
-The filesystem's reserved blocks belong to the init's uid (set when #4
-creates the filesystem), so records still land when a service has filled
+The filesystem's reserved blocks belong to the init's uid (the `resuid`
+mount option, [data partition design](data.md#the-filesystem)), so records still land when a service has filled
 everything else, and the fill is visible.
 
 Each console line is `ninelives-init `, then one JSON object on one line,
@@ -1371,4 +1373,3 @@ not contain. Fault tests run on the schedule in
 | **Threat model assumptions** this page makes: the image is trusted once built and, from M3, verified; the data partition is not trusted for what runs but is trusted against offline tampering until the question above is settled; physical access is out of scope until M3; a compromised service is the main attacker. | Confirm or correct in #56 | Threat model (#56) | M1 |
 | Whether `emergency` should reboot so M3's boot counting can fall back to the other image (a failed drop already powers off) | Stay up and report until M3; M3 decides | A/B design (#8) | M3 |
 | cgroup numbers (`memory.min`, `cpu.weight`) and quotas | From the N4 measurement | NineLives maintainers | M2 |
-| Data filesystem features: ext4 with `quota` and `project`, reserved blocks owned by the init's uid | Adopt in #4 | Data partition design (#4) | M1 |

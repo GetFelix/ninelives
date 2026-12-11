@@ -16,6 +16,7 @@ mod config;
 mod event_loop;
 mod machine;
 mod mounts;
+mod power;
 mod privilege;
 mod record;
 mod signals;
@@ -40,7 +41,7 @@ fn entry() -> ! {
     refuse_unless_pid1();
     console::install_panic_hook();
     let booted = boot::run();
-    let mut os = host::LinuxOs::new(booted.console, booted.signals);
+    let mut os = host::LinuxOs::new(booted.console, booted.signals, booted.buttons);
     let (mut machine, first) = machine::Machine::start(booted.outcome, event_loop::Os::now(&os));
     event_loop::run(&mut os, &mut machine, first)
 }

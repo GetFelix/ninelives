@@ -5,7 +5,8 @@
   root.verity     veritysetup: hash tree, salt derived from the commit
   roothash        the tree's root hash
   efi             the unified kernel image: kernel, command line, os-release
-  raw             systemd-repart: the GPT disk with the design's partition table
+  raw             systemd-repart: the GPT disk with the design's partition table,
+                  its data partition an empty ext4 filesystem from mke2fs
 
   image_assemble.py --root DIR --kernel FILE --kernel-version V --commit SHA \
       --source-date-epoch N [--target images/qemu-ARCH/target.toml] --out DIR --name NAME
@@ -30,6 +31,8 @@ BLOCK = 4096
 MIB = 1 << 20
 # No Discoverable Partitions Specification type exists for the config blob.
 CONFIG_TYPE = "9b0f2a6e-5d3c-4c0e-8d6a-7a1e5f4c2b90"
+DATA_LABEL = "ninelives-data"
+DATA_MKE2FS_CONFIG = pathlib.Path(__file__).resolve().parent.parent / "images" / "data-mke2fs.conf"
 SBAT = (
     "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
     "ninelives,1,NineLives,ninelives,1,https://github.com/GetFelix/ninelives\n"
@@ -61,6 +64,23 @@ def cmdline(target: dict, policy: "kc.Policy", sectors: int, blocks: int, rootha
     return " ".join(words)
 
 
+def data_filesystem(path: pathlib.Path, target: dict, sde: int) -> None:
+    """The data partition's empty ext4 filesystem (docs/components/data.md).
+
+    Every option that decides the bytes is fixed here or in images/data-mke2fs.conf,
+    so two builds of one commit write the same filesystem.
+    """
+    arch = target["architecture"]
+    path.unlink(missing_ok=True)
+    with path.open("wb") as f:
+        f.truncate(target["sizes"]["data_mib"] * MIB)
+    fs_uuid = derived_uuid(target["disk_seed"], arch, "data")
+    hash_seed = derived_uuid(target["disk_seed"], arch, "data", "hash-seed")
+    env = {**os.environ, "MKE2FS_CONFIG": str(DATA_MKE2FS_CONFIG), "SOURCE_DATE_EPOCH": str(sde), "E2FSPROGS_FAKE_TIME": str(sde)}
+    run(["mke2fs", "-q", "-F", "-t", "ext4", "-T", "default", "-L", DATA_LABEL, "-U", fs_uuid,
+         "-E", f"hash_seed={hash_seed},root_owner=0:0,nodiscard,quotatype=prjquota", str(path)], env=env)
+
+
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     print("+", " ".join(cmd), file=sys.stderr)
     return subprocess.run(cmd, check=True, text=True, **kw)
@@ -71,7 +91,7 @@ def round_up(n: int, to: int) -> int:
 
 
 def repart_definitions(d: pathlib.Path, target: dict, root_size: int, verity_size: int, esp_dir: pathlib.Path,
-                       erofs: pathlib.Path, verity: pathlib.Path) -> None:
+                       erofs: pathlib.Path, verity: pathlib.Path, data: pathlib.Path) -> None:
     sizes = target["sizes"]
     root_size, verity_size = round_up(root_size, MIB), round_up(verity_size, MIB)
 
@@ -87,7 +107,7 @@ def repart_definitions(d: pathlib.Path, target: dict, root_size: int, verity_siz
     conf("30-root-b.conf", Type=target["root_type"], Label="ninelives-root-b", **fixed(root_size))
     conf("40-verity-b.conf", Type=f"{target['root_type']}-verity", Label="ninelives-verity-b", **fixed(verity_size))
     conf("50-config.conf", Type=CONFIG_TYPE, Label="ninelives-config", **fixed(sizes["config_mib"] * MIB))
-    conf("60-data.conf", Type="linux-generic", Label="ninelives-data", SizeMinBytes=sizes["data_mib"] * MIB)
+    conf("60-data.conf", Type="linux-generic", Label=DATA_LABEL, CopyBlocks=data, **fixed(sizes["data_mib"] * MIB))
 
 
 def main() -> int:
@@ -144,7 +164,9 @@ def main() -> int:
 
     defs = work / "repart.d"
     defs.mkdir()
-    repart_definitions(defs, target, size, verity.stat().st_size, work / "esp", erofs, verity)
+    data = work / "data.ext4"
+    data_filesystem(data, target, args.source_date_epoch)
+    repart_definitions(defs, target, size, verity.stat().st_size, work / "esp", erofs, verity, data)
     raw = out / f"{name}.raw"
     raw.unlink(missing_ok=True)
     run(["systemd-repart", "--empty=create", "--size=auto", f"--definitions={defs}",

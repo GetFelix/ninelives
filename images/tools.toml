@@ -51,7 +51,8 @@ release = "trixie"
 #   systemd-ukify, python3-pefile, systemd-boot-efi   the unified kernel image and its EFI stub
 #   dosfstools, mtools  the ESP's vfat, which repart makes
 #   gpgv                signature checks
-#   xz-utils, tar, util-linux, e2fsprogs   unpacking, mounts for the checks
+#   xz-utils, tar, util-linux   unpacking, mounts for the checks
+#   e2fsprogs           mke2fs for the data partition's filesystem (docs/components/data.md)
 packages = [
   "apt", "cryptsetup-bin", "dosfstools", "dpkg", "e2fsprogs", "erofs-utils", "gpgv",
   "mount", "mtools", "python3", "python3-pefile", "systemd", "systemd-boot-efi",

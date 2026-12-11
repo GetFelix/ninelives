@@ -7,13 +7,13 @@
 # image's tools are, so the machine that boots the image is pinned too.
 #
 #   boot-run.sh prepare --work DIR
-#   boot-run.sh run --work DIR --image FILE.raw --out DIR [--corrupt root|hash]
+#   boot-run.sh run --work DIR --image FILE.raw --out DIR [--corrupt root|hash | --powerdown]
 #   boot-run.sh all --work DIR --image FILE.raw --out DIR
 #
 # prepare needs the network. run writes serial-<case>.log and boot-<case>.txt
 # into --out and exits non-zero
-# if the boot did not end as expected. all runs the clean boot and both
-# corrupted ones and reports every outcome.
+# if the boot did not end as expected. all runs the clean boot, both
+# corrupted ones and the power-button boot, and reports every outcome.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -22,13 +22,18 @@ export PYTHONDONTWRITEBYTECODE=1
 . "$repo/scripts/arch.sh"
 cmd=${1:-}
 [[ -n $cmd ]] && shift
-work="" image="" out="" corrupt=""
+work="" image="" out="" corrupt="" powerdown=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --work) work=$2; shift 2 ;;
     --image) image=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
-    --corrupt) corrupt=$2; shift 2 ;;
+    --corrupt)
+      case ${2:-} in
+        root|hash) corrupt=$2; shift 2 ;;
+        *) echo "--corrupt takes root or hash" >&2; exit 2 ;;
+      esac ;;
+    --powerdown) powerdown=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -103,9 +108,14 @@ SRC
   return 0
 }
 
-run_case() { # run_case NAME [root|hash]
+run_case() { # run_case NAME [root|hash|powerdown]
   local name=$1 args=()
-  [[ -n ${2:-} ]] && args=(--corrupt "$2")
+  case ${2:-} in
+    "") ;;
+    powerdown) args=(--powerdown) ;;
+    root|hash) args=(--corrupt "$2") ;;
+    *) echo "run_case: unknown case $2" >&2; return 2 ;;
+  esac
   mkdir -p "$out"
   trap 'chmod -R a+rX "$out"' RETURN  # the container runs as root; the host reads the logs
   python3 -I "$repo/scripts/boot_image.py" --image "$image" \
@@ -118,7 +128,12 @@ case $cmd in
   prepare) prepare ;;
   run)
     [[ -f $image && -n $out ]] || { echo "run needs --image and --out" >&2; exit 2; }
-    run_case "${corrupt:-clean}" "$corrupt"
+    if [[ -n $powerdown ]]; then
+      [[ -z $corrupt ]] || { echo "--powerdown and --corrupt are separate boots" >&2; exit 2; }
+      run_case powerdown powerdown
+    else
+      run_case "${corrupt:-clean}" "$corrupt"
+    fi
     ;;
   all)
     [[ -f $image && -n $out ]] || { echo "all needs --image and --out" >&2; exit 2; }
@@ -127,6 +142,7 @@ case $cmd in
     run_case clean || status=1
     run_case corrupt-root root || status=1
     run_case corrupt-hash hash || status=1
+    run_case powerdown powerdown || status=1
     exit $status
     ;;
   *) echo "usage: boot-run.sh prepare|run|all --work DIR ..." >&2; exit 2 ;;

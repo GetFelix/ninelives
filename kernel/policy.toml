@@ -35,6 +35,8 @@ unset = [
   "CONFIG_UTS_NS",
   "CONFIG_TIME_NS",
   "CONFIG_USERFAULTFD",
+  # Also: the seccomp deny errno, EKEYREJECTED, is unambiguous only while
+  # the keys code is out (docs/components/init.md, "The config").
   "CONFIG_KEYS",
   "CONFIG_SYSVIPC",
   "CONFIG_POSIX_MQUEUE",
@@ -395,6 +397,9 @@ unset = [
   "CONFIG_COMPAT",
   "CONFIG_PERF_EVENTS",
   "CONFIG_KASAN",
+  # T16, #90: no SVE or SME state in user space until N1 measures a gain.
+  "CONFIG_ARM64_SVE",
+  "CONFIG_ARM64_SME",
 ]
 
 [aarch64.set]

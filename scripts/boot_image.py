@@ -2,7 +2,7 @@
 """Boot a built image in qemu with UEFI and read the verdict off the serial console.
 
   boot_image.py --image X.raw --ovmf-code F --ovmf-vars F --log serial.log
-                [--corrupt root|hash] [--accel auto|kvm|tcg] [--timeout SECONDS]
+                [--corrupt root|hash | --powerdown] [--accel auto|kvm|tcg] [--timeout SECONDS]
                 [--arch x86_64|aarch64] [--qemu BINARY]
 
 --arch picks the machine: q35 for x86_64, virt for aarch64. The firmware files
@@ -13,7 +13,10 @@ Without --corrupt the image must reach the init's ready line and nothing on the
 console may be a kernel panic, an oops or a dm-verity error. With --corrupt one
 byte of a block the boot reads is flipped in a copy of the image first, and the
 boot must end in a dm-verity failure and a reboot, never the ready line
-(docs/components/image.md, "Tests"). Exit status 0 means the expectation held.
+(docs/components/image.md, "Tests"). With --powerdown the boot must reach the
+ready line, then qemu's system_powerdown (the platform's power button) must end
+in the init's ordered shutdown and a power-off (docs/components/init.md, "Test
+plan"). Exit status 0 means the expectation held.
 The serial log is written on every outcome.
 """
 import argparse
@@ -22,6 +25,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -58,6 +62,9 @@ MACHINES = {
 QEMU = {"x86_64": "qemu-system-x86_64", "aarch64": "qemu-system-aarch64"}
 SETTLE = 3  # seconds to keep watching after the ready line, for a late panic
 REBOOT_WAIT = 40  # panic=10 reboots after 10 s; the rest is slack for TCG
+# The init's sync bound is 30 s (init/src/machine.rs); the rest is slack for TCG.
+POWERDOWN_WAIT = 90
+QMP_TIMEOUT = 10  # seconds for each QMP exchange
 
 
 # What dm-verity prints with panic_on_corruption: the block, then this panic.
@@ -147,12 +154,71 @@ def failures(log: str) -> list[tuple[str, str]]:
     return out
 
 
+# What kernel_power_off prints before the machine goes off.
+POWER_DOWN = re.compile(r"\breboot: Power down$")
+
+
+def init_records(log: str) -> list[dict]:
+    """Every init record on the console that parses, in order."""
+    out = []
+    for l in lines(log):
+        if l.startswith("ninelives-init {"):
+            try:
+                rec = json.loads(l[len("ninelives-init "):])
+            except ValueError:
+                continue
+            if isinstance(rec, dict):
+                out.append(rec)
+    return out
+
+
+def powerdown_errors(log: str) -> list[str]:
+    """Why the console does not show the power button's ordered shutdown; empty if it does.
+
+    The init must have found the button at boot, taken the press as a stop
+    with power-off, and reported the power-off as its last step, and the
+    kernel must then have powered the machine off.
+    """
+    recs = init_records(log)
+    errors = []
+    found = [r for r in recs if r.get("step") == "power button" and r.get("machine") == "booting"]
+    if not found:
+        errors.append("no power button record at boot: the init never looked for the button")
+    elif found[-1].get("result") != "watching":
+        errors.append(f"at boot the init reported the power button as {found[-1].get('result') or found[-1].get('error')!r}, not watching")
+    pressed = [r for r in recs if r.get("step") == "power button" and r.get("machine") == "stopping" and "action" in r]
+    if not pressed:
+        errors.append("no stop record from the power button after system_powerdown")
+    elif pressed[0].get("action") != "poweroff":
+        errors.append(f"the power button asked for {pressed[0].get('action')!r}, not poweroff")
+    final = [r for r in recs if r.get("step") == "reboot"]
+    if not final:
+        errors.append("no final reboot record: the shutdown did not reach reboot(2)")
+    elif final[-1].get("action") != "poweroff":
+        errors.append(f"the shutdown ended in {final[-1].get('action')!r}, not poweroff")
+    if not any(POWER_DOWN.search(l) for l in lines(log)):
+        errors.append("the kernel never printed 'reboot: Power down'")
+    return errors
+
+
 def verdict(log: str, expect: str) -> list[str]:
     """Why the boot did not meet the expectation; empty if it did.
 
-    expect is "ready" or "verity".
+    expect is "ready", "verity" or "powerdown".
     """
     bad, ready = failures(log), ready_line(log)
+    if expect == "powerdown":
+        # Stopping records are what the button asks for; one with an error,
+        # any other state after up, and every other failure, still fails.
+        bad = [(kind, l) for kind, l in bad if not (kind == "init state" and record_state(l) == "stopping" and '"error"' not in l)]
+        errors = []
+        if ready is None:
+            errors.append("the init's ready line never appeared")
+        errors += [f"{kind} on the console: {line}" for kind, line in bad]
+        if ready is not None:
+            errors += drop_errors(log)
+            errors += powerdown_errors(log)
+        return errors
     if expect == "ready":
         errors = []
         if ready is None:
@@ -183,8 +249,10 @@ def pick_accel(requested: str, kvm_ok: bool) -> str:
 
 
 def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path, vars_: pathlib.Path,
-                 log: pathlib.Path, snapshot: bool, arch: str = "x86_64") -> list[str]:
+                 log: pathlib.Path, snapshot: bool, arch: str = "x86_64", qmp: pathlib.Path | None = None) -> list[str]:
     machine, cpu_kvm, cpu_tcg = MACHINES[arch]
+    # QMP only for the power-down case, on a socket in the run's own directory.
+    control = ["-qmp", f"unix:{qmp},server=on,wait=off"] if qmp else []
     return [
         qemu, "-machine", f"{machine},accel={accel}", "-cpu", cpu_kvm if accel == "kvm" else cpu_tcg,
         "-smp", "2", "-m", "1024", "-nodefaults", "-display", "none", "-monitor", "none",
@@ -195,7 +263,37 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
         "-drive", f"if=pflash,format=raw,unit=1,file={vars_}",
         "-drive", f"file={image},if=none,id=disk0,format=raw" + (",snapshot=on" if snapshot else ""),
         "-device", "virtio-blk-pci,drive=disk0",
+        *control,
     ]
+
+
+def qmp_powerdown(sock: pathlib.Path, timeout: float = QMP_TIMEOUT) -> str | None:
+    """Press the guest's power button through QMP; None on success, else why not."""
+    def reply(f) -> dict:
+        while True:
+            line = f.readline()
+            if not line:
+                raise OSError("QMP closed the connection")
+            msg = json.loads(line)
+            if "event" not in msg:  # events can arrive between replies
+                return msg
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(str(sock))
+            f = s.makefile("rwb")
+            greeting = reply(f)
+            if "QMP" not in greeting:
+                return f"no QMP greeting: {greeting}"
+            for cmd in ("qmp_capabilities", "system_powerdown"):
+                f.write(json.dumps({"execute": cmd}).encode() + b"\n")
+                f.flush()
+                got = reply(f)
+                if "return" not in got:
+                    return f"QMP {cmd} failed: {got}"
+    except (OSError, ValueError) as e:
+        return f"QMP: {e}"
+    return None
 
 
 def flip_plan(parts: list[dict], which: str) -> tuple[int, str]:
@@ -229,9 +327,21 @@ def read_log(path: pathlib.Path) -> str:
         return ""
 
 
-def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float) -> tuple[str, float]:
+def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float,
+          qmp: pathlib.Path | None = None) -> tuple[str, float]:
     """Poll the serial log until the boot has its answer or the time is up; returns (why it stopped, seconds)."""
     start = time.monotonic()
+    if expect == "powerdown":
+        why, secs = watch(proc, log, "ready", timeout)
+        if why != "ready":
+            return why, secs
+        if qmp is None or (err := qmp_powerdown(qmp)):
+            return f"powerdown not sent ({err if qmp else 'no QMP socket'})", time.monotonic() - start
+        try:
+            proc.wait(POWERDOWN_WAIT)
+            return "powered off", time.monotonic() - start
+        except subprocess.TimeoutExpired:
+            return "no power off", time.monotonic() - start
     while True:
         elapsed = time.monotonic() - start
         text = read_log(log)
@@ -270,7 +380,9 @@ def main() -> int:
     ap.add_argument("--ovmf-code", type=pathlib.Path, required=True)
     ap.add_argument("--ovmf-vars", type=pathlib.Path, required=True, help="the firmware's variable store template; copied, never written")
     ap.add_argument("--log", type=pathlib.Path, required=True, help="where the serial console goes")
-    ap.add_argument("--corrupt", choices=sorted(FLIP), help="flip one byte in the root or the hash tree of a copy first")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--corrupt", choices=sorted(FLIP), help="flip one byte in the root or the hash tree of a copy first")
+    mode.add_argument("--powerdown", action="store_true", help="after the ready line, press the power button and expect a power-off")
     ap.add_argument("--accel", choices=["auto", "kvm", "tcg"], default="auto")
     ap.add_argument("--timeout", type=float, help="seconds; default by accelerator")
     ap.add_argument("--arch", choices=sorted(MACHINES), default="x86_64")
@@ -280,7 +392,7 @@ def main() -> int:
     kvm_ok = os.access("/dev/kvm", os.R_OK | os.W_OK)
     accel = pick_accel(args.accel, kvm_ok)
     timeout = args.timeout or TIMEOUTS[args.arch][accel]
-    expect = "verity" if args.corrupt else "ready"
+    expect = "verity" if args.corrupt else "powerdown" if args.powerdown else "ready"
     args.log.parent.mkdir(parents=True, exist_ok=True)
     args.log.write_bytes(b"")
     with tempfile.TemporaryDirectory() as d:
@@ -292,13 +404,14 @@ def main() -> int:
             image = work / "corrupt.raw"
             note = corrupt_copy(args.image, image, args.corrupt)
             print(note)
+        qmp = work / "qmp.sock" if args.powerdown else None
         cmd = qemu_command(args.qemu or QEMU[args.arch], accel, image, args.ovmf_code, vars_copy, args.log,
-                           snapshot=not args.corrupt, arch=args.arch)
+                           snapshot=not args.corrupt, arch=args.arch, qmp=qmp)
         print("+", " ".join(cmd), flush=True)
         with (work / "qemu.stderr").open("wb") as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
             try:
-                why, secs = watch(proc, args.log, expect, timeout)
+                why, secs = watch(proc, args.log, expect, timeout, qmp)
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -312,6 +425,8 @@ def main() -> int:
                        "exited after ready": "qemu exited after the ready line"}.get(why, "qemu exited before the init was ready"))
     if expect == "verity" and why not in ("rebooted", "no reboot", "timeout"):
         errors.append(f"the VM did not reset after the panic (stopped: {why})")
+    if expect == "powerdown" and why != "powered off":
+        errors.append({"no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of system_powerdown"}.get(why, f"no power-off (stopped: {why})"))
     if stderr:
         print("qemu stderr:\n" + stderr)
     result = {"expect": expect, "arch": args.arch, "accel": accel, "stopped": why, "seconds": round(secs, 1), "corruption": note,

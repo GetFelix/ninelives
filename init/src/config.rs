@@ -20,21 +20,63 @@ pub(crate) const MAX_BYTES: usize = 64 * 1024;
 
 const VERSION: i64 = 1;
 
-/// Mounted by the init itself in early boot (`mounts::EARLY`, apart from
-/// `/tmp`, which moves to the config with #48). A `[[mount]]` may not target
-/// them.
-const FIXED_MOUNTS: [&str; 5] = ["/dev", "/proc", "/sys", "/sys/fs/cgroup", "/run"];
+/// Paths no `[[mount]]` or the data partition may cover, sit under or sit
+/// above: the early mounts, and the read-only root's program and config
+/// trees, which dm-verity vouches for.
+const PROTECTED_PATHS: [&str; 7] = [
+    "/dev",
+    "/proc",
+    "/sys",
+    "/sys/fs/cgroup",
+    "/run",
+    "/usr",
+    "/etc",
+];
 
-/// The only services that hold a capability, and the most each may hold
-/// (init.md, "What each service keeps"). Everything else holds none.
-const CAPABILITIES: [(&str, &[&str]); 3] = [
-    ("firewall", &["CAP_NET_ADMIN"]),
-    ("time", &["CAP_SYS_TIME"]),
+/// The only services that hold a capability, the phase each runs in, and
+/// the most each may hold (init.md, "Programs it starts" and "What each
+/// service keeps"). Everything else holds none. The firewall holds its
+/// capability during early boot only, so it must be phase 0.
+const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
+    ("firewall", 0, &["CAP_NET_ADMIN"]),
+    ("time", 1, &["CAP_SYS_TIME"]),
     (
         "network",
+        1,
         &["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"],
     ),
 ];
+
+/// Directories on the data partition that belong to the init and the join
+/// (init.md and join.md), so no service may take one as its `state_dir`.
+const RESERVED_STATE_DIRS: [&str; 4] = ["init", "join", "credentials", "trust"];
+
+/// Names the cgroup tree and the init use for themselves (init.md,
+/// "cgroups").
+const RESERVED_NAMES: [&str; 5] = ["init", "system", "felix", "launcher", "run"];
+
+/// glibc's list of variables it drops for secure-execution programs
+/// (`UNSECURE_ENVVARS`), less the `LD_` prefix handled separately. The image
+/// has no setuid programs, so glibc never drops them itself.
+const UNSAFE_ENV: [&str; 13] = [
+    "GCONV_PATH",
+    "GETCONF_DIR",
+    "GLIBC_TUNABLES",
+    "HOSTALIASES",
+    "LOCALDOMAIN",
+    "LOCPATH",
+    "MALLOC_TRACE",
+    "NIS_PATH",
+    "NLSPATH",
+    "RESOLV_HOST_CONF",
+    "RES_OPTIONS",
+    "TMPDIR",
+    "TZDIR",
+];
+
+/// The highest uid or gid a service may have. 65534 is `nobody`, and
+/// 4294967295 is -1 to `setresuid`, which means "leave unchanged".
+const MAX_ID: u32 = 65_533;
 
 /// Resource limits a service may set (`setrlimit` names, lower case).
 const RLIMITS: [&str; 6] = ["nofile", "nproc", "memlock", "core", "stack", "fsize"];
@@ -60,7 +102,8 @@ pub(crate) enum Kind {
 }
 
 /// A memory value as cgroup v2 takes it: bytes, or no limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Ordered: any number of bytes is below `Max`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Memory {
     Bytes(u64),
     Max,
@@ -640,9 +683,20 @@ fn check(c: &Config, p: &mut Problems) {
     check_mounts(c, p);
 
     let mut names = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
     for s in &c.services {
         if !names.insert(s.name.as_str()) {
             p.add(&format!("service {}", s.name), "name used twice");
+        }
+        // Each quota is a project quota on one directory; two services
+        // sharing it would share the quota and each other's files.
+        if let Some(dir) = &s.state_dir
+            && !dirs.insert(dir.as_str())
+        {
+            p.add(
+                &format!("service {}", s.name),
+                format!("`state_dir` `{dir}` is used by another service"),
+            );
         }
         check_service(c, s, p);
     }
@@ -680,8 +734,11 @@ fn check_machine(m: &Machine, p: &mut Problems) {
         p.add("machine.data_fstype", "is empty");
     }
     check_path(&m.data_mount, "machine.data_mount", p);
-    if m.data_mount == "/" || FIXED_MOUNTS.contains(&m.data_mount.as_str()) {
-        p.add("machine.data_mount", "must not be / or an early mount");
+    if overlaps_protected(&m.data_mount) {
+        p.add(
+            "machine.data_mount",
+            "must not be /, or at, under or above an early mount, /usr or /etc",
+        );
     }
     if !valid_hostname(&m.hostname) {
         p.add(
@@ -702,11 +759,21 @@ fn check_mounts(c: &Config, p: &mut Problems) {
     for (i, m) in c.mounts.iter().enumerate() {
         let at = format!("mount[{i}]");
         check_path(&m.target, &format!("{at}.target"), p);
-        if m.target == "/"
-            || FIXED_MOUNTS.contains(&m.target.as_str())
-            || m.target == c.machine.data_mount
-        {
-            p.add(&at, format!("`{}` is mounted by the init itself", m.target));
+        if overlaps_protected(&m.target) || overlaps(&m.target, &c.machine.data_mount) {
+            p.add(
+                &at,
+                format!(
+                    "`{}` is at, under or above what the init mounts itself, /usr or /etc",
+                    m.target
+                ),
+            );
+        }
+        // S24: nothing mounted later may carry setuid files or devices.
+        let opts: Vec<&str> = m.options.split(',').collect();
+        for needed in ["nosuid", "nodev"] {
+            if !opts.contains(&needed) {
+                p.add(&format!("{at}.options"), format!("must include `{needed}`"));
+            }
         }
         if !targets.insert(m.target.as_str()) {
             p.add(&at, format!("`{}` mounted twice", m.target));
@@ -726,6 +793,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
             at,
             "name must be 1 to 32 of a-z, 0-9 and -, starting with a letter",
         );
+    }
+    if RESERVED_NAMES.contains(&s.name.as_str()) {
+        p.add(at, "this name is the init's own");
     }
     if s.phase > MAX_PHASE {
         p.add(at, format!("phase {} is above {MAX_PHASE}", s.phase));
@@ -754,6 +824,12 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
             p.add(
                 at,
                 "`state_dir` must be one directory name under the data partition",
+            );
+        }
+        if RESERVED_STATE_DIRS.contains(&dir.as_str()) {
+            p.add(
+                at,
+                format!("`state_dir` `{dir}` belongs to the init or the join"),
             );
         }
         if s.quota.is_none() {
@@ -785,6 +861,14 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if cg.pids_max == 0 {
         p.add(at, "`cgroup.pids_max` must be at least 1");
     }
+    if !(cg.memory_min <= cg.memory_low && cg.memory_low <= cg.memory_max) {
+        p.add(at, "`cgroup` needs memory_min <= memory_low <= memory_max");
+    }
+    // The init sets the hard core limit to 0 (no core dumps, kernel.md), so
+    // a higher one would fail at start, not here.
+    if s.rlimits.get("core").is_some_and(|&v| v != 0) {
+        p.add(at, "`rlimits.core` must be 0");
+    }
 
     if let Some(target) = &s.renews {
         check_renewal(c, s, target, at, p);
@@ -802,7 +886,7 @@ fn check_env(s: &Service, at: &str, p: &mut Problems) {
         if !valid_env_name(name) {
             p.add(at, format!("`{name}` is not an environment variable name"));
         }
-        if name.starts_with("LD_") || name == "GLIBC_TUNABLES" {
+        if name.starts_with("LD_") || UNSAFE_ENV.contains(&name.as_str()) {
             p.add(
                 at,
                 format!("`{name}` changes how programs load and is refused"),
@@ -827,17 +911,23 @@ fn check_ambient(s: &Service, at: &str, p: &mut Problems) {
     if s.ambient.is_empty() {
         return;
     }
-    let allowed = CAPABILITIES
-        .iter()
-        .find(|(name, _)| *name == s.name)
-        .map(|(_, caps)| *caps);
-    let Some(allowed) = allowed else {
+    let entry = CAPABILITIES.iter().find(|(name, _, _)| *name == s.name);
+    let Some((_, phase, allowed)) = entry else {
         p.add(
             at,
             "only the firewall, time and network services may hold capabilities",
         );
         return;
     };
+    if s.phase != *phase {
+        p.add(at, format!("holds capabilities only in phase {phase}"));
+    }
+    if s.name == "firewall" && s.kind != Kind::Once {
+        p.add(
+            at,
+            "the firewall holds its capability in early boot only, so it is `once`",
+        );
+    }
     let mut seen = BTreeSet::new();
     for cap in &s.ambient {
         if !allowed.contains(&cap.as_str()) {
@@ -863,10 +953,11 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
         }
     }
     for path in &l.write {
-        if under(path, "/proc") {
+        // A rule covers everything below it, so `/` would grant /proc too.
+        if overlaps(path, "/proc") {
             p.add(
                 at,
-                format!("Landlock write rule `{path}` is at or under /proc"),
+                format!("Landlock write rule `{path}` is at, under or above /proc"),
             );
         }
     }
@@ -892,6 +983,17 @@ fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Proble
             at,
             format!("renews `{target}`, which is itself a renewal helper"),
         );
+    }
+    // The join's uid never runs again after it succeeds (T71), and helpers
+    // renew long-running services only.
+    if t.first_boot || t.kind != Kind::LongRunning {
+        p.add(
+            at,
+            format!("renews `{target}`, which is not a long-running service"),
+        );
+    }
+    if s.first_boot || s.kind != Kind::LongRunning {
+        p.add(at, "a renewal helper is a long-running service");
     }
     if s.uid != t.uid || s.gid != t.gid {
         p.add(
@@ -924,6 +1026,9 @@ fn check_ids(c: &Config, p: &mut Problems) {
         if s.uid == 0 || s.gid == 0 {
             p.add(&at, "uid and gid must not be 0");
         }
+        if s.uid > MAX_ID || s.gid > MAX_ID {
+            p.add(&at, format!("uid and gid must be at most {MAX_ID}"));
+        }
         if s.uid == c.machine.init_uid || s.gid == c.machine.init_gid {
             p.add(&at, "uid and gid must not be the init's");
         }
@@ -955,26 +1060,47 @@ fn check_join_and_roles(c: &Config, p: &mut Problems) {
             "the join runs on every role",
         );
     }
-    for s in c.services.iter().filter(|s| s.role_gated()) {
+    for s in &c.services {
+        let Some(why) = needs_join(s) else { continue };
         let at = format!("service {}", s.name);
         match join {
             None => p.add(
                 &at,
-                "runs on some roles only, but no `first_boot` service writes the role",
+                format!("{why}, but no `first_boot` service runs the join"),
             ),
             Some(j) if s.phase <= j.phase => p.add(
                 &at,
-                format!(
-                    "runs on some roles only, so its phase must be after the join's ({})",
-                    j.phase
-                ),
+                format!("{why}, so its phase must be after the join's ({})", j.phase),
             ),
             Some(_) => {}
         }
     }
 }
 
+/// Why a service can only start once the join has run: it needs the role,
+/// values the join writes, or the certificate it renews.
+fn needs_join(s: &Service) -> Option<&'static str> {
+    if s.role_gated() {
+        Some("runs on some roles only")
+    } else if !s.join_env.is_empty() {
+        Some("takes values from the join (`join_env`)")
+    } else if s.renews.is_some() {
+        Some("renews a certificate the join writes")
+    } else {
+        None
+    }
+}
+
 // ------------------------------------------------------------------ shapes
+
+/// One path is the other, or under or above it.
+fn overlaps(a: &str, b: &str) -> bool {
+    under(a, b) || under(b, a) || a == "/" || b == "/"
+}
+
+fn overlaps_protected(path: &str) -> bool {
+    PROTECTED_PATHS.iter().any(|q| overlaps(path, q))
+}
 
 /// Absolute, no `.` or `..` or empty components, no trailing slash.
 fn check_path(path: &str, at: &str, p: &mut Problems) {

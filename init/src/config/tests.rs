@@ -188,16 +188,41 @@ fn the_valid_config_loads() {
     assert_eq!(broker.cgroup.memory_max, Memory::Max);
 }
 
-/// The example in init.md is the design's own; it must stay a valid config.
-#[test]
-fn the_example_in_init_md_loads() {
+/// The example in init.md is the design's own. It shows felixd alone, whose
+/// `join_env` needs a join, so the test adds the smallest join.
+const JOIN: &str = r#"
+[[service]]
+name = "join"
+roles = ["core", "storage", "worker"]
+phase = 2
+kind = "once"
+first_boot = true
+exec = ["/usr/lib/ninelives/nl-join"]
+uid = 1003
+gid = 1003
+seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
+landlock = {}
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+"#;
+
+#[allow(clippy::arithmetic_side_effects)]
+fn init_md_example() -> &'static str {
     let md = include_str!("../../../docs/components/init.md");
     let section = &md[md.find("### The config").unwrap()..];
     let start = section.find("```toml\n").unwrap() + "```toml\n".len();
     let end = start + section[start..].find("```").unwrap();
-    let example = &section[start..end];
-    let c = load(example.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
-    assert_eq!(c.services.len(), 1);
+    &section[start..end]
+}
+
+#[test]
+fn the_example_in_init_md_loads_with_a_join() {
+    let text = format!("{}{JOIN}", init_md_example());
+    let c = load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(c.services.len(), 2);
+    // Alone, the example's felixd has nothing to take its join_env from.
+    refused(init_md_example(), "no `first_boot` service runs the join");
 }
 
 #[test]
@@ -374,11 +399,11 @@ fn machine_values_are_checked() {
 fn mounts_may_not_target_what_the_init_mounts() {
     refused(
         &with("target = \"/tmp\"", "target = \"/proc\""),
-        "mounted by the init itself",
+        "what the init mounts itself",
     );
     refused(
         &with("target = \"/tmp\"", "target = \"/var/lib/ninelives\""),
-        "mounted by the init itself",
+        "what the init mounts itself",
     );
     let twice = with(
         "[[service]]\nname = \"firewall\"",
@@ -456,7 +481,7 @@ fn role_gated_services_start_after_the_join() {
     // Without a join nothing writes the role.
     refused(
         &with("first_boot = true\n", ""),
-        "no `first_boot` service writes the role",
+        "no `first_boot` service runs the join",
     );
 }
 
@@ -594,14 +619,14 @@ fn landlock_paths_are_plain_and_writes_stay_out_of_proc() {
             "landlock.write = [\"/var/lib/ninelives/time\"]",
             "landlock.write = [\"/proc/sys\"]",
         ),
-        "at or under /proc",
+        "at, under or above /proc",
     );
     refused(
         &with(
             "landlock.write = [\"/var/lib/ninelives/time\"]",
             "landlock.write = [\"/proc\"]",
         ),
-        "at or under /proc",
+        "at, under or above /proc",
     );
     refused(
         &with(
@@ -769,4 +794,161 @@ fn path_rules() {
     assert!(under("/proc", "/proc"));
     assert!(under("/proc/1", "/proc"));
     assert!(!under("/process", "/proc"));
+}
+
+// Holes found in review.
+
+#[test]
+fn ids_that_mean_unchanged_or_nobody_are_refused() {
+    refused(&with("uid = 1002", "uid = 4294967295"), "at most 65533");
+    refused(&with("gid = 1002", "gid = 65534"), "at most 65533");
+}
+
+#[test]
+fn a_write_rule_above_proc_is_refused() {
+    refused(
+        &with(
+            "landlock.write = [\"/var/lib/ninelives/time\"]",
+            "landlock.write = [\"/\"]",
+        ),
+        "above /proc",
+    );
+}
+
+#[test]
+fn state_dirs_of_the_init_and_join_are_reserved() {
+    for dir in ["init", "join", "credentials", "trust"] {
+        refused(
+            &with("state_dir = \"time\"", &format!("state_dir = \"{dir}\"")),
+            "belongs to the init or the join",
+        );
+    }
+}
+
+#[test]
+fn a_renewal_helper_cannot_renew_the_join_or_be_once() {
+    let text = with("renews = \"felixd\"", "renews = \"join\"").replacen(
+        "uid = 1105\ngid = 1105\nseccomp",
+        "uid = 1003\ngid = 1003\nseccomp",
+        1,
+    );
+    refused(&text, "not a long-running service");
+}
+
+#[test]
+fn capabilities_are_tied_to_the_phase_and_kind() {
+    refused(
+        &with("phase = 0\nkind = \"once\"", "phase = 1\nkind = \"once\""),
+        "only in phase 0",
+    );
+    refused(
+        &with(
+            "name = \"time\"\nroles = [\"core\", \"storage\", \"worker\"]\nphase = 1",
+            "name = \"time\"\nroles = [\"core\", \"storage\", \"worker\"]\nphase = 3",
+        ),
+        "only in phase 1",
+    );
+}
+
+#[test]
+fn join_env_and_renewal_helpers_start_after_the_join() {
+    refused(
+        &with("renews = \"felixd\"", "renews = \"felixd\"\n").replacen(
+            "name = \"renew-felixd\"\nroles = [\"core\", \"storage\", \"worker\"]\nphase = 3",
+            "name = \"renew-felixd\"\nroles = [\"core\", \"storage\", \"worker\"]\nphase = 1",
+            1,
+        ),
+        "renews a certificate the join writes, so its phase",
+    );
+    refused(
+        &with(
+            "roles = [\"core\", \"storage\", \"worker\"]\nphase = 5",
+            "roles = [\"core\", \"storage\", \"worker\"]\nphase = 2",
+        ),
+        "takes values from the join",
+    );
+}
+
+#[test]
+fn mounts_cannot_sit_above_under_or_over_protected_paths() {
+    for target in [
+        "/sys/fs",
+        "/usr/lib/ninelives",
+        "/proc/x",
+        "/dev/shm",
+        "/",
+        "/var/lib",
+        "/var/lib/ninelives/x",
+    ] {
+        refused(
+            &with("target = \"/tmp\"", &format!("target = \"{target}\"")),
+            "what the init mounts itself",
+        );
+    }
+    refused(
+        &with(
+            "data_mount = \"/var/lib/ninelives\"",
+            "data_mount = \"/proc/x\"",
+        ),
+        "machine.data_mount",
+    );
+    refused(
+        &with(
+            "data_mount = \"/var/lib/ninelives\"",
+            "data_mount = \"/usr/data\"",
+        ),
+        "machine.data_mount",
+    );
+}
+
+#[test]
+fn mounts_must_be_nosuid_and_nodev() {
+    refused(
+        &with("options = \"nosuid,nodev,", "options = \"nodev,"),
+        "must include `nosuid`",
+    );
+    refused(
+        &with("options = \"nosuid,nodev,", "options = \"nosuid,"),
+        "must include `nodev`",
+    );
+}
+
+#[test]
+fn glibcs_unsafe_variables_are_refused() {
+    for name in ["GCONV_PATH", "LOCPATH", "NLSPATH", "MALLOC_TRACE", "TMPDIR"] {
+        refused(&with("FELIX_CA_FILE = ", &format!("{name} = ")), name);
+        refused(&with("\"FELIX_BROKERS\", ", &format!("\"{name}\", ")), name);
+    }
+}
+
+#[test]
+fn the_inits_own_names_are_reserved() {
+    refused(
+        &with("name = \"time\"", "name = \"init\""),
+        "the init's own",
+    );
+}
+
+#[test]
+fn core_dumps_stay_off_and_memory_limits_are_ordered() {
+    refused(
+        &with(
+            "rlimits = { nofile = 65536 }",
+            "rlimits = { nofile = 65536, core = 1 }",
+        ),
+        "`rlimits.core` must be 0",
+    );
+    refused(
+        &with(
+            "memory_low = \"0\", memory_max = \"2G\"",
+            "memory_low = \"4G\", memory_max = \"2G\"",
+        ),
+        "memory_min <= memory_low <= memory_max",
+    );
+}
+
+#[test]
+fn two_services_cannot_share_a_state_dir() {
+    let text = with("state_dir = \"felixd\"", "state_dir = \"time\"");
+    refused(&text, "`state_dir` `time` is used by another service");
 }

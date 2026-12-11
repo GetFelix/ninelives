@@ -114,25 +114,32 @@ What it checks, beyond the shape (unknown keys at every level, types, a
 - `version` is 1, and `init_uid` and `init_gid` equal the uid and gid the
   privilege drop uses (900).
 - Paths are absolute with no empty, `.` or `..` component; no Landlock write
-  rule is at or under `/proc`; Landlock devices are under `/dev`.
-- No service uid or gid is 0, the init's, or another service's, except a
-  renewal helper's (`renews`), which must be its service's, on the same
+  rule is at, under or above `/proc`; Landlock devices are under `/dev`.
+- No service uid or gid is 0, the init's, above 65533, or another
+  service's, except a renewal helper's (`renews`), which must be its service's, on the same
   roles, with a Landlock write list of exactly that service's credential
-  directory.
+  directory. A renewal helper and its service are long-running, and neither
+  is the join.
 - `env` and `join_env` are disjoint, hold variable names only, never `LD_*`
-  or `GLIBC_TUNABLES`, and `join_env` is refused on a service that holds a
+  or another variable glibc drops for setuid programs, and `join_env` is refused on a service that holds a
   capability.
-- Only `firewall`, `time` and `network` hold capabilities, and only those
-  init.md's "What each service keeps" gives them.
+- Only `firewall` (`once`, phase 0), `time` and `network` (phase 1) hold
+  capabilities, and only those init.md's "What each service keeps" gives
+  them. Service names `init`, `system`, `felix`, `launcher` and `run` are
+  reserved.
 - Phase 0 holds only `once` services; every `once` service has a
   `run_timeout_s` and no long-running one does; phases are 0 to 9.
 - There is at most one `first_boot` service (the join), it is `once` and runs
-  on every role, and every role-gated service runs in a later phase (I24).
+  on every role, and every service that needs it (role-gated, `join_env`, or
+  a renewal helper) runs in a later phase (I24).
 - `oom_score_adj` -1000 is refused; cgroup weights are 1 to 10000;
-  `pids_max` is at least 1; sizes are bytes or K, M, G, T; a `state_dir`
-  comes with a `quota`.
-- `[[mount]]` targets are not `/`, an early mount or the data partition, and
-  appear once.
+  `pids_max` is at least 1; sizes are bytes or K, M, G, T; `memory_min`,
+  `memory_low`, `memory_max` are in order; `rlimits.core` is 0; a `state_dir`
+  comes with a `quota`, belongs to one service, and is not the init's or the
+  join's.
+- `[[mount]]` targets and the data mount are not at, under or above `/dev`,
+  `/proc`, `/sys`, `/run`, `/usr`, `/etc` or each other, appear once, and
+  mount with `nosuid` and `nodev`.
 
 Not yet: comparing the uids and gids with `images/users.toml`
 ([image.md](../docs/components/image.md), "Checks"), and the image job

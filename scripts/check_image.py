@@ -291,6 +291,21 @@ def check_faketime(entries):
             if posixpath.basename(e.path).startswith("libfaketime") or "ninelives-faketime" in e.path]
 
 
+# A kernel module by name, compressed or not, and the directories kmod and the
+# kernel's own install put modules in.
+MODULE_NAME = re.compile(r"\.ko(\.(xz|zst|gz))?$")
+MODULE_DIRS = ("/lib/modules/", "/usr/lib/modules/")
+
+
+def check_modules(entries):
+    """Decision 0001 and S2: the kernel is built without module support and
+    every driver is built in, so the root holds no module at all, not even one
+    of the pinned kernel's own. A compressed module is not ELF, so the
+    executable and ELF checks would not see it."""
+    return [f"kernel module: {e.path} is in the sealed root" for e in entries
+            if e.kind != "dir" and (MODULE_NAME.search(e.path) or e.path.startswith(MODULE_DIRS))]
+
+
 def check_secrets(entries):
     out = []
     for e in entries:
@@ -616,6 +631,7 @@ def main() -> int:
         errors += check_special(entries, links) + check_users(entries, users)
         errors += check_executables(entries, execs) + check_elf(entries) + check_needed(entries, execs) + check_needed_resolve(entries)
         errors += check_packages(stage, keep, removals, lock) + check_origins(entries, origins) + check_faketime(entries) + check_secrets(entries)
+        errors += check_modules(entries)
         files = [{"path": e.path, "type": e.kind, "mode": e.mode, "uid": e.uid, "gid": e.gid, "size": e.size,
                   **({"sha256": e.sha256()} if e.kind == "file" else {}), **({"link": e.link} if e.link else {})}
                  for e in entries]

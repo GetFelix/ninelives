@@ -35,6 +35,8 @@ unset = [
   "CONFIG_UTS_NS",
   "CONFIG_TIME_NS",
   "CONFIG_USERFAULTFD",
+  # Also: the seccomp deny errno, EKEYREJECTED, is unambiguous only while
+  # the keys code is out (docs/components/init.md, "The config").
   "CONFIG_KEYS",
   "CONFIG_SYSVIPC",
   "CONFIG_POSIX_MQUEUE",

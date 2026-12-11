@@ -214,6 +214,23 @@ What each part is for:
   The image build checks every filter for
   these rules, and checks every profile against a syscall trace recorded
   from the qemu boot, failing on a traced call the profile does not allow.
+
+  Decided ([#85](https://github.com/GetFelix/ninelives/issues/85)): every
+  filter the image loads, PID 1's, each launcher's and each service's,
+  denies with `SECCOMP_RET_ERRNO` and `EKEYREJECTED` (129 on x86_64 and
+  aarch64), never `ENOSYS`, `EPERM` or a kill. Only the kernel's keys code
+  returns that errno, and it is compiled out (`CONFIG_KEYS=n`), so a trace
+  or a console line can tell a seccomp denial from an option compiled out
+  (`ENOSYS`) or a permission check (`EPERM`). The image build fails on a
+  filter whose default action is anything else. Not a kill, because a kill
+  ends a traced run at the first denied call, so one trace shows one gap
+  instead of all of them, and PID 1 killed by its own filter would panic
+  the kernel. The cost: a library that falls back to an older
+  call on `ENOSYS`, as glibc does from `clone3` to `clone`, no longer falls
+  back, so a profile allows the call the program actually makes, which the
+  trace shows. A filter a program loads for itself, such as chronyd's, keeps
+  its own action. If `CONFIG_KEYS` is ever turned on (M3, S16's sealed key),
+  this errno is chosen again.
 - `oom_score_adj` is the service's OOM score, 0 unless set. `init check`
   refuses -1000.
 - `landlock` lists exactly what the program needs. Every path not listed,

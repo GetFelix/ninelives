@@ -1,4 +1,5 @@
-//! The real `Os`: signalfd, waitid, the sync worker and reboot(2).
+//! The real `Os`: signalfd, the power button, waitid, the sync worker and
+//! reboot(2).
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -18,14 +19,20 @@ use crate::machine::{Event, StopKind};
 use crate::privilege::{self, linux::Raised};
 use crate::record::{MachineState, Record};
 use crate::signals::{self, SIGINFO_SIZE};
+use crate::{power, sys};
 
 /// How many signalfd reads one wakeup may do, so a flood of signals cannot
 /// keep the loop from its deadlines.
 const MAX_SIGNAL_READS: usize = 16;
+/// The same bound for each power button. One press is a handful of records.
+const MAX_BUTTON_READS: usize = 4;
+/// `struct input_event` records per button read.
+const BUTTON_RECORDS: usize = 16;
 
 pub(crate) struct LinuxOs {
     console: Console,
     signals: Option<OwnedFd>,
+    buttons: Vec<OwnedFd>,
     worker: Option<Worker>,
 }
 
@@ -41,7 +48,11 @@ impl LinuxOs {
     /// Must be called after every signal is blocked: the worker inherits the
     /// mask, and a thread without it would take signals meant for the
     /// signalfd.
-    pub(crate) fn new(mut console: Console, signals: Option<OwnedFd>) -> LinuxOs {
+    pub(crate) fn new(
+        mut console: Console,
+        signals: Option<OwnedFd>,
+        buttons: Vec<OwnedFd>,
+    ) -> LinuxOs {
         let worker = match Worker::start() {
             Ok(w) => Some(w),
             Err(e) => {
@@ -56,8 +67,31 @@ impl LinuxOs {
         LinuxOs {
             console,
             signals,
+            buttons,
             worker,
         }
+    }
+
+    /// Reads one ready power button. `Err` means the device is gone or
+    /// broken and must leave the poll set, or the loop would spin on it.
+    fn read_button(fd: &OwnedFd) -> Result<usize, Errno> {
+        let mut buf = [0u8; sys::INPUT_EVENT_SIZE * BUTTON_RECORDS];
+        let mut presses = 0usize;
+        for _ in 0..MAX_BUTTON_READS {
+            match read(fd, &mut buf) {
+                Ok(0) => return Err(Errno::NODEV),
+                Ok(n) => {
+                    let got = buf.get(..n).unwrap_or(&[]);
+                    presses = presses.saturating_add(power::presses(got, sys::INPUT_EVENT_SIZE));
+                    if n < buf.len() {
+                        break;
+                    }
+                }
+                Err(Errno::AGAIN | Errno::INTR) => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(presses)
     }
 
     fn read_signals(&self, fd: &OwnedFd, events: &mut Vec<Event>) {
@@ -72,6 +106,47 @@ impl LinuxOs {
             if n < buf.len() {
                 return;
             }
+        }
+    }
+}
+
+impl LinuxOs {
+    /// `ready` holds the buttons' poll results, in `self.buttons` order.
+    fn read_buttons(&mut self, ready: impl Iterator<Item = PollFlags>, events: &mut Vec<Event>) {
+        let mut pressed = false;
+        let mut gone = Vec::new();
+        for (fd, revents) in self.buttons.iter().zip(ready) {
+            if revents.is_empty() {
+                gone.push(None);
+                continue;
+            }
+            let result = if revents.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+                && !revents.contains(PollFlags::IN)
+            {
+                Err(Errno::NODEV)
+            } else {
+                Self::read_button(fd)
+            };
+            match result {
+                Ok(n) => {
+                    pressed |= n > 0;
+                    gone.push(None);
+                }
+                Err(e) => gone.push(Some(e)),
+            }
+        }
+        // Drop the devices that failed, each reported once.
+        let mut keep = gone.iter();
+        self.buttons.retain(|_| match keep.next() {
+            Some(Some(e)) => {
+                events.push(Event::PowerButtonLost(e.raw_os_error()));
+                false
+            }
+            _ => true,
+        });
+        // Several presses in one wakeup ask for the same thing once.
+        if pressed {
+            events.push(Event::PowerButton);
         }
     }
 }
@@ -102,12 +177,15 @@ impl Os for LinuxOs {
     fn wait(&mut self, deadline: Option<Duration>, events: &mut Vec<Event>) {
         let timeout = deadline.map(|d| clock::to_timespec(d.saturating_sub(self.now())));
         let done = self.worker.as_ref().map(|w| Arc::clone(&w.done));
-        let mut fds = Vec::with_capacity(2);
+        let mut fds = Vec::with_capacity(self.buttons.len().saturating_add(2));
         if let Some(fd) = &self.signals {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
         if let Some(fd) = &done {
             fds.push(PollFd::new(&**fd, PollFlags::IN));
+        }
+        for fd in &self.buttons {
+            fds.push(PollFd::new(fd, PollFlags::IN));
         }
         if poll(&mut fds, timeout.as_ref()).is_err() {
             // Only ENOMEM is possible with signals blocked. Back off so the
@@ -115,22 +193,23 @@ impl Os for LinuxOs {
             let _ = rustix::thread::nanosleep(&clock::to_timespec(Duration::from_millis(100)));
             return;
         }
-        let ready: Vec<bool> = fds.iter().map(|p| !p.revents().is_empty()).collect();
+        let ready: Vec<PollFlags> = fds.iter().map(PollFd::revents).collect();
         drop(fds);
         let mut ready = ready.into_iter();
         if let Some(fd) = &self.signals
-            && ready.next() == Some(true)
+            && ready.next().is_some_and(|r| !r.is_empty())
         {
             self.read_signals(fd, events);
         }
         if let Some(fd) = &done
-            && ready.next() == Some(true)
+            && ready.next().is_some_and(|r| !r.is_empty())
         {
             let mut count = [0u8; 8];
             if read(&**fd, &mut count).is_ok() {
                 events.push(Event::SyncDone);
             }
         }
+        self.read_buttons(ready, events);
     }
 
     fn reap(&mut self) -> u64 {

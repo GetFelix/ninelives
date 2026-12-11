@@ -127,9 +127,16 @@ otherwise (900 s). The `.raw` is the virtio disk.
   failed root mount or an oops fails the case, as does the ready line. Without
   `panic_on_corruption` the kernel would return `EIO` and panic on the mount
   instead, which this does not accept.
+- **Power button.** A fourth boot waits for the ready line, then presses the
+  platform's power button through qemu's QMP socket (`system_powerdown`). The
+  init must have reported the button found at boot (`"step":"power button"`,
+  `"result":"watching"`), record the press as a stop with `poweroff`, reach
+  its final `reboot` record with `poweroff`, and qemu must exit within 90 s
+  (the init's sync bound is 30 s). The `stopping` records after the press are
+  expected; any other state after `up` still fails the case.
 
 The serial logs and the verdicts are uploaded as `boot-serial-logs` on every
-outcome. `tools/boot.sh` runs the same three boots on a Linux host with docker
+outcome. `tools/boot.sh` runs the same four boots on a Linux host with docker
 or podman. qemu and the firmware are the `boot` set of `images/debian.lock`:
 fetched, hash-checked and installed by the same mechanism as the build tools,
 never from the runner's apt. The firmware is Debian's `ovmf`, the 4 MiB

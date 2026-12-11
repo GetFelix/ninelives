@@ -596,6 +596,18 @@ exists for a development image's unprivileged shell. Input events are read
 as fixed-size `struct input_event` records and only `EV_KEY`, `KEY_POWER`,
 value 1 counts.
 
+Decided in the first slice of the button ([#86](https://github.com/GetFelix/ninelives/issues/86)):
+the init watches at most 8 input devices, opened in name order, read-only,
+non-blocking and close-on-exec, and only from a mounted `/dev`. It reads the
+devices present at boot and does not watch for new ones, because the ACPI
+button exists before PID 1 starts. Opening the button can fail without
+stopping boot, since a missing button costs a hard power cut on stop, not a
+broken machine; the boot record says `watching`, `none found` or the errno.
+A device that errors or hangs up later leaves the poll set, so the loop
+cannot spin on it, and is recorded once as `device lost`. A record's size
+comes from the target's `struct input_event`, and its fields are read from
+its end, so the parser is the same with a 32-bit or 64-bit `time_t`.
+
 The power button is part of handling a stop request (0002 item 5): it is how
 qemu's `system_powerdown` and every cloud's stop reach a guest, and without
 it every cloud stop in the M2 runs would be a hard power cut.

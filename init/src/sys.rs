@@ -7,10 +7,10 @@
 
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::ptr;
 
-use crate::signals;
+use crate::{power, signals};
 
 // The signal table uses Linux's generic numbers and signalfd's fixed record
 // size. Fail the build on a target where libc disagrees.
@@ -20,7 +20,30 @@ const _: () = {
     assert!(libc::SIGTERM == signals::SIGTERM as libc::c_int);
     assert!(libc::SIGCHLD == signals::SIGCHLD as libc::c_int);
     assert!(size_of::<libc::signalfd_siginfo>() == signals::SIGINFO_SIZE);
+    assert!(power::KEY_BITS_LEN == 96);
 };
+
+/// `size_of::<struct input_event>()` on the target: 24 bytes with a 64-bit
+/// `time_t`. The power button's parser reads records of this size.
+pub(crate) const INPUT_EVENT_SIZE: usize = size_of::<libc::input_event>();
+
+/// `EVIOCGBIT(EV_KEY, 96)`: `_IOC(_IOC_READ, 'E', 0x20 + EV_KEY, 96)` in the
+/// generic ioctl encoding x86_64 and aarch64 share: direction 2 in bits 30
+/// and 31, size 0x60 in bits 16 to 29, type 0x45 in bits 8 to 15, number 0x21.
+const EVIOCGBIT_KEY: libc::Ioctl = 0x8060_4521;
+
+/// The `EV_KEY` bitmap of an input device: which keys it can report.
+pub(crate) fn key_bits(fd: impl AsFd) -> io::Result<[u8; power::KEY_BITS_LEN]> {
+    let mut bits = [0u8; power::KEY_BITS_LEN];
+    // SAFETY: EVIOCGBIT writes at most the size encoded in the request, 96
+    // bytes, to the pointer, which points to a writable array of that size.
+    // The descriptor is borrowed for the call.
+    let rc = unsafe { libc::ioctl(fd.as_fd().as_raw_fd(), EVIOCGBIT_KEY, bits.as_mut_ptr()) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(bits)
+}
 
 /// The program's entry point, called by the C runtime.
 ///

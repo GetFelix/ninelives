@@ -13,6 +13,9 @@ pub(crate) trait BootOps {
     fn read_boot_id(&mut self);
     fn lock_proc_sys(&mut self) -> Result<(), i32>;
     fn ctrl_alt_del_off(&mut self) -> Result<(), i32>;
+    /// Opens each input device that reports `KEY_POWER`, up to
+    /// `power::MAX_DEVICES`, and keeps them for the loop. Returns how many.
+    fn open_power_buttons(&mut self) -> Result<usize, i32>;
     fn record(&mut self, record: &Record);
 }
 
@@ -21,6 +24,7 @@ pub(crate) trait BootOps {
 pub(crate) fn run(ops: &mut impl BootOps) -> Option<Failure> {
     let mut emergency = None;
     let mut proc_mounted = false;
+    let mut dev_mounted = false;
     // Step 1, failing closed: the first failure ends the mounts.
     for m in &mounts::EARLY {
         let mounted = ops.mount(m);
@@ -28,6 +32,9 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Option<Failure> {
             // Even without /dev, fd 1 may be a console the kernel opened, and
             // a failure has to be reported somewhere.
             ops.open_console();
+        }
+        if m.target == "/dev" {
+            dev_mounted = mounted.is_ok();
         }
         if let Err(errno) = mounted {
             emergency = Some(Failure {
@@ -67,8 +74,26 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Option<Failure> {
             ..Record::new(MachineState::Booting)
         });
     }
-    // TODO(#48): the rest of step 7 (host name, loopback, rlimits), step 8
-    // (watchdog, /dev/kmsg reader, power button: #86) and steps 9 and 10.
+    // Step 8, the power button (#86). Without it every platform stop is a
+    // power cut, which loses less than refusing to boot would, so a failure
+    // is recorded and boot goes on. Opened here because the device nodes
+    // are root's and PID 1 cannot open them after the drop, and only from a
+    // mounted /dev: the root itself has no device nodes.
+    if dev_mounted {
+        let result = match ops.open_power_buttons() {
+            Ok(0) => Ok("none found"),
+            Ok(_) => Ok("watching"),
+            Err(errno) => Err(errno),
+        };
+        ops.record(&Record {
+            step: Some("power button"),
+            result: result.ok(),
+            error: result.err(),
+            ..Record::new(MachineState::Booting)
+        });
+    }
+    // TODO(#48): the rest of step 7 (host name, loopback, rlimits), the rest
+    // of step 8 (watchdog, /dev/kmsg reader) and steps 9 and 10.
     // Step 11, the privilege drop, is `privilege::drop_root`, which `boot::run`
     // calls next.
     emergency

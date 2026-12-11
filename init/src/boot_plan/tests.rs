@@ -7,15 +7,28 @@ enum Call {
     ReadBootId,
     LockProcSys,
     CtrlAltDelOff,
+    OpenPowerButtons,
     Record(Record),
 }
 
-#[derive(Default)]
 struct Fake {
     calls: Vec<Call>,
     fail_mount: Option<&'static str>,
     fail_lock: bool,
     fail_cad: bool,
+    buttons: Result<usize, i32>,
+}
+
+impl Default for Fake {
+    fn default() -> Fake {
+        Fake {
+            calls: Vec::new(),
+            fail_mount: None,
+            fail_lock: false,
+            fail_cad: false,
+            buttons: Ok(1),
+        }
+    }
 }
 
 impl BootOps for Fake {
@@ -40,6 +53,10 @@ impl BootOps for Fake {
     fn ctrl_alt_del_off(&mut self) -> Result<(), i32> {
         self.calls.push(Call::CtrlAltDelOff);
         if self.fail_cad { Err(22) } else { Ok(()) }
+    }
+    fn open_power_buttons(&mut self) -> Result<usize, i32> {
+        self.calls.push(Call::OpenPowerButtons);
+        self.buttons
     }
     fn record(&mut self, record: &Record) {
         self.calls.push(Call::Record(*record));
@@ -71,8 +88,46 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::Mount("/tmp"),
             Call::LockProcSys,
             Call::CtrlAltDelOff,
+            Call::OpenPowerButtons,
+            Call::Record(button_record(Ok("watching"))),
         ]
     );
+}
+
+fn button_record(result: Result<&'static str, i32>) -> Record {
+    Record {
+        step: Some("power button"),
+        result: result.ok(),
+        error: result.err(),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+#[test]
+fn the_power_button_is_recorded_and_never_stops_boot() {
+    for (buttons, record) in [
+        (Ok(0), button_record(Ok("none found"))),
+        (Ok(2), button_record(Ok("watching"))),
+        (Err(13), button_record(Err(13))),
+    ] {
+        let mut fake = Fake {
+            buttons,
+            ..Fake::default()
+        };
+        assert_eq!(run(&mut fake), None, "{buttons:?}");
+        assert_eq!(fake.calls.last(), Some(&Call::Record(record)));
+    }
+}
+
+#[test]
+fn the_power_button_is_watched_in_an_emergency_too() {
+    // An emergency machine still answers a stop, so the button is opened.
+    let mut fake = Fake {
+        fail_mount: Some("/sys"),
+        ..Fake::default()
+    };
+    assert!(run(&mut fake).is_some());
+    assert!(fake.calls.contains(&Call::OpenPowerButtons));
 }
 
 #[test]
@@ -180,4 +235,14 @@ fn a_failed_ctrl_alt_del_off_is_recorded_and_not_an_emergency() {
         c,
         Call::Record(r) if r.step == Some("ctrl-alt-del off") && r.error == Some(22)
     )));
+}
+
+#[test]
+fn without_dev_no_power_button_is_opened() {
+    let mut fake = Fake {
+        fail_mount: Some("/dev"),
+        ..Fake::default()
+    };
+    run(&mut fake);
+    assert!(!fake.calls.contains(&Call::OpenPowerButtons));
 }

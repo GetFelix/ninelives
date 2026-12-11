@@ -13,6 +13,7 @@ use crate::boot_plan::{self, BootOps};
 use crate::console::{self, Console};
 use crate::machine::{BootOutcome, Failure};
 use crate::mounts::{self, Flags, Mount};
+use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
 use crate::record::{self, MachineState, Record};
 use crate::sys;
@@ -20,6 +21,8 @@ use crate::sys;
 pub(crate) struct Booted {
     pub(crate) console: Console,
     pub(crate) signals: Option<OwnedFd>,
+    /// Input devices that report `KEY_POWER`, read by the loop.
+    pub(crate) buttons: Vec<OwnedFd>,
     pub(crate) outcome: BootOutcome,
 }
 
@@ -30,6 +33,7 @@ pub(crate) fn run() -> Booted {
 
     let mut ops = Linux {
         console: Console::absent(),
+        buttons: Vec::new(),
     };
     let emergency = boot_plan::run(&mut ops);
 
@@ -60,12 +64,14 @@ pub(crate) fn run() -> Booted {
     Booted {
         console: ops.console,
         signals,
+        buttons: ops.buttons,
         outcome,
     }
 }
 
 struct Linux {
     console: Console,
+    buttons: Vec<OwnedFd>,
 }
 
 impl BootOps for Linux {
@@ -100,10 +106,54 @@ impl BootOps for Linux {
         reboot(RebootCommand::CadOff).map_err(|e| e.raw_os_error())
     }
 
+    fn open_power_buttons(&mut self) -> Result<usize, i32> {
+        self.buttons = power_buttons()?;
+        Ok(self.buttons.len())
+    }
+
     fn record(&mut self, record: &Record) {
         self.console.write(record);
     }
 }
+
+/// Each `/dev/input/event*` that reports `KEY_POWER`, in name order, up to
+/// `power::MAX_DEVICES`. Opened read-only, non-blocking and close-on-exec,
+/// so no child inherits one. A machine with no input devices has no
+/// `/dev/input`, which is not an error; a device that cannot be opened or
+/// asked is skipped, since it is most likely not the button.
+fn power_buttons() -> Result<Vec<OwnedFd>, i32> {
+    let entries = match std::fs::read_dir(INPUT_DIR) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.raw_os_error().unwrap_or(0)),
+    };
+    let mut names: Vec<_> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .filter(|name| name.as_encoded_bytes().starts_with(b"event"))
+        .collect();
+    names.sort();
+    let mut buttons = Vec::new();
+    for name in names {
+        if buttons.len() >= power::MAX_DEVICES {
+            break;
+        }
+        let path = std::path::Path::new(INPUT_DIR).join(name);
+        let Ok(fd) = open(
+            &path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        ) else {
+            continue;
+        };
+        if sys::key_bits(&fd).is_ok_and(|bits| power::reports_key_power(&bits)) {
+            buttons.push(fd);
+        }
+    }
+    Ok(buttons)
+}
+
+const INPUT_DIR: &str = "/dev/input";
 
 fn mount_flags(f: Flags) -> MountFlags {
     let mut flags = MountFlags::empty();

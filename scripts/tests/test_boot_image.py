@@ -44,6 +44,19 @@ VERITY_EIO = "\n".join([
 ])
 
 
+def rec(machine: str, **fields) -> str:
+    import json
+    body = {"v": 1, "boot": "0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10", "mono_ms": 2000, "machine": machine, **fields}
+    return "ninelives-init " + json.dumps(body, separators=(",", ":"))
+
+
+BUTTON_FOUND = rec("booting", step="power button", result="watching")
+PRESSED = rec("stopping", step="power button", action="poweroff")
+SYNCED = rec("stopping", step="sync", result="done")
+POWERED_OFF = rec("stopping", step="reboot", action="poweroff", orphans_reaped=0)
+POWERDOWN = "\n".join([HEALTHY, BUTTON_FOUND, DROP, READY, PRESSED, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down"])
+
+
 class Verdicts(unittest.TestCase):
     def test_ready_line_after_a_clean_boot_passes(self):
         self.assertEqual(bi.verdict(HEALTHY + "\r\n" + DROP + "\r\n" + READY + "\r\n", "ready"), [])
@@ -218,19 +231,77 @@ class Flip(unittest.TestCase):
 
 
 FAKE = """#!/usr/bin/env python3
-import sys, time
+import json, socket, sys, time
 args = sys.argv[1:]
 log = args[args.index("-serial") + 1][len("file:"):]
 script = open(__file__ + ".script").read().split("\\n")
+server = None
+if "-qmp" in args:
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(args[args.index("-qmp") + 1][len("unix:"):].split(",")[0])
+    server.listen(1)
+
+def await_powerdown():
+    # A minimal QMP: greeting, capabilities, then system_powerdown.
+    conn, _ = server.accept()
+    f = conn.makefile("rwb")
+    f.write(b'{"QMP": {"version": {}, "capabilities": []}}\\n'); f.flush()
+    while True:
+        cmd = json.loads(f.readline())["execute"]
+        if cmd == "qmp_capabilities":
+            f.write(b'{"return": {}}\\n')
+        else:
+            f.write(b'{"event": "POWERDOWN"}\\n{"return": {}}\\n'); f.flush()
+            return
+        f.flush()
+
 with open(log, "w") as f:
     for l in script:
         if l.startswith("sleep "):
             time.sleep(float(l.split()[1]))
         elif l == "exit":
             sys.exit(0)
+        elif l == "await powerdown":
+            await_powerdown()
         else:
             f.write(l + "\\r\\n"); f.flush()
 """
+
+
+class PowerdownVerdicts(unittest.TestCase):
+    def test_the_power_buttons_ordered_shutdown_passes(self):
+        self.assertEqual(bi.verdict(POWERDOWN, "powerdown"), [])
+
+    def test_a_button_not_found_at_boot_fails(self):
+        for at_boot in (rec("booting", step="power button", result="none found"),
+                        rec("booting", step="power button", error=13), ""):
+            log = POWERDOWN.replace(BUTTON_FOUND, at_boot)
+            self.assertTrue(any("power button" in e for e in bi.verdict(log, "powerdown")), at_boot)
+
+    def test_no_stop_from_the_button_fails(self):
+        errors = bi.verdict(POWERDOWN.replace(PRESSED + "\n", ""), "powerdown")
+        self.assertTrue(any("no stop record from the power button" in e for e in errors), errors)
+
+    def test_a_reboot_instead_of_power_off_fails(self):
+        log = POWERDOWN.replace(POWERED_OFF, rec("stopping", step="reboot", action="reboot"))
+        self.assertTrue(any("not poweroff" in e for e in bi.verdict(log, "powerdown")))
+
+    def test_a_shutdown_that_never_reaches_reboot_fails(self):
+        errors = bi.verdict(POWERDOWN.replace(POWERED_OFF + "\n", ""), "powerdown")
+        self.assertTrue(any("no final reboot record" in e for e in errors), errors)
+
+    def test_stopping_records_fail_a_plain_boot_but_not_this_one(self):
+        self.assertTrue(any("init state" in e for e in bi.verdict(POWERDOWN, "ready")))
+
+    def test_an_emergency_after_up_still_fails(self):
+        log = POWERDOWN.replace(PRESSED, rec("emergency", step="mount /tmp", error=5) + "\n" + PRESSED)
+        self.assertTrue(any("init state" in e for e in bi.verdict(log, "powerdown")))
+
+    def test_the_qmp_socket_is_only_on_the_powerdown_command(self):
+        args = ("qemu", "tcg", pathlib.Path("i.raw"), pathlib.Path("c"), pathlib.Path("v"), pathlib.Path("l"), True)
+        self.assertNotIn("-qmp", bi.qemu_command(*args))
+        cmd = bi.qemu_command(*args, qmp=pathlib.Path("/w/qmp.sock"))
+        self.assertEqual(cmd[cmd.index("-qmp") + 1], "unix:/w/qmp.sock,server=on,wait=off")
 
 
 class Run(unittest.TestCase):
@@ -301,6 +372,28 @@ class Run(unittest.TestCase):
             code, out, _ = self.run_boot([*VERITY_PANIC.split("\n"), "sleep 30"], "--corrupt", "hash")
         self.assertEqual(code, 1)
         self.assertIn("did not reboot", out)
+
+    def test_powerdown_passes_when_the_button_powers_the_vm_off(self):
+        after = [PRESSED, SYNCED, POWERED_OFF, "exit"]
+        code, out, log = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, READY, "await powerdown", *after], "--powerdown")
+        self.assertEqual(code, 0, out)
+        self.assertIn(POWERED_OFF, log)
+
+    def test_powerdown_fails_if_the_vm_keeps_running(self):
+        with mock.patch.object(bi, "POWERDOWN_WAIT", 1):
+            code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, READY, "await powerdown", "sleep 30"],
+                                         "--powerdown")
+        self.assertEqual(code, 1)
+        self.assertIn("did not power off", out)
+
+    def test_powerdown_fails_if_the_init_never_comes_up(self):
+        code, out, _ = self.run_boot(["sleep 30"], "--powerdown", timeout="1")
+        self.assertEqual(code, 1)
+        self.assertIn("no answer within", out)
+
+    def test_powerdown_and_corrupt_cannot_be_combined(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.run_boot(["sleep 30"], "--powerdown", "--corrupt", "root")
 
     def test_corrupted_boot_fails_if_the_init_comes_up(self):
         code, out, _ = self.run_boot([*HEALTHY.split("\n"), READY, "sleep 30"], "--corrupt", "root")

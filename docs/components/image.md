@@ -14,8 +14,7 @@ rollback, updates), cloud images (M5) and the first published image say so
 where they appear, and a part of M0's scope that the slice does not do yet
 carries a *Not built yet* note with its issue. Signing and
 secure boot [#9](https://github.com/GetFelix/ninelives/issues/9), cloud
-images [#13](https://github.com/GetFelix/ninelives/issues/13), component
-bumps [#52](https://github.com/GetFelix/ninelives/issues/52) and pinning the
+images [#13](https://github.com/GetFelix/ninelives/issues/13) and pinning the
 pipeline [#65](https://github.com/GetFelix/ninelives/issues/65).
 
 The build is one of the main ways into a cluster: whatever it ships runs on
@@ -939,7 +938,7 @@ The release workflow fails if any of the S12 outputs is missing.
 
 ### How a bump flows through review
 
-*Not built yet:* the bump jobs and CI's diff comments ([#52](https://github.com/GetFelix/ninelives/issues/52), [#57](https://github.com/GetFelix/ninelives/issues/57)). Today a bump is a hand-edited pin file, `scripts/image_lock.py generate` for the lock, and the pin-only check is [#101](https://github.com/GetFelix/ninelives/issues/101).
+The component bump job is [`.github/workflows/bump.yml`](../../.github/workflows/bump.yml) with [`scripts/bump_component.py`](../../scripts/bump_component.py) (#52). It is started by hand with a component and a version, or by a `repository_dispatch` of type `component-release` from an upstream release workflow, and opens a draft pull request on `bump/<name>-<version>`. A pull request opened with the workflow's own token does not start CI, so until the `NL_BUMP_TOKEN` secret is set, someone pushes to the branch or closes and reopens the pull request to run it. *Not built yet:* the rebuild from the tag (S23, [#67](https://github.com/GetFelix/ninelives/issues/67)), the snapshot and kernel bump jobs and CI's diff comments ([#57](https://github.com/GetFelix/ninelives/issues/57)). Today those bumps are a hand-edited pin file, `scripts/image_lock.py generate` for the lock, and the pin-only check is [#101](https://github.com/GetFelix/ninelives/issues/101).
 
 Every pin moves the same way: a pull request that changes only pin files
 (`images/components.toml`, `images/debian.lock`, `images/tools.toml`,

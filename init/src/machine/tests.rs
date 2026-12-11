@@ -314,3 +314,63 @@ fn a_sync_with_no_thread_is_recorded_and_the_machine_goes_down() {
     assert_eq!(recs[0].error, Some(11));
     assert_eq!(reboots(&actions), vec![StopKind::PowerOff]);
 }
+
+#[test]
+fn the_power_button_powers_off_like_sigusr2() {
+    for mut m in [up(), Machine::start(BootOutcome::Emergency(FAILURE), T0).0] {
+        let actions = m.handle(T0, Event::PowerButton);
+        assert_eq!(
+            actions,
+            vec![
+                Action::Record(Record {
+                    step: Some("power button"),
+                    action: Some("poweroff"),
+                    ..Record::new(MachineState::Stopping)
+                }),
+                Action::StartSync,
+            ]
+        );
+        let actions = m.handle(secs(1), Event::SyncDone);
+        assert_eq!(reboots(&actions), vec![StopKind::PowerOff]);
+    }
+}
+
+#[test]
+fn the_power_button_during_a_reboot_turns_it_into_power_off() {
+    let mut m = up();
+    m.handle(T0, Event::Signal(SIGTERM));
+    let actions = m.handle(T0, Event::PowerButton);
+    let rec = records(&actions)[0];
+    assert_eq!(rec.step, Some("power button"));
+    assert_eq!(rec.action, Some("poweroff"));
+    assert!(!actions.contains(&Action::StartSync), "no second sync");
+    assert_eq!(
+        reboots(&m.handle(secs(1), Event::SyncDone)),
+        vec![StopKind::PowerOff]
+    );
+    // Pressed again while rebooting: recorded, still power off, nothing new.
+    let actions = m.handle(secs(2), Event::PowerButton);
+    assert_eq!(records(&actions)[0].action, Some("poweroff"));
+    assert!(reboots(&actions).is_empty());
+}
+
+#[test]
+fn a_lost_power_button_is_recorded_in_the_current_state() {
+    let mut m = up();
+    let actions = m.handle(T0, Event::PowerButtonLost(19));
+    assert_eq!(
+        actions,
+        vec![Action::Record(Record {
+            step: Some("power button"),
+            result: Some("device lost"),
+            error: Some(19),
+            ..Record::new(MachineState::Up)
+        })]
+    );
+    assert_eq!(m.state(), MachineState::Up);
+    let mut m = Machine::start(BootOutcome::Emergency(FAILURE), T0).0;
+    assert_eq!(
+        records(&m.handle(T0, Event::PowerButtonLost(19)))[0].machine,
+        MachineState::Emergency
+    );
+}

@@ -29,7 +29,14 @@ and the kernel starts it with `init=`. In order:
    after a later mount failed, so no later process can change a sysctl. A
    failure here is also `emergency`.
 5. Turns Ctrl-Alt-Del into `SIGINT` (`reboot(LINUX_REBOOT_CMD_CAD_OFF)`).
-6. Drops root ([Privilege](../docs/components/init.md#privilege)), in this
+6. Opens the power button: each `/dev/input/eventN`, in number order, that
+   is on the host bus (`EVIOCGID`) and whose `EVIOCGBIT(EV_KEY)` bitmap has
+   `KEY_POWER`, at most 8, read-only,
+   non-blocking and close-on-exec. It records `"step":"power button"` with
+   `watching`, `none found` or the errno. A failure does not stop boot: without
+   the button a platform stop is a power cut, which costs less than refusing
+   to boot. Skipped if `/dev` did not mount.
+7. Drops root ([Privilege](../docs/components/init.md#privilege)), in this
    order: securebits `NOROOT`, `NO_SETUID_FIXUP` and `NO_CAP_AMBIENT_RAISE`, each locked; the
    bounding set cut to `CAP_KILL` and `CAP_SYS_BOOT`; the ambient set
    emptied; `setgroups([])`, `setresgid` and `setresuid` to 900; `capset` with
@@ -38,14 +45,15 @@ and the kernel starts it with `init=`. In order:
    the drop record. Any failing step or any value the kernel does not
    confirm powers the machine off: nothing runs with a root PID 1. The drop
    happens in `emergency` too.
-7. Opens a signalfd, starts the worker thread (after the drop, so it
+8. Opens a signalfd, starts the worker thread (after the drop, so it
    inherits it), writes the ready line and enters the event loop.
 
 The loop reaps every exited child on `SIGCHLD` (I2), records and ignores
 signals it has no use for, and on a stop request runs the final steps of
 the ordered shutdown: `sync()` on the worker thread, bounded at 30 s, then
 `reboot(2)`. If no thread can run the sync, it is skipped and recorded
-rather than run unbounded on the loop. `SIGTERM` and `SIGINT` reboot, `SIGUSR2` powers off, and a
+rather than run unbounded on the loop. `SIGTERM` and `SIGINT` reboot, `SIGUSR2` and a
+`KEY_POWER` press (an `EV_KEY` event with value 1) power off, and a
 request during shutdown can only turn a reboot into a power-off. In
 `emergency` the machine runs nothing else, repeats the reason every 30 s,
 and still reaps and stops. If the signalfd cannot be set up, the loop could
@@ -92,7 +100,6 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | The data partition, its `syncfs` at shutdown, records on `$DATA` | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Directories, the cgroup tree, host name, loopback, rlimits (steps 5 to 7) | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Launchers, services, restart, phases, the ordered shutdown of services | [#48](https://github.com/GetFelix/ninelives/issues/48) |
-| The power button (`KEY_POWER`) | [#86](https://github.com/GetFelix/ninelives/issues/86) |
 | The watchdog, the `/dev/kmsg` reader, the request FIFO, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 
 ## Layout
@@ -102,10 +109,10 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | `machine` | The decision logic: a pure state machine from events to actions. |
 | `boot_plan` | The order of the boot steps and what a failure stops, over a `BootOps` trait. |
 | `event_loop` | The loop, over an `Os` trait so it runs against a fake in tests. |
-| `signals`, `mounts`, `record` | The signal table, the mount table, the record encoder and sink state. Pure. |
+| `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table, the record encoder and sink state. Pure. |
 | `privilege` | The drop's steps, order and the state the kernel must confirm; `privilege/linux.rs` makes the calls. |
 | `boot`, `host`, `console`, `clock` | Linux only: the boot system calls, the real `Os`, the console and panic hook. |
-| `sys` | Every `unsafe` in the crate: the C entry point, the signal mask, `signalfd` and the id reads. |
+| `sys` | Every `unsafe` in the crate: the C entry point, the signal mask, `signalfd`, the id reads and the `EVIOCGID` and `EVIOCGBIT` ioctls. |
 
 ## Dependencies
 

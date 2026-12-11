@@ -677,7 +677,7 @@ jobs:
       - name: Accelerator
         run: |
           if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
-      - name: Boot the image, then two corrupted copies
+      - name: Boot the image, two corrupted copies and the power button
         run: |
           tools/boot.sh --out "$RUNNER_TEMP/boot/out" \
             --image "$(ls "$RUNNER_TEMP"/boot/image/*-production-x86_64.raw)"
@@ -1092,7 +1092,7 @@ jobs:
       - name: Accelerator
         run: |
           if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
-      - name: Boot the image, then two corrupted copies
+      - name: Boot the image, two corrupted copies and the power button
         run: |
           tools/boot.sh --out "$RUNNER_TEMP/boot/out" \
             --image "$(ls "$RUNNER_TEMP"/boot/image/*-production-aarch64.raw)"

@@ -55,6 +55,10 @@ pub(crate) enum BootOutcome {
 pub(crate) enum Event {
     /// A signal read from the signalfd.
     Signal(u32),
+    /// A `KEY_POWER` press on a watched input device.
+    PowerButton,
+    /// A watched input device failed with this errno and is no longer read.
+    PowerButtonLost(i32),
     /// The number of children the last reap collected.
     Reaped(u64),
     /// The worker finished the shutdown sync.
@@ -121,7 +125,7 @@ impl Machine {
             }
             BootOutcome::PowerOff(failure) => {
                 actions.push(Action::Record(emergency_record(failure)));
-                machine.begin_stop(StopKind::PowerOff, None, now, &mut actions);
+                machine.begin_stop(StopKind::PowerOff, Origin::Boot, now, &mut actions);
             }
         }
         (machine, actions)
@@ -131,6 +135,17 @@ impl Machine {
         let mut actions = Vec::new();
         match event {
             Event::Signal(signo) => self.on_signal(signo, now, &mut actions),
+            // The platform's power button: an ordered shutdown, then power
+            // off, exactly as SIGUSR2 (init.md, "Signals and stop requests").
+            Event::PowerButton => {
+                self.on_stop(StopKind::PowerOff, Origin::PowerButton, now, &mut actions)
+            }
+            Event::PowerButtonLost(errno) => actions.push(Action::Record(Record {
+                step: Some("power button"),
+                result: Some("device lost"),
+                error: Some(errno),
+                ..Record::new(self.state())
+            })),
             Event::Reaped(n) => self.orphans_reaped = self.orphans_reaped.saturating_add(n),
             Event::SyncDone => {
                 // A sync that finishes after its bound passed changes nothing.
@@ -201,23 +216,34 @@ impl Machine {
                 action: Some("ignored"),
                 ..Record::new(self.state())
             })),
-            Meaning::Stop(requested) => match &mut self.phase {
-                Phase::Up | Phase::Emergency { .. } => {
-                    self.begin_stop(requested, Some(signo), now, actions);
+            Meaning::Stop(requested) => {
+                self.on_stop(requested, Origin::Signal(signo), now, actions);
+            }
+        }
+    }
+
+    fn on_stop(
+        &mut self,
+        requested: StopKind,
+        origin: Origin,
+        now: Duration,
+        actions: &mut Vec<Action>,
+    ) {
+        match &mut self.phase {
+            Phase::Up | Phase::Emergency { .. } => {
+                self.begin_stop(requested, origin, now, actions);
+            }
+            Phase::Syncing { kind, .. } | Phase::Rebooting { kind, .. } => {
+                // A request during shutdown can only turn a reboot into a
+                // power-off, the more conservative of the two.
+                if requested == StopKind::PowerOff {
+                    *kind = StopKind::PowerOff;
                 }
-                Phase::Syncing { kind, .. } | Phase::Rebooting { kind, .. } => {
-                    // A request during shutdown can only turn a reboot into a
-                    // power-off, the more conservative of the two.
-                    if requested == StopKind::PowerOff {
-                        *kind = StopKind::PowerOff;
-                    }
-                    actions.push(Action::Record(Record {
-                        signal: Some(signo),
-                        action: Some(kind.as_str()),
-                        ..Record::new(MachineState::Stopping)
-                    }));
-                }
-            },
+                actions.push(Action::Record(Record {
+                    action: Some(kind.as_str()),
+                    ..origin.record(MachineState::Stopping)
+                }));
+            }
         }
     }
 
@@ -251,14 +277,13 @@ impl Machine {
     fn begin_stop(
         &mut self,
         kind: StopKind,
-        signal: Option<u32>,
+        origin: Origin,
         now: Duration,
         actions: &mut Vec<Action>,
     ) {
         actions.push(Action::Record(Record {
-            signal,
             action: Some(kind.as_str()),
-            ..Record::new(MachineState::Stopping)
+            ..origin.record(MachineState::Stopping)
         }));
         // TODO(#48): stop services from the highest phase down, then kill
         // every service group, before the final steps below.
@@ -283,6 +308,32 @@ impl Machine {
             kind,
             retry_at: None,
         };
+    }
+}
+
+/// What asked for a stop, as the stop's record names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Signal(u32),
+    /// Recorded as the step `power button`.
+    PowerButton,
+    /// Boot could not set up the loop, so the init stops on its own.
+    Boot,
+}
+
+impl Origin {
+    fn record(self, machine: MachineState) -> Record {
+        match self {
+            Origin::Signal(signo) => Record {
+                signal: Some(signo),
+                ..Record::new(machine)
+            },
+            Origin::PowerButton => Record {
+                step: Some("power button"),
+                ..Record::new(machine)
+            },
+            Origin::Boot => Record::new(machine),
+        }
     }
 }
 

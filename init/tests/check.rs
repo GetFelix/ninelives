@@ -123,3 +123,71 @@ fn a_fifo_is_refused_without_blocking() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("not a regular file"));
 }
+
+#[test]
+fn firewall_print_shows_the_ruleset_for_a_scope() {
+    let dir = tempdir("firewall_print_shows_the_ruleset_for_a_scope");
+    let path = write(&dir, "ok.toml", &format!("{}{JOIN}", example()));
+    for scope in ["first-boot", "core", "storage", "worker"] {
+        let out = Command::new(INIT)
+            .args([
+                "firewall".as_ref(),
+                "print".as_ref(),
+                path.as_os_str(),
+                scope.as_ref(),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.starts_with("table inet ninelives {\n"), "{text}");
+        assert_eq!(text.matches("policy drop;").count(), 3, "{text}");
+    }
+}
+
+#[test]
+fn firewall_refuses_an_invalid_config_and_bad_usage() {
+    let dir = tempdir("firewall_refuses_an_invalid_config_and_bad_usage");
+    let bad = write(
+        &dir,
+        "bad.toml",
+        &example().replacen("uid = 1105", "uid = 0", 1),
+    );
+    let out = Command::new(INIT)
+        .args([
+            "firewall".as_ref(),
+            "print".as_ref(),
+            bad.as_os_str(),
+            "core".as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+
+    let ok = write(&dir, "ok.toml", &format!("{}{JOIN}", example()));
+    for args in [
+        vec!["firewall", "print", "core"],
+        vec!["firewall", "print", "ok.toml", "admin"],
+        vec!["firewall", "flush", "ok.toml", "core"],
+        vec!["firewall", "print", "ok.toml", "core", "extra"],
+    ] {
+        let args: Vec<std::ffi::OsString> = args
+            .iter()
+            .map(|a| {
+                if *a == "ok.toml" {
+                    ok.clone().into_os_string()
+                } else {
+                    a.into()
+                }
+            })
+            .collect();
+        let out = Command::new(INIT).args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}

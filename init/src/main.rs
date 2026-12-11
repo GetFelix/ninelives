@@ -14,6 +14,7 @@ mod boot_plan;
 mod cli;
 mod config;
 mod event_loop;
+mod firewall;
 mod machine;
 mod mounts;
 mod power;

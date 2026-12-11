@@ -93,7 +93,7 @@ design. Every one runs under its own non-zero uid from its first instruction
 
 | Service | Program | Roles | Phase | Why this program |
 |---|---|---|---|---|
-| firewall | the packet filter loader, [open](#open-questions) | all | 0, run once, before the drop | Loads the S7 ruleset before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. |
+| firewall | the init binary, `init firewall load` ([firewall.md](firewall.md)) | all | 0, run once, before the drop | Loads the S7 and S18 ruleset, built from this config, before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. No `nft` or its libraries in the image. |
 | time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. |
 | network | a DHCP client split into a parser and an applier, [open](#open-questions) | all, except where the kernel command line configures the network | 1 | The parser handles packets from the network with no capability; the applier holds `CAP_NET_ADMIN` and can reach only routing netlink. No hook script, so no shell is needed (S1). qemu in M0 and M1 uses the kernel's `ip=` instead. |
 | renew-felixd, renew-broker, renew-controlplane | `nl-renew` ([0008](https://github.com/GetFelix/ninelives/blob/docs/ca-decision/docs/decisions/0008-ca-keys-and-machine-certificates.md), proposed) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory. The init starts it like any other long-running service; renewal itself is `nl-renew`'s design. It starts after the join, so the first certificate is already there. |
@@ -112,7 +112,7 @@ it has no service in.
 not every role needs the role, and the role comes from `$DATA/join/role`,
 which the join writes. So `init check` rejects a role-gated service in a
 phase at or below the join's. On a later boot PID 1 reads the role before
-phase 1. On first boot it reads it when the join exits 0, then starts the
+phase 0, because the packet filter is built for it. On first boot it reads it when the join exits 0, then starts the
 next phase. If the file is missing, fails the checks in the failure table or names
 an unknown role, PID 1 fails closed: no role-gated service starts, the
 reason is recorded, the machine stays up `degraded`, and it does not
@@ -145,6 +145,7 @@ data_wait_s = 60
 hostname = "ninelives"
 watchdog_s = 60
 shutdown_budget_s = 0               # 0 = no platform limit; set per target
+metadata = []                       # cloud metadata addresses; firewall.md
 
 [[mount]]                           # anything beyond the fixed early mounts
 target = "/tmp"
@@ -163,6 +164,8 @@ state_dir = "felixd"                # $DATA/felixd, 0700, owned by uid
 env = { FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/token", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/felixd/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/felixd/client.key" }
 join_env = ["FELIX_BROKERS", "FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME", "FELIXD_NODE_ID"]
 ambient = []                        # capabilities; non-empty only for firewall, time, network
+connect = []                        # "tcp/N" or "udp/N" it may connect to; Felix's ports come with #6
+listen = []                         # ports other machines may reach it on
 seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
 landlock.read = ["/usr/lib", "/etc/ssl/certs", "/run/resolv", "/proc", "/var/lib/ninelives/credentials/felixd", "/var/lib/ninelives/trust/cluster.pem"]
 landlock.execute = ["/usr/lib/felixd/felixd", "/usr/lib/x86_64-linux-gnu"]
@@ -241,6 +244,10 @@ What each part is for:
 - `ambient` is the only way a service gets a capability, and only the
   firewall, time and network services have one
   ([What each service keeps](#what-each-service-keeps)).
+- `connect`, `listen` and `metadata` (true only on the join) are the
+  service's lines in the packet filter, and `machine.metadata` the cloud
+  metadata addresses only the join may reach. The firewall service builds
+  its ruleset from them ([firewall.md](firewall.md)).
 - `quota` is an ext4 project quota on the state directory, so one service
   filling the disk cannot starve Felix or the init's records.
 - `kind = "once"` is for the firewall (phase 0) and the join: each must
@@ -267,8 +274,10 @@ is never at, under or above `/dev`, `/proc`, `/sys`, `/run`, `/usr` or
 rule is at, under or above `/proc`; `firewall` is `once` in phase 0 and
 `time` and `network` are in phase 1, so a capability is held only where
 "What each service keeps" puts it; a renewal helper and its service are
-long-running; and anything that needs the join (role-gated services,
-`join_env`, renewal helpers) starts in a later phase than the join.
+long-running; anything that needs the join (role-gated services,
+`join_env`, renewal helpers) starts in a later phase than the join; and
+ports, `listen`, `metadata` and `machine.metadata` follow the rules in
+[firewall.md](firewall.md#the-config).
 Service names `init`, `system`, `felix`, `launcher` and `run` are reserved.
 
 Decided: `init.toml` is capped at 64 KiB. PID 1 parses it before anything
@@ -370,7 +379,10 @@ and reads only the kernel, the read-only root and directory entries on
 9. Fork the launchers ([Launchers](#launchers)), before any thread exists.
 10. Run phase 0: send `start` to the firewall's launcher and wait up to 30 s
     for the loader to exit 0. Anything else is `emergency`. The launcher
-    exits after. Loading the ruleset as part of early boot means no process
+    runs the service's `exec` with one more argument, the scope: the role
+    read and checked from `$DATA/join/role`, or `first-boot` when there is
+    no such role ([firewall.md](firewall.md#first-boot)). On a later boot
+    the role is therefore read here. The launcher exits after. Loading the ruleset as part of early boot means no process
     holds netfilter access once services run: the DHCP applier's
     `CAP_NET_ADMIN` reaches only routing netlink
     ([What each service keeps](#what-each-service-keeps)).
@@ -1410,7 +1422,6 @@ not contain. Fault tests run on the schedule in
 | **Platform stop budgets.** How long each cloud waits after the power button before cutting power | Measure each target and fill the budget table; a target whose budget cannot cover Felix's deadlines is reported, not shipped silently | NineLives maintainers | Each cloud target's first M2 run |
 | **Which DHCP client, and whether it splits.** It must run non-root with no hook script, as a parser with no capability and an applier whose only capability after start is `CAP_NET_ADMIN` and whose seccomp filter allows only `AF_NETLINK` with `NETLINK_ROUTE`. dhcpcd's privilege separation expects to start as root, and whether its pieces map onto this split is unverified. | Try dhcpcd in qemu; if it cannot be split this way, a small DHCP client in Rust as two processes (not PID 1) | Network design | M1 |
 | DNS: something must write `/run/resolv/resolv.conf` without a shell hook | The DHCP client writes it directly. The join needs no DNS and records brokers and the control plane by address ([join design](join.md#the-config-partition)), so only the time client may still need names | Network design | M1 |
-| Which program loads the packet filter (S7) | A static nftables ruleset from the image, loaded by a minimal loader in phase 0, before the drop | Network design | M1 |
 | How the seccomp and Landlock profiles are produced and reviewed | Recorded from qemu runs, minimised by hand, compiled at image build, reviewed on each component bump; the image build fails when a call in the recorded trace is outside its profile | Image design | M1 |
 | **Authenticated time.** Clouds' metadata NTP servers do not offer NTS. Without it an on-path attacker can step the clock: certificates then fail (forward) or expired ones pass (back). chronyd is limited to stepping during its first three updates (`makestep 1 3`) and refuses offsets over 1000 s after that (`maxchange`). Whether Felix and felixd leases depend on wall time is not documented. | NTS where the servers support it; otherwise the limits above, and the threat model decides | Threat model (#56) | M1 |
 | Whether Felix waits for time sync, since certificate checks need a sane clock | No wait for Felix: the join already waits for a synchronized clock before any service that holds a certificate exists ([join design](join.md#time)); later boots have an RTC or the hypervisor clock | Threat model (#56) | M1 |

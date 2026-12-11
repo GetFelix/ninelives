@@ -9,6 +9,7 @@
 //! Pure: no file or system access here. `cli` reads the file.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use toml::{Table, Value};
 
@@ -101,6 +102,28 @@ pub(crate) enum Kind {
     Once,
 }
 
+/// The transport a packet filter rule names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Proto {
+    Tcp,
+    Udp,
+}
+
+/// One port of one transport, as `connect` and `listen` write it:
+/// `"tcp/7443"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Port {
+    pub(crate) proto: Proto,
+    pub(crate) number: u16,
+}
+
+/// The port cloud metadata services answer on (plain HTTP on every
+/// provider NineLives targets).
+pub(crate) const METADATA_PORT: Port = Port {
+    proto: Proto::Tcp,
+    number: 80,
+};
+
 /// A memory value as cgroup v2 takes it: bytes, or no limit.
 /// Ordered: any number of bytes is below `Max`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -128,6 +151,10 @@ pub(crate) struct Machine {
     pub(crate) watchdog_s: u32,
     /// 0 means the platform sets no limit.
     pub(crate) shutdown_budget_s: u32,
+    /// The cloud metadata service's addresses; empty where the platform
+    /// has none. Only the service with `metadata = true` reaches them
+    /// (S18).
+    pub(crate) metadata: Vec<IpAddr>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,6 +205,12 @@ pub(crate) struct Service {
     pub(crate) quota: Option<u64>,
     pub(crate) first_boot: bool,
     pub(crate) renews: Option<String>,
+    /// Where the service may open connections to (S18).
+    pub(crate) connect: Vec<Port>,
+    /// What the service accepts from other machines (S7).
+    pub(crate) listen: Vec<Port>,
+    /// Whether it may reach `machine.metadata`.
+    pub(crate) metadata: bool,
 }
 
 impl Service {
@@ -393,6 +426,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
             "hostname",
             "watchdog_s",
             "shutdown_budget_s",
+            "metadata",
         ],
         p,
     );
@@ -406,6 +440,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
     let hostname = f.string("hostname", true, p);
     let watchdog_s = f.int("watchdog_s", true, p);
     let shutdown_budget_s = f.int("shutdown_budget_s", true, p);
+    let metadata = parse_addresses(&f, "metadata", p);
     Some(Machine {
         init_uid: init_uid?,
         init_gid: init_gid?,
@@ -416,6 +451,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
         hostname: hostname?,
         watchdog_s: watchdog_s?,
         shutdown_budget_s: shutdown_budget_s?,
+        metadata: metadata?,
     })
 }
 
@@ -436,7 +472,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 21] = [
+const SERVICE_KEYS: [&str; 24] = [
     "name",
     "roles",
     "phase",
@@ -458,6 +494,9 @@ const SERVICE_KEYS: [&str; 21] = [
     "quota",
     "first_boot",
     "renews",
+    "connect",
+    "listen",
+    "metadata",
 ];
 
 fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
@@ -508,6 +547,9 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         .and_then(|q| parse_size(&q, &f.at("quota"), p));
     let first_boot = f.boolean("first_boot", p).unwrap_or(false);
     let renews = f.string("renews", false, p);
+    let connect = parse_ports(&f, "connect", p);
+    let listen = parse_ports(&f, "listen", p);
+    let metadata = f.boolean("metadata", p).unwrap_or(false);
 
     Some(Service {
         name: name?,
@@ -531,7 +573,75 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         quota,
         first_boot,
         renews,
+        connect: connect?,
+        listen: listen?,
+        metadata,
     })
+}
+
+/// `"tcp/7443"` or `"udp/123"`, each listed once. Absent is empty.
+fn parse_ports(f: &Fields<'_>, key: &str, p: &mut Problems) -> Option<Vec<Port>> {
+    if !f.table.contains_key(key) {
+        return Some(Vec::new());
+    }
+    let items = f.strings(key, false, p)?;
+    let at = f.at(key);
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for item in &items {
+        let port = item.split_once('/').and_then(|(proto, n)| {
+            let proto = match proto {
+                "tcp" => Proto::Tcp,
+                "udp" => Proto::Udp,
+                _ => return None,
+            };
+            // Digits only: no sign, no leading zero, 1 to 65535.
+            let number = (n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0'))
+                .then(|| n.parse::<u16>().ok())
+                .flatten()?;
+            Some(Port { proto, number })
+        });
+        match port {
+            Some(port) if out.contains(&port) => {
+                p.add(&at, format!("`{item}` listed twice"));
+                ok = false;
+            }
+            Some(port) => out.push(port),
+            None => {
+                p.add(
+                    &at,
+                    format!("`{item}` is not tcp/N or udp/N with N 1 to 65535"),
+                );
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(out)
+}
+
+/// Literal IPv4 or IPv6 addresses, each listed once. Absent is empty.
+fn parse_addresses(f: &Fields<'_>, key: &str, p: &mut Problems) -> Option<Vec<IpAddr>> {
+    if !f.table.contains_key(key) {
+        return Some(Vec::new());
+    }
+    let items = f.strings(key, false, p)?;
+    let at = f.at(key);
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for item in &items {
+        match item.parse::<IpAddr>() {
+            Ok(a) if out.contains(&a) => {
+                p.add(&at, format!("`{item}` listed twice"));
+                ok = false;
+            }
+            Ok(a) => out.push(a),
+            Err(_) => {
+                p.add(&at, format!("`{item}` is not an IPv4 or IPv6 address"));
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(out)
 }
 
 fn parse_roles(names: &[String], at: &str, p: &mut Problems) -> Option<Vec<Role>> {
@@ -702,6 +812,66 @@ fn check(c: &Config, p: &mut Problems) {
     }
     check_ids(c, p);
     check_join_and_roles(c, p);
+    check_network(c, p);
+}
+
+/// The packet filter's inputs (firewall.md): who connects where (S18), what
+/// is open to other machines (S7), and who reaches cloud metadata.
+fn check_network(c: &Config, p: &mut Problems) {
+    for a in &c.machine.metadata {
+        let mapped = matches!(a, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some());
+        if a.is_unspecified() || a.is_loopback() || a.is_multicast() || mapped {
+            p.add(
+                "machine.metadata",
+                format!("`{a}` is not a unicast address on the network"),
+            );
+        }
+    }
+    let mut listened: BTreeMap<Port, &str> = BTreeMap::new();
+    for s in &c.services {
+        let at = format!("service {}", s.name);
+        // Phase 0 runs before any interface is configured, and the packet
+        // filter itself is phase 0: nothing there has a network to use.
+        if s.phase == 0 && (!s.connect.is_empty() || !s.listen.is_empty() || s.metadata) {
+            p.add(
+                &at,
+                "a phase 0 service has no `connect`, `listen` or `metadata`",
+            );
+        }
+        if !s.listen.is_empty() && s.kind == Kind::Once {
+            p.add(&at, "only a long-running service may `listen`");
+        }
+        for port in &s.listen {
+            if let Some(other) = listened.insert(*port, &s.name) {
+                p.add(
+                    &at,
+                    format!("listens on {} as service {other} does", show_port(*port)),
+                );
+            }
+        }
+        if s.metadata {
+            if !s.first_boot {
+                p.add(
+                    &at,
+                    "only the `first_boot` service (the join) may reach `metadata`",
+                );
+            }
+            if c.machine.metadata.is_empty() {
+                p.add(
+                    &at,
+                    "`metadata` is true but `machine.metadata` lists no address",
+                );
+            }
+        }
+    }
+}
+
+pub(crate) fn show_port(port: Port) -> String {
+    let proto = match port.proto {
+        Proto::Tcp => "tcp",
+        Proto::Udp => "udp",
+    };
+    format!("{proto}/{}", port.number)
 }
 
 fn check_machine(m: &Machine, p: &mut Problems) {
@@ -1159,4 +1329,4 @@ fn valid_env_name(s: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

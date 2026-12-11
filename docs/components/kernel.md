@@ -321,6 +321,22 @@ system call ABI, so a seccomp filter has one table to get right),
 `CONFIG_X86_MSR=n`, `CONFIG_X86_CPUID=n`, `CONFIG_LEGACY_VSYSCALL_NONE=y`.
 On aarch64, `CONFIG_COMPAT=n`.
 
+On aarch64 also `CONFIG_ARM64_SVE=n`, and with it no SME, which depends on
+it. Decided ([#90](https://github.com/GetFelix/ninelives/issues/90)): with
+SVE on, the kernel keeps, switches and exposes a second, larger vector state
+for every task that uses it, up to 2048-bit registers, with its own signal
+frame records, `ptrace` register sets and `prctl` calls for the vector
+length; SME adds a streaming mode and a matrix register on top. That is
+kernel code reachable from every service, for a gain Felix does not use:
+Felix and felixd are Rust built for the baseline aarch64 target, and
+wasmtime lowers wasm SIMD to NEON. On Graviton 3 and 4, code that picks an
+SVE version at run time, such as glibc's string functions where they have
+one, uses its NEON version instead, and an SVE instruction gets `SIGILL`.
+N1 measures Felix on Graviton with an SVE image as one of its cells; SVE is
+turned on only by a decision record that shows a gain, and SME only if a
+workload needs it. x86_64 has no equivalent switch: AVX and AVX-512 state
+is always handled.
+
 #### Reading other processes (T17, T67)
 
 | Setting | Why |
@@ -793,6 +809,7 @@ enable them.
 | No tc | No `fq` or `fq_codel` | Unknown; measured, see above |
 | No io_uring | Felix's optional io_uring flusher is unavailable | Already its own N1 cell |
 | Strict IOMMU | DMA unmaps on NVMe and NICs, bare metal only | Measured in M5 |
+| No SVE on aarch64 | Only code with an SVE path, such as glibc's string functions, falls back to NEON on Graviton 3 and 4 | Small: Felix, felixd and wasmtime use no SVE; an N1 cell boots an SVE image to check |
 
 The perf check: when an N1 cell falls outside the band, a diagnostic run
 boots the same image with one setting changed at a time (`init_on_free=0`,

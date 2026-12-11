@@ -252,6 +252,30 @@ What each part is for:
 CI runs `init check` (the same binary, not as PID 1) against every image's
 config, so a malformed config fails the build rather than a boot.
 
+Beyond the rules above, `init check` holds the config to these limits: at
+most 64 KiB; phases 0 to 9; every `once` service has a `run_timeout_s` and
+no long-running one does; at most one `first_boot` service, which runs on
+every role; every path is absolute with no empty, `.` or `..` component;
+Landlock devices are under `/dev`; `rlimits` names only `nofile`, `nproc`,
+`memlock`, `core`, `stack` and `fsize`, and `core` is 0; a `state_dir` comes
+with a `quota`, is used by one service, and is not `init`, `join`,
+`credentials` or `trust`; uids and gids are at most 65533; `memory_min`,
+`memory_low` and `memory_max` are in that order; `env` refuses glibc's
+unsafe variables as well as `LD_*`; a `[[mount]]` target or the data mount
+is never at, under or above `/dev`, `/proc`, `/sys`, `/run`, `/usr` or
+`/etc`, and mount options include `nosuid` and `nodev`; no Landlock write
+rule is at, under or above `/proc`; `firewall` is `once` in phase 0 and
+`time` and `network` are in phase 1, so a capability is held only where
+"What each service keeps" puts it; a renewal helper and its service are
+long-running; and anything that needs the join (role-gated services,
+`join_env`, renewal helpers) starts in a later phase than the join.
+Service names `init`, `system`, `felix`, `launcher` and `run` are reserved.
+
+Decided: `init.toml` is capped at 64 KiB. PID 1 parses it before anything
+else is up, so its input is bounded like every other early parser in the
+design: Felix's pre-auth frames are at most 64 KiB (T8) and the join parses
+at most 4 KiB of config. A real `init.toml` is a few KiB.
+
 ### Kernel command line and arguments
 
 The kernel names the init with `init=`. The init ignores its own `argv` and

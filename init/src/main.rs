@@ -11,6 +11,8 @@
 #![cfg_attr(any(test, not(target_os = "linux")), allow(dead_code))]
 
 mod boot_plan;
+mod cli;
+mod config;
 mod event_loop;
 mod machine;
 mod mounts;
@@ -33,7 +35,7 @@ mod sys;
 
 /// Called from `sys::main`. As PID 1 the init ignores its arguments and
 /// environment: the kernel fills them from the command line, which must not
-/// change what the init does.
+/// change what the init does. Only a process that is not PID 1 reads them.
 #[cfg(all(target_os = "linux", not(test)))]
 fn entry() -> ! {
     refuse_unless_pid1();
@@ -45,19 +47,18 @@ fn entry() -> ! {
 }
 
 /// Started any other way, the init would mount over the host's /dev and
-/// reboot it. This is the one place it may exit.
+/// reboot it, so it does only what `cli` offers (`init check`) and exits.
+/// This and the non-Linux `main` are the only places it may exit (I1).
 #[cfg(all(target_os = "linux", not(test)))]
-#[allow(clippy::exit, clippy::print_stderr)]
+#[allow(clippy::exit)]
 fn refuse_unless_pid1() {
     if !rustix::process::getpid().is_init() {
-        eprintln!("init: runs only as PID 1");
-        std::process::exit(2);
+        std::process::exit(cli::run(std::env::args_os().skip(1)));
     }
 }
 
 #[cfg(all(not(target_os = "linux"), not(test)))]
-#[allow(clippy::exit, clippy::print_stderr)]
+#[allow(clippy::exit)]
 fn main() {
-    eprintln!("init: runs only on Linux, as PID 1");
-    std::process::exit(2);
+    std::process::exit(cli::run(std::env::args_os().skip(1)));
 }

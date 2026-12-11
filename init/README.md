@@ -95,12 +95,62 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | Part of init.md | Where |
 |---|---|
 | PID 1's own seccomp filter (the last step of the drop) | [#68](https://github.com/GetFelix/ninelives/issues/68) follow-up |
-| The config (`init.toml`, step 2) and its `[[mount]]` entries; `/tmp` is fixed in the mount table until then | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| Reading the config at boot (`init.toml`, step 2) and its `[[mount]]` entries; `/tmp` is fixed in the mount table until then. The parser and `init check` are in (below); nothing at boot reads the config yet | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | `gid=nl-inspect` on `/proc`, which needs the config's group | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The data partition, its `syncfs` at shutdown, records on `$DATA` | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Directories, the cgroup tree, host name, loopback, rlimits (steps 5 to 7) | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Launchers, services, restart, phases, the ordered shutdown of services | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The watchdog, the `/dev/kmsg` reader, the request FIFO, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+
+## `init check`
+
+Run as anything but PID 1, the binary does one thing: `init check
+<init.toml>` parses a config and runs the checks init.md gives `init check`.
+It prints every problem, one per line with where it is, and exits 0 when
+there are none, 1 when there are, and 2 on bad usage or a file it cannot
+read (missing, not a regular file). Any other arguments get the usage line
+and exit 2; the binary never mounts or reboots outside PID 1.
+
+```bash
+cargo run --release -- check ../images/qemu-x86_64/init.toml   # once the image has one
+```
+
+What it checks, beyond the shape (unknown keys at every level, types, a
+64 KiB cap, UTF-8):
+
+- `version` is 1, and `init_uid` and `init_gid` equal the uid and gid the
+  privilege drop uses (900).
+- Paths are absolute with no empty, `.` or `..` component; no Landlock write
+  rule is at, under or above `/proc`; Landlock devices are under `/dev`.
+- No service uid or gid is 0, the init's, above 65533, or another
+  service's, except a renewal helper's (`renews`), which must be its service's, on the same
+  roles, with a Landlock write list of exactly that service's credential
+  directory. A renewal helper and its service are long-running, and neither
+  is the join.
+- `env` and `join_env` are disjoint, hold variable names only, never `LD_*`
+  or another variable glibc drops for setuid programs, and `join_env` is refused on a service that holds a
+  capability.
+- Only `firewall` (`once`, phase 0), `time` and `network` (phase 1) hold
+  capabilities, and only those init.md's "What each service keeps" gives
+  them. Service names `init`, `system`, `felix`, `launcher` and `run` are
+  reserved.
+- Phase 0 holds only `once` services; every `once` service has a
+  `run_timeout_s` and no long-running one does; phases are 0 to 9.
+- There is at most one `first_boot` service (the join), it is `once` and runs
+  on every role, and every service that needs it (role-gated, `join_env`, or
+  a renewal helper) runs in a later phase (I24).
+- `oom_score_adj` -1000 is refused; cgroup weights are 1 to 10000;
+  `pids_max` is at least 1; sizes are bytes or K, M, G, T; `memory_min`,
+  `memory_low`, `memory_max` are in order; `rlimits.core` is 0; a `state_dir`
+  comes with a `quota`, belongs to one service, and is not the init's or the
+  join's.
+- `[[mount]]` targets and the data mount are not at, under or above `/dev`,
+  `/proc`, `/sys`, `/run`, `/usr`, `/etc` or each other, appear once, and
+  mount with `nosuid` and `nodev`.
+
+Not yet: comparing the uids and gids with `images/users.toml`
+([image.md](../docs/components/image.md), "Checks"), and the image job
+running the check, which waits for the image to ship an `init.toml`.
 
 ## Layout
 
@@ -112,6 +162,7 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table, the record encoder and sink state. Pure. |
 | `privilege` | The drop's steps, order and the state the kernel must confirm; `privilege/linux.rs` makes the calls. |
 | `boot`, `host`, `console`, `clock` | Linux only: the boot system calls, the real `Os`, the console and panic hook. |
+| `config`, `cli` | The config's parser and checks (pure), and `init check`, the only thing the binary does when it is not PID 1. |
 | `sys` | Every `unsafe` in the crate: the C entry point, the signal mask, `signalfd`, the id reads and the `EVIOCGID` and `EVIOCGBIT` ioctls. |
 
 ## Dependencies
@@ -123,6 +174,12 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
   its threads out of the blocked set.
 
 Both are Linux-only dependencies; the pure modules build without them.
+
+- **toml**, parser only (`parse`, `std`, `serde` features, no derive): the
+  config format init.md chose. Without the derive no proc-macro crates are
+  built; what ships is toml, toml_parser, toml_datetime, serde_core,
+  serde_spanned and winnow, all MIT or Apache-2.0. It adds about 380 KB to
+  the release binary.
 
 ## Build and test
 

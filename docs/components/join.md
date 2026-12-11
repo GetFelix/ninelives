@@ -910,7 +910,7 @@ After the revocation above:
 
 | Where | Change | Status |
 |---|---|---|
-| [init design](init.md) | Boot step 4 opens `ninelives-config` read-write on first boot only, after checking its size is exactly 2048 sectors and it overlaps no other partition; the join's launcher keeps that fd, passes it as fd 3 and closes it once the join exits 0; I11 and I20 name this one exception; the join's `run_timeout_s` is 120 | Listed as an init open question in this change |
+| [init design](init.md) | Boot step 4 opens `ninelives-config` read-write on first boot only, after checking its size is exactly 2048 sectors and it overlaps no other partition; the join's launcher keeps that fd, passes it as fd 3 and closes it once the join exits 0; I11 and I20 name this one exception; the join's `run_timeout_s` is 300 | The timeout is already in init.md (300 s); the rest is listed as an init open question in this change |
 | [init design](init.md) | Trust roots in `$DATA/trust/`, read-only to every service and helper, as 0008 step 5 says; `FELIX_CA_FILE` points there | Updated in this change |
 | Time client config | chrony runs with `rtcsync`, so it clears `STA_UNSYNC` ([Time](#time)) | For #59 |
 | [topology.md](../topology.md), S7's port list | Core machines are internal-only: the core role has no broker client port, and a cluster that serves clients has storage machines. The cluster size table changes | With the formation design |
@@ -1139,7 +1139,7 @@ J17 and the T72 row close when that pin lands.
 | seccomp | An allowlist: the file calls it uses (`openat2`, `read`, `write`, `fsync`, `renameat2`, `unlinkat`, `mkdirat`, `syncfs`), `pread64`, `pwrite64` and `fdatasync` on fd 3, `getrandom`, `adjtimex`, `clock_gettime`, `socket` for `AF_INET` and `AF_INET6` with `SOCK_STREAM` only, `connect`, `sendto` and `recvfrom` on that socket, memory and thread calls, `exit_group`. No `ioctl`, no `execve`, no `AF_NETLINK`, no `AF_UNIX`, no UDP | No DNS, no other process, nothing beyond one TCP connection |
 | Egress (S18) | The join's uid may connect only to the issuer's TCP port, and on a cloud image to the metadata address | The ruleset is static, from the image, and the issuer's address is in the config, which only the join parses. Decided: egress is limited by port, not by address. |
 | Ingress | none | The join listens on nothing |
-| Run timeout | 120 seconds per run | A hung connection is a transient failure, retried |
+| Run timeout | 300 seconds per run, as in init.md | A hung connection is a transient failure, retried. The looser of the two bounds the designs gave, so a slow issuer is not killed mid-join |
 | cgroup | 64 MiB memory, small pids limit | It parses at most 4 KiB of config and a 64 KiB frame |
 
 The S7 list's "the join" means the issuer's join endpoint on an issuer

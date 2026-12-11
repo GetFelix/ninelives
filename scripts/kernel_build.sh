@@ -36,6 +36,28 @@ if [[ -z $KBUILD_BUILD_TIMESTAMP ]]; then
 fi
 export KBUILD_BUILD_TIMESTAMP
 
+# S5: Kconfig asks the compiler whether it takes -march=native
+# (CC_HAS_MARCH_NATIVE on x86_64), and the answer comes from the build
+# machine's CPU. Two runners can then resolve two configs
+# and, with IKCONFIG, build two kernels. Every clang call goes through a
+# wrapper that refuses -march=native, so the answer is no on every machine.
+# Nothing in the build asks for it otherwise.
+real_clang=$(command -v clang || true)
+if [[ -z $real_clang || $real_clang == "$work/bin/clang" ]]; then
+  echo "no clang on PATH outside $work/bin" >&2
+  exit 1
+fi
+mkdir -p "$work/bin"
+cat > "$work/bin/clang" <<EOF
+#!/bin/sh
+for arg in "\$@"; do
+  [ "\$arg" = -march=native ] && exit 1
+done
+exec '$real_clang' "\$@"
+EOF
+chmod +x "$work/bin/clang"
+export PATH="$work/bin:$PATH"
+
 version=$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$repo/kernel/VERSION")
 src=$work/src/linux-$version
 out=$work/out

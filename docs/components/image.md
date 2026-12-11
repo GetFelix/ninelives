@@ -738,6 +738,7 @@ Each check fails the build on any violation. Each allowlist lives in
 | No special files or stray links | No device nodes, FIFOs or sockets (devtmpfs provides `/dev`). A symlink may point outside the root only if it is listed, with the reason (`/etc/resolv.conf` to `/run/resolv/resolv.conf`); a link from the root into writable storage lets a writer redirect a path the root vouches for. | S3 |
 | Only allowed users and groups | `/etc/passwd` and `/etc/group` hold exactly the entries in `images/users.toml`, with fixed numbers that match every `uid` and `gid` in the init's config (`init check` compares them). uid 0 has one entry, `root`, which exists only to name the owner of the files. `init` (900) is the user PID 1 drops to; the init's constants must match it, and a test checks that. No entry has a password, a shell other than `/usr/sbin/nologin`, or a home directory that exists. `/etc/shadow` and `/etc/gshadow` hold only locked entries. | S6, S24 |
 | No shells or interpreters | Every regular file with an execute bit, every ELF file and every shared library is in `images/executables.toml`, with its package or component. A file starting with `#!` is never allowed. The production list holds no shell or interpreter: no `sh`, `bash`, `dash`, `busybox`, `perl`, `python`, `awk`, `lua`, `tclsh` or the like, and a second check refuses those names whatever list they are added to. The development variant's list adds one shell, named, for the serial console. The dynamic loader is listed: it cannot load code from the `noexec` data partition, because the kernel refuses executable mappings of files there. | S1 |
+| No kernel modules | No file under `/lib/modules` or `/usr/lib/modules`, and no file named `*.ko`, `*.ko.xz`, `*.ko.zst` or `*.ko.gz`, anywhere. The kernel has no module support (0007) and every driver is built in, so a module is never needed, not even one of the pinned kernel's own. Checked by name because a compressed module is neither ELF nor executable, so the executables check would not see it. ([#49](https://github.com/GetFelix/ninelives/issues/49)) | S2, 0001 |
 | ELF hygiene | No ELF has an executable stack or a segment that is both writable and executable. | S2 |
 | Package allowlist | The installed set equals `images/packages.toml` exactly: a package pulled in by a dependency and not listed fails, and so does a listed one that is missing. Each version and hash equals the lock. No package manager, compiler or SSH server is installed, whatever the list says. | S1, S4 |
 | Every file has an origin | Every file in the root is accounted for: by a member of a verified `.deb` with the same SHA-256, by a component's archive, by `rootfs/` in this commit, or by a short list of files the build generates (`/etc/passwd`, `/etc/group`, `init.toml`, the seccomp filters, `ld.so.cache`, the CA bundle, the inventory). Anything else fails. | S4 |
@@ -752,6 +753,16 @@ Each check fails the build on any violation. Each allowlist lives in
 | Init config | `init check` passes on the image's `init.toml`. *Not built yet:* the init has no `check` command and the image has no `init.toml` until [#48](https://github.com/GetFelix/ninelives/issues/48); the job runs this check once they exist. | init design |
 | Actions hygiene | The workflow checks in [Actions hygiene](#actions-hygiene). | S21 |
 | Size budget | Each output is within `images/budget.toml`: the root partition, the UKI, the ESP's contents and the raw image. The budget is set from the first M0 build with a margin, the build warns at 90%, and raising it is a reviewed change that says why. Every pull request reports the size change (*not built yet:* the job summary shows the sizes and the check fails over budget, but nothing compares with the target branch, [#103](https://github.com/GetFelix/ninelives/issues/103)). | S1 |
+
+The other half of [#49](https://github.com/GetFelix/ninelives/issues/49),
+keeping the image on standard system calls, needs no list of its own.
+Decided: the allowlist is the services' seccomp profiles, kept in the
+repository once they exist, compiled at image build and checked against
+the recorded syscall trace ([init design](init.md#the-config)). A second list would
+have to agree with them and could drift. A change to a profile is reviewed
+as an API change: its pull request names each call added, which program
+makes it and why. The trace that records the calls is the kernel design's
+five-minute run under every real profile, built with the profiles in M1.
 
 The first slice runs every check above except two. `init check` is tracked in
 [#97](https://github.com/GetFelix/ninelives/issues/97), and Actions hygiene in

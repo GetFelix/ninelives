@@ -11,6 +11,11 @@ publish = false
 name = "init"
 path = "src/main.rs"
 
+# The config parser, for `init check` (and, later in #48, the read at boot). Only the
+# parser: no serde derive, so no proc-macro crates are built.
+[dependencies]
+toml = { version = "1.2.3", default-features = false, features = ["parse", "std", "serde"] }
+
 # The init is Linux-only; the pure logic and its unit tests build anywhere.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2.191", default-features = false }

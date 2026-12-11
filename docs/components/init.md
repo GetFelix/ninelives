@@ -235,6 +235,13 @@ What each part is for:
 CI runs `init check` (the same binary, not as PID 1) against every image's
 config, so a malformed config fails the build rather than a boot.
 
+Beyond the rules above, `init check` holds the config to these limits: at
+most 64 KiB; phases 0 to 9; every `once` service has a `run_timeout_s` and
+no long-running one does; at most one `first_boot` service, which runs on
+every role; every path is absolute with no empty, `.` or `..` component;
+Landlock devices are under `/dev`; `rlimits` names only `nofile`, `nproc`,
+`memlock`, `core`, `stack` and `fsize`; a `state_dir` comes with a `quota`.
+
 ### Kernel command line and arguments
 
 The kernel names the init with `init=`. The init ignores its own `argv` and

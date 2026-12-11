@@ -1,0 +1,1036 @@
+//! The init's config, `/usr/lib/ninelives/init.toml` (init.md, "The
+//! config"), and the checks `init check` runs on it.
+//!
+//! Parsing is strict: every table names the keys it allows and any other key
+//! is an error, so a typo cannot silently drop a limit. The checks after
+//! parsing are the ones init.md assigns to `init check`. Every problem is
+//! reported, not just the first, so one CI run shows all of them.
+//!
+//! Pure: no file or system access here. `cli` reads the file.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use toml::{Table, Value};
+
+use crate::privilege::{INIT_GID, INIT_UID};
+
+/// The config is a few kilobytes; anything near this is not one. The cap
+/// bounds what the parser is handed before the drop.
+pub(crate) const MAX_BYTES: usize = 64 * 1024;
+
+const VERSION: i64 = 1;
+
+/// Mounted by the init itself in early boot (`mounts::EARLY`, apart from
+/// `/tmp`, which moves to the config with #48). A `[[mount]]` may not target
+/// them.
+const FIXED_MOUNTS: [&str; 5] = ["/dev", "/proc", "/sys", "/sys/fs/cgroup", "/run"];
+
+/// The only services that hold a capability, and the most each may hold
+/// (init.md, "What each service keeps"). Everything else holds none.
+const CAPABILITIES: [(&str, &[&str]); 3] = [
+    ("firewall", &["CAP_NET_ADMIN"]),
+    ("time", &["CAP_SYS_TIME"]),
+    (
+        "network",
+        &["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"],
+    ),
+];
+
+/// Resource limits a service may set (`setrlimit` names, lower case).
+const RLIMITS: [&str; 6] = ["nofile", "nproc", "memlock", "core", "stack", "fsize"];
+
+/// Phases run 0 to 9; the design uses 0 to 5.
+const MAX_PHASE: u8 = 9;
+
+const MAX_PATH: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Role {
+    Core,
+    Storage,
+    Worker,
+}
+
+const ALL_ROLES: [Role; 3] = [Role::Core, Role::Storage, Role::Worker];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    LongRunning,
+    Once,
+}
+
+/// A memory value as cgroup v2 takes it: bytes, or no limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Memory {
+    Bytes(u64),
+    Max,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Config {
+    pub(crate) machine: Machine,
+    pub(crate) mounts: Vec<MountEntry>,
+    pub(crate) services: Vec<Service>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Machine {
+    pub(crate) init_uid: u32,
+    pub(crate) init_gid: u32,
+    pub(crate) data_partition: String,
+    pub(crate) data_fstype: String,
+    pub(crate) data_mount: String,
+    pub(crate) data_wait_s: u32,
+    pub(crate) hostname: String,
+    pub(crate) watchdog_s: u32,
+    /// 0 means the platform sets no limit.
+    pub(crate) shutdown_budget_s: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MountEntry {
+    pub(crate) target: String,
+    pub(crate) fstype: String,
+    pub(crate) options: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct Landlock {
+    pub(crate) read: Vec<String>,
+    pub(crate) execute: Vec<String>,
+    pub(crate) write: Vec<String>,
+    pub(crate) devices: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Cgroup {
+    pub(crate) cpu_weight: u16,
+    pub(crate) memory_min: Memory,
+    pub(crate) memory_low: Memory,
+    pub(crate) memory_max: Memory,
+    pub(crate) io_weight: u16,
+    pub(crate) pids_max: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Service {
+    pub(crate) name: String,
+    pub(crate) roles: Vec<Role>,
+    pub(crate) phase: u8,
+    pub(crate) kind: Kind,
+    pub(crate) exec: Vec<String>,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    pub(crate) state_dir: Option<String>,
+    pub(crate) env: BTreeMap<String, String>,
+    pub(crate) join_env: Vec<String>,
+    pub(crate) ambient: Vec<String>,
+    pub(crate) seccomp: String,
+    pub(crate) landlock: Landlock,
+    pub(crate) stop_timeout_s: u32,
+    pub(crate) run_timeout_s: Option<u32>,
+    pub(crate) rlimits: BTreeMap<String, u64>,
+    pub(crate) oom_score_adj: i16,
+    pub(crate) cgroup: Cgroup,
+    pub(crate) quota: Option<u64>,
+    pub(crate) first_boot: bool,
+    pub(crate) renews: Option<String>,
+}
+
+impl Service {
+    /// A service that runs on fewer than every role needs the role, which
+    /// only the join provides.
+    pub(crate) fn role_gated(&self) -> bool {
+        ALL_ROLES.iter().any(|r| !self.roles.contains(r))
+    }
+}
+
+/// Every problem found, each naming where it is.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Problems(pub(crate) Vec<String>);
+
+impl Problems {
+    fn add(&mut self, at: &str, what: impl AsRef<str>) {
+        self.0.push(format!("{at}: {}", what.as_ref()));
+    }
+}
+
+/// Parses and checks a config. `Ok` only when nothing at all is wrong.
+pub(crate) fn load(bytes: &[u8]) -> Result<Config, Problems> {
+    let mut p = Problems::default();
+    if bytes.len() > MAX_BYTES {
+        p.add("init.toml", format!("larger than {MAX_BYTES} bytes"));
+        return Err(p);
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        p.add("init.toml", "not UTF-8");
+        return Err(p);
+    };
+    let table: Table = match text.parse() {
+        Ok(t) => t,
+        Err(e) => {
+            // The parser's message carries the line and column.
+            p.add("init.toml", e.to_string().trim_end());
+            return Err(p);
+        }
+    };
+    let config = parse(&table, &mut p);
+    if let Some(c) = &config {
+        check(c, &mut p);
+    }
+    match config {
+        Some(c) if p.0.is_empty() => Ok(c),
+        _ => Err(p),
+    }
+}
+
+// ---------------------------------------------------------------- parsing
+
+/// Reads one table: refuses keys outside `allowed`, then hands out values.
+/// A getter that finds a wrong value records it and returns `None`.
+struct Fields<'a> {
+    table: &'a Table,
+    at: String,
+}
+
+impl<'a> Fields<'a> {
+    fn new(table: &'a Table, at: impl Into<String>, allowed: &[&str], p: &mut Problems) -> Self {
+        let at = at.into();
+        for key in table.keys() {
+            if !allowed.contains(&key.as_str()) {
+                p.add(&at, format!("unknown key `{key}`"));
+            }
+        }
+        Fields { table, at }
+    }
+
+    fn at(&self, key: &str) -> String {
+        format!("{}.{key}", self.at)
+    }
+
+    fn value(&self, key: &str, required: bool, p: &mut Problems) -> Option<&'a Value> {
+        let v = self.table.get(key);
+        if v.is_none() && required {
+            p.add(&self.at, format!("missing `{key}`"));
+        }
+        v
+    }
+
+    fn string(&self, key: &str, required: bool, p: &mut Problems) -> Option<String> {
+        match self.value(key, required, p)? {
+            Value::String(s) if s.contains('\0') => {
+                p.add(&self.at(key), "contains NUL");
+                None
+            }
+            Value::String(s) => Some(s.clone()),
+            _ => {
+                p.add(&self.at(key), "must be a string");
+                None
+            }
+        }
+    }
+
+    fn int<T: TryFrom<i64>>(&self, key: &str, required: bool, p: &mut Problems) -> Option<T> {
+        match self.value(key, required, p)? {
+            Value::Integer(i) => match T::try_from(*i) {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    p.add(&self.at(key), format!("{i} is out of range"));
+                    None
+                }
+            },
+            _ => {
+                p.add(&self.at(key), "must be an integer");
+                None
+            }
+        }
+    }
+
+    fn boolean(&self, key: &str, p: &mut Problems) -> Option<bool> {
+        match self.value(key, false, p)? {
+            Value::Boolean(b) => Some(*b),
+            _ => {
+                p.add(&self.at(key), "must be true or false");
+                None
+            }
+        }
+    }
+
+    fn strings(&self, key: &str, required: bool, p: &mut Problems) -> Option<Vec<String>> {
+        let Value::Array(items) = self.value(key, required, p)? else {
+            p.add(&self.at(key), "must be an array of strings");
+            return None;
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            match item {
+                Value::String(s) if !s.contains('\0') => out.push(s.clone()),
+                _ => {
+                    p.add(&self.at(key), "must hold only strings without NUL");
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn table(&self, key: &str, required: bool, p: &mut Problems) -> Option<&'a Table> {
+        match self.value(key, required, p)? {
+            Value::Table(t) => Some(t),
+            _ => {
+                p.add(&self.at(key), "must be a table");
+                None
+            }
+        }
+    }
+
+    fn tables(&self, key: &str, p: &mut Problems) -> Vec<&'a Table> {
+        let Some(v) = self.value(key, false, p) else {
+            return Vec::new();
+        };
+        let Value::Array(items) = v else {
+            p.add(&self.at(key), "must be an array of tables");
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            match item {
+                Value::Table(t) => out.push(t),
+                _ => p.add(&self.at(key), "must be an array of tables"),
+            }
+        }
+        out
+    }
+}
+
+fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
+    let top = Fields::new(
+        t,
+        "init.toml",
+        &["version", "machine", "mount", "service"],
+        p,
+    );
+    match top.int::<i64>("version", true, p) {
+        Some(VERSION) | None => {}
+        Some(v) => p.add("init.toml.version", format!("{v} is not {VERSION}")),
+    }
+    let machine = top
+        .table("machine", true, p)
+        .and_then(|m| parse_machine(m, p));
+    let mounts: Vec<_> = top
+        .tables("mount", p)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, m)| parse_mount(m, i, p))
+        .collect();
+    let services: Vec<_> = top
+        .tables("service", p)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, s)| parse_service(s, i, p))
+        .collect();
+    Some(Config {
+        machine: machine?,
+        mounts,
+        services,
+    })
+}
+
+fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
+    let f = Fields::new(
+        t,
+        "machine",
+        &[
+            "init_uid",
+            "init_gid",
+            "data_partition",
+            "data_fstype",
+            "data_mount",
+            "data_wait_s",
+            "hostname",
+            "watchdog_s",
+            "shutdown_budget_s",
+        ],
+        p,
+    );
+    // Every field is read before any is required, so all problems show.
+    let init_uid = f.int("init_uid", true, p);
+    let init_gid = f.int("init_gid", true, p);
+    let data_partition = f.string("data_partition", true, p);
+    let data_fstype = f.string("data_fstype", true, p);
+    let data_mount = f.string("data_mount", true, p);
+    let data_wait_s = f.int("data_wait_s", true, p);
+    let hostname = f.string("hostname", true, p);
+    let watchdog_s = f.int("watchdog_s", true, p);
+    let shutdown_budget_s = f.int("shutdown_budget_s", true, p);
+    Some(Machine {
+        init_uid: init_uid?,
+        init_gid: init_gid?,
+        data_partition: data_partition?,
+        data_fstype: data_fstype?,
+        data_mount: data_mount?,
+        data_wait_s: data_wait_s?,
+        hostname: hostname?,
+        watchdog_s: watchdog_s?,
+        shutdown_budget_s: shutdown_budget_s?,
+    })
+}
+
+fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
+    let f = Fields::new(
+        t,
+        format!("mount[{i}]"),
+        &["target", "fstype", "options"],
+        p,
+    );
+    let target = f.string("target", true, p);
+    let fstype = f.string("fstype", true, p);
+    let options = f.string("options", true, p);
+    Some(MountEntry {
+        target: target?,
+        fstype: fstype?,
+        options: options?,
+    })
+}
+
+const SERVICE_KEYS: [&str; 21] = [
+    "name",
+    "roles",
+    "phase",
+    "kind",
+    "exec",
+    "uid",
+    "gid",
+    "state_dir",
+    "env",
+    "join_env",
+    "ambient",
+    "seccomp",
+    "landlock",
+    "stop_timeout_s",
+    "run_timeout_s",
+    "rlimits",
+    "oom_score_adj",
+    "cgroup",
+    "quota",
+    "first_boot",
+    "renews",
+];
+
+fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
+    // Name the service in every problem once its name is known.
+    let at = match t.get("name") {
+        Some(Value::String(n)) => format!("service {n}"),
+        _ => format!("service[{i}]"),
+    };
+    let f = Fields::new(t, at.clone(), &SERVICE_KEYS, p);
+
+    let name = f.string("name", true, p);
+    let roles = f
+        .strings("roles", true, p)
+        .and_then(|r| parse_roles(&r, &f.at("roles"), p));
+    let phase = f.int("phase", true, p);
+    let kind = match f.string("kind", true, p).as_deref() {
+        Some("long-running") => Some(Kind::LongRunning),
+        Some("once") => Some(Kind::Once),
+        Some(other) => {
+            p.add(
+                &f.at("kind"),
+                format!("`{other}` is not long-running or once"),
+            );
+            None
+        }
+        None => None,
+    };
+    let exec = f.strings("exec", true, p);
+    let uid = f.int("uid", true, p);
+    let gid = f.int("gid", true, p);
+    let state_dir = f.string("state_dir", false, p);
+    let env = parse_env(&f, p);
+    let join_env = f.strings("join_env", false, p).unwrap_or_default();
+    let ambient = f.strings("ambient", false, p).unwrap_or_default();
+    let seccomp = f.string("seccomp", true, p);
+    let landlock = f
+        .table("landlock", true, p)
+        .map(|l| parse_landlock(l, &f.at("landlock"), p));
+    let stop_timeout_s = f.int("stop_timeout_s", true, p);
+    let run_timeout_s = f.int("run_timeout_s", false, p);
+    let rlimits = parse_rlimits(&f, p);
+    let oom_score_adj = f.int("oom_score_adj", false, p).unwrap_or(0);
+    let cgroup = f
+        .table("cgroup", true, p)
+        .and_then(|c| parse_cgroup(c, &f.at("cgroup"), p));
+    let quota = f
+        .string("quota", false, p)
+        .and_then(|q| parse_size(&q, &f.at("quota"), p));
+    let first_boot = f.boolean("first_boot", p).unwrap_or(false);
+    let renews = f.string("renews", false, p);
+
+    Some(Service {
+        name: name?,
+        roles: roles?,
+        phase: phase?,
+        kind: kind?,
+        exec: exec?,
+        uid: uid?,
+        gid: gid?,
+        state_dir,
+        env,
+        join_env,
+        ambient,
+        seccomp: seccomp?,
+        landlock: landlock?,
+        stop_timeout_s: stop_timeout_s?,
+        run_timeout_s,
+        rlimits,
+        oom_score_adj,
+        cgroup: cgroup?,
+        quota,
+        first_boot,
+        renews,
+    })
+}
+
+fn parse_roles(names: &[String], at: &str, p: &mut Problems) -> Option<Vec<Role>> {
+    let mut roles = Vec::with_capacity(names.len());
+    for n in names {
+        let role = match n.as_str() {
+            "core" => Role::Core,
+            "storage" => Role::Storage,
+            "worker" => Role::Worker,
+            other => {
+                p.add(at, format!("unknown role `{other}`"));
+                return None;
+            }
+        };
+        if roles.contains(&role) {
+            p.add(at, format!("`{n}` listed twice"));
+            return None;
+        }
+        roles.push(role);
+    }
+    if roles.is_empty() {
+        p.add(at, "names no role");
+        return None;
+    }
+    roles.sort();
+    Some(roles)
+}
+
+fn parse_env(f: &Fields<'_>, p: &mut Problems) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    let Some(t) = f.table("env", false, p) else {
+        return env;
+    };
+    for (k, v) in t {
+        match v {
+            Value::String(s) if !s.contains('\0') => {
+                env.insert(k.clone(), s.clone());
+            }
+            _ => p.add(&f.at("env"), format!("`{k}` must be a string without NUL")),
+        }
+    }
+    env
+}
+
+fn parse_landlock(t: &Table, at: &str, p: &mut Problems) -> Landlock {
+    let f = Fields::new(t, at, &["read", "execute", "write", "devices"], p);
+    Landlock {
+        read: f.strings("read", false, p).unwrap_or_default(),
+        execute: f.strings("execute", false, p).unwrap_or_default(),
+        write: f.strings("write", false, p).unwrap_or_default(),
+        devices: f.strings("devices", false, p).unwrap_or_default(),
+    }
+}
+
+fn parse_rlimits(f: &Fields<'_>, p: &mut Problems) -> BTreeMap<String, u64> {
+    let mut out = BTreeMap::new();
+    let Some(t) = f.table("rlimits", false, p) else {
+        return out;
+    };
+    let r = Fields::new(t, f.at("rlimits"), &RLIMITS, p);
+    for key in t.keys() {
+        if RLIMITS.contains(&key.as_str())
+            && let Some(v) = r.int::<u64>(key, true, p)
+        {
+            out.insert(key.clone(), v);
+        }
+    }
+    out
+}
+
+fn parse_cgroup(t: &Table, at: &str, p: &mut Problems) -> Option<Cgroup> {
+    let f = Fields::new(
+        t,
+        at,
+        &[
+            "cpu_weight",
+            "memory_min",
+            "memory_low",
+            "memory_max",
+            "io_weight",
+            "pids_max",
+        ],
+        p,
+    );
+    let memory = |key: &str, p: &mut Problems| {
+        f.string(key, true, p)
+            .and_then(|s| parse_memory(&s, &f.at(key), p))
+    };
+    let cpu_weight = f.int("cpu_weight", true, p);
+    let memory_min = memory("memory_min", p);
+    let memory_low = memory("memory_low", p);
+    let memory_max = memory("memory_max", p);
+    let io_weight = f.int("io_weight", true, p);
+    let pids_max = f.int("pids_max", true, p);
+    Some(Cgroup {
+        cpu_weight: cpu_weight?,
+        memory_min: memory_min?,
+        memory_low: memory_low?,
+        memory_max: memory_max?,
+        io_weight: io_weight?,
+        pids_max: pids_max?,
+    })
+}
+
+fn parse_memory(s: &str, at: &str, p: &mut Problems) -> Option<Memory> {
+    if s == "max" {
+        return Some(Memory::Max);
+    }
+    parse_size(s, at, p).map(Memory::Bytes)
+}
+
+/// Bytes with an optional binary suffix: `0`, `4096`, `512M`, `2G`.
+fn parse_size(s: &str, at: &str, p: &mut Problems) -> Option<u64> {
+    let (digits, shift) = match s.strip_suffix(['K', 'M', 'G', 'T']) {
+        Some(d) => (d, suffix_shift(s)),
+        None => (s, 0),
+    };
+    let parsed = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        digits
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_mul(1u64.checked_shl(shift)?))
+    } else {
+        None
+    };
+    if parsed.is_none() {
+        p.add(
+            at,
+            format!("`{s}` is not a size (bytes, or a number with K, M, G or T)"),
+        );
+    }
+    parsed
+}
+
+fn suffix_shift(s: &str) -> u32 {
+    match s.chars().last() {
+        Some('K') => 10,
+        Some('M') => 20,
+        Some('G') => 30,
+        Some('T') => 40,
+        _ => 0,
+    }
+}
+
+// --------------------------------------------------------------- checking
+
+fn check(c: &Config, p: &mut Problems) {
+    check_machine(&c.machine, p);
+    check_mounts(c, p);
+
+    let mut names = BTreeSet::new();
+    for s in &c.services {
+        if !names.insert(s.name.as_str()) {
+            p.add(&format!("service {}", s.name), "name used twice");
+        }
+        check_service(c, s, p);
+    }
+    check_ids(c, p);
+    check_join_and_roles(c, p);
+}
+
+fn check_machine(m: &Machine, p: &mut Problems) {
+    // PID 1 drops to the constants in privilege.rs; a config that says
+    // otherwise describes a different init.
+    if m.init_uid != INIT_UID {
+        p.add(
+            "machine.init_uid",
+            format!("must be {INIT_UID}, the uid the init drops to"),
+        );
+    }
+    if m.init_gid != INIT_GID {
+        p.add(
+            "machine.init_gid",
+            format!("must be {INIT_GID}, the gid the init drops to"),
+        );
+    }
+    // GPT partition names are at most 36 UTF-16 units; the init matches
+    // PARTNAME exactly, so keep it plain.
+    if m.data_partition.is_empty()
+        || m.data_partition.len() > 36
+        || !m.data_partition.bytes().all(|b| b.is_ascii_graphic())
+    {
+        p.add(
+            "machine.data_partition",
+            "must be 1 to 36 printable ASCII characters",
+        );
+    }
+    if m.data_fstype.is_empty() {
+        p.add("machine.data_fstype", "is empty");
+    }
+    check_path(&m.data_mount, "machine.data_mount", p);
+    if m.data_mount == "/" || FIXED_MOUNTS.contains(&m.data_mount.as_str()) {
+        p.add("machine.data_mount", "must not be / or an early mount");
+    }
+    if !valid_hostname(&m.hostname) {
+        p.add(
+            "machine.hostname",
+            "must be 1 to 63 of a-z, 0-9 and -, not starting or ending with -",
+        );
+    }
+    if m.data_wait_s == 0 {
+        p.add("machine.data_wait_s", "must be at least 1");
+    }
+    if m.watchdog_s == 0 {
+        p.add("machine.watchdog_s", "must be at least 1");
+    }
+}
+
+fn check_mounts(c: &Config, p: &mut Problems) {
+    let mut targets = BTreeSet::new();
+    for (i, m) in c.mounts.iter().enumerate() {
+        let at = format!("mount[{i}]");
+        check_path(&m.target, &format!("{at}.target"), p);
+        if m.target == "/"
+            || FIXED_MOUNTS.contains(&m.target.as_str())
+            || m.target == c.machine.data_mount
+        {
+            p.add(&at, format!("`{}` is mounted by the init itself", m.target));
+        }
+        if !targets.insert(m.target.as_str()) {
+            p.add(&at, format!("`{}` mounted twice", m.target));
+        }
+        if m.fstype.is_empty() {
+            p.add(&format!("{at}.fstype"), "is empty");
+        }
+    }
+}
+
+fn check_service(c: &Config, s: &Service, p: &mut Problems) {
+    let at = format!("service {}", s.name);
+    let at = at.as_str();
+
+    if !valid_name(&s.name) {
+        p.add(
+            at,
+            "name must be 1 to 32 of a-z, 0-9 and -, starting with a letter",
+        );
+    }
+    if s.phase > MAX_PHASE {
+        p.add(at, format!("phase {} is above {MAX_PHASE}", s.phase));
+    }
+    if s.phase == 0 && s.kind != Kind::Once {
+        p.add(at, "phase 0 allows only `once` services");
+    }
+    match (s.kind, s.run_timeout_s) {
+        (Kind::Once, None) => p.add(at, "a `once` service needs `run_timeout_s`"),
+        (Kind::Once, Some(0)) => p.add(at, "`run_timeout_s` must be at least 1"),
+        (Kind::LongRunning, Some(_)) => p.add(at, "`run_timeout_s` is only for `once` services"),
+        _ => {}
+    }
+    if s.stop_timeout_s == 0 {
+        p.add(at, "`stop_timeout_s` must be at least 1");
+    }
+
+    match s.exec.first() {
+        None => p.add(at, "`exec` is empty"),
+        Some(program) => check_path(program, &format!("{at}.exec[0]"), p),
+    }
+    check_path(&s.seccomp, &format!("{at}.seccomp"), p);
+
+    if let Some(dir) = &s.state_dir {
+        if !valid_name(dir) {
+            p.add(
+                at,
+                "`state_dir` must be one directory name under the data partition",
+            );
+        }
+        if s.quota.is_none() {
+            p.add(at, "a `state_dir` needs a `quota`");
+        }
+    } else if s.quota.is_some() {
+        p.add(at, "`quota` applies to `state_dir`, which is not set");
+    }
+
+    check_env(s, at, p);
+    check_ambient(s, at, p);
+    check_landlock(s, at, p);
+
+    // The kernel's never-kill value would let this service starve the
+    // machine, Felix included.
+    if s.oom_score_adj == -1000 {
+        p.add(at, "`oom_score_adj` -1000 is refused");
+    } else if !(-999..=1000).contains(&s.oom_score_adj) {
+        p.add(at, "`oom_score_adj` must be -999 to 1000");
+    }
+
+    let cg = &s.cgroup;
+    if !(1..=10_000).contains(&cg.cpu_weight) {
+        p.add(at, "`cgroup.cpu_weight` must be 1 to 10000");
+    }
+    if !(1..=10_000).contains(&cg.io_weight) {
+        p.add(at, "`cgroup.io_weight` must be 1 to 10000");
+    }
+    if cg.pids_max == 0 {
+        p.add(at, "`cgroup.pids_max` must be at least 1");
+    }
+
+    if let Some(target) = &s.renews {
+        check_renewal(c, s, target, at, p);
+    }
+    if s.first_boot && s.kind != Kind::Once {
+        p.add(at, "`first_boot` is only for a `once` service");
+    }
+}
+
+/// init.md, "The config", on `env` and `join_env`: names only, disjoint, no
+/// loader variables, and nothing from writable state reaches a process that
+/// holds a capability.
+fn check_env(s: &Service, at: &str, p: &mut Problems) {
+    for name in s.env.keys().chain(s.join_env.iter()) {
+        if !valid_env_name(name) {
+            p.add(at, format!("`{name}` is not an environment variable name"));
+        }
+        if name.starts_with("LD_") || name == "GLIBC_TUNABLES" {
+            p.add(
+                at,
+                format!("`{name}` changes how programs load and is refused"),
+            );
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for name in &s.join_env {
+        if !seen.insert(name.as_str()) {
+            p.add(at, format!("`join_env` lists `{name}` twice"));
+        }
+        if s.env.contains_key(name) {
+            p.add(at, format!("`{name}` is in both `env` and `join_env`"));
+        }
+    }
+    if !s.join_env.is_empty() && !s.ambient.is_empty() {
+        p.add(at, "`join_env` is refused on a service with capabilities");
+    }
+}
+
+fn check_ambient(s: &Service, at: &str, p: &mut Problems) {
+    if s.ambient.is_empty() {
+        return;
+    }
+    let allowed = CAPABILITIES
+        .iter()
+        .find(|(name, _)| *name == s.name)
+        .map(|(_, caps)| *caps);
+    let Some(allowed) = allowed else {
+        p.add(
+            at,
+            "only the firewall, time and network services may hold capabilities",
+        );
+        return;
+    };
+    let mut seen = BTreeSet::new();
+    for cap in &s.ambient {
+        if !allowed.contains(&cap.as_str()) {
+            p.add(at, format!("`{cap}` is not allowed for {}", s.name));
+        }
+        if !seen.insert(cap.as_str()) {
+            p.add(at, format!("`{cap}` listed twice"));
+        }
+    }
+}
+
+fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
+    let l = &s.landlock;
+    let lists = [
+        ("read", &l.read),
+        ("execute", &l.execute),
+        ("write", &l.write),
+        ("devices", &l.devices),
+    ];
+    for (list, paths) in lists {
+        for path in paths {
+            check_path(path, &format!("{at}.landlock.{list}"), p);
+        }
+    }
+    for path in &l.write {
+        if under(path, "/proc") {
+            p.add(
+                at,
+                format!("Landlock write rule `{path}` is at or under /proc"),
+            );
+        }
+    }
+    for path in &l.devices {
+        if !under(path, "/dev") || path == "/dev" {
+            p.add(
+                at,
+                format!("Landlock device `{path}` is not a file under /dev"),
+            );
+        }
+    }
+}
+
+/// A renewal helper runs at its service's uid and may write only that
+/// service's credential directory.
+fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Problems) {
+    let Some(t) = c.services.iter().find(|t| t.name == target) else {
+        p.add(at, format!("renews `{target}`, which is not a service"));
+        return;
+    };
+    if t.renews.is_some() || t.name == s.name {
+        p.add(
+            at,
+            format!("renews `{target}`, which is itself a renewal helper"),
+        );
+    }
+    if s.uid != t.uid || s.gid != t.gid {
+        p.add(
+            at,
+            format!("a renewal helper runs at {target}'s uid and gid"),
+        );
+    }
+    if s.roles != t.roles {
+        p.add(
+            at,
+            format!("a renewal helper runs on exactly {target}'s roles"),
+        );
+    }
+    let dir = format!("{}/credentials/{target}", c.machine.data_mount);
+    if s.landlock.write != [dir.clone()] {
+        p.add(
+            at,
+            format!("a renewal helper's Landlock write list must be exactly [\"{dir}\"]"),
+        );
+    }
+}
+
+/// No service uid or gid may be 0, the init's, or another service's, except
+/// a renewal helper's, which is its service's.
+fn check_ids(c: &Config, p: &mut Problems) {
+    let mut uids: BTreeMap<u32, &str> = BTreeMap::new();
+    let mut gids: BTreeMap<u32, &str> = BTreeMap::new();
+    for s in &c.services {
+        let at = format!("service {}", s.name);
+        if s.uid == 0 || s.gid == 0 {
+            p.add(&at, "uid and gid must not be 0");
+        }
+        if s.uid == c.machine.init_uid || s.gid == c.machine.init_gid {
+            p.add(&at, "uid and gid must not be the init's");
+        }
+        if s.renews.is_some() {
+            continue;
+        }
+        if let Some(other) = uids.insert(s.uid, &s.name) {
+            p.add(&at, format!("uid {} is also {other}'s", s.uid));
+        }
+        if let Some(other) = gids.insert(s.gid, &s.name) {
+            p.add(&at, format!("gid {} is also {other}'s", s.gid));
+        }
+    }
+}
+
+/// The role comes from `$DATA/join/role`, which the join writes, so a
+/// role-gated service must start in a later phase than the join (I24).
+fn check_join_and_roles(c: &Config, p: &mut Problems) {
+    let joins: Vec<&Service> = c.services.iter().filter(|s| s.first_boot).collect();
+    if joins.len() > 1 {
+        p.add("services", "more than one `first_boot` service");
+    }
+    let join = joins.first();
+    if let Some(j) = join
+        && j.role_gated()
+    {
+        p.add(
+            &format!("service {}", j.name),
+            "the join runs on every role",
+        );
+    }
+    for s in c.services.iter().filter(|s| s.role_gated()) {
+        let at = format!("service {}", s.name);
+        match join {
+            None => p.add(
+                &at,
+                "runs on some roles only, but no `first_boot` service writes the role",
+            ),
+            Some(j) if s.phase <= j.phase => p.add(
+                &at,
+                format!(
+                    "runs on some roles only, so its phase must be after the join's ({})",
+                    j.phase
+                ),
+            ),
+            Some(_) => {}
+        }
+    }
+}
+
+// ------------------------------------------------------------------ shapes
+
+/// Absolute, no `.` or `..` or empty components, no trailing slash.
+fn check_path(path: &str, at: &str, p: &mut Problems) {
+    let Some(rest) = path.strip_prefix('/') else {
+        p.add(at, format!("`{path}` is not an absolute path"));
+        return;
+    };
+    if path.len() > MAX_PATH {
+        p.add(at, "path too long");
+        return;
+    }
+    if path == "/" {
+        return;
+    }
+    if rest
+        .split('/')
+        .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        p.add(
+            at,
+            format!("`{path}` is not a plain path (empty, . or .. component)"),
+        );
+    }
+}
+
+/// `path` is `dir` or below it, by components.
+fn under(path: &str, dir: &str) -> bool {
+    path == dir
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn valid_name(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && s.len() <= 32
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn valid_hostname(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn valid_env_name(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
+        && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+#[cfg(test)]
+mod tests;

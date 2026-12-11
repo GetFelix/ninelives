@@ -1,0 +1,772 @@
+//! Each rule of init.md's "The config" that `init check` enforces has a
+//! test here that seeds one violation into a valid config and expects that
+//! problem, so a check that stops working fails a test.
+
+use super::*;
+
+/// A whole machine's services, every role: valid.
+const VALID: &str = r#"
+version = 1
+
+[machine]
+init_uid = 900
+init_gid = 900
+data_partition = "ninelives-data"
+data_fstype = "ext4"
+data_mount = "/var/lib/ninelives"
+data_wait_s = 60
+hostname = "ninelives"
+watchdog_s = 60
+shutdown_budget_s = 0
+
+[[mount]]
+target = "/tmp"
+fstype = "tmpfs"
+options = "nosuid,nodev,noexec,size=64m,mode=1777"
+
+[[service]]
+name = "firewall"
+roles = ["core", "storage", "worker"]
+phase = 0
+kind = "once"
+exec = ["/usr/lib/ninelives/nl-firewall"]
+uid = 1001
+gid = 1001
+ambient = ["CAP_NET_ADMIN"]
+seccomp = "/usr/lib/ninelives/seccomp/firewall.bpf"
+landlock.read = ["/usr/lib/ninelives/firewall.nft"]
+landlock.execute = ["/usr/lib/ninelives/nl-firewall"]
+stop_timeout_s = 5
+run_timeout_s = 30
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+[[service]]
+name = "time"
+roles = ["core", "storage", "worker"]
+phase = 1
+kind = "long-running"
+exec = ["/usr/sbin/chronyd", "-d", "-U", "-F", "1"]
+uid = 1002
+gid = 1002
+state_dir = "time"
+ambient = ["CAP_SYS_TIME"]
+seccomp = "/usr/lib/ninelives/seccomp/time.bpf"
+landlock.read = ["/etc/chrony"]
+landlock.execute = ["/usr/sbin/chronyd"]
+landlock.write = ["/var/lib/ninelives/time"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+quota = "16M"
+
+[[service]]
+name = "join"
+roles = ["core", "storage", "worker"]
+phase = 2
+kind = "once"
+first_boot = true
+exec = ["/usr/lib/ninelives/nl-join"]
+uid = 1003
+gid = 1003
+seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
+landlock.write = ["/var/lib/ninelives/join", "/var/lib/ninelives/credentials", "/var/lib/ninelives/trust"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+
+[[service]]
+name = "renew-felixd"
+roles = ["core", "storage", "worker"]
+phase = 3
+kind = "long-running"
+renews = "felixd"
+exec = ["/usr/lib/ninelives/nl-renew", "felixd"]
+uid = 1105
+gid = 1105
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock.write = ["/var/lib/ninelives/credentials/felixd"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+[[service]]
+name = "felix-controlplane"
+roles = ["core"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/felix/felix-controlplane"]
+uid = 1101
+gid = 1101
+state_dir = "felix-controlplane"
+seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"
+landlock.write = ["/var/lib/ninelives/felix-controlplane"]
+stop_timeout_s = 30
+cgroup = { cpu_weight = 1000, memory_min = "512M", memory_low = "512M", memory_max = "max", io_weight = 1000, pids_max = 1024 }
+quota = "8G"
+
+[[service]]
+name = "felix-broker"
+roles = ["core", "storage"]
+phase = 4
+kind = "long-running"
+exec = ["/usr/lib/felix/felix-broker"]
+uid = 1102
+gid = 1102
+state_dir = "felix-broker"
+seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock.write = ["/var/lib/ninelives/felix-broker"]
+stop_timeout_s = 60
+rlimits = { nofile = 65536, memlock = 0 }
+cgroup = { cpu_weight = 1000, memory_min = "1G", memory_low = "1G", memory_max = "max", io_weight = 1000, pids_max = 4096 }
+quota = "100G"
+
+[[service]]
+name = "felixd"
+roles = ["core", "storage", "worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/felixd/felixd", "agent"]
+uid = 1105
+gid = 1105
+state_dir = "felixd"
+env = { FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/token", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem" }
+join_env = ["FELIX_BROKERS", "FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME", "FELIXD_NODE_ID"]
+seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
+landlock.read = ["/usr/lib", "/proc", "/var/lib/ninelives/credentials/felixd"]
+landlock.execute = ["/usr/lib/felixd/felixd"]
+landlock.devices = ["/dev/null", "/dev/urandom"]
+stop_timeout_s = 135
+rlimits = { nofile = 65536 }
+oom_score_adj = 0
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "2G", io_weight = 100, pids_max = 1024 }
+quota = "1G"
+"#;
+
+/// `VALID` with one exact substring replaced. Fails if it is not there
+/// exactly once, so a test cannot silently stop seeding its violation.
+fn with(from: &str, to: &str) -> String {
+    assert_eq!(
+        VALID.matches(from).count(),
+        1,
+        "`{from}` must occur once in VALID"
+    );
+    VALID.replacen(from, to, 1)
+}
+
+/// Loads `text` and expects a problem containing `want`.
+fn refused(text: &str, want: &str) {
+    match load(text.as_bytes()) {
+        Ok(_) => panic!("accepted, expected a problem containing `{want}`"),
+        Err(Problems(found)) => assert!(
+            found.iter().any(|f| f.contains(want)),
+            "no problem contains `{want}`; got {found:#?}"
+        ),
+    }
+}
+
+fn felixd_block() -> &'static str {
+    let start = VALID.find("name = \"felixd\"").unwrap();
+    &VALID[start..]
+}
+
+#[test]
+fn the_valid_config_loads() {
+    let c = load(VALID.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(c.services.len(), 7);
+    assert_eq!(c.mounts.len(), 1);
+    let felixd = c.services.iter().find(|s| s.name == "felixd").unwrap();
+    assert_eq!(felixd.kind, Kind::LongRunning);
+    assert_eq!(felixd.cgroup.memory_max, Memory::Bytes(2 << 30));
+    assert_eq!(felixd.quota, Some(1 << 30));
+    assert_eq!(felixd.rlimits.get("nofile"), Some(&65536));
+    assert_eq!(felixd.landlock.devices, ["/dev/null", "/dev/urandom"]);
+    assert!(!felixd.role_gated());
+    let broker = c
+        .services
+        .iter()
+        .find(|s| s.name == "felix-broker")
+        .unwrap();
+    assert!(broker.role_gated());
+    assert_eq!(broker.cgroup.memory_max, Memory::Max);
+}
+
+/// The example in init.md is the design's own; it must stay a valid config.
+#[test]
+fn the_example_in_init_md_loads() {
+    let md = include_str!("../../../docs/components/init.md");
+    let section = &md[md.find("### The config").unwrap()..];
+    let start = section.find("```toml\n").unwrap() + "```toml\n".len();
+    let end = start + section[start..].find("```").unwrap();
+    let example = &section[start..end];
+    let c = load(example.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(c.services.len(), 1);
+}
+
+#[test]
+fn every_problem_is_reported_not_just_the_first() {
+    let text = with("uid = 1003\ngid = 1003", "uid = 0\ngid = 1003").replacen(
+        "hostname = \"ninelives\"",
+        "hostname = \"Bad_Host\"",
+        1,
+    );
+    let Err(Problems(found)) = load(text.as_bytes()) else {
+        panic!("accepted")
+    };
+    assert!(
+        found.iter().any(|f| f.contains("must not be 0")),
+        "{found:#?}"
+    );
+    assert!(
+        found.iter().any(|f| f.contains("machine.hostname")),
+        "{found:#?}"
+    );
+}
+
+// Shape: size, encoding, syntax, unknown keys.
+
+#[test]
+fn an_oversized_config_is_refused_before_parsing() {
+    let mut text = VALID.to_string();
+    text.push_str(&"#".repeat(MAX_BYTES));
+    refused(&text, "larger than");
+}
+
+#[test]
+fn non_utf8_is_refused() {
+    let mut bytes = VALID.as_bytes().to_vec();
+    bytes.push(0xff);
+    let Err(Problems(found)) = load(&bytes) else {
+        panic!("accepted")
+    };
+    assert!(found.iter().any(|f| f.contains("not UTF-8")), "{found:#?}");
+}
+
+#[test]
+fn a_syntax_error_and_a_duplicate_key_are_refused() {
+    refused(&with("version = 1", "version = "), "init.toml");
+    refused(
+        &with("watchdog_s = 60", "watchdog_s = 60\nwatchdog_s = 30"),
+        "init.toml",
+    );
+}
+
+#[test]
+fn unknown_keys_are_refused_at_every_level() {
+    refused(
+        &with("version = 1", "version = 1\nverison = 1"),
+        "unknown key `verison`",
+    );
+    refused(
+        &with("watchdog_s = 60", "watchdog_s = 60\nwatchdogs = 1"),
+        "unknown key `watchdogs`",
+    );
+    refused(
+        &with("options = \"nosuid", "option = 1\noptions = \"nosuid"),
+        "unknown key `option`",
+    );
+    refused(
+        &with(
+            "stop_timeout_s = 135",
+            "stop_timeout_s = 135\nstop_timeout = 1",
+        ),
+        "unknown key `stop_timeout`",
+    );
+    refused(
+        &with("landlock.devices", "landlock.device = []\nlandlock.devices"),
+        "unknown key `device`",
+    );
+    refused(
+        &with(
+            "pids_max = 1024 }\nquota = \"1G\"",
+            "pids_max = 1024, pid_max = 1 }\nquota = \"1G\"",
+        ),
+        "unknown key `pid_max`",
+    );
+    refused(
+        &with(
+            "rlimits = { nofile = 65536 }",
+            "rlimits = { nofiles = 65536 }",
+        ),
+        "unknown key `nofiles`",
+    );
+}
+
+#[test]
+fn version_must_be_1() {
+    refused(&with("version = 1", "version = 2"), "is not 1");
+    refused(&with("version = 1\n", ""), "missing `version`");
+}
+
+#[test]
+fn wrong_types_and_missing_keys_are_refused() {
+    refused(&with("phase = 5", "phase = \"5\""), "must be an integer");
+    refused(&with("phase = 5", "phase = 300"), "out of range");
+    refused(
+        &with(
+            "uid = 1105\ngid = 1105\nstate_dir",
+            "uid = -1\ngid = 1105\nstate_dir",
+        ),
+        "out of range",
+    );
+    refused(
+        &with(
+            "kind = \"once\"\nfirst_boot",
+            "kind = \"oneshot\"\nfirst_boot",
+        ),
+        "not long-running or once",
+    );
+    refused(
+        &with("seccomp = \"/usr/lib/ninelives/seccomp/felixd.bpf\"\n", ""),
+        "missing `seccomp`",
+    );
+    refused(
+        &with("first_boot = true", "first_boot = 1"),
+        "true or false",
+    );
+}
+
+// Machine.
+
+#[test]
+fn the_init_ids_must_match_the_privilege_drop() {
+    refused(
+        &with("init_uid = 900", "init_uid = 901"),
+        "the uid the init drops to",
+    );
+    refused(
+        &with("init_gid = 900", "init_gid = 0"),
+        "the gid the init drops to",
+    );
+}
+
+#[test]
+fn machine_values_are_checked() {
+    refused(
+        &with(
+            "data_mount = \"/var/lib/ninelives\"",
+            "data_mount = \"var/lib\"",
+        ),
+        "not an absolute path",
+    );
+    refused(
+        &with(
+            "data_mount = \"/var/lib/ninelives\"",
+            "data_mount = \"/run\"",
+        ),
+        "early mount",
+    );
+    refused(
+        &with(
+            "data_partition = \"ninelives-data\"",
+            "data_partition = \"\"",
+        ),
+        "1 to 36",
+    );
+    refused(
+        &with("hostname = \"ninelives\"", "hostname = \"-x\""),
+        "machine.hostname",
+    );
+    refused(
+        &with("watchdog_s = 60", "watchdog_s = 0"),
+        "machine.watchdog_s",
+    );
+}
+
+#[test]
+fn mounts_may_not_target_what_the_init_mounts() {
+    refused(
+        &with("target = \"/tmp\"", "target = \"/proc\""),
+        "mounted by the init itself",
+    );
+    refused(
+        &with("target = \"/tmp\"", "target = \"/var/lib/ninelives\""),
+        "mounted by the init itself",
+    );
+    let twice = with(
+        "[[service]]\nname = \"firewall\"",
+        "[[mount]]\ntarget = \"/tmp\"\nfstype = \"tmpfs\"\noptions = \"\"\n\n[[service]]\nname = \"firewall\"",
+    );
+    refused(&twice, "mounted twice");
+}
+
+// Services: identity.
+
+#[test]
+fn names_are_unique_and_plain() {
+    refused(
+        &with("name = \"time\"", "name = \"firewall\""),
+        "name used twice",
+    );
+    refused(&with("name = \"time\"", "name = \"Time\""), "name must be");
+}
+
+#[test]
+fn uid_0_the_init_ids_and_shared_ids_are_refused() {
+    refused(&with("uid = 1002", "uid = 0"), "must not be 0");
+    refused(&with("gid = 1002", "gid = 900"), "must not be the init's");
+    refused(
+        &with("uid = 1002", "uid = 1001"),
+        "uid 1001 is also firewall's",
+    );
+    refused(
+        &with("gid = 1002", "gid = 1001"),
+        "gid 1001 is also firewall's",
+    );
+}
+
+// Services: phases, kinds and roles.
+
+#[test]
+fn phase_0_allows_only_once_services() {
+    refused(
+        &with(
+            "phase = 1\nkind = \"long-running\"",
+            "phase = 0\nkind = \"long-running\"",
+        ),
+        "phase 0 allows only",
+    );
+}
+
+#[test]
+fn once_services_need_a_run_timeout_and_only_they_have_one() {
+    refused(&with("run_timeout_s = 30\n", ""), "needs `run_timeout_s`");
+    refused(
+        &with(
+            "stop_timeout_s = 135",
+            "stop_timeout_s = 135\nrun_timeout_s = 10",
+        ),
+        "only for `once`",
+    );
+}
+
+#[test]
+fn role_gated_services_start_after_the_join() {
+    refused(
+        &with(
+            "roles = [\"core\"]\nphase = 3",
+            "roles = [\"core\"]\nphase = 2",
+        ),
+        "after the join's (2)",
+    );
+    refused(
+        &with(
+            "roles = [\"core\"]\nphase = 3",
+            "roles = [\"core\"]\nphase = 1",
+        ),
+        "after the join's (2)",
+    );
+    // Without a join nothing writes the role.
+    refused(
+        &with("first_boot = true\n", ""),
+        "no `first_boot` service writes the role",
+    );
+}
+
+#[test]
+fn the_join_is_unique_once_and_on_every_role() {
+    refused(
+        &with(
+            "run_timeout_s = 30\n",
+            "run_timeout_s = 30\nfirst_boot = true\n",
+        ),
+        "more than one `first_boot`",
+    );
+    refused(
+        &with(
+            "roles = [\"core\", \"storage\", \"worker\"]\nphase = 2",
+            "roles = [\"core\", \"storage\"]\nphase = 2",
+        ),
+        "the join runs on every role",
+    );
+}
+
+#[test]
+fn roles_are_known_and_listed_once() {
+    refused(
+        &with(
+            "roles = [\"core\", \"storage\"]",
+            "roles = [\"core\", \"edge\"]",
+        ),
+        "unknown role `edge`",
+    );
+    refused(
+        &with(
+            "roles = [\"core\", \"storage\"]",
+            "roles = [\"core\", \"core\"]",
+        ),
+        "listed twice",
+    );
+    refused(
+        &with("roles = [\"core\", \"storage\"]", "roles = []"),
+        "names no role",
+    );
+}
+
+// Services: environment.
+
+#[test]
+fn env_and_join_env_are_disjoint() {
+    refused(
+        &with("\"FELIX_BROKERS\", ", "\"FELIX_CA_FILE\", "),
+        "in both `env` and `join_env`",
+    );
+}
+
+#[test]
+fn loader_variables_are_refused_in_either_list() {
+    refused(&with("FELIX_CA_FILE = ", "LD_PRELOAD = "), "LD_PRELOAD");
+    refused(
+        &with("\"FELIX_BROKERS\", ", "\"GLIBC_TUNABLES\", "),
+        "GLIBC_TUNABLES",
+    );
+    refused(
+        &with("\"FELIX_BROKERS\", ", "\"LD_LIBRARY_PATH\", "),
+        "LD_LIBRARY_PATH",
+    );
+}
+
+#[test]
+fn join_env_is_refused_on_a_service_with_capabilities() {
+    refused(
+        &with(
+            "ambient = [\"CAP_SYS_TIME\"]",
+            "ambient = [\"CAP_SYS_TIME\"]\njoin_env = [\"FELIX_BROKERS\"]",
+        ),
+        "refused on a service with capabilities",
+    );
+}
+
+#[test]
+fn env_names_are_plain() {
+    refused(
+        &with("\"FELIX_BROKERS\", ", "\"felix-brokers\", "),
+        "not an environment variable name",
+    );
+    refused(
+        &with("\"FELIX_BROKERS\", ", "\"FELIXD_NODE_ID\", "),
+        "lists `FELIXD_NODE_ID` twice",
+    );
+}
+
+// Services: privilege.
+
+#[test]
+fn capabilities_only_for_firewall_time_and_network_and_only_theirs() {
+    refused(
+        &with(
+            "ambient = [\"CAP_SYS_TIME\"]",
+            "ambient = [\"CAP_NET_ADMIN\"]",
+        ),
+        "`CAP_NET_ADMIN` is not allowed for time",
+    );
+    refused(
+        &with(
+            "ambient = [\"CAP_NET_ADMIN\"]",
+            "ambient = [\"CAP_SYS_ADMIN\"]",
+        ),
+        "not allowed for firewall",
+    );
+    let felixd_with_cap = felixd_block().replacen(
+        "oom_score_adj = 0",
+        "oom_score_adj = 0\nambient = [\"CAP_KILL\"]",
+        1,
+    );
+    refused(
+        &VALID.replacen(felixd_block(), &felixd_with_cap, 1),
+        "only the firewall, time and network",
+    );
+}
+
+#[test]
+fn oom_score_adj_minus_1000_is_refused() {
+    refused(
+        &with("oom_score_adj = 0", "oom_score_adj = -1000"),
+        "-1000 is refused",
+    );
+    refused(
+        &with("oom_score_adj = 0", "oom_score_adj = 1001"),
+        "-999 to 1000",
+    );
+}
+
+#[test]
+fn landlock_paths_are_plain_and_writes_stay_out_of_proc() {
+    refused(
+        &with(
+            "landlock.write = [\"/var/lib/ninelives/time\"]",
+            "landlock.write = [\"/proc/sys\"]",
+        ),
+        "at or under /proc",
+    );
+    refused(
+        &with(
+            "landlock.write = [\"/var/lib/ninelives/time\"]",
+            "landlock.write = [\"/proc\"]",
+        ),
+        "at or under /proc",
+    );
+    refused(
+        &with(
+            "landlock.read = [\"/etc/chrony\"]",
+            "landlock.read = [\"/etc/../root\"]",
+        ),
+        "not a plain path",
+    );
+    refused(
+        &with(
+            "landlock.read = [\"/etc/chrony\"]",
+            "landlock.read = [\"etc\"]",
+        ),
+        "not an absolute path",
+    );
+    refused(
+        &with("\"/dev/null\", ", "\"/etc/passwd\", "),
+        "is not a file under /dev",
+    );
+}
+
+#[test]
+fn a_write_rule_under_procfs_lookalike_is_allowed() {
+    // `/process` is not under `/proc`.
+    let text = with(
+        "landlock.write = [\"/var/lib/ninelives/time\"]",
+        "landlock.write = [\"/process\"]",
+    );
+    assert!(load(text.as_bytes()).is_ok());
+}
+
+#[test]
+fn a_renewal_helper_shares_its_services_ids_and_writes_only_its_credentials() {
+    refused(
+        &with("renews = \"felixd\"", "renews = \"felixctl\""),
+        "not a service",
+    );
+    refused(
+        &with(
+            "uid = 1105\ngid = 1105\nseccomp",
+            "uid = 1106\ngid = 1105\nseccomp",
+        ),
+        "runs at felixd's uid and gid",
+    );
+    refused(
+        &with(
+            "landlock.write = [\"/var/lib/ninelives/credentials/felixd\"]",
+            "landlock.write = [\"/var/lib/ninelives/credentials\"]",
+        ),
+        "must be exactly",
+    );
+    refused(
+        &with(
+            "landlock.write = [\"/var/lib/ninelives/credentials/felixd\"]",
+            "landlock.write = [\"/var/lib/ninelives/credentials/felixd\", \"/var/lib/ninelives/trust\"]",
+        ),
+        "must be exactly",
+    );
+}
+
+#[test]
+fn a_renewal_helper_is_the_only_shared_uid() {
+    // The helper shares felixd's ids without a uid problem.
+    let Err(Problems(found)) = load(with("uid = 1003", "uid = 0").as_bytes()) else {
+        panic!("accepted")
+    };
+    assert!(!found.iter().any(|f| f.contains("1105")), "{found:#?}");
+}
+
+// Services: state, exec, cgroup.
+
+#[test]
+fn state_dir_and_quota_come_together() {
+    refused(&with("quota = \"16M\"\n", ""), "needs a `quota`");
+    refused(&with("state_dir = \"time\"\n", ""), "which is not set");
+    refused(
+        &with("state_dir = \"time\"", "state_dir = \"../etc\""),
+        "one directory name",
+    );
+}
+
+#[test]
+fn sizes_parse_and_bad_ones_are_refused() {
+    let mut p = Problems::default();
+    assert_eq!(parse_size("0", "x", &mut p), Some(0));
+    assert_eq!(parse_size("4096", "x", &mut p), Some(4096));
+    assert_eq!(parse_size("64K", "x", &mut p), Some(64 << 10));
+    assert_eq!(parse_size("1T", "x", &mut p), Some(1 << 40));
+    assert!(p.0.is_empty());
+    for bad in [
+        "",
+        "G",
+        "1g",
+        "1.5G",
+        "-1",
+        "1 G",
+        "99999999999999999999",
+        "20000000T",
+    ] {
+        let mut p = Problems::default();
+        assert_eq!(parse_size(bad, "x", &mut p), None, "{bad}");
+        assert_eq!(p.0.len(), 1, "{bad}");
+    }
+    refused(
+        &with("quota = \"16M\"", "quota = \"16MB\""),
+        "is not a size",
+    );
+    refused(
+        &with("memory_max = \"2G\"", "memory_max = \"lots\""),
+        "is not a size",
+    );
+}
+
+#[test]
+fn exec_and_seccomp_are_absolute() {
+    refused(
+        &with("exec = [\"/usr/sbin/chronyd\"", "exec = [\"chronyd\""),
+        "not an absolute path",
+    );
+    refused(
+        &with("exec = [\"/usr/lib/ninelives/nl-join\"]", "exec = []"),
+        "`exec` is empty",
+    );
+    refused(
+        &with(
+            "seccomp = \"/usr/lib/ninelives/seccomp/join.bpf\"",
+            "seccomp = \"join.bpf\"",
+        ),
+        "not an absolute path",
+    );
+}
+
+#[test]
+fn cgroup_values_are_in_range() {
+    refused(
+        &with(
+            "cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", memory_max = \"2G\"",
+            "cpu_weight = 0, memory_min = \"0\", memory_low = \"0\", memory_max = \"2G\"",
+        ),
+        "cpu_weight",
+    );
+    refused(
+        &with(
+            "io_weight = 100, pids_max = 1024 }\nquota = \"1G\"",
+            "io_weight = 100, pids_max = 0 }\nquota = \"1G\"",
+        ),
+        "pids_max",
+    );
+}
+
+#[test]
+fn path_rules() {
+    let ok = |s| {
+        let mut p = Problems::default();
+        check_path(s, "x", &mut p);
+        p.0.is_empty()
+    };
+    assert!(ok("/"));
+    assert!(ok("/usr/lib"));
+    assert!(!ok("usr/lib"));
+    assert!(!ok("/usr//lib"));
+    assert!(!ok("/usr/lib/"));
+    assert!(!ok("/usr/./lib"));
+    assert!(!ok("/usr/../lib"));
+    assert!(under("/proc", "/proc"));
+    assert!(under("/proc/1", "/proc"));
+    assert!(!under("/process", "/proc"));
+}

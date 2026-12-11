@@ -403,16 +403,18 @@ jobs:
           python3 -I scripts/faketime_lib.py --store "$RUNNER_TEMP/faketime-store" --out "$RUNNER_TEMP/faketime" > "$RUNNER_TEMP/faketime.path"
       # rustc hangs under libfaketime (its threads wait on condition variables
       # with timeouts the library rewrites), so cargo and the build scripts it
-      # runs see the moved clock and rustc itself does not.
+      # runs see the moved clock and rustc itself does not. RUSTC, not
+      # RUSTC_WRAPPER: cargo hands RUSTC to build scripts, and some (serde_core)
+      # run `$RUSTC --version` without the wrapper.
       - name: Build, one job, cargo 400 days ahead
         timeout-minutes: 20
         working-directory: other/checkout
         run: |
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
-          printf '#!/bin/sh\nexec env -u LD_PRELOAD -u FAKETIME "$@"\n' > "$RUNNER_TEMP/real-clock-rustc"
+          printf '#!/bin/sh\nexec env -u LD_PRELOAD -u FAKETIME /__w/_temp/init-other/rust/bin/rustc "$@"\n' > "$RUNNER_TEMP/real-clock-rustc"
           chmod +x "$RUNNER_TEMP/real-clock-rustc"
-          RUSTC_WRAPPER="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -835,16 +837,18 @@ jobs:
           python3 -I scripts/faketime_lib.py --store "$RUNNER_TEMP/faketime-store" --out "$RUNNER_TEMP/faketime" > "$RUNNER_TEMP/faketime.path"
       # rustc hangs under libfaketime (its threads wait on condition variables
       # with timeouts the library rewrites), so cargo and the build scripts it
-      # runs see the moved clock and rustc itself does not.
+      # runs see the moved clock and rustc itself does not. RUSTC, not
+      # RUSTC_WRAPPER: cargo hands RUSTC to build scripts, and some (serde_core)
+      # run `$RUSTC --version` without the wrapper.
       - name: Build, one job, cargo 400 days ahead
         timeout-minutes: 20
         working-directory: other/checkout
         run: |
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
-          printf '#!/bin/sh\nexec env -u LD_PRELOAD -u FAKETIME "$@"\n' > "$RUNNER_TEMP/real-clock-rustc"
+          printf '#!/bin/sh\nexec env -u LD_PRELOAD -u FAKETIME /__w/_temp/init-other/rust/bin/rustc "$@"\n' > "$RUNNER_TEMP/real-clock-rustc"
           chmod +x "$RUNNER_TEMP/real-clock-rustc"
-          RUSTC_WRAPPER="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

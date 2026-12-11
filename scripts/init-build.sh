@@ -9,7 +9,8 @@
 #                                      --offline, leaving DIR/out/init
 #
 # NL_ARCH picks the architecture (x86_64 if unset). The rebuild job runs
-# `build` with libfaketime loaded and RUSTC_WRAPPER set, as in ci.yml.
+# `build` with libfaketime loaded and RUSTC set to a rustc that drops it, as in
+# ci.yml.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -44,6 +45,9 @@ case $cmd in
     # rustc hangs under libfaketime, so it is asked with the preload removed.
     [[ $(command -v rustc) == "$work/rust/bin/rustc" && $(env -u LD_PRELOAD -u FAKETIME rustc -V) == "rustc $version "* ]] \
       || { echo "init-build: rustc is not the pinned $version at $work/rust" >&2; exit 1; }
+    # RUSTC, when set, replaces that rustc for cargo and its build scripts.
+    [[ -z ${RUSTC:-} || $("$RUSTC" -V) == "rustc $version "* ]] \
+      || { echo "init-build: RUSTC=$RUSTC is not the pinned $version" >&2; exit 1; }
     export RUSTFLAGS="--remap-path-prefix=$repo=/build --remap-path-prefix=$store/vendor=/vendor --remap-path-prefix=$work/rust=/rust"
     cd "$repo/init"
     cargo build --release --locked --offline \

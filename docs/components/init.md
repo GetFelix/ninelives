@@ -254,6 +254,11 @@ long-running; and anything that needs the join (role-gated services,
 `join_env`, renewal helpers) starts in a later phase than the join.
 Service names `init`, `system`, `felix`, `launcher` and `run` are reserved.
 
+Decided: `init.toml` is capped at 64 KiB. PID 1 parses it before anything
+else is up, so its input is bounded like every other early parser in the
+design: Felix's pre-auth frames are at most 64 KiB (T8) and the join parses
+at most 4 KiB of config. A real `init.toml` is a few KiB.
+
 ### Kernel command line and arguments
 
 The kernel names the init with `init=`. The init ignores its own `argv` and

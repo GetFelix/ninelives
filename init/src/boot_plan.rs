@@ -32,8 +32,6 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Option<Failure> {
             // Even without /dev, fd 1 may be a console the kernel opened, and
             // a failure has to be reported somewhere.
             ops.open_console();
-        }
-        if m.target == "/dev" {
             dev_mounted = mounted.is_ok();
         }
         if let Err(errno) = mounted {

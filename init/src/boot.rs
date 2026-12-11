@@ -116,25 +116,28 @@ impl BootOps for Linux {
     }
 }
 
-/// Each `/dev/input/event*` that reports `KEY_POWER`, in name order, up to
-/// `power::MAX_DEVICES`. Opened read-only, non-blocking and close-on-exec,
-/// so no child inherits one. A machine with no input devices has no
-/// `/dev/input`, which is not an error; a device that cannot be opened or
-/// asked is skipped, since it is most likely not the button.
+/// Each `/dev/input/eventN` that is a power button (`power::is_power_button`:
+/// on the host bus, reporting `KEY_POWER`), in device number order, up to
+/// `power::MAX_DEVICES`. Opened read-only, non-blocking, close-on-exec and
+/// without following a link, so no child inherits one. A machine with no
+/// input devices has no `/dev/input`, which is not an error; a device that
+/// cannot be opened or asked is skipped, since it is most likely not the
+/// button. Only the devices present now are read: the ACPI button exists
+/// before PID 1 starts, and a device added later is never trusted.
 fn power_buttons() -> Result<Vec<OwnedFd>, i32> {
     let entries = match std::fs::read_dir(INPUT_DIR) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.raw_os_error().unwrap_or(0)),
+        Err(e) => return Err(e.raw_os_error().unwrap_or(Errno::IO.raw_os_error())),
     };
-    let mut names: Vec<_> = entries
+    let mut devices: Vec<(u32, std::ffi::OsString)> = entries
         .filter_map(Result::ok)
         .map(|e| e.file_name())
-        .filter(|name| name.as_encoded_bytes().starts_with(b"event"))
+        .filter_map(|name| Some((power::event_number(name.as_encoded_bytes())?, name)))
         .collect();
-    names.sort();
+    devices.sort();
     let mut buttons = Vec::new();
-    for name in names {
+    for (_, name) in devices {
         if buttons.len() >= power::MAX_DEVICES {
             break;
         }
@@ -146,7 +149,11 @@ fn power_buttons() -> Result<Vec<OwnedFd>, i32> {
         ) else {
             continue;
         };
-        if sys::key_bits(&fd).is_ok_and(|bits| power::reports_key_power(&bits)) {
+        let button = match (sys::input_id(&fd), sys::key_bits(&fd)) {
+            (Ok(id), Ok(bits)) => power::is_power_button(&id, &bits),
+            _ => false,
+        };
+        if button {
             buttons.push(fd);
         }
     }

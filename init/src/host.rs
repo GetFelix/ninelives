@@ -72,14 +72,19 @@ impl LinuxOs {
         }
     }
 
-    /// Reads one ready power button. `Err` means the device is gone or
-    /// broken and must leave the poll set, or the loop would spin on it.
-    fn read_button(fd: &OwnedFd) -> Result<usize, Errno> {
+    /// Reads one ready power button until it is empty or the bound. A
+    /// failed read after some presses still returns them, with the error.
+    fn read_button(fd: &OwnedFd) -> power::Read {
         let mut buf = [0u8; sys::INPUT_EVENT_SIZE * BUTTON_RECORDS];
         let mut presses = 0usize;
         for _ in 0..MAX_BUTTON_READS {
             match read(fd, &mut buf) {
-                Ok(0) => return Err(Errno::NODEV),
+                Ok(0) => {
+                    return power::Read::Lost {
+                        presses,
+                        errno: Errno::NODEV.raw_os_error(),
+                    };
+                }
                 Ok(n) => {
                     let got = buf.get(..n).unwrap_or(&[]);
                     presses = presses.saturating_add(power::presses(got, sys::INPUT_EVENT_SIZE));
@@ -88,10 +93,15 @@ impl LinuxOs {
                     }
                 }
                 Err(Errno::AGAIN | Errno::INTR) => break,
-                Err(e) => return Err(e),
+                Err(e) => {
+                    return power::Read::Lost {
+                        presses,
+                        errno: e.raw_os_error(),
+                    };
+                }
             }
         }
-        Ok(presses)
+        power::Read::Presses(presses)
     }
 
     fn read_signals(&self, fd: &OwnedFd, events: &mut Vec<Event>) {
@@ -113,39 +123,36 @@ impl LinuxOs {
 impl LinuxOs {
     /// `ready` holds the buttons' poll results, in `self.buttons` order.
     fn read_buttons(&mut self, ready: impl Iterator<Item = PollFlags>, events: &mut Vec<Event>) {
-        let mut pressed = false;
-        let mut gone = Vec::new();
-        for (fd, revents) in self.buttons.iter().zip(ready) {
-            if revents.is_empty() {
-                gone.push(None);
-                continue;
-            }
-            let result = if revents.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
-                && !revents.contains(PollFlags::IN)
-            {
-                Err(Errno::NODEV)
-            } else {
+        let mut reads = [power::Read::Idle; power::MAX_DEVICES];
+        for ((fd, revents), slot) in self.buttons.iter().zip(ready).zip(reads.iter_mut()) {
+            *slot = if revents.is_empty() {
+                power::Read::Idle
+            } else if revents.contains(PollFlags::IN) {
                 Self::read_button(fd)
-            };
-            match result {
-                Ok(n) => {
-                    pressed |= n > 0;
-                    gone.push(None);
+            } else {
+                // ERR, HUP or NVAL with nothing to read.
+                power::Read::Lost {
+                    presses: 0,
+                    errno: Errno::NODEV.raw_os_error(),
                 }
-                Err(e) => gone.push(Some(e)),
-            }
+            };
         }
+        let wakeup = power::wakeup(reads.get(..self.buttons.len()).unwrap_or(&reads));
         // Drop the devices that failed, each reported once.
-        let mut keep = gone.iter();
-        self.buttons.retain(|_| match keep.next() {
-            Some(Some(e)) => {
-                events.push(Event::PowerButtonLost(e.raw_os_error()));
-                false
+        let mut index = 0usize;
+        self.buttons.retain(|_| {
+            let lost = wakeup.lost.iter().find(|(i, _)| *i == index);
+            index = index.saturating_add(1);
+            match lost {
+                Some(&(_, errno)) => {
+                    events.push(Event::PowerButtonLost(errno));
+                    false
+                }
+                None => true,
             }
-            _ => true,
         });
         // Several presses in one wakeup ask for the same thing once.
-        if pressed {
+        if wakeup.pressed {
             events.push(Event::PowerButton);
         }
     }

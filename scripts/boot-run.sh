@@ -28,7 +28,11 @@ while [[ $# -gt 0 ]]; do
     --work) work=$2; shift 2 ;;
     --image) image=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
-    --corrupt) corrupt=$2; shift 2 ;;
+    --corrupt)
+      case ${2:-} in
+        root|hash) corrupt=$2; shift 2 ;;
+        *) echo "--corrupt takes root or hash" >&2; exit 2 ;;
+      esac ;;
     --powerdown) powerdown=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
@@ -109,7 +113,8 @@ run_case() { # run_case NAME [root|hash|powerdown]
   case ${2:-} in
     "") ;;
     powerdown) args=(--powerdown) ;;
-    *) args=(--corrupt "$2") ;;
+    root|hash) args=(--corrupt "$2") ;;
+    *) echo "run_case: unknown case $2" >&2; return 2 ;;
   esac
   mkdir -p "$out"
   trap 'chmod -R a+rX "$out"' RETURN  # the container runs as root; the host reads the logs

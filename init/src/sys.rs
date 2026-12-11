@@ -20,17 +20,49 @@ const _: () = {
     assert!(libc::SIGTERM == signals::SIGTERM as libc::c_int);
     assert!(libc::SIGCHLD == signals::SIGCHLD as libc::c_int);
     assert!(size_of::<libc::signalfd_siginfo>() == signals::SIGINFO_SIZE);
-    assert!(power::KEY_BITS_LEN == 96);
 };
 
 /// `size_of::<struct input_event>()` on the target: 24 bytes with a 64-bit
 /// `time_t`. The power button's parser reads records of this size.
 pub(crate) const INPUT_EVENT_SIZE: usize = size_of::<libc::input_event>();
 
-/// `EVIOCGBIT(EV_KEY, 96)`: `_IOC(_IOC_READ, 'E', 0x20 + EV_KEY, 96)` in the
-/// generic ioctl encoding x86_64 and aarch64 share: direction 2 in bits 30
-/// and 31, size 0x60 in bits 16 to 29, type 0x45 in bits 8 to 15, number 0x21.
-const EVIOCGBIT_KEY: libc::Ioctl = 0x8060_4521;
+// The two evdev requests below use the generic ioctl encoding, which x86_64
+// and aarch64 share and some other architectures do not.
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+compile_error!("the evdev ioctl numbers assume the generic encoding of x86_64 and aarch64");
+
+/// `_IOC(_IOC_READ, 'E', nr, size)`: direction 2 in bits 30 and 31, the
+/// size in bits 16 to 29, the type 'E' in bits 8 to 15, the number below.
+#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
+const fn evdev_read(nr: u8, size: usize) -> libc::Ioctl {
+    (2 << 30) | ((size as libc::Ioctl) << 16) | ((b'E' as libc::Ioctl) << 8) | nr as libc::Ioctl
+}
+
+/// `EVIOCGBIT(EV_KEY, 96)`: the number is `0x20 + EV_KEY`.
+const EVIOCGBIT_KEY: libc::Ioctl = evdev_read(0x21, power::KEY_BITS_LEN);
+/// `EVIOCGID`: the number is 0x02 and the size `struct input_id`'s.
+const EVIOCGID: libc::Ioctl = evdev_read(0x02, size_of::<libc::input_id>());
+
+// Checked against <linux/input.h> on x86_64: EVIOCGBIT(EV_KEY, 96) and EVIOCGID.
+const _: () = {
+    assert!(EVIOCGBIT_KEY == 0x8060_4521);
+    assert!(EVIOCGID == 0x8008_4502);
+    assert!(size_of::<libc::input_id>() == power::INPUT_ID_LEN);
+    assert!(power::EV_KEY == 1);
+};
+
+/// The `struct input_id` of an input device; the bus type is first.
+pub(crate) fn input_id(fd: impl AsFd) -> io::Result<[u8; power::INPUT_ID_LEN]> {
+    let mut id = [0u8; power::INPUT_ID_LEN];
+    // SAFETY: EVIOCGID copies one `struct input_id`, 8 bytes (checked above),
+    // to the pointer, which points to a writable array of that size. The
+    // descriptor is borrowed for the call.
+    let rc = unsafe { libc::ioctl(fd.as_fd().as_raw_fd(), EVIOCGID, id.as_mut_ptr()) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(id)
+}
 
 /// The `EV_KEY` bitmap of an input device: which keys it can report.
 pub(crate) fn key_bits(fd: impl AsFd) -> io::Result<[u8; power::KEY_BITS_LEN]> {

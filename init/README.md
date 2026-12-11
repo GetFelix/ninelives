@@ -29,8 +29,9 @@ and the kernel starts it with `init=`. In order:
    after a later mount failed, so no later process can change a sysctl. A
    failure here is also `emergency`.
 5. Turns Ctrl-Alt-Del into `SIGINT` (`reboot(LINUX_REBOOT_CMD_CAD_OFF)`).
-6. Opens the power button: each `/dev/input/event*`, in name order, whose
-   `EVIOCGBIT(EV_KEY)` bitmap has `KEY_POWER`, at most 8, read-only,
+6. Opens the power button: each `/dev/input/eventN`, in number order, that
+   is on the host bus (`EVIOCGID`) and whose `EVIOCGBIT(EV_KEY)` bitmap has
+   `KEY_POWER`, at most 8, read-only,
    non-blocking and close-on-exec. It records `"step":"power button"` with
    `watching`, `none found` or the errno. A failure does not stop boot: without
    the button a platform stop is a power cut, which costs less than refusing
@@ -108,10 +109,10 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | `machine` | The decision logic: a pure state machine from events to actions. |
 | `boot_plan` | The order of the boot steps and what a failure stops, over a `BootOps` trait. |
 | `event_loop` | The loop, over an `Os` trait so it runs against a fake in tests. |
-| `signals`, `power`, `mounts`, `record` | The signal table, which input events are a power-button press, the mount table, the record encoder and sink state. Pure. |
+| `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table, the record encoder and sink state. Pure. |
 | `privilege` | The drop's steps, order and the state the kernel must confirm; `privilege/linux.rs` makes the calls. |
 | `boot`, `host`, `console`, `clock` | Linux only: the boot system calls, the real `Os`, the console and panic hook. |
-| `sys` | Every `unsafe` in the crate: the C entry point, the signal mask, `signalfd`, the id reads and the `EVIOCGBIT` ioctl. |
+| `sys` | Every `unsafe` in the crate: the C entry point, the signal mask, `signalfd`, the id reads and the `EVIOCGID` and `EVIOCGBIT` ioctls. |
 
 ## Dependencies
 

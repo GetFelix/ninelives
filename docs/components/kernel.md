@@ -611,7 +611,7 @@ booting through UEFI.
 
 | Need | x86_64 | aarch64 |
 |---|---|---|
-| Guest support | `ACPI`, `HYPERVISOR_GUEST`, `PARAVIRT`, `KVM_GUEST` (kvm-clock) | `ACPI`, `ACPI_SPCR_TABLE`. Booted through UEFI, `virt` describes the machine with ACPI tables, not a device tree, as arm64 clouds do. To verify in [#3](https://github.com/GetFelix/ninelives/issues/3): the kernel picks ACPI and the power button reaches PID 1. |
+| Guest support | `ACPI`, `HYPERVISOR_GUEST`, `PARAVIRT`, `KVM_GUEST` (kvm-clock) | `ACPI`, `ACPI_SPCR_TABLE`. Booted through UEFI, `virt` describes the machine with ACPI tables, not a device tree, as arm64 clouds do. To verify in [#3](https://github.com/GetFelix/ninelives/issues/3): the kernel picks ACPI. The power button reaching PID 1 is checked by the `--powerdown` boot in CI on both architectures ([#86](https://github.com/GetFelix/ninelives/issues/86)). |
 | Firmware boot | `EFI`, `EFI_STUB` | same |
 | Console | `SERIAL_8250`, `SERIAL_8250_CONSOLE`; `VT=n`, no framebuffer | `SERIAL_AMBA_PL011`, `SERIAL_AMBA_PL011_CONSOLE` |
 | Bus | `PCI`, `VIRTIO_PCI` | `PCI`, `PCI_HOST_GENERIC`, `VIRTIO_PCI` |

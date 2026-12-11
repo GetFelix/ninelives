@@ -323,7 +323,7 @@ and reads only the kernel, the read-only root and directory entries on
    be opened after the drop), `/dev/kmsg` again read-only and non-blocking
    for the kernel log (with `dmesg_restrict` the open needs `CAP_SYSLOG`,
    which nothing holds after the drop), `/dev/watchdog` if present, and each
-   `/dev/input/event*` that reports `KEY_POWER`.
+   `/dev/input/eventN` on the host bus that reports `KEY_POWER`.
 9. Fork the launchers ([Launchers](#launchers)), before any thread exists.
 10. Run phase 0: send `start` to the firewall's launcher and wait up to 30 s
     for the loader to exit 0. Anything else is `emergency`. The launcher
@@ -597,14 +597,21 @@ as fixed-size `struct input_event` records and only `EV_KEY`, `KEY_POWER`,
 value 1 counts.
 
 Decided in the first slice of the button ([#86](https://github.com/GetFelix/ninelives/issues/86)):
-the init watches at most 8 input devices, opened in name order, read-only,
-non-blocking and close-on-exec, and only from a mounted `/dev`. It reads the
-devices present at boot and does not watch for new ones, because the ACPI
-button exists before PID 1 starts. Opening the button can fail without
+the init watches at most 8 input devices, taken in `eventN` number order,
+opened read-only, non-blocking and close-on-exec, and only from a mounted
+`/dev`. It keeps only a device on the host bus (`EVIOCGID` says `BUS_HOST`)
+that can report `KEY_POWER`. The ACPI button and the GED button on aarch64
+are host devices; a keyboard on USB, serio or virtio can report `KEY_POWER`
+too, and taking it would let anyone at a keyboard or with a virtual one stop
+the machine, so it is never watched. It reads the devices present at boot
+and does not watch for new ones, because the ACPI button exists before PID 1
+starts and a device added later, such as one made with `uinput`, must not be
+trusted. Opening the button can fail without
 stopping boot, since a missing button costs a hard power cut on stop, not a
 broken machine; the boot record says `watching`, `none found` or the errno.
 A device that errors or hangs up later leaves the poll set, so the loop
-cannot spin on it, and is recorded once as `device lost`. A record's size
+cannot spin on it, and is recorded once as `device lost`; a press read
+before the error still stops the machine. A record's size
 comes from the target's `struct input_event`, and its fields are read from
 its end, so the parser is the same with a 32-bit or 64-bit `time_t`.
 
@@ -1090,6 +1097,9 @@ PID 1 exiting panics the kernel, which reboots after 10 s. The rows marked
 | Hostile words on the kernel command line | Ignored | The init reads neither `argv` nor its environment as PID 1 | yes |
 | A disk attached later, or a second disk, with a partition named `ninelives-data` | Only the root's disk is searched, only before the drop | Never mounted | yes |
 | Malformed input events | Fixed-size reads, type and code check | Ignored | yes |
+| No power button found at boot, or opening `/dev/input` fails | Boot record `power button`: `none found` or the errno | Boot goes on; a platform stop is then a hard power cut, as without the button | yes |
+| The power button device errors or hangs up | `poll` or `read` error | Leaves the poll set, recorded once as `device lost`; the rest as with no button | yes |
+| A keyboard or virtual device reports `KEY_POWER` | `EVIOCGID` bus type | Not watched: only a host-bus device present at boot is the button | yes |
 
 ## Security
 

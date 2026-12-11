@@ -290,6 +290,17 @@ class PowerdownVerdicts(unittest.TestCase):
         errors = bi.verdict(POWERDOWN.replace(POWERED_OFF + "\n", ""), "powerdown")
         self.assertTrue(any("no final reboot record" in e for e in errors), errors)
 
+    def test_a_shutdown_the_kernel_never_finished_fails(self):
+        errors = bi.verdict(POWERDOWN.replace("[   12.0] reboot: Power down", ""), "powerdown")
+        self.assertTrue(any("Power down" in e for e in errors), errors)
+
+    def test_a_lost_button_while_stopping_fails_and_is_not_taken_for_the_press(self):
+        lost = rec("stopping", step="power button", result="device lost", error=19)
+        log = POWERDOWN.replace(PRESSED, lost + "\n" + PRESSED)
+        errors = bi.verdict(log, "powerdown")
+        self.assertTrue(any("init state" in e and "device lost" in e for e in errors), errors)
+        self.assertFalse(any("asked for" in e for e in errors), errors)
+
     def test_stopping_records_fail_a_plain_boot_but_not_this_one(self):
         self.assertTrue(any("init state" in e for e in bi.verdict(POWERDOWN, "ready")))
 
@@ -374,7 +385,7 @@ class Run(unittest.TestCase):
         self.assertIn("did not reboot", out)
 
     def test_powerdown_passes_when_the_button_powers_the_vm_off(self):
-        after = [PRESSED, SYNCED, POWERED_OFF, "exit"]
+        after = [PRESSED, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down", "exit"]
         code, out, log = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, READY, "await powerdown", *after], "--powerdown")
         self.assertEqual(code, 0, out)
         self.assertIn(POWERED_OFF, log)

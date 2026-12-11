@@ -154,6 +154,10 @@ def failures(log: str) -> list[tuple[str, str]]:
     return out
 
 
+# What kernel_power_off prints before the machine goes off.
+POWER_DOWN = re.compile(r"\breboot: Power down$")
+
+
 def init_records(log: str) -> list[dict]:
     """Every init record on the console that parses, in order."""
     out = []
@@ -172,7 +176,8 @@ def powerdown_errors(log: str) -> list[str]:
     """Why the console does not show the power button's ordered shutdown; empty if it does.
 
     The init must have found the button at boot, taken the press as a stop
-    with power-off, and reported the power-off as its last step.
+    with power-off, and reported the power-off as its last step, and the
+    kernel must then have powered the machine off.
     """
     recs = init_records(log)
     errors = []
@@ -181,16 +186,18 @@ def powerdown_errors(log: str) -> list[str]:
         errors.append("no power button record at boot: the init never looked for the button")
     elif found[-1].get("result") != "watching":
         errors.append(f"at boot the init reported the power button as {found[-1].get('result') or found[-1].get('error')!r}, not watching")
-    pressed = [i for i, r in enumerate(recs) if r.get("step") == "power button" and r.get("machine") == "stopping"]
+    pressed = [r for r in recs if r.get("step") == "power button" and r.get("machine") == "stopping" and "action" in r]
     if not pressed:
         errors.append("no stop record from the power button after system_powerdown")
-    elif recs[pressed[0]].get("action") != "poweroff":
-        errors.append(f"the power button asked for {recs[pressed[0]].get('action')!r}, not poweroff")
+    elif pressed[0].get("action") != "poweroff":
+        errors.append(f"the power button asked for {pressed[0].get('action')!r}, not poweroff")
     final = [r for r in recs if r.get("step") == "reboot"]
     if not final:
         errors.append("no final reboot record: the shutdown did not reach reboot(2)")
     elif final[-1].get("action") != "poweroff":
         errors.append(f"the shutdown ended in {final[-1].get('action')!r}, not poweroff")
+    if not any(POWER_DOWN.search(l) for l in lines(log)):
+        errors.append("the kernel never printed 'reboot: Power down'")
     return errors
 
 
@@ -201,9 +208,9 @@ def verdict(log: str, expect: str) -> list[str]:
     """
     bad, ready = failures(log), ready_line(log)
     if expect == "powerdown":
-        # Stopping records are what the button asks for; any other state after
-        # up, and every other failure, still fails.
-        bad = [(kind, l) for kind, l in bad if not (kind == "init state" and record_state(l) == "stopping")]
+        # Stopping records are what the button asks for; one with an error,
+        # any other state after up, and every other failure, still fails.
+        bad = [(kind, l) for kind, l in bad if not (kind == "init state" and record_state(l) == "stopping" and '"error"' not in l)]
         errors = []
         if ready is None:
             errors.append("the init's ready line never appeared")

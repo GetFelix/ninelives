@@ -893,9 +893,12 @@ A compromised machine is wiped from outside, through the hypervisor or a
 reimage, never on the machine (S25, [#75](https://github.com/GetFelix/ninelives/issues/75)).
 After the revocation above:
 
-- The wipe destroys the data partition, so `$DATA/join/role` is gone and the
-  init runs the join on the next boot. A reimage also rewrites the config
-  partition as zeros.
+- The wipe is a reimage. It rewrites the data partition with the image's
+  empty filesystem ([data partition design](data.md)), so `$DATA/join/role`
+  is gone and the init runs the join on the next boot, and it rewrites the
+  config partition as zeros. A wipe that only zeroes the data partition
+  leaves nothing the init can mount: the machine stays `degraded` until it
+  is reimaged.
 - The operator creates a new token. It names a **new node id**, since a
   revoked node id is never reused (issuer check 5), and the join gets a new
   incarnation and new keys. Nothing from the old disk survives.

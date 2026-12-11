@@ -60,10 +60,10 @@ Each of these is left out on purpose. Adding one needs a change to 0002.
   creates the device nodes.
 - **No filesystem creation, checking or resizing, and no mounts after boot.**
   The init mounts a filesystem that exists, once, before it drops privilege.
-  Creating and growing the data partition is
-  [#4](https://github.com/GetFelix/ninelives/issues/4)'s design and runs as a
-  separate program. The init never formats anything, because formatting the
-  wrong disk destroys Felix's data.
+  The image build writes the data partition's filesystem
+  ([data partition design](data.md)), so nothing on the machine formats it.
+  The init never formats anything, because formatting the wrong disk
+  destroys Felix's data.
 - **No unmount at shutdown.** `syncfs` and the filesystem's journal give the
   same durability without `CAP_SYS_ADMIN` (see
   [Ordered shutdown](#ordered-shutdown)).
@@ -139,7 +139,7 @@ version = 1
 init_uid = 900
 init_gid = 900
 data_partition = "ninelives-data"   # GPT partition name, on the root's disk only
-data_fstype = "ext4"                # decided in #4; needs project quotas
+data_fstype = "ext4"                # data.md; needs project quotas
 data_mount = "/var/lib/ninelives"
 data_wait_s = 60
 hostname = "ninelives"
@@ -289,7 +289,9 @@ and reads only the kernel, the read-only root and directory entries on
    whose `PARTNAME` matches `data_partition` **on the same disk as the root
    partition** (the disk under the dm-verity device), up to
    `data_wait_s`, and mount it at `data_mount` with
-   `nosuid,nodev,noexec,prjquota`. Any other disk, including one attached
+   `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, so the init can still
+   write its records into the reserved blocks once services fill the disk
+   ([data partition design](data.md#the-filesystem)). Any other disk, including one attached
    later, is never considered, and there is no retry after the drop because
    the init can no longer mount. Two matches on the root's disk mean neither
    is mounted. The init then opens `$DATA` itself (`O_DIRECTORY`) and keeps
@@ -340,7 +342,7 @@ and reads only the kernel, the read-only root and directory entries on
    be opened after the drop), `/dev/kmsg` again read-only and non-blocking
    for the kernel log (with `dmesg_restrict` the open needs `CAP_SYSLOG`,
    which nothing holds after the drop), `/dev/watchdog` if present, and each
-   `/dev/input/event*` that reports `KEY_POWER`.
+   `/dev/input/eventN` on the host bus that reports `KEY_POWER`.
 9. Fork the launchers ([Launchers](#launchers)), before any thread exists.
 10. Run phase 0: send `start` to the firewall's launcher and wait up to 30 s
     for the loader to exit 0. Anything else is `emergency`. The launcher
@@ -612,6 +614,25 @@ group `nl-stop`, mode 0620, set in boot step 5; the group has no members in prod
 exists for a development image's unprivileged shell. Input events are read
 as fixed-size `struct input_event` records and only `EV_KEY`, `KEY_POWER`,
 value 1 counts.
+
+Decided in the first slice of the button ([#86](https://github.com/GetFelix/ninelives/issues/86)):
+the init watches at most 8 input devices, taken in `eventN` number order,
+opened read-only, non-blocking and close-on-exec, and only from a mounted
+`/dev`. It keeps only a device on the host bus (`EVIOCGID` says `BUS_HOST`)
+that can report `KEY_POWER`. The ACPI button and the GED button on aarch64
+are host devices; a keyboard on USB, serio or virtio can report `KEY_POWER`
+too, and taking it would let anyone at a keyboard or with a virtual one stop
+the machine, so it is never watched. It reads the devices present at boot
+and does not watch for new ones, because the ACPI button exists before PID 1
+starts and a device added later, such as one made with `uinput`, must not be
+trusted. Opening the button can fail without
+stopping boot, since a missing button costs a hard power cut on stop, not a
+broken machine; the boot record says `watching`, `none found` or the errno.
+A device that errors or hangs up later leaves the poll set, so the loop
+cannot spin on it, and is recorded once as `device lost`; a press read
+before the error still stops the machine. A record's size
+comes from the target's `struct input_event`, and its fields are read from
+its end, so the parser is the same with a 32-bit or 64-bit `time_t`.
 
 The power button is part of handling a stop request (0002 item 5): it is how
 qemu's `system_powerdown` and every cloud's stop reach a guest, and without
@@ -904,8 +925,8 @@ reading the pipes, because a Felix broker blocked on writing a log line is a
 stalled log.
 
 The init's records and output have their own project quota on `$DATA/init`.
-The filesystem's reserved blocks belong to the init's uid (set when #4
-creates the filesystem), so records still land when a service has filled
+The filesystem's reserved blocks belong to the init's uid (the `resuid`
+mount option, [data partition design](data.md#the-filesystem)), so records still land when a service has filled
 everything else, and the fill is visible.
 
 Each console line is `ninelives-init `, then one JSON object on one line,
@@ -1097,6 +1118,9 @@ PID 1 exiting panics the kernel, which reboots after 10 s. The rows marked
 | Malformed input events | Fixed-size reads, type and code check | Ignored | yes |
 | The clock is changed outside the policy: a step over 60 s before the first sync once a service holding a certificate runs, over 1 s after it, or a slew over 1000 ppm across an hour | `timerfd` cancel-on-set, hourly clock comparison | Recorded as `clock`, then as a lost Felix launcher: ordered shutdown and reboot, rate limited; at the limit, time service `failed`, machine `degraded` | no, rebooted on purpose; yes once the limit is reached |
 | A lease asks for anything outside one interface's address, default route, on-link static routes, MTU and DNS | The applier's lease check | Refused and recorded; the previous lease stays | yes |
+| No power button found at boot, or opening `/dev/input` fails | Boot record `power button`: `none found` or the errno | Boot goes on; a platform stop is then a hard power cut, as without the button | yes |
+| The power button device errors or hangs up | `poll` or `read` error | Leaves the poll set, recorded once as `device lost`; the rest as with no button | yes |
+| A keyboard or virtual device reports `KEY_POWER` | `EVIOCGID` bus type | Not watched: only a host-bus device present at boot is the button | yes |
 
 ## Security
 
@@ -1458,4 +1482,3 @@ not contain. Fault tests run on the schedule in
 | **Threat model assumptions** this page makes: the image is trusted once built and, from M3, verified; the data partition is not trusted for what runs but is trusted against offline tampering until the question above is settled; physical access is out of scope until M3; a compromised service is the main attacker. | Confirm or correct in #56 | Threat model (#56) | M1 |
 | Whether `emergency` should reboot so M3's boot counting can fall back to the other image (a failed drop already powers off) | Stay up and report until M3; M3 decides | A/B design (#8) | M3 |
 | cgroup numbers (`memory.min`, `cpu.weight`) and quotas | From the N4 measurement | NineLives maintainers | M2 |
-| Data filesystem features: ext4 with `quota` and `project`, reserved blocks owned by the init's uid | Adopt in #4 | Data partition design (#4) | M1 |

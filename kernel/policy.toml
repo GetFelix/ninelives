@@ -397,6 +397,9 @@ unset = [
   "CONFIG_COMPAT",
   "CONFIG_PERF_EVENTS",
   "CONFIG_KASAN",
+  # T16, #90: no SVE or SME state in user space until N1 measures a gain.
+  "CONFIG_ARM64_SVE",
+  "CONFIG_ARM64_SME",
 ]
 
 [aarch64.set]

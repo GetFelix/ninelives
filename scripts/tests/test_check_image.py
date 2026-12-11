@@ -205,6 +205,19 @@ class Checks(unittest.TestCase):
                   ci.Entry("/usr/lib/ninelives-faketime/libfaketime.so.1", "file", 0o444, content=b"x"))
         self.assertEqual(len(ci.check_faketime(e)), 2)
 
+    def test_kernel_module_in_the_root(self):
+        self.assertEqual(ci.check_modules(clean()), [])
+        planted = ["/usr/lib/modules/6.18.64/kernel/fs/foo.ko", "/lib/modules/x/modules.dep",
+                   "/opt/evil.ko.zst", "/opt/evil.ko.xz", "/opt/evil.ko.gz", "/opt/evil.ko"]
+        e = with_(clean(), ci.Entry("/usr/lib/modules", "dir", 0o555),
+                  *[ci.Entry(p, "file", 0o444, content=b"x") for p in planted])
+        self.assertEqual(sorted(x.split(": ")[1].split()[0] for x in ci.check_modules(e)), sorted(planted))
+        # An empty modules directory, and names that only look alike, pass.
+        e = with_(clean(), ci.Entry("/usr/lib/modules", "dir", 0o555),
+                  ci.Entry("/usr/share/doc/a.kor", "file", 0o444, content=b"x"),
+                  ci.Entry("/usr/lib/libko.so", "file", 0o444, content=b"x"))
+        self.assertEqual(ci.check_modules(e), [])
+
     def test_planted_secret(self):
         e = with_(clean(), ci.Entry("/etc/key", "file", 0o444, content=b"-----BEGIN OPENSSH PRIVATE KEY-----\nabc"))
         self.assertTrue(ci.check_secrets(e))

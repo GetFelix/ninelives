@@ -1152,6 +1152,8 @@ PID 1 exiting panics the kernel, which reboots after 10 s. The rows marked
 | Hostile words on the kernel command line | Ignored | The init reads neither `argv` nor its environment as PID 1 | yes |
 | A disk attached later, or a second disk, with a partition named `ninelives-data` | Only the root's disk is searched, only before the drop | Never mounted | yes |
 | Malformed input events | Fixed-size reads, type and code check | Ignored | yes |
+| The clock is changed outside the policy: a step over 60 s before the first sync once a service holding a certificate runs, over 1 s after it, or a slew over 1000 ppm across an hour | `timerfd` cancel-on-set, hourly clock comparison | Recorded as `clock`, then as a lost Felix launcher: ordered shutdown and reboot, rate limited; at the limit, time service `failed`, machine `degraded` | no, rebooted on purpose; yes once the limit is reached |
+| A lease asks for anything outside one interface's address, default route, on-link static routes, MTU and DNS | The applier's lease check | Refused and recorded; the previous lease stays | yes |
 | No power button found at boot, or opening `/dev/input` fails | Boot record `power button`: `none found` or the errno | Boot goes on; a platform stop is then a hard power cut, as without the button | yes |
 | The power button device errors or hangs up | `poll` or `read` error | Leaves the poll set, recorded once as `device lost`; the rest as with no button | yes |
 | A keyboard or virtual device reports `KEY_POWER` | `EVIOCGID` bus type | Not watched: only a host-bus device present at boot is the button | yes |
@@ -1226,7 +1228,9 @@ set as its service, in permitted and inheritable only.
 | felixd | own | none | [felixd-contract.md](../felixd-contract.md#running-it): needs no root and no capabilities. |
 
 `CAP_NET_ADMIN` in the DHCP applier is the broadest grant on a running
-machine, and with it a process could rewrite the packet filter. Its seccomp
+machine, and with it a process could rewrite the packet filter. What it and
+the time client's `CAP_SYS_TIME` can still do is bounded in
+[Bounding the clock and the network helpers](#bounding-the-clock-and-the-network-helpers). Its seccomp
 filter allows `socket` only for `AF_NETLINK` with `NETLINK_ROUTE`, so it
 cannot open `NETLINK_NETFILTER`, and it reads only the parser's fixed-format
 messages, never a packet. Whether a DHCP client can be split this way is an
@@ -1239,6 +1243,87 @@ socket scoping, its cgroup limits and quota, `/proc` with
 seccomp, is compiled out of the kernel. The image has no setuid or setgid
 file and no file capabilities, and the image build fails if one appears
 (S24).
+
+### Bounding the clock and the network helpers
+
+Decided ([#69](https://github.com/GetFelix/ninelives/issues/69)): both
+helpers keep their capability, because setting the clock and configuring
+addresses have no unprivileged path, and what each can do with it is
+bounded from outside the helper, by PID 1 and the kernel, not by the
+helper's own config.
+
+**The clock (T69).** A compromised time client can set any time, and on a
+core machine the control plane then mints tokens that follow it. Seccomp
+cannot stop that: `clock_adjtime` steps the clock through a mode bit in a
+struct the filter cannot read. So PID 1 watches the clock and treats a
+change outside the policy as a compromised time client.
+
+- **How it sees a change.** PID 1 keeps a `timerfd` on `CLOCK_REALTIME`
+  armed far ahead with `TFD_TIMER_CANCEL_ON_SET`, so any step, by
+  `clock_settime`, `settimeofday` or `clock_adjtime` with `ADJ_SETOFFSET`,
+  wakes the event loop at once with `ECANCELED`. It measures the step as the
+  change in `CLOCK_REALTIME` minus `CLOCK_BOOTTIME`. It also compares the
+  two clocks' advance at each hourly uptime record, which catches a slew.
+  Reading clocks and `adjtimex` without modes needs no capability.
+- **The policy.** Until the kernel first reports the clock synchronized
+  (`STA_UNSYNC` clear, read with `adjtimex`), a step is the first sync from
+  the hypervisor clock or NTS. While no service that holds a certificate
+  runs, as on a first boot, where the join waits for the sync, any such
+  step is allowed. Once one runs, as on a later boot, where Felix starts
+  before the sync, one step of at most 60 s is allowed before the sync, the
+  same bound as the join's cross-check with the issuer: enough to correct
+  an RTC read at boot, and a client that never reports a sync cannot step
+  at will while the control plane mints. After the first sync, a step of
+  more than 1 s, or a rate over one hour that differs from
+  `CLOCK_BOOTTIME`'s by more than 1000 ppm (3.6 s), is outside the policy.
+  A bare metal machine whose RTC is off by more than 60 s reboots once per
+  boot until the limit; M5's bare metal design revisits the bound. The image's chrony
+  config keeps an honest client well inside it: `makestep 1 3` (steps only
+  in its first three updates), and `maxslewrate 500`, which the image config
+  check requires next to `rtcsync`. A leap second is a 1 s step and passes.
+- **The action.** A change outside the policy is recorded (`"step":"clock"`
+  with the size and the state) and handled as a lost Felix launcher: an
+  ordered shutdown and a reboot, under the same rate limit and the same
+  `launcher-loss-reboot` count. PID 1 cannot put the clock back, since it
+  has no `CAP_SYS_TIME`; a reboot reads the clock from the hypervisor or the
+  RTC again and resyncs from an authenticated source (S15), and it stops
+  the control plane minting tokens on the wrong clock within seconds. Once
+  the limit is reached, the time service is `failed`, the machine stays up
+  and `degraded`, and no time service runs until a reboot, so the clock
+  only drifts.
+- **What is left.** Tokens minted between the step and the shutdown, a few
+  seconds' worth, follow the wrong clock. Felix bounds those only if a
+  broker rejects a token whose `iat` is ahead of its own clock by more than
+  the allowed skew; that is a requirement on Felix, tracked with the
+  threat model. A slew under 1000 ppm is not caught: at most 3.6 s an hour,
+  which the hourly check bounds to that much before it trips.
+
+**The network (T70).** The DHCP applier keeps `CAP_NET_ADMIN` with netlink
+limited to `NETLINK_ROUTE`. What that reaches is narrower than the threat
+model's row assumed:
+
+- **No tc.** `NET_SCHED`, `NET_CLS` and `NET_CLS_ACT` are compiled out
+  ([kernel design](kernel.md)), so there is no classifier or action to
+  rewrite or redirect packets past the packet filter.
+- **The packet filter holds after any route.** S7's input rules and S18's
+  per-uid output rules are nftables hooks that run whatever route a packet
+  takes, and the applier cannot change them (no `NETLINK_NETFILTER`, no
+  xtables `setsockopt`). A route can send traffic to another next hop, not
+  past the filter.
+- **It changes only what a lease says.** The applier applies one interface's
+  lease and nothing else: one IPv4 address and prefix, a default route
+  through a gateway inside that prefix, classless static routes (option
+  121) only through on-link gateways, an MTU from 576 to 9001, and DNS
+  servers for `/run/resolv/resolv.conf`. It refuses any other field, and
+  never touches loopback. This bounds what a parser bug can reach through
+  the typed lease; it does not bound a compromised applier.
+- **What is left.** A compromised applier can still send the machine's
+  traffic to another next hop on the link, where TLS keeps it unreadable
+  and the peers' certificates make it fail rather than talk to an impostor
+  (T2), so the cost is availability. A bug in the kernel's route handling
+  is still root. Configuring the network statically from the join instead
+  would remove the applier, but the join itself needs the network, and
+  cloud addresses can change across a stop and start, so DHCP stays.
 
 ### Escalation through the init
 
@@ -1373,6 +1458,8 @@ not contain. Fault tests run on the schedule in
 | felixd connects with its client certificate. Gated on [felixd#275](https://github.com/GetFelix/felixd/issues/275); until then the test checks the files are in place | qemu | mTLS handoff |
 | A test program under the felixd renewal helper's profile replaces a file in felixd's credential directory; under felixd's profile the same write is refused, and neither can write `$DATA/trust` | qemu (test image) | renewal, Landlock |
 | Unit traces: a launcher lost while its service runs gives `degraded` and no other action; the next start gives a record, its `fsync`, ordered shutdown and `reboot`; with record histories holding 2 such reboots in the last 24 h of summed uptime, spread over several boots, `failed` and no reboot; with 2 reboots just over 24 h of summed uptime back, a reboot; a wall clock set forward or back changes nothing; a torn record, a gap in the boot counter, or records reaching neither 24 h back nor the first boot give no reboot; a failed record write gives no reboot; launchers exiting after a stop request give `stopped` | unit | I23 |
+| Unit traces for the clock policy ([#69](https://github.com/GetFelix/ninelives/issues/69)): before the first sync and with no certificate holder running, any step passes; with one running, one step of 60 s passes and a second step, or one of 61 s, gives `clock` and a lost-launcher reboot; after the sync a 1 s step passes and a 1.1 s step does not; an hour with 1000 ppm of slew passes and one with 1001 does not; at the reboot limit, time service `failed` and no reboot | unit | T69 |
+| qemu: a test-image probe with `CAP_SYS_TIME` steps the clock 10 s after the first sync; PID 1 records `clock`, shuts down in order and reboots. A lease with a route through an off-link gateway or an extra interface is refused and the previous lease stays | qemu, test image | T69, T70 |
 | A fault hook makes the broker's launcher exit: the broker keeps running and the machine reports `degraded`; then the broker exits: ordered shutdown and reboot. The same again reboots once more; a third time within the day: no reboot, `failed`, the reason reported. For the time service: `failed`, `degraded`, no reboot | qemu (test image) | I23, launcher rows |
 | A normal power-off: no `launcher lost` record | qemu | I23 |
 | A fault hook makes PID 1 call `setresuid(0, 0, 0)`, `setresuid` to a service uid, and `mount` after the drop; each fails and the init keeps running | qemu (test image) | I17 |

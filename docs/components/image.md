@@ -156,10 +156,11 @@ The `boot` job is part of `CI ok`.
   gets the same bytes. Identity, credentials, the join token and the data
   partition's contents come later, on the machine (S19, S20). A built image
   contains no secret, key or token.
-- **No data partition filesystem.** The image reserves the partition. How it
-  is formatted, grown and encrypted is
-  [#4](https://github.com/GetFelix/ninelives/issues/4)'s and
-  [#60](https://github.com/GetFelix/ninelives/issues/60)'s (S16).
+- **No filesystem work on the machine.** The build writes the data
+  partition's empty ext4 filesystem ([data partition design](data.md));
+  nothing on the machine formats, checks or grows it. Encryption
+  ([#60](https://github.com/GetFelix/ninelives/issues/60), S16, M3) and
+  growing to a cloud disk (M5) are open questions there.
 - **No initrd.** The kernel is built without initrd support
   (`CONFIG_BLK_DEV_INITRD=n`, [kernel design](kernel.md)), sets up dm-verity
   and mounts the root itself (see [Boot](#boot-without-an-initrd)). An
@@ -193,7 +194,7 @@ partitions only by GPT name, on the root's disk (init design, boot step 4).
 | 3 | `ninelives-verity-a` | root verity (per architecture) | Set by the root's size | The dm-verity hash tree over partition 2 | The build | Never; the kernel reads it |
 | 4, 5 | `ninelives-root-b`, `ninelives-verity-b` | as 2 and 3 | as 2 and 3 | Empty until M3 | The M3 updater | Proposed: reserved now so the layout does not change at M3. #8 decides. |
 | 6 | `ninelives-config` | NineLives config, no filesystem | 1 MiB, fixed | Zeros in the image. Provisioning writes the join config here before first boot; on a cloud it stays empty and the join reads cloud metadata. Format: [join design](join.md#the-config-partition). | Provisioning, before first boot; zeroed by the join after it succeeds | Never. The join reads it raw through an fd PID 1 opens before the drop ([join design](join.md#reading-it-without-root)). |
-| 7 | `ninelives-data` | Linux data | The image's minimum; grown on the machine | Unformatted in the image | #4's program on the machine | `data_mount`, `nosuid,nodev,noexec,prjquota`, by the init |
+| 7 | `ninelives-data` | Linux data | The target's `data_mib`, fixed (qemu: 128 MiB); growing to the disk is M5's | An empty ext4 filesystem the build writes ([data partition design](data.md)) | The build; then services, in their own directories | `data_mount`, `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, by the init |
 
 What is mutable where, at run time:
 
@@ -750,6 +751,7 @@ Each check fails the build on any violation. Each allowlist lives in
 | Every file has an origin | Every file in the root is accounted for: by a member of a verified `.deb` with the same SHA-256, by a component's archive, by `rootfs/` in this commit, or by a short list of files the build generates (`/etc/passwd`, `/etc/group`, `init.toml`, the seccomp filters, `ld.so.cache`, the CA bundle, the inventory). Anything else fails. | S4 |
 | Components match the manifest | Each Felix and felixd binary in the root has the hash of the member in the verified archive. | S4 |
 | No secrets | No file holds a private key, a token in a known format, or a test credential the S8 test plants. | S8 |
+| Data filesystem | The data partition holds the ext4 filesystem the build writes: exactly the [listed features](data.md#the-filesystem), clean and never mounted, `remount-ro` on errors, no default mount options, 256-byte inodes, a project quota inode, the derived label, UUID, hash seed and times, and exactly `data_mib` MiB. No filesystem tool (`mke2fs`, `e2fsck`, `resize2fs`, `tune2fs`, `debugfs` and the like) is in the root, whatever list names it. | S3, data design |
 | Kernel command line | The UKI's command line equals the expected string for its target, its root hash is the root partition's in this image, it holds every word the kernel's `policy.toml` requires, and none it forbids. | S13, S17 |
 | ESP contents | The ESP holds exactly the expected UKI files and nothing else, and its FAT has 512-byte sectors like the disk. Firmware ignores a FAT with other sectors, so the machine would boot nothing. | S13 |
 | Shared libraries of network daemons | Each network-facing binary's `DT_NEEDED` set equals its entry in `images/executables.toml`. | S4 |
@@ -768,7 +770,8 @@ that a pin change touches nothing else (I12) is
 `images/budget.toml` was set from the first build plus 20%. The ESP check also
 requires the UKI to hold exactly the sections the build writes and the kernel
 of the same run, and the partition check requires the design's sizes and an
-all-zero config partition.
+all-zero config partition, and the data filesystem check reads the built
+image's superblock.
 
 Each check has a test that seeds one violation into a small fixture image and
 watches the check fail ([Test plan](#test-plan)).

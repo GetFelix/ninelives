@@ -115,6 +115,13 @@ class Checks(unittest.TestCase):
     def test_shell_in_allowlist_is_refused(self):
         self.assertTrue(any("shell or interpreter" in o for o in ci.check_executables(clean(), EXECS + [{"path": "/usr/bin/bash"}])))
 
+    def test_filesystem_tool_is_refused(self):
+        e = with_(clean(), ci.Entry("/usr/sbin/mke2fs", "file", 0o555, content=elf()))
+        self.assertTrue(any("filesystem tool: /usr/sbin/mke2fs" in o for o in ci.check_executables(e, EXECS + [{"path": "/usr/sbin/mke2fs"}])))
+        for name in ("e2fsck", "resize2fs", "tune2fs", "debugfs", "mkfs.ext4", "fsck.ext4"):
+            self.assertTrue(any("filesystem tool" in o for o in ci.check_executables(clean(), EXECS + [{"path": f"/usr/sbin/{name}"}])), name)
+        self.assertFalse(any("filesystem tool" in o for o in ci.check_executables(clean(), EXECS + [{"path": "/usr/lib/felix/felix-broker"}])))
+
     def test_unlisted_executable(self):
         e = with_(clean(), ci.Entry("/usr/bin/other", "file", 0o555, content=elf()))
         self.assertTrue(any("not in images/executables.toml" in o for o in ci.check_executables(e, EXECS)))
@@ -359,6 +366,54 @@ class Formats(unittest.TestCase):
             self.assertEqual(ci.read_gpt(pathlib.Path(f.name)),
                              [{"type": "c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "uuid": str(uuid.UUID(int=5)), "name": "esp",
                                "offset": 34 * 512, "size": 4 * 512}])
+
+    TARGET = {"architecture": "x86_64", "disk_seed": "6c8d5c3e-9a64-4e0b-8f41-2b7a6f0c1d11", "sizes": {"data_mib": 128}}
+
+    def superblock(self, **change) -> bytes:
+        import uuid
+        sb = bytearray(1024)
+        v = {"magic": 0xEF53, "log_block": 2, "blocks": 32768, "compat": ci.EXT4_COMPAT, "incompat": ci.EXT4_INCOMPAT,
+             "ro_compat": ci.EXT4_RO_COMPAT, "state": 1, "errors": 2, "mntopts": 0, "inode_size": 256, "prj": 12,
+             "time": 1700000000, "mtime": 0, "label": asm.DATA_LABEL.encode(),
+             "uuid": asm.derived_uuid(self.TARGET["disk_seed"], "x86_64", "data"),
+             "seed": asm.derived_uuid(self.TARGET["disk_seed"], "x86_64", "data", "hash-seed"), **change}
+        struct.pack_into("<I", sb, 0x04, v["blocks"])
+        struct.pack_into("<I", sb, 0x18, v["log_block"])
+        struct.pack_into("<II", sb, 0x2C, v["mtime"], v["time"])
+        struct.pack_into("<HHH", sb, 0x38, v["magic"], v["state"], v["errors"])
+        struct.pack_into("<H", sb, 0x58, v["inode_size"])
+        struct.pack_into("<III", sb, 0x5C, v["compat"], v["incompat"], v["ro_compat"])
+        sb[0x68:0x78] = uuid.UUID(v["uuid"]).bytes
+        sb[0x78:0x78 + len(v["label"])] = v["label"]
+        sb[0xEC:0xFC] = uuid.UUID(v["seed"]).bytes
+        struct.pack_into("<I", sb, 0x100, v["mntopts"])
+        struct.pack_into("<I", sb, 0x108, v["time"])
+        struct.pack_into("<I", sb, 0x26C, v["prj"])
+        return bytes(sb)
+
+    def test_data_filesystem(self):
+        self.assertEqual(ci.check_data_fs(self.superblock(), self.TARGET, 1700000000), [])
+
+    def test_data_filesystem_violations(self):
+        for change, word in ((dict(magic=0), "no ext4"), (dict(blocks=65536), "MiB"), (dict(incompat=ci.EXT4_INCOMPAT | 0x8000), "incompat"),
+                             (dict(ro_compat=ci.EXT4_RO_COMPAT & ~0x2000), "ro_compat"), (dict(compat=0x3C | 0x200), "compat"),
+                             (dict(state=0), "clean"), (dict(errors=1), "remount-ro"), (dict(mntopts=0x0C), "mount options"),
+                             (dict(inode_size=128), "256"), (dict(prj=0), "quota inode"), (dict(label=b"other"), "label"),
+                             (dict(uuid="00000000-0000-0000-0000-000000000001"), "UUID"),
+                             (dict(seed="00000000-0000-0000-0000-000000000001"), "hash seed"), (dict(time=5), "time"),
+                             (dict(mtime=1700000001), "mounted")):
+            errors = ci.check_data_fs(self.superblock(**change), self.TARGET, 1700000000)
+            self.assertTrue(any(word in e for e in errors), (change, errors))
+
+    @unittest.skipUnless(__import__("shutil").which("mke2fs"), "mke2fs is not installed")
+    def test_built_data_filesystem_passes_and_is_reproducible(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = pathlib.Path(d) / "a", pathlib.Path(d) / "b"
+            target = {**self.TARGET, "sizes": {"data_mib": 16}}
+            asm.data_filesystem(a, target, 1700000000)
+            asm.data_filesystem(b, target, 1700000000)
+            self.assertEqual(a.read_bytes(), b.read_bytes())
+            self.assertEqual(ci.check_data_fs(a.read_bytes()[1024:2048], target, 1700000000), [])
 
     def test_derived_values_are_stable(self):
         self.assertEqual(asm.derived_uuid("6c8d5c3e-9a64-4e0b-8f41-2b7a6f0c1d11", "x86_64", "disk"),

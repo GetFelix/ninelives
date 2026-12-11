@@ -35,6 +35,10 @@ import image_common as ic  # noqa: E402
 # Shells and interpreters by name, with version suffixes (python3.13, perl5.40.1, bash-static).
 BANNED_NAME = re.compile(r"^(a?sh|bash|dash|zsh|t?csh|ksh\d*|fish|busybox|perl[\d.]*|python[\d.]*|g?awk|mawk|nawk|lua[\d.]*|"
                          r"tclsh[\d.]*|wish[\d.]*|ruby[\d.]*|node|nodejs|php[\d.]*|pwsh)(-.*)?$")
+# Programs that create, check, resize or edit a filesystem. The data partition's
+# filesystem is made by the build and never touched on the machine (docs/components/data.md).
+FS_TOOL_NAME = re.compile(r"^(mke2fs|mkfs(\..*)?|e2fsck|fsck(\..*)?|resize2fs|tune2fs|debugfs|e2label|e4defrag|e2image|"
+                          r"mklost\+found|xfs_.*|btrfs.*)$")
 BANNED_PACKAGES = {"apt", "dpkg", "aptitude", "gcc", "g++", "clang", "make", "openssh-server", "openssh-client", "bash", "dash",
                    "perl", "perl-base", "python3", "sudo", "login", "passwd"}
 SECRET_PATTERNS = [
@@ -178,6 +182,8 @@ def check_executables(entries, allowlist: list[dict]):
     for item in allowlist:
         if BANNED_NAME.match(posixpath.basename(item["path"])):
             out.append(f"executables.toml: {item['path']} is a shell or interpreter")
+        if FS_TOOL_NAME.match(posixpath.basename(item["path"])):
+            out.append(f"executables.toml: {item['path']} is a filesystem tool")
     used = [0] * len(allowlist)
     for e in entries:
         if e.kind != "file":
@@ -189,6 +195,8 @@ def check_executables(entries, allowlist: list[dict]):
         # Every file that is actually there, whatever pattern lets it in.
         if BANNED_NAME.match(posixpath.basename(e.path)):
             out.append(f"shell or interpreter: {e.path}")
+        if FS_TOOL_NAME.match(posixpath.basename(e.path)):
+            out.append(f"filesystem tool: {e.path}")
         hits = [i for i, item in enumerate(allowlist) if glob_match(e.path, item["path"])]
         for i in hits:
             used[i] += 1
@@ -331,6 +339,54 @@ def check_budget(sizes: dict[str, int], budget: dict):
             out.append(f"budget: {k} is {v} bytes, over the limit {limit}")
         elif limit and v > limit * 0.9:
             print(f"warning: {k} is at {100 * v // limit}% of its budget", file=sys.stderr)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The data partition's filesystem (docs/components/data.md)
+
+# Exactly these features, so one that a newer e2fsprogs or a profile change
+# adds fails the build instead of reaching the kernel's ext4 parser unseen.
+EXT4_COMPAT = 0x3C        # has_journal, ext_attr, resize_inode, dir_index
+EXT4_INCOMPAT = 0x2C2     # filetype, extent, 64bit, flex_bg
+EXT4_RO_COMPAT = 0x256B   # sparse_super, large_file, huge_file, dir_nlink, extra_isize, quota, metadata_csum, project
+EXT4_ERRORS_REMOUNT_RO = 2
+
+
+def check_data_fs(sb: bytes, target: dict, sde: int) -> list[str]:
+    """The 1024-byte ext4 superblock at byte 1024 of the data partition, against what image_assemble.py writes."""
+    if len(sb) < 1024 or struct.unpack_from("<H", sb, 0x38)[0] != 0xEF53:
+        return ["data: the data partition holds no ext4 filesystem"]
+    import uuid
+    u16 = lambda o: struct.unpack_from("<H", sb, o)[0]  # noqa: E731
+    u32 = lambda o: struct.unpack_from("<I", sb, o)[0]  # noqa: E731
+    arch = target["architecture"]
+    out = []
+    block = 1024 << u32(0x18)
+    blocks = u32(0x04) | (u32(0x150) << 32)
+    if block != asm.BLOCK or blocks * block != target["sizes"]["data_mib"] * (1 << 20):
+        out.append(f"data: {blocks} blocks of {block} bytes, expected {target['sizes']['data_mib']} MiB in {asm.BLOCK}-byte blocks")
+    for name, off, want in (("compat", 0x5C, EXT4_COMPAT), ("incompat", 0x60, EXT4_INCOMPAT), ("ro_compat", 0x64, EXT4_RO_COMPAT)):
+        if u32(off) != want:
+            out.append(f"data: {name} features are {u32(off):#x}, expected {want:#x}")
+    if u16(0x3A) != 1:
+        out.append("data: the filesystem is not marked clean")
+    if u16(0x3C) != EXT4_ERRORS_REMOUNT_RO:
+        out.append("data: errors behavior is not remount-ro")
+    if u32(0x100) != 0:
+        out.append("data: the superblock carries default mount options")
+    if u16(0x58) != 256:
+        out.append(f"data: inodes are {u16(0x58)} bytes, project ids need 256")
+    if u32(0x26C) == 0:
+        out.append("data: no project quota inode")
+    if sb[0x78:0x88].rstrip(b"\0") != asm.DATA_LABEL.encode():
+        out.append(f"data: label is {sb[0x78:0x88]!r}, expected {asm.DATA_LABEL}")
+    if str(uuid.UUID(bytes=sb[0x68:0x78])) != asm.derived_uuid(target["disk_seed"], arch, "data"):
+        out.append("data: the filesystem UUID is not derived from the target's disk seed")
+    if str(uuid.UUID(bytes=sb[0xEC:0xFC])) != asm.derived_uuid(target["disk_seed"], arch, "data", "hash-seed"):
+        out.append("data: the directory hash seed is not derived from the target's disk seed")
+    if u32(0x108) != sde or u32(0x30) != sde or u32(0x2C) != 0:
+        out.append("data: the creation or write time is not SOURCE_DATE_EPOCH, or the filesystem was mounted")
     return out
 
 
@@ -499,6 +555,10 @@ def main() -> int:
         erofs, verity, esp = d / "root.erofs", d / "root.verity", d / "esp.img"
         uki_path = pathlib.Path(base + ".efi")
         errors += check_gpt(parts, sizes_cfg, set(config_bytes(args.image, by_name["ninelives-config"])) <= {0}, arch)
+        data_part = by_name.get("ninelives-data")
+        if data_part:
+            errors += check_data_fs(config_bytes(args.image, {"offset": data_part["offset"] + 1024, "size": 1024}),
+                                    target, args.source_date_epoch)
         try:
             sections = pe_sections(uki_path.read_bytes())
         except ValueError as e:

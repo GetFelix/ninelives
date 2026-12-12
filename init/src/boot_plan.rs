@@ -1,9 +1,9 @@
 //! The order of the boot steps this slice performs and what a failure stops
-//! (init.md, "Boot, as root", steps 1 to 3, 7 and 8). `boot` supplies the system
+//! (init.md, "Boot, as root", steps 1 to 4 and 6 to 8). `boot` supplies the system
 //! calls; the order and the fail-closed rules live here so they are tested.
 
 use crate::cgroups;
-use crate::config::{self, Config};
+use crate::config::{self, Config, Machine};
 use crate::machine::{Failure, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::record::{MachineState, Record};
@@ -13,6 +13,8 @@ pub(crate) trait BootOps {
     /// The bytes of `/usr/lib/ninelives/init.toml`, at most
     /// `config::MAX_BYTES` plus one so an oversized file is refused.
     fn read_config(&mut self) -> Result<Vec<u8>, i32>;
+    /// Step 4: finds, mounts and opens the data partition (`data::mount`).
+    fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure>;
     /// One step of the cgroup tree, under `cgroups::MOUNT`.
     fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32>;
     /// Called once, right after the `/dev` attempt.
@@ -36,9 +38,19 @@ pub(crate) trait BootOps {
 /// `EINVAL`, the error a config that fails its checks is recorded with.
 const EINVAL: i32 = 22;
 
-/// Runs the steps and returns the config, once it is read and checked, and
-/// the failure that makes the machine `emergency`, if any.
-pub(crate) fn run(ops: &mut impl BootOps) -> (Option<&'static Config>, Option<Failure>) {
+/// What the boot steps leave behind.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Planned {
+    /// The config, once it is read and checked.
+    pub(crate) config: Option<&'static Config>,
+    /// The failure that makes the machine `emergency`, if any.
+    pub(crate) emergency: Option<Failure>,
+    /// Step 4's failure, which makes it `degraded`, if any.
+    pub(crate) degraded: Option<Failure>,
+}
+
+/// Runs the steps.
+pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     let mut emergency = None;
     let mut proc_mounted = false;
     let mut dev_mounted = false;
@@ -86,7 +98,19 @@ pub(crate) fn run(ops: &mut impl BootOps) -> (Option<&'static Config>, Option<Fa
             }
         }
     }
-    // TODO(#48): steps 4 and 5: the data partition (#4) and the directories.
+    // Step 4. Without the data partition nothing that keeps state can run,
+    // but the firewall, the clock and the network can, and a machine that
+    // is up can be reached and replaced. So a failure is `degraded`, not an
+    // emergency; it is recorded now so the console shows when it happened.
+    let mut degraded = None;
+    if emergency.is_none()
+        && let Some(c) = config
+        && let Err(f) = ops.mount_data(&c.machine)
+    {
+        ops.record(&booting(f.step, f.errno));
+        degraded = Some(f);
+    }
+    // TODO(#48): step 5, the directories, beneath the $DATA fd.
 
     // Step 6, failing closed: a service outside its group would run without
     // its limits, and PID 1 could not tell its processes from the others'.
@@ -184,7 +208,11 @@ pub(crate) fn run(ops: &mut impl BootOps) -> (Option<&'static Config>, Option<Fa
     // and 10.
     // Step 11, the privilege drop, is `privilege::drop_root`, which `boot::run`
     // calls next.
-    (config, emergency)
+    Planned {
+        config,
+        emergency,
+        degraded,
+    }
 }
 
 /// The largest `rlimits.nofile` any service asks for, if any does. PID 1

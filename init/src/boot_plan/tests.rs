@@ -4,6 +4,7 @@ use super::*;
 enum Call {
     Mount(&'static str),
     ReadConfig,
+    MountData,
     Cgroup(cgroups::Step),
     OpenConsole,
     ReadBootId,
@@ -24,6 +25,7 @@ struct Fake {
     config: Result<&'static [u8], i32>,
     /// Fails the cgroup step at this index with EACCES.
     fail_cgroup: Option<usize>,
+    fail_data: Option<Failure>,
     fail_lock: bool,
     fail_cad: bool,
     fail_hostname: bool,
@@ -40,6 +42,7 @@ impl Default for Fake {
             fail_mount: None,
             config: Ok(IMAGE_CONFIG),
             fail_cgroup: None,
+            fail_data: None,
             fail_lock: false,
             fail_cad: false,
             fail_hostname: false,
@@ -63,6 +66,11 @@ impl BootOps for Fake {
     fn read_config(&mut self) -> Result<Vec<u8>, i32> {
         self.calls.push(Call::ReadConfig);
         self.config.map(<[u8]>::to_vec)
+    }
+    fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure> {
+        assert_eq!(machine.data_partition, "ninelives-data");
+        self.calls.push(Call::MountData);
+        self.fail_data.map_or(Ok(()), Err)
     }
     fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32> {
         let index = self
@@ -120,7 +128,7 @@ impl BootOps for Fake {
 const IMAGE_CONFIG: &[u8] = include_bytes!("../../../images/init.toml");
 
 fn emergency(fake: &mut Fake) -> Option<Failure> {
-    run(fake).1
+    run(fake).emergency
 }
 
 fn position(calls: &[Call], call: &Call) -> usize {
@@ -135,7 +143,7 @@ fn a_clean_boot_runs_every_step_in_order() {
     let mut fake = Fake::default();
     assert_eq!(emergency(&mut fake), None);
     // The cgroup steps are checked on their own below.
-    let first = position(&fake.calls, &Call::Mount("/tmp")) + 1;
+    let first = position(&fake.calls, &Call::MountData) + 1;
     let cgroup_steps = cgroup_calls(&fake.calls).len();
     assert!(
         fake.calls[first..first + cgroup_steps]
@@ -156,6 +164,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::Mount("/run"),
             Call::ReadConfig,
             Call::Mount("/tmp"),
+            Call::MountData,
             Call::SetHostname("ninelives".to_owned()),
             Call::LoopbackUp,
             Call::LockProcSys,
@@ -328,7 +337,11 @@ fn without_dev_no_power_button_is_opened() {
 #[test]
 fn a_clean_boot_returns_the_checked_config() {
     let mut fake = Fake::default();
-    let (config, failure) = run(&mut fake);
+    let Planned {
+        config,
+        emergency: failure,
+        ..
+    } = run(&mut fake);
     assert_eq!(failure, None);
     let config = config.expect("the config");
     assert_eq!(config.mounts.len(), 1);
@@ -348,7 +361,11 @@ fn a_failed_early_mount_leaves_the_config_unread() {
         fail_mount: Some("/run"),
         ..Fake::default()
     };
-    let (config, failure) = run(&mut fake);
+    let Planned {
+        config,
+        emergency: failure,
+        ..
+    } = run(&mut fake);
     assert_eq!(failure.unwrap().step, "mount /run");
     assert!(config.is_none());
     assert!(!fake.calls.contains(&Call::ReadConfig));
@@ -360,7 +377,11 @@ fn a_config_that_cannot_be_read_is_an_emergency() {
         config: Err(2),
         ..Fake::default()
     };
-    let (config, failure) = run(&mut fake);
+    let Planned {
+        config,
+        emergency: failure,
+        ..
+    } = run(&mut fake);
     assert_eq!(
         failure,
         Some(Failure {
@@ -380,7 +401,11 @@ fn a_config_that_fails_its_checks_is_recorded_and_an_emergency() {
         config: Ok(b"version = 2\n"),
         ..Fake::default()
     };
-    let (config, failure) = run(&mut fake);
+    let Planned {
+        config,
+        emergency: failure,
+        ..
+    } = run(&mut fake);
     assert_eq!(
         failure,
         Some(Failure {
@@ -425,7 +450,11 @@ fn a_failed_config_mount_is_an_emergency_and_stops_the_rest() {
         fail_mount: Some("/srv"),
         ..Fake::default()
     };
-    let (config, failure) = run(&mut fake);
+    let Planned {
+        config,
+        emergency: failure,
+        ..
+    } = run(&mut fake);
     assert!(config.is_some());
     assert_eq!(
         failure,
@@ -658,4 +687,63 @@ fn without_a_config_no_cgroup_is_touched() {
     };
     emergency(&mut fake);
     assert!(cgroup_calls(&fake.calls).is_empty());
+}
+
+#[test]
+fn the_data_partition_comes_after_the_configs_mounts_and_before_the_cgroups() {
+    let mut fake = Fake::default();
+    run(&mut fake);
+    let data = position(&fake.calls, &Call::MountData);
+    assert!(position(&fake.calls, &Call::Mount("/tmp")) < data);
+    let first_cgroup = fake
+        .calls
+        .iter()
+        .position(|c| matches!(c, Call::Cgroup(_)))
+        .unwrap_or(usize::MAX);
+    assert!(data < first_cgroup);
+}
+
+#[test]
+fn a_missing_data_partition_is_recorded_and_degraded_and_boot_goes_on() {
+    let failure = Failure {
+        step: crate::data::NOT_FOUND,
+        errno: 110,
+    };
+    let mut fake = Fake {
+        fail_data: Some(failure),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, Some(failure));
+    assert!(planned.config.is_some());
+    let recorded = Call::Record(Box::new(Record {
+        step: Some(crate::data::NOT_FOUND),
+        error: Some(110),
+        ..Record::new(MachineState::Booting)
+    }));
+    let at = position(&fake.calls, &recorded);
+    assert_eq!(fake.calls.get(at - 1), Some(&Call::MountData));
+    // The rest of boot still runs: the cgroups, the host name, loopback.
+    assert!(!cgroup_calls(&fake.calls).is_empty());
+    assert!(fake.calls.contains(&Call::LoopbackUp));
+}
+
+#[test]
+fn without_a_config_or_after_an_emergency_no_data_partition_is_mounted() {
+    for mut fake in [
+        Fake {
+            config: Err(2),
+            ..Fake::default()
+        },
+        Fake {
+            fail_mount: Some("/tmp"),
+            ..Fake::default()
+        },
+    ] {
+        let planned = run(&mut fake);
+        assert!(planned.emergency.is_some());
+        assert_eq!(planned.degraded, None);
+        assert!(!fake.calls.contains(&Call::MountData));
+    }
 }

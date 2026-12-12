@@ -30,6 +30,13 @@ def archive(path: pathlib.Path, members) -> None:
                 tar.addfile(info, io.BytesIO(payload))
 
 
+class MountPoints(unittest.TestCase):
+    def test_the_data_mount_is_a_mount_point(self):
+        import tomllib
+        config = tomllib.loads((SCRIPTS.parent / "images" / "init.toml").read_text(encoding="utf-8"))
+        self.assertIn(config["machine"]["data_mount"], st.MOUNT_POINTS)
+
+
 class Faketime(unittest.TestCase):
     def setUp(self):
         self.root = pathlib.Path(tempfile.mkdtemp())

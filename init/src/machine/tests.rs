@@ -51,11 +51,38 @@ fn a_clean_boot_reaps_then_reports_up() {
     assert_eq!(machine.next_deadline(), None);
 }
 
+#[test]
+fn a_boot_without_the_data_partition_is_degraded_with_the_reason() {
+    let (machine, actions) = Machine::start(BootOutcome::Degraded(FAILURE), T0);
+    assert_eq!(
+        actions,
+        vec![
+            Action::Reap,
+            Action::Record(Record {
+                step: Some(FAILURE.step),
+                error: Some(FAILURE.errno),
+                ..Record::new(MachineState::Degraded)
+            })
+        ]
+    );
+    assert_eq!(machine.state(), MachineState::Degraded);
+    assert_eq!(machine.next_deadline(), None);
+}
+
+#[test]
+fn a_degraded_machine_still_stops_on_request() {
+    let (mut m, _) = Machine::start(BootOutcome::Degraded(FAILURE), T0);
+    let actions = m.handle(T0, Event::Signal(SIGTERM));
+    assert_eq!(m.state(), MachineState::Stopping);
+    assert!(actions.contains(&Action::StartSync), "{actions:?}");
+}
+
 /// I2: a SIGCHLD always yields a reap, in every state.
 #[test]
 fn i2_sigchld_reaps_in_every_state() {
     let mut machines = vec![
         up(),
+        Machine::start(BootOutcome::Degraded(FAILURE), T0).0,
         Machine::start(BootOutcome::Emergency(FAILURE), T0).0,
         Machine::start(BootOutcome::PowerOff(FAILURE), T0).0,
     ];

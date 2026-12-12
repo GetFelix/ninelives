@@ -14,8 +14,9 @@ use rustix::system::{RebootCommand, reboot, sethostname};
 
 use crate::boot_plan::{self, BootOps};
 use crate::cgroups;
-use crate::config;
+use crate::config::{self, Machine};
 use crate::console::{self, Console};
+use crate::data;
 use crate::machine::{BootOutcome, Failure};
 use crate::mounts::{self, Flags, Mount};
 use crate::power;
@@ -28,6 +29,9 @@ pub(crate) struct Booted {
     pub(crate) signals: Option<OwnedFd>,
     /// Input devices that report `KEY_POWER`, read by the loop.
     pub(crate) buttons: Vec<OwnedFd>,
+    /// `$DATA`, the mounted data partition, kept for the life of the
+    /// machine for the shutdown `syncfs`.
+    pub(crate) data: Option<OwnedFd>,
     pub(crate) outcome: BootOutcome,
 }
 
@@ -39,9 +43,10 @@ pub(crate) fn run() -> Booted {
     let mut ops = Linux {
         console: Console::absent(),
         buttons: Vec::new(),
+        data: None,
     };
     // TODO(#48): the config goes to the loop once it starts services.
-    let (_config, emergency) = boot_plan::run(&mut ops);
+    let planned = boot_plan::run(&mut ops);
 
     // Step 11. Before the worker thread starts, so it inherits the dropped
     // state. The drop happens in an emergency too: no root PID 1, ever (S24).
@@ -61,16 +66,20 @@ pub(crate) fn run() -> Booted {
     };
     // A failed drop is fatal and wins over everything else: nothing runs
     // while PID 1 may still be root (I18).
-    let (signals, outcome) = match (dropped, signals, emergency) {
-        (Err(f), fd, _) => (fd.ok(), BootOutcome::PowerOff(f)),
-        (Ok(_), Err(f), _) => (None, BootOutcome::PowerOff(f)),
-        (Ok(_), Ok(fd), Some(f)) => (Some(fd), BootOutcome::Emergency(f)),
-        (Ok(_), Ok(fd), None) => (Some(fd), BootOutcome::Up),
+    // An emergency wins over a missing data partition, which was recorded
+    // when it failed.
+    let (signals, outcome) = match (dropped, signals, planned.emergency, planned.degraded) {
+        (Err(f), fd, _, _) => (fd.ok(), BootOutcome::PowerOff(f)),
+        (Ok(_), Err(f), _, _) => (None, BootOutcome::PowerOff(f)),
+        (Ok(_), Ok(fd), Some(f), _) => (Some(fd), BootOutcome::Emergency(f)),
+        (Ok(_), Ok(fd), None, Some(f)) => (Some(fd), BootOutcome::Degraded(f)),
+        (Ok(_), Ok(fd), None, None) => (Some(fd), BootOutcome::Up),
     };
     Booted {
         console: ops.console,
         signals,
         buttons: ops.buttons,
+        data: ops.data,
         outcome,
     }
 }
@@ -78,6 +87,7 @@ pub(crate) fn run() -> Booted {
 struct Linux {
     console: Console,
     buttons: Vec<OwnedFd>,
+    data: Option<OwnedFd>,
 }
 
 impl BootOps for Linux {
@@ -86,6 +96,13 @@ impl BootOps for Linux {
         let data = (!m.data.is_empty()).then_some(data.as_c_str());
         mount(m.fstype, m.target, m.fstype, mount_flags(m.flags), data)
             .map_err(|e| e.raw_os_error())
+    }
+
+    fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure> {
+        let mut sysfs = data::linux::Sysfs::default();
+        let mounted = data::mount(&mut sysfs, machine);
+        self.data = sysfs.data;
+        mounted
     }
 
     fn read_config(&mut self) -> Result<Vec<u8>, i32> {

@@ -1,0 +1,285 @@
+use std::time::Duration;
+
+use super::*;
+use crate::config;
+
+/// The image's config: `ninelives-data`, mounted at /var/lib/ninelives,
+/// waited for up to 60 s.
+fn machine() -> Machine {
+    let bytes = include_bytes!("../../../images/init.toml");
+    match config::load(bytes) {
+        Ok(c) => c.machine,
+        Err(p) => panic!("{p:?}"),
+    }
+}
+
+fn part(name: &str, label: &str, disk: &str) -> Partition {
+    Partition {
+        name: name.to_owned(),
+        label: Some(label.to_owned()),
+        disk: disk.to_owned(),
+    }
+}
+
+/// The qemu image's disk: the root and its hash tree on vda, the data
+/// partition seventh.
+fn qemu_disk() -> Vec<Partition> {
+    vec![
+        part("vda1", "ninelives-esp", "vda"),
+        part("vda2", "ninelives-root-a", "vda"),
+        part("vda3", "ninelives-verity-a", "vda"),
+        part("vda7", "ninelives-data", "vda"),
+    ]
+}
+
+#[derive(Debug, PartialEq)]
+enum Call {
+    RootDisks,
+    Partitions,
+    NodeReady(String),
+    Mount(String, String),
+    Open,
+    Sleep,
+}
+
+struct Fake {
+    calls: Vec<Call>,
+    root_disks: Result<Vec<String>, i32>,
+    /// What each scan returns, in turn; the last repeats.
+    scans: Vec<Result<Vec<Partition>, i32>>,
+    /// Scans after which `/dev/<name>` is there.
+    node_after: usize,
+    mount: Result<(), i32>,
+    open: Result<(), i32>,
+    now: Duration,
+}
+
+impl Default for Fake {
+    fn default() -> Fake {
+        Fake {
+            calls: Vec::new(),
+            root_disks: Ok(vec!["vda".to_owned(), "vda".to_owned()]),
+            scans: vec![Ok(qemu_disk())],
+            node_after: 0,
+            mount: Ok(()),
+            open: Ok(()),
+            now: Duration::from_secs(5),
+        }
+    }
+}
+
+impl Fake {
+    fn scans_done(&self) -> usize {
+        self.calls
+            .iter()
+            .filter(|c| matches!(c, Call::Partitions))
+            .count()
+    }
+}
+
+impl DataOps for Fake {
+    fn root_disks(&mut self) -> Result<Vec<String>, i32> {
+        self.calls.push(Call::RootDisks);
+        self.root_disks.clone()
+    }
+    fn partitions(&mut self) -> Result<Vec<Partition>, i32> {
+        let n = self.scans_done();
+        self.calls.push(Call::Partitions);
+        let i = n.min(self.scans.len().saturating_sub(1));
+        self.scans.get(i).cloned().unwrap_or(Ok(Vec::new()))
+    }
+    fn node_ready(&mut self, name: &str) -> bool {
+        self.calls.push(Call::NodeReady(name.to_owned()));
+        self.scans_done() > self.node_after
+    }
+    fn mount(&mut self, name: &str, machine: &Machine) -> Result<(), i32> {
+        self.calls
+            .push(Call::Mount(name.to_owned(), options(machine)));
+        self.mount
+    }
+    fn open(&mut self, _machine: &Machine) -> Result<(), i32> {
+        self.calls.push(Call::Open);
+        self.open
+    }
+    fn now(&mut self) -> Duration {
+        self.now
+    }
+    fn sleep(&mut self, d: Duration) {
+        self.calls.push(Call::Sleep);
+        self.now = self.now.saturating_add(d);
+    }
+}
+
+fn failure(step: &'static str, errno: i32) -> Result<(), Failure> {
+    Err(Failure { step, errno })
+}
+
+#[test]
+fn the_partition_on_the_roots_disk_is_mounted_with_quota_and_reserved_blocks() {
+    let mut fake = Fake::default();
+    assert_eq!(mount(&mut fake, &machine()), Ok(()));
+    assert_eq!(
+        fake.calls,
+        vec![
+            Call::RootDisks,
+            Call::Partitions,
+            Call::NodeReady("vda7".to_owned()),
+            Call::Mount("vda7".to_owned(), "prjquota,resuid=900".to_owned()),
+            Call::Open,
+        ]
+    );
+}
+
+#[test]
+fn a_partition_with_the_name_on_another_disk_never_counts() {
+    let mut other = qemu_disk();
+    other.retain(|p| p.name != "vda7");
+    other.push(part("vdb1", "ninelives-data", "vdb"));
+    let mut fake = Fake {
+        scans: vec![Ok(other)],
+        ..Fake::default()
+    };
+    assert_eq!(mount(&mut fake, &machine()), failure(NOT_FOUND, 110));
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::Mount(..))));
+}
+
+#[test]
+fn two_matches_on_the_roots_disk_mount_neither_at_once() {
+    let mut two = qemu_disk();
+    two.push(part("vda8", "ninelives-data", "vda"));
+    let mut fake = Fake {
+        scans: vec![Ok(two)],
+        ..Fake::default()
+    };
+    assert_eq!(mount(&mut fake, &machine()), failure(TWO_MATCHES, 17));
+    assert_eq!(fake.calls, vec![Call::RootDisks, Call::Partitions]);
+}
+
+#[test]
+fn a_root_on_two_disks_or_none_names_no_disk() {
+    for disks in [vec![], vec!["vda".to_owned(), "vdb".to_owned()]] {
+        let mut fake = Fake {
+            root_disks: Ok(disks.clone()),
+            ..Fake::default()
+        };
+        assert_eq!(
+            mount(&mut fake, &machine()),
+            failure(ROOT_DISK, 19),
+            "{disks:?}"
+        );
+        assert_eq!(fake.calls, vec![Call::RootDisks]);
+    }
+    let mut fake = Fake {
+        root_disks: Err(2),
+        ..Fake::default()
+    };
+    assert_eq!(mount(&mut fake, &machine()), failure(ROOT_DISK, 2));
+}
+
+#[test]
+fn a_late_partition_is_waited_for() {
+    let mut early = qemu_disk();
+    early.retain(|p| p.name != "vda7");
+    let mut fake = Fake {
+        scans: vec![Ok(early.clone()), Ok(early), Ok(qemu_disk())],
+        ..Fake::default()
+    };
+    assert_eq!(mount(&mut fake, &machine()), Ok(()));
+    assert_eq!(fake.scans_done(), 3);
+    assert_eq!(fake.now, Duration::from_secs(5) + POLL * 2);
+}
+
+#[test]
+fn a_partition_whose_node_is_late_is_waited_for() {
+    let mut fake = Fake {
+        node_after: 2,
+        ..Fake::default()
+    };
+    assert_eq!(mount(&mut fake, &machine()), Ok(()));
+    assert_eq!(fake.scans_done(), 3);
+}
+
+#[test]
+fn the_wait_ends_at_data_wait_s() {
+    let mut fake = Fake {
+        scans: vec![Ok(Vec::new())],
+        ..Fake::default()
+    };
+    let mut machine = machine();
+    machine.data_wait_s = 1;
+    assert_eq!(mount(&mut fake, &machine), failure(NOT_FOUND, 110));
+    // Read at the start and after each poll, through the deadline.
+    assert_eq!(fake.scans_done(), 11);
+    assert_eq!(fake.now, Duration::from_secs(6));
+}
+
+#[test]
+fn a_failed_scan_mount_or_open_is_named() {
+    let mut fake = Fake {
+        scans: vec![Err(5)],
+        ..Fake::default()
+    };
+    assert_eq!(mount(&mut fake, &machine()), failure(SCAN, 5));
+    let mut fake = Fake {
+        mount: Err(22),
+        ..Fake::default()
+    };
+    assert_eq!(mount(&mut fake, &machine()), failure(MOUNT, 22));
+    assert!(!fake.calls.contains(&Call::Open));
+    let mut fake = Fake {
+        open: Err(13),
+        ..Fake::default()
+    };
+    assert_eq!(mount(&mut fake, &machine()), failure(OPEN, 13));
+}
+
+#[test]
+fn a_uevent_is_read_for_its_name_type_and_label() {
+    let uevent = b"MAJOR=252\nMINOR=7\nDEVNAME=vda7\nDEVTYPE=partition\nDISKSEQ=1\nPARTN=7\nPARTNAME=ninelives-data\n";
+    assert_eq!(
+        parse_uevent(uevent),
+        Some(Block {
+            name: "vda7".to_owned(),
+            partition: true,
+            label: Some("ninelives-data".to_owned()),
+        })
+    );
+    assert_eq!(
+        parse_uevent(b"MAJOR=253\nMINOR=0\nDEVNAME=dm-0\nDEVTYPE=disk\n"),
+        Some(Block {
+            name: "dm-0".to_owned(),
+            partition: false,
+            label: None,
+        })
+    );
+}
+
+#[test]
+fn a_uevent_without_a_plain_name_is_refused() {
+    for bad in [
+        &b"DEVTYPE=partition\n"[..],
+        b"DEVNAME=\n",
+        b"DEVNAME=../sda1\n",
+        b"DEVNAME=disk/by-label/x\n",
+        b"DEVNAME=vda 7\n",
+        b"DEVNAME=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+    ] {
+        assert_eq!(parse_uevent(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_label_that_is_not_utf8_matches_nothing() {
+    let block = parse_uevent(b"DEVNAME=vda7\nDEVTYPE=partition\nPARTNAME=\xff\n");
+    assert_eq!(block.map(|b| b.label), Some(None));
+}
+
+#[test]
+fn only_the_exact_name_matches() {
+    let parts = vec![
+        part("vda6", "ninelives-data-old", "vda"),
+        part("vda7", "ninelives-data", "vda"),
+        part("vda8", "Ninelives-data", "vda"),
+    ];
+    assert_eq!(matching(&parts, "vda", "ninelives-data"), vec!["vda7"]);
+}

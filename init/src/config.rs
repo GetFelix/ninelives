@@ -38,7 +38,7 @@ const PROTECTED_PATHS: [&str; 7] = [
 /// the most each may hold (init.md, "Programs it starts" and "What each
 /// service keeps"). Everything else holds none. The firewall holds its
 /// capability during early boot only, so it must be phase 0.
-const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
+pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
     ("firewall", 0, &["CAP_NET_ADMIN"]),
     ("time", 1, &["CAP_SYS_TIME"]),
     (

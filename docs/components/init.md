@@ -442,6 +442,13 @@ one launcher per service, and each launcher:
    launcher's, so the service cannot signal or ptrace it;
 10. waits on its end of a `SOCK_SEQPACKET` socketpair PID 1 created.
 
+Between steps 7 and 8 the launcher reads its ids, capability sets,
+securebits, `no_new_privs` and dumpable flag back from the kernel, as PID 1
+does after its own drop, and starts nothing if any of them is not what the
+steps asked for. It also maps its service's `ambient` names to capability
+numbers itself and refuses uid or gid 0 and any capability `init check`
+would not allow, so it never relies on the check alone.
+
 A launcher is the same binary as the init, so nothing new ships. It stays in
 `<service>/launcher` in the cgroup tree for the life of the machine and is
 idle except while starting its service. It runs at its service's uid, so

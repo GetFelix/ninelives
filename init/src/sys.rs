@@ -1,12 +1,13 @@
 //! Every `unsafe` in the init lives here ([0005]): the C entry point, the
 //! signal calls, the id calls rustix does not wrap (`getresuid`,
 //! `getresgid`, `setfsuid`, `setfsgid`), the Landlock and seccomp calls, the interface
-//! flags rustix does not wrap either, and the launchers' `fork`,
-//! `close_range` and `_exit`. Each item is a safe wrapper, and nothing
+//! flags rustix does not wrap either, the launchers' `fork`, `close_range`
+//! and `_exit`, and a start's `clone3`, signal reset, `dup3` and `execve`. Each item is a safe wrapper, and nothing
 //! outside this module calls libc.
 //!
 //! [0005]: ../../docs/decisions/0005-rust-and-unsafe.md
 
+use std::ffi::{CStr, CString, c_char};
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -509,4 +510,182 @@ pub(crate) fn seccomp_filter(program: &[Insn]) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// `struct clone_args` up to `cgroup` (`CLONE_ARGS_SIZE_VER2`).
+#[repr(C)]
+#[derive(Default)]
+struct CloneArgs {
+    flags: u64,
+    pidfd: u64,
+    child_tid: u64,
+    parent_tid: u64,
+    exit_signal: u64,
+    stack: u64,
+    stack_size: u64,
+    tls: u64,
+    set_tid: u64,
+    set_tid_size: u64,
+    cgroup: u64,
+}
+
+const _: () = assert!(size_of::<CloneArgs>() == 88);
+
+const CLONE_PIDFD: u64 = 0x1000;
+const CLONE_PARENT: u64 = 0x8000;
+const CLONE_INTO_CGROUP: u64 = 0x2_0000_0000;
+
+pub(crate) enum Cloned {
+    /// In the new process.
+    Child,
+    /// In the caller, with a pidfd for the new process.
+    Parent(OwnedFd),
+}
+
+/// `clone3(CLONE_PARENT | CLONE_INTO_CGROUP | CLONE_PIDFD)` into the cgroup
+/// open on `cgroup`: the new process is the caller's parent's child, in
+/// that group from its first instruction, and the caller gets a pidfd
+/// naming it. As with [`fork`], only while the process has one thread.
+pub(crate) fn clone_into(cgroup: impl AsFd) -> io::Result<Cloned> {
+    let mut pidfd: libc::c_int = -1;
+    let args = CloneArgs {
+        flags: CLONE_PARENT | CLONE_INTO_CGROUP | CLONE_PIDFD,
+        pidfd: (&raw mut pidfd) as u64,
+        cgroup: u64::try_from(cgroup.as_fd().as_raw_fd())
+            .map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?,
+        ..CloneArgs::default()
+    };
+    // SAFETY: the kernel reads `size_of::<CloneArgs>()` bytes from `args`
+    // and writes one int to `pidfd`, both alive across the call. No stack
+    // is given and `CLONE_VM` is not set, so the child runs on its own copy
+    // of this stack, as after `fork`. The one caller, a launcher, is
+    // single-threaded and its child only makes system calls.
+    let rc = unsafe { libc::syscall(libc::SYS_clone3, &raw const args, size_of::<CloneArgs>()) };
+    match rc {
+        -1 => Err(io::Error::last_os_error()),
+        0 => Ok(Cloned::Child),
+        _ => {
+            let fd = RawFd::try_from(pidfd)
+                .ok()
+                .filter(|fd| *fd >= 0)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))?;
+            // SAFETY: the kernel wrote a new descriptor that nothing else
+            // owns.
+            Ok(Cloned::Parent(unsafe { OwnedFd::from_raw_fd(fd) }))
+        }
+    }
+}
+
+/// The kernel's `struct sigaction` on x86_64 and aarch64: the handler, the
+/// flags, the restorer, then a 64-bit mask.
+#[repr(C)]
+struct KernelSigaction {
+    handler: usize,
+    flags: u64,
+    restorer: usize,
+    mask: u64,
+}
+
+/// Empties the signal mask and sets every signal but `SIGKILL` and
+/// `SIGSTOP` to its default action, by the system calls themselves, so no
+/// C library keeps a signal of its own.
+pub(crate) fn reset_signals() -> io::Result<()> {
+    let empty: u64 = 0;
+    // SAFETY: the kernel reads 8 bytes, the size given, from `empty` and
+    // writes nothing (the old-mask pointer is null).
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigprocmask,
+            libc::SIG_SETMASK,
+            &raw const empty,
+            ptr::null_mut::<u64>(),
+            size_of::<u64>(),
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let default = KernelSigaction {
+        handler: libc::SIG_DFL,
+        flags: 0,
+        restorer: 0,
+        mask: 0,
+    };
+    for signal in 1..=64 {
+        if signal == libc::SIGKILL || signal == libc::SIGSTOP {
+            continue;
+        }
+        // SAFETY: the kernel reads one `KernelSigaction` from `default`
+        // and writes nothing (the old-action pointer is null).
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_rt_sigaction,
+                signal,
+                &raw const default,
+                ptr::null_mut::<KernelSigaction>(),
+                size_of::<u64>(),
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Makes `new` a copy of `old`, without close-on-exec.
+pub(crate) fn dup3(old: RawFd, new: RawFd) -> io::Result<()> {
+    // SAFETY: dup3 takes no pointers. It replaces whatever `new` named,
+    // which the one caller, a child about to `execve`, means it to.
+    if unsafe { libc::syscall(libc::SYS_dup3, old, new, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `CLOSE_RANGE_CLOEXEC`.
+const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+
+/// Marks every fd from `first` up close-on-exec, without closing any.
+pub(crate) fn cloexec_from(first: u32) -> io::Result<()> {
+    // SAFETY: close_range takes no pointers, and with this flag closes
+    // nothing.
+    if unsafe { libc::syscall(libc::SYS_close_range, first, u32::MAX, CLOSE_RANGE_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A null-terminated array of C strings for `execve`, built before the
+/// clone so the child allocates nothing.
+pub(crate) struct Argv {
+    _strings: Vec<CString>,
+    pointers: Vec<*const c_char>,
+}
+
+impl Argv {
+    pub(crate) fn new(strings: Vec<CString>) -> Argv {
+        let mut pointers: Vec<*const c_char> = strings.iter().map(|s| s.as_ptr()).collect();
+        pointers.push(ptr::null());
+        Argv {
+            _strings: strings,
+            pointers,
+        }
+    }
+}
+
+/// `execve`. Returns only on failure.
+pub(crate) fn execve(path: &CStr, argv: &Argv, env: &Argv) -> io::Error {
+    // SAFETY: every pointer is to a NUL-terminated string `argv` or `env`
+    // owns, each array ends with a null pointer, and all of it lives until
+    // the call returns, which it does only on failure.
+    unsafe {
+        libc::syscall(
+            libc::SYS_execve,
+            path.as_ptr(),
+            argv.pointers.as_ptr(),
+            env.pointers.as_ptr(),
+        )
+    };
+    io::Error::last_os_error()
 }

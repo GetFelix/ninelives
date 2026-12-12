@@ -1,21 +1,17 @@
 //! A launcher's life after its fork: the system calls behind
 //! [`super::drop_privilege`], its report to PID 1, and its wait.
 //!
-//! Until launchers start services (#48) a launcher drops, builds its
-//! service's sandbox, enters its own, reports and then holds: it refuses
-//! every message and exits when PID 1's end closes. From its own sandbox on
-//! it makes only the calls its filter allows itself (`sendmsg`, `recvmsg`,
-//! `exit_group`), not `send` or `recv`, which are other system calls.
+//! A launcher drops, builds its service's sandbox, enters its own, reports
+//! and then serves PID 1's starts ([`crate::start::linux::serve`]) until
+//! PID 1's end closes. From its own sandbox on it makes only the calls its
+//! filter allows itself, so it uses `sendmsg`, not `send`.
 
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::io::IoSlice;
+use std::os::fd::{AsFd, AsRawFd, IntoRawFd, OwnedFd};
 
 use rustix::fs::{Mode, OFlags, open};
-use rustix::io::{Errno, write};
-use std::io::{IoSlice, IoSliceMut};
-
-use rustix::net::{
-    RecvAncillaryBuffer, RecvFlags, SendAncillaryBuffer, SendFlags, recvmsg, sendmsg,
-};
+use rustix::io::{Errno, fcntl_dupfd_cloexec, write};
+use rustix::net::{SendAncillaryBuffer, SendFlags, sendmsg};
 use rustix::process::{DumpableBehavior, Gid, Uid, set_dumpable_behavior};
 use rustix::thread::{
     CapabilitiesSecureBits, CapabilitySet, CapabilitySets, capability_is_in_bounding_set,
@@ -31,14 +27,15 @@ use crate::machine::Failure;
 use crate::privilege::State;
 use crate::privilege::linux::{every_capability, in_set, read_back};
 use crate::sandbox::linux::{Built, apply_own, build};
+use crate::start::linux::{Launcher, serve};
 use crate::sys;
 
-/// The files a launcher opens before its drop, for its starts.
+/// The files a launcher opens before its drop, for its starts. It also
+/// holds `/dev/null` as its fds 0, 1 and 2, which every child inherits as
+/// its stdio, so nothing else it opens can take those numbers.
 struct Files {
-    /// The service's stdin.
-    _null: OwnedFd,
     /// The service's `run/` group, for `CLONE_INTO_CGROUP`.
-    _run: OwnedFd,
+    run: OwnedFd,
     /// Its own `oom_score_adj`, written around each `clone3`.
     oom: OwnedFd,
 }
@@ -56,10 +53,16 @@ struct Linux<'a> {
 
 /// The forked child's whole life. Never returns: it must not run any of
 /// PID 1's code after the fork.
-pub(crate) fn run(socket: OwnedFd, service: &Service) -> ! {
+pub(crate) fn run(socket: OwnedFd, service: &Service, data: &str) -> ! {
     // The parent's hook writes to PID 1's console fd, which this process
     // closes; the number may later name one of its own files.
     std::panic::set_hook(Box::new(|_| {}));
+    // Above 2, so the child's stdio cannot be the socket.
+    let Ok(high) = fcntl_dupfd_cloexec(&socket, 3) else {
+        sys::exit_now(1)
+    };
+    drop(socket);
+    let socket = high;
     let mut ops = Linux {
         socket: u32::try_from(socket.as_raw_fd()).unwrap_or(u32::MAX),
         group: cgroups::group(&service.name),
@@ -81,7 +84,18 @@ pub(crate) fn run(socket: OwnedFd, service: &Service) -> ! {
     if up != Up::Up || sent.is_err() {
         sys::exit_now(1);
     }
-    hold(&socket)
+    let (Some(files), Some(sandbox), Ok(ids)) = (&ops.files, &ops.sandbox, ids(service)) else {
+        sys::exit_now(1)
+    };
+    serve(&Launcher {
+        socket: &socket,
+        service,
+        data,
+        run: &files.run,
+        oom: &files.oom,
+        sandbox,
+        capabilities: ids.capabilities,
+    })
 }
 
 fn start(ops: &mut Linux<'_>, service: &Service) -> Result<State, Failure> {
@@ -115,25 +129,6 @@ fn write_all(fd: impl AsFd, value: &[u8]) -> Result<(), Errno> {
         Ok(())
     } else {
         Err(Errno::IO)
-    }
-}
-
-/// Waits for PID 1's end to close. Until the start loop exists it can do
-/// nothing with a message, so any message ends it too.
-fn hold(socket: &OwnedFd) -> ! {
-    let mut byte = [0u8; 1];
-    loop {
-        let read = recvmsg(
-            socket,
-            &mut [IoSliceMut::new(&mut byte)],
-            &mut RecvAncillaryBuffer::default(),
-            RecvFlags::empty(),
-        );
-        match read {
-            Err(Errno::INTR) => {}
-            Ok(msg) if msg.bytes == 0 => sys::exit_now(0),
-            Ok(_) | Err(_) => sys::exit_now(1),
-        }
     }
 }
 
@@ -216,11 +211,16 @@ impl Linux<'_> {
     }
 
     fn open_files(&self) -> Result<Files, Errno> {
-        let null = open(
-            "/dev/null",
-            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )?;
+        // fds 0 to 2 are free after `close_fds` and the socket is above
+        // them, so these three opens take exactly 0, 1 and 2. Not
+        // close-on-exec, and kept for the launcher's life.
+        for want in 0..=2 {
+            let null = open("/dev/null", OFlags::RDWR | OFlags::NOFOLLOW, Mode::empty())?;
+            if null.as_raw_fd() != want {
+                return Err(Errno::BADF);
+            }
+            let _ = null.into_raw_fd();
+        }
         let run = open(
             format!("{}/{}/run", cgroups::MOUNT, self.group),
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -231,10 +231,6 @@ impl Linux<'_> {
             OFlags::WRONLY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        Ok(Files {
-            _null: null,
-            _run: run,
-            oom,
-        })
+        Ok(Files { run, oom })
     }
 }

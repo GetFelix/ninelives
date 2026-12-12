@@ -31,6 +31,7 @@ mod sandbox;
 mod select;
 mod service;
 mod signals;
+mod start;
 
 #[cfg(all(target_os = "linux", not(test)))]
 mod boot;

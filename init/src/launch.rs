@@ -24,8 +24,8 @@
 //! values a join could not have written, so a compromised PID 1 can choose
 //! no more than the join could.
 //!
-//! Only `start_max_len` and the `up` messages are used outside tests until
-//! the launchers start services (#48).
+//! The launcher's side of `start` and `go` is used; PID 1 sends only its
+//! side of the `up` messages until it starts services (#48).
 
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -103,6 +103,8 @@ pub(crate) enum Up {
 pub(crate) enum Step {
     OomScore,
     Clone3,
+    /// The child's signal mask and dispositions, reset.
+    Signals,
     Setsid,
     Stdio,
     CloseRange,
@@ -116,9 +118,10 @@ pub(crate) enum Step {
     Exited,
 }
 
-const STEPS: [Step; 12] = [
+const STEPS: [Step; 13] = [
     Step::OomScore,
     Step::Clone3,
+    Step::Signals,
     Step::Setsid,
     Step::Stdio,
     Step::CloseRange,
@@ -137,6 +140,7 @@ impl Step {
         match self {
             Step::OomScore => "oom_score_adj",
             Step::Clone3 => "clone3",
+            Step::Signals => "signals",
             Step::Setsid => "setsid",
             Step::Stdio => "stdio",
             Step::CloseRange => "close_range",
@@ -150,7 +154,8 @@ impl Step {
         }
     }
 
-    fn code(self) -> u8 {
+    /// Its number on the wire. `Signals` came last, so it has the next.
+    pub(crate) fn code(self) -> u8 {
         match self {
             Step::OomScore => 1,
             Step::Clone3 => 2,
@@ -164,10 +169,11 @@ impl Step {
             Step::Seccomp => 10,
             Step::Execve => 11,
             Step::Exited => 12,
+            Step::Signals => 13,
         }
     }
 
-    fn from_code(code: u8) -> Option<Step> {
+    pub(crate) fn from_code(code: u8) -> Option<Step> {
         STEPS.into_iter().find(|s| s.code() == code)
     }
 }
@@ -189,6 +195,9 @@ pub(crate) enum Bad {
     Generation,
     UnknownStep,
     Errno,
+    /// A `start` while a child waits for `go`, or a `go` for no waiting
+    /// child or another generation.
+    Order,
 }
 
 /// The largest `start` a service with these `join_env` names can need:

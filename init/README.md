@@ -114,7 +114,8 @@ and the kernel starts it with `init=`. In order:
    service ([Launchers](../docs/components/init.md#launchers)), whatever the
    role, each with its end of a `SOCK_SEQPACKET` socketpair. The launcher
    moves itself into `<service>/launcher`, closes every fd but its socket,
-   opens `/dev/null`, its `run/` group and its own `oom_score_adj`, sets that
+   opens `/dev/null` as its fds 0 to 2, its `run/` group and its own
+   `oom_score_adj`, sets that
    to -1000, then drops: securebits `NOROOT` and `NO_SETUID_FIXUP`, both
    locked; the bounding set cut to the service's `ambient` list;
    `setgroups([])`, `setresgid` and `setresuid` to the service's ids; `capset`
@@ -134,8 +135,8 @@ and the kernel starts it with `init=`. In order:
    5 s for that message and records `"step":"launcher","result":"up"` with
    the service's name, or the failing step and errno, and boot goes on: a
    launcher that failed has exited, so nothing runs under its service's
-   ids. A launcher has no start loop yet, so it starts nothing: it refuses
-   every message and exits when PID 1's end closes.
+   ids. It then serves `start` and `go` until PID 1's end closes (see
+   [Launchers](../docs/components/init.md#launchers)), but PID 1 sends no `start` yet.
 7. Drops root ([Privilege](../docs/components/init.md#privilege)), in this
    order: securebits `NOROOT`, `NO_SETUID_FIXUP` and `NO_CAP_AMBIENT_RAISE`, each locked; the
    bounding set cut to `CAP_KILL` and `CAP_SYS_BOOT`; the ambient set
@@ -206,7 +207,7 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | `gid=nl-inspect` on `/proc`, which needs the config's group | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The data partition's `syncfs` at shutdown, records on `$DATA`, and starting only the firewall, time and network services when it is missing | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | iocost on the root's disk in step 6 | [#48](https://github.com/GetFelix/ninelives/issues/48) |
-| Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The messages between PID 1 and a launcher, and both sides' checks on them, are in `launch.rs`, tested; only the launcher's first message, `up`, is sent yet. The boot forks every launcher and each drops to its service's ids (step 6 above), and builds and enters its own sandbox, but a launcher has no start loop yet, so nothing applies the service's sandbox to a child. The machine gives it no services yet, since nothing hands them on from `init.toml` or reads `$DATA/join/role` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The messages between PID 1 and a launcher, and both sides' checks on them, are in `launch.rs`, tested. The boot forks every launcher and each drops to its service's ids (step 6 above), builds and enters its own sandbox, and serves starts (`start.rs`), but PID 1 sends no `start` yet, so no service runs. The machine gives it no services yet, since nothing hands them on from `init.toml` or reads `$DATA/join/role` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Running `init firewall load` as the phase 0 firewall service with its scope; until then nothing loads the packet filter at boot | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The watchdog, the `/dev/kmsg` reader, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 
@@ -295,10 +296,11 @@ cargo run -- firewall print ../images/qemu-x86_64/init.toml core   # once the im
 | `boot`, `host`, `console`, `clock` | Linux only: the boot system calls, the real `Os`, the console and panic hook. |
 | `launch` | The messages between PID 1 and a launcher: their layouts, and the checks each side makes on what it receives (pure). |
 | `sandbox` | The Landlock rights each `landlock` list grants, the checks on a seccomp program, and the launcher's own filter made from it (pure); `sandbox/linux.rs` builds the ruleset, reads the program and applies the launcher's sandbox. |
+| `start` | A launcher's starts: the order of `start` and `go`, the child's setup steps, its records on the error pipe, and its argv, env, directory and limits (pure); `start/linux.rs` is the loop, the `clone3` and the child. |
 | `launcher` | A launcher's setup before its first `start`: the order of its steps, the ids and capabilities it drops to, and what the kernel must show afterwards (pure); `launcher/linux.rs` is the forked launcher itself and makes the calls. |
 | `config`, `cli` | The config's parser and checks (pure), and `init check` and `init firewall`, all the binary does when it is not PID 1. |
 | `firewall` | The packet filter: which services a scope covers, the ruleset, its text and its nfnetlink batch (pure); `firewall/linux.rs` sends the batch. |
-| `sys` | Every `unsafe` in the crate: the C entry point, the signal mask, `signalfd`, the id reads, the `EVIOCGID` and `EVIOCGBIT` ioctls, the Landlock and seccomp calls, and the launchers' `fork`, `close_range` and `_exit`. |
+| `sys` | Every `unsafe` in the crate: the C entry point, the signal mask, `signalfd`, the id reads, the `EVIOCGID` and `EVIOCGBIT` ioctls, the Landlock and seccomp calls, the launchers' `fork`, `close_range` and `_exit`, and a start's `clone3`, signal reset, `dup3` and `execve`. |
 
 ## Dependencies
 
@@ -341,7 +343,7 @@ that PID 1 is uid 900 with exactly the two capabilities in `/proc/<pid>/status`,
 the host name, loopback and core limit, the cgroup tree with its limits
 and owners, each launcher in its group at its service's ids and
 capabilities, at -1000, not dumpable, under one seccomp filter, with only
-its socket, three files and its ruleset open, and a boot without a data partition: the test's root is not on a disk
+its socket, `/dev/null` as fds 0 to 2, two files and its ruleset open, and a boot without a data partition: the test's root is not on a disk
 that has one, so these boots wait 1 s, come up `degraded` with the reason
 and mount nothing, and the qemu boot job is the one that sees `up`. Each
 init's cgroup namespace is rooted at a new group under the

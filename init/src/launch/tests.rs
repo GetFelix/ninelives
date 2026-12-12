@@ -63,7 +63,7 @@ fn every_step_round_trips_with_a_distinct_name() {
         assert!(names.insert(step.name()), "{step:?}");
     }
     assert_eq!(Step::from_code(0), None);
-    assert_eq!(Step::from_code(13), None);
+    assert_eq!(Step::from_code(14), None);
 }
 
 /// The launcher holds its own `join_env` list: a `start` naming other

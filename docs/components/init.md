@@ -450,7 +450,8 @@ against that service:
    or for another service: the console, `/dev/kmsg`, the watchdog, input
    devices, the `$DATA` fd, other launchers' sockets and other services'
    pipes;
-2. opens `/dev/null`, its service's `run/` cgroup directory and its own
+2. opens `/dev/null` three times, as its own fds 0, 1 and 2, then its
+   service's `run/` cgroup directory and its own
    `/proc/self/oom_score_adj` for writing, the only files it needs later;
 3. sets its `oom_score_adj` to -1000 while still uid 0, so the OOM killer
    never picks it over its service (this must precede step 6; see
@@ -584,6 +585,32 @@ child's `/proc` entry did not exist when the launcher's ruleset was built.
 The child inherits that minimum, so the kernel would let a service set its
 own score to -1000 without a capability. Only Landlock stops it: no
 service's ruleset allows a write under `/proc`.
+
+Decided in the third slice of step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the launcher's side of a start. For an accepted `start` it makes two
+close-on-exec pipes, one for the child's records and one for `go`, writes
+the service's OOM score, clones, and writes -1000 back; if that write
+fails it exits rather than run on killable. The child closes the
+launcher's ends of both pipes, then, in this order: resets its signal mask
+and every handler to the default (step `signals`), `setsid`, points stdout
+and stderr at its stdin, the launcher's `/dev/null`, until the output pipes
+exist (`stdio`), marks every fd from 3 on close-on-exec (`close_range`),
+changes to `$DATA/<state_dir>`, or `/` without one (`chdir`), sets each
+configured soft rlimit under the hard limit it inherited (`rlimits`), raises
+its `ambient` capabilities (`capabilities`), and enters the service's
+Landlock domain and seccomp filter. A failed step goes to the launcher as
+that step and errno, and the child exits 127; otherwise it reports ready
+and blocks on the `go` pipe. The launcher sends `ready` with the pidfd, and
+on `go` writes one byte and closes its end; the child calls `execve` with
+the config's `exec`, its `env` in name order and then the `join_env`
+values. A failed `execve` comes back the same way, and a clean one closes
+the record pipe. A newer `start` while a child waits abandons that child:
+the launcher closes its `go` pipe, which the child reads as end of file
+and exits 127 before `execve`. PID 1 only sends one after giving up on the
+attempt, and a launcher that refused the retry would be lost for good. Any
+other message out of turn, such as `go` for another generation, ends the
+launcher. The launcher holds `/dev/null` as fds 0 to 2 so that every child
+inherits them and nothing else it opens can take those numbers.
 
 The child waits for `go` because a service that exits right after `execve`
 could otherwise be reaped before its pid reached PID 1, which would count it

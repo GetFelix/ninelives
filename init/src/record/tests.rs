@@ -187,6 +187,7 @@ fn errno_names_match_the_target() {
         (libc::ENOSPC, "ENOSPC"),
         (libc::EROFS, "EROFS"),
         (libc::ENOSYS, "ENOSYS"),
+        (libc::ELOOP, "ELOOP"),
         (libc::EOPNOTSUPP, "EOPNOTSUPP"),
         (libc::ETIMEDOUT, "ETIMEDOUT"),
         (libc::EDQUOT, "EDQUOT"),

@@ -164,6 +164,69 @@ pub(crate) struct Dir {
     pub(crate) uid: u32,
     pub(crate) gid: u32,
     pub(crate) mode: u32,
+    /// Its ext4 project id: 0 for `$DATA` itself, which holds everything
+    /// outside the others, and [`project_id`] of the path for the rest.
+    pub(crate) project: u32,
+    /// The project's hard limit in bytes; its inodes are in proportion
+    /// ([`inodes`]).
+    pub(crate) quota: u64,
+}
+
+/// What a failed directory step was doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// Making, opening or setting the owner and mode.
+    Dir,
+    /// Setting the project id and its inheritance.
+    Project,
+    /// Setting the project's quota.
+    Quota,
+}
+
+/// Project 0's quota: everything on `$DATA` outside the directories below,
+/// such as a file a service moved out of its own project before its filter
+/// refused that (init.md, step 5). Nothing the init makes lives there.
+pub(crate) const PROJECT_0_QUOTA: u64 = 64 << 20;
+/// I15: the init's records, plus this much output per service.
+const INIT_RECORDS: u64 = 8 << 20;
+const OUTPUT_PER_SERVICE: u64 = 32 << 20;
+/// The join's own files: `env`, `role` and what the join keeps beside them.
+const JOIN_QUOTA: u64 = 16 << 20;
+/// `$DATA/credentials` holds only the per-service directories.
+const CREDENTIALS_QUOTA: u64 = 1 << 20;
+/// The cluster's trust anchors.
+const TRUST_QUOTA: u64 = 16 << 20;
+/// One service's key, certificate and chain, and the renewal helper's
+/// replacement while it swaps them.
+const SERVICE_CREDENTIALS_QUOTA: u64 = 4 << 20;
+
+/// The smallest `quota` a service may have. A project quota of 0 is no
+/// limit at all, so 0 must never reach the kernel.
+pub(crate) const MIN_QUOTA: u64 = 1 << 20;
+
+/// The data partition has one inode per 16 KiB (data.md), so a project may
+/// use that share of the inodes and no more: a service making empty files
+/// cannot run the partition out of inodes while its bytes stay under quota.
+const INODE_BYTES: u64 = 16 << 10;
+const MIN_INODES: u64 = 64;
+
+/// The inode limit that goes with a quota of `bytes`.
+pub(crate) fn inodes(bytes: u64) -> u64 {
+    (bytes / INODE_BYTES).max(MIN_INODES)
+}
+
+/// A directory's project id: FNV-1a of its path under `$DATA`, so the id
+/// stays the same from boot to boot and image to image whatever else the
+/// config changes. Files keep the project they were made in, so an id that
+/// moved would leave a service's old files counted against another quota.
+/// `init check` refuses a config where two ids meet or one is 0.
+pub(crate) fn project_id(path: &str) -> u32 {
+    if path.is_empty() {
+        return 0;
+    }
+    path.bytes().fold(0x811c_9dc5, |h: u32, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// Every directory step 5 makes or fixes, each parent before its children.
@@ -177,24 +240,33 @@ pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
         .iter()
         .find(|s| s.first_boot)
         .map_or((0, 0), |s| (s.uid, s.gid));
-    let dir = |path: &str, (uid, gid): (u32, u32), mode| Dir {
+    let dir = |path: &str, (uid, gid): (u32, u32), mode, quota| Dir {
         path: path.to_owned(),
         uid,
         gid,
         mode,
+        project: project_id(path),
+        quota,
     };
+    let services = u64::try_from(config.services.len()).unwrap_or(u64::MAX);
+    let init_quota = OUTPUT_PER_SERVICE
+        .saturating_mul(services)
+        .saturating_add(INIT_RECORDS);
     let mut dirs = vec![
-        dir("", (0, 0), 0o755),
-        dir("init", init, 0o700),
+        dir("", (0, 0), 0o755, PROJECT_0_QUOTA),
+        dir("init", init, 0o700, init_quota),
         // setgid: the join's files take group init, so PID 1 can read
         // `join/env` and `join/role`.
-        dir("join", (join.0, init.1), 0o2750),
-        dir("credentials", (0, 0), 0o755),
-        dir("trust", join, 0o755),
+        dir("join", (join.0, init.1), 0o2750, JOIN_QUOTA),
+        dir("credentials", (0, 0), 0o755, CREDENTIALS_QUOTA),
+        dir("trust", join, 0o755, TRUST_QUOTA),
     ];
     for s in &config.services {
         if let Some(state) = &s.state_dir {
-            dirs.push(dir(state, (s.uid, s.gid), 0o700));
+            // `init check` holds every `state_dir` to a `quota` of at least
+            // `MIN_QUOTA`; were one missing, the smallest limit, never none.
+            let quota = s.quota.unwrap_or(MIN_QUOTA).max(MIN_QUOTA);
+            dirs.push(dir(state, (s.uid, s.gid), 0o700, quota));
         }
     }
     // setgid again, so each service can read the credentials the join and
@@ -205,6 +277,7 @@ pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
             &format!("credentials/{}", s.name),
             (join.0, s.gid),
             0o2770,
+            SERVICE_CREDENTIALS_QUOTA,
         ));
     }
     dirs
@@ -212,8 +285,13 @@ pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
 
 /// What a failed directory step is recorded as. Leaked: it happens at most
 /// once a boot, and the failure lives as long as PID 1.
-pub(crate) fn dir_step(dir: &Dir) -> &'static str {
-    String::leak(format!("data dir /{}", dir.path))
+pub(crate) fn dir_step(dir: &Dir, stage: Stage) -> &'static str {
+    let what = match stage {
+        Stage::Dir => "dir",
+        Stage::Project => "project",
+        Stage::Quota => "quota",
+    };
+    String::leak(format!("data {what} /{}", dir.path))
 }
 
 #[cfg(all(target_os = "linux", not(test)))]

@@ -16,8 +16,9 @@ use rustix::mount::{MountFlags, mount};
 use rustix::process::{Gid, Uid};
 use rustix::time::{ClockId, clock_gettime};
 
-use super::{Block, DataOps, Dir, Partition, UEVENT_MAX, parse_uevent};
+use super::{Block, DataOps, Dir, Partition, Stage, UEVENT_MAX, inodes, parse_uevent};
 use crate::config::Machine;
+use crate::sys;
 
 /// The data partition's ops; `data` is `$DATA` once it is open.
 #[derive(Default)]
@@ -77,21 +78,30 @@ impl DataOps for Sysfs {
 
 /// Step 5 for one directory, beneath `data`: made if missing, then opened
 /// without following any link or leaving the partition, and changed only
-/// through that fd. What is inside it is never touched. A link, a file or
-/// another mount in its place fails, and the machine is `degraded`.
-pub(crate) fn make_dir(data: &OwnedFd, dir: &Dir) -> Result<(), Errno> {
+/// through that fd: owner and mode, then its project id, which what is made
+/// in it inherits (except in `$DATA` itself, project 0), then the project's
+/// quota. What is inside it is never touched. A link, a file or another
+/// mount in its place fails, and the machine is `degraded`.
+pub(crate) fn make_dir(data: &OwnedFd, dir: &Dir) -> Result<(), (Stage, Errno)> {
+    let fd = open_dir(data, dir).map_err(|e| (Stage::Dir, e))?;
+    set(&fd, dir).map_err(|e| (Stage::Dir, e))?;
+    sys::set_project(&fd, dir.project, !dir.path.is_empty())
+        .map_err(|e| (Stage::Project, io_errno(&e)))?;
+    sys::set_project_quota(&fd, dir.project, dir.quota, inodes(dir.quota))
+        .map_err(|e| (Stage::Quota, io_errno(&e)))
+}
+
+fn open_dir(data: &OwnedFd, dir: &Dir) -> Result<OwnedFd, Errno> {
     let (parent, name) = match dir.path.rsplit_once('/') {
         Some((parent, name)) => (beneath(data, parent)?, name),
-        None if dir.path.is_empty() => {
-            return set(&beneath(data, ".")?, dir);
-        }
+        None if dir.path.is_empty() => return beneath(data, "."),
         None => (beneath(data, ".")?, dir.path.as_str()),
     };
     match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(e) => return Err(e),
     }
-    set(&beneath(&parent, name)?, dir)
+    beneath(&parent, name)
 }
 
 /// Opens a directory beneath `at`, refusing links, `..` and mount crossings.

@@ -52,8 +52,19 @@ and the kernel starts it with `init=`. In order:
    (the join, group init, 2750), `credentials` (root, 0755), `trust` (the
    join, 0755), each service's `state_dir` (the service, 0700) and
    `credentials/<service>` (the join, group the service, 2770). The join is
-   the `first_boot` service; with none its directories are root's. The
-   first that fails is recorded as `data dir /<path>` and the machine is
+   the `first_boot` service; with none its directories are root's. Each
+   directory then gets its ext4 project id, FNV-1a of its path so it never
+   changes between boots, with project inheritance on, and the project a
+   hard quota through `quotactl_fd`: the `state_dir`'s config `quota`, the
+   init's 8 MiB plus 32 MiB per service (I15), 16 MiB for `join` and
+   `trust`, 1 MiB for `credentials`, 4 MiB for each service's credentials,
+   and inodes at the partition's one per 16 KiB of quota. `$DATA` itself
+   stays project 0, without inheritance, and project 0 gets 64 MiB, which
+   bounds a file that leaves its service's project. These sizes are
+   placeholders until M2 measures them. `init check` refuses a `quota`
+   under 1M, since 0 would be no limit, and two directories whose project
+   ids meet. The first that fails is recorded as `data dir /<path>`,
+   `data project /<path>` or `data quota /<path>`, and the machine is
    `degraded`.
    With the config and no failure so far, it writes the cgroup tree from
    `cgroups.rs`: the controllers, a group for every service in the config
@@ -166,7 +177,7 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | Using the rest of the config at boot: the boot reads and checks it, mounts its `[[mount]]` entries and sets the host name and the `nofile` limit from it, but nothing after that takes its services or role yet | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | `gid=nl-inspect` on `/proc`, which needs the config's group | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The data partition's `syncfs` at shutdown, records on `$DATA`, and starting only the firewall, time and network services when it is missing | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
-| Step 5's project ids and quotas (each directory's, and project 0's), `/run/ninelives/init` with the request FIFO, and `/run/resolv`; iocost on the root's disk in step 6 | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| Step 5's `/run/ninelives/init` with the request FIFO, and `/run/resolv`; iocost on the root's disk in step 6 | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The messages between PID 1 and a launcher, and both sides' checks on them, are in `launch.rs`, tested; only the launcher's first message, `up`, is sent yet. The boot forks every launcher and each drops to its service's ids (step 6 above), but a launcher does not yet build or apply its sandbox (Landlock and seccomp) and so has no start loop. The machine gives it no services yet, since nothing hands them on from `init.toml` or reads `$DATA/join/role` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Running `init firewall load` as the phase 0 firewall service with its scope; until then nothing loads the packet filter at boot | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The watchdog, the `/dev/kmsg` reader, the request FIFO, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |

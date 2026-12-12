@@ -821,6 +821,7 @@ fn check(c: &Config, p: &mut Problems) {
         check_service(c, s, p);
     }
     check_ids(c, p);
+    check_projects(c, p);
     check_join_and_roles(c, p);
     check_network(c, p);
 }
@@ -1046,8 +1047,12 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
                 format!("`state_dir` `{dir}` belongs to the init or the join"),
             );
         }
-        if s.quota.is_none() {
-            p.add(at, "a `state_dir` needs a `quota`");
+        match s.quota {
+            None => p.add(at, "a `state_dir` needs a `quota`"),
+            Some(q) if q < crate::data::MIN_QUOTA => {
+                p.add(at, "`quota` must be at least 1M");
+            }
+            Some(_) => {}
         }
     } else if s.quota.is_some() {
         p.add(at, "`quota` applies to `state_dir`, which is not set");
@@ -1270,6 +1275,24 @@ fn check_ids(c: &Config, p: &mut Problems) {
         }
         if let Some(other) = gids.insert(s.gid, &s.name) {
             p.add(&at, format!("gid {} is also {other}'s", s.gid));
+        }
+    }
+}
+
+/// Each directory on the data partition is its own ext4 project, keyed by
+/// a hash of its path (`data::project_id`); two that meet would share one
+/// quota, and 0 is the project of everything else.
+fn check_projects(c: &Config, p: &mut Problems) {
+    let mut seen: BTreeMap<u32, String> = BTreeMap::new();
+    for d in crate::data::dirs(c) {
+        if d.path.is_empty() {
+            continue;
+        }
+        let at = format!("directory {}", d.path);
+        if d.project == 0 {
+            p.add(&at, "its project id is 0; rename it");
+        } else if let Some(other) = seen.insert(d.project, d.path.clone()) {
+            p.add(&at, format!("its project id is also {other}'s; rename one"));
         }
     }
 }

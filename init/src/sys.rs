@@ -1,6 +1,6 @@
 //! Every `unsafe` in the init lives here ([0005]): the C entry point, the
 //! signal calls, the id calls rustix does not wrap (`getresuid`,
-//! `getresgid`, `setfsuid`, `setfsgid`), the Landlock calls, the interface
+//! `getresgid`, `setfsuid`, `setfsgid`), the Landlock and seccomp calls, the interface
 //! flags rustix does not wrap either, and the launchers' `fork`,
 //! `close_range` and `_exit`. Each item is a safe wrapper, and nothing
 //! outside this module calls libc.
@@ -12,6 +12,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 
+use crate::sandbox::Insn;
 use crate::{power, signals};
 
 // The signal table uses Linux's generic numbers and signalfd's fixed record
@@ -442,6 +443,66 @@ pub(crate) fn landlock_add_path(
             LANDLOCK_RULE_PATH_BENEATH,
             &raw const attr,
             0u32,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Puts the calling thread in a new Landlock domain made from `ruleset`,
+/// nested inside any it is already in. Needs `no_new_privs`.
+pub(crate) fn landlock_restrict_self(ruleset: impl AsFd) -> io::Result<()> {
+    // SAFETY: the call takes a borrowed descriptor and flags, no pointer.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_restrict_self,
+            ruleset.as_fd().as_raw_fd(),
+            0u32,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `struct sock_fprog`: the length and a pointer to the instructions.
+#[repr(C)]
+struct SockFprog {
+    len: libc::c_ushort,
+    filter: *const Insn,
+}
+
+// `Insn` must be `struct sock_filter` exactly.
+const _: () = {
+    assert!(size_of::<Insn>() == 8);
+    assert!(align_of::<Insn>() == align_of::<u32>());
+};
+
+/// `SECCOMP_SET_MODE_FILTER`.
+const SECCOMP_SET_MODE_FILTER: libc::c_uint = 1;
+
+/// Adds `program` to the calling thread's seccomp filters. Needs
+/// `no_new_privs`; the kernel checks the program and refuses one it cannot
+/// run (`EINVAL`).
+pub(crate) fn seccomp_filter(program: &[Insn]) -> io::Result<()> {
+    let len = libc::c_ushort::try_from(program.len())
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let fprog = SockFprog {
+        len,
+        filter: program.as_ptr(),
+    };
+    // SAFETY: the kernel reads one `struct sock_fprog` from the pointer,
+    // and `len` instructions from its `filter`, which points into the
+    // borrowed slice of exactly that many. It copies them before returning.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            SECCOMP_SET_MODE_FILTER,
+            0u32,
+            &raw const fprog,
         )
     };
     if rc != 0 {

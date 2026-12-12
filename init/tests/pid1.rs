@@ -879,8 +879,10 @@ const TIME_SERVICE: &str = "\n\
 
 /// Step 9: each service's launcher, forked as root before the drop, sits
 /// in its own `launcher/` group at its service's ids, with only that
-/// service's capabilities, -1000 for the OOM killer, not dumpable, and only
-/// its socket and its three files open. The kernel's own view.
+/// service's capabilities, -1000 for the OOM killer, not dumpable, under
+/// one seccomp filter (its own, built from the service's program), and only
+/// its socket, its three files and its ruleset open. The kernel's own view.
+/// It reports `up` from inside that filter, so the filter lets it talk.
 #[test]
 fn each_launcher_drops_to_its_services_ids_in_its_group() {
     if !root_available() {
@@ -922,6 +924,8 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
         assert_eq!(status["CapAmb"], "0000000000000000", "{status:?}");
         assert_eq!(status["CapBnd"], caps, "{status:?}");
         assert_eq!(status["NoNewPrivs"], "1", "{status:?}");
+        assert_eq!(status["Seccomp"], "2", "{status:?}");
+        assert_eq!(status["Seccomp_filters"], "1", "{status:?}");
 
         let out = sudo(&[
             "sh",

@@ -2,16 +2,20 @@
 //! [`super::drop_privilege`], its report to PID 1, and its wait.
 //!
 //! Until launchers start services (#48) a launcher drops, builds its
-//! service's sandbox, reports and then holds: it refuses every message and
-//! exits when PID 1's end closes. Applying its own sandbox answers
-//! `ENOSYS`, so the [`super::set_up`] that the start loop will run fails
-//! rather than skips it.
+//! service's sandbox, enters its own, reports and then holds: it refuses
+//! every message and exits when PID 1's end closes. From its own sandbox on
+//! it makes only the calls its filter allows itself (`sendmsg`, `recvmsg`,
+//! `exit_group`), not `send` or `recv`, which are other system calls.
 
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, write};
-use rustix::net::{RecvFlags, SendFlags, recv, send};
+use std::io::{IoSlice, IoSliceMut};
+
+use rustix::net::{
+    RecvAncillaryBuffer, RecvFlags, SendAncillaryBuffer, SendFlags, recvmsg, sendmsg,
+};
 use rustix::process::{DumpableBehavior, Gid, Uid, set_dumpable_behavior};
 use rustix::thread::{
     CapabilitiesSecureBits, CapabilitySet, CapabilitySets, capability_is_in_bounding_set,
@@ -19,14 +23,14 @@ use rustix::thread::{
     set_no_new_privs, set_thread_groups, set_thread_res_gid, set_thread_res_uid,
 };
 
-use super::{Ids, LauncherOps, SECUREBITS, Step, ids, prepare};
+use super::{Ids, LauncherOps, SECUREBITS, Step, ids, set_up};
 use crate::cgroups;
 use crate::config::Service;
 use crate::launch::{self, Up};
 use crate::machine::Failure;
 use crate::privilege::State;
 use crate::privilege::linux::{every_capability, in_set, read_back};
-use crate::sandbox::linux::{Built, build};
+use crate::sandbox::linux::{Built, apply_own, build};
 use crate::sys;
 
 /// The files a launcher opens before its drop, for its starts.
@@ -46,7 +50,7 @@ struct Linux<'a> {
     group: String,
     service: &'a Service,
     files: Option<Files>,
-    /// Held for the starts; the start loop (#48) applies it.
+    /// Built, then applied to itself, and held for the starts.
     sandbox: Option<Built>,
 }
 
@@ -67,7 +71,13 @@ pub(crate) fn run(socket: OwnedFd, service: &Service) -> ! {
         Ok(_) => Up::Up,
         Err(Failure { step, errno }) => Up::Failed { step, errno },
     };
-    let sent = send(&socket, &launch::encode_up(up), SendFlags::empty());
+    let message = launch::encode_up(up);
+    let sent = sendmsg(
+        &socket,
+        &[IoSlice::new(&message)],
+        &mut SendAncillaryBuffer::default(),
+        SendFlags::empty(),
+    );
     if up != Up::Up || sent.is_err() {
         sys::exit_now(1);
     }
@@ -84,7 +94,7 @@ fn start(ops: &mut Linux<'_>, service: &Service) -> Result<State, Failure> {
         step: "launcher: cgroup",
         errno: e.raw_os_error(),
     })?;
-    prepare(ops, ids)
+    set_up(ops, ids)
 }
 
 /// Into `<service>/launcher` before anything else, so its drop and every
@@ -113,9 +123,15 @@ fn write_all(fd: impl AsFd, value: &[u8]) -> Result<(), Errno> {
 fn hold(socket: &OwnedFd) -> ! {
     let mut byte = [0u8; 1];
     loop {
-        match recv(socket, &mut byte, RecvFlags::empty()) {
+        let read = recvmsg(
+            socket,
+            &mut [IoSliceMut::new(&mut byte)],
+            &mut RecvAncillaryBuffer::default(),
+            RecvFlags::empty(),
+        );
+        match read {
             Err(Errno::INTR) => {}
-            Ok((0, _)) => sys::exit_now(0),
+            Ok(msg) if msg.bytes == 0 => sys::exit_now(0),
             Ok(_) | Err(_) => sys::exit_now(1),
         }
     }
@@ -182,9 +198,7 @@ impl Linux<'_> {
                 self.sandbox = Some(build(self.service)?);
                 Ok(())
             }
-            // Not applied yet (#48). A launcher must never wait for `start`
-            // without it, so it fails.
-            Step::OwnSandbox => Err(Errno::NOSYS),
+            Step::OwnSandbox => apply_own(self.sandbox.as_ref().ok_or(Errno::BADF)?),
         }
     }
 

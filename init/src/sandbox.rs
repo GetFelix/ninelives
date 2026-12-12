@@ -153,6 +153,154 @@ pub(crate) fn program_insns(len: u64) -> Option<usize> {
     (len.checked_rem(INSN_BYTES) == Some(0) && (1..=MAX_INSNS).contains(&insns)).then_some(insns)
 }
 
+/// One classic BPF instruction, laid out as `struct sock_filter`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Insn {
+    pub(crate) code: u16,
+    pub(crate) jt: u8,
+    pub(crate) jf: u8,
+    pub(crate) k: u32,
+}
+
+/// A compiled program's bytes as instructions, in the machine's byte
+/// order, as the image build writes them. `None` unless the bytes are whole
+/// instructions.
+pub(crate) fn instructions(bytes: &[u8]) -> Option<Vec<Insn>> {
+    if bytes.len().checked_rem(INSN_BYTES) != Some(0) {
+        return None;
+    }
+    let (chunks, _) = bytes.as_chunks::<INSN_BYTES>();
+    Some(
+        chunks
+            .iter()
+            .map(|&[c0, c1, jt, jf, k0, k1, k2, k3]| Insn {
+                code: u16::from_ne_bytes([c0, c1]),
+                jt,
+                jf,
+                k: u32::from_ne_bytes([k0, k1, k2, k3]),
+            })
+            .collect(),
+    )
+}
+
+#[cfg(target_endian = "big")]
+compile_error!("the launcher's filter reads the low half of an argument at its own offset");
+
+// Classic BPF opcodes and the fields of `struct seccomp_data`.
+const LD_ABS: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
+const JEQ: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
+const RET: u16 = 0x06; // BPF_RET | BPF_K
+const NR: u32 = 0;
+const ARCH: u32 = 4;
+/// The low and high halves of the first argument, little-endian.
+const ARG0_LOW: u32 = 16;
+const ARG0_HIGH: u32 = 20;
+pub(crate) const RET_ALLOW: u32 = 0x7fff_0000;
+
+/// `AUDIT_ARCH_*` for the machine the init is built for.
+#[cfg(target_arch = "x86_64")]
+pub(crate) const AUDIT_ARCH: u32 = 0xc000_003e;
+#[cfg(target_arch = "aarch64")]
+pub(crate) const AUDIT_ARCH: u32 = 0xc000_00b7;
+
+/// What starting a service takes beyond the service's own profile
+/// (init.md, "Launchers", step 9): the launcher's loop, then its child up
+/// to `execve`. `prlimit64` is allowed only on pid 0, below.
+fn start_calls() -> [libc::c_long; 22] {
+    [
+        // The launcher's loop.
+        libc::SYS_recvmsg,
+        libc::SYS_sendmsg,
+        libc::SYS_pipe2,
+        libc::SYS_clone3,
+        libc::SYS_read,
+        libc::SYS_write,
+        libc::SYS_close,
+        libc::SYS_brk,
+        libc::SYS_mmap,
+        libc::SYS_munmap,
+        libc::SYS_exit_group,
+        // Its child.
+        libc::SYS_rt_sigprocmask,
+        libc::SYS_rt_sigaction,
+        libc::SYS_setsid,
+        libc::SYS_dup3,
+        libc::SYS_close_range,
+        libc::SYS_chdir,
+        libc::SYS_prctl,
+        libc::SYS_capset,
+        libc::SYS_landlock_restrict_self,
+        libc::SYS_seccomp,
+        libc::SYS_execve,
+    ]
+}
+
+/// The launcher's own filter: a fixed prefix that allows [`start_calls`]
+/// and `prlimit64` on pid 0, then the service's program unchanged for
+/// every other call or another architecture. Filters stack and the most
+/// restrictive answer wins, so the launcher can do what a start takes, and
+/// the service, which runs under both filters, ends with exactly its own.
+/// `None` if the service's program leaves too little room under
+/// [`MAX_INSNS`].
+pub(crate) fn launcher_program(service: &[Insn]) -> Option<Vec<Insn>> {
+    let calls = start_calls();
+    // ld arch, jeq arch, ld nr, one jeq per call, then the prlimit64 check
+    // (jeq nr, ld low, jeq 0, ld high, jeq 0), then ret allow.
+    let allow = calls.len().checked_add(8)?;
+    let total = allow.checked_add(1)?.checked_add(service.len())?;
+    if service.is_empty() || total > MAX_INSNS {
+        return None;
+    }
+    let ld = |k| Insn {
+        code: LD_ABS,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    // A jeq at `at` that goes on to the next instruction when equal, or
+    // to the allow when `to_allow`, and to the service's program otherwise.
+    let jeq = |at: usize, k: u32, to_allow: bool| -> Option<Insn> {
+        let jt = if to_allow {
+            u8::try_from(allow.checked_sub(at)?.checked_sub(1)?).ok()?
+        } else {
+            0
+        };
+        let jf = if to_allow {
+            0
+        } else {
+            u8::try_from(allow.checked_sub(at)?).ok()?
+        };
+        Some(Insn {
+            code: JEQ,
+            jt,
+            jf,
+            k,
+        })
+    };
+    let nr = |call: libc::c_long| u32::try_from(call).ok();
+    let mut out = Vec::with_capacity(total);
+    out.push(ld(ARCH));
+    out.push(jeq(out.len(), AUDIT_ARCH, false)?);
+    out.push(ld(NR));
+    for call in calls {
+        out.push(jeq(out.len(), nr(call)?, true)?);
+    }
+    out.push(jeq(out.len(), nr(libc::SYS_prlimit64)?, false)?);
+    out.push(ld(ARG0_LOW));
+    out.push(jeq(out.len(), 0, false)?);
+    out.push(ld(ARG0_HIGH));
+    out.push(jeq(out.len(), 0, false)?);
+    out.push(Insn {
+        code: RET,
+        jt: 0,
+        jf: 0,
+        k: RET_ALLOW,
+    });
+    out.extend_from_slice(service);
+    Some(out)
+}
+
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
 

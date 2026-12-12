@@ -1,27 +1,33 @@
-//! The system calls behind building a sandbox: the Landlock ruleset, each
+//! The system calls behind a sandbox: building the Landlock ruleset, each
 //! rule's path opened without following a link, and the seccomp program
-//! read from the read-only image into memory.
+//! read from the read-only image into memory; then applying them.
 
 use std::os::fd::OwnedFd;
 
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, open, openat2};
 use rustix::io::{Errno, read};
 
-use super::{HANDLED_FS, INSN_BYTES, MIN_ABI, SCOPED, program_insns, relative, rules};
+use super::{
+    HANDLED_FS, INSN_BYTES, Insn, MIN_ABI, SCOPED, instructions, launcher_program, program_insns,
+    relative, rules,
+};
 use crate::config::Service;
 use crate::sys;
 
 /// What a launcher keeps for its starts: the service's ruleset, to apply
-/// in each child, and its seccomp program, to load last in each child.
+/// to itself and again in each child, its seccomp program, to load last in
+/// each child, and its own filter, made from that program.
 pub(crate) struct Built {
     pub(crate) ruleset: OwnedFd,
-    pub(crate) program: Vec<u8>,
+    pub(crate) program: Vec<Insn>,
+    pub(crate) launcher: Vec<Insn>,
 }
 
 /// Builds the service's sandbox, opening every path it needs now, so no
 /// start opens one. Any path that is missing, is reached through a symlink,
 /// or has the wrong type fails it, and so does a kernel without
-/// [`MIN_ABI`].
+/// [`MIN_ABI`] or a program too long to leave room for the launcher's own
+/// calls (`E2BIG`).
 pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
     let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
     let abi = sys::landlock_abi().map_err(io)?;
@@ -43,7 +49,21 @@ pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
         sys::landlock_add_path(&ruleset, rule.access_for(is_dir), &path).map_err(io)?;
     }
     let program = read_program(&root, &service.seccomp)?;
-    Ok(Built { ruleset, program })
+    let program = instructions(&program).ok_or(Errno::INVAL)?;
+    let launcher = launcher_program(&program).ok_or(Errno::TOOBIG)?;
+    Ok(Built {
+        ruleset,
+        program,
+        launcher,
+    })
+}
+
+/// Puts the launcher in its own sandbox: the service's Landlock domain,
+/// then its filter. Its child applies the service's own on top of both.
+pub(crate) fn apply_own(built: &Built) -> Result<(), Errno> {
+    let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
+    sys::landlock_restrict_self(&built.ruleset).map_err(io)?;
+    sys::seccomp_filter(&built.launcher).map_err(io)
 }
 
 /// Opens `path` from `/` refusing any symlink on the way, so a link planted

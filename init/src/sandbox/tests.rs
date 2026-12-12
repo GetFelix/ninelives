@@ -106,3 +106,140 @@ fn a_program_is_whole_instructions_within_the_kernels_limit() {
         assert_eq!(program_insns(bad), None, "{bad}");
     }
 }
+
+/// Runs a classic BPF program over a `struct seccomp_data`, for the few
+/// instructions the launcher's prefix and these tests use.
+#[allow(clippy::arithmetic_side_effects)]
+fn run(program: &[Insn], nr: i64, arch: u32, arg0: u64) -> u32 {
+    let mut data = [0u8; 64];
+    data[0..4].copy_from_slice(&(nr as u32).to_le_bytes());
+    data[4..8].copy_from_slice(&arch.to_le_bytes());
+    data[16..24].copy_from_slice(&arg0.to_le_bytes());
+    let (mut pc, mut acc) = (0usize, 0u32);
+    loop {
+        let insn = program[pc];
+        match insn.code {
+            0x20 => {
+                let k = insn.k as usize;
+                acc = u32::from_le_bytes(data[k..k + 4].try_into().unwrap());
+                pc += 1;
+            }
+            0x15 => pc += 1 + usize::from(if acc == insn.k { insn.jt } else { insn.jf }),
+            0x06 => return insn.k,
+            other => panic!("opcode {other:#x}"),
+        }
+    }
+}
+
+/// A service program that allows `getpid` and denies everything else
+/// with `EKEYREJECTED`, checking the architecture itself.
+fn service_program() -> Vec<Insn> {
+    let deny = 0x0005_0000 | 129;
+    vec![
+        Insn {
+            code: 0x20,
+            jt: 0,
+            jf: 0,
+            k: 4,
+        },
+        Insn {
+            code: 0x15,
+            jt: 0,
+            jf: 3,
+            k: AUDIT_ARCH,
+        },
+        Insn {
+            code: 0x20,
+            jt: 0,
+            jf: 0,
+            k: 0,
+        },
+        Insn {
+            code: 0x15,
+            jt: 0,
+            jf: 1,
+            k: libc::SYS_getpid as u32,
+        },
+        Insn {
+            code: 0x06,
+            jt: 0,
+            jf: 0,
+            k: RET_ALLOW,
+        },
+        Insn {
+            code: 0x06,
+            jt: 0,
+            jf: 0,
+            k: deny,
+        },
+    ]
+}
+
+const DENY: u32 = 0x0005_0000 | 129;
+
+#[test]
+fn the_launcher_allows_what_a_start_takes_and_leaves_the_rest_to_the_service() {
+    let launcher = launcher_program(&service_program()).unwrap();
+    assert_eq!(&launcher[launcher.len() - 6..], &service_program()[..]);
+    for call in start_calls() {
+        assert_eq!(run(&launcher, call, AUDIT_ARCH, 7), RET_ALLOW, "{call}");
+    }
+    // The service's own call, through the service's program.
+    assert_eq!(run(&launcher, libc::SYS_getpid, AUDIT_ARCH, 0), RET_ALLOW);
+    for call in [
+        libc::SYS_ptrace,
+        libc::SYS_kill,
+        libc::SYS_openat,
+        libc::SYS_setuid,
+    ] {
+        assert_eq!(run(&launcher, call, AUDIT_ARCH, 0), DENY, "{call}");
+    }
+}
+
+#[test]
+fn prlimit64_is_allowed_only_on_its_own_pid() {
+    let launcher = launcher_program(&service_program()).unwrap();
+    let call = libc::SYS_prlimit64;
+    assert_eq!(run(&launcher, call, AUDIT_ARCH, 0), RET_ALLOW);
+    for pid in [1, 0x1_0000_0000, u64::MAX] {
+        assert_eq!(run(&launcher, call, AUDIT_ARCH, pid), DENY, "{pid:#x}");
+    }
+}
+
+#[test]
+fn another_architecture_goes_straight_to_the_services_program() {
+    let launcher = launcher_program(&service_program()).unwrap();
+    for call in start_calls() {
+        assert_eq!(run(&launcher, call, 0x4000_0003, 0), DENY, "{call}");
+    }
+}
+
+#[test]
+fn the_launchers_program_fits_the_kernels_limit() {
+    // The prefix init.md gives: 31 instructions.
+    assert_eq!(launcher_program(&service_program()[5..]).unwrap().len(), 32);
+    let room = MAX_INSNS - launcher_program(&service_program()).unwrap().len() + 6;
+    let fits = vec![service_program()[5]; room];
+    assert_eq!(launcher_program(&fits).unwrap().len(), MAX_INSNS);
+    assert_eq!(
+        launcher_program(&vec![service_program()[5]; room + 1]),
+        None
+    );
+    assert_eq!(launcher_program(&[]), None);
+}
+
+#[test]
+fn a_program_is_read_as_whole_instructions_in_the_machines_order() {
+    let insn = Insn {
+        code: 0x15,
+        jt: 2,
+        jf: 7,
+        k: 0xdead_beef,
+    };
+    let mut bytes = insn.code.to_ne_bytes().to_vec();
+    bytes.extend([insn.jt, insn.jf]);
+    bytes.extend(insn.k.to_ne_bytes());
+    assert_eq!(instructions(&bytes), Some(vec![insn]));
+    assert_eq!(instructions(&bytes[..7]), None);
+    assert_eq!(instructions(&[]), Some(vec![]));
+}

@@ -19,8 +19,7 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).expect("the banner is UTF-8")
 }
 
-/// The columns a line takes on a terminal: colour codes take none, and a
-/// braille cell takes one.
+/// The columns a line takes on a terminal: colour codes take none.
 fn columns(line: &str) -> usize {
     let mut cols = 0;
     let mut chars = line.chars();
@@ -47,32 +46,44 @@ fn identity_line_reads_os_release_and_uname() {
 }
 
 #[test]
-fn plain_is_only_the_identity_line() {
+fn plain_is_one_line_with_no_colour() {
     let out = text(&rendered(Style::Plain, &id()));
     assert_eq!(out.lines().count(), 1);
     assert!(!out.contains('\x1b'));
 }
 
 #[test]
-fn colour_ends_with_the_same_identity_line() {
-    let plain = rendered(Style::Plain, &id());
-    let colour = rendered(Style::Colour, &id());
-    assert!(colour.ends_with(&plain));
-    let out = text(&colour);
-    let last = out.lines().last().unwrap();
-    assert!(!last.contains('\x1b'), "the grepped line is never coloured");
-    assert!(out.contains("\x1b[38;2;245;166;35m"), "amber eyes and tip");
-    assert!(out.contains("nine\x1b[22mlives"));
+fn colour_is_the_plain_line_with_colour_codes() {
+    let plain = text(&rendered(Style::Plain, &id()));
+    let colour = text(&rendered(Style::Colour, &id()));
+    assert_eq!(colour.lines().count(), 1);
+    assert_eq!(strip(&colour), plain);
+    assert!(colour.contains("nine\x1b[22mlives"));
+    assert!(
+        colour.contains("\x1b[38;2;245;166;35m4fdc0fde32d3\x1b[0m"),
+        "{colour:?}"
+    );
+    // Nothing is left coloured after the line.
+    let last = colour.rfind('\x1b').unwrap();
+    assert!(colour[last..].starts_with(RESET_STR));
 }
 
-#[test]
-fn colour_resets_every_line() {
-    let out = text(&rendered(Style::Colour, &id()));
-    for line in out.lines() {
-        if line.contains('\x1b') {
-            assert!(line.ends_with(RESET_STR), "{line:?}");
+/// The line with its colour codes taken out.
+fn strip(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
         }
     }
+    out
 }
 
 const RESET_STR: &str = "\x1b[0m";
@@ -96,6 +107,9 @@ fn every_line_fits_80_columns() {
     }
     let worst_line = text(&rendered(Style::Plain, &worst));
     assert_eq!(columns(worst_line.trim_end()), 78);
+    let worst_colour = text(&rendered(Style::Colour, &worst));
+    assert_eq!(worst_colour.lines().count(), 1);
+    assert_eq!(columns(worst_colour.trim_end()), 78);
 }
 
 #[test]
@@ -164,19 +178,6 @@ fn style_needs_a_tty_and_a_real_term() {
     assert_eq!(style(true, Some(b"dumb")), Style::Plain);
     assert_eq!(style(true, Some(b"")), Style::Plain);
     assert_eq!(style(true, None), Style::Plain);
-}
-
-#[test]
-fn the_mark_is_well_formed() {
-    assert_eq!(mark::ROWS.len(), mark::TINTS.len());
-    for (row, tints) in mark::ROWS.iter().zip(mark::TINTS.iter()) {
-        assert_eq!(row.chars().count(), tints.len(), "{row}");
-        for (c, t) in row.chars().zip(tints.bytes()) {
-            assert!(c == ' ' || ('\u{2801}'..='\u{28ff}').contains(&c));
-            assert_eq!(c == ' ', t == b' ');
-            assert!(b" hta".contains(&t));
-        }
-    }
 }
 
 #[test]

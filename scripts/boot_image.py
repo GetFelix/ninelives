@@ -45,8 +45,9 @@ import image_common as ic  # noqa: E402  (read_splash)
 # The init's ready line (init/README.md, "The ready line").
 READY = re.compile(r'^ninelives-init \{.*"machine":"up"')
 # The identity line of the init's console banner (init.md, "Console banner"),
-# the same bytes whether or not the mark is drawn above it.
+# read with its colour codes taken out.
 BANNER = re.compile(r"^ninelives  (\S+) (\S+)  linux (\S+)  (\S+)$")
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 # What a banner that read os-release and uname shows: a variant, the first 12
 # hex digits of the commit, and a release.
 BANNER_FIELDS = (re.compile(r"[a-z]+"), re.compile(r"[0-9a-f]{12}"), re.compile(r"[0-9][0-9A-Za-z.+_-]*"))
@@ -150,7 +151,9 @@ def banner_errors(log: str, arch: str | None = None) -> list[str]:
     """Why the console does not show the init's banner once, before its first
     record, with the fields the image and kernel give (and arch, if given);
     empty if it does."""
-    ls = lines(log)
+    # On a serial console the init colours the name and the build id; the
+    # line without its colour codes is the plain one.
+    ls = [COLOUR.sub("", l) for l in lines(log)]
     first = next((i for i, l in enumerate(ls) if l.startswith("ninelives-init {")), len(ls))
     found = [i for i, l in enumerate(ls) if BANNER.match(l)]
     if not found:

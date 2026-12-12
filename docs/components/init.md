@@ -1071,7 +1071,7 @@ previous boot's records and reports `previous_shutdown`:
 ### Console banner
 
 When the console opens, before the first record, the init prints what it is
-booting. One identity line is always there:
+booting, in one line:
 
 ```text
 ninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64
@@ -1080,28 +1080,29 @@ ninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64
 The fields are `VARIANT_ID` and `BUILD_ID` from `/usr/lib/os-release`, and the
 kernel release and machine from `uname`. A missing field prints `unknown`.
 Each field is cut to a fixed length (12, 12, 24 and 8) and any byte that is not
-printable ASCII becomes `?`, so the line is at most 78 columns and cannot
-carry escape codes. It never starts with `ninelives-init`, so it cannot be
+printable ASCII becomes `?`, so the line is at most 78 columns and nothing
+read from a file can put an escape code in it. It never starts with `ninelives-init`, so it cannot be
 mistaken for a record. The boot test requires it exactly once, before the
 first record ([image design](image.md#boot-test)).
 
-On a colour console the brand mark comes first, drawn in braille, 13 rows of
-about 17 columns, with the name beside it in Felix teal, the head in Light
-teal and the eyes and newest tail record in amber
-([brand](../brand/README.md#boot)). Then a blank line and the same identity
-line, plain. Colour needs both: the console is a terminal (`isatty`), and
-`TERM` is set and not `dumb`. Otherwise, on `/dev/kmsg`, a pipe in tests, or
-`TERM=dumb`, the identity line is all that is printed.
+On a colour console the name is Felix teal ("nine" bold) and the build id
+amber ([brand](../brand/README.md#boot)). The colour codes go around those two
+fields only, so with them taken out (`ESC [` digits and `;` then `m`) the line
+is the plain one byte for byte; the boot test reads it that way. Colour needs
+both: the console is a terminal (`isatty`), and `TERM` is set and not `dumb`.
+Otherwise, on `/dev/kmsg`, a pipe in tests, or `TERM=dumb`, the line is plain
+ASCII. The mark is not drawn on the console: the machine's consoles are serial,
+many serial consoles cannot draw braille, and the boot splash shows the mark
+on a screen.
 
 `TERM` is the one thing the init reads from its environment. The kernel sets
 it to `linux` for PID 1, and the command line can change it. It can only
 turn the colour off; nothing else depends on it. In practice a serial console
 is a terminal and the kernel always sets `TERM=linux`, so every serial
-console gets the colour banner, about 1 KB of 24-bit colour codes and
-braille. A console that cannot show them shows noise for those 15 lines; the
-identity line after them is plain either way. The image's command line is
-fixed and checked, so turning the colour off for a target is a change to
-its command line in the build.
+console gets the coloured line. A console that ignores colour codes shows a
+few stray characters around the name and the build id, and the line still
+reads. The image's command line is fixed and checked, so turning the colour
+off for a target is a change to its command line in the build.
 
 A panic in PID 1 panics the kernel, so the banner cannot panic or block:
 
@@ -1116,9 +1117,6 @@ A panic in PID 1 panics the kernel, so the banner cannot panic or block:
   out, the next record starts on a new line, after `ESC [ 0 m` when the banner
   was in colour, so a cut inside an escape code cannot swallow the record's
   first letter or leave the console coloured.
-
-The mark's rows are generated into `init/src/banner/mark.rs` by
-`scripts/brand/splash.py` and checked by its `--check` mode.
 
 ### State reports
 

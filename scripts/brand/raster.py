@@ -449,14 +449,9 @@ def gaussian_blur(c: Canvas, sigma: float) -> None:
 
 class Renderer:
     """Draws the SVG at `scale` device pixels per user unit, user (0, 0) at
-    device (dx, dy). With `roles`, also composites a second, colourless
-    picture: for each pixel, how much of it each role covers (see
-    role_of()), as [lit, h, t, a], where a dark shape covers what is
-    under it like any opaque paint."""
+    device (dx, dy)."""
 
-    def __init__(self, svg_text: str, scale: float, w: int, h: int, dx: float = 0.0, dy: float = 0.0, roles: bool = False):
-        # With roles the canvas is only a by-product; filtered groups (the
-        # bloom) are soft light, not shapes, so that pass leaves them out.
+    def __init__(self, svg_text: str, scale: float, w: int, h: int, dx: float = 0.0, dy: float = 0.0):
         self.root = ET.fromstring(svg_text)
         if self.root.tag != SVG_NS + "svg":
             raise RasterError("not an SVG document")
@@ -465,7 +460,6 @@ class Renderer:
         self.tol = FLAT_TOL / scale
         self.paints: dict[str, object] = {}
         self.filters: dict[str, float] = {}
-        self.roles = [[0.0, 0.0, 0.0, 0.0] for _ in range(w * h)] if roles else None
 
     def render(self) -> Canvas:
         out = Canvas(self.w, self.h)
@@ -504,17 +498,13 @@ class Renderer:
             raise RasterError(f"unsupported style {el.get('style')!r}")
         if tag == "g":
             flt = el.get("filter")
-            if flt and self.roles is not None:
-                return
             if opacity == 1 and not flt:
                 for kid in el:
                     self.draw(kid, out, m)
                 return
             layer = Canvas(self.w, self.h)
-            saved, self.roles = self.roles, None  # a soft or blurred group is not a solid shape
             for kid in el:
                 self.draw(kid, layer, m)
-            self.roles = saved
             if flt:
                 self.blur(el, layer, m, flt)
             out.over(layer, opacity)
@@ -527,9 +517,9 @@ class Renderer:
             sw = num(el.get("stroke-width", "1"))
             cx, cy, r = (num(el.get(k)) for k in ("cx", "cy", "r"))
             polys = [circle_poly(cx, cy, r + sw / 2, self.tol), circle_poly(cx, cy, r - sw / 2, self.tol)]
-            self.fill(polys, False, stroke, m, out, opacity, el)
+            self.fill(polys, False, stroke, m, out, opacity)
             return
-        self.fill(polys, fill_rule == "nonzero", el.get("fill", "#000"), m, out, opacity, el)
+        self.fill(polys, fill_rule == "nonzero", el.get("fill", "#000"), m, out, opacity)
 
     def shape(self, el, tag: str):
         if tag == "path":
@@ -544,7 +534,7 @@ class Renderer:
             return [[(x, y), (x + w, y), (x + w, y + h), (x, y + h)]], "nonzero"
         raise RasterError(f"unsupported element {tag}")
 
-    def fill(self, polys, nonzero: bool, paint: str, m, out: Canvas, opacity: float, el) -> None:
+    def fill(self, polys, nonzero: bool, paint: str, m, out: Canvas, opacity: float) -> None:
         if paint == "none":
             return
         dev = mul(self.device, m)
@@ -561,7 +551,6 @@ class Renderer:
             solid = (*hex_color(paint), 1.0)
             colour = lambda px, py: solid  # noqa: E731
         x0, y0, x1, y1, rows = coverage(dpolys, nonzero, self.w, self.h)
-        role = role_of(el, paint, opacity) if self.roles is not None else None
         for py, row in zip(range(y0, y1), rows):
             for px, cov in zip(range(x0, x1), row):
                 if cov <= 0:
@@ -574,14 +563,6 @@ class Renderer:
                 d[1] = g * a + d[1] * k
                 d[2] = b * a + d[2] * k
                 d[3] = a + d[3] * k
-                if role is not None:
-                    cell = self.roles[py * self.w + px]
-                    keep = 1 - cov
-                    for i in range(4):
-                        cell[i] *= keep
-                    if role != ".":
-                        cell[0] += cov
-                        cell["hta".index(role) + 1] += cov
 
     def blur(self, el, layer: Canvas, m, ref: str) -> None:
         name = re.fullmatch(r"url\(#([\w-]+)\)", ref)
@@ -603,24 +584,3 @@ class Renderer:
             for px in range(layer.w):
                 if not (rx0 <= px + 0.5 < rx1 and ry0 <= py + 0.5 < ry1):
                     layer.px[py * layer.w + px] = [0.0, 0.0, 0.0, 0.0]
-
-
-def role_of(el, paint: str, opacity: float) -> str | None:
-    """What a solid shape is, for the console banner's braille mark:
-    'h' the head, 't' a tail record, 'a' amber (eyes and the newest record),
-    '.' dark (the counter, the pupils), None for anything faint, which does
-    not change what the pixel shows."""
-    if opacity < 0.5 or el.get("stroke"):
-        return None
-    if paint == "url(#ink)":
-        return "h"
-    if paint == "url(#tail)":
-        return "t"
-    if paint == "url(#glow)":
-        return "a"
-    if paint == "url(#night)":
-        return "."
-    if paint.startswith("#"):
-        r, g, b = hex_color(paint)
-        return "." if r + g + b < 0.5 else None
-    return None

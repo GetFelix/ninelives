@@ -5,18 +5,16 @@
 //! ninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64
 //! ```
 //!
-//! That identity line is always printed and is the same bytes in every
-//! style, so CI and the boot tests can grep the serial log for it. On a
-//! colour terminal the mark comes first, in braille, with the name beside
-//! it. Anywhere else (no tty, `/dev/kmsg`, `TERM` unset or `dumb`) the
-//! identity line is all there is.
+//! It is one line in every style. On a colour terminal the name is in Felix
+//! teal ("nine" bold) and the build id in amber; with the colour codes
+//! taken out it is the same bytes as the plain line, so CI and the boot
+//! tests can read it either way. Anywhere else (no tty, `/dev/kmsg`, `TERM`
+//! unset or `dumb`) it is plain ASCII. The mark itself is the boot splash's.
 //!
 //! A panic in PID 1 halts the machine, so nothing here can panic or block:
 //! the rendering writes into a fixed buffer that drops what does not fit,
 //! the reads are bounded and non-blocking, and every error falls back to
 //! printing less.
-
-mod mark;
 
 use crate::record::Out;
 
@@ -35,14 +33,9 @@ const BUILD_MAX: usize = 12;
 const RELEASE_MAX: usize = 24;
 const ARCH_MAX: usize = 8;
 
-/// Columns between the mark and the name beside it.
-const GAP: usize = 3;
-
 const RESET: &[u8] = b"\x1b[0m";
-/// Head: light teal #5fd3ef. Tail: Felix teal #12a3c4. Eyes and the
-/// newest record: eye amber #f5a623 (docs/brand/README.md).
-const HEAD: &[u8] = b"\x1b[38;2;95;211;239m";
-const TAIL: &[u8] = b"\x1b[38;2;18;163;196m";
+/// The build id: eye amber #f5a623, the colour of the newest record in the
+/// mark (docs/brand/README.md).
 const AMBER: &[u8] = b"\x1b[38;2;245;166;35m";
 /// The wordmark: "nine" bold and "lives" regular, in Felix teal.
 const NAME: &[u8] = b"\x1b[1;38;2;18;163;196mnine\x1b[22mlives";
@@ -107,21 +100,25 @@ fn unquote(value: &[u8]) -> &[u8] {
     value
 }
 
-/// Writes the banner in `style`.
+/// Writes the banner in `style`: one line, ending in a newline, at most 78
+/// columns. Colour codes surround the name and the build id only, so taking
+/// them out leaves exactly the plain line.
 pub(crate) fn render(out: &mut impl Out, style: Style, id: &Identity<'_>) {
-    if style == Style::Colour {
-        render_mark(out);
+    let colour = style == Style::Colour;
+    out.put(if colour { NAME } else { b"ninelives" });
+    if colour {
+        out.put(RESET);
     }
-    identity_line(out, id);
-}
-
-/// `ninelives  VARIANT BUILD  linux RELEASE  ARCH`, plain ASCII, at most
-/// 78 columns, ending in a newline.
-pub(crate) fn identity_line(out: &mut impl Out, id: &Identity<'_>) {
-    out.put(b"ninelives  ");
+    out.put(b"  ");
     field(out, id.variant, VARIANT_MAX);
     out.put(b" ");
+    if colour {
+        out.put(AMBER);
+    }
     field(out, id.build, BUILD_MAX);
+    if colour {
+        out.put(RESET);
+    }
     out.put(b"  linux ");
     field(out, id.release, RELEASE_MAX);
     out.put(b"  ");
@@ -136,51 +133,6 @@ fn field(out: &mut impl Out, value: Option<&[u8]>, max: usize) {
     let value = value.filter(|v| !v.is_empty()).unwrap_or(b"unknown");
     for &b in value.iter().take(max) {
         out.put(&[if b.is_ascii_graphic() { b } else { b'?' }]);
-    }
-}
-
-/// The braille mark, one colour per run of cells, with the name beside its
-/// middle row, then a blank line.
-fn render_mark(out: &mut impl Out) {
-    let width = mark::ROWS
-        .iter()
-        .map(|row| row.chars().count())
-        .max()
-        .unwrap_or(0);
-    let name_row = mark::ROWS.len().checked_div(2).unwrap_or(0);
-    out.put(b"\n");
-    for (i, (row, tints)) in mark::ROWS.iter().zip(mark::TINTS.iter()).enumerate() {
-        let mut current: Option<u8> = None;
-        let mut cols = 0usize;
-        for (ch, tint) in row.chars().zip(tints.bytes()) {
-            if tint != b' ' && current != Some(tint) {
-                out.put(colour(tint));
-                current = Some(tint);
-            }
-            let mut utf8 = [0u8; 4];
-            out.put(ch.encode_utf8(&mut utf8).as_bytes());
-            cols = cols.saturating_add(1);
-        }
-        if i == name_row {
-            for _ in cols..width.saturating_add(GAP) {
-                out.put(b" ");
-            }
-            out.put(NAME);
-            current = Some(b'n');
-        }
-        if current.is_some() {
-            out.put(RESET);
-        }
-        out.put(b"\n");
-    }
-    out.put(b"\n");
-}
-
-fn colour(tint: u8) -> &'static [u8] {
-    match tint {
-        b'a' => AMBER,
-        b't' => TAIL,
-        _ => HEAD,
     }
 }
 

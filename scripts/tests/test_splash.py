@@ -1,4 +1,4 @@
-"""The boot splash and the banner's braille mark (docs/brand/README.md, "Boot")."""
+"""The boot splash (docs/brand/README.md, "Boot")."""
 import hashlib
 import pathlib
 import struct
@@ -135,20 +135,6 @@ class Raster(unittest.TestCase):
                      '<circle cx="1" cy="1" r="1" fill="red"/>', '<circle cx="1" cy="1" r="1" fill="#fff" stroke="#000"/>'):
             with self.assertRaises(raster.RasterError, msg=body):
                 raster.Renderer(svg(body), 1.0, 8, 8).render()
-
-
-class Braille(unittest.TestCase):
-    def test_rows_and_tints_line_up(self):
-        rows, tints = splash.braille((ic.ROOT / splash.SOURCE).read_text())
-        self.assertEqual(len(rows), len(tints))
-        for r, t in zip(rows, tints):
-            self.assertEqual(len(r), len(t))
-            for ch, tint in zip(r, t):
-                self.assertTrue(ch == " " or 0x2801 <= ord(ch) <= 0x28FF, ch)
-                self.assertEqual(ch == " ", tint == " ")
-                self.assertIn(tint, " hta")
-        self.assertLessEqual(max(len(r) for r in rows), 20)
-        self.assertIn("a", "".join(tints))  # the eyes and the tip are amber
 
 
 if __name__ == "__main__":

@@ -51,7 +51,7 @@ font is needed to display it. "nine" is bold and "lives" regular, and the dots o
 
 ## Boot
 
-The machine shows the mark twice while it starts.
+The machine shows the mark while it starts, and the init names itself on the console.
 
 **The splash.** The systemd EFI stub inside the kernel image (UKI) draws `boot/splash.bmp` while it
 loads the kernel. It is the dark mark, 480 by 480 pixels, on a Night disc that fades to black at
@@ -67,19 +67,20 @@ the edge.
   resolution or colour table. The stub's 32-bit path blends alpha and loses a level, so the
   colours would be off by one.
 
-**The banner.** The init prints the mark in braille, 13 rows of about 17 columns, above the
-identity line, on a colour console only ([init design](../components/init.md#console-banner)).
-The head is Light teal, the tail and the name Felix teal, and the eyes and the newest record amber.
+**The banner.** The init prints one line on the console, with "nine" bold and "lives" regular
+in Felix teal and the build id in amber, the colour of the newest record
+([init design](../components/init.md#console-banner)). It carries no mark: the machine's consoles
+are serial, and many serial consoles cannot draw braille or block characters.
 
-Both come from `mark-dark.svg` through `scripts/brand/splash.py`, which writes
-`boot/splash.bmp`, `boot/splash.toml` (its size and SHA-256) and `init/src/banner/mark.rs`.
+The splash comes from `mark-dark.svg` through `scripts/brand/splash.py`, which writes
+`boot/splash.bmp` and `boot/splash.toml` (its size and SHA-256).
 It draws with `scripts/brand/raster.py`, a small rasterizer for the parts of SVG the mark uses,
 written with Python's standard library and only `+ - * /` and square roots, so the same SVG
 gives the same bytes on any machine and Python version. It runs in a few seconds:
 
 ```bash
-python3 scripts/brand/splash.py           # rewrite the three files
-python3 scripts/brand/splash.py --check   # exit 1 if any of them is out of date
+python3 scripts/brand/splash.py           # rewrite both files
+python3 scripts/brand/splash.py --check   # exit 1 if either is out of date
 ```
 
 `scripts/tests/test_splash.py` runs the check in CI, so a change to the mark that does not

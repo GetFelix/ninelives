@@ -106,6 +106,24 @@ fn test_cgroup() -> String {
     )
 }
 
+/// A console line with its colour codes (`ESC [ ... m`) taken out.
+fn strip_colour(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn sudo(args: &[&str]) -> std::process::Output {
     Command::new("sudo")
         .arg("-n")
@@ -243,19 +261,14 @@ impl Pid1 {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
                 Ok(line) if self.seen.is_empty() && self.banner.is_none() => {
-                    if line.starts_with("ninelives  ") {
-                        self.banner = Some(line);
-                    } else {
-                        // If sudo relays through a pty, the init sees a
-                        // terminal and the mark comes first: blank lines,
-                        // braille and colour codes.
-                        assert!(
-                            line.is_empty()
-                                || line.contains('\x1b')
-                                || line.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)),
-                            "not a record or the banner: {line:?}"
-                        );
-                    }
+                    // If sudo relays through a pty, the init sees a terminal
+                    // and colours the line; without the codes it is the same.
+                    let plain = strip_colour(&line);
+                    assert!(
+                        plain.starts_with("ninelives  "),
+                        "not a record or the banner: {line:?}"
+                    );
+                    self.banner = Some(plain);
                 }
                 Ok(line) => {
                     assert!(
@@ -439,7 +452,6 @@ fn boots_and_powers_off_on_sigusr2() {
     let fields: Vec<&str> = banner.split_whitespace().collect();
     assert_eq!(fields.len(), 6, "{banner}");
     assert_eq!((fields[0], fields[3]), ("ninelives", "linux"), "{banner}");
-    assert!(!banner.contains('\x1b'), "{banner}");
     let booting = init.seen[0].clone();
     assert!(booting.contains(r#""machine":"booting""#), "{booting}");
     assert!(!booting.contains(r#""boot":null"#), "{booting}");

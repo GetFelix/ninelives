@@ -353,9 +353,13 @@ class Banner(unittest.TestCase):
         self.assertEqual(bi.banner_errors(self.LOG), [])
         self.assertEqual(bi.verdict(self.LOG, "ready"), [])
 
-    def test_a_coloured_mark_above_it_is_fine(self):
-        log = self.LOG.replace(BANNER, "\x1b[38;2;95;211;239m\u28ff\x1b[0m\n\n" + BANNER)
-        self.assertEqual(bi.banner_errors(log), [])
+    def test_the_coloured_line_is_read_without_its_colour(self):
+        coloured = ("\x1b[1;38;2;18;163;196mnine\x1b[22mlives\x1b[0m  production "
+                    "\x1b[38;2;245;166;35m4fdc0fde32d3\x1b[0m  linux 6.18.64  x86_64")
+        self.assertEqual(bi.banner_errors(self.LOG.replace(BANNER, coloured), "x86_64"), [])
+        # Anything else before the first record is not the banner.
+        log = self.LOG.replace(BANNER, "\x1b[38;2;95;211;239m\u28ff\x1b[0m")
+        self.assertTrue(any("never appeared" in e for e in bi.banner_errors(log)))
 
     def test_no_banner_fails_every_boot_that_reaches_the_init(self):
         log = self.LOG.replace(BANNER + "\n", "")

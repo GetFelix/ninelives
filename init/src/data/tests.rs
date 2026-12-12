@@ -283,3 +283,81 @@ fn only_the_exact_name_matches() {
     ];
     assert_eq!(matching(&parts, "vda", "ninelives-data"), vec!["vda7"]);
 }
+
+fn valid() -> Config {
+    match config::load(config::tests::VALID.as_bytes()) {
+        Ok(c) => c,
+        Err(p) => panic!("{p:?}"),
+    }
+}
+
+fn d(path: &str, uid: u32, gid: u32, mode: u32) -> Dir {
+    Dir {
+        path: path.to_owned(),
+        uid,
+        gid,
+        mode,
+    }
+}
+
+/// init.md step 5, for a machine with every role's services: the join is
+/// uid 1003, `time` and the three Felix services keep state.
+#[test]
+fn every_directory_has_init_mds_owner_and_mode() {
+    assert_eq!(
+        dirs(&valid()),
+        vec![
+            d("", 0, 0, 0o755),
+            d("init", 900, 900, 0o700),
+            d("join", 1003, 900, 0o2750),
+            d("credentials", 0, 0, 0o755),
+            d("trust", 1003, 1003, 0o755),
+            d("time", 1002, 1002, 0o700),
+            d("felix-controlplane", 1101, 1101, 0o700),
+            d("felix-broker", 1102, 1102, 0o700),
+            d("felixd", 1105, 1105, 0o700),
+            d("credentials/firewall", 1003, 1001, 0o2770),
+            d("credentials/time", 1003, 1002, 0o2770),
+            d("credentials/join", 1003, 1003, 0o2770),
+            d("credentials/renew-felixd", 1003, 1105, 0o2770),
+            d("credentials/felix-controlplane", 1003, 1101, 0o2770),
+            d("credentials/felix-broker", 1003, 1102, 0o2770),
+            d("credentials/felixd", 1003, 1105, 0o2770),
+        ]
+    );
+}
+
+#[test]
+fn without_a_join_its_directories_are_roots() {
+    let mut c = valid();
+    c.services.retain(|s| !s.first_boot);
+    let all = dirs(&c);
+    assert!(all.contains(&d("join", 0, 900, 0o2750)));
+    assert!(all.contains(&d("trust", 0, 0, 0o755)));
+    assert!(all.contains(&d("credentials/felixd", 0, 1105, 0o2770)));
+}
+
+#[test]
+fn the_image_config_gets_only_the_fixed_directories() {
+    let c = match config::load(include_bytes!("../../../images/init.toml")) {
+        Ok(c) => c,
+        Err(p) => panic!("{p:?}"),
+    };
+    let paths: Vec<String> = dirs(&c).into_iter().map(|d| d.path).collect();
+    assert_eq!(paths, ["", "init", "join", "credentials", "trust"]);
+}
+
+#[test]
+fn parents_come_before_their_children_and_no_path_leaves_data() {
+    let all = dirs(&valid());
+    for (i, dir) in all.iter().enumerate() {
+        assert!(
+            !dir.path.starts_with('/') && !dir.path.contains(".."),
+            "{dir:?}"
+        );
+        if let Some((parent, _)) = dir.path.rsplit_once('/') {
+            assert!(all[..i].iter().any(|p| p.path == parent), "{dir:?}");
+        }
+    }
+    assert_eq!(dir_step(&all[2]), "data dir /join");
+}

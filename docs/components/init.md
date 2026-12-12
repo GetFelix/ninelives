@@ -356,6 +356,10 @@ and reads only the kernel, the read-only root and directory entries on
    file that leaves its service's project is still bounded. Every parent
    here is root-owned, so no service can swap an entry the init opens, and
    the init changes only the directory itself, never what is in it.
+   `nl-join` is the `first_boot` service's uid; a config with no join
+   still gets its directories, owned by root. The first directory that
+   cannot be made, opened or changed is recorded and the machine is
+   `degraded`, as for a missing data partition, and the rest are not tried.
    `/run/ninelives/init` (init, 0755) with the request FIFO in it (init,
    group `nl-stop`, 0620), and `/run/resolv` (the network service, 0755), are
    created the same way. The FIFO gets its group here because `fchown` to a

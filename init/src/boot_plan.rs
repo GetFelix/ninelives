@@ -1,9 +1,10 @@
 //! The order of the boot steps this slice performs and what a failure stops
-//! (init.md, "Boot, as root", steps 1 to 4 and 6 to 9). `boot` supplies the system
+//! (init.md, "Boot, as root", steps 1 to 9). `boot` supplies the system
 //! calls; the order and the fail-closed rules live here so they are tested.
 
 use crate::cgroups;
 use crate::config::{self, Config, Machine, Service};
+use crate::data;
 use crate::machine::{Failure, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::record::{MachineState, Record};
@@ -15,6 +16,8 @@ pub(crate) trait BootOps {
     fn read_config(&mut self) -> Result<Vec<u8>, i32>;
     /// Step 4: finds, mounts and opens the data partition (`data::mount`).
     fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure>;
+    /// Step 5: makes or fixes one directory beneath `$DATA`.
+    fn data_dir(&mut self, dir: &data::Dir) -> Result<(), i32>;
     /// One step of the cgroup tree, under `cgroups::MOUNT`.
     fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32>;
     /// Called once, right after the `/dev` attempt.
@@ -115,7 +118,27 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
         ops.record(&booting(f.step, f.errno));
         degraded = Some(f);
     }
-    // TODO(#48): step 5, the directories, beneath the $DATA fd.
+    // Step 5, only on a mounted partition. A directory that cannot be made
+    // as it should be leaves the services nowhere safe to keep state, so it
+    // is `degraded` like a missing partition, and the rest are not tried.
+    // TODO(#48): each directory's project id and quota, project 0's quota,
+    // and /run/ninelives/init with the request FIFO and /run/resolv.
+    if emergency.is_none()
+        && degraded.is_none()
+        && let Some(c) = config
+    {
+        for dir in data::dirs(c) {
+            if let Err(errno) = ops.data_dir(&dir) {
+                let f = Failure {
+                    step: data::dir_step(&dir),
+                    errno,
+                };
+                ops.record(&booting(f.step, f.errno));
+                degraded = Some(f);
+                break;
+            }
+        }
+    }
 
     // Step 6, failing closed: a service outside its group would run without
     // its limits, and PID 1 could not tell its processes from the others'.

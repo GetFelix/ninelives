@@ -642,3 +642,25 @@ fn the_test_config_shuts_down_within_its_worst_case() {
         .sum();
     assert_eq!(worst, Duration::from_secs(sum + 35));
 }
+
+#[test]
+fn hold_starts_nothing_more_and_leaves_a_running_instance() {
+    let mut s = running();
+    assert!(s.hold().is_empty());
+    assert!(!s.is_down());
+    // It crashes while its phase waits: not restarted (I7).
+    s.handle(secs(1), Event::Exited(Exit::Code(1)));
+    assert_eq!(
+        s.handle(secs(1), Event::Emptied { random: MID }),
+        [Action::Report(Report::Stopped)]
+    );
+
+    let mut s = running();
+    crash(&mut s, secs(1));
+    assert_eq!(s.hold(), [Action::Report(Report::Stopped)]);
+    assert!(s.handle(secs(60), Event::Tick).is_empty());
+
+    let mut s = long(5);
+    assert_eq!(s.hold(), [Action::Report(Report::Stopped)]);
+    assert!(s.start(T0).is_empty());
+}

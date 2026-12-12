@@ -812,7 +812,9 @@ For each service: `SIGTERM`, wait for exit up to `stop_timeout_s`, then
 `run/cgroup.kill`, then wait up to 5 s for the cgroup to empty. A process
 that cannot die is reported and shutdown goes on. A service still starting
 has no main process to signal yet, so its `run` group is killed at once, and
-one waiting out a backoff is not started again.
+one waiting out a backoff is not started again. A service in a lower phase
+that crashes while it waits for its turn is not restarted (I7); one that is
+starting finishes and is stopped with its phase.
 
 **The platform budget comes first.** Many platforms give a guest a fixed
 time after the power button before cutting power. With a budget B, each

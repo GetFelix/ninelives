@@ -68,6 +68,7 @@ fn entry() -> ! {
         booted.request,
         units,
         data,
+        booted.config,
     );
     let now = event_loop::Os::now(&os);
     let (mut machine, first) = machine::Machine::with_services(booted.outcome, phases, now);
@@ -76,8 +77,9 @@ fn entry() -> ! {
 
 /// This boot's services (init.md, "Phases"), and the host's side of each,
 /// in the same order. Only a machine that came up, or came up without its
-/// data partition, starts any: an emergency or a power-off never does. A
-/// service held back is recorded once, here.
+/// data partition, starts any: an emergency or a power-off never does. Each
+/// unit with a `join_env` list gets its values here when the env was read
+/// at boot; a refused env is reported when the phases start.
 #[cfg(all(target_os = "linux", not(test)))]
 fn services(booted: &mut boot::Booted) -> (phases::Phases, Vec<host::Unit>) {
     let none = (phases::Phases::new(Vec::new(), 0), Vec::new());
@@ -90,15 +92,8 @@ fn services(booted: &mut boot::Booted) -> (phases::Phases, Vec<host::Unit>) {
     ) {
         return none;
     }
-    let (specs, role, held) = select::this_boot(config, booted.role);
-    for name in held {
-        booted.console.write(&record::Record {
-            service: Some(name),
-            step: Some("join env"),
-            result: Some("not started: its values are not read yet"),
-            ..record::Record::new(record::MachineState::Booting)
-        });
-    }
+    let (specs, role) = select::this_boot(config, booted.role);
+    let env = booted.env.take();
     let mut launchers = std::mem::take(&mut booted.launchers);
     let units = specs
         .iter()
@@ -109,13 +104,29 @@ fn services(booted: &mut boot::Booted) -> (phases::Phases, Vec<host::Unit>) {
                 .position(|s| s.name == spec.name)
                 .and_then(|i| launchers.get_mut(i))
                 .and_then(Option::take);
-            host::Unit::new(spec.name, launcher)
+            let join_env = config
+                .services
+                .iter()
+                .find(|s| s.name == spec.name)
+                .map_or(&[][..], |s| s.join_env.as_slice());
+            let mut unit = host::Unit::new(spec.name, join_env, launcher);
+            if let Some(Ok(env)) = &env {
+                unit.give(env);
+            }
+            unit
         })
-        .collect();
+        .collect::<Vec<_>>();
     // A launcher no spec takes (another role's, the join's on a later
     // boot) is dropped here: its socket closes and it exits.
     drop(launchers);
-    let phases = phases::Phases::new(specs, config.machine.shutdown_budget_s).with_role(role);
+    // On a first boot `env` is `None`: the values are read with the role
+    // after the join, and the services that need them wait until then.
+    let phases = phases::Phases::new(specs, config.machine.shutdown_budget_s)
+        .with_role(role)
+        .with_env(match env {
+            Some(Err(why)) => Err(why),
+            Some(Ok(_)) | None => Ok(()),
+        });
     (phases, units)
 }
 

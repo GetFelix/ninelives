@@ -144,13 +144,172 @@ fn without_the_data_partition_only_time_and_network_run() {
 }
 
 #[test]
-fn a_service_with_join_env_is_held_until_the_env_is_read() {
-    let (specs, role, held) = this_boot(valid(), Some(RoleFile::Read(Ok(Role::Core))));
+fn a_service_with_join_env_runs_and_waits_for_the_env() {
+    let (specs, role) = this_boot(valid(), Some(RoleFile::Read(Ok(Role::Core))));
     assert_eq!(role, phases::Role::Settled);
-    assert_eq!(held, ["felixd"]);
-    assert!(!names(&specs).contains(&"felixd"));
-    assert!(names(&specs).contains(&"felix-controlplane"));
-    let (specs, role, held) = this_boot(valid(), None);
+    let felixd = specs
+        .iter()
+        .find(|s| s.name == "felixd")
+        .expect("felixd runs");
+    assert!(felixd.join_env);
+    assert!(
+        specs
+            .iter()
+            .filter(|s| s.name != "felixd")
+            .all(|s| !s.join_env)
+    );
+    let (specs, role) = this_boot(valid(), None);
     assert_eq!((names(&specs), role), (vec!["time"], phases::Role::Settled));
-    assert!(held.is_empty());
+}
+
+// --------------------------------------------------------------- the env file
+
+const ENV: &[u8] = b"FELIX_BROKERS=b1:9092,b2:9092\n\
+FELIX_AUTH_TENANT=t-1\n\
+FELIX_CONTROLPLANE_URL=https://cp.example:8443\n\
+FELIX_SERVER_NAME=node-7.cluster\n\
+FELIXD_NODE_ID=7\n";
+
+fn env(bytes: &[u8]) -> Result<JoinEnv, &'static str> {
+    parse_env(valid(), Some(Role::Worker), Some(bytes))
+}
+
+#[test]
+fn the_env_gives_each_listed_name_its_value() {
+    let env = env(ENV).expect("the example parses");
+    assert_eq!(env.len(), 5);
+    assert_eq!(
+        env.get("FELIX_BROKERS").map(String::as_str),
+        Some("b1:9092,b2:9092")
+    );
+    assert_eq!(env.get("FELIXD_NODE_ID").map(String::as_str), Some("7"));
+}
+
+#[test]
+fn a_value_may_be_empty_or_hold_an_equals_sign() {
+    let bytes = [ENV, b"".as_slice()].concat();
+    let bytes = String::from_utf8(bytes)
+        .expect("ascii")
+        .replace("FELIXD_NODE_ID=7", "FELIXD_NODE_ID=")
+        .replace("t-1", "a=b");
+    let env = env(bytes.as_bytes()).expect("parses");
+    assert_eq!(env.get("FELIXD_NODE_ID").map(String::as_str), Some(""));
+    assert_eq!(
+        env.get("FELIX_AUTH_TENANT").map(String::as_str),
+        Some("a=b")
+    );
+}
+
+#[test]
+fn a_hostile_env_is_refused_whole() {
+    let with = |extra: &[u8]| [ENV, extra].concat();
+    assert_eq!(
+        env(&with(b"LD_PRELOAD=/x.so\n")),
+        Err("join env names a variable glibc trusts")
+    );
+    assert_eq!(
+        env(&with(b"GLIBC_TUNABLES=x\n")),
+        Err("join env names a variable glibc trusts")
+    );
+    assert_eq!(
+        env(&with(b"PATH=/tmp\n")),
+        Err("join env names an unknown variable")
+    );
+    assert_eq!(
+        env(&with(b"FELIXD_NODE_ID=8\n")),
+        Err("join env names a variable twice")
+    );
+    assert_eq!(
+        env(&with(b"FELIXD_NODE_ID\n")),
+        Err("join env line is not NAME=value")
+    );
+    assert_eq!(env(&with(b"\n")), Err("join env line is not NAME=value"));
+    assert_eq!(
+        env(&with(b"=x\n")),
+        Err("join env names an unknown variable")
+    );
+    assert_eq!(
+        env(&with(b"\xff=x\n")),
+        Err("join env names an unknown variable")
+    );
+    assert_eq!(
+        env(&ENV[..ENV.len() - 1]),
+        Err("join env does not end in a newline")
+    );
+    let tab = String::from_utf8(ENV.to_vec())
+        .expect("ascii")
+        .replace("t-1", "t\t1");
+    assert_eq!(
+        env(tab.as_bytes()),
+        Err("join env value is not printable ASCII under 1 KiB")
+    );
+    let cr = String::from_utf8(ENV.to_vec())
+        .expect("ascii")
+        .replace("t-1", "t-1\r");
+    assert_eq!(
+        env(cr.as_bytes()),
+        Err("join env value is not printable ASCII under 1 KiB")
+    );
+    let long = String::from_utf8(ENV.to_vec())
+        .expect("ascii")
+        .replace("t-1", &"t".repeat(launch::MAX_VALUE + 1));
+    assert_eq!(
+        env(long.as_bytes()),
+        Err("join env value is not printable ASCII under 1 KiB")
+    );
+    let big = [ENV, &vec![b'#'; ENV_FILE_MAX]].concat();
+    assert_eq!(env(&big), Err("join env too large"));
+}
+
+#[test]
+fn a_value_up_to_the_bound_is_taken() {
+    let long = String::from_utf8(ENV.to_vec())
+        .expect("ascii")
+        .replace("t-1", &"t".repeat(launch::MAX_VALUE));
+    assert!(env(long.as_bytes()).is_ok());
+}
+
+#[test]
+fn every_value_a_service_of_this_role_needs_must_be_there() {
+    let without = String::from_utf8(ENV.to_vec())
+        .expect("ascii")
+        .replace("FELIXD_NODE_ID=7\n", "");
+    assert_eq!(
+        env(without.as_bytes()),
+        Err("join env lacks a value a service needs")
+    );
+    assert_eq!(env(b""), Err("join env lacks a value a service needs"));
+    assert_eq!(
+        parse_env(valid(), Some(Role::Core), None),
+        Err("join wrote no env")
+    );
+    // felixd runs on every role, so even without one it needs its values.
+    assert_eq!(parse_env(valid(), None, None), Err("join wrote no env"));
+}
+
+#[test]
+fn a_config_with_no_join_env_needs_no_file() {
+    let config: &'static Config = Box::leak(Box::new(
+        config::load(
+            VALID
+                .replace(
+                    "join_env = [\"FELIX_BROKERS\", \"FELIX_AUTH_TENANT\", \"FELIX_CONTROLPLANE_URL\", \"FELIX_SERVER_NAME\", \"FELIXD_NODE_ID\"]\n",
+                    "",
+                )
+                .as_bytes(),
+        )
+        .expect("loads without join_env"),
+    ));
+    assert_eq!(
+        parse_env(config, Some(Role::Core), None),
+        Ok(JoinEnv::new())
+    );
+    assert_eq!(
+        parse_env(config, Some(Role::Core), Some(b"")),
+        Ok(JoinEnv::new())
+    );
+    assert_eq!(
+        parse_env(config, Some(Role::Core), Some(b"FELIX_BROKERS=x\n")),
+        Err("join env names an unknown variable")
+    );
 }

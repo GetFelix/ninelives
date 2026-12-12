@@ -3,9 +3,14 @@
 //! first boot, which is when `$DATA/join/role` does not exist. Phase 0 runs
 //! in early boot, not here.
 //!
-//! Pure: the boot reads the role file and passes what it found.
+//! It also checks the values the join wrote to `$DATA/join/env` (J8, I12).
+//!
+//! Pure: the boot reads the files and passes what it found.
+
+use std::collections::BTreeMap;
 
 use crate::config::{self, Config, Role, Service};
+use crate::launch;
 use crate::phases::{self, Spec};
 
 /// The most `$DATA/join/role` may hold (init.md, the failure table).
@@ -93,29 +98,99 @@ pub(crate) fn without_data(config: &'static Config) -> Vec<Spec> {
 }
 
 /// This boot's services, with `data` the role file when the data partition
-/// is mounted, and the names of those held back because nothing reads
-/// `$DATA/join/env` yet (#48): a service with a `join_env` list cannot be
-/// started without its values.
+/// is mounted. A service with a `join_env` list is among them; it waits for
+/// `$DATA/join/env` in `phases`.
 pub(crate) fn this_boot(
     config: &'static Config,
     data: Option<RoleFile>,
-) -> (Vec<Spec>, phases::Role, Vec<&'static str>) {
-    let (mut specs, role) = match data {
+) -> (Vec<Spec>, phases::Role) {
+    match data {
         Some(file) => services(config, file),
         None => (without_data(config), phases::Role::Settled),
-    };
-    let mut held = Vec::new();
-    specs.retain(|spec| {
-        let needs = config
-            .services
-            .iter()
-            .any(|s| s.name == spec.name && !s.join_env.is_empty());
-        if needs {
-            held.push(spec.name);
+    }
+}
+
+/// The most `$DATA/join/env` may hold (init.md, the failure table).
+pub(crate) const ENV_FILE_MAX: usize = 4096;
+
+/// The values the join wrote, by name.
+pub(crate) type JoinEnv = BTreeMap<String, String>;
+
+/// Variables glibc acts on even for a setuid program; never taken from the
+/// join, even where a config lists one (`init check` refuses that too).
+fn glibc_trusts(name: &str) -> bool {
+    name.starts_with("LD_") || name == "GLIBC_TUNABLES"
+}
+
+/// Checks the join's `$DATA/join/env`, `None` where there is none, for a
+/// boot whose role is `role`, if it has one. The file is `NAME=value`
+/// lines, each ending in a newline, and is refused whole (I12) when:
+///
+/// - it is larger than `ENV_FILE_MAX`;
+/// - a line is not `NAME=value`, or the last has no newline;
+/// - a name is not in any service's `join_env`, is one glibc trusts, or
+///   comes twice;
+/// - a value is not printable ASCII under 1 KiB;
+/// - a service that runs on this role lists a name the file does not give.
+///
+/// A name another role's service lists may be in the file, unused.
+pub(crate) fn parse_env(
+    config: &Config,
+    role: Option<Role>,
+    bytes: Option<&[u8]>,
+) -> Result<JoinEnv, &'static str> {
+    let mut env = JoinEnv::new();
+    if let Some(bytes) = bytes {
+        if bytes.len() > ENV_FILE_MAX {
+            return Err("join env too large");
         }
-        !needs
-    });
-    (specs, role, held)
+        let lines = match bytes.strip_suffix(b"\n") {
+            Some(body) => body.split(|b| *b == b'\n').collect(),
+            None if bytes.is_empty() => Vec::new(),
+            None => return Err("join env does not end in a newline"),
+        };
+        for line in lines {
+            let mut parts = line.splitn(2, |b| *b == b'=');
+            let (Some(name), Some(value)) = (parts.next(), parts.next()) else {
+                return Err("join env line is not NAME=value");
+            };
+            let name =
+                std::str::from_utf8(name).map_err(|_| "join env names an unknown variable")?;
+            if glibc_trusts(name) {
+                return Err("join env names a variable glibc trusts");
+            }
+            if !config
+                .services
+                .iter()
+                .any(|s| s.join_env.iter().any(|n| n == name))
+            {
+                return Err("join env names an unknown variable");
+            }
+            let value = std::str::from_utf8(value)
+                .ok()
+                .filter(|v| launch::valid_value(v))
+                .ok_or("join env value is not printable ASCII under 1 KiB")?;
+            if env.insert(name.to_owned(), value.to_owned()).is_some() {
+                return Err("join env names a variable twice");
+            }
+        }
+    }
+    let needed = config
+        .services
+        .iter()
+        .filter(|s| s.phase > 0 && !s.first_boot)
+        .filter(|s| !s.role_gated() || role.is_some_and(|r| s.roles.contains(&r)))
+        .flat_map(|s| s.join_env.iter());
+    for name in needed {
+        if !env.contains_key(name) {
+            return Err(if bytes.is_none() {
+                "join wrote no env"
+            } else {
+                "join env lacks a value a service needs"
+            });
+        }
+    }
+    Ok(env)
 }
 
 fn spec(s: &'static Service) -> Spec {
@@ -126,6 +201,7 @@ fn spec(s: &'static Service) -> Spec {
         stop_timeout_s: s.stop_timeout_s,
         run_timeout_s: s.run_timeout_s,
         roles: &s.roles,
+        join_env: !s.join_env.is_empty(),
     }
 }
 

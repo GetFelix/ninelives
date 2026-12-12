@@ -13,7 +13,7 @@ use rustix::process::{WaitOptions, wait};
 use rustix::system::{RebootCommand, reboot};
 
 use crate::clock;
-use crate::config::Role;
+use crate::config::{Config, Role};
 use crate::console::Console;
 use crate::data;
 use crate::event_loop::Os;
@@ -21,7 +21,7 @@ use crate::machine::{Event, StopKind};
 use crate::privilege::{self, linux::Raised};
 use crate::record::{MachineState, Record};
 use crate::request;
-use crate::select::RoleFile;
+use crate::select::{JoinEnv, RoleFile};
 use crate::service;
 use crate::signals::{self, SIGINFO_SIZE};
 use crate::{power, sys};
@@ -46,8 +46,10 @@ pub(crate) struct LinuxOs {
     request: Option<OwnedFd>,
     /// The boot's services, in the machine's order.
     services: Vec<Unit>,
-    /// `$DATA`, for the worker's read of the role.
+    /// `$DATA`, for the worker's read of the role and the env.
     data: Option<Arc<OwnedFd>>,
+    /// The config, which the env is checked against.
+    config: Option<&'static Config>,
     worker: Option<Worker>,
 }
 
@@ -69,7 +71,11 @@ enum Job {
 
 enum Done {
     Sync,
-    Role(Result<Role, &'static str>),
+    /// The role and the env the join wrote, each or why it cannot be used.
+    Join {
+        role: Result<Role, &'static str>,
+        env: Result<JoinEnv, &'static str>,
+    },
 }
 
 impl LinuxOs {
@@ -83,8 +89,9 @@ impl LinuxOs {
         request: Option<OwnedFd>,
         services: Vec<Unit>,
         data: Option<Arc<OwnedFd>>,
+        config: Option<&'static Config>,
     ) -> LinuxOs {
-        let worker = match Worker::start(data.clone()) {
+        let worker = match Worker::start(data.clone(), config) {
             Ok(w) => Some(w),
             Err(e) => {
                 console.write(&Record {
@@ -102,6 +109,7 @@ impl LinuxOs {
             request,
             services,
             data,
+            config,
             worker,
         }
     }
@@ -115,7 +123,7 @@ impl LinuxOs {
         {
             return Ok(());
         }
-        let worker = Worker::start(self.data.clone()).map_err(|e| e.raw_os_error())?;
+        let worker = Worker::start(self.data.clone(), self.config).map_err(|e| e.raw_os_error())?;
         worker
             .jobs
             .send(job)
@@ -254,7 +262,7 @@ impl LinuxOs {
 }
 
 impl Worker {
-    fn start(data: Option<Arc<OwnedFd>>) -> Result<Worker, Errno> {
+    fn start(data: Option<Arc<OwnedFd>>, config: Option<&'static Config>) -> Result<Worker, Errno> {
         let done = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
         let (jobs, rx) = mpsc::channel::<Job>();
         let (tx, results) = mpsc::channel::<Done>();
@@ -269,11 +277,19 @@ impl Worker {
                             Done::Sync
                         }
                         Job::Role => {
-                            Done::Role(match data.as_deref().map(data::linux::read_role) {
+                            let role = match data.as_deref().map(data::linux::read_role) {
                                 Some(RoleFile::Read(role)) => role,
                                 Some(RoleFile::Absent) => Err("join wrote no role"),
                                 None => Err("no data partition"),
-                            })
+                            };
+                            let env = match (data.as_deref(), config) {
+                                (Some(data), Some(config)) => {
+                                    data::linux::read_env(data, config, role.ok())
+                                }
+                                (None, _) => Err("no data partition"),
+                                (_, None) => Err("no config"),
+                            };
+                            Done::Join { role, env }
                         }
                     };
                     if tx.send(result).is_err() {
@@ -349,10 +365,20 @@ impl Os for LinuxOs {
                 && let Some(w) = &self.worker
             {
                 for done in w.results.try_iter() {
-                    events.push(match done {
-                        Done::Sync => Event::SyncDone,
-                        Done::Role(role) => Event::Role(role),
-                    });
+                    match done {
+                        Done::Sync => events.push(Event::SyncDone),
+                        Done::Join { role, env } => {
+                            // The values go to the units before the machine
+                            // hears the role and starts the next phase.
+                            if let Ok(env) = &env {
+                                for unit in &mut self.services {
+                                    unit.give(env);
+                                }
+                            }
+                            events.push(Event::Env(env.map(|_| ())));
+                            events.push(Event::Role(role));
+                        }
+                    }
                 }
             }
         }

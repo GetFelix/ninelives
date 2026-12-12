@@ -28,6 +28,7 @@ use crate::cgroups;
 use crate::launch;
 use crate::link::{self, Heard, Link};
 use crate::privilege::{self, linux::Raised};
+use crate::select::JoinEnv;
 use crate::service::{Action, Event};
 
 /// Room for any reply: the largest, `setup_failed`, is a header and a few
@@ -52,12 +53,17 @@ pub(crate) struct Unit {
     main: Option<(Pid, OwnedFd)>,
     /// PID 1 owes the machine one `Emptied` for the current instance.
     armed: bool,
+    /// Its `join_env` list, in the config's order.
+    join_env: &'static [String],
+    /// The values for that list, once `$DATA/join/env` has been read.
+    values: Vec<(String, String)>,
 }
 
 impl Unit {
-    /// The service `name`, with its launcher if it started. The group's
-    /// files are opened now, after the drop, as PID 1's own uid.
-    pub(crate) fn new(name: &str, launcher: Option<Launcher>) -> Unit {
+    /// The service `name`, which takes the values `join_env` names, with
+    /// its launcher if it started. The group's files are opened now, after
+    /// the drop, as PID 1's own uid.
+    pub(crate) fn new(name: &str, join_env: &'static [String], launcher: Option<Launcher>) -> Unit {
         let run = format!("{}/{}/run", cgroups::MOUNT, cgroups::group(name));
         let file = |name: &str, flags: OFlags| {
             open(
@@ -80,7 +86,19 @@ impl Unit {
             procs: format!("{run}/cgroup.procs"),
             main: None,
             armed: false,
+            join_env,
+            values: Vec::new(),
         }
+    }
+
+    /// Takes its values from the join's checked env. A name the env does
+    /// not give leaves the unit without values, so it never sends a start.
+    pub(crate) fn give(&mut self, env: &JoinEnv) {
+        self.values = self
+            .join_env
+            .iter()
+            .filter_map(|name| env.get(name).map(|v| (name.clone(), v.clone())))
+            .collect();
     }
 
     pub(crate) fn socket(&self) -> Option<&OwnedFd> {
@@ -133,9 +151,18 @@ impl Unit {
         let Some(generation) = self.link.start() else {
             return self.lose();
         };
-        // No values yet: nothing reads `$DATA/join/env` (#48), so a service
-        // that needs them is held back at boot.
-        let sent = launch::encode_start(generation, &[])
+        // `phases` starts a service with a `join_env` list only once the
+        // env has been read; were its values missing anyway, the launcher
+        // would refuse the start, so it is lost here instead.
+        if self.values.len() != self.join_env.len() {
+            return self.lose();
+        }
+        let values: Vec<(&str, &str)> = self
+            .values
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_str()))
+            .collect();
+        let sent = launch::encode_start(generation, &values)
             .map_err(|_| Errno::INVAL)
             .and_then(|m| send(socket, &m));
         match sent {

@@ -11,6 +11,7 @@
 #![cfg_attr(any(test, not(target_os = "linux")), allow(dead_code))]
 
 mod boot_plan;
+mod cgroups;
 mod cli;
 mod config;
 mod event_loop;

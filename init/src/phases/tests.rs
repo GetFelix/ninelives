@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::config::tests::VALID;
+use crate::select::RoleFile;
 use crate::service::{Exit, Report};
 
 const T0: Duration = Duration::from_secs(5);
@@ -19,6 +20,7 @@ fn long(phase: u8, stop_timeout_s: u32) -> Spec {
         kind: Kind::LongRunning,
         stop_timeout_s,
         run_timeout_s: None,
+        roles: &ALL_ROLES,
     }
 }
 
@@ -29,6 +31,7 @@ fn once(phase: u8) -> Spec {
         kind: Kind::Once,
         stop_timeout_s: 5,
         run_timeout_s: Some(300),
+        roles: &ALL_ROLES,
     }
 }
 
@@ -272,23 +275,130 @@ fn a_stuck_service_does_not_hold_up_the_lower_phases() {
 
 #[test]
 fn the_test_config_starts_in_its_phases() {
-    let config = crate::config::load(VALID.as_bytes()).expect("VALID loads");
-    let specs: Vec<Spec> = config
-        .services
-        .iter()
-        .map(|s| Spec {
-            name: "test",
-            phase: s.phase,
-            kind: s.kind,
-            stop_timeout_s: s.stop_timeout_s,
-            run_timeout_s: s.run_timeout_s,
-        })
-        .collect();
+    let config: &'static _ = Box::leak(Box::new(
+        crate::config::load(VALID.as_bytes()).expect("VALID loads"),
+    ));
+    let (specs, role) = crate::select::services(config, RoleFile::Read(Ok(config::Role::Core)));
     let lowest = specs.iter().map(|s| s.phase).min();
-    let mut p = Phases::new(specs.clone(), config.machine.shutdown_budget_s);
+    let mut p = Phases::new(specs.clone(), config.machine.shutdown_budget_s).with_role(role);
     let first = started(&p.start(T0));
     assert!(!first.is_empty());
     for i in first {
         assert_eq!(specs.get(i).map(|s| s.phase), lowest);
     }
+}
+
+// ------------------------------------------------------------------ the role
+
+/// The test config on first boot: time 0 (phase 1), join 1 (phase 2),
+/// renew-felixd 2 and felix-controlplane 3 (phase 3, the second core
+/// only), felix-broker 4 (phase 4, core and storage), felixd 5 (phase 5).
+fn first_boot() -> Phases {
+    let config: &'static _ = Box::leak(Box::new(
+        crate::config::load(VALID.as_bytes()).expect("VALID loads"),
+    ));
+    let (specs, role) = crate::select::services(config, RoleFile::Absent);
+    assert_eq!(role, Role::AfterJoin(2));
+    Phases::new(specs, 0).with_role(role)
+}
+
+/// Starts `first_boot()` up to the join's exit and returns that exit's
+/// actions.
+fn through_the_join(p: &mut Phases) -> Vec<Action> {
+    assert_eq!(started(&p.start(T0)), [0]);
+    assert_eq!(started(&ready(p, T0, 0)), [1]);
+    ready(p, T0, 1);
+    exits(p, T0, 1, 0)
+}
+
+#[test]
+fn on_first_boot_nothing_after_the_join_starts_before_the_role_is_read() {
+    let mut p = first_boot();
+    let actions = through_the_join(&mut p);
+    assert!(started(&actions).is_empty());
+    assert_eq!(
+        actions.iter().filter(|a| **a == Action::ReadRole).count(),
+        1
+    );
+    // Asked once, however often the loop wakes up.
+    let actions = p.handle(secs(1), Event::Tick);
+    assert!(!actions.contains(&Action::ReadRole));
+    assert!(started(&actions).is_empty());
+}
+
+#[test]
+fn the_role_drops_the_services_not_for_it() {
+    let mut p = first_boot();
+    through_the_join(&mut p);
+    let actions = p.handle(secs(1), Event::Role(Ok(config::Role::Worker)));
+    // renew-felixd runs on every role; felix-controlplane is core only.
+    assert_eq!(started(&actions), [2]);
+    // felix-broker is not for a worker, so phase 4 is skipped.
+    assert_eq!(started(&ready(&mut p, secs(1), 2)), [5]);
+}
+
+#[test]
+fn a_core_machine_runs_every_service() {
+    let mut p = first_boot();
+    through_the_join(&mut p);
+    let actions = p.handle(secs(1), Event::Role(Ok(config::Role::Core)));
+    assert_eq!(started(&actions), [2, 3]);
+    ready(&mut p, secs(1), 2);
+    assert_eq!(started(&ready(&mut p, secs(1), 3)), [4]);
+}
+
+#[test]
+fn no_role_after_the_join_starts_no_role_gated_service() {
+    let mut p = first_boot();
+    through_the_join(&mut p);
+    let actions = p.handle(secs(1), Event::Role(Err("unknown role")));
+    assert!(actions.contains(&Action::NoRole("unknown role")));
+    assert_eq!(started(&actions), [2]);
+    assert_eq!(started(&ready(&mut p, secs(1), 2)), [5]);
+}
+
+#[test]
+fn a_role_nobody_asked_for_is_ignored() {
+    let mut p = first_boot();
+    p.start(T0);
+    // The join has not run, so this cannot be its answer.
+    let actions = p.handle(secs(1), Event::Role(Ok(config::Role::Core)));
+    assert!(actions.is_empty());
+    assert_eq!(started(&ready(&mut p, secs(1), 0)), [1]);
+    ready(&mut p, secs(1), 1);
+    assert!(exits(&mut p, secs(1), 1, 0).contains(&Action::ReadRole));
+}
+
+#[test]
+fn a_failed_join_reads_no_role_and_starts_nothing_after_it() {
+    let mut p = first_boot();
+    p.start(T0);
+    ready(&mut p, T0, 0);
+    ready(&mut p, T0, 1);
+    // Exit 78 is the join's permanent failure.
+    let actions = exits(&mut p, T0, 1, 78);
+    assert!(!actions.contains(&Action::ReadRole));
+    assert!(started(&actions).is_empty());
+}
+
+#[test]
+fn a_missing_role_at_boot_is_reported_first() {
+    let mut p = Phases::new(machine().specs, 0).with_role(Role::Missing("role file too large"));
+    let actions = p.start(T0);
+    assert_eq!(
+        actions.first(),
+        Some(&Action::NoRole("role file too large"))
+    );
+    assert_eq!(started(&actions), [0]);
+}
+
+#[test]
+fn a_stop_while_waiting_for_the_role_stops_what_runs() {
+    let mut p = first_boot();
+    through_the_join(&mut p);
+    let actions = p.handle(secs(1), Event::Stop);
+    assert_eq!(termed(&actions), [0]);
+    // A late answer starts nothing.
+    let actions = p.handle(secs(2), Event::Role(Ok(config::Role::Core)));
+    assert!(started(&actions).is_empty());
 }

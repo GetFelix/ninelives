@@ -983,6 +983,13 @@ fn core_dumps_stay_off_and_memory_limits_are_ordered() {
     );
     refused(
         &with(
+            "rlimits = { nofile = 65536 }",
+            "rlimits = { nofile = 1048577 }",
+        ),
+        "`rlimits.nofile` must be at most 1048576",
+    );
+    refused(
+        &with(
             "memory_low = \"0\", memory_max = \"2G\"",
             "memory_low = \"4G\", memory_max = \"2G\"",
         ),

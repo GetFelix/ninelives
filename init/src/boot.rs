@@ -7,7 +7,9 @@ use std::os::fd::OwnedFd;
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, read};
 use rustix::mount::{MountFlags, mount, mount_bind, mount_remount};
-use rustix::system::{RebootCommand, reboot};
+use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use rustix::system::{RebootCommand, reboot, sethostname};
 
 use crate::boot_plan::{self, BootOps};
 use crate::config;
@@ -110,6 +112,42 @@ impl BootOps for Linux {
 
     fn ctrl_alt_del_off(&mut self) -> Result<(), i32> {
         reboot(RebootCommand::CadOff).map_err(|e| e.raw_os_error())
+    }
+
+    fn set_hostname(&mut self, name: &str) -> Result<(), i32> {
+        sethostname(name.as_bytes()).map_err(|e| e.raw_os_error())
+    }
+
+    fn loopback_up(&mut self) -> Result<(), i32> {
+        let sock = socket_with(
+            AddressFamily::INET,
+            SocketType::DGRAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .map_err(|e| e.raw_os_error())?;
+        sys::loopback_up(&sock).map_err(|e| e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()))
+    }
+
+    fn no_core_dumps(&mut self) -> Result<(), i32> {
+        let zero = Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        };
+        setrlimit(Resource::Core, zero).map_err(|e| e.raw_os_error())
+    }
+
+    fn raise_nofile(&mut self, max: u64) -> Result<(), i32> {
+        let now = getrlimit(Resource::Nofile);
+        // `None` is unlimited, which is already enough.
+        if now.maximum.is_none_or(|m| m >= max) {
+            return Ok(());
+        }
+        let raised = Rlimit {
+            current: now.current,
+            maximum: Some(max),
+        };
+        setrlimit(Resource::Nofile, raised).map_err(|e| e.raw_os_error())
     }
 
     fn open_power_buttons(&mut self) -> Result<usize, i32> {

@@ -1,5 +1,5 @@
 //! The order of the boot steps this slice performs and what a failure stops
-//! (init.md, "Boot, as root", steps 1 to 3 and 7). `boot` supplies the system
+//! (init.md, "Boot, as root", steps 1 to 3, 7 and 8). `boot` supplies the system
 //! calls; the order and the fail-closed rules live here so they are tested.
 
 use crate::config::{self, Config};
@@ -17,6 +17,13 @@ pub(crate) trait BootOps {
     fn read_boot_id(&mut self);
     fn lock_proc_sys(&mut self) -> Result<(), i32>;
     fn ctrl_alt_del_off(&mut self) -> Result<(), i32>;
+    fn set_hostname(&mut self, name: &str) -> Result<(), i32>;
+    fn loopback_up(&mut self) -> Result<(), i32>;
+    /// Soft and hard `RLIMIT_CORE` to 0.
+    fn no_core_dumps(&mut self) -> Result<(), i32>;
+    /// Raises the hard `RLIMIT_NOFILE` to at least `max`, never lowering it
+    /// or the soft limit.
+    fn raise_nofile(&mut self, max: u64) -> Result<(), i32>;
     /// Opens each input device that reports `KEY_POWER`, up to
     /// `power::MAX_DEVICES`, and keeps them for the loop. Returns how many.
     fn open_power_buttons(&mut self) -> Result<usize, i32>;
@@ -79,9 +86,29 @@ pub(crate) fn run(ops: &mut impl BootOps) -> (Option<&'static Config>, Option<Fa
     // TODO(#48): steps 4 to 6: the data partition (#4), the directories and
     // the cgroup tree.
 
-    // Step 7, the part this slice needs. /proc/sys is locked whenever /proc
-    // is mounted, whatever failed after it: the lockdown is what keeps every
-    // later process from changing a sysctl (I19).
+    // Step 7, with the config: the host name and loopback, before anything
+    // that could use either. Nothing after the drop can change them.
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        // A wrong host name changes only what the logs show; the machine's
+        // identity is FELIXD_NODE_ID. So it is recorded and boot goes on.
+        if let Err(errno) = ops.set_hostname(&c.machine.hostname) {
+            ops.record(&booting("host name", errno));
+        }
+        // The services talk to each other over loopback, so a machine
+        // without it would start them only to fail them one by one.
+        if let Err(errno) = ops.loopback_up() {
+            emergency = Some(Failure {
+                step: "loopback up",
+                errno,
+            });
+        }
+    }
+
+    // The rest of step 7. /proc/sys is locked whenever /proc is mounted,
+    // whatever failed after it: the lockdown is what keeps every later
+    // process from changing a sysctl (I19).
     if proc_mounted && let Err(errno) = ops.lock_proc_sys() {
         let failure = Failure {
             step: "remount /proc/sys",
@@ -95,11 +122,22 @@ pub(crate) fn run(ops: &mut impl BootOps) -> (Option<&'static Config>, Option<Fa
     // Without this Ctrl-Alt-Del reboots at once, with no sync. Losing it
     // costs only that, so it is recorded and boot goes on.
     if let Err(errno) = ops.ctrl_alt_del_off() {
-        ops.record(&Record {
-            step: Some("ctrl-alt-del off"),
-            error: Some(errno),
-            ..Record::new(MachineState::Booting)
-        });
+        ops.record(&booting("ctrl-alt-del off", errno));
+    }
+    // Hard limits only root can raise, set before the launchers are forked
+    // so every service inherits them. The kernel is built without core
+    // dumps, so a failed core limit loses nothing yet; it is recorded and
+    // boot goes on, in an emergency too.
+    if let Err(errno) = ops.no_core_dumps() {
+        ops.record(&booting("core limit", errno));
+    }
+    // Without a high enough `nofile` only the services that ask for more
+    // fail, each at its own start, so this is recorded too.
+    if emergency.is_none()
+        && let Some(max) = config.and_then(nofile)
+        && let Err(errno) = ops.raise_nofile(max)
+    {
+        ops.record(&booting("nofile limit", errno));
     }
     // Step 8, the power button (#86). Without it every platform stop is a
     // power cut, which loses less than refusing to boot would, so a failure
@@ -119,11 +157,31 @@ pub(crate) fn run(ops: &mut impl BootOps) -> (Option<&'static Config>, Option<Fa
             ..Record::new(MachineState::Booting)
         });
     }
-    // TODO(#48): the rest of step 7 (host name, loopback, rlimits), the rest
-    // of step 8 (watchdog, /dev/kmsg reader) and steps 9 and 10.
+    // TODO(#48): the rest of step 8 (watchdog, /dev/kmsg reader) and steps 9
+    // and 10.
     // Step 11, the privilege drop, is `privilege::drop_root`, which `boot::run`
     // calls next.
     (config, emergency)
+}
+
+/// The largest `rlimits.nofile` any service asks for, if any does. PID 1
+/// raises its own hard limit to it because a launcher, at its service's
+/// uid, cannot raise a hard limit, and every service is started from one.
+fn nofile(config: &Config) -> Option<u64> {
+    config
+        .services
+        .iter()
+        .filter_map(|s| s.rlimits.get("nofile").copied())
+        .max()
+}
+
+/// A step that failed without stopping boot.
+fn booting(step: &'static str, errno: i32) -> Record {
+    Record {
+        step: Some(step),
+        error: Some(errno),
+        ..Record::new(MachineState::Booting)
+    }
 }
 
 /// Step 2. A config that fails a check is recorded with its first problem,

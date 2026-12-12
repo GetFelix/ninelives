@@ -264,7 +264,8 @@ most 64 KiB; phases 0 to 9; every `once` service has a `run_timeout_s` and
 no long-running one does; at most one `first_boot` service, which runs on
 every role; every path is absolute with no empty, `.` or `..` component;
 Landlock devices are under `/dev`; `rlimits` names only `nofile`, `nproc`,
-`memlock`, `core`, `stack` and `fsize`, and `core` is 0; a `state_dir` comes
+`memlock`, `core`, `stack` and `fsize`, `core` is 0, and `nofile` is at
+most 1048576, the kernel's default `fs.nr_open`, which the image keeps; a `state_dir` comes
 with a `quota`, is used by one service, and is not `init`, `join`,
 `credentials` or `trust`; uids and gids are at most 65533; `memory_min`,
 `memory_low` and `memory_max` are in that order; `env` refuses glibc's
@@ -377,6 +378,13 @@ and reads only the kernel, the read-only root and directory entries on
    The remount needs `CAP_SYS_ADMIN`, which PID 1 still holds because the
    drop is step 11. There is no `core_pattern` to set: the kernel is built without core dumps
    ([kernel.md](https://github.com/GetFelix/ninelives/blob/docs/kernel-config/docs/components/kernel.md#core-dumps)).
+   Of these, only loopback failing is `emergency`, since the services talk
+   to each other over it. A host name that cannot be set changes only what
+   the logs show, Ctrl-Alt-Del left on costs only a sync, a core limit that
+   cannot be set loses nothing on a kernel without core dumps, and without
+   the higher `nofile` only the services that ask for it fail, each at its
+   own start; each is recorded with its errno and boot goes on. The
+   `nofile` limit is only ever raised: PID 1 needs its own descriptors too.
 8. Open, close-on-exec: the console, `/dev/kmsg` write-only (the fallback
    when the console fails; only root can open it for writing, so it cannot
    be opened after the drop), `/dev/kmsg` again read-only and non-blocking

@@ -1,6 +1,7 @@
 //! Every `unsafe` in the init lives here ([0005]): the C entry point, the
-//! signal calls and the id calls rustix does not wrap (`getresuid`,
-//! `getresgid`, `setfsuid`, `setfsgid`). Each item is a safe wrapper, and
+//! signal calls, the id calls rustix does not wrap (`getresuid`,
+//! `getresgid`, `setfsuid`, `setfsgid`), and the interface flags rustix does
+//! not wrap either. Each item is a safe wrapper, and
 //! nothing outside this module calls libc.
 //!
 //! [0005]: ../../docs/decisions/0005-rust-and-unsafe.md
@@ -172,3 +173,33 @@ pub(crate) fn fsgid() -> u32 {
     let prev = unsafe { libc::setfsgid(libc::gid_t::MAX) };
     prev.cast_unsigned()
 }
+
+/// Sets `IFF_UP` on the loopback interface, through `sock`, any socket in
+/// the init's network namespace. Read first so no other flag changes.
+pub(crate) fn loopback_up(sock: impl AsFd) -> io::Result<()> {
+    // SAFETY: `ifreq` is a name array and a union of plain integers and
+    // structs of integers, for all of which zero is a valid value.
+    let mut req: libc::ifreq = unsafe { MaybeUninit::zeroed().assume_init() };
+    for (dst, src) in req.ifr_name.iter_mut().zip(b"lo") {
+        *dst = libc::c_char::from_ne_bytes([*src]);
+    }
+    let fd = sock.as_fd().as_raw_fd();
+    // SAFETY: SIOCGIFFLAGS reads the NUL-terminated name (the array is
+    // zeroed past "lo") and writes `ifru_flags` within `req`, which is a
+    // whole, writable `struct ifreq`. The descriptor is borrowed.
+    if unsafe { libc::ioctl(fd, libc::SIOCGIFFLAGS as libc::Ioctl, &raw mut req) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel has just written `ifru_flags`, the union's active
+    // member for these two requests.
+    let flags = unsafe { req.ifr_ifru.ifru_flags };
+    // IFF_UP is 1, which fits a short.
+    req.ifr_ifru.ifru_flags = flags | 1;
+    // SAFETY: as above; SIOCSIFFLAGS only reads `req`.
+    if unsafe { libc::ioctl(fd, libc::SIOCSIFFLAGS as libc::Ioctl, &raw mut req) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+const _: () = assert!(libc::IFF_UP == 1);

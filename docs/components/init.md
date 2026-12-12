@@ -732,6 +732,11 @@ including any the service forked.
     └── felixd/
 ```
 
+A service's group comes from its name: `felix-<x>` is `felix/<x>`,
+`felixd` is `felixd/`, and every other service is under `system/`. The
+reserved names keep these apart. `system/` and `felix/` exist only when a
+service is in them.
+
 Each service group `<service>/` has two leaves, `launcher/` and `run/`, and
 `memory pids` in its `cgroup.subtree_control`, which forbids processes in
 `<service>/` itself. The limits sit on `<service>/`, so they cover the
@@ -758,7 +763,8 @@ that move needs. Landlock does, because no service's ruleset includes
 `/sys/fs/cgroup`.
 
 A child's `memory.min` and `memory.low` protect only as much as every
-ancestor's do, so `ninelives/` and `felix/` get the sums of their children.
+ancestor's do, so `ninelives/`, `system/` and `felix/` get the sums of their
+children (a child with `max` makes the sum `max`).
 Felix gets the reservation (`memory.min`, a high `cpu.weight`); that is
 what N4 measures, and the numbers come from that measurement (N3), not from
 this page. The image build checks that the sum of every `memory.max` leaves

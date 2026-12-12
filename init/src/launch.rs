@@ -12,6 +12,11 @@
 //! | `go` | none |
 //! | `ready` | none; the child's pidfd travels as `SCM_RIGHTS` |
 //! | `setup_failed` | step (`u8`), errno (`i32`) |
+//! | `up` | none; generation 0 |
+//! | `up_failed` | step (`u8`, an index into `launcher::FAILURES`), errno (`i32`); generation 0 |
+//!
+//! A launcher sends `up` or `up_failed` once, as its first message, before
+//! it waits for `start`.
 //!
 //! Neither side trusts the other. The launcher runs at its service's uid,
 //! so PID 1 refuses anything but the exact layouts. The launcher refuses a
@@ -19,10 +24,12 @@
 //! values a join could not have written, so a compromised PID 1 can choose
 //! no more than the join could.
 //!
-//! Only `start_max_len` is used outside tests until the launchers are
-//! forked (#48).
+//! Only `start_max_len` and the `up` messages are used outside tests until
+//! the launchers start services (#48).
 
 #![cfg_attr(not(test), allow(dead_code))]
+
+use crate::launcher;
 
 /// The largest datagram either side sends or accepts.
 pub(crate) const MAX_DATAGRAM: usize = 8 * 1024;
@@ -34,10 +41,14 @@ const START: u8 = 1;
 const GO: u8 = 2;
 const READY: u8 = 3;
 const SETUP_FAILED: u8 = 4;
+const UP: u8 = 5;
+const UP_FAILED: u8 = 6;
 
 /// The type byte and the generation.
 const HEADER: usize = 9;
 const SETUP_FAILED_LEN: usize = HEADER + 1 + 4;
+
+const UP_FAILED_LEN: usize = HEADER + 1 + 4;
 
 /// The largest errno the kernel returns (`MAX_ERRNO`).
 const MAX_ERRNO: i32 = 4095;
@@ -76,6 +87,14 @@ impl Reply {
             Reply::Ready { generation } | Reply::SetupFailed { generation, .. } => generation,
         }
     }
+}
+
+/// A launcher's first message: its drop worked and the kernel confirmed it,
+/// or the step it stopped at, one of `launcher::FAILURES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Up {
+    Up,
+    Failed { step: &'static str, errno: i32 },
 }
 
 /// Where a start failed, for `setup_failed` and the service's record. The
@@ -237,6 +256,48 @@ pub(crate) fn encode_reply(reply: Reply) -> Vec<u8> {
             out.extend_from_slice(&errno.to_le_bytes());
             out
         }
+    }
+}
+
+/// `up` or `up_failed`. A step with no code goes as one PID 1 refuses, so
+/// the failure is still reported, as a broken launcher.
+pub(crate) fn encode_up(up: Up) -> Vec<u8> {
+    match up {
+        Up::Up => header(UP, 0),
+        Up::Failed { step, errno } => {
+            let mut out = header(UP_FAILED, 0);
+            out.push(launcher::failure_code(step).unwrap_or(u8::MAX));
+            out.extend_from_slice(&errno.to_le_bytes());
+            out
+        }
+    }
+}
+
+/// A launcher's first message, as PID 1 reads it. The step comes back as
+/// PID 1's own copy of the name.
+pub(crate) fn decode_up(bytes: &[u8]) -> Result<Up, Bad> {
+    let (kind, generation, body) = split_header(bytes)?;
+    if !matches!(kind, UP | UP_FAILED) {
+        return Err(Bad::UnknownType);
+    }
+    if generation != 0 {
+        return Err(Bad::Generation);
+    }
+    match kind {
+        UP if body.is_empty() => Ok(Up::Up),
+        UP_FAILED if bytes.len() == UP_FAILED_LEN => {
+            let (&code, errno) = body.split_first().ok_or(Bad::Length)?;
+            let step = launcher::FAILURES
+                .get(usize::from(code))
+                .copied()
+                .ok_or(Bad::UnknownStep)?;
+            let errno = i32::from_le_bytes(errno.try_into().map_err(|_| Bad::Length)?);
+            if !(0..=MAX_ERRNO).contains(&errno) {
+                return Err(Bad::Errno);
+            }
+            Ok(Up::Failed { step, errno })
+        }
+        _ => Err(Bad::Length),
     }
 }
 

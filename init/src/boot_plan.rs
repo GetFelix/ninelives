@@ -1,9 +1,9 @@
 //! The order of the boot steps this slice performs and what a failure stops
-//! (init.md, "Boot, as root", steps 1 to 4 and 6 to 8). `boot` supplies the system
+//! (init.md, "Boot, as root", steps 1 to 4 and 6 to 9). `boot` supplies the system
 //! calls; the order and the fail-closed rules live here so they are tested.
 
 use crate::cgroups;
-use crate::config::{self, Config, Machine};
+use crate::config::{self, Config, Machine, Service};
 use crate::machine::{Failure, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::record::{MachineState, Record};
@@ -32,6 +32,11 @@ pub(crate) trait BootOps {
     /// Opens each input device that reports `KEY_POWER`, up to
     /// `power::MAX_DEVICES`, and keeps them for the loop. Returns how many.
     fn open_power_buttons(&mut self) -> Result<usize, i32>;
+    /// Step 9 for one service: forks its launcher, which moves into
+    /// `<service>/launcher` and drops to the service's ids, and waits for
+    /// its first message. The failure is the launcher's own step, or why
+    /// PID 1 could not fork it or hear from it.
+    fn launcher(&mut self, service: &'static Service) -> Result<(), Failure>;
     fn record(&mut self, record: &Record);
 }
 
@@ -204,8 +209,27 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             ..Record::new(MachineState::Booting)
         });
     }
-    // TODO(#48): the rest of step 8 (watchdog, /dev/kmsg reader) and steps 9
-    // and 10.
+    // TODO(#48): the rest of step 8 (watchdog, /dev/kmsg reader).
+    // Step 9, one launcher per service, whatever the role, as with the
+    // groups: on a first boot the role is not known yet. A launcher that
+    // fails is recorded and boot goes on. It has exited, so nothing runs
+    // under its service's ids, and only that service is lost: when it next
+    // needs a start it has no launcher (init.md, "Launchers").
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        for s in &c.services {
+            let result = ops.launcher(s);
+            ops.record(&Record {
+                service: Some(s.name.as_str()),
+                step: Some(result.err().map_or("launcher", |f| f.step)),
+                result: result.is_ok().then_some("up"),
+                error: result.err().map(|f| f.errno),
+                ..Record::new(MachineState::Booting)
+            });
+        }
+    }
+    // TODO(#48): step 10, phase 0, once a launcher can start its service.
     // Step 11, the privilege drop, is `privilege::drop_root`, which `boot::run`
     // calls next.
     Planned {

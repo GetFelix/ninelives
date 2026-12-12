@@ -1,7 +1,7 @@
 //! A service's launcher before it waits for its first `start` (init.md,
 //! "Launchers", steps 1 to 10): the order of its steps, the ids and
 //! capabilities it ends with, and what the kernel must show afterwards. Pure;
-//! the fork and the system calls come later (#48).
+//! `linux` makes the system calls.
 //!
 //! PID 1 forks one launcher per service, as root, before its own drop. Each
 //! launcher then drops to its service's uid and gid at once, keeping only the
@@ -183,11 +183,55 @@ pub(crate) trait LauncherOps {
     fn read_back(&mut self) -> Result<State, i32>;
 }
 
-/// Runs the launcher's steps up to its wait for `start`. The first failing
-/// step, or a drop the kernel does not confirm, stops it: a launcher that
-/// is not exactly its service's uid with exactly its capabilities must
-/// start nothing.
-pub(crate) fn set_up(ops: &mut impl LauncherOps, ids: Ids) -> Result<State, Failure> {
+/// Every step name [`ids`] and [`set_up`] can fail with, and the launcher's
+/// own move into its group, which comes before them. A launcher reports a
+/// failure to PID 1 as its index here, one byte, and PID 1 takes the name
+/// from the same list, so nothing the launcher sends becomes text PID 1
+/// records.
+pub(crate) const FAILURES: [&str; 29] = [
+    "launcher: uid or gid 0",
+    "launcher: unknown capability",
+    "launcher: cgroup",
+    "launcher: close_range",
+    "launcher: open",
+    "launcher: oom_score_adj",
+    "launcher: securebits",
+    "launcher: bounding set",
+    "launcher: setgroups",
+    "launcher: setresgid",
+    "launcher: setresuid",
+    "launcher: capset",
+    "launcher: dumpable",
+    "launcher: no_new_privs",
+    "launcher: read back",
+    "launcher: verify uid",
+    "launcher: verify gid",
+    "launcher: verify fsuid",
+    "launcher: verify groups",
+    "launcher: verify permitted",
+    "launcher: verify inheritable",
+    "launcher: verify effective",
+    "launcher: verify ambient",
+    "launcher: verify bounding",
+    "launcher: verify securebits",
+    "launcher: verify no_new_privs",
+    "launcher: verify dumpable",
+    "launcher: build sandbox",
+    "launcher: own sandbox",
+];
+
+/// The index of `step` in [`FAILURES`].
+pub(crate) fn failure_code(step: &str) -> Option<u8> {
+    FAILURES
+        .iter()
+        .position(|known| *known == step)
+        .and_then(|i| u8::try_from(i).ok())
+}
+
+/// The drop, up to the kernel's confirmation: everything a launcher does
+/// before its sandbox. The first failing step, or a state the kernel does
+/// not confirm, stops it.
+pub(crate) fn drop_privilege(ops: &mut impl LauncherOps, ids: Ids) -> Result<State, Failure> {
     for step in DROP {
         ops.apply(step, ids).map_err(|errno| Failure {
             step: step.name(),
@@ -200,6 +244,15 @@ pub(crate) fn set_up(ops: &mut impl LauncherOps, ids: Ids) -> Result<State, Fail
     })?;
     // EPERM: the kernel disagrees with what was asked for.
     check(ids, &state).map_err(|step| Failure { step, errno: 1 })?;
+    Ok(state)
+}
+
+/// Runs the launcher's steps up to its wait for `start`. The first failing
+/// step, or a drop the kernel does not confirm, stops it: a launcher that
+/// is not exactly its service's uid with exactly its capabilities must
+/// start nothing.
+pub(crate) fn set_up(ops: &mut impl LauncherOps, ids: Ids) -> Result<State, Failure> {
+    let state = drop_privilege(ops, ids)?;
     for step in SANDBOX {
         ops.apply(step, ids).map_err(|errno| Failure {
             step: step.name(),
@@ -208,6 +261,9 @@ pub(crate) fn set_up(ops: &mut impl LauncherOps, ids: Ids) -> Result<State, Fail
     }
     Ok(state)
 }
+
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) mod linux;
 
 #[cfg(test)]
 mod tests;

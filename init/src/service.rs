@@ -42,6 +42,20 @@ pub(crate) enum Step {
     Other,
 }
 
+impl Step {
+    /// The step as the service's record names it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Step::Clone => "clone",
+            Step::Ambient => "ambient capabilities",
+            Step::Landlock => "landlock",
+            Step::Seccomp => "seccomp",
+            Step::Execve => "execve",
+            Step::Other => "setup",
+        }
+    }
+}
+
 /// How a service's main process ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Exit {

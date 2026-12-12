@@ -265,3 +265,28 @@ fn a_record_after_a_short_write_starts_on_its_own_line() {
     emit(&mut sink, Some(usize::MAX), &mut out);
     assert!(out.starts_with(b"ninelives-init {"));
 }
+
+#[test]
+fn service_fields_follow_the_machine() {
+    let record = Record {
+        service: Some("felix-broker"),
+        state: Some("exited"),
+        signal: Some(9),
+        code: Some(-3),
+        delay: Some(Duration::from_millis(1500)),
+        ..Record::new(MachineState::Degraded)
+    };
+    assert_eq!(
+        line(&header(0), &record),
+        "ninelives-init {\"v\":1,\"boot\":\"0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10\",\
+         \"mono_ms\":1234,\"wall_ms\":1763500000000,\"machine\":\"degraded\",\
+         \"service\":\"felix-broker\",\"state\":\"exited\",\"signal\":9,\"code\":-3,\
+         \"delay_ms\":1500}\n"
+    );
+    // A name from the config is escaped like any other string.
+    let record = Record {
+        service: Some("a\"\u{1b}"),
+        ..Record::new(MachineState::Up)
+    };
+    assert!(line(&header(0), &record).contains("\"service\":\"a\\\"\\u001b\""));
+}

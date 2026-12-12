@@ -974,8 +974,13 @@ Each console line is `ninelives-init `, then one JSON object on one line,
 ASCII only (any other byte is escaped). Its fields come in a fixed order:
 `v` (the format version, 1), `boot` (the kernel's boot id, `null` until
 `/proc` is mounted), `mono_ms`, `wall_ms`, `machine`, then whichever of
-`signal`, `action`, `step`, `result`, `error`, `orphans_reaped` and
-`dropped` apply. The panic hook's line carries only `v`, `mono_ms` and
+`service`, `state`, `signal`, `action`, `step`, `result`, `error`, `code`,
+`delay_ms`, `orphans_reaped` and `dropped` apply. A service's record names
+the service as `init.toml` does and gives its state; an exit carries `code`
+or `signal`, a setup failure its `step` and `error`, a backoff `delay_ms`,
+and an end with neither a `result` (`exited before ready`,
+`start bound passed`, `run timeout passed`, `launcher lost`). New fields
+leave the format version at 1, since none changes the meaning of another. The panic hook's line carries only `v`, `mono_ms` and
 `panic`. The ready line is the first that starts with
 `ninelives-init {` and contains `"machine":"up"`:
 

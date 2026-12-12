@@ -18,6 +18,8 @@ use crate::service::{self, Service, latest_starts};
 /// this is the first boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Spec {
+    /// Its name in `init.toml`. The config lives as long as the boot.
+    pub(crate) name: &'static str,
     pub(crate) phase: u8,
     pub(crate) kind: Kind,
     pub(crate) stop_timeout_s: u32,
@@ -105,6 +107,11 @@ impl Phases {
     }
 
     /// When the loop must wake up even if nothing happens.
+    /// The name of the service at this index of the specs.
+    pub(crate) fn name(&self, index: usize) -> &'static str {
+        self.specs.get(index).map_or("?", |s| s.name)
+    }
+
     pub(crate) fn next_deadline(&self) -> Option<Duration> {
         let services = self.services.iter().filter_map(Service::next_deadline);
         let latest = self

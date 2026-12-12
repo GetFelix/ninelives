@@ -1,7 +1,8 @@
 //! Every `unsafe` in the init lives here ([0005]): the C entry point, the
 //! signal calls, the id calls rustix does not wrap (`getresuid`,
-//! `getresgid`, `setfsuid`, `setfsgid`), and the interface flags rustix does
-//! not wrap either. Each item is a safe wrapper, and
+//! `getresgid`, `setfsuid`, `setfsgid`), the interface flags rustix does
+//! not wrap either, and the launchers' `fork`, `close_range` and `_exit`.
+//! Each item is a safe wrapper, and
 //! nothing outside this module calls libc.
 //!
 //! [0005]: ../../docs/decisions/0005-rust-and-unsafe.md
@@ -203,3 +204,47 @@ pub(crate) fn loopback_up(sock: impl AsFd) -> io::Result<()> {
 }
 
 const _: () = assert!(libc::IFF_UP == 1);
+
+/// What [`fork`] returned, in each process.
+pub(crate) enum Forked {
+    /// In the new process.
+    Child,
+    /// In the caller, with the child's pid.
+    Parent(i32),
+}
+
+/// `fork(2)`. Only while the process has one thread: the child is a copy of
+/// the calling thread alone, so a lock another thread held would stay held
+/// in it for good. Boot step 9, the one caller, runs before the worker
+/// thread starts.
+pub(crate) fn fork() -> io::Result<Forked> {
+    // SAFETY: fork touches no memory of ours. The child runs only code that
+    // the caller's single thread could have run, and glibc's fork resets its
+    // own state (the cached thread id, its locks) for the child.
+    let pid = unsafe { libc::fork() };
+    match pid {
+        -1 => Err(io::Error::last_os_error()),
+        0 => Ok(Forked::Child),
+        pid => Ok(Forked::Parent(pid)),
+    }
+}
+
+/// Closes every fd from `first` to `last`, both included.
+pub(crate) fn close_range(first: u32, last: u32) -> io::Result<()> {
+    // SAFETY: close_range takes no pointers. Closing fds an `OwnedFd` still
+    // names is the caller's to avoid: the one caller, a launcher, never
+    // returns to the code that owns them and never drops them.
+    if unsafe { libc::close_range(first, last, 0) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Ends the process at once, without running anything registered with
+/// `atexit` or flushing what the parent's copy of the program buffered.
+/// For a forked launcher, which must never return into PID 1's code.
+pub(crate) fn exit_now(code: i32) -> ! {
+    // SAFETY: _exit takes no pointers and does not return.
+    unsafe { libc::_exit(code) }
+}

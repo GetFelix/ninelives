@@ -9,6 +9,7 @@ import os
 import pathlib
 import posixpath
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,42 @@ def sha256_file(path: pathlib.Path) -> str:
         while chunk := f.read(1 << 20):
             h.update(chunk)
     return h.hexdigest()
+
+
+# The boot splash (docs/components/image.md, "The boot splash"). The stub
+# draws it centred and unscaled, and draws nothing if it is larger than the
+# display mode, so it must fit the smallest mode firmware offers.
+SPLASH_META = ROOT / "boot" / "splash.toml"
+SPLASH_MAX = (640, 480)
+
+
+def read_splash() -> tuple[pathlib.Path, bytes, dict]:
+    """boot/splash.bmp, its bytes and boot/splash.toml."""
+    meta = load_toml(SPLASH_META)
+    path = ROOT / meta["file"]
+    return path, path.read_bytes(), meta
+
+
+def splash_problems(data: bytes, meta: dict) -> list[str]:
+    """Why these bytes are not the recorded splash, or not a BMP the stub
+    draws exactly: 24 bits, uncompressed, bottom-up, no palette or extras."""
+    out = []
+    if hashlib.sha256(data).hexdigest() != meta["sha256"]:
+        out.append(f"splash: SHA-256 is not the one in {SPLASH_META.relative_to(ROOT)}")
+    if len(data) < 54 or data[:2] != b"BM":
+        return out + ["splash: not a BMP file"]
+    size, _, _, offbits = struct.unpack_from("<IHHI", data, 2)
+    hsize, w, h, planes, bpp, comp, isize, _, _, used, important = struct.unpack_from("<IiiHHIIiiII", data, 14)
+    stride = (w * 3 + 3) & ~3 if w > 0 else 0
+    if (hsize, planes, bpp, comp, used, important, offbits) != (40, 1, 24, 0, 0, 0, 54):
+        out.append("splash: not a plain 24-bit uncompressed BMP with a BITMAPINFOHEADER")
+    if (w, h) != (meta["width"], meta["height"]):
+        out.append(f"splash: {w} x {h} pixels, not the recorded {meta['width']} x {meta['height']}")
+    if not (0 < w <= SPLASH_MAX[0] and 0 < h <= SPLASH_MAX[1]):
+        out.append(f"splash: {w} x {h} does not fit a {SPLASH_MAX[0]} x {SPLASH_MAX[1]} display, where the stub would draw nothing")
+    if size != len(data) or isize != stride * abs(h) or len(data) != 54 + stride * abs(h):
+        out.append("splash: the BMP's sizes do not match its length")
+    return out
 
 
 def download(url: str, dest: pathlib.Path, attempts: int = 5) -> None:

@@ -13,7 +13,9 @@
 # prepare needs the network. run writes serial-<case>.log and boot-<case>.txt
 # into --out and exits non-zero
 # if the boot did not end as expected. all runs the clean boot, both
-# corrupted ones and the power-button boot, and reports every outcome.
+# corrupted ones and the power-button boot, and on x86_64 one boot with a
+# display that takes a screendump of the boot splash (splash-screendump.png in
+# --out), and reports every outcome.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -108,11 +110,12 @@ SRC
   return 0
 }
 
-run_case() { # run_case NAME [root|hash|powerdown]
+run_case() { # run_case NAME [root|hash|powerdown|splash]
   local name=$1 args=()
   case ${2:-} in
     "") ;;
     powerdown) args=(--powerdown) ;;
+    splash) args=(--splash "$out/splash-screendump.png") ;;
     root|hash) args=(--corrupt "$2") ;;
     *) echo "run_case: unknown case $2" >&2; return 2 ;;
   esac
@@ -143,6 +146,11 @@ case $cmd in
     run_case corrupt-root root || status=1
     run_case corrupt-hash hash || status=1
     run_case powerdown powerdown || status=1
+    # qemu's display device and OVMF's GOP driver are x86_64 here; the stub's
+    # splash code is the same on aarch64.
+    if [[ $NL_ARCH == x86_64 ]]; then
+      run_case splash splash || status=1
+    fi
     exit $status
     ;;
   *) echo "usage: boot-run.sh prepare|run|all --work DIR ..." >&2; exit 2 ;;

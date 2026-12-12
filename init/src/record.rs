@@ -162,6 +162,12 @@ impl Sink {
         self.boot = boot;
     }
 
+    /// Another write to the console (the banner) stopped mid-line, so the
+    /// next record starts with a newline.
+    pub(crate) fn mark_torn(&mut self) {
+        self.torn = true;
+    }
+
     /// Encodes `record` and hands it to `write`, one non-blocking write that
     /// returns how much it wrote, or `None` on an error. A record that does
     /// not go out whole is dropped and counted (I16), and the next one says

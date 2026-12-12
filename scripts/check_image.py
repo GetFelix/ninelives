@@ -491,13 +491,14 @@ def pe_sections(data: bytes) -> dict[str, bytes]:
     return out
 
 
-UKI_REQUIRED = {".linux", ".cmdline", ".osrel", ".sbat"}
+UKI_REQUIRED = {".linux", ".cmdline", ".osrel", ".sbat", ".splash"}
 # What the systemd stub itself carries, plus .uname which ukify adds from --uname.
 UKI_STUB = {".text", ".data", ".rdata", ".rodata", ".reloc", ".pdata", ".sdmagic", ".uname"}
 
 
-def check_uki_sections(sections: dict[str, bytes], kernel_sha256: str):
-    """Exactly the sections the build puts in, and the kernel is the one the kernel job built."""
+def check_uki_sections(sections: dict[str, bytes], kernel_sha256: str, splash: bytes):
+    """Exactly the sections the build puts in, the kernel is the one the kernel job built,
+    and the splash is boot/splash.bmp byte for byte."""
     import hashlib
 
     out = []
@@ -507,6 +508,8 @@ def check_uki_sections(sections: dict[str, bytes], kernel_sha256: str):
         out.append(f"UKI: unexpected section {name} (no initrd, microcode, devicetree or profile is allowed)")
     if ".linux" in sections and hashlib.sha256(sections[".linux"]).hexdigest() != kernel_sha256:
         out.append("UKI: .linux is not the kernel artifact of this run")
+    if ".splash" in sections and sections[".splash"] != splash:
+        out.append("UKI: .splash is not boot/splash.bmp")
     return out
 
 
@@ -580,7 +583,9 @@ def main() -> int:
             print(e, file=sys.stderr)
             print("1 violations")
             return 1
-        errors += check_uki_sections(sections, ic.sha256_file(args.kernel / target["kernel_file"]))
+        _, splash, splash_meta = ic.read_splash()
+        errors += ic.splash_problems(splash, splash_meta)
+        errors += check_uki_sections(sections, ic.sha256_file(args.kernel / target["kernel_file"]), splash)
         line = sections[".cmdline"].rstrip(b"\0").decode("ascii")
         dm = dm_create(line)
         sizes = dm["sectors"] * 512

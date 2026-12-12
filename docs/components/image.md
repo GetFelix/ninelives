@@ -133,9 +133,21 @@ otherwise (900 s). The `.raw` is the virtio disk.
   its final `reboot` record with `poweroff`, and qemu must exit within 90 s
   (the init's sync bound is 30 s). The `stopping` records after the press are
   expected; any other state after `up` still fails the case.
+- **Splash** (x86_64). A fifth boot gives the machine a VGA display
+  (`-device VGA`, still `-display none`), so the firmware has a graphics
+  output for the stub. After the ready line it takes a QMP `screendump`. The
+  case passes only if the screen is `boot/splash.bmp` pixel for pixel,
+  centred the way the stub centres it, with every other pixel black, and the
+  boot passes as a clean one. The kernel never draws on the display, so the
+  dump after the ready line shows what the stub drew. The dump is converted
+  to `splash-screendump.png` and uploaded as `boot-splash-screendump`.
+  aarch64 runs the same stub code but boots without a display here.
+- **Banner.** Every boot that reaches the init must show the init's banner
+  line (`ninelives  <variant> <build>  linux <release>  <arch>`) exactly once,
+  before its first record ([init design](init.md#console-banner)).
 
 The serial logs and the verdicts are uploaded as `boot-serial-logs` on every
-outcome. `tools/boot.sh` runs the same four boots on a Linux host with docker
+outcome. `tools/boot.sh` runs the same boots on a Linux host with docker
 or podman. qemu and the firmware are the `boot` set of `images/debian.lock`:
 fetched, hash-checked and installed by the same mechanism as the build tools,
 never from the runner's apt. The firmware is Debian's `ovmf`, the 4 MiB
@@ -231,8 +243,8 @@ provides the partition.
 
 The UKI holds the kernel (built with `CONFIG_EFI_STUB` and `CONFIG_DM_INIT`,
 microcode built in with `CONFIG_EXTRA_FIRMWARE`), the systemd EFI stub that
-loads it, `os-release`, an `.sbat` section ([Rollback](#rollback)) and the
-command line. The build writes the line and checks it byte for byte. For the
+loads it, `os-release`, an `.sbat` section ([Rollback](#rollback)), the boot
+splash ([The boot splash](#the-boot-splash)) and the command line. The build writes the line and checks it byte for byte. For the
 qemu x86_64 target it is, on one line:
 
 ```text
@@ -337,6 +349,34 @@ Two checks back it:
   root hash words as given, and refuses to start on any other word. That
   check is the init's to own ([open question](#open-questions)).
 
+#### The boot splash
+
+The stub draws the UKI's `.splash` section, a BMP, while it loads the kernel.
+The splash is `boot/splash.bmp`, generated from the brand's dark mark by
+`scripts/brand/splash.py` and committed, with its size and SHA-256 in
+`boot/splash.toml` ([brand](../brand/README.md#boot)). `image_assemble.py`
+passes it to `ukify` with `--splash`. Nothing about it depends on the build
+machine or the time, so it keeps the image reproducible.
+
+- **Size.** 480 by 480 pixels. The stub fills the screen black, then draws
+  the image centred at its own size, and draws nothing if the image is larger
+  than the display mode. 480 fits every mode down to 640 by 480.
+- **Format.** 24 bits per pixel, uncompressed, a 40-byte BITMAPINFOHEADER,
+  no colour table, resolution fields zero. The stub reads only that.
+- **Checks.** `image_assemble.py` refuses to build, and `check_image.py`
+  fails the image, if the committed file's SHA-256 is not the one in
+  `splash.toml`, if it is not that exact BMP format, if its size does not
+  match the record or does not fit 640 by 480, or if the UKI's `.splash` is
+  not those bytes ([Checks](#checks)). A missing `.splash` fails the UKI
+  section check like any other missing section.
+- **The ESP is unchanged.** The splash is inside the UKI, so the ESP still
+  holds exactly the UKI files. The stub draws only from its own section.
+- **Firmware without a display.** The stub ignores a missing graphics
+  output and boots. The splash is cosmetic; nothing waits for it.
+- **After the stub.** The kernel has no DRM, framebuffer or VT drivers
+  ([kernel design](kernel.md)), so nothing draws over the splash. It stays on
+  screen until the firmware or the next boot clears it.
+
 ### Inputs
 
 Every input, how it is pinned, and what verifies it. A pin is a file in this
@@ -355,6 +395,7 @@ repository; changing one is a reviewed pull request
 | **Bootstrap container** | `images/tools.toml`: the official Debian 13 slim container image by digest, plus the `bootstrap` set of `images/debian.lock` (python3, `gpgv`, xz-utils, ca-certificates and their dependencies) | The container runtime checks the digest. `scripts/bootstrap.sh` checks each bootstrap `.deb` against the lock's SHA-256 with `sha256sum` before `dpkg` unpacks it, and the lock is then regenerated against the signed archive, which catches drift but not a tampered lock ([Bootstrap](#bootstrap)). | Build fails |
 | **Build tools** (`mkfs.erofs`, `veritysetup`, `ukify`, `sbsign`, Clang (the kernel's compiler, [kernel design](kernel.md)), the Sigstore verifier, diffoscope) | mkosi's tools tree, built from the same Debian snapshot and listed in the lock; the Sigstore verifier (cosign, a static binary not in Debian 13), by version and SHA-256 in `images/tools.toml` | As Debian packages *Built so far:* `mkfs.erofs`, `veritysetup`, `ukify`, `systemd-repart` and their dependencies from Debian, in the lock, and diffoscope as the lock's `compare` set. cosign is fetched and hash-checked before it runs. *Not built yet:* `sbsign` and Clang in the image job; the tools are installed straight from the verified store, not through mkosi's tools tree. | Build fails |
 | **CI runner** | The `ubuntu-24.04` label, never `ubuntu-latest`. The image version GitHub reports is recorded in the provenance. | Nothing can verify a hosted runner. The bootstrap container and tools tree keep it to its kernel, its container runtime and the network. *Not built yet:* the runner image version is not recorded in provenance (no provenance yet, [#100](https://github.com/GetFelix/ninelives/issues/100)). | See [Open questions](#open-questions) |
+| **Boot splash** | `boot/splash.bmp` and its SHA-256 in `boot/splash.toml`, generated from `docs/brand/mark-dark.svg` | `scripts/brand/splash.py --check` in the Python tests; the build and `check_image.py` compare the file with the recorded hash and the UKI's `.splash` with the file ([The boot splash](#the-boot-splash)) | Build fails |
 | **GitHub Actions** | Each by full commit SHA, with the tag in a comment | The workflow checks in [Actions hygiene](#actions-hygiene) (S21, #65) | PR fails |
 
 #### Building the init
@@ -753,6 +794,7 @@ Each check fails the build on any violation. Each allowlist lives in
 | Components match the manifest | Each Felix and felixd binary in the root has the hash of the member in the verified archive. | S4 |
 | No secrets | No file holds a private key, a token in a known format, or a test credential the S8 test plants. | S8 |
 | Data filesystem | The data partition holds the ext4 filesystem the build writes: exactly the [listed features](data.md#the-filesystem), clean and never mounted, `remount-ro` on errors, no default mount options, 256-byte inodes, a project quota inode, the derived label, UUID, hash seed and times, and exactly `data_mib` MiB. No filesystem tool (`mke2fs`, `e2fsck`, `resize2fs`, `tune2fs`, `debugfs` and the like) is in the root, whatever list names it. | S3, data design |
+| Boot splash | The UKI's `.splash` section is `boot/splash.bmp` byte for byte, that file has the SHA-256, size and format `boot/splash.toml` records, and it fits a 640 by 480 display ([The boot splash](#the-boot-splash)). | brand |
 | Kernel command line | The UKI's command line equals the expected string for its target, its root hash is the root partition's in this image, it holds every word the kernel's `policy.toml` requires, and none it forbids. | S13, S17 |
 | ESP contents | The ESP holds exactly the expected UKI files and nothing else, and its FAT has 512-byte sectors like the disk. Firmware ignores a FAT with other sectors, so the machine would boot nothing. | S13 |
 | Shared libraries of network daemons | Each network-facing binary's `DT_NEEDED` set equals its entry in `images/executables.toml`. | S4 |
@@ -778,7 +820,9 @@ The first slice runs every check above except two. `init check` is tracked in
 [#65](https://github.com/GetFelix/ninelives/issues/65). The pull request check
 that a pin change touches nothing else (I12) is
 [#101](https://github.com/GetFelix/ninelives/issues/101). The size budget in
-`images/budget.toml` was set from the first build plus 20%. The ESP check also
+`images/budget.toml` was set from the first build plus 20%. The UKI and ESP
+limits were raised by the splash's 691,254 bytes plus 20% when the splash was
+added. The ESP check also
 requires the UKI to hold exactly the sections the build writes and the kernel
 of the same run, and the partition check requires the design's sizes and an
 all-zero config partition, and the data filesystem check reads the built

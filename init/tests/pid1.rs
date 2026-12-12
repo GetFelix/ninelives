@@ -119,6 +119,9 @@ struct Pid1 {
     child: Child,
     lines: Receiver<String>,
     seen: Vec<String>,
+    /// The console banner's identity line, which comes once, before any
+    /// record (init.md, "Console banner").
+    banner: Option<String>,
     /// The init's pid outside its namespace.
     pid: u32,
     /// Its cgroup namespace's root, on the host.
@@ -226,17 +229,34 @@ impl Pid1 {
             child,
             lines,
             seen: Vec::new(),
+            banner: None,
             pid,
             cgroup,
         }
     }
 
-    /// The next line matching `pred`. Every line must be one record.
+    /// The next line matching `pred`. Every line must be one record, but
+    /// for the banner before the first.
     fn expect(&mut self, pred: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
+                Ok(line) if self.seen.is_empty() && self.banner.is_none() => {
+                    if line.starts_with("ninelives  ") {
+                        self.banner = Some(line);
+                    } else {
+                        // If sudo relays through a pty, the init sees a
+                        // terminal and the mark comes first: blank lines,
+                        // braille and colour codes.
+                        assert!(
+                            line.is_empty()
+                                || line.contains('\x1b')
+                                || line.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)),
+                            "not a record or the banner: {line:?}"
+                        );
+                    }
+                }
                 Ok(line) => {
                     assert!(
                         line.starts_with("ninelives-init {") && line.ends_with('}'),
@@ -412,6 +432,14 @@ fn boots_and_powers_off_on_sigusr2() {
         return;
     }
     let mut init = Pid1::start();
+    let banner = init
+        .banner
+        .clone()
+        .expect("the banner comes before the first record");
+    let fields: Vec<&str> = banner.split_whitespace().collect();
+    assert_eq!(fields.len(), 6, "{banner}");
+    assert_eq!((fields[0], fields[3]), ("ninelives", "linux"), "{banner}");
+    assert!(!banner.contains('\x1b'), "{banner}");
     let booting = init.seen[0].clone();
     assert!(booting.contains(r#""machine":"booting""#), "{booting}");
     assert!(!booting.contains(r#""boot":null"#), "{booting}");

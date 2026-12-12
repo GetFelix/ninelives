@@ -95,7 +95,8 @@ held to, are in [CONTRIBUTING.md](CONTRIBUTING.md).
 A cat whose head and tail make a 9. The tail is the tail of the log: nine
 records, one of them lost after a machine died, and the newest glowing amber
 like the eyes. The files and how to regenerate them are in
-[docs/brand](docs/brand/).
+[docs/brand](docs/brand/). The machine shows the mark as its boot splash, and the init
+prints it on the console when it starts ([Boot](docs/brand/README.md#boot)).
 
 ## Security
 

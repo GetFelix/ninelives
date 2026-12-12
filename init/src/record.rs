@@ -42,11 +42,19 @@ impl MachineState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) machine: MachineState,
+    /// The service the record is about, as `init.toml` names it.
+    pub(crate) service: Option<&'static str>,
+    /// That service's state (init.md, "State reports").
+    pub(crate) state: Option<&'static str>,
     pub(crate) signal: Option<u32>,
     pub(crate) action: Option<&'static str>,
     pub(crate) step: Option<&'static str>,
     pub(crate) result: Option<&'static str>,
     pub(crate) error: Option<i32>,
+    /// A service's exit code.
+    pub(crate) code: Option<i32>,
+    /// How long a service waits before its next start.
+    pub(crate) delay: Option<Duration>,
     pub(crate) orphans_reaped: Option<u64>,
     /// What the kernel reported after the privilege drop.
     pub(crate) privilege: Option<State>,
@@ -56,11 +64,15 @@ impl Record {
     pub(crate) fn new(machine: MachineState) -> Record {
         Record {
             machine,
+            service: None,
+            state: None,
             signal: None,
             action: None,
             step: None,
             result: None,
             error: None,
+            code: None,
+            delay: None,
             orphans_reaped: None,
             privilege: None,
         }
@@ -207,6 +219,14 @@ pub(crate) fn encode(out: &mut impl Out, header: &Header<'_>, record: &Record) {
     }
     out.put(b",\"machine\":");
     put_str(out, record.machine.as_str().as_bytes());
+    if let Some(service) = record.service {
+        out.put(b",\"service\":");
+        put_str(out, service.as_bytes());
+    }
+    if let Some(state) = record.state {
+        out.put(b",\"state\":");
+        put_str(out, state.as_bytes());
+    }
     if let Some(signal) = record.signal {
         out.put(b",\"signal\":");
         put_u64(out, u64::from(signal));
@@ -226,6 +246,17 @@ pub(crate) fn encode(out: &mut impl Out, header: &Header<'_>, record: &Record) {
     if let Some(error) = record.error {
         out.put(b",\"error\":");
         put_errno(out, error);
+    }
+    if let Some(code) = record.code {
+        out.put(b",\"code\":");
+        if code < 0 {
+            out.put(b"-");
+        }
+        put_u64(out, u64::from(code.unsigned_abs()));
+    }
+    if let Some(delay) = record.delay {
+        out.put(b",\"delay_ms\":");
+        put_u64(out, millis(delay));
     }
     if let Some(n) = record.orphans_reaped {
         out.put(b",\"orphans_reaped\":");

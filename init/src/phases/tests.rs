@@ -14,6 +14,7 @@ fn secs(s: u64) -> Duration {
 
 fn long(phase: u8, stop_timeout_s: u32) -> Spec {
     Spec {
+        name: "test",
         phase,
         kind: Kind::LongRunning,
         stop_timeout_s,
@@ -23,6 +24,7 @@ fn long(phase: u8, stop_timeout_s: u32) -> Spec {
 
 fn once(phase: u8) -> Spec {
     Spec {
+        name: "test",
         phase,
         kind: Kind::Once,
         stop_timeout_s: 5,
@@ -275,6 +277,7 @@ fn the_test_config_starts_in_its_phases() {
         .services
         .iter()
         .map(|s| Spec {
+            name: "test",
             phase: s.phase,
             kind: s.kind,
             stop_timeout_s: s.stop_timeout_s,

@@ -379,10 +379,13 @@ mod with_services {
     use super::*;
     use crate::config::Kind;
     use crate::phases::{Phases, Spec};
-    use crate::service::{self, Exit, Report, Step, Why};
+    use crate::service::{self, Exit, Step};
+
+    const NAMES: [&str; 2] = ["time", "felixd"];
 
     fn spec(phase: u8, stop_timeout_s: u32) -> Spec {
         Spec {
+            name: NAMES[usize::from(phase)],
             phase,
             kind: Kind::LongRunning,
             stop_timeout_s,
@@ -423,7 +426,11 @@ mod with_services {
                 Action::Reap,
                 Action::Record(Record::new(MachineState::Up)),
                 Action::Service(0, service::Action::Start),
-                Action::Service(0, service::Action::Report(Report::Starting)),
+                Action::Record(Record {
+                    service: Some("time"),
+                    state: Some("starting"),
+                    ..Record::new(MachineState::Up)
+                }),
             ]
         );
         // The start bound.
@@ -515,17 +522,23 @@ mod with_services {
             )
         };
         let actions = failed(&mut m, 0);
-        assert!(actions.contains(&Action::Service(
-            0,
-            service::Action::Report(Report::Failed(Why::Setup {
-                step: Step::Execve,
-                errno: 2
-            }))
-        )));
-        assert_eq!(records(&actions), [Record::new(MachineState::Degraded)]);
+        assert_eq!(
+            records(&actions),
+            [
+                Record {
+                    service: Some("time"),
+                    state: Some("failed"),
+                    step: Some("execve"),
+                    error: Some(2),
+                    ..Record::new(MachineState::Up)
+                },
+                Record::new(MachineState::Degraded),
+            ]
+        );
         assert_eq!(m.state(), MachineState::Degraded);
         // Recorded once.
-        assert!(records(&failed(&mut m, 1)).is_empty());
+        let again = records(&failed(&mut m, 1));
+        assert!(!again.contains(&Record::new(MachineState::Degraded)));
         // Ignored signals now carry the state.
         let actions = m.handle(T0, Event::Signal(SIGHUP));
         assert_eq!(
@@ -541,6 +554,97 @@ mod with_services {
     fn a_lost_launcher_makes_the_machine_degraded() {
         let mut m = running();
         let actions = m.handle(secs(1), Event::Service(1, service::Event::LauncherLost));
-        assert_eq!(records(&actions), [Record::new(MachineState::Degraded)]);
+        assert_eq!(
+            records(&actions),
+            [
+                Record {
+                    service: Some("felixd"),
+                    state: Some("failed"),
+                    result: Some("launcher lost"),
+                    ..Record::new(MachineState::Up)
+                },
+                Record::new(MachineState::Degraded)
+            ]
+        );
+    }
+}
+
+#[test]
+fn service_reports_become_records() {
+    use crate::service::{End, Exit, Report, Step, Why};
+    let up = MachineState::Up;
+    let rec = |report| service_record(up, "time", report);
+    let base = |state| Record {
+        service: Some("time"),
+        state: Some(state),
+        ..Record::new(up)
+    };
+    let cases = [
+        (Report::Running, base("running")),
+        (
+            Report::Exited(End::Exit(Exit::Code(3))),
+            Record {
+                code: Some(3),
+                ..base("exited")
+            },
+        ),
+        (
+            Report::Exited(End::Exit(Exit::Signal(9))),
+            Record {
+                signal: Some(9),
+                ..base("exited")
+            },
+        ),
+        (
+            Report::Exited(End::StartBound),
+            Record {
+                result: Some("start bound passed"),
+                ..base("exited")
+            },
+        ),
+        (
+            Report::Exited(End::RunTimeout),
+            Record {
+                result: Some("run timeout passed"),
+                ..base("exited")
+            },
+        ),
+        (
+            Report::Exited(End::Vanished),
+            Record {
+                result: Some("exited before ready"),
+                ..base("exited")
+            },
+        ),
+        (
+            Report::Backoff(Duration::from_millis(1250)),
+            Record {
+                delay: Some(Duration::from_millis(1250)),
+                ..base("backoff")
+            },
+        ),
+        (
+            Report::Failed(Why::Setup {
+                step: Step::Landlock,
+                errno: 22,
+            }),
+            Record {
+                step: Some("landlock"),
+                error: Some(22),
+                ..base("failed")
+            },
+        ),
+        (
+            Report::Failed(Why::LauncherLost),
+            Record {
+                result: Some("launcher lost"),
+                ..base("failed")
+            },
+        ),
+        (Report::CrashLooping, base("crash-looping")),
+        (Report::KilledAtDeadline, base("killed-at-deadline")),
+    ];
+    for (report, want) in cases {
+        assert_eq!(rec(report), want, "{report:?}");
     }
 }

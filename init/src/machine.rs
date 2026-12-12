@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::phases::{self, Phases};
 use crate::record::{MachineState, Record};
-use crate::service::{self, Report};
+use crate::service::{self, End, Exit, Report, Why};
 use crate::signals::{self, Meaning};
 
 /// Final steps 2 to 5 of the ordered shutdown, together.
@@ -89,8 +89,8 @@ pub(crate) enum Action {
     StartSync,
     Reboot(StopKind),
     /// An action for the service at this index of the boot's services:
-    /// a message to its launcher, a signal, a `cgroup.kill` write, or a
-    /// state change to record with its name.
+    /// a message to its launcher, a signal or a `cgroup.kill` write. Its
+    /// state changes come as records.
     Service(usize, service::Action),
 }
 
@@ -353,16 +353,17 @@ impl Machine {
     ) {
         for action in done {
             match action {
-                phases::Action::Service(index, action) => {
-                    actions.push(Action::Service(index, action));
-                    let lost = matches!(
-                        action,
-                        service::Action::Report(Report::Failed(_) | Report::LauncherLost)
-                    );
+                phases::Action::Service(index, service::Action::Report(report)) => {
+                    let name = self.services.name(index);
+                    actions.push(Action::Record(service_record(self.state(), name, report)));
+                    let lost = matches!(report, Report::Failed(_) | Report::LauncherLost);
                     if lost && !self.degraded && self.phase == Phase::Up {
                         self.degraded = true;
                         actions.push(Action::Record(Record::new(MachineState::Degraded)));
                     }
+                }
+                phases::Action::Service(index, action) => {
+                    actions.push(Action::Service(index, action));
                 }
                 phases::Action::AllDown => self.final_steps(now, actions),
             }
@@ -421,6 +422,59 @@ impl Origin {
             },
             Origin::Boot => Record::new(machine),
         }
+    }
+}
+
+/// A service's state change as its record (init.md, "State reports").
+pub(crate) fn service_record(machine: MachineState, name: &'static str, report: Report) -> Record {
+    let record = Record {
+        service: Some(name),
+        state: Some(report.state()),
+        ..Record::new(machine)
+    };
+    match report {
+        Report::Exited(End::Exit(Exit::Code(code))) => Record {
+            code: Some(code),
+            ..record
+        },
+        Report::Exited(End::Exit(Exit::Signal(signo))) => Record {
+            signal: u32::try_from(signo).ok(),
+            ..record
+        },
+        Report::Exited(End::Setup { step, errno }) | Report::Failed(Why::Setup { step, errno }) => {
+            Record {
+                step: Some(step.as_str()),
+                error: Some(errno),
+                ..record
+            }
+        }
+        Report::Exited(End::Vanished) => Record {
+            result: Some("exited before ready"),
+            ..record
+        },
+        Report::Exited(End::StartBound) => Record {
+            result: Some("start bound passed"),
+            ..record
+        },
+        Report::Exited(End::RunTimeout) => Record {
+            result: Some("run timeout passed"),
+            ..record
+        },
+        Report::Backoff(delay) => Record {
+            delay: Some(delay),
+            ..record
+        },
+        Report::Failed(Why::LauncherLost) | Report::LauncherLost => Record {
+            result: Some("launcher lost"),
+            ..record
+        },
+        Report::Starting
+        | Report::Running
+        | Report::CrashLooping
+        | Report::Stuck
+        | Report::Stopping
+        | Report::KilledAtDeadline
+        | Report::Stopped => record,
     }
 }
 

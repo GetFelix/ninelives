@@ -8,7 +8,8 @@ enum Call {
     LockProcSys,
     CtrlAltDelOff,
     OpenPowerButtons,
-    Record(Record),
+    // Boxed: a record is far larger than the other calls.
+    Record(Box<Record>),
 }
 
 struct Fake {
@@ -59,7 +60,7 @@ impl BootOps for Fake {
         self.buttons
     }
     fn record(&mut self, record: &Record) {
-        self.calls.push(Call::Record(*record));
+        self.calls.push(Call::Record(Box::new(*record)));
     }
 }
 
@@ -81,7 +82,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::OpenConsole,
             Call::Mount("/proc"),
             Call::ReadBootId,
-            Call::Record(Record::new(MachineState::Booting)),
+            Call::Record(Box::new(Record::new(MachineState::Booting))),
             Call::Mount("/sys"),
             Call::Mount("/sys/fs/cgroup"),
             Call::Mount("/run"),
@@ -89,7 +90,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::LockProcSys,
             Call::CtrlAltDelOff,
             Call::OpenPowerButtons,
-            Call::Record(button_record(Ok("watching"))),
+            Call::Record(Box::new(button_record(Ok("watching")))),
         ]
     );
 }
@@ -115,7 +116,7 @@ fn the_power_button_is_recorded_and_never_stops_boot() {
             ..Fake::default()
         };
         assert_eq!(run(&mut fake), None, "{buttons:?}");
-        assert_eq!(fake.calls.last(), Some(&Call::Record(record)));
+        assert_eq!(fake.calls.last(), Some(&Call::Record(Box::new(record))));
     }
 }
 

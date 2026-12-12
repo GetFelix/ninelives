@@ -124,6 +124,12 @@ class Generated(unittest.TestCase):
         self.assertEqual((init["uid"], init["gid"]), (want["UID"], want["GID"]))
         self.assertIn({"name": "init", "gid": want["GID"]}, [{k: g[k] for k in ("name", "gid")} for g in users["group"]])
 
+    def test_the_inits_config_names_the_inits_user(self):
+        machine = ic.load_toml(ic.IMAGES / "init.toml")["machine"]
+        users = ic.load_toml(ic.IMAGES / "users.toml")
+        init = next(u for u in users["user"] if u["name"] == "init")
+        self.assertEqual((machine["init_uid"], machine["init_gid"]), (init["uid"], init["gid"]))
+
     def test_os_release_names_the_variant(self):
         text = st.os_release("production", "a" * 40)
         self.assertIn("VARIANT_ID=production", text)

@@ -1,0 +1,25 @@
+# The init's config in every image (docs/components/init.md, "The config"),
+# installed at /usr/lib/ninelives/init.toml. `init check` runs on it in the
+# init job's tests, so a config the init would refuse fails CI, not a boot.
+# Services arrive with their programs (#48): until then PID 1 runs none.
+
+version = 1
+
+[machine]
+# images/users.toml's `init`, and INIT_UID and INIT_GID in init/src/privilege.rs.
+init_uid = 900
+init_gid = 900
+data_partition = "ninelives-data"
+data_fstype = "ext4"
+data_mount = "/var/lib/ninelives"
+data_wait_s = 60
+hostname = "ninelives"
+watchdog_s = 60
+# qemu sets no limit on a stop.
+shutdown_budget_s = 0
+metadata = []
+
+[[mount]]
+target = "/tmp"
+fstype = "tmpfs"
+options = "nosuid,nodev,noexec,size=64m,mode=1777"

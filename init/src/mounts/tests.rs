@@ -18,11 +18,10 @@ fn every_mount_in_init_md_is_present_with_its_type() {
         ("/dev", "devtmpfs"),
         ("/sys/fs/cgroup", "cgroup2"),
         ("/run", "tmpfs"),
-        ("/tmp", "tmpfs"),
     ] {
         assert_eq!(find(target).1.fstype, fstype, "{target}");
     }
-    assert_eq!(EARLY.len(), 6);
+    assert_eq!(EARLY.len(), 5);
 }
 
 #[test]
@@ -86,7 +85,7 @@ fn step_1_table(doc: &str) -> Vec<(String, String, String)> {
 }
 
 /// The `[[mount]]` entry for /tmp in init.md's example config.
-fn example_tmp(doc: &str) -> (String, String, String) {
+fn example_tmp(doc: &str) -> (String, String) {
     let at = doc
         .find("target = \"/tmp\"")
         .expect("no /tmp in the example config");
@@ -94,16 +93,15 @@ fn example_tmp(doc: &str) -> (String, String, String) {
         let line = doc[at..].lines().find(|l| l.starts_with(key)).unwrap();
         line.split('"').nth(1).unwrap().to_owned()
     };
-    ("/tmp".to_owned(), value("fstype"), value("options"))
+    (value("fstype"), value("options"))
 }
 
 /// Read from docs/components/init.md, so the table cannot drift from it.
 #[test]
 fn every_mount_matches_init_md() {
     let doc = init_md();
-    let mut expected = step_1_table(&doc);
+    let expected = step_1_table(&doc);
     assert_eq!(expected.len(), 5, "{expected:?}");
-    expected.push(example_tmp(&doc));
     for (target, fstype, options) in expected {
         let (_, m) = find(&target);
         assert_eq!(m.fstype, fstype, "{target}");
@@ -134,4 +132,59 @@ fn targets_are_absolute_and_unique() {
         assert!(m.target.starts_with('/'));
         assert!(EARLY.iter().skip(i + 1).all(|o| o.target != m.target));
     }
+}
+
+fn entry(target: &str, fstype: &str, options: &str) -> &'static MountEntry {
+    Box::leak(Box::new(MountEntry {
+        target: target.to_owned(),
+        fstype: fstype.to_owned(),
+        options: options.to_owned(),
+    }))
+}
+
+#[test]
+fn a_config_entry_splits_flags_from_data() {
+    let m = configured(entry(
+        "/tmp",
+        "tmpfs",
+        "nosuid,nodev,noexec,size=64m,mode=1777",
+    ));
+    assert_eq!(m.step, "mount /tmp");
+    assert_eq!(m.target, "/tmp");
+    assert_eq!(m.fstype, "tmpfs");
+    assert_eq!(m.flags, ALL);
+    assert_eq!(m.data, "size=64m,mode=1777");
+}
+
+#[test]
+fn a_config_entry_sets_only_the_flags_it_names() {
+    let m = configured(entry("/srv", "tmpfs", "nosuid,nodev,,size=1m"));
+    assert_eq!(
+        m.flags,
+        Flags {
+            nosuid: true,
+            nodev: true,
+            noexec: false,
+        }
+    );
+    assert_eq!(m.data, "size=1m");
+}
+
+/// init.md's example and the image's own config both mount /tmp the way the
+/// fixed table did, so moving it into the config loosens nothing.
+#[test]
+fn the_images_tmp_matches_init_md() {
+    let config = crate::config::load(include_bytes!("../../../images/init.toml"))
+        .unwrap_or_else(|p| panic!("{p:?}"));
+    let tmp = config
+        .mounts
+        .iter()
+        .find(|m| m.target == "/tmp")
+        .expect("the image mounts /tmp");
+    let (fstype, options) = example_tmp(&init_md());
+    assert_eq!(tmp.fstype, fstype);
+    let set = |o: &str| o.split(',').map(str::to_owned).collect::<BTreeSet<_>>();
+    assert_eq!(set(&tmp.options), set(&options));
+    let m = configured(entry(&tmp.target, &tmp.fstype, &tmp.options));
+    assert_eq!(m.flags, ALL);
 }

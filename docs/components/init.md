@@ -270,7 +270,10 @@ with a `quota`, is used by one service, and is not `init`, `join`,
 `memory_low` and `memory_max` are in that order; `env` refuses glibc's
 unsafe variables as well as `LD_*`; a `[[mount]]` target or the data mount
 is never at, under or above `/dev`, `/proc`, `/sys`, `/run`, `/usr` or
-`/etc`, and mount options include `nosuid` and `nodev`; no Landlock write
+`/etc`, and mount options include `nosuid` and `nodev` and name no other
+mount flag (`ro`, `exec`, `noatime`, `bind` and the like), because the init
+sets only `nosuid`, `nodev` and `noexec` and passes the rest to the
+filesystem, which would refuse a flag at boot; no Landlock write
 rule is at, under or above `/proc`; `firewall` is `once` in phase 0 and
 `time` and `network` are in phase 1, so a capability is held only where
 "What each service keeps" puts it; a renewal helper and its service are
@@ -317,7 +320,11 @@ and reads only the kernel, the read-only root and directory entries on
 2. Read and check the config. It is on the read-only root and no service has
    run yet, so nothing untrusted can have written it. It has to be read as
    root because the mounts, directories and cgroups below come from it.
-3. The config's `[[mount]]` entries.
+   The init opens it without following a link and reads it only if it is a
+   regular file. A config it cannot read, or one that fails any check
+   `init check` runs, is `emergency`: the first problem is recorded so the
+   console says why.
+3. The config's `[[mount]]` entries, in order, failing closed like step 1.
 4. The data partition: poll `/sys/class/block/*/uevent` for a partition
    whose `PARTNAME` matches `data_partition` **on the same disk as the root
    partition** (the disk under the dm-verity device), up to

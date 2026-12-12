@@ -923,6 +923,27 @@ fn mounts_must_be_nosuid_and_nodev() {
 }
 
 #[test]
+fn mount_flags_the_init_does_not_set_are_refused() {
+    for flag in ["ro", "noatime", "relatime", "bind", "exec"] {
+        refused(
+            &with(
+                "options = \"nosuid,nodev,",
+                &format!("options = \"nosuid,nodev,{flag},"),
+            ),
+            &format!("`{flag}` is a mount flag the init does not set"),
+        );
+    }
+}
+
+#[test]
+fn the_images_config_passes() {
+    let text = include_str!("../../../images/init.toml");
+    let config = load(text.as_bytes()).expect("images/init.toml loads");
+    assert_eq!(config.machine.init_uid, crate::privilege::INIT_UID);
+    assert_eq!(config.machine.init_gid, crate::privilege::INIT_GID);
+}
+
+#[test]
 fn glibcs_unsafe_variables_are_refused() {
     for name in ["GCONV_PATH", "LOCPATH", "NLSPATH", "MALLOC_TRACE", "TMPDIR"] {
         refused(&with("FELIX_CA_FILE = ", &format!("{name} = ")), name);

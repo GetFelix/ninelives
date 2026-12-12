@@ -37,6 +37,8 @@ const INIT: &str = env!("CARGO_BIN_EXE_init");
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// The config every image ships (init.md, "The config").
+const IMAGE_CONFIG: &str = include_str!("../../images/init.toml");
 
 fn root_available() -> bool {
     let ok = Command::new("sudo")
@@ -79,10 +81,28 @@ impl Pid1 {
         init
     }
 
-    /// Starts the init after unmounting `unmount` in its namespace. `exec`
-    /// keeps the shell's pid, so the init is still PID 1.
+    /// Starts the init, with the image's config, after unmounting `unmount`
+    /// in its namespace.
     fn spawn(unmount: &[&str]) -> Pid1 {
-        let script = format!("umount -l \"$@\" && exec {INIT}");
+        Pid1::spawn_with(Some(IMAGE_CONFIG), unmount)
+    }
+
+    /// Starts the init after putting `config` at the path it reads (none
+    /// when `None`) and unmounting `unmount` in its namespace. `exec` keeps
+    /// the shell's pid, so the init is still PID 1.
+    ///
+    /// The config goes on a tmpfs mounted in the namespace only, so the
+    /// host's files are untouched; `mkdir -p` does leave an empty
+    /// /usr/lib/ninelives on the host when it has none, because a mount
+    /// point has to exist.
+    fn spawn_with(config: Option<&str>, unmount: &[&str]) -> Pid1 {
+        let script = format!(
+            "cfg=$1; shift; \
+             mkdir -p /usr/lib/ninelives && \
+             mount -t tmpfs -o mode=0755,size=1m tmpfs /usr/lib/ninelives && \
+             if [ -n \"$cfg\" ]; then printf '%s' \"$cfg\" > /usr/lib/ninelives/init.toml; fi && \
+             umount -l \"$@\" && exec {INIT}"
+        );
         let mut child = Command::new("sudo")
             .args([
                 "-n",
@@ -98,6 +118,7 @@ impl Pid1 {
                 "-c",
                 &script,
                 "sh",
+                config.unwrap_or(""),
             ])
             .args(unmount)
             .stdin(Stdio::null())
@@ -493,6 +514,45 @@ fn a_failed_mount_is_an_emergency_that_still_locks_and_stops() {
 
     init.signal("USR2");
     init.expect(|l| l.contains(r#""action":"poweroff","step":"reboot""#));
+    assert!(powered_off(init.wait()));
+}
+
+/// Steps 2 and 3: without its config the machine is `emergency`, names the
+/// step and errno, mounts nothing the config would name, and still stops.
+#[test]
+fn a_missing_config_is_an_emergency() {
+    if !root_available() {
+        return;
+    }
+    let mut init = Pid1::spawn_with(None, &["/dev", "/sys", "/proc"]);
+    let line = init.expect(|l| l.contains(r#""machine":"emergency""#));
+    assert!(
+        line.contains(r#""step":"read config","error":"ENOENT""#),
+        "{line}"
+    );
+    let out = init.nsenter("grep -c ' /tmp ' /proc/self/mountinfo || true");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0", "{out:?}");
+    init.signal("USR2");
+    assert!(powered_off(init.wait()));
+}
+
+/// A config that fails its checks is refused at boot with its first
+/// problem on the console, as `init check` would refuse it.
+#[test]
+fn an_invalid_config_is_an_emergency_that_names_a_problem() {
+    if !root_available() {
+        return;
+    }
+    let bad = IMAGE_CONFIG.replace("noexec,size=64m", "exec,size=64m");
+    let mut init = Pid1::spawn_with(Some(&bad), &["/dev", "/sys", "/proc"]);
+    let line = init.expect(|l| l.contains(r#""step":"check config""#));
+    assert!(line.contains("mount flag the init does not set"), "{line}");
+    let line = init.expect(|l| l.contains(r#""machine":"emergency""#));
+    assert!(
+        line.contains(r#""step":"check config","error":"EINVAL""#),
+        "{line}"
+    );
+    init.signal("USR2");
     assert!(powered_off(init.wait()));
 }
 

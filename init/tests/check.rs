@@ -80,6 +80,20 @@ fn a_valid_config_passes() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 2 services"));
 }
 
+/// The config every image ships passes, so a change the init would refuse
+/// at boot fails here instead.
+#[test]
+fn the_images_config_passes() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../images/init.toml");
+    let out = Command::new(INIT).arg("check").arg(path).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn an_invalid_config_fails_and_names_each_problem() {
     let dir = tempdir("an_invalid_config_fails_and_names_each_problem");

@@ -27,6 +27,7 @@ mod privilege;
 mod record;
 mod request;
 mod runtime;
+mod sandbox;
 mod select;
 mod service;
 mod signals;

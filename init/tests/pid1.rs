@@ -48,6 +48,10 @@ const BOOTED: &str = r#""machine":"degraded""#;
 
 /// The image's config, waiting 1 s for the data partition instead of 60,
 /// since none comes here.
+/// One classic BPF instruction, `BPF_RET | BPF_K` with `SECCOMP_RET_ALLOW`,
+/// as `printf` octal escapes.
+const PROGRAM: &str = r"\006\000\000\000\000\000\377\177";
+
 fn image_config() -> String {
     let wait = "data_wait_s = 60";
     assert!(IMAGE_TOML.contains(wait), "the image's data_wait_s changed");
@@ -139,6 +143,11 @@ impl Pid1 {
     /// when `None`) and unmounting `unmount` in its namespace. `exec` keeps
     /// the shell's pid, so the init is still PID 1.
     ///
+    /// Beside it go the seccomp programs the test services name, one
+    /// instruction each, and `link.bpf`, a symlink to one of them: a
+    /// launcher reads its program at fork, and loads none until the start
+    /// loop exists.
+    ///
     /// The config goes on a tmpfs mounted in the namespace only, so the
     /// host's files are untouched; `mkdir -p` does leave an empty
     /// /usr/lib/ninelives on the host when it has none, because a mount
@@ -171,6 +180,9 @@ impl Pid1 {
              mkdir -p /usr/lib/ninelives && \
              mount -t tmpfs -o mode=0755,size=1m tmpfs /usr/lib/ninelives && \
              if [ -n \"$cfg\" ]; then printf '%s' \"$cfg\" > /usr/lib/ninelives/init.toml; fi && \
+             mkdir /usr/lib/ninelives/seccomp && \
+             for p in one time; do printf '{PROGRAM}' > /usr/lib/ninelives/seccomp/$p.bpf; done && \
+             ln -s one.bpf /usr/lib/ninelives/seccomp/link.bpf && \
              umount -l \"$@\" && exec {INIT}"
         );
         let script = "cg=$1; rest=$2; shift 2; \
@@ -931,8 +943,9 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
         assert_eq!(lines[1], "-1000", "{text}");
         // Not dumpable: the kernel gives its /proc entries to root.
         assert_eq!(lines[2], "0", "{text}");
-        // The socket, /dev/null, the run/ group and oom_score_adj.
-        assert_eq!(lines[3].trim(), "4", "{text}");
+        // The socket, /dev/null, the run/ group, oom_score_adj and the
+        // service's Landlock ruleset.
+        assert_eq!(lines[3].trim(), "5", "{text}");
     }
 
     init.signal("USR2");
@@ -979,4 +992,40 @@ fn the_request_fifo_reboots_and_powers_off() {
         };
         assert!(stopped, "{bytes:?}: {status:?}");
     }
+}
+
+/// A launcher builds its service's sandbox before it reports `up`: a
+/// seccomp program that is missing, or a Landlock path reached through a
+/// symlink, fails it at boot with the errno, and the machine goes on.
+#[test]
+fn a_launcher_whose_sandbox_cannot_be_built_fails_at_boot() {
+    if !root_available() {
+        return;
+    }
+    let missing = config_with_a_service().replace("seccomp/one.bpf", "seccomp/none.bpf");
+    let mut init = Pid1::spawn_with(Some(&missing), &["/dev", "/sys", "/proc"]);
+    init.expect(|l| l.contains(BOOTED));
+    assert!(
+        init.seen.iter().any(|l| l.contains(r#""service":"one""#)
+            && l.contains(r#""step":"launcher: build sandbox""#)
+            && l.contains(r#""error":"ENOENT""#)),
+        "{:?}",
+        init.seen
+    );
+    init.signal("USR2");
+    assert!(powered_off(init.wait()));
+
+    // `link.bpf` is a symlink to `one.bpf`, made by `spawn_with`.
+    let linked = config_with_a_service().replace("seccomp/one.bpf", "seccomp/link.bpf");
+    let mut init = Pid1::spawn_with(Some(&linked), &["/dev", "/sys", "/proc"]);
+    init.expect(|l| l.contains(BOOTED));
+    assert!(
+        init.seen.iter().any(|l| l.contains(r#""service":"one""#)
+            && l.contains(r#""step":"launcher: build sandbox""#)
+            && l.contains(r#""error":"ELOOP""#)),
+        "{:?}",
+        init.seen
+    );
+    init.signal("USR2");
+    assert!(powered_off(init.wait()));
 }

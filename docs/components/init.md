@@ -483,6 +483,30 @@ steps asked for. It also maps its service's `ambient` names to capability
 numbers itself and refuses uid or gid 0 and any capability `init check`
 would not allow, so it never relies on the check alone.
 
+Decided in the first slice of step 8 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the ruleset needs Landlock ABI 6 (Linux 6.12) for the two scopes, and a
+launcher on an older kernel fails with `EOPNOTSUPP` rather than sandbox a
+service with less. It handles every filesystem right of that ABI and no
+network right; the packet filter bounds the network
+([firewall.md](firewall.md)). Each list grants:
+
+| List | Rights |
+|---|---|
+| `read` | read files, list directories |
+| `execute` | `read`, and execute |
+| `write` | `read`, and write, truncate, make and remove regular files, directories, sockets and FIFOs, and rename within the write rules (`REFER`). Never devices or symlinks. |
+| `devices` | read, write and ioctl; each must be a file, not a directory |
+
+A path in several lists gets their union. A rule on a file keeps only the
+rights that apply to files. Each path is opened from `/` with `openat2`
+and `RESOLVE_NO_SYMLINKS`, so a symlink anywhere on it fails the launcher
+(`ELOOP`) instead of pointing a rule elsewhere. The seccomp program is read
+the same way, non-blocking, and must be a regular file of whole
+instructions, at most `BPF_MAXINSNS` (4096); the image build checks what
+it does. A failure is the launcher's `up_failed` with step
+`launcher: build sandbox` and the errno, at boot rather than at the first
+start.
+
 A launcher is the same binary as the init, so nothing new ships. It stays in
 `<service>/launcher` in the cgroup tree for the life of the machine and is
 idle except while starting its service. It runs at its service's uid, so

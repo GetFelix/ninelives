@@ -1,15 +1,15 @@
 //! Every `unsafe` in the init lives here ([0005]): the C entry point, the
 //! signal calls, the id calls rustix does not wrap (`getresuid`,
-//! `getresgid`, `setfsuid`, `setfsgid`), the interface flags rustix does
-//! not wrap either, and the launchers' `fork`, `close_range` and `_exit`.
-//! Each item is a safe wrapper, and
-//! nothing outside this module calls libc.
+//! `getresgid`, `setfsuid`, `setfsgid`), the Landlock calls, the interface
+//! flags rustix does not wrap either, and the launchers' `fork`,
+//! `close_range` and `_exit`. Each item is a safe wrapper, and nothing
+//! outside this module calls libc.
 //!
 //! [0005]: ../../docs/decisions/0005-rust-and-unsafe.md
 
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 
 use crate::{power, signals};
@@ -342,6 +342,106 @@ pub(crate) fn set_project_quota(
             cmd,
             project,
             &raw const q,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `struct landlock_ruleset_attr` from <linux/landlock.h>, ABI 6.
+#[repr(C)]
+struct LandlockRulesetAttr {
+    handled_access_fs: u64,
+    handled_access_net: u64,
+    scoped: u64,
+}
+
+/// `struct landlock_path_beneath_attr`, which the kernel declares packed.
+#[repr(C, packed)]
+struct LandlockPathBeneathAttr {
+    allowed_access: u64,
+    parent_fd: i32,
+}
+
+const _: () = {
+    assert!(size_of::<LandlockRulesetAttr>() == 24);
+    assert!(size_of::<LandlockPathBeneathAttr>() == 12);
+};
+
+/// `LANDLOCK_CREATE_RULESET_VERSION`: ask for the ABI version instead.
+const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+/// `LANDLOCK_RULE_PATH_BENEATH`.
+const LANDLOCK_RULE_PATH_BENEATH: libc::c_int = 1;
+
+/// The kernel's Landlock ABI version; `EOPNOTSUPP` if Landlock is built in
+/// but disabled, `ENOSYS` if it is not built.
+pub(crate) fn landlock_abi() -> io::Result<u32> {
+    // SAFETY: with the version flag the kernel reads no pointer and the
+    // size must be 0.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            ptr::null::<LandlockRulesetAttr>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    u32::try_from(rc).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
+}
+
+/// A new, close-on-exec Landlock ruleset handling `fs` rights and the
+/// `scoped` scopes, and no network rights.
+pub(crate) fn landlock_ruleset(fs: u64, scoped: u64) -> io::Result<OwnedFd> {
+    let attr = LandlockRulesetAttr {
+        handled_access_fs: fs,
+        handled_access_net: 0,
+        scoped,
+    };
+    // SAFETY: the kernel reads `size_of::<LandlockRulesetAttr>()` bytes
+    // from the pointer, which points to an initialised value of that size.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            &raw const attr,
+            size_of::<LandlockRulesetAttr>(),
+            0u32,
+        )
+    };
+    let fd = RawFd::try_from(rc).map_err(|_| io::Error::last_os_error())?;
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel returned a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Adds a rule granting `access` beneath the file or directory open on
+/// `parent` (an `O_PATH` fd is enough) to `ruleset`.
+pub(crate) fn landlock_add_path(
+    ruleset: impl AsFd,
+    access: u64,
+    parent: impl AsFd,
+) -> io::Result<()> {
+    let attr = LandlockPathBeneathAttr {
+        allowed_access: access,
+        parent_fd: parent.as_fd().as_raw_fd(),
+    };
+    // SAFETY: the kernel reads one `struct landlock_path_beneath_attr`, 12
+    // bytes (checked above), from the pointer, which points to an
+    // initialised value of that size. Both descriptors are borrowed for
+    // the call.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_add_rule,
+            ruleset.as_fd().as_raw_fd(),
+            LANDLOCK_RULE_PATH_BENEATH,
+            &raw const attr,
+            0u32,
         )
     };
     if rc != 0 {

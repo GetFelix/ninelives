@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::machine::{Action, Event, Machine, StopKind};
 use crate::record::Record;
+use crate::service;
 
 pub(crate) trait Os {
     /// `CLOCK_MONOTONIC`.
@@ -22,6 +23,8 @@ pub(crate) trait Os {
     fn start_sync(&mut self) -> Result<(), i32>;
     /// Returns only if `reboot(2)` failed, with its errno.
     fn reboot(&mut self, kind: StopKind) -> i32;
+    /// Carries out an action for one of the boot's services.
+    fn service(&mut self, index: usize, action: service::Action);
 }
 
 /// PID 1's loop. It has no way out but `reboot(2)` (I1).
@@ -62,6 +65,10 @@ fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: 
             }
             Action::StartSync => os.start_sync().err().map(Event::SyncFailed),
             Action::Reboot(kind) => Some(Event::RebootFailed(os.reboot(kind))),
+            Action::Service(index, action) => {
+                os.service(index, action);
+                None
+            }
         };
         if let Some(event) = follow_up {
             queue.extend(machine.handle(now, event));

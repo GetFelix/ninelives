@@ -15,6 +15,7 @@ enum Call {
     Record(Record),
     StartSync,
     Reboot(StopKind),
+    Service(usize, service::Action),
 }
 
 /// Plays back one batch of events per `wait`, advancing the clock by the
@@ -73,6 +74,10 @@ impl Os for FakeOs {
     fn reboot(&mut self, kind: StopKind) -> i32 {
         self.calls.push(Call::Reboot(kind));
         self.reboot_errno
+    }
+
+    fn service(&mut self, index: usize, action: service::Action) {
+        self.calls.push(Call::Service(index, action));
     }
 }
 

@@ -3,9 +3,9 @@
 //! events that returns actions, like `machine`. Nothing here makes a system
 //! call, so I4, I5, I7 and I9 are tested without a kernel.
 //!
-//! The machine will own one per service and turn the actions into messages
-//! to the service's launcher, signals and `cgroup.kill` writes (the rest of
-//! #48). Until then nothing outside the tests calls it.
+//! `phases::Phases` holds one per service, and the machine passes the
+//! actions to the host, which will turn them into messages to the service's
+//! launcher, signals and `cgroup.kill` writes (the rest of #48).
 
 #![cfg_attr(not(test), allow(dead_code))]
 

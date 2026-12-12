@@ -2,12 +2,17 @@
 //! (init.md, "Implementation constraints"). Nothing here makes a system call,
 //! so the invariants it carries are tested without a kernel.
 //!
-//! This slice has no services, so a stop request goes straight to the final
-//! steps of "Ordered shutdown": sync, bounded, then `reboot(2)`.
+//! The services are `Phases`: started once the machine is up, stopped from
+//! the highest phase down at a stop request, after which the final steps of
+//! "Ordered shutdown" run: sync, bounded, then `reboot(2)`. Nothing reads
+//! the services from `init.toml` at boot yet (#48), so a booted machine has
+//! none and a stop goes straight to the final steps.
 
 use std::time::Duration;
 
+use crate::phases::{self, Phases};
 use crate::record::{MachineState, Record};
+use crate::service::{self, Report};
 use crate::signals::{self, Meaning};
 
 /// Final steps 2 to 5 of the ordered shutdown, together.
@@ -67,6 +72,10 @@ pub(crate) enum Event {
     SyncFailed(i32),
     /// `reboot(2)` returned this errno.
     RebootFailed(i32),
+    /// An event for the service at this index of the boot's services.
+    /// Nothing sends one until the launchers exist (#48).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Service(usize, service::Event),
     /// The loop woke up; deadlines are checked against the time.
     Tick,
 }
@@ -79,6 +88,10 @@ pub(crate) enum Action {
     /// Hand the sync to the worker thread, which reports `SyncDone`.
     StartSync,
     Reboot(StopKind),
+    /// An action for the service at this index of the boot's services:
+    /// a message to its launcher, a signal, a `cgroup.kill` write, or a
+    /// state change to record with its name.
+    Service(usize, service::Action),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +100,10 @@ enum Phase {
     Emergency {
         failure: Failure,
         repeat_at: Duration,
+    },
+    /// The services are stopping, from the highest phase down.
+    Stopping {
+        kind: StopKind,
     },
     Syncing {
         kind: StopKind,
@@ -102,20 +119,38 @@ enum Phase {
 pub(crate) struct Machine {
     phase: Phase,
     orphans_reaped: u64,
+    services: Phases,
+    /// A service failed for good or lost its launcher; the rest run on.
+    degraded: bool,
 }
 
 impl Machine {
     /// The machine after the boot steps, and its first actions.
     pub(crate) fn start(outcome: BootOutcome, now: Duration) -> (Machine, Vec<Action>) {
+        Machine::with_services(outcome, Phases::new(Vec::new(), 0), now)
+    }
+
+    /// As `start`, with this boot's services, which start once it is up.
+    pub(crate) fn with_services(
+        outcome: BootOutcome,
+        services: Phases,
+        now: Duration,
+    ) -> (Machine, Vec<Action>) {
         let mut machine = Machine {
             phase: Phase::Up,
             orphans_reaped: 0,
+            services,
+            degraded: false,
         };
         // A child that exited before the signal mask was set raised a SIGCHLD
         // the kernel dropped, so reap once before waiting for any (I2).
         let mut actions = vec![Action::Reap];
         match outcome {
-            BootOutcome::Up => actions.push(Action::Record(Record::new(MachineState::Up))),
+            BootOutcome::Up => {
+                actions.push(Action::Record(Record::new(MachineState::Up)));
+                let started = machine.services.start(now);
+                machine.services_did(started, now, &mut actions);
+            }
             BootOutcome::Emergency(failure) => {
                 actions.push(Action::Record(emergency_record(failure)));
                 machine.phase = Phase::Emergency {
@@ -185,6 +220,14 @@ impl Machine {
                     };
                 }
             }
+            Event::Service(index, event) => {
+                if let Phase::Up | Phase::Stopping { .. } = self.phase {
+                    let done = self
+                        .services
+                        .handle(now, phases::Event::Service(index, event));
+                    self.services_did(done, now, &mut actions);
+                }
+            }
             Event::Tick => self.on_tick(now, &mut actions),
         }
         actions
@@ -193,7 +236,7 @@ impl Machine {
     /// When the loop must wake up even if nothing happens.
     pub(crate) fn next_deadline(&self) -> Option<Duration> {
         match self.phase {
-            Phase::Up => None,
+            Phase::Up | Phase::Stopping { .. } => self.services.next_deadline(),
             Phase::Emergency { repeat_at, .. } => Some(repeat_at),
             Phase::Syncing { deadline, .. } => Some(deadline),
             Phase::Rebooting { retry_at, .. } => retry_at,
@@ -202,9 +245,12 @@ impl Machine {
 
     pub(crate) fn state(&self) -> MachineState {
         match self.phase {
+            Phase::Up if self.degraded => MachineState::Degraded,
             Phase::Up => MachineState::Up,
             Phase::Emergency { .. } => MachineState::Emergency,
-            Phase::Syncing { .. } | Phase::Rebooting { .. } => MachineState::Stopping,
+            Phase::Stopping { .. } | Phase::Syncing { .. } | Phase::Rebooting { .. } => {
+                MachineState::Stopping
+            }
         }
     }
 
@@ -233,7 +279,9 @@ impl Machine {
             Phase::Up | Phase::Emergency { .. } => {
                 self.begin_stop(requested, origin, now, actions);
             }
-            Phase::Syncing { kind, .. } | Phase::Rebooting { kind, .. } => {
+            Phase::Stopping { kind }
+            | Phase::Syncing { kind, .. }
+            | Phase::Rebooting { kind, .. } => {
                 // A request during shutdown can only turn a reboot into a
                 // power-off, the more conservative of the two.
                 if requested == StopKind::PowerOff {
@@ -249,6 +297,10 @@ impl Machine {
 
     fn on_tick(&mut self, now: Duration, actions: &mut Vec<Action>) {
         match self.phase {
+            Phase::Up | Phase::Stopping { .. } => {
+                let done = self.services.handle(now, phases::Event::Tick);
+                self.services_did(done, now, actions);
+            }
             Phase::Emergency { failure, repeat_at } if now >= repeat_at => {
                 actions.push(Action::Record(emergency_record(failure)));
                 self.phase = Phase::Emergency {
@@ -285,8 +337,43 @@ impl Machine {
             action: Some(kind.as_str()),
             ..origin.record(MachineState::Stopping)
         }));
-        // TODO(#48): stop services from the highest phase down, then kill
-        // every service group, before the final steps below.
+        self.phase = Phase::Stopping { kind };
+        let done = self.services.handle(now, phases::Event::Stop);
+        self.services_did(done, now, actions);
+    }
+
+    /// Carry out what the services asked for. A service that failed for
+    /// good makes the machine `degraded`; every service down after a stop
+    /// starts the final steps.
+    fn services_did(
+        &mut self,
+        done: Vec<phases::Action>,
+        now: Duration,
+        actions: &mut Vec<Action>,
+    ) {
+        for action in done {
+            match action {
+                phases::Action::Service(index, action) => {
+                    actions.push(Action::Service(index, action));
+                    let lost = matches!(
+                        action,
+                        service::Action::Report(Report::Failed(_) | Report::LauncherLost)
+                    );
+                    if lost && !self.degraded && self.phase == Phase::Up {
+                        self.degraded = true;
+                        actions.push(Action::Record(Record::new(MachineState::Degraded)));
+                    }
+                }
+                phases::Action::AllDown => self.final_steps(now, actions),
+            }
+        }
+    }
+
+    fn final_steps(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        let Phase::Stopping { kind } = self.phase else {
+            return;
+        };
+        // TODO(#48): kill every service group, launchers included.
         // TODO(#4): syncfs the $DATA fd opened at mount ahead of sync().
         actions.push(Action::StartSync);
         self.phase = Phase::Syncing {

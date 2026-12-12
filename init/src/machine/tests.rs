@@ -374,3 +374,173 @@ fn a_lost_power_button_is_recorded_in_the_current_state() {
         MachineState::Emergency
     );
 }
+
+mod with_services {
+    use super::*;
+    use crate::config::Kind;
+    use crate::phases::{Phases, Spec};
+    use crate::service::{self, Exit, Report, Step, Why};
+
+    fn spec(phase: u8, stop_timeout_s: u32) -> Spec {
+        Spec {
+            phase,
+            kind: Kind::LongRunning,
+            stop_timeout_s,
+            run_timeout_s: None,
+        }
+    }
+
+    /// Two phases, one service each; both running.
+    fn running() -> Machine {
+        let phases = Phases::new(vec![spec(0, 5), spec(1, 30)], 0);
+        let (mut m, actions) = Machine::with_services(BootOutcome::Up, phases, T0);
+        assert!(actions.contains(&Action::Service(0, service::Action::Start)));
+        let actions = m.handle(T0, Event::Service(0, service::Event::Ready));
+        assert!(actions.contains(&Action::Service(1, service::Action::Start)));
+        m.handle(T0, Event::Service(1, service::Event::Ready));
+        m
+    }
+
+    fn gone(m: &mut Machine, now: Duration, index: usize) -> Vec<Action> {
+        let mut actions = m.handle(
+            now,
+            Event::Service(index, service::Event::Exited(Exit::Code(0))),
+        );
+        actions.extend(m.handle(
+            now,
+            Event::Service(index, service::Event::Emptied { random: 0 }),
+        ));
+        actions
+    }
+
+    #[test]
+    fn services_start_once_the_machine_is_up() {
+        let phases = Phases::new(vec![spec(0, 5)], 0);
+        let (m, actions) = Machine::with_services(BootOutcome::Up, phases, T0);
+        assert_eq!(
+            actions,
+            [
+                Action::Reap,
+                Action::Record(Record::new(MachineState::Up)),
+                Action::Service(0, service::Action::Start),
+                Action::Service(0, service::Action::Report(Report::Starting)),
+            ]
+        );
+        // The start bound.
+        assert_eq!(m.next_deadline(), Some(secs(10)));
+    }
+
+    #[test]
+    fn an_emergency_starts_no_service() {
+        let phases = Phases::new(vec![spec(0, 5)], 0);
+        let (mut m, actions) = Machine::with_services(BootOutcome::Emergency(FAILURE), phases, T0);
+        assert!(!actions.iter().any(|a| matches!(a, Action::Service(..))));
+        let actions = m.handle(secs(1), Event::Signal(SIGTERM));
+        assert!(actions.contains(&Action::StartSync));
+    }
+
+    #[test]
+    fn a_stop_stops_the_services_before_the_sync() {
+        let mut m = running();
+        let actions = m.handle(secs(1), Event::Signal(SIGTERM));
+        assert!(actions.contains(&Action::Service(1, service::Action::Term)));
+        assert!(!actions.contains(&Action::StartSync));
+        assert_eq!(m.state(), MachineState::Stopping);
+        assert_eq!(m.next_deadline(), Some(secs(31)));
+        let actions = gone(&mut m, secs(2), 1);
+        assert!(actions.contains(&Action::Service(0, service::Action::Term)));
+        assert!(!actions.contains(&Action::StartSync));
+        let actions = gone(&mut m, secs(3), 0);
+        assert!(actions.contains(&Action::StartSync));
+        assert_eq!(m.next_deadline(), Some(secs(3) + SYNC_BOUND));
+        // A launcher that exits now changes nothing.
+        assert!(
+            m.handle(secs(4), Event::Service(0, service::Event::LauncherLost))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_service_that_ignores_sigterm_is_killed_at_its_deadline() {
+        let mut m = running();
+        m.handle(secs(1), Event::Signal(SIGUSR2));
+        let actions = m.handle(secs(31), Event::Tick);
+        assert!(actions.contains(&Action::Service(1, service::Action::Kill)));
+        let actions = m.handle(
+            secs(31),
+            Event::Service(1, service::Event::Emptied { random: 0 }),
+        );
+        assert!(actions.contains(&Action::Service(0, service::Action::Term)));
+        let actions = gone(&mut m, secs(32), 0);
+        assert!(actions.contains(&Action::StartSync));
+        assert_eq!(
+            reboots(&m.handle(secs(33), Event::SyncDone)),
+            [StopKind::PowerOff]
+        );
+    }
+
+    #[test]
+    fn a_second_request_while_services_stop_only_turns_reboot_into_power_off() {
+        let mut m = running();
+        m.handle(secs(1), Event::Signal(SIGTERM));
+        let actions = m.handle(secs(2), Event::Signal(SIGUSR2));
+        // No second round of SIGTERM.
+        assert!(!actions.iter().any(|a| matches!(a, Action::Service(..))));
+        gone(&mut m, secs(3), 1);
+        gone(&mut m, secs(4), 0);
+        assert_eq!(
+            reboots(&m.handle(secs(5), Event::SyncDone)),
+            [StopKind::PowerOff]
+        );
+    }
+
+    #[test]
+    fn a_service_that_fails_for_good_makes_the_machine_degraded() {
+        let phases = Phases::new(vec![spec(0, 5), spec(0, 5)], 0);
+        let (mut m, _) = Machine::with_services(BootOutcome::Up, phases, T0);
+        let failed = |m: &mut Machine, index: usize| {
+            m.handle(
+                T0,
+                Event::Service(
+                    index,
+                    service::Event::SetupFailed {
+                        step: Step::Execve,
+                        errno: 2,
+                    },
+                ),
+            );
+            m.handle(
+                T0,
+                Event::Service(index, service::Event::Emptied { random: 0 }),
+            )
+        };
+        let actions = failed(&mut m, 0);
+        assert!(actions.contains(&Action::Service(
+            0,
+            service::Action::Report(Report::Failed(Why::Setup {
+                step: Step::Execve,
+                errno: 2
+            }))
+        )));
+        assert_eq!(records(&actions), [Record::new(MachineState::Degraded)]);
+        assert_eq!(m.state(), MachineState::Degraded);
+        // Recorded once.
+        assert!(records(&failed(&mut m, 1)).is_empty());
+        // Ignored signals now carry the state.
+        let actions = m.handle(T0, Event::Signal(SIGHUP));
+        assert_eq!(
+            records(&actions).first().map(|r| r.machine),
+            Some(MachineState::Degraded)
+        );
+        // A stop still stops.
+        let actions = m.handle(secs(1), Event::Signal(SIGTERM));
+        assert!(actions.contains(&Action::StartSync));
+    }
+
+    #[test]
+    fn a_lost_launcher_makes_the_machine_degraded() {
+        let mut m = running();
+        let actions = m.handle(secs(1), Event::Service(1, service::Event::LauncherLost));
+        assert_eq!(records(&actions), [Record::new(MachineState::Degraded)]);
+    }
+}

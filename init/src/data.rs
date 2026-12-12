@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use crate::config::Machine;
+use crate::config::{Config, Machine};
 use crate::machine::Failure;
 
 /// One block device, from its sysfs `uevent`.
@@ -154,6 +154,66 @@ fn plain_name(name: &[u8]) -> bool {
         && name
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+}
+
+/// One directory on the data partition (init.md, "Boot, as root", step 5),
+/// relative to `$DATA`; the empty path is `$DATA` itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Dir {
+    pub(crate) path: String,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    pub(crate) mode: u32,
+}
+
+/// Every directory step 5 makes or fixes, each parent before its children.
+/// The join is the config's `first_boot` service, `nl-join`; a config with
+/// none still gets the join's directories, owned by root, so the layout
+/// never depends on the config and nothing but root could write there.
+pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
+    let init = (config.machine.init_uid, config.machine.init_gid);
+    let join = config
+        .services
+        .iter()
+        .find(|s| s.first_boot)
+        .map_or((0, 0), |s| (s.uid, s.gid));
+    let dir = |path: &str, (uid, gid): (u32, u32), mode| Dir {
+        path: path.to_owned(),
+        uid,
+        gid,
+        mode,
+    };
+    let mut dirs = vec![
+        dir("", (0, 0), 0o755),
+        dir("init", init, 0o700),
+        // setgid: the join's files take group init, so PID 1 can read
+        // `join/env` and `join/role`.
+        dir("join", (join.0, init.1), 0o2750),
+        dir("credentials", (0, 0), 0o755),
+        dir("trust", join, 0o755),
+    ];
+    for s in &config.services {
+        if let Some(state) = &s.state_dir {
+            dirs.push(dir(state, (s.uid, s.gid), 0o700));
+        }
+    }
+    // setgid again, so each service can read the credentials the join and
+    // its renewal helper write for it; the helper runs at the service's
+    // uid, hence the group write bit.
+    for s in &config.services {
+        dirs.push(dir(
+            &format!("credentials/{}", s.name),
+            (join.0, s.gid),
+            0o2770,
+        ));
+    }
+    dirs
+}
+
+/// What a failed directory step is recorded as. Leaked: it happens at most
+/// once a boot, and the failure lives as long as PID 1.
+pub(crate) fn dir_step(dir: &Dir) -> &'static str {
+    String::leak(format!("data dir /{}", dir.path))
 }
 
 #[cfg(all(target_os = "linux", not(test)))]

@@ -7,12 +7,16 @@ use std::ffi::CString;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, major, minor, open, stat, statat};
+use rustix::fs::{
+    AtFlags, CWD, FileType, Mode, OFlags, ResolveFlags, fchmod, fchown, major, minor, mkdirat,
+    open, openat2, stat, statat,
+};
 use rustix::io::{Errno, read};
 use rustix::mount::{MountFlags, mount};
+use rustix::process::{Gid, Uid};
 use rustix::time::{ClockId, clock_gettime};
 
-use super::{Block, DataOps, Partition, UEVENT_MAX, parse_uevent};
+use super::{Block, DataOps, Dir, Partition, UEVENT_MAX, parse_uevent};
 use crate::config::Machine;
 
 /// The data partition's ops; `data` is `$DATA` once it is open.
@@ -69,6 +73,46 @@ impl DataOps for Sysfs {
     fn sleep(&mut self, d: Duration) {
         std::thread::sleep(d);
     }
+}
+
+/// Step 5 for one directory, beneath `data`: made if missing, then opened
+/// without following any link or leaving the partition, and changed only
+/// through that fd. What is inside it is never touched. A link, a file or
+/// another mount in its place fails, and the machine is `degraded`.
+pub(crate) fn make_dir(data: &OwnedFd, dir: &Dir) -> Result<(), Errno> {
+    let (parent, name) = match dir.path.rsplit_once('/') {
+        Some((parent, name)) => (beneath(data, parent)?, name),
+        None if dir.path.is_empty() => {
+            return set(&beneath(data, ".")?, dir);
+        }
+        None => (beneath(data, ".")?, dir.path.as_str()),
+    };
+    match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(e) => return Err(e),
+    }
+    set(&beneath(&parent, name)?, dir)
+}
+
+/// Opens a directory beneath `at`, refusing links, `..` and mount crossings.
+fn beneath(at: &OwnedFd, path: &str) -> Result<OwnedFd, Errno> {
+    openat2(
+        at,
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
+    )
+}
+
+/// Owner first: `fchown` clears the setgid bit, which `fchmod` then sets.
+fn set(fd: &OwnedFd, dir: &Dir) -> Result<(), Errno> {
+    fchown(
+        fd,
+        Some(Uid::from_raw(dir.uid)),
+        Some(Gid::from_raw(dir.gid)),
+    )?;
+    fchmod(fd, Mode::from_raw_mode(dir.mode))
 }
 
 fn dev(name: &str) -> String {

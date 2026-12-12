@@ -5,6 +5,7 @@ enum Call {
     Mount(&'static str),
     ReadConfig,
     MountData,
+    DataDir(String),
     Cgroup(cgroups::Step),
     OpenConsole,
     ReadBootId,
@@ -26,6 +27,8 @@ struct Fake {
     /// Fails the cgroup step at this index with EACCES.
     fail_cgroup: Option<usize>,
     fail_data: Option<Failure>,
+    /// Fails the directory with this path with EACCES.
+    fail_dir: Option<&'static str>,
     fail_lock: bool,
     fail_cad: bool,
     fail_hostname: bool,
@@ -43,6 +46,7 @@ impl Default for Fake {
             config: Ok(IMAGE_CONFIG),
             fail_cgroup: None,
             fail_data: None,
+            fail_dir: None,
             fail_lock: false,
             fail_cad: false,
             fail_hostname: false,
@@ -71,6 +75,14 @@ impl BootOps for Fake {
         assert_eq!(machine.data_partition, "ninelives-data");
         self.calls.push(Call::MountData);
         self.fail_data.map_or(Ok(()), Err)
+    }
+    fn data_dir(&mut self, dir: &data::Dir) -> Result<(), i32> {
+        self.calls.push(Call::DataDir(dir.path.clone()));
+        if self.fail_dir == Some(dir.path.as_str()) {
+            Err(13)
+        } else {
+            Ok(())
+        }
     }
     fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32> {
         let index = self
@@ -143,7 +155,7 @@ fn a_clean_boot_runs_every_step_in_order() {
     let mut fake = Fake::default();
     assert_eq!(emergency(&mut fake), None);
     // The cgroup steps are checked on their own below.
-    let first = position(&fake.calls, &Call::MountData) + 1;
+    let first = position(&fake.calls, &Call::DataDir("trust".to_owned())) + 1;
     let cgroup_steps = cgroup_calls(&fake.calls).len();
     assert!(
         fake.calls[first..first + cgroup_steps]
@@ -165,6 +177,11 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::ReadConfig,
             Call::Mount("/tmp"),
             Call::MountData,
+            Call::DataDir(String::new()),
+            Call::DataDir("init".to_owned()),
+            Call::DataDir("join".to_owned()),
+            Call::DataDir("credentials".to_owned()),
+            Call::DataDir("trust".to_owned()),
             Call::SetHostname("ninelives".to_owned()),
             Call::LoopbackUp,
             Call::LockProcSys,
@@ -746,4 +763,79 @@ fn without_a_config_or_after_an_emergency_no_data_partition_is_mounted() {
         assert_eq!(planned.degraded, None);
         assert!(!fake.calls.contains(&Call::MountData));
     }
+}
+
+#[test]
+fn every_data_dir_follows_the_mount_and_comes_before_the_cgroups() {
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    run(&mut fake);
+    let dirs: Vec<&str> = fake
+        .calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::DataDir(p) => Some(p.as_str()),
+            _ => None,
+        })
+        .collect();
+    let config = match config::load(with_services()) {
+        Ok(c) => c,
+        Err(p) => panic!("{p:?}"),
+    };
+    let planned: Vec<String> = data::dirs(&config).into_iter().map(|d| d.path).collect();
+    assert_eq!(dirs, planned.iter().map(String::as_str).collect::<Vec<_>>());
+    let last_dir = fake
+        .calls
+        .iter()
+        .rposition(|c| matches!(c, Call::DataDir(_)))
+        .unwrap_or(0);
+    assert!(position(&fake.calls, &Call::MountData) < last_dir);
+    let first_cgroup = fake
+        .calls
+        .iter()
+        .position(|c| matches!(c, Call::Cgroup(_)))
+        .unwrap_or(0);
+    assert!(last_dir < first_cgroup);
+}
+
+#[test]
+fn a_failed_data_dir_is_degraded_and_stops_the_rest() {
+    let mut fake = Fake {
+        fail_dir: Some("join"),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    let failure = Failure {
+        step: "data dir /join",
+        errno: 13,
+    };
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, Some(failure));
+    assert!(
+        !fake
+            .calls
+            .contains(&Call::DataDir("credentials".to_owned()))
+    );
+    assert!(fake.calls.contains(&Call::Record(Box::new(Record {
+        step: Some("data dir /join"),
+        error: Some(13),
+        ..Record::new(MachineState::Booting)
+    }))));
+    // Boot goes on.
+    assert!(fake.calls.contains(&Call::LoopbackUp));
+}
+
+#[test]
+fn without_the_data_partition_no_dir_is_made() {
+    let mut fake = Fake {
+        fail_data: Some(Failure {
+            step: crate::data::NOT_FOUND,
+            errno: 110,
+        }),
+        ..Fake::default()
+    };
+    run(&mut fake);
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::DataDir(_))));
 }

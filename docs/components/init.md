@@ -367,6 +367,12 @@ and reads only the kernel, the read-only root and directory entries on
    nothing without it; the kernel builds it in (`BLK_CGROUP_IOCOST`). If that
    write fails the machine boots `degraded` with the reason recorded, since
    only the I/O weights are lost.
+   Any other step of the tree that fails is `emergency`, and the steps
+   after it are not tried: a service outside its group would run without
+   its limits, and PID 1 could not tell its processes from another
+   service's. Every service in the config gets its group, whatever the
+   role, because on a first boot the role is not known until the join has
+   run. Every group is new: one that already exists is an error.
 7. Kernel settings that must not change later: host name from `hostname`,
    loopback up, `reboot(LINUX_REBOOT_CMD_CAD_OFF)` so Ctrl-Alt-Del arrives
    as `SIGINT`, and the hard `RLIMIT_CORE` to 0 and `RLIMIT_NOFILE` to the

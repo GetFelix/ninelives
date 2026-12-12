@@ -1,11 +1,9 @@
 //! The cgroup tree (init.md, "cgroups" and "Boot, as root" step 6): every
 //! group, limit, owner and the init's own move, as steps in the order the
-//! kernel needs them. Pure; the boot writes them as root, before the drop.
+//! kernel needs them. Pure; `boot_plan` runs them as root, before the drop.
 //!
 //! The steps the boot takes outside this list: enabling iocost on the
 //! root's disk, which needs the disk's device number, before the limits.
-
-#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::config::{Cgroup, Memory, Service};
 
@@ -143,6 +141,15 @@ pub(crate) fn plan(services: &[&Service], init_uid: u32) -> Vec<Step> {
     // Writing 0 moves the writer.
     write(&mut steps, INIT, "cgroup.procs", "0".to_owned());
     steps
+}
+
+/// A file in a group, relative to [`MOUNT`] (`""` is the root).
+pub(crate) fn path(group: &str, file: &str) -> String {
+    if group.is_empty() {
+        file.to_owned()
+    } else {
+        format!("{group}/{file}")
+    }
 }
 
 fn parent(group: &str) -> &str {

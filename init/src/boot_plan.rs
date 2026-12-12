@@ -2,6 +2,7 @@
 //! (init.md, "Boot, as root", steps 1 to 3, 7 and 8). `boot` supplies the system
 //! calls; the order and the fail-closed rules live here so they are tested.
 
+use crate::cgroups;
 use crate::config::{self, Config};
 use crate::machine::{Failure, emergency_record};
 use crate::mounts::{self, Mount};
@@ -12,6 +13,8 @@ pub(crate) trait BootOps {
     /// The bytes of `/usr/lib/ninelives/init.toml`, at most
     /// `config::MAX_BYTES` plus one so an oversized file is refused.
     fn read_config(&mut self) -> Result<Vec<u8>, i32>;
+    /// One step of the cgroup tree, under `cgroups::MOUNT`.
+    fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32>;
     /// Called once, right after the `/dev` attempt.
     fn open_console(&mut self);
     fn read_boot_id(&mut self);
@@ -83,8 +86,28 @@ pub(crate) fn run(ops: &mut impl BootOps) -> (Option<&'static Config>, Option<Fa
             }
         }
     }
-    // TODO(#48): steps 4 to 6: the data partition (#4), the directories and
-    // the cgroup tree.
+    // TODO(#48): steps 4 and 5: the data partition (#4) and the directories.
+
+    // Step 6, failing closed: a service outside its group would run without
+    // its limits, and PID 1 could not tell its processes from the others'.
+    // Every service in the config gets its group, whatever the role, since
+    // on a first boot the role is not known until the join has run.
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        let services: Vec<&config::Service> = c.services.iter().collect();
+        for step in cgroups::plan(&services, c.machine.init_uid) {
+            if let Err(errno) = ops.cgroup(&step) {
+                emergency = Some(Failure {
+                    step: cgroup_step_name(&step),
+                    errno,
+                });
+                break;
+            }
+        }
+    }
+    // TODO(#48): iocost on the root's disk, before the limits, which needs
+    // the disk the data partition step finds; a failure there is `degraded`.
 
     // Step 7, with the config: the host name and loopback, before anything
     // that could use either. Nothing after the drop can change them.
@@ -173,6 +196,21 @@ fn nofile(config: &Config) -> Option<u64> {
         .iter()
         .filter_map(|s| s.rlimits.get("nofile").copied())
         .max()
+}
+
+/// What a failed cgroup step is recorded as. Leaked: it happens at most
+/// once, and the failure lives as long as PID 1.
+fn cgroup_step_name(step: &cgroups::Step) -> &'static str {
+    let name = match step {
+        cgroups::Step::Mkdir(group) => format!("cgroup mkdir {group}"),
+        cgroups::Step::Write { group, file, .. } => {
+            format!("cgroup write {}", cgroups::path(group, file))
+        }
+        cgroups::Step::Own { group, file, .. } => {
+            format!("cgroup chown {}", cgroups::path(group, file))
+        }
+    };
+    String::leak(name)
 }
 
 /// A step that failed without stopping boot.

@@ -948,11 +948,15 @@ fn the_request_fifo_reboots_and_powers_off() {
         return;
     }
     for (bytes, action) in [("xr", "reboot"), ("hello p", "poweroff")] {
+        // `start` has read up to the booted record, which comes after this.
         let mut init = Pid1::start();
-        init.expect(|l| {
-            l.contains(r#""step":"request fifo""#) && l.contains(r#""result":"watching""#)
-        });
-        init.expect(|l| l.contains(BOOTED));
+        assert!(
+            init.seen.iter().any(|l| {
+                l.contains(r#""step":"request fifo""#) && l.contains(r#""result":"watching""#)
+            }),
+            "{:?}",
+            init.seen
+        );
         let out = init.nsenter("stat -c '%u:%g %a %F' /run/ninelives/init/request");
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim(),

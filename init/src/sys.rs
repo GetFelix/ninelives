@@ -248,3 +248,104 @@ pub(crate) fn exit_now(code: i32) -> ! {
     // SAFETY: _exit takes no pointers and does not return.
     unsafe { libc::_exit(code) }
 }
+
+/// `struct fsxattr` from <linux/fs.h>: the flags, the extent size hint,
+/// the extent count, the project id and the copy-on-write hint, then 8
+/// bytes of padding.
+#[repr(C)]
+#[derive(Default)]
+struct Fsxattr {
+    xflags: u32,
+    extsize: u32,
+    nextents: u32,
+    projid: u32,
+    cowextsize: u32,
+    pad: [u8; 8],
+}
+
+/// `FS_XFLAG_PROJINHERIT`: what is created in the directory takes its
+/// project id.
+const FS_XFLAG_PROJINHERIT: u32 = 0x200;
+
+/// `_IOC(dir, 'X', nr, sizeof(struct fsxattr))`, in the generic encoding.
+#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
+const fn fsxattr_ioctl(dir: libc::Ioctl, nr: u8) -> libc::Ioctl {
+    (dir << 30)
+        | ((size_of::<Fsxattr>() as libc::Ioctl) << 16)
+        | ((b'X' as libc::Ioctl) << 8)
+        | nr as libc::Ioctl
+}
+
+const FS_IOC_FSGETXATTR: libc::Ioctl = fsxattr_ioctl(2, 31);
+const FS_IOC_FSSETXATTR: libc::Ioctl = fsxattr_ioctl(1, 32);
+
+// Checked against <linux/fs.h> on x86_64.
+const _: () = {
+    assert!(size_of::<Fsxattr>() == 28);
+    assert!(FS_IOC_FSGETXATTR == 0x801c_581f);
+    assert!(FS_IOC_FSSETXATTR == 0x401c_5820);
+};
+
+/// Gives the directory open on `fd` the project id `project`, and sets or
+/// clears project inheritance, keeping its other flags.
+pub(crate) fn set_project(fd: impl AsFd, project: u32, inherit: bool) -> io::Result<()> {
+    let fd = fd.as_fd().as_raw_fd();
+    let mut attr = Fsxattr::default();
+    // SAFETY: FS_IOC_FSGETXATTR copies one `struct fsxattr`, 28 bytes
+    // (checked above), to the pointer, which points to a writable value of
+    // that size. The descriptor is borrowed for the call.
+    if unsafe { libc::ioctl(fd, FS_IOC_FSGETXATTR, &raw mut attr) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    attr.projid = project;
+    if inherit {
+        attr.xflags |= FS_XFLAG_PROJINHERIT;
+    } else {
+        attr.xflags &= !FS_XFLAG_PROJINHERIT;
+    }
+    // SAFETY: FS_IOC_FSSETXATTR reads one `struct fsxattr` from the pointer,
+    // which points to an initialised value of that size.
+    if unsafe { libc::ioctl(fd, FS_IOC_FSSETXATTR, &raw const attr) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// ext4's project quota type, `PRJQUOTA` in <linux/quota.h>.
+const PRJQUOTA: libc::c_int = 2;
+/// Quota limits are counted in 1 KiB blocks (`QIF_DQBLKSIZE`).
+const QUOTA_BLOCK: u64 = 1024;
+
+/// Sets the hard limits of project `project` on the filesystem `fd` is on:
+/// `bytes`, rounded up to the 1 KiB unit, and `inodes`. No soft limits.
+pub(crate) fn set_project_quota(
+    fd: impl AsFd,
+    project: u32,
+    bytes: u64,
+    inodes: u64,
+) -> io::Result<()> {
+    let blocks = bytes.div_ceil(QUOTA_BLOCK);
+    // SAFETY: an all-zero `struct if_dqblk` is valid; only the fields named
+    // in `dqb_valid` are read.
+    let mut q: libc::dqblk = unsafe { MaybeUninit::zeroed().assume_init() };
+    q.dqb_bhardlimit = blocks;
+    q.dqb_ihardlimit = inodes;
+    q.dqb_valid = libc::QIF_LIMITS;
+    let cmd = libc::QCMD(libc::Q_SETQUOTA, PRJQUOTA);
+    // SAFETY: quotactl_fd with Q_SETQUOTA reads one `struct if_dqblk` from
+    // the pointer, which points to an initialised value of that type. The
+    // descriptor is borrowed for the call.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_quotactl_fd,
+            fd.as_fd().as_raw_fd(),
+            cmd,
+            project,
+            &raw const q,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}

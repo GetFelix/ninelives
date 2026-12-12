@@ -291,13 +291,16 @@ fn valid() -> Config {
     }
 }
 
-fn d(path: &str, uid: u32, gid: u32, mode: u32) -> Dir {
-    Dir {
-        path: path.to_owned(),
-        uid,
-        gid,
-        mode,
-    }
+type Owner = (String, u32, u32, u32);
+
+fn d(path: &str, uid: u32, gid: u32, mode: u32) -> Owner {
+    (path.to_owned(), uid, gid, mode)
+}
+
+fn owners(dirs: Vec<Dir>) -> Vec<Owner> {
+    dirs.into_iter()
+        .map(|d| (d.path, d.uid, d.gid, d.mode))
+        .collect()
 }
 
 /// init.md step 5, for a machine with every role's services: the join is
@@ -305,7 +308,7 @@ fn d(path: &str, uid: u32, gid: u32, mode: u32) -> Dir {
 #[test]
 fn every_directory_has_init_mds_owner_and_mode() {
     assert_eq!(
-        dirs(&valid()),
+        owners(dirs(&valid())),
         vec![
             d("", 0, 0, 0o755),
             d("init", 900, 900, 0o700),
@@ -331,7 +334,7 @@ fn every_directory_has_init_mds_owner_and_mode() {
 fn without_a_join_its_directories_are_roots() {
     let mut c = valid();
     c.services.retain(|s| !s.first_boot);
-    let all = dirs(&c);
+    let all = owners(dirs(&c));
     assert!(all.contains(&d("join", 0, 900, 0o2750)));
     assert!(all.contains(&d("trust", 0, 0, 0o755)));
     assert!(all.contains(&d("credentials/felixd", 0, 1105, 0o2770)));
@@ -359,5 +362,72 @@ fn parents_come_before_their_children_and_no_path_leaves_data() {
             assert!(all[..i].iter().any(|p| p.path == parent), "{dir:?}");
         }
     }
-    assert_eq!(dir_step(&all[2]), "data dir /join");
+    assert_eq!(dir_step(&all[2], Stage::Dir), "data dir /join");
+    assert_eq!(dir_step(&all[2], Stage::Project), "data project /join");
+    assert_eq!(dir_step(&all[2], Stage::Quota), "data quota /join");
+}
+
+const MIB: u64 = 1 << 20;
+
+/// Every directory's project and quota: `$DATA` is project 0 with its own
+/// small limit, the init gets I15's records plus output per service (seven
+/// here), each state directory its config `quota`.
+#[test]
+fn every_directory_has_its_project_and_quota() {
+    let all = dirs(&valid());
+    let quota = |path: &str| {
+        all.iter()
+            .find(|d| d.path == path)
+            .map(|d| (d.project, d.quota))
+    };
+    assert_eq!(quota(""), Some((0, 64 * MIB)));
+    assert_eq!(
+        quota("init"),
+        Some((project_id("init"), (8 + 7 * 32) * MIB))
+    );
+    assert_eq!(quota("join"), Some((project_id("join"), 16 * MIB)));
+    assert_eq!(quota("credentials"), Some((project_id("credentials"), MIB)));
+    assert_eq!(quota("trust"), Some((project_id("trust"), 16 * MIB)));
+    assert_eq!(quota("time"), Some((project_id("time"), 16 * MIB)));
+    assert_eq!(
+        quota("felix-broker"),
+        Some((project_id("felix-broker"), 100 << 30))
+    );
+    assert_eq!(
+        quota("credentials/felixd"),
+        Some((project_id("credentials/felixd"), 4 * MIB))
+    );
+}
+
+/// The ids are a fixed function of the path, distinct for every directory
+/// here and never 0 but for `$DATA`, so a file keeps counting against the
+/// same quota on every boot.
+#[test]
+fn project_ids_are_fixed_and_distinct() {
+    // FNV-1a 32 test vectors.
+    assert_eq!(project_id("a"), 0xe40c_292c);
+    assert_eq!(project_id("foobar"), 0xbf9c_f968);
+    assert_eq!(project_id(""), 0);
+    let all = dirs(&valid());
+    let mut ids: Vec<u32> = all.iter().map(|d| d.project).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all.len());
+    assert!(all.iter().skip(1).all(|d| d.project != 0));
+}
+
+/// One inode per 16 KiB of quota, the partition's own ratio, and never
+/// fewer than 64; and no directory ever goes to the kernel with a 0 limit,
+/// which would mean none.
+#[test]
+fn inodes_follow_the_quota_and_no_limit_is_zero() {
+    assert_eq!(inodes(MIB), 64);
+    assert_eq!(inodes(16 * MIB), 1024);
+    assert_eq!(inodes(100 << 30), 6_553_600);
+    assert_eq!(inodes(0), 64);
+    let mut c = valid();
+    for s in &mut c.services {
+        s.quota = None;
+    }
+    assert!(dirs(&c).iter().all(|d| d.quota >= MIN_QUOTA));
 }

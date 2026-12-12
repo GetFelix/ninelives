@@ -29,7 +29,7 @@ struct Fake {
     fail_cgroup: Option<usize>,
     fail_data: Option<Failure>,
     /// Fails the directory with this path with EACCES.
-    fail_dir: Option<&'static str>,
+    fail_dir: Option<(&'static str, data::Stage)>,
     fail_lock: bool,
     fail_cad: bool,
     fail_hostname: bool,
@@ -80,12 +80,11 @@ impl BootOps for Fake {
         self.calls.push(Call::MountData);
         self.fail_data.map_or(Ok(()), Err)
     }
-    fn data_dir(&mut self, dir: &data::Dir) -> Result<(), i32> {
+    fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)> {
         self.calls.push(Call::DataDir(dir.path.clone()));
-        if self.fail_dir == Some(dir.path.as_str()) {
-            Err(13)
-        } else {
-            Ok(())
+        match self.fail_dir {
+            Some((path, stage)) if path == dir.path => Err((stage, 13)),
+            _ => Ok(()),
         }
     }
     fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32> {
@@ -814,7 +813,7 @@ fn every_data_dir_follows_the_mount_and_comes_before_the_cgroups() {
 #[test]
 fn a_failed_data_dir_is_degraded_and_stops_the_rest() {
     let mut fake = Fake {
-        fail_dir: Some("join"),
+        fail_dir: Some(("join", data::Stage::Dir)),
         ..Fake::default()
     };
     let planned = run(&mut fake);
@@ -836,6 +835,23 @@ fn a_failed_data_dir_is_degraded_and_stops_the_rest() {
     }))));
     // Boot goes on.
     assert!(fake.calls.contains(&Call::LoopbackUp));
+}
+
+/// A project or quota that cannot be set is recorded as that, so the
+/// console says which part of the directory failed.
+#[test]
+fn a_failed_project_or_quota_names_itself() {
+    for (stage, step) in [
+        (data::Stage::Project, "data project /trust"),
+        (data::Stage::Quota, "data quota /trust"),
+    ] {
+        let mut fake = Fake {
+            fail_dir: Some(("trust", stage)),
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        assert_eq!(planned.degraded, Some(Failure { step, errno: 13 }));
+    }
 }
 
 #[test]

@@ -16,8 +16,9 @@ pub(crate) trait BootOps {
     fn read_config(&mut self) -> Result<Vec<u8>, i32>;
     /// Step 4: finds, mounts and opens the data partition (`data::mount`).
     fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure>;
-    /// Step 5: makes or fixes one directory beneath `$DATA`.
-    fn data_dir(&mut self, dir: &data::Dir) -> Result<(), i32>;
+    /// Step 5: makes or fixes one directory beneath `$DATA`, then sets its
+    /// project and that project's quota; a failure says which.
+    fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)>;
     /// One step of the cgroup tree, under `cgroups::MOUNT`.
     fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32>;
     /// Called once, right after the `/dev` attempt.
@@ -121,16 +122,15 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     // Step 5, only on a mounted partition. A directory that cannot be made
     // as it should be leaves the services nowhere safe to keep state, so it
     // is `degraded` like a missing partition, and the rest are not tried.
-    // TODO(#48): each directory's project id and quota, project 0's quota,
-    // and /run/ninelives/init with the request FIFO and /run/resolv.
+    // TODO(#48): /run/ninelives/init with the request FIFO and /run/resolv.
     if emergency.is_none()
         && degraded.is_none()
         && let Some(c) = config
     {
         for dir in data::dirs(c) {
-            if let Err(errno) = ops.data_dir(&dir) {
+            if let Err((stage, errno)) = ops.data_dir(&dir) {
                 let f = Failure {
-                    step: data::dir_step(&dir),
+                    step: data::dir_step(&dir, stage),
                     errno,
                 };
                 ops.record(&booting(f.step, f.errno));

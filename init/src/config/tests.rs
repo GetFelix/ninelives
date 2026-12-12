@@ -720,10 +720,29 @@ fn a_renewal_helper_is_the_only_shared_uid() {
 
 // Services: state, exec, cgroup.
 
+/// Two state directories whose paths hash to one project id would share a
+/// quota; `glbvs` and `yacxa` are such a pair under FNV-1a.
+#[test]
+fn two_directories_never_share_a_project() {
+    assert_eq!(
+        crate::data::project_id("glbvs"),
+        crate::data::project_id("yacxa")
+    );
+    let text = with("state_dir = \"time\"", "state_dir = \"glbvs\"").replacen(
+        "state_dir = \"felixd\"",
+        "state_dir = \"yacxa\"",
+        1,
+    );
+    refused(&text, "directory yacxa: its project id is also glbvs's");
+}
+
 #[test]
 fn state_dir_and_quota_come_together() {
     refused(&with("quota = \"16M\"\n", ""), "needs a `quota`");
     refused(&with("state_dir = \"time\"\n", ""), "which is not set");
+    // A project quota of 0 is no limit at all.
+    refused(&with("quota = \"16M\"", "quota = \"0\""), "at least 1M");
+    refused(&with("quota = \"16M\"", "quota = \"512K\""), "at least 1M");
     refused(
         &with("state_dir = \"time\"", "state_dir = \"../etc\""),
         "one directory name",

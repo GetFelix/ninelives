@@ -116,9 +116,12 @@ impl BootOps for Linux {
         mounted
     }
 
-    fn data_dir(&mut self, dir: &data::Dir) -> Result<(), i32> {
-        let data = self.data.as_ref().ok_or(Errno::BADF.raw_os_error())?;
-        data::linux::make_dir(data, dir).map_err(Errno::raw_os_error)
+    fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)> {
+        let data = self
+            .data
+            .as_ref()
+            .ok_or((data::Stage::Dir, Errno::BADF.raw_os_error()))?;
+        data::linux::make_dir(data, dir).map_err(|(stage, e)| (stage, e.raw_os_error()))
     }
 
     fn read_config(&mut self) -> Result<Vec<u8>, i32> {

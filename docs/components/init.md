@@ -351,9 +351,15 @@ and reads only the kernel, the read-only root and directory entries on
    only the join could read them. The group write bit is for the renewal
    helper, which runs at the service's uid; Landlock keeps the service
    itself from writing there. Each
-   directory gets its project id and quota, and project 0, which holds
-   anything outside these directories, gets a small quota of its own, so a
-   file that leaves its service's project is still bounded. Every parent
+   directory gets its project id, with inheritance, and its project a hard
+   quota in bytes and in inodes (one per 16 KiB, the partition's ratio, so
+   empty files cannot use up the inodes); project 0, which holds `$DATA`
+   itself and anything outside these directories, gets a small quota of its
+   own, so a file that leaves its service's project is still bounded. A
+   project id is a hash of the directory's path (FNV-1a), so it is the same
+   on every boot and every image, and files made on an earlier boot still
+   count against the right quota; `init check` refuses a config where two
+   meet or one is 0, and a `quota` under 1M, since 0 is no limit. Every parent
    here is root-owned, so no service can swap an entry the init opens, and
    the init changes only the directory itself, never what is in it.
    `nl-join` is the `first_boot` service's uid; a config with no join

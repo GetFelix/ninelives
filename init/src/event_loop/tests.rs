@@ -16,6 +16,7 @@ enum Call {
     StartSync,
     Reboot(StopKind),
     Service(usize, service::Action),
+    ReadRole,
 }
 
 /// Plays back one batch of events per `wait`, advancing the clock by the
@@ -78,6 +79,11 @@ impl Os for FakeOs {
 
     fn service(&mut self, index: usize, action: service::Action) {
         self.calls.push(Call::Service(index, action));
+    }
+
+    fn read_role(&mut self) -> Result<(), &'static str> {
+        self.calls.push(Call::ReadRole);
+        Ok(())
     }
 }
 

@@ -22,6 +22,7 @@ mod phases;
 mod power;
 mod privilege;
 mod record;
+mod select;
 mod service;
 mod signals;
 

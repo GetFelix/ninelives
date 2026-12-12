@@ -25,6 +25,10 @@ pub(crate) trait Os {
     fn reboot(&mut self, kind: StopKind) -> i32;
     /// Carries out an action for one of the boot's services.
     fn service(&mut self, index: usize, action: service::Action);
+    /// Hands the read of `$DATA/join/role` to the worker thread, which
+    /// reports `Event::Role`. An error means it cannot be read at all, and
+    /// says why.
+    fn read_role(&mut self) -> Result<(), &'static str>;
 }
 
 /// PID 1's loop. It has no way out but `reboot(2)` (I1).
@@ -69,6 +73,7 @@ fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: 
                 os.service(index, action);
                 None
             }
+            Action::ReadRole => os.read_role().err().map(|why| Event::Role(Err(why))),
         };
         if let Some(event) = follow_up {
             queue.extend(machine.handle(now, event));

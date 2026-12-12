@@ -985,7 +985,11 @@ ASCII only (any other byte is escaped). Its fields come in a fixed order:
 the service as `init.toml` does and gives its state; an exit carries `code`
 or `signal`, a setup failure its `step` and `error`, a backoff `delay_ms`,
 and an end with neither a `result` (`exited before ready`,
-`start bound passed`, `run timeout passed`, `launcher lost`). New fields
+`start bound passed`, `run timeout passed`, `launcher lost`). When no
+role-gated service can start (I24), a record gives the step `role` and the
+reason as its `result` (`role file too large`, `role file not printable`,
+`unknown role`, or why the file could not be read), before the machine's
+`degraded` record. New fields
 leave the format version at 1, since none changes the meaning of another. The panic hook's line carries only `v`, `mono_ms` and
 `panic`. The ready line is the first that starts with
 `ninelives-init {` and contains `"machine":"up"`:

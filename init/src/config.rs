@@ -94,7 +94,19 @@ pub(crate) enum Role {
     Worker,
 }
 
-const ALL_ROLES: [Role; 3] = [Role::Core, Role::Storage, Role::Worker];
+pub(crate) const ALL_ROLES: [Role; 3] = [Role::Core, Role::Storage, Role::Worker];
+
+impl Role {
+    /// The role as `init.toml` and `$DATA/join/role` name it.
+    pub(crate) fn from_name(name: &str) -> Option<Role> {
+        match name {
+            "core" => Some(Role::Core),
+            "storage" => Some(Role::Storage),
+            "worker" => Some(Role::Worker),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -647,14 +659,9 @@ fn parse_addresses(f: &Fields<'_>, key: &str, p: &mut Problems) -> Option<Vec<Ip
 fn parse_roles(names: &[String], at: &str, p: &mut Problems) -> Option<Vec<Role>> {
     let mut roles = Vec::with_capacity(names.len());
     for n in names {
-        let role = match n.as_str() {
-            "core" => Role::Core,
-            "storage" => Role::Storage,
-            "worker" => Role::Worker,
-            other => {
-                p.add(at, format!("unknown role `{other}`"));
-                return None;
-            }
+        let Some(role) = Role::from_name(n) else {
+            p.add(at, format!("unknown role `{n}`"));
+            return None;
         };
         if roles.contains(&role) {
             p.add(at, format!("`{n}` listed twice"));

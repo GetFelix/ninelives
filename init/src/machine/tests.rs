@@ -378,7 +378,7 @@ fn a_lost_power_button_is_recorded_in_the_current_state() {
 mod with_services {
     use super::*;
     use crate::config::Kind;
-    use crate::phases::{Phases, Spec};
+    use crate::phases::{self, Phases, Spec};
     use crate::service::{self, Exit, Step};
 
     const NAMES: [&str; 2] = ["time", "felixd"];
@@ -390,6 +390,7 @@ mod with_services {
             kind: Kind::LongRunning,
             stop_timeout_s,
             run_timeout_s: None,
+            roles: &crate::config::ALL_ROLES,
         }
     }
 
@@ -414,6 +415,83 @@ mod with_services {
             Event::Service(index, service::Event::Emptied { random: 0 }),
         ));
         actions
+    }
+
+    /// First boot: the join in phase 0, a core-only service in phase 1.
+    fn first_boot() -> Machine {
+        let specs = vec![
+            Spec {
+                name: "join",
+                phase: 0,
+                kind: Kind::Once,
+                stop_timeout_s: 5,
+                run_timeout_s: Some(300),
+                roles: &crate::config::ALL_ROLES,
+            },
+            Spec {
+                name: "felix-controlplane",
+                phase: 1,
+                kind: Kind::LongRunning,
+                stop_timeout_s: 30,
+                run_timeout_s: None,
+                roles: &[crate::config::Role::Core],
+            },
+        ];
+        let phases = Phases::new(specs, 0).with_role(phases::Role::AfterJoin(0));
+        let (mut m, _) = Machine::with_services(BootOutcome::Up, phases, T0);
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        let actions = gone(&mut m, T0, 0);
+        assert!(actions.contains(&Action::ReadRole));
+        assert!(!actions.contains(&Action::Service(1, service::Action::Start)));
+        m
+    }
+
+    #[test]
+    fn the_role_read_after_the_join_starts_the_services_for_it() {
+        let mut m = first_boot();
+        let actions = m.handle(secs(1), Event::Role(Ok(crate::config::Role::Core)));
+        assert!(actions.contains(&Action::Service(1, service::Action::Start)));
+        assert_eq!(m.state(), MachineState::Up);
+    }
+
+    #[test]
+    fn no_role_after_the_join_is_recorded_and_degrades_the_machine() {
+        let mut m = first_boot();
+        let actions = m.handle(secs(1), Event::Role(Err("unknown role")));
+        assert!(!actions.contains(&Action::Service(1, service::Action::Start)));
+        assert_eq!(
+            records(&actions),
+            [
+                Record {
+                    step: Some("role"),
+                    result: Some("unknown role"),
+                    ..Record::new(MachineState::Up)
+                },
+                Record::new(MachineState::Degraded),
+            ]
+        );
+        assert_eq!(m.state(), MachineState::Degraded);
+    }
+
+    #[test]
+    fn an_invalid_role_at_boot_is_recorded_once_the_machine_is_up() {
+        let phases = Phases::new(vec![spec(0, 5)], 0)
+            .with_role(phases::Role::Missing("role file too large"));
+        let (m, actions) = Machine::with_services(BootOutcome::Up, phases, T0);
+        assert_eq!(
+            records(&actions)[..3],
+            [
+                Record::new(MachineState::Up),
+                Record {
+                    step: Some("role"),
+                    result: Some("role file too large"),
+                    ..Record::new(MachineState::Up)
+                },
+                Record::new(MachineState::Degraded),
+            ]
+        );
+        assert!(actions.contains(&Action::Service(0, service::Action::Start)));
+        assert_eq!(m.state(), MachineState::Degraded);
     }
 
     #[test]

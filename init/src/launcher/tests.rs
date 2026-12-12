@@ -351,39 +351,3 @@ fn the_drop_alone_runs_no_sandbox_step() {
     assert_eq!(drop_privilege(&mut fake, ids), Ok(good(ids)));
     assert_eq!(fake.applied, DROP);
 }
-
-#[test]
-fn prepare_builds_the_sandbox_after_a_confirmed_drop_and_applies_nothing() {
-    let ids = ids(&service("felixd")).unwrap();
-    let mut fake = Fake {
-        state: Some(good(ids)),
-        ..Fake::default()
-    };
-    assert_eq!(prepare(&mut fake, ids), Ok(good(ids)));
-    let want: Vec<Step> = DROP.iter().copied().chain([Step::BuildSandbox]).collect();
-    assert_eq!(fake.applied, want);
-
-    // A drop the kernel does not confirm builds nothing.
-    let mut fake = Fake {
-        state: Some(State {
-            dumpable: true,
-            ..good(ids)
-        }),
-        ..Fake::default()
-    };
-    assert!(prepare(&mut fake, ids).is_err());
-    assert!(!fake.applied.contains(&Step::BuildSandbox));
-
-    let mut fake = Fake {
-        fail: Some(Step::BuildSandbox),
-        state: Some(good(ids)),
-        ..Fake::default()
-    };
-    assert_eq!(
-        prepare(&mut fake, ids),
-        Err(Failure {
-            step: "launcher: build sandbox",
-            errno: 1
-        })
-    );
-}

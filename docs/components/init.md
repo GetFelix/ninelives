@@ -502,10 +502,28 @@ rights that apply to files. Each path is opened from `/` with `openat2`
 and `RESOLVE_NO_SYMLINKS`, so a symlink anywhere on it fails the launcher
 (`ELOOP`) instead of pointing a rule elsewhere. The seccomp program is read
 the same way, non-blocking, and must be a regular file of whole
-instructions, at most `BPF_MAXINSNS` (4096); the image build checks what
-it does. A failure is the launcher's `up_failed` with step
-`launcher: build sandbox` and the errno, at boot rather than at the first
-start.
+instructions; the image build checks what it does. A failure is the
+launcher's `up_failed` with step `launcher: build sandbox` and the errno,
+at boot rather than at the first start.
+
+Decided in the second slice of step 8 and step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the launcher makes its own filter from the service's program at boot,
+rather than the image build compiling a second program per service. It is
+a fixed prefix of 31 instructions followed by the service's program,
+unchanged. On the image's own architecture the prefix allows the calls in
+step 9, and `prlimit64` only with pid 0, and sends every other call, or
+another architecture, into the service's program. The service runs under
+both filters and the kernel takes the most restrictive answer, so it ends
+with exactly its own profile; the launcher gets its own calls and the
+service's, no more. One program per service keeps one thing for the image
+build to check and trace, and the prefix is tested once, in the init. The
+cost is room: the service's program must leave space for the prefix within
+`BPF_MAXINSNS` (4096), so at most 4065 instructions, or the launcher fails
+with `E2BIG`. The launcher applies its Landlock domain first, then the
+filter, before it sends `up`, so a kernel that refuses either is
+`launcher: own sandbox` at boot, and `up` itself proves the filter lets the
+launcher talk. From then on it uses `sendmsg` and `recvmsg`, never `send`
+or `recv`, which are other system calls.
 
 A launcher is the same binary as the init, so nothing new ships. It stays in
 `<service>/launcher` in the cgroup tree for the life of the machine and is

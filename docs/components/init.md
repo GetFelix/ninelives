@@ -798,6 +798,7 @@ room for the kernel and the init.
   only after it reports `populated 0`. Two brokers on one data directory must
   never overlap. A cgroup still populated 5 s after the kill (a process in
   uninterruptible sleep) is reported `stuck`, and the restart waits for it.
+  The backoff counts from the exit, so a slow empty does not add to it.
 
 ### Ordered shutdown
 
@@ -809,7 +810,9 @@ last for the same reason.
 
 For each service: `SIGTERM`, wait for exit up to `stop_timeout_s`, then
 `run/cgroup.kill`, then wait up to 5 s for the cgroup to empty. A process
-that cannot die is reported and shutdown goes on.
+that cannot die is reported and shutdown goes on. A service still starting
+has no main process to signal yet, so its `run` group is killed at once, and
+one waiting out a backoff is not started again.
 
 **The platform budget comes first.** Many platforms give a guest a fixed
 time after the power button before cutting power. With a budget B, each

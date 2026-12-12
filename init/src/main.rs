@@ -20,6 +20,7 @@ mod mounts;
 mod power;
 mod privilege;
 mod record;
+mod service;
 mod signals;
 
 #[cfg(all(target_os = "linux", not(test)))]

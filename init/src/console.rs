@@ -68,6 +68,34 @@ impl Console {
         self.sink.set_boot_id(boot);
     }
 
+    /// Whether the console is a terminal. `/dev/kmsg` is not.
+    pub(crate) fn is_tty(&self) -> bool {
+        self.fd.as_ref().is_some_and(rustix::termios::isatty)
+    }
+
+    /// Writes text that is not a record (the banner) without blocking: a
+    /// few writes at most, stopping at the first error or zero-length
+    /// write. What does not go out is lost; a record after a partial
+    /// line starts on a new one.
+    pub(crate) fn write_raw(&mut self, bytes: &[u8], colour: bool) {
+        let Some(fd) = self.fd.as_ref() else {
+            return;
+        };
+        let mut rest = bytes;
+        for _ in 0..4 {
+            if rest.is_empty() {
+                return;
+            }
+            match write(fd, rest) {
+                Ok(n) if n > 0 => rest = rest.get(n..).unwrap_or(&[]),
+                _ => break,
+            }
+        }
+        if !rest.is_empty() && rest.len() < bytes.len() {
+            self.sink.mark_torn(colour);
+        }
+    }
+
     /// Writes one record without blocking; see [`Sink::emit`].
     pub(crate) fn write(&mut self, record: &Record) {
         let fd = self.fd.as_ref();

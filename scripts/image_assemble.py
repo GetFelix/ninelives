@@ -4,7 +4,7 @@
   root.erofs      mkfs.erofs: uncompressed, no extended attributes, fixed time and UUID
   root.verity     veritysetup: hash tree, salt derived from the commit
   roothash        the tree's root hash
-  efi             the unified kernel image: kernel, command line, os-release
+  efi             the unified kernel image: kernel, command line, os-release, boot splash
   raw             systemd-repart: the GPT disk with the design's partition table,
                   its data partition an empty ext4 filesystem from mke2fs
 
@@ -154,9 +154,14 @@ def main() -> int:
         'NAME="NineLives"\nID=ninelives\nPRETTY_NAME="NineLives"\n'
         f'VARIANT_ID=production\nBUILD_ID={args.commit[:12]}\n', encoding="utf-8")
     (work / "sbat").write_text(SBAT, encoding="ascii")
+    splash, splash_bytes, splash_meta = ic.read_splash()
+    problems = ic.splash_problems(splash_bytes, splash_meta)
+    if problems:
+        raise SystemExit("\n".join(problems))
     uki = out / f"{name}.efi"
     run(["ukify", "build", f"--linux={args.kernel}", f"--cmdline=@{work / 'cmdline'}", f"--os-release=@{work / 'os-release'}",
-         f"--sbat=@{work / 'sbat'}", f"--uname={args.kernel_version}", f"--stub={target['uki_stub']}", f"--output={uki}"], env=env)
+         f"--sbat=@{work / 'sbat'}", f"--splash={splash}", f"--uname={args.kernel_version}", f"--stub={target['uki_stub']}",
+         f"--output={uki}"], env=env)
     esp_uki = work / "esp" / "EFI" / "BOOT" / target["efi_boot"]
     shutil.copyfile(uki, esp_uki)
     for p in (esp_uki, esp_uki.parent, esp_uki.parent.parent):

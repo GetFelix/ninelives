@@ -144,7 +144,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # The checkout is the merge commit; its first parent is the base.
             if ! git diff --name-only HEAD^1 HEAD \
-              | grep -qE '^(kernel/|images/|rootfs/|init/|tools/(image|boot)\.sh$|scripts/(arch\.sh|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)'; then
+              | grep -qE '^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)'; then
               run=false
             fi
           fi
@@ -667,7 +667,8 @@ jobs:
     needs: [kernel-changes, image]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Five boots, each at most 15 min under TCG (image.md, "Boot test").
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -679,7 +680,7 @@ jobs:
       - name: Accelerator
         run: |
           if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
-      - name: Boot the image, two corrupted copies and the power button
+      - name: Boot the image, two corrupted copies, the power button and the splash
         run: |
           tools/boot.sh --out "$RUNNER_TEMP/boot/out" \
             --image "$(ls "$RUNNER_TEMP"/boot/image/*-production-x86_64.raw)"
@@ -697,6 +698,14 @@ jobs:
         with:
           name: boot-serial-logs
           path: ${{ runner.temp }}/boot/out/
+          if-no-files-found: warn
+      # The QMP screendump taken while the boot splash is up (image.md, "The
+      # boot splash"), on its own so a reviewer can open it directly.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boot-splash-screendump
+          path: ${{ runner.temp }}/boot/out/splash-screendump.png
           if-no-files-found: warn
 
   # The aarch64 image, built and booted the way the x86_64 one is. Image and

@@ -15,6 +15,7 @@ use rustix::process::{Pid, Signal, Uid, kill_process};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use rustix::system::{RebootCommand, reboot, sethostname};
 
+use crate::banner;
 use crate::boot_plan::{self, BootOps};
 use crate::cgroups;
 use crate::config::{self, Machine, Service};
@@ -144,6 +145,7 @@ impl BootOps for Linux {
 
     fn open_console(&mut self) {
         self.console = Console::open(console::fill_stdio());
+        banner::linux::show(&mut self.console);
     }
 
     fn read_boot_id(&mut self) {

@@ -106,6 +106,24 @@ fn test_cgroup() -> String {
     )
 }
 
+/// A console line with its colour codes (`ESC [ ... m`) taken out.
+fn strip_colour(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn sudo(args: &[&str]) -> std::process::Output {
     Command::new("sudo")
         .arg("-n")
@@ -119,6 +137,9 @@ struct Pid1 {
     child: Child,
     lines: Receiver<String>,
     seen: Vec<String>,
+    /// The console banner's identity line, which comes once, before any
+    /// record (init.md, "Console banner").
+    banner: Option<String>,
     /// The init's pid outside its namespace.
     pid: u32,
     /// Its cgroup namespace's root, on the host.
@@ -226,17 +247,29 @@ impl Pid1 {
             child,
             lines,
             seen: Vec::new(),
+            banner: None,
             pid,
             cgroup,
         }
     }
 
-    /// The next line matching `pred`. Every line must be one record.
+    /// The next line matching `pred`. Every line must be one record, but
+    /// for the banner before the first.
     fn expect(&mut self, pred: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
+                Ok(line) if self.seen.is_empty() && self.banner.is_none() => {
+                    // If sudo relays through a pty, the init sees a terminal
+                    // and colours the line; without the codes it is the same.
+                    let plain = strip_colour(&line);
+                    assert!(
+                        plain.starts_with("ninelives  "),
+                        "not a record or the banner: {line:?}"
+                    );
+                    self.banner = Some(plain);
+                }
                 Ok(line) => {
                     assert!(
                         line.starts_with("ninelives-init {") && line.ends_with('}'),
@@ -412,6 +445,13 @@ fn boots_and_powers_off_on_sigusr2() {
         return;
     }
     let mut init = Pid1::start();
+    let banner = init
+        .banner
+        .clone()
+        .expect("the banner comes before the first record");
+    let fields: Vec<&str> = banner.split_whitespace().collect();
+    assert_eq!(fields.len(), 6, "{banner}");
+    assert_eq!((fields[0], fields[3]), ("ninelives", "linux"), "{banner}");
     let booting = init.seen[0].clone();
     assert!(booting.contains(r#""machine":"booting""#), "{booting}");
     assert!(!booting.contains(r#""boot":null"#), "{booting}");

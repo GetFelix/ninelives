@@ -20,6 +20,7 @@ DROP = ('ninelives-init {"v":1,"boot":"0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10","mo
         '"machine":"booting","step":"drop root","result":"ok","uid":[900,900,900],"gid":[900,900,900],"groups":0,'
         '"cap_prm":"0000000000400020","cap_eff":"0000000000000000","cap_inh":"0000000000000000",'
         '"cap_amb":"0000000000000000","cap_bnd":"0000000000400020","securebits":207,"no_new_privs":1,"dumpable":0,"fsuid":900,"fsgid":900}')
+BANNER = "ninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64"
 CMDLINE = ('Kernel command line: init=/usr/lib/ninelives/init console=ttyS0,115200 ro root=/dev/dm-0 '
            'dm-mod.create="root,,,ro,0 1 verity 1 /dev/vda2 /dev/vda3 4096 4096 9 0 sha256 ab cd 1 panic_on_corruption" panic=10 oops=panic')
 HEALTHY = "\n".join([
@@ -28,6 +29,7 @@ HEALTHY = "\n".join([
     "[    0.50] device-mapper: verity: sha256 using implementation \"sha256-ni\"",
     "[    0.60] device-mapper: init: dm-0 is ready",
     "[    0.70] EROFS (device dm-0): mounted with root inode @ nid 36.",
+    BANNER,
 ])
 VERITY_PANIC = "\n".join([
     HEALTHY.split("\n")[0], HEALTHY.split("\n")[1],
@@ -241,6 +243,19 @@ if "-qmp" in args:
     server.bind(args[args.index("-qmp") + 1][len("unix:"):].split(",")[0])
     server.listen(1)
 
+def await_screendump():
+    # Capabilities, then screendump: the picture is the .ppm beside this script.
+    conn, _ = server.accept()
+    f = conn.makefile("rwb")
+    f.write(b'{"QMP": {"version": {}, "capabilities": []}}\\n'); f.flush()
+    while True:
+        msg = json.loads(f.readline())
+        if msg["execute"] == "screendump":
+            open(msg["arguments"]["filename"], "wb").write(open(__file__ + ".ppm", "rb").read())
+            f.write(b'{"return": {}}\\n'); f.flush()
+            return
+        f.write(b'{"return": {}}\\n'); f.flush()
+
 def await_powerdown():
     # A minimal QMP: greeting, capabilities, then system_powerdown.
     conn, _ = server.accept()
@@ -263,6 +278,8 @@ with open(log, "w") as f:
             sys.exit(0)
         elif l == "await powerdown":
             await_powerdown()
+        elif l == "await screendump":
+            await_screendump()
         else:
             f.write(l + "\\r\\n"); f.flush()
 """
@@ -315,16 +332,124 @@ class PowerdownVerdicts(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-qmp") + 1], "unix:/w/qmp.sock,server=on,wait=off")
 
 
+def ppm(w: int, h: int, rgb: bytes) -> bytes:
+    return f"P6\n{w} {h}\n255\n".encode() + rgb
+
+
+def screen_with_splash(sw: int, sh: int, splash=None) -> tuple[int, int, bytes]:
+    """A black screen with the splash where the stub puts it."""
+    w, h, img = splash or bi.read_bmp(bi.ic.read_splash()[1])
+    x0, y0 = (sw - w) // 2, (sh - h) // 2
+    screen = bytearray(sw * sh * 3)
+    for y in range(h):
+        screen[((y0 + y) * sw + x0) * 3:((y0 + y) * sw + x0 + w) * 3] = img[y * w * 3:(y + 1) * w * 3]
+    return sw, sh, bytes(screen)
+
+
+class Banner(unittest.TestCase):
+    LOG = "\n".join([HEALTHY, DROP, READY])
+
+    def test_a_banner_before_the_first_record_passes(self):
+        self.assertEqual(bi.banner_errors(self.LOG), [])
+        self.assertEqual(bi.verdict(self.LOG, "ready"), [])
+
+    def test_the_coloured_line_is_read_without_its_colour(self):
+        coloured = ("\x1b[1;38;2;18;163;196mnine\x1b[22mlives\x1b[0m  production "
+                    "\x1b[38;2;245;166;35m4fdc0fde32d3\x1b[0m  linux 6.18.64  x86_64")
+        self.assertEqual(bi.banner_errors(self.LOG.replace(BANNER, coloured), "x86_64"), [])
+        # Anything else before the first record is not the banner.
+        log = self.LOG.replace(BANNER, "\x1b[38;2;95;211;239m\u28ff\x1b[0m")
+        self.assertTrue(any("never appeared" in e for e in bi.banner_errors(log)))
+
+    def test_no_banner_fails_every_boot_that_reaches_the_init(self):
+        log = self.LOG.replace(BANNER + "\n", "")
+        for expect in ("ready", "powerdown", "splash"):
+            self.assertTrue(any("banner" in e for e in bi.verdict(log, expect)), expect)
+
+    def test_a_banner_after_a_record_or_twice_fails(self):
+        late = self.LOG.replace(BANNER + "\n", "") + "\n" + BANNER
+        self.assertTrue(any("after its first record" in e for e in bi.banner_errors(late)))
+        twice = self.LOG.replace(BANNER, BANNER + "\n" + BANNER)
+        self.assertTrue(any("2 times" in e for e in bi.banner_errors(twice)))
+
+    def test_a_banner_that_read_nothing_fails(self):
+        for bad in ("ninelives  unknown unknown  linux 6.18.64  x86_64", "ninelives  production 4fdc0fde32d3  linux unknown  x86_64",
+                    "ninelives  production main  linux 6.18.64  x86_64"):
+            errors = bi.banner_errors(self.LOG.replace(BANNER, bad))
+            self.assertTrue(any("did not read" in e for e in errors), bad)
+
+    def test_the_banner_names_the_architecture_booted(self):
+        self.assertEqual(bi.banner_errors(self.LOG, "x86_64"), [])
+        self.assertTrue(any("not aarch64" in e for e in bi.verdict(self.LOG, "ready", "aarch64")))
+
+    def test_the_banner_shape(self):
+        for bad in ("ninelives production 4fdc0fde32d3 linux 6.18.64 x86_64", "ninelives  production  linux 6.18.64  x86_64",
+                    "\x1b[1mninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64"):
+            self.assertIsNone(bi.BANNER.match(bad), bad)
+
+
+class Screen(unittest.TestCase):
+    SPLASH = (4, 2, bytes(range(24)))
+
+    def test_centred_on_black_passes_at_any_size(self):
+        for sw, sh in ((4, 2), (9, 7), (1024, 768)):
+            self.assertEqual(bi.splash_errors(screen_with_splash(sw, sh, self.SPLASH), self.SPLASH), [], (sw, sh))
+
+    def test_off_by_one_pixel_fails(self):
+        w, h, rgb = screen_with_splash(9, 7, self.SPLASH)
+        shifted = (w, h, rgb[3:] + b"\0\0\0")
+        self.assertTrue(bi.splash_errors(shifted, self.SPLASH))
+
+    def test_one_wrong_colour_fails(self):
+        w, h, rgb = screen_with_splash(9, 7, self.SPLASH)
+        bad = bytearray(rgb)
+        bad[((2 + 1) * 9 + 3) * 3] ^= 1
+        self.assertTrue(any("1 of the splash" in e for e in bi.splash_errors((w, h, bytes(bad)), self.SPLASH)))
+
+    def test_something_else_on_screen_fails(self):
+        w, h, rgb = screen_with_splash(9, 7, self.SPLASH)
+        self.assertTrue(any("not black" in e for e in bi.splash_errors((w, h, b"\x01" + rgb[1:]), self.SPLASH)))
+
+    def test_a_display_smaller_than_the_splash_fails(self):
+        self.assertTrue(bi.splash_errors((3, 2, bytes(18)), self.SPLASH))
+
+    def test_bmp_ppm_and_png(self):
+        _, data, meta = bi.ic.read_splash()
+        w, h, rgb = bi.read_bmp(data)
+        self.assertEqual((w, h, len(rgb)), (meta["width"], meta["height"], w * h * 3))
+        self.assertEqual(rgb[:3], b"\0\0\0")  # the corner is black
+        self.assertEqual(bi.read_ppm(ppm(2, 1, b"abcdef")), (2, 1, b"abcdef"))
+        with self.assertRaises(ValueError):
+            bi.read_ppm(b"P5\n2 1\n255\nab")
+        with self.assertRaises(ValueError):
+            bi.read_ppm(ppm(2, 2, b"abcdef"))
+        out = bi.png(2, 1, b"abcdef")
+        self.assertTrue(out.startswith(b"\x89PNG\r\n\x1a\n") and out.endswith(b"IEND\xaeB`\x82"))
+
+    def test_the_display_is_only_on_the_splash_command_and_only_on_x86_64(self):
+        p = pathlib.Path
+        args = ("qemu", "tcg", p("i.raw"), p("c"), p("v"), p("l"), True)
+        self.assertNotIn("VGA,romfile=", bi.qemu_command(*args))
+        cmd = bi.qemu_command(*args, qmp=p("/w/q"), display=True)
+        self.assertEqual(cmd[cmd.index("VGA,romfile=") - 1], "-device")
+        self.assertEqual(cmd[cmd.index("-display") + 1], "none")
+        with self.assertRaises(ValueError):
+            bi.qemu_command(*args, arch="aarch64", display=True)
+
+
 class Run(unittest.TestCase):
     """bi.main against a stand-in for qemu that plays a console script."""
 
-    def run_boot(self, script: list[str], *extra: str, timeout: str = "5"):
+    def run_boot(self, script: list[str], *extra: str, timeout: str = "5", screen: bytes = b"", splash: str = ""):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
             fake = d / "qemu"
             fake.write_text(FAKE)
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
             (d / "qemu.script").write_text("\n".join(script))
+            (d / "qemu.ppm").write_bytes(screen)
+            if splash:
+                extra = (*extra, "--splash", str(d / "out" / splash))
             for n in ("code.fd", "vars.fd"):
                 (d / n).write_bytes(b"fw")
             disk(d / "i.raw")
@@ -333,6 +458,8 @@ class Run(unittest.TestCase):
             out = io.StringIO()
             with mock.patch.object(sys, "argv", argv), mock.patch.object(bi, "SETTLE", 0), contextlib.redirect_stdout(out):
                 code = bi.main()
+            if splash:
+                self.written = (d / "out" / splash).read_bytes() if (d / "out" / splash).exists() else None
             return code, out.getvalue(), (d / "out" / "serial.log").read_text()
 
     def test_ready_boot_passes_and_keeps_the_log(self):
@@ -405,6 +532,32 @@ class Run(unittest.TestCase):
     def test_powerdown_and_corrupt_cannot_be_combined(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             self.run_boot(["sleep 30"], "--powerdown", "--corrupt", "root")
+
+    def test_splash_boot_passes_when_the_screen_is_the_splash(self):
+        screen = screen_with_splash(640, 480)
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), DROP, READY, "await screendump", "sleep 30"],
+                                     screen=ppm(*screen), splash="splash.png")
+        self.assertEqual(code, 0, out)
+        self.assertIn("screendump: 640 x 480", out)
+        self.assertTrue(self.written.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_splash_boot_fails_on_a_wrong_screen(self):
+        w, h, rgb = screen_with_splash(640, 480)
+        black = (w, h, bytes(len(rgb)))
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), DROP, READY, "await screendump", "sleep 30"],
+                                     screen=ppm(*black), splash="splash.png")
+        self.assertEqual(code, 1)
+        self.assertIn("pixels differ", out)
+        self.assertIsNotNone(self.written, "the screendump is kept for a look even when it fails")
+
+    def test_splash_boot_needs_the_ready_line(self):
+        code, out, _ = self.run_boot(["sleep 30"], timeout="1", splash="splash.png")
+        self.assertEqual(code, 1)
+        self.assertIn("no answer within", out)
+
+    def test_splash_boot_is_x86_64_only(self):
+        with self.assertRaisesRegex(SystemExit, "x86_64 only"):
+            self.run_boot(["sleep 30"], "--arch", "aarch64", splash="splash.png")
 
     def test_corrupted_boot_fails_if_the_init_comes_up(self):
         code, out, _ = self.run_boot([*HEALTHY.split("\n"), READY, "sleep 30"], "--corrupt", "root")

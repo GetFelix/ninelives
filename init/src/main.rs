@@ -10,6 +10,7 @@
 #![cfg_attr(all(target_os = "linux", not(test)), no_main)]
 #![cfg_attr(any(test, not(target_os = "linux")), allow(dead_code))]
 
+mod banner;
 mod boot_plan;
 mod cgroups;
 mod cli;
@@ -48,6 +49,8 @@ mod sys;
 /// Called from `sys::main`. As PID 1 the init ignores its arguments and
 /// environment: the kernel fills them from the command line, which must not
 /// change what the init does. Only a process that is not PID 1 reads them.
+/// The one exception is `TERM`, which can only turn the console banner's
+/// colour off (init.md, "Console banner").
 #[cfg(all(target_os = "linux", not(test)))]
 fn entry() -> ! {
     refuse_unless_pid1();

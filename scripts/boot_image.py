@@ -2,8 +2,8 @@
 """Boot a built image in qemu with UEFI and read the verdict off the serial console.
 
   boot_image.py --image X.raw --ovmf-code F --ovmf-vars F --log serial.log
-                [--corrupt root|hash | --powerdown] [--accel auto|kvm|tcg] [--timeout SECONDS]
-                [--arch x86_64|aarch64] [--qemu BINARY]
+                [--corrupt root|hash | --powerdown | --splash OUT.png] [--accel auto|kvm|tcg]
+                [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
 --arch picks the machine: q35 for x86_64, virt for aarch64. The firmware files
 are OVMF's for x86_64 and AAVMF's for aarch64 (--ovmf-code and --ovmf-vars name
@@ -16,7 +16,12 @@ boot must end in a dm-verity failure and a reboot, never the ready line
 (docs/components/image.md, "Tests"). With --powerdown the boot must reach the
 ready line, then qemu's system_powerdown (the platform's power button) must end
 in the init's ordered shutdown and a power-off (docs/components/init.md, "Test
-plan"). Exit status 0 means the expectation held.
+plan"). With --splash (x86_64) the machine gets a VGA display, still with
+-display none; after the ready line a QMP screendump is written to OUT.png and
+must be boot/splash.bmp, centred, on black, pixel for pixel (docs/components/
+image.md, "Boot test"). Every boot that reaches the init must also show the
+init's banner line before its first record (init.md, "Console banner").
+Exit status 0 means the expectation held.
 The serial log is written on every outcome.
 """
 import argparse
@@ -26,16 +31,26 @@ import pathlib
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_image  # noqa: E402  (read_gpt)
+import image_common as ic  # noqa: E402  (read_splash)
 
 # The init's ready line (init/README.md, "The ready line").
 READY = re.compile(r'^ninelives-init \{.*"machine":"up"')
+# The identity line of the init's console banner (init.md, "Console banner"),
+# read with its colour codes taken out.
+BANNER = re.compile(r"^ninelives  (\S+) (\S+)  linux (\S+)  (\S+)$")
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+# What a banner that read os-release and uname shows: a variant, the first 12
+# hex digits of the commit, and a release.
+BANNER_FIELDS = (re.compile(r"[a-z]+"), re.compile(r"[0-9a-f]{12}"), re.compile(r"[0-9][0-9A-Za-z.+_-]*"))
 # Lines that end a boot, in the order the report names them.
 FAILURES = [
     # Not just "verity": the kernel echoes the command line, which says verity and panic_on_corruption.
@@ -132,6 +147,32 @@ def drop_errors(log: str) -> list[str]:
     return errors
 
 
+def banner_errors(log: str, arch: str | None = None) -> list[str]:
+    """Why the console does not show the init's banner once, before its first
+    record, with the fields the image and kernel give (and arch, if given);
+    empty if it does."""
+    # On a serial console the init colours the name and the build id; the
+    # line without its colour codes is the plain one.
+    ls = [COLOUR.sub("", l) for l in lines(log)]
+    first = next((i for i, l in enumerate(ls) if l.startswith("ninelives-init {")), len(ls))
+    found = [i for i, l in enumerate(ls) if BANNER.match(l)]
+    if not found:
+        return ["the init's banner line never appeared (ninelives  VARIANT BUILD  linux RELEASE  ARCH)"]
+    errors = []
+    if found[0] > first:
+        errors.append("the init's banner came after its first record")
+    if len(found) > 1:
+        errors.append(f"the init's banner line appeared {len(found)} times")
+    m = BANNER.match(ls[found[0]])
+    variant, build, release, machine = m.groups()
+    for what, value, shape in zip(("variant", "build id", "kernel release"), (variant, build, release), BANNER_FIELDS):
+        if not shape.fullmatch(value) or value == "unknown":
+            errors.append(f"the init's banner has no {what} ({value}): it did not read os-release or uname")
+    if arch is not None and machine != arch:
+        errors.append(f"the init's banner says {machine}, not {arch}")
+    return errors
+
+
 def failures(log: str) -> list[tuple[str, str]]:
     """(kind, line) for every console line that is a failure, in log order."""
     out = []
@@ -201,11 +242,14 @@ def powerdown_errors(log: str) -> list[str]:
     return errors
 
 
-def verdict(log: str, expect: str) -> list[str]:
+def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
     """Why the boot did not meet the expectation; empty if it did.
 
-    expect is "ready", "verity" or "powerdown".
+    expect is "ready", "verity", "powerdown" or "splash" (a ready boot; the
+    screendump is judged by splash_errors).
     """
+    if expect == "splash":
+        expect = "ready"
     bad, ready = failures(log), ready_line(log)
     if expect == "powerdown":
         # Stopping records are what the button asks for; one with an error,
@@ -216,6 +260,7 @@ def verdict(log: str, expect: str) -> list[str]:
             errors.append("the init's ready line never appeared")
         errors += [f"{kind} on the console: {line}" for kind, line in bad]
         if ready is not None:
+            errors += banner_errors(log, arch)
             errors += drop_errors(log)
             errors += powerdown_errors(log)
         return errors
@@ -225,6 +270,7 @@ def verdict(log: str, expect: str) -> list[str]:
             errors.append("the init's ready line never appeared")
         errors += [f"{kind} on the console: {line}" for kind, line in bad]
         if ready is not None:
+            errors += banner_errors(log, arch)
             errors += drop_errors(log)
         return errors
     errors = []
@@ -249,10 +295,18 @@ def pick_accel(requested: str, kvm_ok: bool) -> str:
 
 
 def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path, vars_: pathlib.Path,
-                 log: pathlib.Path, snapshot: bool, arch: str = "x86_64", qmp: pathlib.Path | None = None) -> list[str]:
+                 log: pathlib.Path, snapshot: bool, arch: str = "x86_64", qmp: pathlib.Path | None = None,
+                 display: bool = False) -> list[str]:
     machine, cpu_kvm, cpu_tcg = MACHINES[arch]
-    # QMP only for the power-down case, on a socket in the run's own directory.
+    # QMP only for the power-down and splash cases, on a socket in the run's own directory.
     control = ["-qmp", f"unix:{qmp},server=on,wait=off"] if qmp else []
+    if display and arch != "x86_64":
+        raise ValueError("the splash boot is x86_64 only: aarch64's virt machine has no VGA")
+    # Standard VGA for the splash case, driven by the firmware's own video
+    # driver. romfile= leaves out the legacy BIOS option ROM, which UEFI does
+    # not use and the boot set does not ship. Still -display none: QMP's
+    # screendump reads the framebuffer without a window.
+    video = ["-device", "VGA,romfile="] if display else []
     return [
         qemu, "-machine", f"{machine},accel={accel}", "-cpu", cpu_kvm if accel == "kvm" else cpu_tcg,
         "-smp", "2", "-m", "1024", "-nodefaults", "-display", "none", "-monitor", "none",
@@ -263,12 +317,23 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
         "-drive", f"if=pflash,format=raw,unit=1,file={vars_}",
         "-drive", f"file={image},if=none,id=disk0,format=raw" + (",snapshot=on" if snapshot else ""),
         "-device", "virtio-blk-pci,drive=disk0",
+        *video,
         *control,
     ]
 
 
 def qmp_powerdown(sock: pathlib.Path, timeout: float = QMP_TIMEOUT) -> str | None:
     """Press the guest's power button through QMP; None on success, else why not."""
+    return qmp_run(sock, [("system_powerdown", {})], timeout)
+
+
+def qmp_screendump(sock: pathlib.Path, dest: pathlib.Path, timeout: float = QMP_TIMEOUT) -> str | None:
+    """Write the display to dest as a PPM through QMP; None on success, else why not."""
+    return qmp_run(sock, [("screendump", {"filename": str(dest)})], timeout)
+
+
+def qmp_run(sock: pathlib.Path, commands: list[tuple[str, dict]], timeout: float = QMP_TIMEOUT) -> str | None:
+    """Negotiate capabilities, then run each command in turn; None if all succeed, else why not."""
     def reply(f) -> dict:
         while True:
             line = f.readline()
@@ -285,8 +350,9 @@ def qmp_powerdown(sock: pathlib.Path, timeout: float = QMP_TIMEOUT) -> str | Non
             greeting = reply(f)
             if "QMP" not in greeting:
                 return f"no QMP greeting: {greeting}"
-            for cmd in ("qmp_capabilities", "system_powerdown"):
-                f.write(json.dumps({"execute": cmd}).encode() + b"\n")
+            for cmd, arguments in [("qmp_capabilities", {}), *commands]:
+                msg = {"execute": cmd, **({"arguments": arguments} if arguments else {})}
+                f.write(json.dumps(msg).encode() + b"\n")
                 f.flush()
                 got = reply(f)
                 if "return" not in got:
@@ -294,6 +360,67 @@ def qmp_powerdown(sock: pathlib.Path, timeout: float = QMP_TIMEOUT) -> str | Non
     except (OSError, ValueError) as e:
         return f"QMP: {e}"
     return None
+
+
+def read_ppm(data: bytes) -> tuple[int, int, bytes]:
+    """(width, height, RGB rows top-down) of a binary PPM with 8-bit samples, as qemu's screendump writes."""
+    m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+    if not m:
+        raise ValueError("not a binary PPM with 8-bit samples")
+    w, h = int(m.group(1)), int(m.group(2))
+    rgb = data[m.end():]
+    if len(rgb) != w * h * 3:
+        raise ValueError(f"PPM: {len(rgb)} bytes of pixels for {w} x {h}")
+    return w, h, rgb
+
+
+def read_bmp(data: bytes) -> tuple[int, int, bytes]:
+    """(width, height, RGB rows top-down) of the splash: 24 bits, uncompressed, bottom-up (image_common.splash_problems)."""
+    w, h = struct.unpack_from("<ii", data, 18)
+    stride = (w * 3 + 3) & ~3
+    rows = []
+    for y in range(h):
+        row = data[54 + (h - 1 - y) * stride:54 + (h - 1 - y) * stride + w * 3]
+        rows.append(bytes(b for i in range(0, len(row), 3) for b in (row[i + 2], row[i + 1], row[i])))
+    return w, h, b"".join(rows)
+
+
+def png(w: int, h: int, rgb: bytes) -> bytes:
+    """An 8-bit RGB PNG, with the standard library alone."""
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    raw = b"".join(b"\0" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def splash_errors(screen: tuple[int, int, bytes], splash: tuple[int, int, bytes]) -> list[str]:
+    """Why the screen is not the splash drawn as the stub draws it (centred,
+    unscaled, the rest black); empty if it is."""
+    sw, sh, shot = screen
+    w, h, img = splash
+    if sw < w or sh < h:
+        return [f"the display is {sw} x {sh}, smaller than the {w} x {h} splash"]
+    x0, y0 = (sw - w) // 2, (sh - h) // 2
+    wrong, black_wrong = 0, 0
+    for y in range(sh):
+        row = shot[y * sw * 3:(y + 1) * sw * 3]
+        if y0 <= y < y0 + h:
+            want = img[(y - y0) * w * 3:(y - y0 + 1) * w * 3]
+            got = row[x0 * 3:(x0 + w) * 3]
+            if got != want:
+                wrong += sum(1 for i in range(0, w * 3, 3) if got[i:i + 3] != want[i:i + 3])
+            outside = row[:x0 * 3] + row[(x0 + w) * 3:]
+        else:
+            outside = row
+        if outside.count(0) != len(outside):
+            black_wrong += sum(1 for i in range(0, len(outside), 3) if outside[i:i + 3] != b"\0\0\0")
+    errors = []
+    if wrong:
+        errors.append(f"{wrong} of the splash's {w * h} pixels differ on screen at ({x0}, {y0}) on {sw} x {sh}")
+    if black_wrong:
+        errors.append(f"{black_wrong} pixels around the splash are not black")
+    return errors
 
 
 def flip_plan(parts: list[dict], which: str) -> tuple[int, str]:
@@ -328,9 +455,16 @@ def read_log(path: pathlib.Path) -> str:
 
 
 def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float,
-          qmp: pathlib.Path | None = None) -> tuple[str, float]:
+          qmp: pathlib.Path | None = None, shot: pathlib.Path | None = None) -> tuple[str, float]:
     """Poll the serial log until the boot has its answer or the time is up; returns (why it stopped, seconds)."""
     start = time.monotonic()
+    if expect == "splash":
+        why, secs = watch(proc, log, "ready", timeout)
+        if why != "ready":
+            return why, secs
+        if qmp is None or shot is None or (err := qmp_screendump(qmp, shot)):
+            return f"screendump not taken ({err if qmp and shot else 'no QMP socket'})", time.monotonic() - start
+        return "screendump taken", time.monotonic() - start
     if expect == "powerdown":
         why, secs = watch(proc, log, "ready", timeout)
         if why != "ready":
@@ -383,6 +517,8 @@ def main() -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--corrupt", choices=sorted(FLIP), help="flip one byte in the root or the hash tree of a copy first")
     mode.add_argument("--powerdown", action="store_true", help="after the ready line, press the power button and expect a power-off")
+    mode.add_argument("--splash", type=pathlib.Path, metavar="OUT.png",
+                      help="x86_64: boot with a display, then screendump it to OUT.png and compare it with boot/splash.bmp")
     ap.add_argument("--accel", choices=["auto", "kvm", "tcg"], default="auto")
     ap.add_argument("--timeout", type=float, help="seconds; default by accelerator")
     ap.add_argument("--arch", choices=sorted(MACHINES), default="x86_64")
@@ -392,7 +528,9 @@ def main() -> int:
     kvm_ok = os.access("/dev/kvm", os.R_OK | os.W_OK)
     accel = pick_accel(args.accel, kvm_ok)
     timeout = args.timeout or TIMEOUTS[args.arch][accel]
-    expect = "verity" if args.corrupt else "powerdown" if args.powerdown else "ready"
+    expect = "verity" if args.corrupt else "powerdown" if args.powerdown else "splash" if args.splash else "ready"
+    if args.splash and args.arch != "x86_64":
+        raise SystemExit("--splash is x86_64 only: aarch64's virt machine has no VGA")
     args.log.parent.mkdir(parents=True, exist_ok=True)
     args.log.write_bytes(b"")
     with tempfile.TemporaryDirectory() as d:
@@ -404,27 +542,44 @@ def main() -> int:
             image = work / "corrupt.raw"
             note = corrupt_copy(args.image, image, args.corrupt)
             print(note)
-        qmp = work / "qmp.sock" if args.powerdown else None
+        qmp = work / "qmp.sock" if args.powerdown or args.splash else None
+        shot = work / "screen.ppm" if args.splash else None
         cmd = qemu_command(args.qemu or QEMU[args.arch], accel, image, args.ovmf_code, vars_copy, args.log,
-                           snapshot=not args.corrupt, arch=args.arch, qmp=qmp)
+                           snapshot=not args.corrupt, arch=args.arch, qmp=qmp, display=bool(args.splash))
         print("+", " ".join(cmd), flush=True)
         with (work / "qemu.stderr").open("wb") as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
             try:
-                why, secs = watch(proc, args.log, expect, timeout, qmp)
+                why, secs = watch(proc, args.log, expect, timeout, qmp, shot)
             finally:
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait()
         stderr = (work / "qemu.stderr").read_text(errors="replace").strip()
+        shot_errors = []
+        if shot is not None and why == "screendump taken":
+            try:
+                screen = read_ppm(shot.read_bytes())
+                args.splash.parent.mkdir(parents=True, exist_ok=True)
+                args.splash.write_bytes(png(*screen))
+                print(f"screendump: {screen[0]} x {screen[1]}, written to {args.splash}")
+                shot_errors = splash_errors(screen, read_bmp(ic.read_splash()[1]))
+            except (OSError, ValueError) as e:
+                shot_errors = [f"screendump: {e}"]
 
     text = read_log(args.log)
-    errors = verdict(text, expect)
-    if why in ("timeout", "no reboot", "exited after ready") or (why == "qemu exited" and expect == "ready"):
+    if any("not black" in e for e in shot_errors):
+        # Firmware or the kernel's EFI stub wrote text on the screen; the
+        # serial log has the same lines.
+        shot_errors += [f"on screen too, maybe: {l}" for l in lines(text) if "EFI stub:" in l or "EFI:" in l][:5]
+    errors = verdict(text, expect, args.arch) + shot_errors
+    if why in ("timeout", "no reboot", "exited after ready") or (why == "qemu exited" and expect in ("ready", "splash")):
         errors.append({"timeout": f"no answer within {timeout:.0f}s", "no reboot": "the panic did not reboot the VM",
                        "exited after ready": "qemu exited after the ready line"}.get(why, "qemu exited before the init was ready"))
     if expect == "verity" and why not in ("rebooted", "no reboot", "timeout"):
         errors.append(f"the VM did not reset after the panic (stopped: {why})")
+    if expect == "splash" and why != "screendump taken" and why not in ("timeout", "exited after ready", "qemu exited"):
+        errors.append(f"no screendump (stopped: {why})")
     if expect == "powerdown" and why != "powered off":
         errors.append({"no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of system_powerdown"}.get(why, f"no power-off (stopped: {why})"))
     if stderr:

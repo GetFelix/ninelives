@@ -280,19 +280,30 @@ class Checks(unittest.TestCase):
     def test_config_partition_must_be_zeros(self):
         self.assertTrue(any("zeros" in o for o in ci.check_gpt(self.parts(), self.GPT_SIZES, False)))
 
+    SPLASH = b"BM splash"
+
     def uki(self, **extra):
-        return {".linux": b"kernel", ".cmdline": b"x", ".osrel": b"y", ".sbat": b"z", ".text": b"", ".uname": b"6", **extra}
+        return {".linux": b"kernel", ".cmdline": b"x", ".osrel": b"y", ".sbat": b"z", ".splash": self.SPLASH,
+                ".text": b"", ".uname": b"6", **extra}
 
     def test_uki_sections(self):
         import hashlib
         k = hashlib.sha256(b"kernel").hexdigest()
-        self.assertEqual(ci.check_uki_sections(self.uki(), k), [])
+        self.assertEqual(ci.check_uki_sections(self.uki(), k, self.SPLASH), [])
         for sec in (".initrd", ".ucode", ".dtb", ".profile", ".pcrsig"):
-            self.assertTrue(ci.check_uki_sections(self.uki(**{sec: b"x"}), k), sec)
-        self.assertTrue(ci.check_uki_sections({k_: v for k_, v in self.uki().items() if k_ != ".sbat"}, k))
+            self.assertTrue(ci.check_uki_sections(self.uki(**{sec: b"x"}), k, self.SPLASH), sec)
+        for gone in (".sbat", ".splash"):
+            out = ci.check_uki_sections({k_: v for k_, v in self.uki().items() if k_ != gone}, k, self.SPLASH)
+            self.assertEqual(out, [f"UKI: missing section {gone}"])
+
+    def test_uki_splash_must_be_the_committed_file(self):
+        import hashlib
+        k = hashlib.sha256(b"kernel").hexdigest()
+        self.assertEqual(ci.check_uki_sections(self.uki(**{".splash": b"BM other"}), k, self.SPLASH),
+                         ["UKI: .splash is not boot/splash.bmp"])
 
     def test_uki_kernel_must_be_the_artifacts(self):
-        self.assertTrue(ci.check_uki_sections(self.uki(), "0" * 64))
+        self.assertTrue(ci.check_uki_sections(self.uki(), "0" * 64, self.SPLASH))
 
     def test_glob_star_stops_at_slash(self):
         self.assertTrue(ci.glob_match("/usr/lib/x.so", "/usr/lib/*.so"))

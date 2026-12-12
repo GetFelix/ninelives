@@ -15,16 +15,21 @@ pub(crate) trait Os {
     /// Blocks until at least one event or the deadline, then appends what
     /// arrived. It must not block on anything but the wait itself (I14).
     fn wait(&mut self, deadline: Option<Duration>, events: &mut Vec<Event>);
-    /// Reaps every exited child and returns how many.
-    fn reap(&mut self) -> u64;
+    /// Reaps every exited child and returns how many were orphans. A
+    /// service's main process is not an orphan: its exit is appended to
+    /// `services` instead, once the machine may hear it.
+    fn reap(&mut self, services: &mut Vec<Event>) -> u64;
     fn record(&mut self, record: &Record);
     /// Hands the sync to a worker thread, which reports `SyncDone`. An
     /// error means no thread could run it.
     fn start_sync(&mut self) -> Result<(), i32>;
     /// Returns only if `reboot(2)` failed, with its errno.
     fn reboot(&mut self, kind: StopKind) -> i32;
-    /// Carries out an action for one of the boot's services.
-    fn service(&mut self, index: usize, action: service::Action);
+    /// Carries out an action for one of the boot's services, and returns
+    /// what that service's machine must hear because of it at once: a
+    /// start with no launcher to send it to, or events held for a start
+    /// that the action killed.
+    fn service(&mut self, index: usize, action: service::Action) -> Vec<service::Event>;
     /// Hands the read of `$DATA/join/role` to the worker thread, which
     /// reports `Event::Role`. An error means it cannot be read at all, and
     /// says why.
@@ -60,9 +65,16 @@ fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: 
     // Actions can report back (a reap count, a failed reboot); those events
     // are handled here, at once, before the loop waits again.
     let mut queue: VecDeque<Action> = actions.into();
+    let mut services = Vec::new();
     while let Some(action) = queue.pop_front() {
         let follow_up = match action {
-            Action::Reap => Some(Event::Reaped(os.reap())),
+            Action::Reap => {
+                let orphans = os.reap(&mut services);
+                for event in services.drain(..) {
+                    queue.extend(machine.handle(now, event));
+                }
+                Some(Event::Reaped(orphans))
+            }
             Action::Record(record) => {
                 os.record(&record);
                 None
@@ -70,7 +82,9 @@ fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: 
             Action::StartSync => os.start_sync().err().map(Event::SyncFailed),
             Action::Reboot(kind) => Some(Event::RebootFailed(os.reboot(kind))),
             Action::Service(index, action) => {
-                os.service(index, action);
+                for event in os.service(index, action) {
+                    queue.extend(machine.handle(now, Event::Service(index, event)));
+                }
                 None
             }
             Action::ReadRole => os.read_role().err().map(|why| Event::Role(Err(why))),

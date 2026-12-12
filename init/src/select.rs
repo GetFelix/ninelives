@@ -5,9 +5,7 @@
 //!
 //! Pure: the boot reads the role file and passes what it found.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
-use crate::config::{Config, Role};
+use crate::config::{self, Config, Role, Service};
 use crate::phases::{self, Spec};
 
 /// The most `$DATA/join/role` may hold (init.md, the failure table).
@@ -72,16 +70,63 @@ pub(crate) fn services(config: &'static Config, file: RoleFile) -> (Vec<Spec>, p
                     _ => false,
                 }
         })
-        .map(|s| Spec {
-            name: s.name.as_str(),
-            phase: s.phase,
-            kind: s.kind,
-            stop_timeout_s: s.stop_timeout_s,
-            run_timeout_s: s.run_timeout_s,
-            roles: &s.roles,
-        })
+        .map(spec)
         .collect();
     (specs, role)
+}
+
+/// Without the data partition only the firewall, time and network services
+/// run (init.md, the failure table): from phase 1 up, time and network.
+/// Neither needs the role, which lives on that partition.
+pub(crate) fn without_data(config: &'static Config) -> Vec<Spec> {
+    config
+        .services
+        .iter()
+        .filter(|s| s.phase > 0)
+        .filter(|s| {
+            config::CAPABILITIES
+                .iter()
+                .any(|(name, ..)| *name == s.name)
+        })
+        .map(spec)
+        .collect()
+}
+
+/// This boot's services, with `data` the role file when the data partition
+/// is mounted, and the names of those held back because nothing reads
+/// `$DATA/join/env` yet (#48): a service with a `join_env` list cannot be
+/// started without its values.
+pub(crate) fn this_boot(
+    config: &'static Config,
+    data: Option<RoleFile>,
+) -> (Vec<Spec>, phases::Role, Vec<&'static str>) {
+    let (mut specs, role) = match data {
+        Some(file) => services(config, file),
+        None => (without_data(config), phases::Role::Settled),
+    };
+    let mut held = Vec::new();
+    specs.retain(|spec| {
+        let needs = config
+            .services
+            .iter()
+            .any(|s| s.name == spec.name && !s.join_env.is_empty());
+        if needs {
+            held.push(spec.name);
+        }
+        !needs
+    });
+    (specs, role, held)
+}
+
+fn spec(s: &'static Service) -> Spec {
+    Spec {
+        name: s.name.as_str(),
+        phase: s.phase,
+        kind: s.kind,
+        stop_timeout_s: s.stop_timeout_s,
+        run_timeout_s: s.run_timeout_s,
+        roles: &s.roles,
+    }
 }
 
 #[cfg(test)]

@@ -543,6 +543,7 @@ only `start` has a variable part, the values:
 | PID 1 | `start(generation, join_env values)` | Start one instance. |
 | launcher | `ready(generation)`, with the child's pidfd as `SCM_RIGHTS` | The child finished its setup and waits before `execve`. |
 | PID 1 | `go(generation)` | PID 1 has recorded the pid; the child may `execve`. |
+| launcher | `started(generation)` | After `go`: the child's `execve` succeeded. |
 | launcher | `setup_failed(generation, step, errno)` | The child exited before `execve`, or `execve` failed. |
 | launcher | `up` | Sent once, first, at boot: the drop worked and the kernel confirmed it. |
 | launcher | `up_failed(step, errno)` | Sent instead of `up`: the step it stopped at, which PID 1 records. The launcher exits. |
@@ -552,7 +553,7 @@ so it holds its service's `join_env` list itself, refuses a `start` whose
 names differ from it or come in another order, and checks each value again
 (printable ASCII, under 1 KiB). It also refuses a `start` whose generation
 is not greater than the last one it accepted, so an old `start` cannot be
-sent again. PID 1 refuses any reply that is not exactly one of the two
+sent again. PID 1 refuses any reply that is not exactly one of the three
 layouts, an unknown step, and an errno outside 0 to 4095; at boot it takes
 only `up` or `up_failed`, at generation 0. A step travels as a number, and
 PID 1 records its own name for it, never text the launcher sent. `init check`
@@ -611,6 +612,41 @@ attempt, and a launcher that refused the retry would be lost for good. Any
 other message out of turn, such as `go` for another generation, ends the
 launcher. The launcher holds `/dev/null` as fds 0 to 2 so that every child
 inherits them and nothing else it opens can take those numbers.
+
+Decided in the fourth slice of step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+PID 1's side of a start. After `go` the launcher answers once more,
+`started` when the record pipe closes or `setup_failed` when `execve`
+failed, so PID 1 can tell an `execve` failure from a program that exits 127
+on its own. The service is `running` only on `started`. While a start is
+unanswered, the instance's exit and its group emptying are held and handed
+to the service's state machine after the answer, since the launcher relays
+the child's record after the kernel may already have reported its exit; an
+`execve` failure's own exit is not reported as one. A `kill` hands on what
+was held, and a later answer for that start is ignored. On `ready` PID 1
+reads the pid from the pidfd's fdinfo, checks with `waitid(P_PIDFD,
+WEXITED | WNOHANG | WNOWAIT)` that it is a live child of PID 1, and that the
+service's `run/cgroup.procs` lists it, before it sends `go`. A reply out of
+turn, a message cut short, any control data but one pidfd with `ready`, or
+a failed check makes PID 1 close the socket, kill the launcher and treat it
+as lost. PID 1 sends with `MSG_DONTWAIT`, so a launcher that stops reading
+cannot block the loop. After each `cgroup.kill` PID 1 reads `populated` at
+once, because an empty group sends no notification. PID 1 reaps with
+`waitpid(-1)`: a service's main process has called `setsid`, so a wait for
+PID 1's own process group would never see it. On this boot PID 1 runs the
+services `select` picks for the role in `$DATA/join/role`, read after the
+drop beneath `$DATA` without following links; without the data partition
+only `time` and `network`; and a service with a `join_env` list is held
+back with a record until PID 1 reads `$DATA/join/env`. The launchers of
+services that do not run this boot are closed and exit.
+
+Every restart writes `run/cgroup.kill`. Kernels with
+[b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)
+and without its fix
+[8e3599202166](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=8e359920216689b3b79e0fe8961a77fe312a511f)
+("cgroup: fix spurious SIGKILL of CLONE_INTO_CGROUP children", in 6.18.59)
+kill every later `CLONE_INTO_CGROUP` child of a group that was killed
+once, so a service could never restart. The pinned 6.18.64 has the fix; a
+kernel bump must not go below 6.18.59 on this line.
 
 The child waits for `go` because a service that exits right after `execve`
 could otherwise be reaped before its pid reached PID 1, which would count it

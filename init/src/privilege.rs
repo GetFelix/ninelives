@@ -14,13 +14,14 @@ const _: () = assert!(INIT_UID != 0 && INIT_GID != 0);
 pub(crate) const STOP_GID: u32 = 901;
 const _: () = assert!(STOP_GID != 0 && STOP_GID != INIT_GID);
 
-const CAP_KILL: u8 = 5;
+/// For a signal to a service, which runs at its own uid.
+pub(crate) const CAP_KILL: u64 = 1 << 5;
 pub(crate) const CAP_SYS_BOOT: u64 = 1 << 22;
 
 /// What PID 1 keeps, permitted only: `CAP_KILL` to signal a service, and
 /// `CAP_SYS_BOOT` for `reboot(2)`. Both are raised to effective around their
 /// one call.
-pub(crate) const KEPT: u64 = 1 << CAP_KILL | CAP_SYS_BOOT;
+pub(crate) const KEPT: u64 = CAP_KILL | CAP_SYS_BOOT;
 
 /// `NOROOT`, `NO_SETUID_FIXUP` and `NO_CAP_AMBIENT_RAISE`, each with its
 /// lock. `KEEP_CAPS` stays clear: with no fixup nothing is cleared on the uid

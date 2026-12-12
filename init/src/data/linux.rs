@@ -18,6 +18,7 @@ use rustix::time::{ClockId, clock_gettime};
 
 use super::{Block, DataOps, Dir, Partition, Stage, UEVENT_MAX, inodes, parse_uevent};
 use crate::config::Machine;
+use crate::select::{self, ROLE_FILE_MAX, RoleFile};
 use crate::sys;
 
 /// The data partition's ops; `data` is `$DATA` once it is open.
@@ -102,6 +103,44 @@ fn open_dir(data: &OwnedFd, dir: &Dir) -> Result<OwnedFd, Errno> {
         Err(e) => return Err(e),
     }
     beneath(&parent, name)
+}
+
+/// `$DATA/join/role`, which the join writes (I24). Opened beneath `$DATA`
+/// without following a link or leaving the mount, non-blocking so a FIFO
+/// there cannot hang the caller, and read only from a regular file no
+/// larger than the bound. No file is a first boot; anything else that goes
+/// wrong is a role that cannot be trusted, with the reason.
+pub(crate) fn read_role(data: &OwnedFd) -> RoleFile {
+    let fd = match openat2(
+        data,
+        "join/role",
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return RoleFile::Absent,
+        Err(_) => return RoleFile::Read(Err("role file unreadable")),
+    };
+    match rustix::fs::fstat(&fd) {
+        Ok(s) if FileType::from_raw_mode(s.st_mode) == FileType::RegularFile => {}
+        Ok(_) => return RoleFile::Read(Err("role file not a regular file")),
+        Err(_) => return RoleFile::Read(Err("role file unreadable")),
+    }
+    // One byte past the bound, so a larger file is seen as one.
+    let mut bytes = [0u8; ROLE_FILE_MAX + 1];
+    let mut filled = 0usize;
+    while let Some(rest) = bytes.get_mut(filled..)
+        && !rest.is_empty()
+    {
+        match read(&fd, rest) {
+            Ok(0) => break,
+            Ok(n) => filled = filled.saturating_add(n),
+            Err(Errno::INTR) => {}
+            Err(_) => return RoleFile::Read(Err("role file unreadable")),
+        }
+    }
+    RoleFile::Read(select::parse_role(bytes.get(..filled).unwrap_or(&[])))
 }
 
 /// Opens a directory beneath `at`, refusing links, `..` and mount crossings.

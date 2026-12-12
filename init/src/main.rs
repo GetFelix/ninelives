@@ -20,6 +20,7 @@ mod event_loop;
 mod firewall;
 mod launch;
 mod launcher;
+mod link;
 mod machine;
 mod mounts;
 mod phases;
@@ -55,18 +56,67 @@ mod sys;
 fn entry() -> ! {
     refuse_unless_pid1();
     console::install_panic_hook();
-    let booted = boot::run();
-    // TODO(#4): the shutdown `syncfs` on it; until then it is only held.
-    let _data = booted.data;
+    let mut booted = boot::run();
+    // TODO(#4): the shutdown `syncfs` on it; until then it is held, and the
+    // worker reads the role through it after the join.
+    let data = booted.data.take().map(std::sync::Arc::new);
+    let (phases, units) = services(&mut booted);
     let mut os = host::LinuxOs::new(
         booted.console,
         booted.signals,
         booted.buttons,
         booted.request,
-        booted.launchers,
+        units,
+        data,
     );
-    let (mut machine, first) = machine::Machine::start(booted.outcome, event_loop::Os::now(&os));
+    let now = event_loop::Os::now(&os);
+    let (mut machine, first) = machine::Machine::with_services(booted.outcome, phases, now);
     event_loop::run(&mut os, &mut machine, first)
+}
+
+/// This boot's services (init.md, "Phases"), and the host's side of each,
+/// in the same order. Only a machine that came up, or came up without its
+/// data partition, starts any: an emergency or a power-off never does. A
+/// service held back is recorded once, here.
+#[cfg(all(target_os = "linux", not(test)))]
+fn services(booted: &mut boot::Booted) -> (phases::Phases, Vec<host::Unit>) {
+    let none = (phases::Phases::new(Vec::new(), 0), Vec::new());
+    let Some(config) = booted.config else {
+        return none;
+    };
+    if !matches!(
+        booted.outcome,
+        machine::BootOutcome::Up | machine::BootOutcome::Degraded(_)
+    ) {
+        return none;
+    }
+    let (specs, role, held) = select::this_boot(config, booted.role);
+    for name in held {
+        booted.console.write(&record::Record {
+            service: Some(name),
+            step: Some("join env"),
+            result: Some("not started: its values are not read yet"),
+            ..record::Record::new(record::MachineState::Booting)
+        });
+    }
+    let mut launchers = std::mem::take(&mut booted.launchers);
+    let units = specs
+        .iter()
+        .map(|spec| {
+            let launcher = config
+                .services
+                .iter()
+                .position(|s| s.name == spec.name)
+                .and_then(|i| launchers.get_mut(i))
+                .and_then(Option::take);
+            host::Unit::new(spec.name, launcher)
+        })
+        .collect();
+    // A launcher no spec takes (another role's, the join's on a later
+    // boot) is dropped here: its socket closes and it exits.
+    drop(launchers);
+    let phases = phases::Phases::new(specs, config.machine.shutdown_budget_s).with_role(role);
+    (phases, units)
 }
 
 /// Started any other way, the init would mount over the host's /dev and

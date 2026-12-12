@@ -18,7 +18,7 @@ use rustix::system::{RebootCommand, reboot, sethostname};
 use crate::banner;
 use crate::boot_plan::{self, BootOps};
 use crate::cgroups;
-use crate::config::{self, Machine, Service};
+use crate::config::{self, Config, Machine, Service};
 use crate::console::{self, Console};
 use crate::data;
 use crate::launch::{self, Up};
@@ -29,6 +29,7 @@ use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
 use crate::record::{self, MachineState, Record};
 use crate::runtime;
+use crate::select::RoleFile;
 use crate::sys::{self, Forked};
 
 pub(crate) struct Booted {
@@ -41,10 +42,21 @@ pub(crate) struct Booted {
     /// `$DATA`, the mounted data partition, kept for the life of the
     /// machine for the shutdown `syncfs`.
     pub(crate) data: Option<OwnedFd>,
-    /// PID 1's end of each launcher's socket. While PID 1 holds it, the
-    /// launcher waits.
-    pub(crate) launchers: Vec<OwnedFd>,
+    /// Each service's launcher, in the config's order: `None` where it
+    /// failed. While PID 1 holds the socket, the launcher waits.
+    pub(crate) launchers: Vec<Option<Launcher>>,
+    /// The config, once it is read and checked.
+    pub(crate) config: Option<&'static Config>,
+    /// `$DATA/join/role`, read after the drop, or `None` without `$DATA`.
+    pub(crate) role: Option<RoleFile>,
     pub(crate) outcome: BootOutcome,
+}
+
+/// One service's launcher, as PID 1 holds it.
+pub(crate) struct Launcher {
+    pub(crate) pid: Pid,
+    /// PID 1's end of its socket.
+    pub(crate) socket: OwnedFd,
 }
 
 pub(crate) fn run() -> Booted {
@@ -59,7 +71,6 @@ pub(crate) fn run() -> Booted {
         data: None,
         launchers: Vec::new(),
     };
-    // TODO(#48): the config goes to the loop once it starts services.
     let planned = boot_plan::run(&mut ops);
 
     // Step 11. Before the worker thread starts, so it inherits the dropped
@@ -89,6 +100,10 @@ pub(crate) fn run() -> Booted {
         (Ok(_), Ok(fd), None, Some(f)) => (Some(fd), BootOutcome::Degraded(f)),
         (Ok(_), Ok(fd), None, None) => (Some(fd), BootOutcome::Up),
     };
+    // After the drop, as PID 1's own uid: the role file is the join's,
+    // readable by the init's group, and a link there must not reach
+    // anything root could read.
+    let role = ops.data.as_ref().map(data::linux::read_role);
     Booted {
         console: ops.console,
         signals,
@@ -96,6 +111,8 @@ pub(crate) fn run() -> Booted {
         request: ops.request,
         data: ops.data,
         launchers: ops.launchers,
+        config: planned.config,
+        role,
         outcome,
     }
 }
@@ -105,7 +122,7 @@ struct Linux {
     buttons: Vec<OwnedFd>,
     request: Option<OwnedFd>,
     data: Option<OwnedFd>,
-    launchers: Vec<OwnedFd>,
+    launchers: Vec<Option<Launcher>>,
 }
 
 impl BootOps for Linux {
@@ -215,46 +232,56 @@ impl BootOps for Linux {
     }
 
     fn launcher(&mut self, service: &'static Service, data: &'static str) -> Result<(), Failure> {
-        let (ours, theirs) = socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .map_err(|e| Failure {
-            step: "launcher: socketpair",
-            errno: e.raw_os_error(),
-        })?;
-        let pid = match sys::fork() {
-            Ok(Forked::Child) => launcher::linux::run(theirs, service, data),
-            Ok(Forked::Parent(pid)) => pid,
-            Err(e) => {
-                return Err(Failure {
-                    step: "launcher: fork",
-                    errno: e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()),
-                });
-            }
-        };
-        // Only the launcher holds its end, so its exit is an end of file here.
-        drop(theirs);
-        match first_message(&ours) {
-            Ok(()) => {
-                self.launchers.push(ours);
-                Ok(())
-            }
-            Err(failure) => {
-                // It has exited or must: a launcher PID 1 does not hold must
-                // not wait. The loop reaps it.
-                if let Some(pid) = Pid::from_raw(pid) {
-                    let _ = kill_process(pid, Signal::KILL);
-                }
-                Err(failure)
-            }
-        }
+        // One entry per service, so the loop finds each by the config's
+        // order.
+        let launcher = fork_launcher(service, data);
+        let result = launcher.as_ref().map(|_| ()).map_err(|f| *f);
+        self.launchers.push(launcher.ok());
+        result
     }
 
     fn record(&mut self, record: &Record) {
         self.console.write(record);
+    }
+}
+
+fn fork_launcher(service: &'static Service, data: &'static str) -> Result<Launcher, Failure> {
+    let (ours, theirs) = socketpair(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(|e| Failure {
+        step: "launcher: socketpair",
+        errno: e.raw_os_error(),
+    })?;
+    let pid = match sys::fork() {
+        Ok(Forked::Child) => launcher::linux::run(theirs, service, data),
+        Ok(Forked::Parent(pid)) => pid,
+        Err(e) => {
+            return Err(Failure {
+                step: "launcher: fork",
+                errno: e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()),
+            });
+        }
+    };
+    // Only the launcher holds its end, so its exit is an end of file here.
+    drop(theirs);
+    let pid = Pid::from_raw(pid);
+    match (first_message(&ours), pid) {
+        (Ok(()), Some(pid)) => Ok(Launcher { pid, socket: ours }),
+        (result, pid) => {
+            // It has exited or must: a launcher PID 1 does not hold must
+            // not wait. The loop reaps it.
+            if let Some(pid) = pid {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+            Err(result.err().unwrap_or(Failure {
+                step: "launcher: fork",
+                errno: Errno::SRCH.raw_os_error(),
+            }))
+        }
     }
 }
 

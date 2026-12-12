@@ -7,10 +7,8 @@
 //! role the join wrote has been read, and then drops the role-gated services
 //! that are not for it (I24).
 //!
-//! Pure, like `machine`, which owns one per boot. Until the boot reads the
-//! services from `init.toml` (the rest of #48) it is always empty.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! Pure, like `machine`, which owns one per boot; `select` picks the
+//! services from `init.toml`.
 
 use std::time::Duration;
 

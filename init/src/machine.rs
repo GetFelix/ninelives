@@ -81,13 +81,9 @@ pub(crate) enum Event {
     /// `reboot(2)` returned this errno.
     RebootFailed(i32),
     /// An event for the service at this index of the boot's services.
-    /// Nothing sends one until the launchers exist (#48).
-    #[cfg_attr(not(test), allow(dead_code))]
     Service(usize, service::Event),
     /// The worker read `$DATA/join/role` after the join exited 0: the role,
-    /// or why there is none. Nothing reads it until the data partition is
-    /// mounted (#48).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// or why there is none.
     Role(Result<config::Role, &'static str>),
     /// The loop woke up; deadlines are checked against the time.
     Tick,
@@ -141,7 +137,9 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    /// The machine after the boot steps, and its first actions.
+    /// The machine after the boot steps with no services, and its first
+    /// actions.
+    #[cfg(test)]
     pub(crate) fn start(outcome: BootOutcome, now: Duration) -> (Machine, Vec<Action>) {
         Machine::with_services(outcome, Phases::new(Vec::new(), 0), now)
     }
@@ -174,9 +172,8 @@ impl Machine {
                     error: Some(failure.errno),
                     ..Record::new(MachineState::Degraded)
                 }));
-                // TODO(#48): only the firewall, time and network services
-                // start without the data partition (init.md, "Failure
-                // modes"), once the loop is given the config's services.
+                // Without the data partition the boot gave only the time
+                // and network services (init.md, "Failure modes").
                 let started = machine.services.start(now);
                 machine.services_did(started, now, &mut actions);
             }

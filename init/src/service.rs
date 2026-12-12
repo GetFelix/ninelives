@@ -4,10 +4,8 @@
 //! call, so I4, I5, I7 and I9 are tested without a kernel.
 //!
 //! `phases::Phases` holds one per service, and the machine passes the
-//! actions to the host, which will turn them into messages to the service's
-//! launcher, signals and `cgroup.kill` writes (the rest of #48).
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! actions to the host, which turns them into messages to the service's
+//! launcher, signals and `cgroup.kill` writes (`host/services.rs`).
 
 use std::time::Duration;
 
@@ -307,6 +305,8 @@ impl Service {
         }
     }
 
+    /// The tests' view of the restart count; the record says it itself.
+    #[cfg(test)]
     pub(crate) fn crash_looping(&self) -> bool {
         self.restarts >= CRASH_LOOP_AFTER
     }
@@ -600,7 +600,8 @@ pub(crate) fn latest_starts(
 
 /// The longest a shutdown takes from request to `reboot(2)` with no
 /// platform budget: each running phase's deadline and kill wait, then the
-/// final steps.
+/// final steps. The tests hold the platform budgets against it.
+#[cfg(test)]
 pub(crate) fn worst_case(running: &[(u8, u32)]) -> Duration {
     by_phase(running)
         .into_iter()

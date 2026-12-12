@@ -58,7 +58,7 @@ impl Os for FakeOs {
         events.extend(batch);
     }
 
-    fn reap(&mut self) -> u64 {
+    fn reap(&mut self, _services: &mut Vec<Event>) -> u64 {
         self.calls.push(Call::Reap);
         std::mem::take(&mut self.children)
     }
@@ -77,8 +77,9 @@ impl Os for FakeOs {
         self.reboot_errno
     }
 
-    fn service(&mut self, index: usize, action: service::Action) {
+    fn service(&mut self, index: usize, action: service::Action) -> Vec<service::Event> {
         self.calls.push(Call::Service(index, action));
+        Vec::new()
     }
 
     fn read_role(&mut self) -> Result<(), &'static str> {

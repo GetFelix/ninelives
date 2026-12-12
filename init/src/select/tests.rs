@@ -133,3 +133,24 @@ fn a_spec_carries_what_the_config_gives() {
     assert_eq!(join.run_timeout_s, from.run_timeout_s);
     assert!(!join.role_gated());
 }
+
+// ------------------------------------------------------- without the data partition
+
+#[test]
+fn without_the_data_partition_only_time_and_network_run() {
+    // The firewall is phase 0, left to early boot; the rest need the
+    // partition, the role or both.
+    assert_eq!(names(&without_data(valid())), ["time"]);
+}
+
+#[test]
+fn a_service_with_join_env_is_held_until_the_env_is_read() {
+    let (specs, role, held) = this_boot(valid(), Some(RoleFile::Read(Ok(Role::Core))));
+    assert_eq!(role, phases::Role::Settled);
+    assert_eq!(held, ["felixd"]);
+    assert!(!names(&specs).contains(&"felixd"));
+    assert!(names(&specs).contains(&"felix-controlplane"));
+    let (specs, role, held) = this_boot(valid(), None);
+    assert_eq!((names(&specs), role), (vec!["time"], phases::Role::Settled));
+    assert!(held.is_empty());
+}

@@ -35,6 +35,8 @@ pub(crate) struct Booted {
     pub(crate) signals: Option<OwnedFd>,
     /// Input devices that report `KEY_POWER`, read by the loop.
     pub(crate) buttons: Vec<OwnedFd>,
+    /// The request FIFO, read by the loop.
+    pub(crate) request: Option<OwnedFd>,
     /// `$DATA`, the mounted data partition, kept for the life of the
     /// machine for the shutdown `syncfs`.
     pub(crate) data: Option<OwnedFd>,
@@ -52,6 +54,7 @@ pub(crate) fn run() -> Booted {
     let mut ops = Linux {
         console: Console::absent(),
         buttons: Vec::new(),
+        request: None,
         data: None,
         launchers: Vec::new(),
     };
@@ -89,6 +92,7 @@ pub(crate) fn run() -> Booted {
         console: ops.console,
         signals,
         buttons: ops.buttons,
+        request: ops.request,
         data: ops.data,
         launchers: ops.launchers,
         outcome,
@@ -98,6 +102,7 @@ pub(crate) fn run() -> Booted {
 struct Linux {
     console: Console,
     buttons: Vec<OwnedFd>,
+    request: Option<OwnedFd>,
     data: Option<OwnedFd>,
     launchers: Vec<OwnedFd>,
 }
@@ -200,6 +205,11 @@ impl BootOps for Linux {
     fn open_power_buttons(&mut self) -> Result<usize, i32> {
         self.buttons = power_buttons()?;
         Ok(self.buttons.len())
+    }
+
+    fn open_request(&mut self) -> Result<(), i32> {
+        self.request = Some(runtime::linux::open_request().map_err(|e| e.raw_os_error())?);
+        Ok(())
     }
 
     fn launcher(&mut self, service: &'static Service) -> Result<(), Failure> {

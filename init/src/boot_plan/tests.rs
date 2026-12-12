@@ -17,6 +17,7 @@ enum Call {
     NoCoreDumps,
     RaiseNofile(u64),
     OpenPowerButtons,
+    OpenRequest,
     Launcher(String),
     // Boxed: a record is far larger than the other calls.
     Record(Box<Record>),
@@ -40,6 +41,7 @@ struct Fake {
     fail_core: bool,
     fail_nofile: bool,
     buttons: Result<usize, i32>,
+    request: Result<(), i32>,
     /// Services whose launcher fails, with the failure.
     fail_launcher: Option<(&'static str, Failure)>,
 }
@@ -61,6 +63,7 @@ impl Default for Fake {
             fail_core: false,
             fail_nofile: false,
             buttons: Ok(1),
+            request: Ok(()),
             fail_launcher: None,
         }
     }
@@ -146,6 +149,10 @@ impl BootOps for Fake {
         self.calls.push(Call::OpenPowerButtons);
         self.buttons
     }
+    fn open_request(&mut self) -> Result<(), i32> {
+        self.calls.push(Call::OpenRequest);
+        self.request
+    }
     fn launcher(&mut self, service: &'static Service) -> Result<(), Failure> {
         self.calls.push(Call::Launcher(service.name.clone()));
         match self.fail_launcher {
@@ -215,6 +222,8 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::NoCoreDumps,
             Call::OpenPowerButtons,
             Call::Record(Box::new(button_record(Ok("watching")))),
+            Call::OpenRequest,
+            Call::Record(Box::new(request_record(Ok(())))),
         ]
     );
 }
@@ -240,7 +249,7 @@ fn the_power_button_is_recorded_and_never_stops_boot() {
             ..Fake::default()
         };
         assert_eq!(emergency(&mut fake), None, "{buttons:?}");
-        assert_eq!(fake.calls.last(), Some(&Call::Record(Box::new(record))));
+        assert!(fake.calls.contains(&Call::Record(Box::new(record))));
     }
 }
 
@@ -1019,4 +1028,60 @@ fn an_emergency_makes_no_run_node() {
     };
     run(&mut fake);
     assert!(!fake.calls.iter().any(|c| matches!(c, Call::RunNode(_))));
+}
+
+fn request_record(result: Result<(), i32>) -> Record {
+    Record {
+        step: Some("request fifo"),
+        result: result.is_ok().then_some("watching"),
+        error: result.err(),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+#[test]
+fn a_failed_request_fifo_is_recorded_and_never_stops_boot() {
+    let mut fake = Fake {
+        request: Err(2),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, None);
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(request_record(Err(2)))))
+    );
+}
+
+#[test]
+fn the_request_fifo_is_opened_on_a_degraded_machine_but_not_in_an_emergency() {
+    let mut fake = Fake {
+        fail_data: Some(Failure {
+            step: "data partition",
+            errno: 2,
+        }),
+        ..Fake::default()
+    };
+    assert!(run(&mut fake).degraded.is_some());
+    assert!(fake.calls.contains(&Call::OpenRequest));
+    let mut fake = Fake {
+        fail_mount: Some("/sys"),
+        ..Fake::default()
+    };
+    assert!(emergency(&mut fake).is_some());
+    assert!(!fake.calls.contains(&Call::OpenRequest));
+}
+
+#[test]
+fn the_request_fifo_is_opened_before_any_launcher() {
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(
+        position(&fake.calls, &Call::OpenRequest)
+            < position(&fake.calls, &Call::Launcher("one".to_owned()))
+    );
 }

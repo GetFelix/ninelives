@@ -18,6 +18,7 @@ use crate::event_loop::Os;
 use crate::machine::{Event, StopKind};
 use crate::privilege::{self, linux::Raised};
 use crate::record::{MachineState, Record};
+use crate::request;
 use crate::service;
 use crate::signals::{self, SIGINFO_SIZE};
 use crate::{power, sys};
@@ -34,6 +35,8 @@ pub(crate) struct LinuxOs {
     console: Console,
     signals: Option<OwnedFd>,
     buttons: Vec<OwnedFd>,
+    /// The request FIFO, open for reading and writing, so it never hangs up.
+    request: Option<OwnedFd>,
     /// PID 1's end of each launcher's socket, held so the launchers wait.
     /// Nothing is sent until they can start services (#48).
     _launchers: Vec<OwnedFd>,
@@ -56,6 +59,7 @@ impl LinuxOs {
         mut console: Console,
         signals: Option<OwnedFd>,
         buttons: Vec<OwnedFd>,
+        request: Option<OwnedFd>,
         launchers: Vec<OwnedFd>,
     ) -> LinuxOs {
         let worker = match Worker::start() {
@@ -73,6 +77,7 @@ impl LinuxOs {
             console,
             signals,
             buttons,
+            request,
             _launchers: launchers,
             worker,
         }
@@ -108,6 +113,49 @@ impl LinuxOs {
             }
         }
         power::Read::Presses(presses)
+    }
+
+    /// Reads the ready request FIFO until it is empty or the bound, so a
+    /// flooding writer costs one bounded read per wakeup. Every `r` or `p`
+    /// byte is a request; those of one wakeup count once, power off
+    /// winning, so a flood makes one record, not one per byte. A failed
+    /// read drops the FIFO, recorded, and the loop goes on without it.
+    fn read_request(&mut self, revents: PollFlags, events: &mut Vec<Event>) {
+        let Some(fd) = &self.request else { return };
+        if !revents.contains(PollFlags::IN) {
+            // ERR or NVAL with nothing to read: polled again it would only
+            // wake the loop again, so the FIFO is dropped.
+            self.request = None;
+            events.push(Event::RequestLost(Errno::IO.raw_os_error()));
+            return;
+        }
+        let mut buf = [0u8; request::READ_BYTES];
+        // The kinds of request seen, at most `p` and `r`.
+        let mut seen = Vec::with_capacity(2);
+        for _ in 0..request::MAX_READS {
+            match read(fd, &mut buf) {
+                Ok(n) => {
+                    let got = buf.get(..n).unwrap_or(&[]);
+                    for kind in *b"pr" {
+                        if got.contains(&kind) && !seen.contains(&kind) {
+                            seen.push(kind);
+                        }
+                    }
+                    if n < buf.len() {
+                        break;
+                    }
+                }
+                Err(Errno::AGAIN | Errno::INTR) => break,
+                Err(e) => {
+                    self.request = None;
+                    events.push(Event::RequestLost(e.raw_os_error()));
+                    break;
+                }
+            }
+        }
+        if let Some(kind) = request::meaning(&seen) {
+            events.push(Event::Request(kind));
+        }
     }
 
     fn read_signals(&self, fd: &OwnedFd, events: &mut Vec<Event>) {
@@ -190,7 +238,7 @@ impl Os for LinuxOs {
     fn wait(&mut self, deadline: Option<Duration>, events: &mut Vec<Event>) {
         let timeout = deadline.map(|d| clock::to_timespec(d.saturating_sub(self.now())));
         let done = self.worker.as_ref().map(|w| Arc::clone(&w.done));
-        let mut fds = Vec::with_capacity(self.buttons.len().saturating_add(2));
+        let mut fds = Vec::with_capacity(self.buttons.len().saturating_add(3));
         if let Some(fd) = &self.signals {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
@@ -198,6 +246,9 @@ impl Os for LinuxOs {
             fds.push(PollFd::new(&**fd, PollFlags::IN));
         }
         for fd in &self.buttons {
+            fds.push(PollFd::new(fd, PollFlags::IN));
+        }
+        if let Some(fd) = &self.request {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
         if poll(&mut fds, timeout.as_ref()).is_err() {
@@ -222,7 +273,12 @@ impl Os for LinuxOs {
                 events.push(Event::SyncDone);
             }
         }
-        self.read_buttons(ready, events);
+        let buttons: Vec<PollFlags> = ready.by_ref().take(self.buttons.len()).collect();
+        let request = ready.next().unwrap_or(PollFlags::empty());
+        self.read_buttons(buttons.into_iter(), events);
+        if !request.is_empty() {
+            self.read_request(request, events);
+        }
     }
 
     fn reap(&mut self) -> u64 {

@@ -42,6 +42,31 @@ pub(crate) fn make(node: &Node) -> Result<(), Errno> {
     fchmod(&fd, Mode::from_raw_mode(node.mode))
 }
 
+/// Opens the request FIFO for the loop, after step 5 made it, the same way
+/// `make` checks it. Read and write, so the FIFO always has a writer: the
+/// loop never sees a hangup when a requester closes its end, and a
+/// requester's open never blocks or fails for want of a reader. PID 1
+/// writes nothing to it.
+pub(crate) fn open_request() -> Result<OwnedFd, Errno> {
+    let run = open(
+        "/run",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?;
+    let fd = openat2(
+        &run,
+        super::REQUEST,
+        OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
+    )?;
+    if FileType::from_raw_mode(fstat(&fd)?.st_mode) == FileType::Fifo {
+        Ok(fd)
+    } else {
+        Err(Errno::EXIST)
+    }
+}
+
 /// Opens a node beneath `at`, refusing links, `..` and mount crossings,
 /// and checks its type. A FIFO is opened without blocking and never read.
 fn beneath(at: &OwnedFd, path: &str, kind: Kind) -> Result<OwnedFd, Errno> {

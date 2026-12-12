@@ -1271,7 +1271,7 @@ makes no network connection.
 | `/sys/class/block/*/uevent` | The kernel, from partition tables anyone with the disk can write | Only `PARTNAME` on the root's disk, exact match, duplicates refused, before the drop only. |
 | `cgroup.events` | The kernel | Only `populated`. |
 | Power button input devices | The kernel, from the platform | Fixed-size events, only `KEY_POWER` press. |
-| `/run/ninelives/init/request` | The init and `nl-stop` (empty in production) | One byte, `r` or `p`, else ignored. |
+| `/run/ninelives/init/request` | The init and `nl-stop` (empty in production) | Opened once at boot, read-write so it never hangs up, non-blocking, beneath `/run` with no links; at most 4 reads of 64 bytes a wakeup; only `r` and `p` count, the rest is ignored, and one wakeup's requests count once, power off winning. |
 | `$DATA/join/env`, `$DATA/join/role` | The join, on first boot only | Read after the drop on the worker thread, through group `init` from the setgid directory: `O_NONBLOCK \| O_NOFOLLOW` beneath the `$DATA` fd, then `fstat`, which must show a regular file of at most 4 KiB, so a planted FIFO cannot block the open. Allowlisted, see the failure table. An unknown role starts no role service. |
 | `$DATA/init/records.jsonl` (previous boot) | Only the init | Read after the drop, to report `previous_shutdown`; a line that does not parse counts as missing. |
 | Directory entries on `$DATA` | Earlier boots' services, inside their own directories only | Opened before the drop beneath root-owned parents with `RESOLVE_NO_SYMLINKS \| RESOLVE_BENEATH \| RESOLVE_NO_XDEV`. |

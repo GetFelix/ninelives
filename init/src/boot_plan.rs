@@ -8,6 +8,7 @@ use crate::data;
 use crate::machine::{Failure, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::record::{MachineState, Record};
+use crate::runtime;
 
 pub(crate) trait BootOps {
     fn mount(&mut self, m: &Mount) -> Result<(), i32>;
@@ -19,6 +20,8 @@ pub(crate) trait BootOps {
     /// Step 5: makes or fixes one directory beneath `$DATA`, then sets its
     /// project and that project's quota; a failure says which.
     fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)>;
+    /// Step 5 on `/run`: makes or fixes one node beneath it.
+    fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32>;
     /// One step of the cgroup tree, under `cgroups::MOUNT`.
     fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32>;
     /// Called once, right after the `/dev` attempt.
@@ -122,7 +125,6 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     // Step 5, only on a mounted partition. A directory that cannot be made
     // as it should be leaves the services nowhere safe to keep state, so it
     // is `degraded` like a missing partition, and the rest are not tried.
-    // TODO(#48): /run/ninelives/init with the request FIFO and /run/resolv.
     if emergency.is_none()
         && degraded.is_none()
         && let Some(c) = config
@@ -135,6 +137,25 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
                 };
                 ops.record(&booting(f.step, f.errno));
                 degraded = Some(f);
+                break;
+            }
+        }
+    }
+    // Step 5 on `/run`, with or without the data partition: the request
+    // FIFO and the network service's `resolv.conf` are needed on a degraded
+    // machine too. A failure is recorded and `degraded`; an earlier reason
+    // to be degraded stays the reason.
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        for node in runtime::nodes(c) {
+            if let Err(errno) = ops.run_node(&node) {
+                let f = Failure {
+                    step: runtime::node_step(&node),
+                    errno,
+                };
+                ops.record(&booting(f.step, f.errno));
+                degraded.get_or_insert(f);
                 break;
             }
         }

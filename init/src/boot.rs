@@ -27,6 +27,7 @@ use crate::mounts::{self, Flags, Mount};
 use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
 use crate::record::{self, MachineState, Record};
+use crate::runtime;
 use crate::sys::{self, Forked};
 
 pub(crate) struct Booted {
@@ -122,6 +123,10 @@ impl BootOps for Linux {
             .as_ref()
             .ok_or((data::Stage::Dir, Errno::BADF.raw_os_error()))?;
         data::linux::make_dir(data, dir).map_err(|(stage, e)| (stage, e.raw_os_error()))
+    }
+
+    fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32> {
+        runtime::linux::make(node).map_err(Errno::raw_os_error)
     }
 
     fn read_config(&mut self) -> Result<Vec<u8>, i32> {

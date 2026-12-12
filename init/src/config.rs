@@ -13,7 +13,7 @@ use std::net::IpAddr;
 
 use toml::{Table, Value};
 
-use crate::privilege::{INIT_GID, INIT_UID};
+use crate::privilege::{INIT_GID, INIT_UID, STOP_GID};
 
 /// The config is a few kilobytes; anything near this is not one. The cap
 /// bounds what the parser is handed before the drop.
@@ -1266,6 +1266,13 @@ fn check_ids(c: &Config, p: &mut Problems) {
         }
         if s.uid == c.machine.init_uid || s.gid == c.machine.init_gid {
             p.add(&at, "uid and gid must not be the init's");
+        }
+        // A service in `nl-stop` could stop the machine (I17).
+        if s.gid == STOP_GID {
+            p.add(
+                &at,
+                format!("gid {STOP_GID} is nl-stop's, the request FIFO's group"),
+            );
         }
         if s.renews.is_some() {
             continue;

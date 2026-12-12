@@ -66,6 +66,15 @@ and the kernel starts it with `init=`. In order:
    ids meet. The first that fails is recorded as `data dir /<path>`,
    `data project /<path>` or `data quota /<path>`, and the machine is
    `degraded`.
+   With or without the data partition, it then makes `/run/ninelives`
+   (root, 0755), `/run/ninelives/init` (init, 0755), the request FIFO
+   `/run/ninelives/init/request` (init, group `nl-stop`, 0620) and
+   `/run/resolv` (the service named `network`, 0755; root's without one),
+   the same way: made if missing, opened with `openat2` and checked to be a
+   directory or a FIFO, then changed through its fd. `nl-stop` is gid 901
+   in `images/users.toml` with no members, and `init check` refuses a
+   service in it. A failure is recorded as `run /run/<path>` and the
+   machine is `degraded`; nothing reads the FIFO yet.
    With the config and no failure so far, it writes the cgroup tree from
    `cgroups.rs`: the controllers, a group for every service in the config
    (whatever the role, which a first boot does not know yet) with its
@@ -177,10 +186,10 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | Using the rest of the config at boot: the boot reads and checks it, mounts its `[[mount]]` entries and sets the host name and the `nofile` limit from it, but nothing after that takes its services or role yet | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | `gid=nl-inspect` on `/proc`, which needs the config's group | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The data partition's `syncfs` at shutdown, records on `$DATA`, and starting only the firewall, time and network services when it is missing | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
-| Step 5's `/run/ninelives/init` with the request FIFO, and `/run/resolv`; iocost on the root's disk in step 6 | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| iocost on the root's disk in step 6 | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The messages between PID 1 and a launcher, and both sides' checks on them, are in `launch.rs`, tested; only the launcher's first message, `up`, is sent yet. The boot forks every launcher and each drops to its service's ids (step 6 above), but a launcher does not yet build or apply its sandbox (Landlock and seccomp) and so has no start loop. The machine gives it no services yet, since nothing hands them on from `init.toml` or reads `$DATA/join/role` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Running `init firewall load` as the phase 0 firewall service with its scope; until then nothing loads the packet filter at boot | [#48](https://github.com/GetFelix/ninelives/issues/48) |
-| The watchdog, the `/dev/kmsg` reader, the request FIFO, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| The watchdog, the `/dev/kmsg` reader, reading the request FIFO, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 
 ## `init check`
 
@@ -258,6 +267,7 @@ cargo run -- firewall print ../images/qemu-x86_64/init.toml core   # once the im
 |---|---|
 | `machine` | The decision logic: a pure state machine from events to actions. |
 | `boot_plan` | The order of the boot steps and what a failure stops, over a `BootOps` trait. |
+| `runtime` | The nodes step 5 makes on `/run`, their owners and modes; `runtime/linux.rs` makes them. |
 | `data` | Which partition is the data partition, the wait for it and what a failure is, over a `DataOps` trait; `data/linux.rs` reads sysfs and mounts. |
 | `event_loop` | The loop, over an `Os` trait so it runs against a fake in tests. |
 | `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table and the config's mounts, the record encoder and sink state. Pure. |

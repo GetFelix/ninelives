@@ -458,6 +458,7 @@ pub(crate) fn errno_name(errno: i32) -> Option<&'static str> {
         28 => "ENOSPC",
         30 => "EROFS",
         38 => "ENOSYS",
+        40 => "ELOOP",
         95 => "EOPNOTSUPP",
         110 => "ETIMEDOUT",
         122 => "EDQUOT",

@@ -1,10 +1,11 @@
 //! A launcher's life after its fork: the system calls behind
 //! [`super::drop_privilege`], its report to PID 1, and its wait.
 //!
-//! Until launchers start services (#48) a launcher drops, reports and then
-//! holds: it refuses every message and exits when PID 1's end closes. The
-//! sandbox steps answer `ENOSYS`, so the [`super::set_up`] that the start
-//! loop will run fails rather than skips them.
+//! Until launchers start services (#48) a launcher drops, builds its
+//! service's sandbox, reports and then holds: it refuses every message and
+//! exits when PID 1's end closes. Applying its own sandbox answers
+//! `ENOSYS`, so the [`super::set_up`] that the start loop will run fails
+//! rather than skips it.
 
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
@@ -18,13 +19,14 @@ use rustix::thread::{
     set_no_new_privs, set_thread_groups, set_thread_res_gid, set_thread_res_uid,
 };
 
-use super::{Ids, LauncherOps, SECUREBITS, Step, drop_privilege, ids};
+use super::{Ids, LauncherOps, SECUREBITS, Step, ids, prepare};
 use crate::cgroups;
 use crate::config::Service;
 use crate::launch::{self, Up};
 use crate::machine::Failure;
 use crate::privilege::State;
 use crate::privilege::linux::{every_capability, in_set, read_back};
+use crate::sandbox::linux::{Built, build};
 use crate::sys;
 
 /// The files a launcher opens before its drop, for its starts.
@@ -37,12 +39,15 @@ struct Files {
     oom: OwnedFd,
 }
 
-struct Linux {
+struct Linux<'a> {
     /// Its end of the socketpair, the one fd it keeps.
     socket: u32,
     /// The service's group under `cgroups::MOUNT`.
     group: String,
+    service: &'a Service,
     files: Option<Files>,
+    /// Held for the starts; the start loop (#48) applies it.
+    sandbox: Option<Built>,
 }
 
 /// The forked child's whole life. Never returns: it must not run any of
@@ -54,7 +59,9 @@ pub(crate) fn run(socket: OwnedFd, service: &Service) -> ! {
     let mut ops = Linux {
         socket: u32::try_from(socket.as_raw_fd()).unwrap_or(u32::MAX),
         group: cgroups::group(&service.name),
+        service,
         files: None,
+        sandbox: None,
     };
     let up = match start(&mut ops, service) {
         Ok(_) => Up::Up,
@@ -67,7 +74,7 @@ pub(crate) fn run(socket: OwnedFd, service: &Service) -> ! {
     hold(&socket)
 }
 
-fn start(ops: &mut Linux, service: &Service) -> Result<State, Failure> {
+fn start(ops: &mut Linux<'_>, service: &Service) -> Result<State, Failure> {
     // EINVAL: the config asked for what a launcher never does.
     let ids = ids(service).map_err(|step| Failure {
         step,
@@ -77,7 +84,7 @@ fn start(ops: &mut Linux, service: &Service) -> Result<State, Failure> {
         step: "launcher: cgroup",
         errno: e.raw_os_error(),
     })?;
-    drop_privilege(ops, ids)
+    prepare(ops, ids)
 }
 
 /// Into `<service>/launcher` before anything else, so its drop and every
@@ -114,7 +121,7 @@ fn hold(socket: &OwnedFd) -> ! {
     }
 }
 
-impl LauncherOps for Linux {
+impl LauncherOps for Linux<'_> {
     fn apply(&mut self, step: Step, ids: Ids) -> Result<(), i32> {
         self.step(step, ids).map_err(Errno::raw_os_error)
     }
@@ -124,7 +131,7 @@ impl LauncherOps for Linux {
     }
 }
 
-impl Linux {
+impl Linux<'_> {
     fn step(&mut self, step: Step, ids: Ids) -> Result<(), Errno> {
         match step {
             Step::CloseFds => self.close_fds(),
@@ -171,9 +178,13 @@ impl Linux {
             }
             Step::Dumpable => set_dumpable_behavior(DumpableBehavior::NotDumpable),
             Step::NoNewPrivs => set_no_new_privs(true),
-            // Not built yet (#48). A launcher must never wait for `start`
-            // without them, so they fail.
-            Step::BuildSandbox | Step::OwnSandbox => Err(Errno::NOSYS),
+            Step::BuildSandbox => {
+                self.sandbox = Some(build(self.service)?);
+                Ok(())
+            }
+            // Not applied yet (#48). A launcher must never wait for `start`
+            // without it, so it fails.
+            Step::OwnSandbox => Err(Errno::NOSYS),
         }
     }
 

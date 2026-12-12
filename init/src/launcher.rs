@@ -247,6 +247,20 @@ pub(crate) fn drop_privilege(ops: &mut impl LauncherOps, ids: Ids) -> Result<Sta
     Ok(state)
 }
 
+/// What a launcher does before it reports `up`: the drop, then building its
+/// service's sandbox, so a missing path or profile is a launcher failure
+/// recorded at boot, not a crash loop at the first start. Applying its own
+/// sandbox comes with the start loop (#48).
+pub(crate) fn prepare(ops: &mut impl LauncherOps, ids: Ids) -> Result<State, Failure> {
+    let state = drop_privilege(ops, ids)?;
+    let step = Step::BuildSandbox;
+    ops.apply(step, ids).map_err(|errno| Failure {
+        step: step.name(),
+        errno,
+    })?;
+    Ok(state)
+}
+
 /// Runs the launcher's steps up to its wait for `start`. The first failing
 /// step, or a drop the kernel does not confirm, stops it: a launcher that
 /// is not exactly its service's uid with exactly its capabilities must

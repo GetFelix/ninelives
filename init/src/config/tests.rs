@@ -568,6 +568,19 @@ fn join_env_is_refused_on_a_service_with_capabilities() {
     );
 }
 
+/// Every `join_env` value travels in one `start` datagram to the launcher.
+#[test]
+fn join_env_must_fit_one_start() {
+    let names: Vec<String> = (0..8).map(|i| format!("\"FELIX_EXTRA_{i}\", ")).collect();
+    refused(
+        &with(
+            "\"FELIX_BROKERS\", ",
+            &format!("\"FELIX_BROKERS\", {}", names.concat()),
+        ),
+        "`join_env` is too long",
+    );
+}
+
 #[test]
 fn env_names_are_plain() {
     refused(

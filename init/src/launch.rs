@@ -1,0 +1,350 @@
+//! The messages between PID 1 and a service's launcher (init.md,
+//! "Launchers"): their fixed layouts, and the checks each side makes on what
+//! it receives. Pure, so both sides are tested without a socket.
+//!
+//! Each message is one `SOCK_SEQPACKET` datagram of at most
+//! `MAX_DATAGRAM` bytes: a type byte and the generation (`u64`,
+//! little-endian), then a fixed body, except `start`, whose values vary.
+//!
+//! | Type | Body |
+//! |---|---|
+//! | `start` | count (`u8`), then per value: name length (`u8`), name, value length (`u16`), value |
+//! | `go` | none |
+//! | `ready` | none; the child's pidfd travels as `SCM_RIGHTS` |
+//! | `setup_failed` | step (`u8`), errno (`i32`) |
+//!
+//! Neither side trusts the other. The launcher runs at its service's uid,
+//! so PID 1 refuses anything but the exact layouts. The launcher refuses a
+//! `start` whose names are not its own `join_env` list in order, or whose
+//! values a join could not have written, so a compromised PID 1 can choose
+//! no more than the join could.
+//!
+//! Only `start_max_len` is used outside tests until the launchers are
+//! forked (#48).
+
+#![cfg_attr(not(test), allow(dead_code))]
+
+/// The largest datagram either side sends or accepts.
+pub(crate) const MAX_DATAGRAM: usize = 8 * 1024;
+
+/// A `join_env` value is under 1 KiB (init.md, "Launchers").
+pub(crate) const MAX_VALUE: usize = 1023;
+
+const START: u8 = 1;
+const GO: u8 = 2;
+const READY: u8 = 3;
+const SETUP_FAILED: u8 = 4;
+
+/// The type byte and the generation.
+const HEADER: usize = 9;
+const SETUP_FAILED_LEN: usize = HEADER + 1 + 4;
+
+/// The largest errno the kernel returns (`MAX_ERRNO`).
+const MAX_ERRNO: i32 = 4095;
+
+/// A `join_env` name and its value.
+pub(crate) type Value<'a> = (&'a str, &'a str);
+
+/// From PID 1 to a launcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Command<'a> {
+    /// Start one instance, with the `join_env` values, name and value.
+    Start {
+        generation: u64,
+        values: Vec<Value<'a>>,
+    },
+    /// PID 1 has recorded the child's pid; it may `execve`.
+    Go { generation: u64 },
+}
+
+/// From a launcher to PID 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    /// The child finished its setup and waits for `go`.
+    Ready { generation: u64 },
+    /// The child exited before `execve`, or a step failed.
+    SetupFailed {
+        generation: u64,
+        step: Step,
+        errno: i32,
+    },
+}
+
+impl Reply {
+    pub(crate) fn generation(self) -> u64 {
+        match self {
+            Reply::Ready { generation } | Reply::SetupFailed { generation, .. } => generation,
+        }
+    }
+}
+
+/// Where a start failed, for `setup_failed` and the service's record. The
+/// launcher's own steps around `clone3`, then the child's, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    OomScore,
+    Clone3,
+    Setsid,
+    Stdio,
+    CloseRange,
+    Chdir,
+    Rlimits,
+    Capabilities,
+    Landlock,
+    Seccomp,
+    Execve,
+    /// The child exited before `execve` without reporting a step.
+    Exited,
+}
+
+const STEPS: [Step; 12] = [
+    Step::OomScore,
+    Step::Clone3,
+    Step::Setsid,
+    Step::Stdio,
+    Step::CloseRange,
+    Step::Chdir,
+    Step::Rlimits,
+    Step::Capabilities,
+    Step::Landlock,
+    Step::Seccomp,
+    Step::Execve,
+    Step::Exited,
+];
+
+impl Step {
+    /// The name the record carries.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Step::OomScore => "oom_score_adj",
+            Step::Clone3 => "clone3",
+            Step::Setsid => "setsid",
+            Step::Stdio => "stdio",
+            Step::CloseRange => "close_range",
+            Step::Chdir => "chdir",
+            Step::Rlimits => "rlimits",
+            Step::Capabilities => "capabilities",
+            Step::Landlock => "landlock",
+            Step::Seccomp => "seccomp",
+            Step::Execve => "execve",
+            Step::Exited => "exited",
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Step::OomScore => 1,
+            Step::Clone3 => 2,
+            Step::Setsid => 3,
+            Step::Stdio => 4,
+            Step::CloseRange => 5,
+            Step::Chdir => 6,
+            Step::Rlimits => 7,
+            Step::Capabilities => 8,
+            Step::Landlock => 9,
+            Step::Seccomp => 10,
+            Step::Execve => 11,
+            Step::Exited => 12,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Step> {
+        STEPS.into_iter().find(|s| s.code() == code)
+    }
+}
+
+/// Why a message was refused. Either side treats any of these as the
+/// other side being broken or compromised, never as a reason to guess.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bad {
+    Empty,
+    UnknownType,
+    /// A layout's length is not exactly what its type gives.
+    Length,
+    TooLarge,
+    /// A `start` whose names are not the launcher's `join_env` list.
+    Names,
+    /// A value that is not printable ASCII, or is 1 KiB or longer.
+    Value,
+    /// A generation no greater than the last `start`'s.
+    Generation,
+    UnknownStep,
+    Errno,
+}
+
+/// The largest `start` a service with these `join_env` names can need:
+/// every value at `MAX_VALUE`. `init check` refuses a list for which this
+/// is over `MAX_DATAGRAM`, so a start never fails for its size.
+pub(crate) fn start_max_len<S: AsRef<str>>(names: &[S]) -> usize {
+    names.iter().fold(HEADER.saturating_add(1), |len, name| {
+        len.saturating_add(1)
+            .saturating_add(name.as_ref().len())
+            .saturating_add(2)
+            .saturating_add(MAX_VALUE)
+    })
+}
+
+/// A value a join could have written: printable ASCII, under 1 KiB.
+pub(crate) fn valid_value(value: &str) -> bool {
+    value.len() <= MAX_VALUE && value.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+fn header(kind: u8, generation: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER);
+    out.push(kind);
+    out.extend_from_slice(&generation.to_le_bytes());
+    out
+}
+
+/// `start`, as PID 1 sends it. PID 1 checks the values as the launcher
+/// will, so a value the join wrote badly fails the start on PID 1's side
+/// with a reason, not as a broken launcher.
+pub(crate) fn encode_start(generation: u64, values: &[(&str, &str)]) -> Result<Vec<u8>, Bad> {
+    let count = u8::try_from(values.len()).map_err(|_| Bad::TooLarge)?;
+    let mut out = header(START, generation);
+    out.push(count);
+    for (name, value) in values {
+        if !valid_value(value) {
+            return Err(Bad::Value);
+        }
+        let name_len = u8::try_from(name.len()).map_err(|_| Bad::TooLarge)?;
+        let value_len = u16::try_from(value.len()).map_err(|_| Bad::Value)?;
+        out.push(name_len);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&value_len.to_le_bytes());
+        out.extend_from_slice(value.as_bytes());
+    }
+    if out.len() > MAX_DATAGRAM {
+        return Err(Bad::TooLarge);
+    }
+    Ok(out)
+}
+
+pub(crate) fn encode_go(generation: u64) -> Vec<u8> {
+    header(GO, generation)
+}
+
+pub(crate) fn encode_reply(reply: Reply) -> Vec<u8> {
+    match reply {
+        Reply::Ready { generation } => header(READY, generation),
+        Reply::SetupFailed {
+            generation,
+            step,
+            errno,
+        } => {
+            let mut out = header(SETUP_FAILED, generation);
+            out.push(step.code());
+            out.extend_from_slice(&errno.to_le_bytes());
+            out
+        }
+    }
+}
+
+/// Splits off the type byte and the generation.
+fn split_header(bytes: &[u8]) -> Result<(u8, u64, &[u8]), Bad> {
+    if bytes.is_empty() {
+        return Err(Bad::Empty);
+    }
+    if bytes.len() > MAX_DATAGRAM {
+        return Err(Bad::TooLarge);
+    }
+    let (head, body) = bytes.split_at_checked(HEADER).ok_or(Bad::Length)?;
+    let (&kind, generation) = head.split_first().ok_or(Bad::Length)?;
+    let generation = u64::from_le_bytes(generation.try_into().map_err(|_| Bad::Length)?);
+    Ok((kind, generation, body))
+}
+
+/// Takes `n` bytes from the front of `rest`.
+fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], Bad> {
+    let (front, back) = rest.split_at_checked(n).ok_or(Bad::Length)?;
+    *rest = back;
+    Ok(front)
+}
+
+/// A message from PID 1, as the launcher reads it.
+pub(crate) fn decode_command(bytes: &[u8]) -> Result<Command<'_>, Bad> {
+    let (kind, generation, mut body) = split_header(bytes)?;
+    match kind {
+        GO if body.is_empty() => Ok(Command::Go { generation }),
+        GO => Err(Bad::Length),
+        START => {
+            let &[count] = take(&mut body, 1)? else {
+                return Err(Bad::Length);
+            };
+            let mut values = Vec::with_capacity(usize::from(count));
+            for _ in 0..count {
+                let &[name_len] = take(&mut body, 1)? else {
+                    return Err(Bad::Length);
+                };
+                let name = take(&mut body, usize::from(name_len))?;
+                let value_len = take(&mut body, 2)?;
+                let value_len = u16::from_le_bytes(value_len.try_into().map_err(|_| Bad::Length)?);
+                let value = take(&mut body, usize::from(value_len))?;
+                let name = std::str::from_utf8(name).map_err(|_| Bad::Names)?;
+                let value = std::str::from_utf8(value).map_err(|_| Bad::Value)?;
+                values.push((name, value));
+            }
+            if !body.is_empty() {
+                return Err(Bad::Length);
+            }
+            Ok(Command::Start { generation, values })
+        }
+        _ => Err(Bad::UnknownType),
+    }
+}
+
+/// The launcher's checks on a `start`, beyond its layout: the names are its
+/// own `join_env` list in order, every value is one a join could write, and
+/// the generation is greater than the last `start`'s, so an old `start`
+/// cannot be sent again.
+pub(crate) fn check_start<'a, S: AsRef<str>>(
+    command: &'a Command<'a>,
+    join_env: &[S],
+    last: Option<u64>,
+) -> Result<(u64, &'a [Value<'a>]), Bad> {
+    let Command::Start { generation, values } = command else {
+        return Err(Bad::UnknownType);
+    };
+    if values.len() != join_env.len()
+        || values
+            .iter()
+            .zip(join_env)
+            .any(|((name, _), want)| *name != want.as_ref())
+    {
+        return Err(Bad::Names);
+    }
+    if !values.iter().all(|(_, value)| valid_value(value)) {
+        return Err(Bad::Value);
+    }
+    if last.is_some_and(|last| *generation <= last) {
+        return Err(Bad::Generation);
+    }
+    Ok((*generation, values.as_slice()))
+}
+
+/// A message from a launcher, as PID 1 reads it.
+pub(crate) fn decode_reply(bytes: &[u8]) -> Result<Reply, Bad> {
+    let (kind, generation, body) = split_header(bytes)?;
+    match kind {
+        READY if body.is_empty() => Ok(Reply::Ready { generation }),
+        READY => Err(Bad::Length),
+        SETUP_FAILED if bytes.len() == SETUP_FAILED_LEN => {
+            let (&step, errno) = body.split_first().ok_or(Bad::Length)?;
+            let step = Step::from_code(step).ok_or(Bad::UnknownStep)?;
+            let errno = i32::from_le_bytes(errno.try_into().map_err(|_| Bad::Length)?);
+            if !(0..=MAX_ERRNO).contains(&errno) {
+                return Err(Bad::Errno);
+            }
+            Ok(Reply::SetupFailed {
+                generation,
+                step,
+                errno,
+            })
+        }
+        SETUP_FAILED => Err(Bad::Length),
+        _ => Err(Bad::UnknownType),
+    }
+}
+
+#[cfg(test)]
+mod tests;

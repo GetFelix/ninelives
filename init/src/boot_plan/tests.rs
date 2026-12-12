@@ -4,6 +4,7 @@ use super::*;
 enum Call {
     Mount(&'static str),
     ReadConfig,
+    Cgroup(cgroups::Step),
     OpenConsole,
     ReadBootId,
     LockProcSys,
@@ -21,6 +22,8 @@ struct Fake {
     calls: Vec<Call>,
     fail_mount: Option<&'static str>,
     config: Result<&'static [u8], i32>,
+    /// Fails the cgroup step at this index with EACCES.
+    fail_cgroup: Option<usize>,
     fail_lock: bool,
     fail_cad: bool,
     fail_hostname: bool,
@@ -36,6 +39,7 @@ impl Default for Fake {
             calls: Vec::new(),
             fail_mount: None,
             config: Ok(IMAGE_CONFIG),
+            fail_cgroup: None,
             fail_lock: false,
             fail_cad: false,
             fail_hostname: false,
@@ -59,6 +63,19 @@ impl BootOps for Fake {
     fn read_config(&mut self) -> Result<Vec<u8>, i32> {
         self.calls.push(Call::ReadConfig);
         self.config.map(<[u8]>::to_vec)
+    }
+    fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32> {
+        let index = self
+            .calls
+            .iter()
+            .filter(|c| matches!(c, Call::Cgroup(_)))
+            .count();
+        self.calls.push(Call::Cgroup(step.clone()));
+        if self.fail_cgroup == Some(index) {
+            Err(13)
+        } else {
+            Ok(())
+        }
     }
     fn open_console(&mut self) {
         self.calls.push(Call::OpenConsole);
@@ -117,6 +134,15 @@ fn position(calls: &[Call], call: &Call) -> usize {
 fn a_clean_boot_runs_every_step_in_order() {
     let mut fake = Fake::default();
     assert_eq!(emergency(&mut fake), None);
+    // The cgroup steps are checked on their own below.
+    let first = position(&fake.calls, &Call::Mount("/tmp")) + 1;
+    let cgroup_steps = cgroup_calls(&fake.calls).len();
+    assert!(
+        fake.calls[first..first + cgroup_steps]
+            .iter()
+            .all(|c| matches!(c, Call::Cgroup(_)))
+    );
+    fake.calls.drain(first..first + cgroup_steps);
     assert_eq!(
         fake.calls,
         vec![
@@ -541,4 +567,95 @@ fn without_a_config_neither_host_name_nor_loopback_is_touched() {
     assert!(!fake.calls.contains(&Call::LoopbackUp));
     // The core limit needs no config.
     assert!(fake.calls.contains(&Call::NoCoreDumps));
+}
+
+fn cgroup_calls(calls: &[Call]) -> Vec<cgroups::Step> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Cgroup(step) => Some(step.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_cgroup_tree_is_every_services_plan_after_the_configs_mounts() {
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    let config = config::load(with_services()).unwrap();
+    let services: Vec<&config::Service> = config.services.iter().collect();
+    let plan = cgroups::plan(&services, 900);
+    assert_eq!(cgroup_calls(&fake.calls), plan);
+    // Both services' groups, whatever the role.
+    assert!(plan.contains(&cgroups::Step::Mkdir("ninelives/system/one".to_owned())));
+    assert!(plan.contains(&cgroups::Step::Mkdir("ninelives/system/two".to_owned())));
+    let first = position(&fake.calls, &Call::Cgroup(plan[0].clone()));
+    assert!(position(&fake.calls, &Call::Mount("/tmp")) < first);
+    let last = position(&fake.calls, &Call::Cgroup(plan[plan.len() - 1].clone()));
+    assert!(last < position(&fake.calls, &Call::SetHostname("ninelives".to_owned())));
+}
+
+#[test]
+fn a_failed_cgroup_step_is_an_emergency_that_stops_the_tree() {
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        fail_cgroup: Some(1),
+        ..Fake::default()
+    };
+    let failure = emergency(&mut fake).unwrap();
+    assert_eq!(failure.step, "cgroup mkdir ninelives");
+    assert_eq!(failure.errno, 13);
+    // Nothing after the failed step, and nothing that would start services.
+    assert_eq!(cgroup_calls(&fake.calls).len(), 2);
+    assert!(!fake.calls.contains(&Call::LoopbackUp));
+    assert!(fake.calls.contains(&Call::LockProcSys));
+}
+
+#[test]
+fn a_failed_cgroup_write_or_chown_names_its_file() {
+    let config = config::load(with_services()).unwrap();
+    let services: Vec<&config::Service> = config.services.iter().collect();
+    let plan = cgroups::plan(&services, 900);
+    let write = plan
+        .iter()
+        .position(|s| {
+            matches!(
+                s,
+                cgroups::Step::Write {
+                    file: "memory.max",
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let own = plan
+        .iter()
+        .position(|s| matches!(s, cgroups::Step::Own { .. }))
+        .unwrap();
+    for (index, step) in [
+        (0, "cgroup write cgroup.subtree_control"),
+        (write, "cgroup write ninelives/system/one/memory.max"),
+        (own, "cgroup chown ninelives/system/one/cgroup.procs"),
+    ] {
+        let mut fake = Fake {
+            config: Ok(with_services()),
+            fail_cgroup: Some(index),
+            ..Fake::default()
+        };
+        assert_eq!(emergency(&mut fake).unwrap().step, step);
+    }
+}
+
+#[test]
+fn without_a_config_no_cgroup_is_touched() {
+    let mut fake = Fake {
+        config: Err(2),
+        ..Fake::default()
+    };
+    emergency(&mut fake);
+    assert!(cgroup_calls(&fake.calls).is_empty());
 }

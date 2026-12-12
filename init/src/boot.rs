@@ -4,14 +4,16 @@
 use std::ffi::CString;
 use std::os::fd::OwnedFd;
 
-use rustix::fs::{Mode, OFlags, open};
-use rustix::io::{Errno, read};
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, chownat, mkdir, open};
+use rustix::io::{Errno, read, write};
 use rustix::mount::{MountFlags, mount, mount_bind, mount_remount};
 use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
+use rustix::process::Uid;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use rustix::system::{RebootCommand, reboot, sethostname};
 
 use crate::boot_plan::{self, BootOps};
+use crate::cgroups;
 use crate::config;
 use crate::console::{self, Console};
 use crate::machine::{BootOutcome, Failure};
@@ -88,6 +90,10 @@ impl BootOps for Linux {
 
     fn read_config(&mut self) -> Result<Vec<u8>, i32> {
         read_config().map_err(Errno::raw_os_error)
+    }
+
+    fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32> {
+        cgroup(step).map_err(Errno::raw_os_error)
     }
 
     fn open_console(&mut self) {
@@ -205,6 +211,45 @@ fn power_buttons() -> Result<Vec<OwnedFd>, i32> {
 }
 
 const INPUT_DIR: &str = "/dev/input";
+
+/// One step of the tree. Groups are new and root's, so `mkdir` refuses one
+/// that is already there, and nothing is followed through a link: cgroupfs
+/// has none, and anything else at these paths is wrong.
+fn cgroup(step: &cgroups::Step) -> Result<(), Errno> {
+    let at = |group: &str, file: &str| format!("{}/{}", cgroups::MOUNT, cgroups::path(group, file));
+    match step {
+        cgroups::Step::Mkdir(group) => mkdir(
+            format!("{}/{group}", cgroups::MOUNT),
+            Mode::from_raw_mode(0o755),
+        ),
+        cgroups::Step::Write { group, file, value } => {
+            let fd = open(
+                at(group, file),
+                OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )?;
+            // A cgroup file takes its value in one write, or refuses it.
+            let n = loop {
+                match write(&fd, value.as_bytes()) {
+                    Err(Errno::INTR) => {}
+                    other => break other?,
+                }
+            };
+            if n == value.len() {
+                Ok(())
+            } else {
+                Err(Errno::IO)
+            }
+        }
+        cgroups::Step::Own { group, file, uid } => chownat(
+            CWD,
+            at(group, file),
+            Some(Uid::from_raw(*uid)),
+            None,
+            AtFlags::SYMLINK_NOFOLLOW,
+        ),
+    }
+}
 
 /// Where the image puts the config (init.md, "The config").
 const CONFIG: &str = "/usr/lib/ninelives/init.toml";

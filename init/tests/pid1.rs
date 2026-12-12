@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -42,19 +43,51 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const IMAGE_CONFIG: &str = include_str!("../../images/init.toml");
 
 fn root_available() -> bool {
-    let ok = Command::new("sudo")
+    let sudo = Command::new("sudo")
         .args(["-n", "true"])
         .stdin(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
+    let cgroups = host_cgroup2().is_some();
+    let ok = sudo && cgroups;
     if !ok {
         assert!(
             std::env::var_os("NL_INIT_ROOT_TESTS").is_none(),
-            "NL_INIT_ROOT_TESTS is set but `sudo -n` fails"
+            "NL_INIT_ROOT_TESTS is set but `sudo -n` fails ({sudo}) or there is no \
+             cgroup2 mount whose root passes cpu, io, memory and pids down ({cgroups})"
         );
-        eprintln!("skipped: needs passwordless sudo");
+        eprintln!("skipped: needs passwordless sudo and cgroup v2 with its controllers");
     }
     ok
+}
+
+/// Where the host mounts cgroup2, if its root passes down every controller
+/// the init enables: a cgroup v1 or hybrid host cannot run the boot, which
+/// writes the tree and fails closed when it cannot.
+fn host_cgroup2() -> Option<String> {
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let target = mountinfo.lines().find_map(|l| {
+        let (left, right) = l.split_once(" - ")?;
+        (right.split(' ').next() == Some("cgroup2"))
+            .then(|| left.split(' ').nth(4).map(str::to_owned))?
+    })?;
+    let control = std::fs::read_to_string(format!("{target}/cgroup.subtree_control")).ok()?;
+    let have: HashSet<&str> = control.split_whitespace().collect();
+    ["cpu", "io", "memory", "pids"]
+        .iter()
+        .all(|c| have.contains(c))
+        .then_some(target)
+}
+
+/// A new group under the host's cgroup2 root for one init, so each test's
+/// tree is its own and removed after it.
+fn test_cgroup() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    format!(
+        "ninelives-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 fn sudo(args: &[&str]) -> std::process::Output {
@@ -72,6 +105,8 @@ struct Pid1 {
     seen: Vec<String>,
     /// The init's pid outside its namespace.
     pid: u32,
+    /// Its cgroup namespace's root, on the host.
+    cgroup: String,
 }
 
 impl Pid1 {
@@ -103,18 +138,32 @@ impl Pid1 {
     /// one the init's /sys mount would no longer meet the host's and fail,
     /// which the tests that keep the host's /sys rely on. Those stop at
     /// that mount, before loopback, so the host's network is untouched.
+    ///
+    /// The init writes its cgroup tree from its cgroup2 root, so it gets a
+    /// cgroup namespace whose root is a new, empty group on the host: the
+    /// shell moves itself into that group, enters a new cgroup namespace
+    /// there, and moves on into a child of it, since a group that holds a
+    /// process cannot pass controllers down. The init then sees itself in
+    /// `/leaf` and writes everything else under its own root. `Drop`
+    /// removes the group.
     fn spawn_with(config: Option<&str>, unmount: &[&str]) -> Pid1 {
+        let host = host_cgroup2().expect("checked by root_available");
+        let cgroup = format!("{host}/{}", test_cgroup());
         let mut namespaces = vec!["--pid", "--fork", "--mount", "--uts"];
         if unmount.contains(&"/sys") {
             namespaces.push("--net");
         }
-        let script = format!(
-            "cfg=$1; shift; \
+        let rest = format!(
+            "cg=$1; cfg=$2; shift 2; \
+             mkdir \"$cg/leaf\" && echo 0 > \"$cg/leaf/cgroup.procs\" && \
              mkdir -p /usr/lib/ninelives && \
              mount -t tmpfs -o mode=0755,size=1m tmpfs /usr/lib/ninelives && \
              if [ -n \"$cfg\" ]; then printf '%s' \"$cfg\" > /usr/lib/ninelives/init.toml; fi && \
              umount -l \"$@\" && exec {INIT}"
         );
+        let script = "cg=$1; rest=$2; shift 2; \
+             mkdir \"$cg\" && echo 0 > \"$cg/cgroup.procs\" && \
+             exec unshare --cgroup -- /bin/sh -c \"$rest\" sh \"$cg\" \"$@\"";
         let mut child = Command::new("sudo")
             .args(["-n", "unshare"])
             .args(&namespaces)
@@ -125,8 +174,10 @@ impl Pid1 {
                 "--",
                 "/bin/sh",
                 "-c",
-                &script,
+                script,
                 "sh",
+                &cgroup,
+                &rest,
                 config.unwrap_or(""),
             ])
             .args(unmount)
@@ -152,6 +203,7 @@ impl Pid1 {
             lines,
             seen: Vec::new(),
             pid,
+            cgroup,
         }
     }
 
@@ -207,6 +259,7 @@ impl Pid1 {
             &self.pid.to_string(),
             "-p",
             "-m",
+            "-C",
             "-u",
             "-n",
             "--",
@@ -234,6 +287,18 @@ impl Drop for Pid1 {
             let _ = sudo(&["kill", "-s", "KILL", &self.pid.to_string()]);
             let _ = self.child.wait();
         }
+        // The namespace's processes are gone once its init is, but a group
+        // can be removed only after the kernel has let them go, and only
+        // from the leaves up.
+        let _ = sudo(&[
+            "sh",
+            "-c",
+            "i=0; while [ -d \"$1\" ] && [ $i -lt 100 ]; do \
+             find \"$1\" -depth -type d -exec rmdir {} + 2>/dev/null; \
+             i=$((i+1)); sleep 0.05; done",
+            "sh",
+            &self.cgroup,
+        ]);
     }
 }
 
@@ -662,6 +727,68 @@ fn the_host_name_loopback_and_core_limit_are_set() {
         .unwrap();
     assert_eq!(core, "0 0");
 
+    init.signal("USR2");
+    assert!(powered_off(init.wait()));
+}
+
+/// The image's config with one service, for the cgroup tree.
+fn config_with_a_service() -> String {
+    format!(
+        "{IMAGE_CONFIG}\n\
+         [[service]]\n\
+         name = \"one\"\n\
+         roles = [\"core\", \"storage\", \"worker\"]\n\
+         phase = 2\n\
+         kind = \"long-running\"\n\
+         exec = [\"/usr/bin/one\"]\n\
+         uid = 1001\n\
+         gid = 1001\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/one.bpf\"\n\
+         landlock = {{ read = [\"/usr\"] }}\n\
+         stop_timeout_s = 10\n\
+         cgroup = {{ cpu_weight = 200, memory_min = \"0\", memory_low = \"16M\", \
+         memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n"
+    )
+}
+
+/// Step 6: the tree is written as root before the drop, with each limit and
+/// owner, and PID 1 ends up in its own group. Read from the init's own
+/// cgroup namespace, where its root is the test's group.
+#[test]
+fn the_cgroup_tree_is_written_and_the_init_moves_into_it() {
+    if !root_available() {
+        return;
+    }
+    let mut init = Pid1::spawn_with(Some(&config_with_a_service()), &["/dev", "/sys", "/proc"]);
+    init.expect(|l| l.contains(r#""machine":"up""#));
+    let g = "/sys/fs/cgroup/ninelives/system/one";
+    let out = init.nsenter(&format!(
+        "cat /proc/1/cgroup {g}/cpu.weight {g}/memory.low {g}/memory.max {g}/pids.max \
+         /sys/fs/cgroup/ninelives/memory.low {g}/run/memory.oom.group && \
+         stat -c %u {g}/cgroup.procs {g}/run/cgroup.procs {g}/launcher/cgroup.procs \
+         {g}/run/cgroup.kill {g}/memory.max"
+    ));
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(
+        text.lines().collect::<Vec<_>>(),
+        [
+            "0::/ninelives/init",
+            "200",
+            "16777216",
+            "67108864",
+            "16",
+            // The sum of its children's.
+            "16777216",
+            "1",
+            "1001",
+            "1001",
+            "900",
+            "900",
+            "0",
+        ],
+        "{out:?}"
+    );
     init.signal("USR2");
     assert!(powered_off(init.wait()));
 }

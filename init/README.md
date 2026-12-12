@@ -33,7 +33,14 @@ and the kernel starts it with `init=`. In order:
    mounts the config's `[[mount]]` entries in order, failing closed the
    same way. The image's config, `images/init.toml`, mounts `/tmp`
    (`nosuid,nodev,noexec,size=64m,mode=1777`).
-   With the config and no failure so far, it sets the host name to the
+   With the config and no failure so far, it writes the cgroup tree from
+   `cgroups.rs`: the controllers, a group for every service in the config
+   (whatever the role, which a first boot does not know yet) with its
+   limits and owners, the sums on the inner groups, and finally moves
+   itself into `ninelives/init`. Groups must not exist yet, and nothing is
+   followed through a link. The first step that fails stops the tree and
+   is `emergency`, named `cgroup mkdir`, `cgroup write` or `cgroup chown`
+   with the path. Then it sets the host name to the
    config's `hostname` and brings loopback up. A host name it cannot set is
    recorded (`"step":"host name"`) and boot goes on; loopback that does not
    come up is `emergency` with `loopback up`, since the services talk over
@@ -118,7 +125,7 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | Using the rest of the config at boot: the boot reads and checks it, mounts its `[[mount]]` entries and sets the host name and the `nofile` limit from it, but nothing after that takes its services or role yet | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | `gid=nl-inspect` on `/proc`, which needs the config's group | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The data partition, its `syncfs` at shutdown, records on `$DATA` | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
-| Directories and writing the cgroup tree (steps 5 and 6). The cgroup tree's steps (groups, controllers, limits, owners, the sums on inner groups, the init's move) are planned in `cgroups.rs`, tested, with no system calls; the boot does not write them yet, nor enable iocost | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| Directories (step 5), and iocost on the root's disk in step 6, which needs the disk the data partition step finds | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The messages between PID 1 and a launcher, and both sides' checks on them, are in `launch.rs`, tested, with no socket yet. A launcher's own setup (the fds, the OOM score, the drop to its service's ids and capabilities and its check, then the sandbox) is planned in `launcher.rs`, tested, with no fork or system calls yet. The boot gives it no services yet, since nothing hands them on from `init.toml`, reads `$DATA/join/role`, or forks their launchers | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Running `init firewall load` as the phase 0 firewall service with its scope; until then nothing loads the packet filter at boot | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The watchdog, the `/dev/kmsg` reader, the request FIFO, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
@@ -241,16 +248,21 @@ init.md itself), the boot order and its fail-closed rules, the record
 format, the privilege drop (every step fatal, every field checked), drop counting and torn lines, the capped panic line, the state
 machine and the loop, including random event sequences that check I1, I2
 and I10. On Linux, `tests/pid1.rs` runs the real binary as PID 1 of
-a new PID and mount namespace through `sudo unshare` and checks the ready
+new PID, mount, UTS and cgroup namespaces (and a network namespace where
+the host's /sys is unmounted) through `sudo unshare` and checks the ready
 line, the mounts and their options, the read-only `/proc/sys`, orphan
 reaping, the exit through `reboot(2)` for each stop signal, a failed
-mount that leaves the machine `emergency` with `/proc/sys` still locked, and
-that PID 1 is uid 900 with exactly the two capabilities in `/proc/<pid>/status`.
+mount that leaves the machine `emergency` with `/proc/sys` still locked,
+that PID 1 is uid 900 with exactly the two capabilities in `/proc/<pid>/status`,
+the host name, loopback and core limit, and the cgroup tree with its limits
+and owners. Each init's cgroup namespace is rooted at a new group under the
+host's cgroup2 root, removed after the test, so these tests need a cgroup
+v2 host whose root passes down `cpu`, `io`, `memory` and `pids`.
 `tests/firewall.rs`, also through `sudo`, loads the packet filter in a
 network namespace of its own, compares it with `nft list ruleset` where
 `nft` is installed, and connects over loopback as several uids to check
 that only the listed ones get through.
 Not yet tested end to end: the panic hook firing and the signalfd and worker
 failures, which need the test image's fault hooks. Without
-passwordless sudo those tests skip; CI sets `NL_INIT_ROOT_TESTS=1` so they
+passwordless sudo or such a cgroup v2 host those tests skip; CI sets `NL_INIT_ROOT_TESTS=1` so they
 fail instead. CI boots the image in qemu (the `boot` job) and waits for the ready line.

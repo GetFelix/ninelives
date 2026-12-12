@@ -3,9 +3,8 @@
 //! when, and the kill at a phase's latest time under a platform budget (I8).
 //! Each service's own life is `service::Service`; this only orders them.
 //!
-//! Pure, like `machine`. The machine will own one per boot and turn the
-//! actions into launcher messages, signals and `cgroup.kill` writes (the
-//! rest of #48). Until then nothing outside the tests calls it.
+//! Pure, like `machine`, which owns one per boot. Until the boot reads the
+//! services from `init.toml` (the rest of #48) it is always empty.
 
 #![cfg_attr(not(test), allow(dead_code))]
 

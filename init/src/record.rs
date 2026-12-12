@@ -19,6 +19,9 @@ pub(crate) const FORMAT_VERSION: u64 = 1;
 pub(crate) enum MachineState {
     Booting,
     Up,
+    /// Up, with a service that failed for good (init.md, "Restart with
+    /// backoff"). The rest keep running.
+    Degraded,
     Emergency,
     Stopping,
 }
@@ -28,6 +31,7 @@ impl MachineState {
         match self {
             MachineState::Booting => "booting",
             MachineState::Up => "up",
+            MachineState::Degraded => "degraded",
             MachineState::Emergency => "emergency",
             MachineState::Stopping => "stopping",
         }

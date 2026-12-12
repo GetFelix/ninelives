@@ -18,6 +18,7 @@ use crate::event_loop::Os;
 use crate::machine::{Event, StopKind};
 use crate::privilege::{self, linux::Raised};
 use crate::record::{MachineState, Record};
+use crate::service;
 use crate::signals::{self, SIGINFO_SIZE};
 use crate::{power, sys};
 
@@ -270,5 +271,11 @@ impl Os for LinuxOs {
             // Restart and power-off do not return on success.
             Ok(Ok(())) => 0,
         }
+    }
+
+    fn service(&mut self, _index: usize, _action: service::Action) {
+        // The machine has no services until the boot reads them from
+        // init.toml and forks their launchers, the next part of #48. Until
+        // then no action can name one.
     }
 }

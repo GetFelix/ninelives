@@ -1,0 +1,81 @@
+name: Component bump
+
+# Opens a draft pull request that moves one component in
+# images/components.toml to a new release (#52). scripts/bump_component.py
+# verifies the release's signed SHA256SUMS with the pinned cosign before it
+# writes anything; CI on the pull request then builds, checks and boots it.
+#
+# A felixd or Felix release workflow can start it with a repository_dispatch
+# of type component-release and the payload {"component": ..., "version": ...}.
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: Component to bump
+        required: true
+        type: choice
+        options: [felixd, felix]
+      version:
+        description: Release version, without the v (0.2.0, 0.8.0-preview.2)
+        required: true
+        type: string
+  repository_dispatch:
+    types: [component-release]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bump-${{ github.event.inputs.component || github.event.client_payload.component }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      # Inputs reach the scripts only through the environment, never as
+      # workflow text, and bump_component.py refuses any name that is not a
+      # component and any version that is not an exact release.
+      NAME: ${{ github.event.inputs.component || github.event.client_payload.component }}
+      VERSION: ${{ github.event.inputs.version || github.event.client_payload.version }}
+      # A pull request opened with the workflow's own token does not start CI.
+      # NL_BUMP_TOKEN, a fine-grained token with contents and pull-requests
+      # write on this repository, makes CI run on it without a push by hand.
+      GH_TOKEN: ${{ secrets.NL_BUMP_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Bump
+        id: bump
+        run: |
+          set +e
+          python3 -I scripts/bump_component.py "$NAME" "$VERSION" --out "$RUNNER_TEMP/bump" --body "$RUNNER_TEMP/body.md"
+          rc=$?
+          set -e
+          case $rc in
+            0) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "changed=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Open the pull request
+        if: steps.bump.outputs.changed == 'true'
+        run: |
+          branch="bump/$NAME-$VERSION"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if git -c "http.extraheader=$auth" ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists; leaving it as it is"
+            exit 0
+          fi
+          git switch -c "$branch"
+          git add images/components.toml
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Bump $NAME to $VERSION" -m "Opened by .github/workflows/bump.yml (#52)."
+          git -c "http.extraheader=$auth" push -q origin "$branch"
+          gh pr create --draft --base main --head "$branch" \
+            --title "Bump $NAME to $VERSION" --body-file "$RUNNER_TEMP/body.md"

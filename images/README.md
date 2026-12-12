@@ -65,3 +65,8 @@ for its file name in the signed `SHA256SUMS`. Any mismatch stops the build. A
 component with `kind = "none"` is checked by SHA-256 only, and its manifest
 entry links the issue that tracks the missing signature. Both components
 are signed today.
+
+`scripts/bump_component.py NAME VERSION` moves one component to a new
+release: it verifies the release's signed `SHA256SUMS` the same way and takes
+the new hashes from it. The bump workflow (`.github/workflows/bump.yml`) runs
+it and opens a draft pull request.

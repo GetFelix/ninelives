@@ -1116,6 +1116,16 @@ fn check_env(s: &Service, at: &str, p: &mut Problems) {
     if !s.join_env.is_empty() && !s.ambient.is_empty() {
         p.add(at, "`join_env` is refused on a service with capabilities");
     }
+    // Every value goes to the launcher in one `start` datagram.
+    if crate::launch::start_max_len(&s.join_env) > crate::launch::MAX_DATAGRAM {
+        p.add(
+            at,
+            format!(
+                "`join_env` is too long: at 1 KiB a value, a start would not fit in {} bytes",
+                crate::launch::MAX_DATAGRAM
+            ),
+        );
+    }
 }
 
 fn check_ambient(s: &Service, at: &str, p: &mut Problems) {

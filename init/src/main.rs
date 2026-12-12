@@ -16,6 +16,7 @@ mod cli;
 mod config;
 mod event_loop;
 mod firewall;
+mod launch;
 mod launcher;
 mod machine;
 mod mounts;

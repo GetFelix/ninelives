@@ -68,6 +68,10 @@ pub(crate) enum Event {
     PowerButton,
     /// A watched input device failed with this errno and is no longer read.
     PowerButtonLost(i32),
+    /// A stop request read from the request FIFO.
+    Request(StopKind),
+    /// The request FIFO failed with this errno and is no longer read.
+    RequestLost(i32),
     /// The number of children the last reap collected.
     Reaped(u64),
     /// The worker finished the shutdown sync.
@@ -200,6 +204,15 @@ impl Machine {
             Event::PowerButton => {
                 self.on_stop(StopKind::PowerOff, Origin::PowerButton, now, &mut actions)
             }
+            // The request FIFO: as a signal or the button (init.md,
+            // "Signals and requests").
+            Event::Request(kind) => self.on_stop(kind, Origin::Request, now, &mut actions),
+            Event::RequestLost(errno) => actions.push(Action::Record(Record {
+                step: Some(REQUEST_STEP),
+                result: Some("lost"),
+                error: Some(errno),
+                ..Record::new(self.state())
+            })),
             Event::PowerButtonLost(errno) => actions.push(Action::Record(Record {
                 step: Some("power button"),
                 result: Some("device lost"),
@@ -451,9 +464,14 @@ enum Origin {
     Signal(u32),
     /// Recorded as the step `power button`.
     PowerButton,
+    /// Recorded as the step `request fifo`.
+    Request,
     /// Boot could not set up the loop, so the init stops on its own.
     Boot,
 }
+
+/// The step a request FIFO record names.
+pub(crate) const REQUEST_STEP: &str = "request fifo";
 
 impl Origin {
     fn record(self, machine: MachineState) -> Record {
@@ -464,6 +482,10 @@ impl Origin {
             },
             Origin::PowerButton => Record {
                 step: Some("power button"),
+                ..Record::new(machine)
+            },
+            Origin::Request => Record {
+                step: Some(REQUEST_STEP),
                 ..Record::new(machine)
             },
             Origin::Boot => Record::new(machine),

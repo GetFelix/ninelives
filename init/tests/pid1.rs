@@ -938,3 +938,45 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
     init.signal("USR2");
     assert!(powered_off(init.wait()));
 }
+
+/// The request FIFO: made in step 5 with its owner, group and mode, read by
+/// the loop after the drop, `r` reboots and `p` powers off, anything else
+/// is ignored.
+#[test]
+fn the_request_fifo_reboots_and_powers_off() {
+    if !root_available() {
+        return;
+    }
+    for (bytes, action) in [("xr", "reboot"), ("hello p", "poweroff")] {
+        // `start` has read up to the booted record, which comes after this.
+        let mut init = Pid1::start();
+        assert!(
+            init.seen.iter().any(|l| {
+                l.contains(r#""step":"request fifo""#) && l.contains(r#""result":"watching""#)
+            }),
+            "{:?}",
+            init.seen
+        );
+        let out = init.nsenter("stat -c '%u:%g %a %F' /run/ninelives/init/request");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "900:901 620 fifo",
+            "{out:?}"
+        );
+        // Ignored: no stop follows a byte that is neither `r` nor `p`.
+        let out = init.nsenter("printf 'q' > /run/ninelives/init/request");
+        assert!(out.status.success(), "{out:?}");
+        let out = init.nsenter(&format!("printf '{bytes}' > /run/ninelives/init/request"));
+        assert!(out.status.success(), "{out:?}");
+        let line =
+            init.expect(|l| l.contains(r#""step":"request fifo""#) && l.contains(r#""action""#));
+        assert!(line.contains(&format!(r#""action":"{action}""#)), "{line}");
+        let status = init.wait();
+        let stopped = if action == "reboot" {
+            restarted(status)
+        } else {
+            powered_off(status)
+        };
+        assert!(stopped, "{bytes:?}: {status:?}");
+    }
+}

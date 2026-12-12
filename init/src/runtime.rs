@@ -29,6 +29,9 @@ pub(crate) struct Node {
 /// the directory, owned by root, so nothing but root could write there.
 pub(crate) const NETWORK: &str = "network";
 
+/// The request FIFO's path beneath `/run`.
+pub(crate) const REQUEST: &str = "ninelives/init/request";
+
 /// Every node, each parent before its children. The FIFO's group is
 /// `nl-stop`, which has no members in production; PID 1 gives it the group
 /// here, as root, because after the drop `fchown` to a group it is not in
@@ -56,7 +59,7 @@ pub(crate) fn nodes(config: &Config) -> Vec<Node> {
             mode: 0o755,
         },
         Node {
-            path: "ninelives/init/request",
+            path: REQUEST,
             kind: Kind::Fifo,
             uid: init.0,
             gid: STOP_GID,

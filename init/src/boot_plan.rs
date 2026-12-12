@@ -5,7 +5,7 @@
 use crate::cgroups;
 use crate::config::{self, Config, Machine, Service};
 use crate::data;
-use crate::machine::{Failure, emergency_record};
+use crate::machine::{Failure, REQUEST_STEP, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::record::{MachineState, Record};
 use crate::runtime;
@@ -39,6 +39,9 @@ pub(crate) trait BootOps {
     /// Opens each input device that reports `KEY_POWER`, up to
     /// `power::MAX_DEVICES`, and keeps them for the loop. Returns how many.
     fn open_power_buttons(&mut self) -> Result<usize, i32>;
+    /// Opens the request FIFO step 5 made (`runtime::REQUEST`) and keeps
+    /// it for the loop.
+    fn open_request(&mut self) -> Result<(), i32>;
     /// Step 9 for one service: forks its launcher, which moves into
     /// `<service>/launcher` and drops to the service's ids, and waits for
     /// its first message. The failure is the launcher's own step, or why
@@ -249,6 +252,19 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
         ops.record(&Record {
             step: Some("power button"),
             result: result.ok(),
+            error: result.err(),
+            ..Record::new(MachineState::Booting)
+        });
+    }
+    // Step 8, the request FIFO, opened here as root like the button, with
+    // the same reasoning: without it a development shell cannot ask for a
+    // stop, which is recorded, and boot goes on. Only where step 5 made it,
+    // so not in an emergency.
+    if emergency.is_none() && config.is_some() {
+        let result = ops.open_request();
+        ops.record(&Record {
+            step: Some(REQUEST_STEP),
+            result: result.is_ok().then_some("watching"),
             error: result.err(),
             ..Record::new(MachineState::Booting)
         });

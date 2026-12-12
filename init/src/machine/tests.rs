@@ -753,3 +753,54 @@ fn service_reports_become_records() {
         assert_eq!(rec(report), want, "{report:?}");
     }
 }
+
+#[test]
+fn a_request_stops_like_a_signal_and_names_the_fifo() {
+    for (kind, action) in [
+        (StopKind::PowerOff, "poweroff"),
+        (StopKind::Reboot, "reboot"),
+    ] {
+        let mut m = up();
+        let actions = m.handle(T0, Event::Request(kind));
+        assert_eq!(
+            actions,
+            vec![
+                Action::Record(Record {
+                    step: Some("request fifo"),
+                    action: Some(action),
+                    ..Record::new(MachineState::Stopping)
+                }),
+                Action::StartSync,
+            ]
+        );
+        assert_eq!(reboots(&m.handle(secs(1), Event::SyncDone)), vec![kind]);
+    }
+}
+
+#[test]
+fn a_power_off_request_during_a_reboot_turns_it_into_power_off() {
+    let mut m = up();
+    m.handle(T0, Event::Request(StopKind::Reboot));
+    let actions = m.handle(T0, Event::Request(StopKind::PowerOff));
+    assert!(!actions.contains(&Action::StartSync), "no second sync");
+    assert_eq!(
+        reboots(&m.handle(secs(1), Event::SyncDone)),
+        vec![StopKind::PowerOff]
+    );
+}
+
+#[test]
+fn a_lost_request_fifo_is_recorded_and_changes_nothing() {
+    let mut m = up();
+    let actions = m.handle(T0, Event::RequestLost(5));
+    assert_eq!(
+        actions,
+        vec![Action::Record(Record {
+            step: Some("request fifo"),
+            result: Some("lost"),
+            error: Some(5),
+            ..Record::new(MachineState::Up)
+        })]
+    );
+    assert_eq!(m.state(), MachineState::Up);
+}

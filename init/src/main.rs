@@ -25,6 +25,7 @@ mod phases;
 mod power;
 mod privilege;
 mod record;
+mod request;
 mod runtime;
 mod select;
 mod service;
@@ -56,6 +57,7 @@ fn entry() -> ! {
         booted.console,
         booted.signals,
         booted.buttons,
+        booted.request,
         booted.launchers,
     );
     let (mut machine, first) = machine::Machine::start(booted.outcome, event_loop::Os::now(&os));

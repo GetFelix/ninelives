@@ -115,6 +115,13 @@ Base: upstream `allnoconfig` for the architecture, then upstream's
 `kernel/configs/hardening.config`, then our fragments, then
 `olddefconfig`, all with `LLVM=1`.
 
+The result may not depend on the build machine. Kconfig asks the compiler
+whether it takes `-march=native` (`CC_HAS_MARCH_NATIVE` on x86_64), and
+the answer comes from the machine's CPU, so two CI
+runners once resolved two configs. `scripts/kernel_build.sh` runs every
+clang call through a wrapper that refuses `-march=native`, so the option is
+off everywhere and `X86_NATIVE_CPU` never appears.
+
 Why not a defconfig. With `CONFIG_MODULES=n`, Kconfig treats every tristate
 option as a boolean, so every `=m` in a defconfig would be built into the
 kernel; arm64's defconfig alone would bring in drivers for hundreds of

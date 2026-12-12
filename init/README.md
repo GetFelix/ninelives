@@ -33,10 +33,22 @@ and the kernel starts it with `init=`. In order:
    mounts the config's `[[mount]]` entries in order, failing closed the
    same way. The image's config, `images/init.toml`, mounts `/tmp`
    (`nosuid,nodev,noexec,size=64m,mode=1777`).
+   With the config and no failure so far, it sets the host name to the
+   config's `hostname` and brings loopback up. A host name it cannot set is
+   recorded (`"step":"host name"`) and boot goes on; loopback that does not
+   come up is `emergency` with `loopback up`, since the services talk over
+   it.
 4. Bind-remounts `/proc/sys` read-only whenever `/proc` is mounted, even
    after a later mount failed, so no later process can change a sysctl. A
    failure here is also `emergency`.
 5. Turns Ctrl-Alt-Del into `SIGINT` (`reboot(LINUX_REBOOT_CMD_CAD_OFF)`).
+   Sets the soft and hard `RLIMIT_CORE` to 0, in an emergency too, and,
+   with no failure so far, raises the hard `RLIMIT_NOFILE` to the largest
+   `rlimits.nofile` any service asks for (never lowering it), so the
+   launchers it will fork inherit it. A failed limit is recorded
+   (`core limit`, `nofile limit`) and boot goes on: the kernel has no core
+   dumps, and without the higher `nofile` only the services that ask for it
+   fail at their own start.
 6. Opens the power button: each `/dev/input/eventN`, in number order, that
    is on the host bus (`EVIOCGID`) and whose `EVIOCGBIT(EV_KEY)` bitmap has
    `KEY_POWER`, at most 8, read-only,
@@ -103,10 +115,10 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | Part of init.md | Where |
 |---|---|
 | PID 1's own seccomp filter (the last step of the drop) | [#68](https://github.com/GetFelix/ninelives/issues/68) follow-up |
-| Using the rest of the config at boot: the boot reads and checks it and mounts its `[[mount]]` entries, but nothing after that takes its services, role, hostname or limits yet | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| Using the rest of the config at boot: the boot reads and checks it, mounts its `[[mount]]` entries and sets the host name and the `nofile` limit from it, but nothing after that takes its services or role yet | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | `gid=nl-inspect` on `/proc`, which needs the config's group | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The data partition, its `syncfs` at shutdown, records on `$DATA` | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
-| Directories, writing the cgroup tree, host name, loopback, rlimits (steps 5 to 7). The cgroup tree's steps (groups, controllers, limits, owners, the sums on inner groups, the init's move) are planned in `cgroups.rs`, tested, with no system calls; the boot does not write them yet, nor enable iocost | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| Directories and writing the cgroup tree (steps 5 and 6). The cgroup tree's steps (groups, controllers, limits, owners, the sums on inner groups, the init's move) are planned in `cgroups.rs`, tested, with no system calls; the boot does not write them yet, nor enable iocost | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The messages between PID 1 and a launcher, and both sides' checks on them, are in `launch.rs`, tested, with no socket yet. A launcher's own setup (the fds, the OOM score, the drop to its service's ids and capabilities and its check, then the sandbox) is planned in `launcher.rs`, tested, with no fork or system calls yet. The boot gives it no services yet, since nothing hands them on from `init.toml`, reads `$DATA/join/role`, or forks their launchers | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Running `init firewall load` as the phase 0 firewall service with its scope; until then nothing loads the packet filter at boot | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The watchdog, the `/dev/kmsg` reader, the request FIFO, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
@@ -151,7 +163,8 @@ What it checks, beyond the shape (unknown keys at every level, types, a
   a renewal helper) runs in a later phase (I24).
 - `oom_score_adj` -1000 is refused; cgroup weights are 1 to 10000;
   `pids_max` is at least 1; sizes are bytes or K, M, G, T; `memory_min`,
-  `memory_low`, `memory_max` are in order; `rlimits.core` is 0; a `state_dir`
+  `memory_low`, `memory_max` are in order; `rlimits.core` is 0 and
+  `rlimits.nofile` at most 1048576 (`fs.nr_open`); a `state_dir`
   comes with a `quota`, belongs to one service, and is not the init's or the
   join's.
 - `[[mount]]` targets and the data mount are not at, under or above `/dev`,

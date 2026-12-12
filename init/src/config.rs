@@ -82,6 +82,9 @@ const MAX_ID: u32 = 65_533;
 /// Resource limits a service may set (`setrlimit` names, lower case).
 const RLIMITS: [&str; 6] = ["nofile", "nproc", "memlock", "core", "stack", "fsize"];
 
+/// The kernel's default `fs.nr_open`, the most `RLIMIT_NOFILE` can be.
+const MAX_NOFILE: u64 = 1 << 20;
+
 /// Phases run 0 to 9; the design uses 0 to 5.
 const MAX_PHASE: u8 = 9;
 
@@ -1079,6 +1082,12 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     // a higher one would fail at start, not here.
     if s.rlimits.get("core").is_some_and(|&v| v != 0) {
         p.add(at, "`rlimits.core` must be 0");
+    }
+    // The init raises its own hard limit to the largest `nofile`, and the
+    // kernel refuses one above `fs.nr_open`, which the image leaves at its
+    // default.
+    if s.rlimits.get("nofile").is_some_and(|&v| v > MAX_NOFILE) {
+        p.add(at, "`rlimits.nofile` must be at most 1048576");
     }
 
     if let Some(target) = &s.renews {

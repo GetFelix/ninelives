@@ -1,4 +1,5 @@
-//! Runs the real binary as PID 1 of a new PID and mount namespace, as root
+//! Runs the real binary as PID 1 of new PID, mount, UTS and network
+//! namespaces, as root
 //! through `sudo`, which is as close to a boot as CI gets without qemu (#2).
 //! `reboot(2)` from a namespace's PID 1 ends the namespace instead of the
 //! machine: the init is killed with SIGINT for a power-off and SIGHUP for a
@@ -95,7 +96,18 @@ impl Pid1 {
     /// host's files are untouched; `mkdir -p` does leave an empty
     /// /usr/lib/ninelives on the host when it has none, because a mount
     /// point has to exist.
+    ///
+    /// The init sets the host name and brings loopback up, so it gets its
+    /// own UTS namespace, and its own network namespace when the host's
+    /// /sys is unmounted. sysfs belongs to a network namespace: in a new
+    /// one the init's /sys mount would no longer meet the host's and fail,
+    /// which the tests that keep the host's /sys rely on. Those stop at
+    /// that mount, before loopback, so the host's network is untouched.
     fn spawn_with(config: Option<&str>, unmount: &[&str]) -> Pid1 {
+        let mut namespaces = vec!["--pid", "--fork", "--mount", "--uts"];
+        if unmount.contains(&"/sys") {
+            namespaces.push("--net");
+        }
         let script = format!(
             "cfg=$1; shift; \
              mkdir -p /usr/lib/ninelives && \
@@ -104,12 +116,9 @@ impl Pid1 {
              umount -l \"$@\" && exec {INIT}"
         );
         let mut child = Command::new("sudo")
+            .args(["-n", "unshare"])
+            .args(&namespaces)
             .args([
-                "-n",
-                "unshare",
-                "--pid",
-                "--fork",
-                "--mount",
                 "--propagation",
                 "private",
                 "--kill-child",
@@ -198,6 +207,8 @@ impl Pid1 {
             &self.pid.to_string(),
             "-p",
             "-m",
+            "-u",
+            "-n",
             "--",
             "/bin/sh",
             "-c",
@@ -617,6 +628,40 @@ fn an_emergency_machine_has_dropped_root_as_well() {
         init.seen
     );
     assert_eq!(status(init.pid)["Uid"], "900\t900\t900\t900");
+    init.signal("USR2");
+    assert!(powered_off(init.wait()));
+}
+
+/// Step 7: the host name, loopback and the core limit, set as root before
+/// the drop and seen from the init's own namespaces. The UTS and network
+/// namespaces keep the host's name and interfaces untouched.
+#[test]
+fn the_host_name_loopback_and_core_limit_are_set() {
+    if !root_available() {
+        return;
+    }
+    let mut init = Pid1::start();
+    let out = init.nsenter("cat /proc/sys/kernel/hostname /sys/class/net/lo/flags");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("ninelives"), "{out:?}");
+    let flags = lines.next().and_then(|f| f.strip_prefix("0x")).unwrap();
+    assert_eq!(u32::from_str_radix(flags, 16).unwrap() & 1, 1, "lo is down");
+
+    let limits = sudo(&["cat", &format!("/proc/{}/limits", init.pid)]);
+    let core = String::from_utf8_lossy(&limits.stdout)
+        .lines()
+        .find(|l| l.starts_with("Max core file size"))
+        .map(|l| {
+            l.split_whitespace()
+                .skip(4)
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap();
+    assert_eq!(core, "0 0");
+
     init.signal("USR2");
     assert!(powered_off(init.wait()));
 }

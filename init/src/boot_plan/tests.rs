@@ -8,6 +8,10 @@ enum Call {
     ReadBootId,
     LockProcSys,
     CtrlAltDelOff,
+    SetHostname(String),
+    LoopbackUp,
+    NoCoreDumps,
+    RaiseNofile(u64),
     OpenPowerButtons,
     // Boxed: a record is far larger than the other calls.
     Record(Box<Record>),
@@ -19,6 +23,10 @@ struct Fake {
     config: Result<&'static [u8], i32>,
     fail_lock: bool,
     fail_cad: bool,
+    fail_hostname: bool,
+    fail_loopback: bool,
+    fail_core: bool,
+    fail_nofile: bool,
     buttons: Result<usize, i32>,
 }
 
@@ -30,6 +38,10 @@ impl Default for Fake {
             config: Ok(IMAGE_CONFIG),
             fail_lock: false,
             fail_cad: false,
+            fail_hostname: false,
+            fail_loopback: false,
+            fail_core: false,
+            fail_nofile: false,
             buttons: Ok(1),
         }
     }
@@ -61,6 +73,22 @@ impl BootOps for Fake {
     fn ctrl_alt_del_off(&mut self) -> Result<(), i32> {
         self.calls.push(Call::CtrlAltDelOff);
         if self.fail_cad { Err(22) } else { Ok(()) }
+    }
+    fn set_hostname(&mut self, name: &str) -> Result<(), i32> {
+        self.calls.push(Call::SetHostname(name.to_owned()));
+        if self.fail_hostname { Err(1) } else { Ok(()) }
+    }
+    fn loopback_up(&mut self) -> Result<(), i32> {
+        self.calls.push(Call::LoopbackUp);
+        if self.fail_loopback { Err(19) } else { Ok(()) }
+    }
+    fn no_core_dumps(&mut self) -> Result<(), i32> {
+        self.calls.push(Call::NoCoreDumps);
+        if self.fail_core { Err(1) } else { Ok(()) }
+    }
+    fn raise_nofile(&mut self, max: u64) -> Result<(), i32> {
+        self.calls.push(Call::RaiseNofile(max));
+        if self.fail_nofile { Err(1) } else { Ok(()) }
     }
     fn open_power_buttons(&mut self) -> Result<usize, i32> {
         self.calls.push(Call::OpenPowerButtons);
@@ -102,8 +130,11 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::Mount("/run"),
             Call::ReadConfig,
             Call::Mount("/tmp"),
+            Call::SetHostname("ninelives".to_owned()),
+            Call::LoopbackUp,
             Call::LockProcSys,
             Call::CtrlAltDelOff,
+            Call::NoCoreDumps,
             Call::OpenPowerButtons,
             Call::Record(Box::new(button_record(Ok("watching")))),
         ]
@@ -175,7 +206,12 @@ fn a_failed_dev_still_opens_the_console_and_stops_the_mounts() {
     assert_eq!(failure.errno, 16);
     assert_eq!(
         fake.calls,
-        vec![Call::Mount("/dev"), Call::OpenConsole, Call::CtrlAltDelOff]
+        vec![
+            Call::Mount("/dev"),
+            Call::OpenConsole,
+            Call::CtrlAltDelOff,
+            Call::NoCoreDumps
+        ]
     );
 }
 
@@ -374,4 +410,135 @@ fn a_failed_config_mount_is_an_emergency_and_stops_the_rest() {
     );
     assert!(!fake.calls.contains(&Call::Mount("/tmp")));
     assert!(fake.calls.contains(&Call::LockProcSys));
+}
+
+/// The image's config with two services that ask for `nofile`.
+fn with_services() -> &'static [u8] {
+    let service = |name: &str, uid: u32, nofile: u64| {
+        format!(
+            "[[service]]\n\
+             name = \"{name}\"\n\
+             roles = [\"core\", \"storage\", \"worker\"]\n\
+             phase = 2\n\
+             kind = \"long-running\"\n\
+             exec = [\"/usr/bin/{name}\"]\n\
+             uid = {uid}\n\
+             gid = {uid}\n\
+             seccomp = \"/usr/lib/ninelives/seccomp/{name}.bpf\"\n\
+             landlock = {{ read = [\"/usr\"] }}\n\
+             stop_timeout_s = 10\n\
+             rlimits = {{ nofile = {nofile} }}\n\
+             cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+             memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n"
+        )
+    };
+    let text = format!(
+        "{}\n{}\n{}",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap(),
+        service("one", 1001, 4096),
+        service("two", 1002, 65536),
+    );
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+#[test]
+fn the_config_with_services_passes() {
+    assert!(
+        config::load(with_services()).is_ok(),
+        "{:?}",
+        config::load(with_services()).err()
+    );
+}
+
+#[test]
+fn nofile_is_raised_to_the_largest_any_service_asks_for() {
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(fake.calls.contains(&Call::RaiseNofile(65536)));
+    // Before the drop's caller forks anything, and after the core limit.
+    assert!(
+        position(&fake.calls, &Call::NoCoreDumps)
+            < position(&fake.calls, &Call::RaiseNofile(65536))
+    );
+}
+
+#[test]
+fn without_a_service_that_asks_nofile_is_left_alone() {
+    let mut fake = Fake::default();
+    emergency(&mut fake);
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::RaiseNofile(_))));
+}
+
+#[test]
+fn the_host_name_and_loopback_come_after_the_configs_mounts() {
+    let mut fake = Fake::default();
+    emergency(&mut fake);
+    let tmp = position(&fake.calls, &Call::Mount("/tmp"));
+    let host = position(&fake.calls, &Call::SetHostname("ninelives".to_owned()));
+    let lo = position(&fake.calls, &Call::LoopbackUp);
+    assert!(tmp < host && host < lo);
+}
+
+#[test]
+fn a_failed_host_name_is_recorded_and_not_an_emergency() {
+    let mut fake = Fake {
+        fail_hostname: true,
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(booting("host name", 1))))
+    );
+}
+
+#[test]
+fn a_failed_loopback_is_an_emergency_that_still_locks_proc_sys() {
+    let mut fake = Fake {
+        fail_loopback: true,
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    let failure = emergency(&mut fake).unwrap();
+    assert_eq!(failure.step, "loopback up");
+    assert_eq!(failure.errno, 19);
+    assert!(fake.calls.contains(&Call::LockProcSys));
+    assert!(fake.calls.contains(&Call::NoCoreDumps));
+    // An emergency machine starts nothing, so it needs no higher limit.
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::RaiseNofile(_))));
+}
+
+#[test]
+fn failed_limits_are_recorded_and_not_an_emergency() {
+    let mut fake = Fake {
+        fail_core: true,
+        fail_nofile: true,
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(booting("core limit", 1))))
+    );
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(booting("nofile limit", 1))))
+    );
+}
+
+#[test]
+fn without_a_config_neither_host_name_nor_loopback_is_touched() {
+    let mut fake = Fake {
+        config: Err(2),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake).unwrap().step, "read config");
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::SetHostname(_))));
+    assert!(!fake.calls.contains(&Call::LoopbackUp));
+    // The core limit needs no config.
+    assert!(fake.calls.contains(&Call::NoCoreDumps));
 }

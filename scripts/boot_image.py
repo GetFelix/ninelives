@@ -46,7 +46,10 @@ import image_common as ic  # noqa: E402  (read_splash)
 READY = re.compile(r'^ninelives-init \{.*"machine":"up"')
 # The identity line of the init's console banner (init.md, "Console banner"),
 # the same bytes whether or not the mark is drawn above it.
-BANNER = re.compile(r"^ninelives  \S+ \S+  linux \S+  \S+$")
+BANNER = re.compile(r"^ninelives  (\S+) (\S+)  linux (\S+)  (\S+)$")
+# What a banner that read os-release and uname shows: a variant, the first 12
+# hex digits of the commit, and a release.
+BANNER_FIELDS = (re.compile(r"[a-z]+"), re.compile(r"[0-9a-f]{12}"), re.compile(r"[0-9][0-9A-Za-z.+_-]*"))
 # Lines that end a boot, in the order the report names them.
 FAILURES = [
     # Not just "verity": the kernel echoes the command line, which says verity and panic_on_corruption.
@@ -143,8 +146,10 @@ def drop_errors(log: str) -> list[str]:
     return errors
 
 
-def banner_errors(log: str) -> list[str]:
-    """Why the console does not show the init's banner once, before its first record; empty if it does."""
+def banner_errors(log: str, arch: str | None = None) -> list[str]:
+    """Why the console does not show the init's banner once, before its first
+    record, with the fields the image and kernel give (and arch, if given);
+    empty if it does."""
     ls = lines(log)
     first = next((i for i, l in enumerate(ls) if l.startswith("ninelives-init {")), len(ls))
     found = [i for i, l in enumerate(ls) if BANNER.match(l)]
@@ -155,6 +160,13 @@ def banner_errors(log: str) -> list[str]:
         errors.append("the init's banner came after its first record")
     if len(found) > 1:
         errors.append(f"the init's banner line appeared {len(found)} times")
+    m = BANNER.match(ls[found[0]])
+    variant, build, release, machine = m.groups()
+    for what, value, shape in zip(("variant", "build id", "kernel release"), (variant, build, release), BANNER_FIELDS):
+        if not shape.fullmatch(value) or value == "unknown":
+            errors.append(f"the init's banner has no {what} ({value}): it did not read os-release or uname")
+    if arch is not None and machine != arch:
+        errors.append(f"the init's banner says {machine}, not {arch}")
     return errors
 
 
@@ -227,7 +239,7 @@ def powerdown_errors(log: str) -> list[str]:
     return errors
 
 
-def verdict(log: str, expect: str) -> list[str]:
+def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
     """Why the boot did not meet the expectation; empty if it did.
 
     expect is "ready", "verity", "powerdown" or "splash" (a ready boot; the
@@ -245,7 +257,7 @@ def verdict(log: str, expect: str) -> list[str]:
             errors.append("the init's ready line never appeared")
         errors += [f"{kind} on the console: {line}" for kind, line in bad]
         if ready is not None:
-            errors += banner_errors(log)
+            errors += banner_errors(log, arch)
             errors += drop_errors(log)
             errors += powerdown_errors(log)
         return errors
@@ -255,7 +267,7 @@ def verdict(log: str, expect: str) -> list[str]:
             errors.append("the init's ready line never appeared")
         errors += [f"{kind} on the console: {line}" for kind, line in bad]
         if ready is not None:
-            errors += banner_errors(log)
+            errors += banner_errors(log, arch)
             errors += drop_errors(log)
         return errors
     errors = []
@@ -553,7 +565,11 @@ def main() -> int:
                 shot_errors = [f"screendump: {e}"]
 
     text = read_log(args.log)
-    errors = verdict(text, expect) + shot_errors
+    if any("not black" in e for e in shot_errors):
+        # Firmware or the kernel's EFI stub wrote text on the screen; the
+        # serial log has the same lines.
+        shot_errors += [f"on screen too, maybe: {l}" for l in lines(text) if "EFI stub:" in l or "EFI:" in l][:5]
+    errors = verdict(text, expect, args.arch) + shot_errors
     if why in ("timeout", "no reboot", "exited after ready") or (why == "qemu exited" and expect in ("ready", "splash")):
         errors.append({"timeout": f"no answer within {timeout:.0f}s", "no reboot": "the panic did not reboot the VM",
                        "exited after ready": "qemu exited after the ready line"}.get(why, "qemu exited before the init was ready"))

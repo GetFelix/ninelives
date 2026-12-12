@@ -91,15 +91,14 @@ def sha256_file(path: pathlib.Path) -> str:
 # The boot splash (docs/components/image.md, "The boot splash"). The stub
 # draws it centred and unscaled, and draws nothing if it is larger than the
 # display mode, so it must fit the smallest mode firmware offers.
+SPLASH = ROOT / "boot" / "splash.bmp"
 SPLASH_META = ROOT / "boot" / "splash.toml"
 SPLASH_MAX = (640, 480)
 
 
 def read_splash() -> tuple[pathlib.Path, bytes, dict]:
     """boot/splash.bmp, its bytes and boot/splash.toml."""
-    meta = load_toml(SPLASH_META)
-    path = ROOT / meta["file"]
-    return path, path.read_bytes(), meta
+    return SPLASH, SPLASH.read_bytes(), load_toml(SPLASH_META)
 
 
 def splash_problems(data: bytes, meta: dict) -> list[str]:
@@ -111,9 +110,9 @@ def splash_problems(data: bytes, meta: dict) -> list[str]:
     if len(data) < 54 or data[:2] != b"BM":
         return out + ["splash: not a BMP file"]
     size, _, _, offbits = struct.unpack_from("<IHHI", data, 2)
-    hsize, w, h, planes, bpp, comp, isize, _, _, used, important = struct.unpack_from("<IiiHHIIiiII", data, 14)
+    hsize, w, h, planes, bpp, comp, isize, xppm, yppm, used, important = struct.unpack_from("<IiiHHIIiiII", data, 14)
     stride = (w * 3 + 3) & ~3 if w > 0 else 0
-    if (hsize, planes, bpp, comp, used, important, offbits) != (40, 1, 24, 0, 0, 0, 54):
+    if (hsize, planes, bpp, comp, xppm, yppm, used, important, offbits) != (40, 1, 24, 0, 0, 0, 0, 0, 54):
         out.append("splash: not a plain 24-bit uncompressed BMP with a BITMAPINFOHEADER")
     if (w, h) != (meta["width"], meta["height"]):
         out.append(f"splash: {w} x {h} pixels, not the recorded {meta['width']} x {meta['height']}")

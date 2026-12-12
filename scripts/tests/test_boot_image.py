@@ -368,6 +368,16 @@ class Banner(unittest.TestCase):
         twice = self.LOG.replace(BANNER, BANNER + "\n" + BANNER)
         self.assertTrue(any("2 times" in e for e in bi.banner_errors(twice)))
 
+    def test_a_banner_that_read_nothing_fails(self):
+        for bad in ("ninelives  unknown unknown  linux 6.18.64  x86_64", "ninelives  production 4fdc0fde32d3  linux unknown  x86_64",
+                    "ninelives  production main  linux 6.18.64  x86_64"):
+            errors = bi.banner_errors(self.LOG.replace(BANNER, bad))
+            self.assertTrue(any("did not read" in e for e in errors), bad)
+
+    def test_the_banner_names_the_architecture_booted(self):
+        self.assertEqual(bi.banner_errors(self.LOG, "x86_64"), [])
+        self.assertTrue(any("not aarch64" in e for e in bi.verdict(self.LOG, "ready", "aarch64")))
+
     def test_the_banner_shape(self):
         for bad in ("ninelives production 4fdc0fde32d3 linux 6.18.64 x86_64", "ninelives  production  linux 6.18.64  x86_64",
                     "\x1b[1mninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64"):
@@ -542,7 +552,7 @@ class Run(unittest.TestCase):
         self.assertIn("no answer within", out)
 
     def test_splash_boot_is_x86_64_only(self):
-        with self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(SystemExit, "x86_64 only"):
             self.run_boot(["sleep 30"], "--arch", "aarch64", splash="splash.png")
 
     def test_corrupted_boot_fails_if_the_init_comes_up(self):

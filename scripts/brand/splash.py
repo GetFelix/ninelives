@@ -69,7 +69,8 @@ def background(x: int, y: int) -> float:
     """How much Night shows at this pixel: 1 inside FLAT, 0 at EDGE and
     beyond, smoothstep between."""
     c = (SIZE - 1) / 2
-    r = math.sqrt((x - c) ** 2 + (y - c) ** 2)
+    ex, ey = x - c, y - c
+    r = math.sqrt(ex * ex + ey * ey)
     if r <= FLAT:
         return 1.0
     if r >= EDGE:

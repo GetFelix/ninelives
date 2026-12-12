@@ -75,6 +75,9 @@ class SplashChecks(unittest.TestCase):
         struct.pack_into("<I", bad, 30, 1)  # RLE8
         self.assertTrue(any("24-bit" in p for p in self.problems(bytes(bad))))
         self.assertTrue(any("not a BMP" in p for p in self.problems(b"\x89PNG" + self.data[4:])))
+        bad = bytearray(self.data)
+        struct.pack_into("<i", bad, 38, 2835)  # a resolution: metadata the build does not write
+        self.assertTrue(any("24-bit" in p for p in self.problems(bytes(bad))))
 
     def test_larger_than_the_smallest_mode_is_refused(self):
         w, h = 800, 480

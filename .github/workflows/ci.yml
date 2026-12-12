@@ -667,7 +667,8 @@ jobs:
     needs: [kernel-changes, image]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Five boots, each at most 15 min under TCG (image.md, "Boot test").
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

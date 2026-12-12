@@ -140,11 +140,20 @@ otherwise (900 s). The `.raw` is the virtio disk.
   centred the way the stub centres it, with every other pixel black, and the
   boot passes as a clean one. The kernel never draws on the display, so the
   dump after the ready line shows what the stub drew. The dump is converted
-  to `splash-screendump.png` and uploaded as `boot-splash-screendump`.
+  to `splash-screendump.png` and uploaded as `boot-splash-screendump`. The
+  dump is compared with `boot/splash.bmp` in the checkout, which is the
+  image's own splash when the commit built the image, as in CI; booting an
+  image from another commit with `tools/boot.sh` compares it with this
+  commit's splash. Any `EFI stub:` lines from the serial log are printed with
+  a failure, since text the firmware or the kernel's stub writes on screen
+  also lands there.
   aarch64 runs the same stub code but boots without a display here.
 - **Banner.** Every boot that reaches the init must show the init's banner
   line (`ninelives  <variant> <build>  linux <release>  <arch>`) exactly once,
-  before its first record ([init design](init.md#console-banner)).
+  before its first record, with a variant, the commit's 12-digit build id, a
+  kernel release and the architecture booted, so a banner that could not read
+  `os-release` fails ([init design](init.md#console-banner)). The job's limit
+  is 80 minutes for the five boots.
 
 The serial logs and the verdicts are uploaded as `boot-serial-logs` on every
 outcome. `tools/boot.sh` runs the same boots on a Linux host with docker

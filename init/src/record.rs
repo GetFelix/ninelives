@@ -146,6 +146,8 @@ pub(crate) struct Sink {
     buf: Vec<u8>,
     dropped: u64,
     torn: bool,
+    /// The torn write was colour text, maybe cut inside an escape code.
+    reset: bool,
 }
 
 impl Sink {
@@ -155,6 +157,7 @@ impl Sink {
             buf: Vec::with_capacity(512),
             dropped: 0,
             torn: false,
+            reset: false,
         }
     }
 
@@ -163,9 +166,12 @@ impl Sink {
     }
 
     /// Another write to the console (the banner) stopped mid-line, so the
-    /// next record starts with a newline.
-    pub(crate) fn mark_torn(&mut self) {
+    /// next record starts with a newline. If that text was in colour, the
+    /// newline comes after `ESC [ 0 m`: the ESC ends any escape code the cut
+    /// left open and the rest turns colour off, so the record reads plainly.
+    pub(crate) fn mark_torn(&mut self, colour: bool) {
         self.torn = true;
+        self.reset = self.reset || colour;
     }
 
     /// Encodes `record` and hands it to `write`, one non-blocking write that
@@ -182,6 +188,9 @@ impl Sink {
     ) {
         self.buf.clear();
         if self.torn {
+            if self.reset {
+                self.buf.extend_from_slice(b"\x1b[0m");
+            }
             self.buf.push(b'\n');
         }
         let header = Header {
@@ -195,6 +204,7 @@ impl Sink {
             Some(n) if n == self.buf.len() => {
                 self.dropped = 0;
                 self.torn = false;
+                self.reset = false;
             }
             Some(n) => {
                 self.dropped = self.dropped.saturating_add(1);

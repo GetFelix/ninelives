@@ -193,7 +193,7 @@ pub(crate) mod linux {
     use rustix::fs::{FileType, Mode, OFlags, fstat, open};
     use rustix::io::read;
 
-    use super::{BANNER_MAX, Identity, OS_RELEASE, OS_RELEASE_MAX, render, style};
+    use super::{BANNER_MAX, Identity, OS_RELEASE, OS_RELEASE_MAX, Style, render, style};
     use crate::console::Console;
     use crate::record::FixedBuf;
 
@@ -211,7 +211,7 @@ pub(crate) mod linux {
         let style = style(console.is_tty(), term.as_deref().map(OsStrExt::as_bytes));
         let mut banner = FixedBuf::<BANNER_MAX>::new();
         render(&mut banner, style, &id);
-        console.write_raw(banner.as_bytes());
+        console.write_raw(banner.as_bytes(), style == Style::Colour);
     }
 
     /// At most `buf.len()` bytes of os-release, or nothing. Non-blocking,

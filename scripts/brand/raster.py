@@ -128,7 +128,8 @@ def arc_points(c, r: float, v0, v1, mid, tol: float) -> list:
 
     def rec(a, m, b, depth):
         # a, m, b are unit vectors; m halves the arc from a to b.
-        half = math.sqrt((a[0] - m[0]) ** 2 + (a[1] - m[1]) ** 2) * r / 2
+        ex, ey = a[0] - m[0], a[1] - m[1]
+        half = math.sqrt(ex * ex + ey * ey) * r / 2
         sag = r - math.sqrt(max(r * r - half * half, 0.0))
         if sag > tol and depth < 24:
             rec(a, unit(a[0] + m[0], a[1] + m[1]), m, depth + 1)
@@ -357,7 +358,8 @@ class Gradient:
             t = ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)
         else:
             cx, cy, r = self.v
-            t = math.sqrt((x - cx) ** 2 + (y - cy) ** 2) / r
+            ex, ey = x - cx, y - cy
+            t = math.sqrt(ex * ex + ey * ey) / r
         stops = self.stops
         if t <= stops[0][0]:
             return stops[0][1]

@@ -268,6 +268,23 @@ fn a_record_after_a_short_write_starts_on_its_own_line() {
 }
 
 #[test]
+fn a_record_after_torn_colour_text_resets_the_colour_first() {
+    let mut sink = Sink::new();
+    sink.mark_torn(true);
+    let mut out = Vec::new();
+    emit(&mut sink, Some(usize::MAX), &mut out);
+    assert!(out.starts_with(b"\x1b[0m\nninelives-init {"), "{out:?}");
+    // Plain text that tore gets only the newline, and a whole record clears both.
+    sink.mark_torn(false);
+    let mut out = Vec::new();
+    emit(&mut sink, Some(usize::MAX), &mut out);
+    assert!(out.starts_with(b"\nninelives-init {"));
+    let mut out = Vec::new();
+    emit(&mut sink, Some(usize::MAX), &mut out);
+    assert!(out.starts_with(b"ninelives-init {"));
+}
+
+#[test]
 fn service_fields_follow_the_machine() {
     let record = Record {
         service: Some("felix-broker"),

@@ -1095,7 +1095,13 @@ line, plain. Colour needs both: the console is a terminal (`isatty`), and
 
 `TERM` is the one thing the init reads from its environment. The kernel sets
 it to `linux` for PID 1, and the command line can change it. It can only
-turn the colour off; nothing else depends on it.
+turn the colour off; nothing else depends on it. In practice a serial console
+is a terminal and the kernel always sets `TERM=linux`, so every serial
+console gets the colour banner, about 1 KB of 24-bit colour codes and
+braille. A console that cannot show them shows noise for those 15 lines; the
+identity line after them is plain either way. The image's command line is
+fixed and checked, so turning the colour off for a target is a change to
+its command line in the build.
 
 A panic in PID 1 panics the kernel, so the banner cannot panic or block:
 
@@ -1107,7 +1113,9 @@ A panic in PID 1 panics the kernel, so the banner cannot panic or block:
   leaves the fields `unknown`.
 - The console is non-blocking. The banner goes out in at most four writes,
   and the rest is dropped if the console is full. If only part of it went
-  out, the next record starts on a new line.
+  out, the next record starts on a new line, after `ESC [ 0 m` when the banner
+  was in colour, so a cut inside an escape code cannot swallow the record's
+  first letter or leave the console coloured.
 
 The mark's rows are generated into `init/src/banner/mark.rs` by
 `scripts/brand/splash.py` and checked by its `--check` mode.
@@ -1380,6 +1388,7 @@ makes no network connection.
 | Child exit status | The kernel, from `waitpid` | A pid that is not a service's main process or a launcher is an orphan, reaped and counted. |
 | Launcher sockets | A launcher, at its service's uid, so hostile if that service is | `SOCK_SEQPACKET`, messages of at most 8 KiB with a fixed layout per type, a truncated message or control data refused, generation-checked; at most one fd, a pidfd checked with `waitid` and against that service's `run/cgroup.procs`, any other fd closed; a 10 s bound per start. State follows the kernel's events, so a lying launcher can only fail its own service. |
 | Service stdout and stderr | The service, hostile by assumption | Non-blocking pipes read into fixed buffers; opaque bytes stored, size bounded, never parsed or acted on. |
+| `/usr/lib/os-release` | The image build only, on the verity root | Read once, before the drop, for the [console banner](#console-banner): `O_NONBLOCK \| O_NOFOLLOW`, then `fstat`, which must show a regular file; at most 4 KiB in at most 8 reads. Any error prints `unknown`. Only `VARIANT_ID` and `BUILD_ID` are used, cut to 12 bytes each, every byte that is not printable ASCII shown as `?`. |
 | `/dev/kmsg` | The kernel, including messages a service can trigger | Read non-blocking into fixed buffers; stored as opaque bytes, size bounded, never parsed or acted on. |
 | `/sys/class/block/*/uevent` | The kernel, from partition tables anyone with the disk can write | Only `PARTNAME` on the root's disk, exact match, duplicates refused, before the drop only. |
 | `cgroup.events` | The kernel | Only `populated`. |
@@ -1628,7 +1637,7 @@ not contain. Fault tests run on the schedule in
 |---|---|---|
 | Event sequences never produce an exit action; every error path returns to the loop | unit, property | I1 |
 | The banner: the identity line, the plain fallback with no escape codes, every line within 80 columns, the whole under 3 KiB, a tiny buffer truncates without a panic, hostile `os-release` values are cut and sanitised, missing fields print `unknown` | unit | console banner |
-| Every boot shows the banner line once, before the first record; the PID 1 test sees it on a pipe with no colour | qemu, root test | console banner |
+| Every boot shows the banner line once, before the first record, with the image's variant, a 12-digit build id, a kernel release and the booted architecture; the PID 1 test sees the line before the first record | qemu, root test | console banner |
 | A static check that `std::process::exit` and a returning `main` appear only in the `init check` and local paths | CI | I1 |
 | A `SIGCHLD` event always yields `waitpid` until empty in the same step | unit | I2 |
 | A test service makes 1000 children that exit; the inspector polls `/proc` every 10 ms and sees no zombie of PID 1 older than 100 ms | qemu | I2 |

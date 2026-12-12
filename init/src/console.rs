@@ -77,7 +77,7 @@ impl Console {
     /// few writes at most, stopping at the first error or zero-length
     /// write. What does not go out is lost; a record after a partial
     /// line starts on a new one.
-    pub(crate) fn write_raw(&mut self, bytes: &[u8]) {
+    pub(crate) fn write_raw(&mut self, bytes: &[u8], colour: bool) {
         let Some(fd) = self.fd.as_ref() else {
             return;
         };
@@ -92,7 +92,7 @@ impl Console {
             }
         }
         if !rest.is_empty() && rest.len() < bytes.len() {
-            self.sink.mark_torn();
+            self.sink.mark_torn(colour);
         }
     }
 

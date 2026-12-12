@@ -463,8 +463,13 @@ only `start` has a variable part, the values:
 
 The launcher does not trust `start`. It was forked with the parsed config,
 so it holds its service's `join_env` list itself, refuses a `start` whose
-names differ from it, and checks each value again (printable ASCII, under
-1 KiB). A compromised PID 1 can then pick only values the join could have
+names differ from it or come in another order, and checks each value again
+(printable ASCII, under 1 KiB). It also refuses a `start` whose generation
+is not greater than the last one it accepted, so an old `start` cannot be
+sent again. PID 1 refuses any reply that is not exactly one of the two
+layouts, an unknown step, and an errno outside 0 to 4095. `init check`
+refuses a `join_env` list whose `start`, with every value at 1 KiB, would
+not fit in one 8 KiB datagram. A compromised PID 1 can then pick only values the join could have
 written, for names the image chose, and never for a service with a
 capability (`init check`, above).
 

@@ -156,7 +156,11 @@ otherwise (900 s). The `.raw` is the virtio disk.
   is 80 minutes for the five boots.
 
 The serial logs and the verdicts are uploaded as `boot-serial-logs` on every
-outcome. `tools/boot.sh` runs the same boots on a Linux host with docker
+outcome. The job's Summary step also prints, in the job log and the run
+summary, the verdicts, the clean boot's banner line and the records after it
+(colour codes taken out), and on x86_64 the SHA-256 of
+`splash-screendump.png`, so the proof can be read without downloading the
+artifacts. `tools/boot.sh` runs the same boots on a Linux host with docker
 or podman. qemu and the firmware are the `boot` set of `images/debian.lock`:
 fetched, hash-checked and installed by the same mechanism as the build tools,
 never from the runner's apt. The firmware is Debian's `ovmf`, the 4 MiB

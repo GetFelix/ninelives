@@ -692,7 +692,15 @@ jobs:
             echo '```'
             grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt || true
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo '### Console banner, clean boot (colour codes taken out)'
+            echo '```'
+            tr -d '\r' < "$RUNNER_TEMP/boot/out/serial-clean.log" | sed 's/\x1b\[[0-9;]*m//g' | grep -m1 -A3 '^ninelives  ' || true
+            echo '```'
+            echo '### Splash screendump'
+            echo '```'
+            sha256sum "$RUNNER_TEMP/boot/out/splash-screendump.png" || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -1117,7 +1125,11 @@ jobs:
             echo '```'
             grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt || true
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo '### Console banner, clean boot (colour codes taken out)'
+            echo '```'
+            tr -d '\r' < "$RUNNER_TEMP/boot/out/serial-clean.log" | sed 's/\x1b\[[0-9;]*m//g' | grep -m1 -A3 '^ninelives  ' || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

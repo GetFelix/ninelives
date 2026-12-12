@@ -59,7 +59,8 @@ the edge.
 
 - **Size.** The stub fills the screen black, then draws the image centred and never scales it.
   If the image is bigger than the display mode it draws nothing. 480 fits every mode down to
-  640 by 480, sits in the middle third of qemu's 1024 by 768, and still reads at 1080p.
+  640 by 480, fills the middle of qemu's 1024 by 768 (OVMF in CI picks 1280 by 800), and
+  still reads at 1080p.
 - **Background.** The stub's black is not Night, so a Night square would show its edges. The
   disc is flat Night out to a radius of 160 px and fades to exact black by 240 px, so the
   image's border is black and no edge shows on any screen.

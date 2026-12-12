@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
     Mount(&'static str),
+    ReadConfig,
     OpenConsole,
     ReadBootId,
     LockProcSys,
@@ -15,6 +16,7 @@ enum Call {
 struct Fake {
     calls: Vec<Call>,
     fail_mount: Option<&'static str>,
+    config: Result<&'static [u8], i32>,
     fail_lock: bool,
     fail_cad: bool,
     buttons: Result<usize, i32>,
@@ -25,6 +27,7 @@ impl Default for Fake {
         Fake {
             calls: Vec::new(),
             fail_mount: None,
+            config: Ok(IMAGE_CONFIG),
             fail_lock: false,
             fail_cad: false,
             buttons: Ok(1),
@@ -40,6 +43,10 @@ impl BootOps for Fake {
         } else {
             Ok(())
         }
+    }
+    fn read_config(&mut self) -> Result<Vec<u8>, i32> {
+        self.calls.push(Call::ReadConfig);
+        self.config.map(<[u8]>::to_vec)
     }
     fn open_console(&mut self) {
         self.calls.push(Call::OpenConsole);
@@ -64,6 +71,13 @@ impl BootOps for Fake {
     }
 }
 
+/// The image's own config, which mounts /tmp.
+const IMAGE_CONFIG: &[u8] = include_bytes!("../../../images/init.toml");
+
+fn emergency(fake: &mut Fake) -> Option<Failure> {
+    run(fake).1
+}
+
 fn position(calls: &[Call], call: &Call) -> usize {
     calls
         .iter()
@@ -74,7 +88,7 @@ fn position(calls: &[Call], call: &Call) -> usize {
 #[test]
 fn a_clean_boot_runs_every_step_in_order() {
     let mut fake = Fake::default();
-    assert_eq!(run(&mut fake), None);
+    assert_eq!(emergency(&mut fake), None);
     assert_eq!(
         fake.calls,
         vec![
@@ -86,6 +100,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::Mount("/sys"),
             Call::Mount("/sys/fs/cgroup"),
             Call::Mount("/run"),
+            Call::ReadConfig,
             Call::Mount("/tmp"),
             Call::LockProcSys,
             Call::CtrlAltDelOff,
@@ -115,7 +130,7 @@ fn the_power_button_is_recorded_and_never_stops_boot() {
             buttons,
             ..Fake::default()
         };
-        assert_eq!(run(&mut fake), None, "{buttons:?}");
+        assert_eq!(emergency(&mut fake), None, "{buttons:?}");
         assert_eq!(fake.calls.last(), Some(&Call::Record(Box::new(record))));
     }
 }
@@ -127,14 +142,14 @@ fn the_power_button_is_watched_in_an_emergency_too() {
         fail_mount: Some("/sys"),
         ..Fake::default()
     };
-    assert!(run(&mut fake).is_some());
+    assert!(emergency(&mut fake).is_some());
     assert!(fake.calls.contains(&Call::OpenPowerButtons));
 }
 
 #[test]
 fn dev_is_mounted_first_so_later_failures_reach_the_console() {
     let mut fake = Fake::default();
-    run(&mut fake);
+    emergency(&mut fake);
     assert_eq!(fake.calls[0], Call::Mount("/dev"));
     assert_eq!(fake.calls[1], Call::OpenConsole);
 }
@@ -142,7 +157,7 @@ fn dev_is_mounted_first_so_later_failures_reach_the_console() {
 #[test]
 fn cgroup_is_mounted_after_sys() {
     let mut fake = Fake::default();
-    run(&mut fake);
+    emergency(&mut fake);
     assert!(
         position(&fake.calls, &Call::Mount("/sys"))
             < position(&fake.calls, &Call::Mount("/sys/fs/cgroup"))
@@ -155,7 +170,7 @@ fn a_failed_dev_still_opens_the_console_and_stops_the_mounts() {
         fail_mount: Some("/dev"),
         ..Fake::default()
     };
-    let failure = run(&mut fake).unwrap();
+    let failure = emergency(&mut fake).unwrap();
     assert_eq!(failure.step, "mount /dev");
     assert_eq!(failure.errno, 16);
     assert_eq!(
@@ -173,7 +188,7 @@ fn proc_sys_is_locked_after_any_failure_once_proc_is_mounted() {
             fail_mount: Some(target),
             ..Fake::default()
         };
-        let failure = run(&mut fake).unwrap();
+        let failure = emergency(&mut fake).unwrap();
         assert_eq!(failure.step, format!("mount {target}"));
         assert!(fake.calls.contains(&Call::LockProcSys), "{target}");
         // The mounts after the failed one are not tried.
@@ -193,7 +208,7 @@ fn proc_sys_is_not_touched_without_proc() {
         fail_mount: Some("/proc"),
         ..Fake::default()
     };
-    assert_eq!(run(&mut fake).unwrap().step, "mount /proc");
+    assert_eq!(emergency(&mut fake).unwrap().step, "mount /proc");
     assert!(!fake.calls.contains(&Call::LockProcSys));
     assert!(!fake.calls.contains(&Call::ReadBootId));
 }
@@ -204,7 +219,7 @@ fn a_failed_lockdown_is_an_emergency() {
         fail_lock: true,
         ..Fake::default()
     };
-    let failure = run(&mut fake).unwrap();
+    let failure = emergency(&mut fake).unwrap();
     assert_eq!(failure.step, "remount /proc/sys");
     assert_eq!(failure.errno, 1);
 }
@@ -217,7 +232,7 @@ fn a_failed_lockdown_after_a_failed_mount_is_recorded_too() {
         ..Fake::default()
     };
     // The first failure is the reason; the second is still on the console.
-    assert_eq!(run(&mut fake).unwrap().step, "mount /run");
+    assert_eq!(emergency(&mut fake).unwrap().step, "mount /run");
     assert!(fake.calls.iter().any(|c| matches!(
         c,
         Call::Record(r) if r.machine == MachineState::Emergency
@@ -231,7 +246,7 @@ fn a_failed_ctrl_alt_del_off_is_recorded_and_not_an_emergency() {
         fail_cad: true,
         ..Fake::default()
     };
-    assert_eq!(run(&mut fake), None);
+    assert_eq!(emergency(&mut fake), None);
     assert!(fake.calls.iter().any(|c| matches!(
         c,
         Call::Record(r) if r.step == Some("ctrl-alt-del off") && r.error == Some(22)
@@ -244,6 +259,119 @@ fn without_dev_no_power_button_is_opened() {
         fail_mount: Some("/dev"),
         ..Fake::default()
     };
-    run(&mut fake);
+    emergency(&mut fake);
     assert!(!fake.calls.contains(&Call::OpenPowerButtons));
+}
+
+#[test]
+fn a_clean_boot_returns_the_checked_config() {
+    let mut fake = Fake::default();
+    let (config, failure) = run(&mut fake);
+    assert_eq!(failure, None);
+    let config = config.expect("the config");
+    assert_eq!(config.mounts.len(), 1);
+    assert_eq!(config.machine.hostname, "ninelives");
+}
+
+#[test]
+fn the_config_is_read_after_the_early_mounts() {
+    let mut fake = Fake::default();
+    emergency(&mut fake);
+    assert!(position(&fake.calls, &Call::Mount("/run")) < position(&fake.calls, &Call::ReadConfig));
+}
+
+#[test]
+fn a_failed_early_mount_leaves_the_config_unread() {
+    let mut fake = Fake {
+        fail_mount: Some("/run"),
+        ..Fake::default()
+    };
+    let (config, failure) = run(&mut fake);
+    assert_eq!(failure.unwrap().step, "mount /run");
+    assert!(config.is_none());
+    assert!(!fake.calls.contains(&Call::ReadConfig));
+}
+
+#[test]
+fn a_config_that_cannot_be_read_is_an_emergency() {
+    let mut fake = Fake {
+        config: Err(2),
+        ..Fake::default()
+    };
+    let (config, failure) = run(&mut fake);
+    assert_eq!(
+        failure,
+        Some(Failure {
+            step: "read config",
+            errno: 2,
+        })
+    );
+    assert!(config.is_none());
+    // Nothing the config would name is mounted, and /proc/sys is still locked.
+    assert!(!fake.calls.contains(&Call::Mount("/tmp")));
+    assert!(fake.calls.contains(&Call::LockProcSys));
+}
+
+#[test]
+fn a_config_that_fails_its_checks_is_recorded_and_an_emergency() {
+    let mut fake = Fake {
+        config: Ok(b"version = 2\n"),
+        ..Fake::default()
+    };
+    let (config, failure) = run(&mut fake);
+    assert_eq!(
+        failure,
+        Some(Failure {
+            step: "check config",
+            errno: 22,
+        })
+    );
+    assert!(config.is_none());
+    assert!(fake.calls.iter().any(|c| matches!(
+        c,
+        Call::Record(r) if r.step == Some("check config")
+            && r.error == Some(22)
+            && r.result.is_some_and(|p| !p.is_empty())
+    )));
+    assert!(!fake.calls.contains(&Call::Mount("/tmp")));
+}
+
+#[test]
+fn an_oversized_config_fails_its_checks() {
+    let big: &'static [u8] = vec![b'#'; config::MAX_BYTES + 1].leak();
+    let mut fake = Fake {
+        config: Ok(big),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake).unwrap().step, "check config");
+}
+
+/// Step 3 fails closed like step 1: the first failed entry is the reason
+/// and the entries after it are not tried.
+#[test]
+fn a_failed_config_mount_is_an_emergency_and_stops_the_rest() {
+    let two: &'static [u8] = String::from_utf8(IMAGE_CONFIG.to_vec())
+        .unwrap()
+        .replace(
+            "[[mount]]\ntarget = \"/tmp\"",
+            "[[mount]]\ntarget = \"/srv\"\nfstype = \"tmpfs\"\noptions = \"nosuid,nodev\"\n\n[[mount]]\ntarget = \"/tmp\"",
+        )
+        .into_bytes()
+        .leak();
+    let mut fake = Fake {
+        config: Ok(two),
+        fail_mount: Some("/srv"),
+        ..Fake::default()
+    };
+    let (config, failure) = run(&mut fake);
+    assert!(config.is_some());
+    assert_eq!(
+        failure,
+        Some(Failure {
+            step: "mount /srv",
+            errno: 16,
+        })
+    );
+    assert!(!fake.calls.contains(&Call::Mount("/tmp")));
+    assert!(fake.calls.contains(&Call::LockProcSys));
 }

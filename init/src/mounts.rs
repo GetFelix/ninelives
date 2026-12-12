@@ -1,6 +1,8 @@
-//! The fixed early mounts (init.md, "Boot, as root", step 1) and the
-//! `/proc/sys` lockdown (step 7). The table is data so it can be checked
-//! without a kernel; `boot` performs it.
+//! The fixed early mounts (init.md, "Boot, as root", step 1), the config's
+//! `[[mount]]` entries (step 3) and the `/proc/sys` lockdown (step 7). The
+//! table is data so it can be checked without a kernel; `boot` performs it.
+
+use crate::config::MountEntry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Flags {
@@ -29,7 +31,7 @@ pub(crate) struct Mount {
 /// root has no device nodes and nothing can reach the console until it is
 /// mounted; a failure in any later mount is then reported. The cgroup
 /// hierarchy needs `/sys`.
-pub(crate) const EARLY: [Mount; 6] = [
+pub(crate) const EARLY: [Mount; 5] = [
     Mount {
         step: "mount /dev",
         target: "/dev",
@@ -72,16 +74,36 @@ pub(crate) const EARLY: [Mount; 6] = [
         flags: ALL,
         data: "mode=0755,size=16m",
     },
-    // TODO(#48): /tmp is a `[[mount]]` entry in the config (step 3). Until the
-    // config is read it is fixed here, with the options init.md's example gives.
-    Mount {
-        step: "mount /tmp",
-        target: "/tmp",
-        fstype: "tmpfs",
-        flags: ALL,
-        data: "mode=1777,size=64m",
-    },
 ];
+
+/// The mount for one of the config's `[[mount]]` entries. `init check`
+/// has refused every mount flag but these three, so the rest of the options
+/// go to the filesystem as they are.
+pub(crate) fn configured(entry: &'static MountEntry) -> Mount {
+    let mut flags = Flags {
+        nosuid: false,
+        nodev: false,
+        noexec: false,
+    };
+    let mut data = Vec::new();
+    for o in entry.options.split(',').filter(|o| !o.is_empty()) {
+        match o {
+            "nosuid" => flags.nosuid = true,
+            "nodev" => flags.nodev = true,
+            "noexec" => flags.noexec = true,
+            _ => data.push(o),
+        }
+    }
+    Mount {
+        // Built once per entry at boot, so leaking them costs a few bytes
+        // for the life of PID 1.
+        step: format!("mount {}", entry.target).leak(),
+        target: entry.target.as_str(),
+        fstype: entry.fstype.as_str(),
+        flags,
+        data: data.join(",").leak(),
+    }
+}
 
 /// Bind-remounted read-only so no later process can change a sysctl,
 /// whatever capabilities it holds (I19, S24).

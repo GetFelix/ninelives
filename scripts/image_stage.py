@@ -8,8 +8,8 @@ install (docs/components/image.md, "Building the root", steps 2 to 5):
      using dpkg's own file lists, then delete dpkg's database
   2. unpack Felix and felixd from the verified archives, refusing anything
      but regular files, and install them 0:0 mode 0555
-  3. add the init, /etc/passwd and /etc/group from images/users.toml, and
-     os-release with the variant
+  3. add the init, its config from images/init.toml, /etc/passwd and
+     /etc/group from images/users.toml, and os-release with the variant
   4. normalise: owner 0:0 when run as root (an unprivileged build leaves it to
      mkfs.erofs --all-root), no write bits, no setuid or setgid, no extended
      attributes, timestamps at SOURCE_DATE_EPOCH
@@ -273,6 +273,12 @@ def main() -> int:
     import hashlib
     origins["/usr/lib/ninelives/init"] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(init_data).hexdigest(),
                                          "origin": "generated", "package": "ninelives-init"}
+    # The init's config (docs/components/init.md, "The config"). The init
+    # refuses to boot without it.
+    config = (ic.IMAGES / "init.toml").read_bytes()
+    write_file(root, "/usr/lib/ninelives/init.toml", config)
+    origins["/usr/lib/ninelives/init.toml"] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(config).hexdigest(),
+                                              "origin": "generated", "package": "ninelives-image"}
 
     users = ic.load_toml(ic.IMAGES / "users.toml")
     passwd, group = passwd_group(users)

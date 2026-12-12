@@ -507,8 +507,9 @@ need.
 3. NineLives' programs, the init's config (`/usr/lib/ninelives/init.toml`),
    its compiled seccomp filters ([Service profiles](#service-profiles)),
    `/etc/passwd` and `/etc/group` from `images/users.toml`, and the files in
-   `rootfs/` are added. *Built so far:* the init, `passwd`, `group`,
-   `os-release` and `nsswitch.conf`. The init has no config or filters yet
+   `rootfs/` are added. *Built so far:* the init and its config (from
+   `images/init.toml`), `passwd`, `group`, `os-release` and
+   `nsswitch.conf`. The init has no filters yet
    ([#48](https://github.com/GetFelix/ninelives/issues/48)), and `rootfs/`
    has no files to copy.
 4. Every package that is installed has to be in `images/packages.toml` or in
@@ -758,7 +759,7 @@ Each check fails the build on any violation. Each allowlist lives in
 | erofs structure | `fsck.erofs` passes on the root image, and `scripts/erofs_read.py` can read every inode. | S13 |
 | Verity | `veritysetup verify` passes for the root against its hash tree and the root hash in the UKI. | S13 |
 | Kernel config | kernel-hardening-checker passes with the listed exceptions, and `CONFIG_MODULES` is off (0007). The image job fetches the tarball pinned in `images/tools.toml` with the build inputs and runs it on the `.config` of the kernel artifact the image was built from, with the kernel job's policy and exceptions (`scripts/image_hardening.py`). The artifact's `bzImage` is what the UKI holds, and its `.config` hash is in the inventory. | S2 |
-| Init config | `init check` passes on the image's `init.toml`. *Not built yet:* the init has a `check` command, but the image has no `init.toml` until [#48](https://github.com/GetFelix/ninelives/issues/48); the job runs this check once it does. | init design |
+| Init config | `init check` passes on the image's `init.toml`. *Built so far:* the init job's tests run it on `images/init.toml`, the file the build installs, and "Every file has an origin" holds the image's copy to that file's hash. The image job does not yet run the check on the sealed root itself ([#48](https://github.com/GetFelix/ninelives/issues/48)). | init design |
 | Actions hygiene | The workflow checks in [Actions hygiene](#actions-hygiene). | S21 |
 | Size budget | Each output is within `images/budget.toml`: the root partition, the UKI, the ESP's contents and the raw image. The budget is set from the first M0 build with a margin, the build warns at 90%, and raising it is a reviewed change that says why. Every pull request reports the size change (*not built yet:* the job summary shows the sizes and the check fails over budget, but nothing compares with the target branch, [#103](https://github.com/GetFelix/ninelives/issues/103)). | S1 |
 

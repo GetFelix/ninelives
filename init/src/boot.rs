@@ -10,6 +10,7 @@ use rustix::mount::{MountFlags, mount, mount_bind, mount_remount};
 use rustix::system::{RebootCommand, reboot};
 
 use crate::boot_plan::{self, BootOps};
+use crate::config;
 use crate::console::{self, Console};
 use crate::machine::{BootOutcome, Failure};
 use crate::mounts::{self, Flags, Mount};
@@ -35,7 +36,8 @@ pub(crate) fn run() -> Booted {
         console: Console::absent(),
         buttons: Vec::new(),
     };
-    let emergency = boot_plan::run(&mut ops);
+    // TODO(#48): the config goes to the loop once it starts services.
+    let (_config, emergency) = boot_plan::run(&mut ops);
 
     // Step 11. Before the worker thread starts, so it inherits the dropped
     // state. The drop happens in an emergency too: no root PID 1, ever (S24).
@@ -80,6 +82,10 @@ impl BootOps for Linux {
         let data = (!m.data.is_empty()).then_some(data.as_c_str());
         mount(m.fstype, m.target, m.fstype, mount_flags(m.flags), data)
             .map_err(|e| e.raw_os_error())
+    }
+
+    fn read_config(&mut self) -> Result<Vec<u8>, i32> {
+        read_config().map_err(Errno::raw_os_error)
     }
 
     fn open_console(&mut self) {
@@ -161,6 +167,41 @@ fn power_buttons() -> Result<Vec<OwnedFd>, i32> {
 }
 
 const INPUT_DIR: &str = "/dev/input";
+
+/// Where the image puts the config (init.md, "The config").
+const CONFIG: &str = "/usr/lib/ninelives/init.toml";
+
+/// Reads the config without following a link, and only from a regular file
+/// no larger than `config::MAX_BYTES`. The root is read-only and
+/// dm-verity checked, so these guard against a broken image, not an
+/// attacker. Non-blocking so a FIFO there cannot hang PID 1 before the
+/// check refuses it.
+fn read_config() -> Result<Vec<u8>, Errno> {
+    let fd = open(
+        CONFIG,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?;
+    let stat = rustix::fs::fstat(&fd)?;
+    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
+        return Err(Errno::INVAL);
+    }
+    let limit = config::MAX_BYTES.saturating_add(1);
+    let mut bytes = vec![0u8; limit];
+    let mut filled = 0;
+    while let Some(rest) = bytes.get_mut(filled..)
+        && !rest.is_empty()
+    {
+        match read(&fd, rest) {
+            Ok(0) => break,
+            Ok(n) => filled = filled.saturating_add(n),
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    bytes.truncate(filled);
+    Ok(bytes)
+}
 
 fn mount_flags(f: Flags) -> MountFlags {
     let mut flags = MountFlags::empty();

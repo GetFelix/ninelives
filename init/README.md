@@ -22,9 +22,17 @@ and the kernel starts it with `init=`. In order:
    to 2 are the console the kernel opened; any that is closed, on a machine
    with no console device, is filled so later descriptors cannot land there.
 3. Mounts `/proc` (`hidepid=invisible`), `/sys`, `/sys/fs/cgroup` (cgroup2,
-   `nsdelegate,memory_recursiveprot`), `/run` (`mode=0755,size=16m`) and
-   `/tmp` (`mode=1777,size=64m`), all `nosuid,nodev,noexec`. The first
-   failure stops the mounts and the machine goes `emergency`.
+   `nsdelegate,memory_recursiveprot`) and `/run` (`mode=0755,size=16m`),
+   all `nosuid,nodev,noexec`. The first failure stops the mounts and the
+   machine goes `emergency`.
+   Then it reads `/usr/lib/ninelives/init.toml` (a regular file, not
+   followed through a link, at most 64 KiB) and runs every check
+   `init check` runs. A config it cannot read is `emergency` with the step
+   `read config` and the errno; one that fails a check records its first
+   problem under `check config` and is `emergency` with `EINVAL`. It then
+   mounts the config's `[[mount]]` entries in order, failing closed the
+   same way. The image's config, `images/init.toml`, mounts `/tmp`
+   (`nosuid,nodev,noexec,size=64m,mode=1777`).
 4. Bind-remounts `/proc/sys` read-only whenever `/proc` is mounted, even
    after a later mount failed, so no later process can change a sysctl. A
    failure here is also `emergency`.
@@ -95,11 +103,11 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | Part of init.md | Where |
 |---|---|
 | PID 1's own seccomp filter (the last step of the drop) | [#68](https://github.com/GetFelix/ninelives/issues/68) follow-up |
-| Reading the config at boot (`init.toml`, step 2) and its `[[mount]]` entries; `/tmp` is fixed in the mount table until then. The parser and `init check` are in (below); nothing at boot reads the config yet | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| Using the rest of the config at boot: the boot reads and checks it and mounts its `[[mount]]` entries, but nothing after that takes its services, role, hostname or limits yet | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | `gid=nl-inspect` on `/proc`, which needs the config's group | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The data partition, its `syncfs` at shutdown, records on `$DATA` | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Directories, writing the cgroup tree, host name, loopback, rlimits (steps 5 to 7). The cgroup tree's steps (groups, controllers, limits, owners, the sums on inner groups, the init's move) are planned in `cgroups.rs`, tested, with no system calls; the boot does not write them yet, nor enable iocost | [#48](https://github.com/GetFelix/ninelives/issues/48) |
-| Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The boot gives it no services yet, since nothing reads them from `init.toml`, reads `$DATA/join/role`, or forks their launchers | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The boot gives it no services yet, since nothing hands them on from `init.toml`, reads `$DATA/join/role`, or forks their launchers | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Running `init firewall load` as the phase 0 firewall service with its scope; until then nothing loads the packet filter at boot | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The watchdog, the `/dev/kmsg` reader, the request FIFO, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 
@@ -179,7 +187,7 @@ cargo run -- firewall print ../images/qemu-x86_64/init.toml core   # once the im
 | `machine` | The decision logic: a pure state machine from events to actions. |
 | `boot_plan` | The order of the boot steps and what a failure stops, over a `BootOps` trait. |
 | `event_loop` | The loop, over an `Os` trait so it runs against a fake in tests. |
-| `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table, the record encoder and sink state. Pure. |
+| `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table and the config's mounts, the record encoder and sink state. Pure. |
 | `privilege` | The drop's steps, order and the state the kernel must confirm; `privilege/linux.rs` makes the calls. |
 | `boot`, `host`, `console`, `clock` | Linux only: the boot system calls, the real `Os`, the console and panic hook. |
 | `config`, `cli` | The config's parser and checks (pure), and `init check` and `init firewall`, all the binary does when it is not PID 1. |

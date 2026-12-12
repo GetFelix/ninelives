@@ -931,6 +931,30 @@ fn check_machine(m: &Machine, p: &mut Problems) {
     }
 }
 
+/// Mount flags, as `mount(8)` spells them, other than `nosuid`, `nodev` and
+/// `noexec`. The init passes every other option to the filesystem, which
+/// would refuse these.
+const MOUNT_FLAGS_NOT_SET: [&str; 18] = [
+    "ro",
+    "rw",
+    "suid",
+    "dev",
+    "exec",
+    "noatime",
+    "atime",
+    "nodiratime",
+    "diratime",
+    "relatime",
+    "norelatime",
+    "strictatime",
+    "lazytime",
+    "sync",
+    "async",
+    "dirsync",
+    "bind",
+    "remount",
+];
+
 fn check_mounts(c: &Config, p: &mut Problems) {
     let mut targets = BTreeSet::new();
     for (i, m) in c.mounts.iter().enumerate() {
@@ -950,6 +974,16 @@ fn check_mounts(c: &Config, p: &mut Problems) {
         for needed in ["nosuid", "nodev"] {
             if !opts.contains(&needed) {
                 p.add(&format!("{at}.options"), format!("must include `{needed}`"));
+            }
+        }
+        // The init sets only these three flags; any other option goes to
+        // the filesystem as is, so a flag there would fail the boot.
+        for o in &opts {
+            if MOUNT_FLAGS_NOT_SET.contains(o) {
+                p.add(
+                    &format!("{at}.options"),
+                    format!("`{o}` is a mount flag the init does not set"),
+                );
             }
         }
         if !targets.insert(m.target.as_str()) {

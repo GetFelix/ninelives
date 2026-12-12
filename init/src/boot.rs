@@ -212,7 +212,7 @@ impl BootOps for Linux {
         Ok(())
     }
 
-    fn launcher(&mut self, service: &'static Service) -> Result<(), Failure> {
+    fn launcher(&mut self, service: &'static Service, data: &'static str) -> Result<(), Failure> {
         let (ours, theirs) = socketpair(
             AddressFamily::UNIX,
             SocketType::SEQPACKET,
@@ -224,7 +224,7 @@ impl BootOps for Linux {
             errno: e.raw_os_error(),
         })?;
         let pid = match sys::fork() {
-            Ok(Forked::Child) => launcher::linux::run(theirs, service),
+            Ok(Forked::Child) => launcher::linux::run(theirs, service, data),
             Ok(Forked::Parent(pid)) => pid,
             Err(e) => {
                 return Err(Failure {

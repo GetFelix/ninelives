@@ -46,7 +46,9 @@ pub(crate) trait BootOps {
     /// `<service>/launcher` and drops to the service's ids, and waits for
     /// its first message. The failure is the launcher's own step, or why
     /// PID 1 could not fork it or hear from it.
-    fn launcher(&mut self, service: &'static Service) -> Result<(), Failure>;
+    /// Forks `service`'s launcher; `data` is the data partition's mount,
+    /// under which its state directory is.
+    fn launcher(&mut self, service: &'static Service, data: &'static str) -> Result<(), Failure>;
     fn record(&mut self, record: &Record);
 }
 
@@ -279,7 +281,7 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
         && let Some(c) = config
     {
         for s in &c.services {
-            let result = ops.launcher(s);
+            let result = ops.launcher(s, &c.machine.data_mount);
             ops.record(&Record {
                 service: Some(s.name.as_str()),
                 step: Some(result.err().map_or("launcher", |f| f.step)),

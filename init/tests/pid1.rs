@@ -947,9 +947,9 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
         assert_eq!(lines[1], "-1000", "{text}");
         // Not dumpable: the kernel gives its /proc entries to root.
         assert_eq!(lines[2], "0", "{text}");
-        // The socket, /dev/null, the run/ group, oom_score_adj and the
-        // service's Landlock ruleset.
-        assert_eq!(lines[3].trim(), "5", "{text}");
+        // /dev/null as fds 0 to 2, the socket, the run/ group,
+        // oom_score_adj and the service's Landlock ruleset.
+        assert_eq!(lines[3].trim(), "7", "{text}");
     }
 
     init.signal("USR2");

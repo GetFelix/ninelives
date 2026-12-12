@@ -153,7 +153,7 @@ impl BootOps for Fake {
         self.calls.push(Call::OpenRequest);
         self.request
     }
-    fn launcher(&mut self, service: &'static Service) -> Result<(), Failure> {
+    fn launcher(&mut self, service: &'static Service, _data: &'static str) -> Result<(), Failure> {
         self.calls.push(Call::Launcher(service.name.clone()));
         match self.fail_launcher {
             Some((name, failure)) if name == service.name => Err(failure),

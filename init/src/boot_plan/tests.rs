@@ -6,6 +6,7 @@ enum Call {
     ReadConfig,
     MountData,
     DataDir(String),
+    RunNode(&'static str),
     Cgroup(cgroups::Step),
     OpenConsole,
     ReadBootId,
@@ -30,6 +31,8 @@ struct Fake {
     fail_data: Option<Failure>,
     /// Fails the directory with this path with EACCES.
     fail_dir: Option<(&'static str, data::Stage)>,
+    /// Fails the node beneath `/run` with this path with EACCES.
+    fail_node: Option<&'static str>,
     fail_lock: bool,
     fail_cad: bool,
     fail_hostname: bool,
@@ -50,6 +53,7 @@ impl Default for Fake {
             fail_cgroup: None,
             fail_data: None,
             fail_dir: None,
+            fail_node: None,
             fail_lock: false,
             fail_cad: false,
             fail_hostname: false,
@@ -85,6 +89,14 @@ impl BootOps for Fake {
         match self.fail_dir {
             Some((path, stage)) if path == dir.path => Err((stage, 13)),
             _ => Ok(()),
+        }
+    }
+    fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32> {
+        self.calls.push(Call::RunNode(node.path));
+        if self.fail_node == Some(node.path) {
+            Err(13)
+        } else {
+            Ok(())
         }
     }
     fn cgroup(&mut self, step: &cgroups::Step) -> Result<(), i32> {
@@ -165,7 +177,7 @@ fn a_clean_boot_runs_every_step_in_order() {
     let mut fake = Fake::default();
     assert_eq!(emergency(&mut fake), None);
     // The cgroup steps are checked on their own below.
-    let first = position(&fake.calls, &Call::DataDir("trust".to_owned())) + 1;
+    let first = position(&fake.calls, &Call::RunNode("resolv")) + 1;
     let cgroup_steps = cgroup_calls(&fake.calls).len();
     assert!(
         fake.calls[first..first + cgroup_steps]
@@ -192,6 +204,10 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::DataDir("join".to_owned()),
             Call::DataDir("credentials".to_owned()),
             Call::DataDir("trust".to_owned()),
+            Call::RunNode("ninelives"),
+            Call::RunNode("ninelives/init"),
+            Call::RunNode("ninelives/init/request"),
+            Call::RunNode("resolv"),
             Call::SetHostname("ninelives".to_owned()),
             Call::LoopbackUp,
             Call::LockProcSys,
@@ -944,4 +960,63 @@ fn an_emergency_or_a_missing_config_forks_no_launcher() {
     };
     assert!(emergency(&mut fake).is_some());
     assert!(!fake.calls.iter().any(|c| matches!(c, Call::Launcher(_))));
+}
+
+/// `/run` gets its nodes on a degraded machine too, since the network
+/// service and the request FIFO are needed there; the data partition's
+/// failure stays the reason.
+#[test]
+fn run_nodes_are_made_without_the_data_partition() {
+    let missing = Failure {
+        step: crate::data::NOT_FOUND,
+        errno: 110,
+    };
+    let mut fake = Fake {
+        fail_data: Some(missing),
+        fail_node: Some("resolv"),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert!(
+        fake.calls
+            .contains(&Call::RunNode("ninelives/init/request"))
+    );
+    assert_eq!(planned.degraded, Some(missing));
+    assert!(fake.calls.contains(&Call::Record(Box::new(Record {
+        step: Some("run /run/resolv"),
+        error: Some(13),
+        ..Record::new(MachineState::Booting)
+    }))));
+}
+
+/// A node that cannot be made is `degraded`, the rest are not tried, and
+/// the boot goes on into the cgroups.
+#[test]
+fn a_failed_run_node_is_degraded_and_stops_the_rest() {
+    let mut fake = Fake {
+        fail_node: Some("ninelives/init"),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(
+        planned.degraded,
+        Some(Failure {
+            step: "run /run/ninelives/init",
+            errno: 13
+        })
+    );
+    assert!(!fake.calls.contains(&Call::RunNode("resolv")));
+    assert!(fake.calls.iter().any(|c| matches!(c, Call::Cgroup(_))));
+}
+
+/// No node in an emergency or without a config.
+#[test]
+fn an_emergency_makes_no_run_node() {
+    let mut fake = Fake {
+        config: Err(2),
+        ..Fake::default()
+    };
+    run(&mut fake);
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::RunNode(_))));
 }

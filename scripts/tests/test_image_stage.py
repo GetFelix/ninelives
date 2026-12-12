@@ -120,7 +120,7 @@ class Generated(unittest.TestCase):
         passwd, group = st.passwd_group(ic.load_toml(ic.IMAGES / "users.toml"))
         self.assertEqual(passwd, "root:x:0:0:root:/nonexistent:/usr/sbin/nologin\n"
                                  "init:x:900:900:init:/nonexistent:/usr/sbin/nologin\n")
-        self.assertEqual(group, "root:x:0:\ninit:x:900:\n")
+        self.assertEqual(group, "root:x:0:\ninit:x:900:\nnl-stop:x:901:\n")
 
     def test_the_inits_user_is_the_one_the_init_drops_to(self):
         import re
@@ -130,6 +130,14 @@ class Generated(unittest.TestCase):
         init = next(u for u in users["user"] if u["name"] == "init")
         self.assertEqual((init["uid"], init["gid"]), (want["UID"], want["GID"]))
         self.assertIn({"name": "init", "gid": want["GID"]}, [{k: g[k] for k in ("name", "gid")} for g in users["group"]])
+
+    def test_the_request_fifos_group_is_the_inits_stop_gid(self):
+        import re
+        src = (ic.ROOT / "init" / "src" / "privilege.rs").read_text()
+        want = int(re.search(r"const STOP_GID: u32 = (\d+);", src).group(1))
+        users = ic.load_toml(ic.IMAGES / "users.toml")
+        self.assertIn({"name": "nl-stop", "gid": want}, [{k: g[k] for k in ("name", "gid")} for g in users["group"]])
+        self.assertFalse(any(u["gid"] == want for u in users["user"]))
 
     def test_the_inits_config_names_the_inits_user(self):
         machine = ic.load_toml(ic.IMAGES / "init.toml")["machine"]

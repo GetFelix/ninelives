@@ -709,6 +709,12 @@ fn a_renewal_helper_shares_its_services_ids_and_writes_only_its_credentials() {
     );
 }
 
+/// A service in `nl-stop` could write the request FIFO and stop the machine.
+#[test]
+fn no_service_is_in_nl_stop() {
+    refused(&with("gid = 1003", "gid = 901"), "nl-stop's");
+}
+
 #[test]
 fn a_renewal_helper_is_the_only_shared_uid() {
     // The helper shares felixd's ids without a uid problem.

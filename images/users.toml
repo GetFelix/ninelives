@@ -29,3 +29,9 @@ requirement = "S24: PID 1 runs as this user after early boot (init_uid in init.t
 [[group]]
 name = "init"
 gid = 900
+
+# STOP_GID in init/src/privilege.rs: the group of /run/ninelives/init/request,
+# the init's request FIFO. No user is in it in production.
+[[group]]
+name = "nl-stop"
+gid = 901

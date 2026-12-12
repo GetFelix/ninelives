@@ -9,6 +9,10 @@ use crate::machine::Failure;
 pub(crate) const INIT_UID: u32 = 900;
 pub(crate) const INIT_GID: u32 = 900;
 const _: () = assert!(INIT_UID != 0 && INIT_GID != 0);
+/// `nl-stop` in images/users.toml: the group of the request FIFO, with no
+/// members in production (init.md, "Signals and requests").
+pub(crate) const STOP_GID: u32 = 901;
+const _: () = assert!(STOP_GID != 0 && STOP_GID != INIT_GID);
 
 const CAP_KILL: u8 = 5;
 pub(crate) const CAP_SYS_BOOT: u64 = 1 << 22;

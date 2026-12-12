@@ -1,0 +1,85 @@
+//! What step 5 makes on `/run` (init.md, "Boot, as root", step 5): the
+//! init's directory with the request FIFO, and the network service's
+//! directory for `resolv.conf`. `/run` is the tmpfs PID 1 mounted in step 1,
+//! so it starts empty on every boot.
+
+use crate::config::Config;
+use crate::privilege::STOP_GID;
+
+/// What a node on `/run` is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Dir,
+    /// The request FIFO (init.md, "Signals and requests").
+    Fifo,
+}
+
+/// One node beneath `/run`, its path relative to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Node {
+    pub(crate) path: &'static str,
+    pub(crate) kind: Kind,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    pub(crate) mode: u32,
+}
+
+/// The service whose directory `/run/resolv` is: it writes `resolv.conf`
+/// there (init.md, "Programs it starts"). A config without it still gets
+/// the directory, owned by root, so nothing but root could write there.
+pub(crate) const NETWORK: &str = "network";
+
+/// Every node, each parent before its children. The FIFO's group is
+/// `nl-stop`, which has no members in production; PID 1 gives it the group
+/// here, as root, because after the drop `fchown` to a group it is not in
+/// would need `CAP_CHOWN`.
+pub(crate) fn nodes(config: &Config) -> Vec<Node> {
+    let init = (config.machine.init_uid, config.machine.init_gid);
+    let network = config
+        .services
+        .iter()
+        .find(|s| s.name == NETWORK)
+        .map_or((0, 0), |s| (s.uid, s.gid));
+    vec![
+        Node {
+            path: "ninelives",
+            kind: Kind::Dir,
+            uid: 0,
+            gid: 0,
+            mode: 0o755,
+        },
+        Node {
+            path: "ninelives/init",
+            kind: Kind::Dir,
+            uid: init.0,
+            gid: init.1,
+            mode: 0o755,
+        },
+        Node {
+            path: "ninelives/init/request",
+            kind: Kind::Fifo,
+            uid: init.0,
+            gid: STOP_GID,
+            mode: 0o620,
+        },
+        Node {
+            path: "resolv",
+            kind: Kind::Dir,
+            uid: network.0,
+            gid: network.1,
+            mode: 0o755,
+        },
+    ]
+}
+
+/// What a failed node is recorded as. Leaked: it happens at most once a
+/// boot, and the failure lives as long as PID 1.
+pub(crate) fn node_step(node: &Node) -> &'static str {
+    String::leak(format!("run /run/{}", node.path))
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) mod linux;
+
+#[cfg(test)]
+mod tests;

@@ -85,8 +85,9 @@ class Checks(unittest.TestCase):
         self.assertTrue(ci.check_special(with_(clean(), ci.Entry("/lib32", "symlink", 0o777, link="usr/lib32")), {}))
 
     def test_link_into_writable_storage(self):
-        e = with_(clean(), ci.Entry("/data", "dir", 0o555), ci.Entry("/etc/l", "symlink", 0o777, link="/data/x"),
-                  ci.Entry("/data/x", "file", 0o444))
+        e = with_(clean(), ci.Entry("/var/lib/ninelives", "dir", 0o555),
+                  ci.Entry("/etc/l", "symlink", 0o777, link="/var/lib/ninelives/x"),
+                  ci.Entry("/var/lib/ninelives/x", "file", 0o444))
         self.assertTrue(ci.check_special(e, {}))
 
     def test_link_out_of_root_needs_listing(self):

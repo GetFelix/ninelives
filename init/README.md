@@ -33,6 +33,18 @@ and the kernel starts it with `init=`. In order:
    mounts the config's `[[mount]]` entries in order, failing closed the
    same way. The image's config, `images/init.toml`, mounts `/tmp`
    (`nosuid,nodev,noexec,size=64m,mode=1777`).
+   Then it mounts the data partition (`data.rs`): the partition whose GPT
+   name is `data_partition`, looked for only on the disk under the root's
+   block device (the dm-verity device's data and hash partitions), read
+   from `/sys/class/block` every 100 ms for up to `data_wait_s`, and
+   mounted from `/dev` at `data_mount` (`/var/lib/ninelives`, a 0555 mount
+   point in the image) with `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`.
+   It keeps `$DATA` open for the life of the machine. A root spread over
+   two disks or on none, no match in time, two matches, or a failed mount
+   or open is recorded while booting (`data partition: root disk`, `not
+   found`, `two matches`, `mount` or `open`) and the machine comes up
+   `degraded` with that reason instead of `up`; nothing is formatted and
+   nothing retries.
    With the config and no failure so far, it writes the cgroup tree from
    `cgroups.rs`: the controllers, a group for every service in the config
    (whatever the role, which a first boot does not know yet) with its
@@ -119,6 +131,9 @@ line that starts with `ninelives-init {` and contains `"machine":"up"`:
 ninelives-init {"v":1,"boot":"0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10","mono_ms":1234,"wall_ms":1763500000000,"machine":"up"}
 ```
 
+A boot that could not mount the data partition writes `"machine":"degraded"`
+with the step and error instead, which that check does not accept.
+
 The fields are in [init.md](../docs/components/init.md#state-reports).
 
 Just before it, the drop record, which the boot check reads. Its sets are
@@ -140,7 +155,7 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | PID 1's own seccomp filter (the last step of the drop) | [#68](https://github.com/GetFelix/ninelives/issues/68) follow-up |
 | Using the rest of the config at boot: the boot reads and checks it, mounts its `[[mount]]` entries and sets the host name and the `nofile` limit from it, but nothing after that takes its services or role yet | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | `gid=nl-inspect` on `/proc`, which needs the config's group | [#48](https://github.com/GetFelix/ninelives/issues/48) |
-| The data partition, its `syncfs` at shutdown, records on `$DATA` | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| The data partition's `syncfs` at shutdown, records on `$DATA`, and starting only the firewall, time and network services when it is missing | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Directories (step 5), and iocost on the root's disk in step 6, which needs the disk the data partition step finds | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The messages between PID 1 and a launcher, and both sides' checks on them, are in `launch.rs`, tested; only the launcher's first message, `up`, is sent yet. The boot forks every launcher and each drops to its service's ids (step 6 above), but a launcher does not yet build or apply its sandbox (Landlock and seccomp) and so has no start loop. The machine gives it no services yet, since nothing hands them on from `init.toml` or reads `$DATA/join/role` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Running `init firewall load` as the phase 0 firewall service with its scope; until then nothing loads the packet filter at boot | [#48](https://github.com/GetFelix/ninelives/issues/48) |
@@ -222,6 +237,7 @@ cargo run -- firewall print ../images/qemu-x86_64/init.toml core   # once the im
 |---|---|
 | `machine` | The decision logic: a pure state machine from events to actions. |
 | `boot_plan` | The order of the boot steps and what a failure stops, over a `BootOps` trait. |
+| `data` | Which partition is the data partition, the wait for it and what a failure is, over a `DataOps` trait; `data/linux.rs` reads sysfs and mounts. |
 | `event_loop` | The loop, over an `Os` trait so it runs against a fake in tests. |
 | `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table and the config's mounts, the record encoder and sink state. Pure. |
 | `privilege` | The drop's steps, order and the state the kernel must confirm; `privilege/linux.rs` makes the calls. |
@@ -271,9 +287,12 @@ reaping, the exit through `reboot(2)` for each stop signal, a failed
 mount that leaves the machine `emergency` with `/proc/sys` still locked,
 that PID 1 is uid 900 with exactly the two capabilities in `/proc/<pid>/status`,
 the host name, loopback and core limit, the cgroup tree with its limits
-and owners, and each launcher in its group at its service's ids and
+and owners, each launcher in its group at its service's ids and
 capabilities, at -1000, not dumpable, with only its socket and three files
-open. Each init's cgroup namespace is rooted at a new group under the
+open, and a boot without a data partition: the test's root is not on a disk
+that has one, so these boots wait 1 s, come up `degraded` with the reason
+and mount nothing, and the qemu boot job is the one that sees `up`. Each
+init's cgroup namespace is rooted at a new group under the
 host's cgroup2 root, removed after the test, so these tests need a cgroup
 v2 host whose root passes down `cpu`, `io`, `memory` and `pids`.
 `tests/firewall.rs`, also through `sudo`, loads the packet filter in a

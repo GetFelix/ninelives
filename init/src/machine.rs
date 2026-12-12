@@ -49,6 +49,9 @@ pub(crate) struct Failure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootOutcome {
     Up,
+    /// The data partition could not be mounted. The machine is up and
+    /// `degraded` from the start, with the reason in its first record.
+    Degraded(Failure),
     /// A fixed early mount or the `/proc/sys` lockdown failed. The machine
     /// stays up doing nothing else, repeats the reason, and still reaps and
     /// handles stop requests.
@@ -157,6 +160,19 @@ impl Machine {
         match outcome {
             BootOutcome::Up => {
                 actions.push(Action::Record(Record::new(MachineState::Up)));
+                let started = machine.services.start(now);
+                machine.services_did(started, now, &mut actions);
+            }
+            BootOutcome::Degraded(failure) => {
+                machine.degraded = true;
+                actions.push(Action::Record(Record {
+                    step: Some(failure.step),
+                    error: Some(failure.errno),
+                    ..Record::new(MachineState::Degraded)
+                }));
+                // TODO(#48): only the firewall, time and network services
+                // start without the data partition (init.md, "Failure
+                // modes"), once the loop is given the config's services.
                 let started = machine.services.start(now);
                 machine.services_did(started, now, &mut actions);
             }

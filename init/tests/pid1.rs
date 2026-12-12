@@ -40,7 +40,19 @@ const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// The config every image ships (init.md, "The config").
-const IMAGE_CONFIG: &str = include_str!("../../images/init.toml");
+const IMAGE_TOML: &str = include_str!("../../images/init.toml");
+/// The machine's state once booted here. The test's root is not on a disk
+/// with a `ninelives-data` partition, so step 4 finds none and every boot
+/// is `degraded`; the qemu boot job is the one that sees `up`.
+const BOOTED: &str = r#""machine":"degraded""#;
+
+/// The image's config, waiting 1 s for the data partition instead of 60,
+/// since none comes here.
+fn image_config() -> String {
+    let wait = "data_wait_s = 60";
+    assert!(IMAGE_TOML.contains(wait), "the image's data_wait_s changed");
+    IMAGE_TOML.replace(wait, "data_wait_s = 1")
+}
 
 fn root_available() -> bool {
     let sudo = Command::new("sudo")
@@ -113,14 +125,14 @@ impl Pid1 {
     /// Starts the init and waits for its ready line.
     fn start() -> Pid1 {
         let mut init = Pid1::spawn(&["/dev", "/sys", "/proc"]);
-        init.expect(|l| l.contains(r#""machine":"up""#));
+        init.expect(|l| l.contains(BOOTED));
         init
     }
 
     /// Starts the init, with the image's config, after unmounting `unmount`
     /// in its namespace.
     fn spawn(unmount: &[&str]) -> Pid1 {
-        Pid1::spawn_with(Some(IMAGE_CONFIG), unmount)
+        Pid1::spawn_with(Some(&image_config()), unmount)
     }
 
     /// Starts the init after putting `config` at the path it reads (none
@@ -383,7 +395,7 @@ fn refuses_to_run_unless_pid_1() {
 }
 
 #[test]
-fn boots_reports_up_and_powers_off_on_sigusr2() {
+fn boots_and_powers_off_on_sigusr2() {
     if !root_available() {
         return;
     }
@@ -399,6 +411,43 @@ fn boots_reports_up_and_powers_off_on_sigusr2() {
     let status = init.wait();
     // I1: the only way out was reboot(2).
     assert!(powered_off(status), "{status:?}");
+}
+
+/// Step 4 with no data partition on the root's disk: the failure is
+/// recorded while booting, within the 1 s wait, and the machine comes up
+/// `degraded` with the reason, never `up`, and mounts nothing.
+#[test]
+fn without_the_data_partition_the_machine_is_degraded_and_says_why() {
+    if !root_available() {
+        return;
+    }
+    let started = Instant::now();
+    let mut init = Pid1::start();
+    // The wait, the rest of boot and the harness, with room to spare.
+    assert!(started.elapsed() < Duration::from_secs(20));
+    let step = |l: &str| {
+        l.contains(r#""step":"data partition: root disk""#)
+            || l.contains(r#""step":"data partition: not found""#)
+    };
+    let booting = init
+        .seen
+        .iter()
+        .find(|l| step(l))
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        booting.contains(r#""machine":"booting""#),
+        "{:?}",
+        init.seen
+    );
+    let last = init.seen.last().cloned().unwrap_or_default();
+    assert!(last.contains(BOOTED) && step(&last), "{last}");
+    assert!(!init.seen.iter().any(|l| l.contains(r#""machine":"up""#)));
+    let out = sudo(&["cat", &format!("/proc/{}/mountinfo", init.pid)]);
+    let mountinfo = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!mountinfo.contains(" /var/lib/ninelives "), "{mountinfo}");
+    init.signal("USR2");
+    assert!(powered_off(init.wait()));
 }
 
 #[test]
@@ -426,7 +475,7 @@ fn other_signals_are_recorded_and_ignored() {
         init.signal(name);
         init.expect(|l| {
             l.contains(&format!(
-                r#""machine":"up","signal":{signo},"action":"ignored""#
+                r#""machine":"degraded","signal":{signo},"action":"ignored""#
             ))
         });
     }
@@ -578,7 +627,12 @@ fn a_failed_mount_is_an_emergency_that_still_locks_and_stops() {
         line.contains(r#""step":"mount /sys","error":"EBUSY""#),
         "{line}"
     );
-    assert!(!init.seen.iter().any(|l| l.contains(r#""machine":"up""#)));
+    assert!(
+        !init
+            .seen
+            .iter()
+            .any(|l| l.contains(r#""machine":"up""#) || l.contains(BOOTED))
+    );
 
     let out =
         init.nsenter("v=$(cat /proc/sys/vm/swappiness) && echo \"$v\" > /proc/sys/vm/swappiness");
@@ -619,7 +673,7 @@ fn an_invalid_config_is_an_emergency_that_names_a_problem() {
     if !root_available() {
         return;
     }
-    let bad = IMAGE_CONFIG.replace("noexec,size=64m", "exec,size=64m");
+    let bad = image_config().replace("noexec,size=64m", "exec,size=64m");
     let mut init = Pid1::spawn_with(Some(&bad), &["/dev", "/sys", "/proc"]);
     let line = init.expect(|l| l.contains(r#""step":"check config""#));
     assert!(line.contains("mount flag the init does not set"), "{line}");
@@ -734,7 +788,7 @@ fn the_host_name_loopback_and_core_limit_are_set() {
 /// The image's config with one service, for the cgroup tree.
 fn config_with_a_service() -> String {
     format!(
-        "{IMAGE_CONFIG}\n\
+        "{}\n\
          [[service]]\n\
          name = \"one\"\n\
          roles = [\"core\", \"storage\", \"worker\"]\n\
@@ -747,7 +801,8 @@ fn config_with_a_service() -> String {
          landlock = {{ read = [\"/usr\"] }}\n\
          stop_timeout_s = 10\n\
          cgroup = {{ cpu_weight = 200, memory_min = \"0\", memory_low = \"16M\", \
-         memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n"
+         memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n",
+        image_config()
     )
 }
 
@@ -760,7 +815,7 @@ fn the_cgroup_tree_is_written_and_the_init_moves_into_it() {
         return;
     }
     let mut init = Pid1::spawn_with(Some(&config_with_a_service()), &["/dev", "/sys", "/proc"]);
-    init.expect(|l| l.contains(r#""machine":"up""#));
+    init.expect(|l| l.contains(BOOTED));
     let g = "/sys/fs/cgroup/ninelives/system/one";
     let out = init.nsenter(&format!(
         "cat /proc/1/cgroup {g}/cpu.weight {g}/memory.low {g}/memory.max {g}/pids.max \
@@ -821,7 +876,7 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
     }
     let config = format!("{}{TIME_SERVICE}", config_with_a_service());
     let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
-    init.expect(|l| l.contains(r#""machine":"up""#));
+    init.expect(|l| l.contains(BOOTED));
     for name in ["one", "time"] {
         assert!(
             init.seen

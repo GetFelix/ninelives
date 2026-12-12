@@ -140,7 +140,7 @@ def check_special(entries, allowed_links: dict[str, str]):
                 continue
             if target not in paths:
                 out.append(f"symlink: {e.path} -> {e.link} leaves the root and is not in images/symlinks.toml")
-            elif target.startswith(("/run", "/tmp", "/data", "/proc", "/sys", "/dev")):
+            elif target.startswith(("/run", "/tmp", "/var/lib/ninelives", "/proc", "/sys", "/dev")):
                 out.append(f"symlink: {e.path} -> {e.link} points into writable storage")
     return out
 

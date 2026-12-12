@@ -14,6 +14,7 @@ mod boot_plan;
 mod cgroups;
 mod cli;
 mod config;
+mod data;
 mod event_loop;
 mod firewall;
 mod launch;
@@ -48,6 +49,8 @@ fn entry() -> ! {
     refuse_unless_pid1();
     console::install_panic_hook();
     let booted = boot::run();
+    // TODO(#4): the shutdown `syncfs` on it; until then it is only held.
+    let _data = booted.data;
     let mut os = host::LinuxOs::new(
         booted.console,
         booted.signals,

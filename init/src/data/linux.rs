@@ -1,0 +1,166 @@
+//! The system calls behind `data::mount`: sysfs, `/dev` and the mount.
+//! sysfs and devtmpfs are the kernel's own, mounted by PID 1 in step 1, so
+//! what they say is trusted; names from them are still checked before they
+//! are put after `/dev/`.
+
+use std::ffi::CString;
+use std::os::fd::OwnedFd;
+use std::time::Duration;
+
+use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, major, minor, open, stat, statat};
+use rustix::io::{Errno, read};
+use rustix::mount::{MountFlags, mount};
+use rustix::time::{ClockId, clock_gettime};
+
+use super::{Block, DataOps, Partition, UEVENT_MAX, parse_uevent};
+use crate::config::Machine;
+
+/// The data partition's ops; `data` is `$DATA` once it is open.
+#[derive(Default)]
+pub(crate) struct Sysfs {
+    pub(crate) data: Option<OwnedFd>,
+}
+
+impl DataOps for Sysfs {
+    fn root_disks(&mut self) -> Result<Vec<String>, i32> {
+        root_disks().map_err(Errno::raw_os_error)
+    }
+
+    fn partitions(&mut self) -> Result<Vec<Partition>, i32> {
+        partitions().map_err(|e| e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()))
+    }
+
+    fn node_ready(&mut self, name: &str) -> bool {
+        statat(CWD, dev(name), AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::BlockDevice)
+    }
+
+    fn mount(&mut self, name: &str, machine: &Machine) -> Result<(), i32> {
+        let data =
+            CString::new(super::options(machine)).map_err(|_| Errno::INVAL.raw_os_error())?;
+        mount(
+            dev(name),
+            machine.data_mount.as_str(),
+            machine.data_fstype.as_str(),
+            MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
+            Some(data.as_c_str()),
+        )
+        .map_err(Errno::raw_os_error)
+    }
+
+    fn open(&mut self, machine: &Machine) -> Result<(), i32> {
+        let fd = open(
+            machine.data_mount.as_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(Errno::raw_os_error)?;
+        self.data = Some(fd);
+        Ok(())
+    }
+
+    fn now(&mut self) -> Duration {
+        let t = clock_gettime(ClockId::Monotonic);
+        let secs = u64::try_from(t.tv_sec).unwrap_or(0);
+        let nanos = u32::try_from(t.tv_nsec).unwrap_or(0);
+        Duration::new(secs, nanos)
+    }
+
+    fn sleep(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+fn dev(name: &str) -> String {
+    format!("/dev/{name}")
+}
+
+const CLASS_BLOCK: &str = "/sys/class/block";
+
+/// The root filesystem's device is `/sys/dev/block/<major>:<minor>`. A root
+/// that is not on a block device (a tmpfs or an overlay) has none there,
+/// and fails with `ENOENT` at once rather than after the wait.
+fn root_disks() -> Result<Vec<String>, Errno> {
+    let st = stat("/")?;
+    let device = format!("/sys/dev/block/{}:{}", major(st.st_dev), minor(st.st_dev));
+    let mut under: Vec<String> = match std::fs::read_dir(format!("{device}/slaves")) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(io_errno(&e)),
+    };
+    if under.is_empty() {
+        under.push(block(&device)?.name);
+    }
+    under.sort();
+    under.iter().map(|name| disk_of(name)).collect()
+}
+
+/// The disk a block device is on: its parent in sysfs when it is a
+/// partition, itself when it is a whole disk.
+fn disk_of(name: &str) -> Result<String, Errno> {
+    let own = block(&format!("{CLASS_BLOCK}/{name}"))?;
+    if own.name != name {
+        return Err(Errno::INVAL);
+    }
+    if !own.partition {
+        return Ok(own.name);
+    }
+    let parent = block(&format!("{CLASS_BLOCK}/{name}/.."))?;
+    if parent.partition {
+        return Err(Errno::INVAL);
+    }
+    Ok(parent.name)
+}
+
+/// Every labelled partition in sysfs now, with its disk. A device that goes
+/// away while it is read is skipped: it is not the one to mount.
+fn partitions() -> std::io::Result<Vec<Partition>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(CLASS_BLOCK)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        let Ok(own) = block(&format!("{CLASS_BLOCK}/{name}")) else {
+            continue;
+        };
+        if !own.partition || own.label.is_none() || own.name != name {
+            continue;
+        }
+        let Ok(disk) = disk_of(&name) else {
+            continue;
+        };
+        found.push(Partition {
+            name: own.name,
+            label: own.label,
+            disk,
+        });
+    }
+    Ok(found)
+}
+
+/// Reads `<dir>/uevent`.
+fn block(dir: &str) -> Result<Block, Errno> {
+    let fd = open(
+        format!("{dir}/uevent"),
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?;
+    let mut buf = vec![0u8; UEVENT_MAX];
+    let mut filled = 0;
+    while let Some(rest) = buf.get_mut(filled..)
+        && !rest.is_empty()
+    {
+        match read(&fd, rest) {
+            Ok(0) => break,
+            Ok(n) => filled = filled.saturating_add(n),
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    parse_uevent(buf.get(..filled).unwrap_or_default()).ok_or(Errno::INVAL)
+}
+
+fn io_errno(e: &std::io::Error) -> Errno {
+    Errno::from_raw_os_error(e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()))
+}

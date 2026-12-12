@@ -33,8 +33,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import image_common as ic  # noqa: E402
 
 # Runtime mount points the init mounts over (init design): present as empty
-# directories, 0555 in the image.
-MOUNT_POINTS = ["/proc", "/sys", "/dev", "/run", "/tmp", "/data"]
+# directories, 0555 in the image. The last is images/init.toml's data_mount,
+# where the init mounts the data partition; a unit test keeps them equal.
+MOUNT_POINTS = ["/proc", "/sys", "/dev", "/run", "/tmp", "/var/lib/ninelives"]
 # Left by mkosi and dpkg; the root has no use for any of it.
 # Each is left by a maintainer script or by mkosi, and nothing in the root uses it.
 RESIDUE = [

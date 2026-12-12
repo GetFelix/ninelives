@@ -1,0 +1,611 @@
+//! One service's life under the init (init.md, "Starting a service",
+//! "Restart with backoff", "Ordered shutdown"): a pure state machine over
+//! events that returns actions, like `machine`. Nothing here makes a system
+//! call, so I4, I5, I7 and I9 are tested without a kernel.
+//!
+//! The machine will own one per service and turn the actions into messages
+//! to the service's launcher, signals and `cgroup.kill` writes (the rest of
+//! #48). Until then nothing outside the tests calls it.
+
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::time::Duration;
+
+use crate::config::Kind;
+
+/// The first restart's delay, doubled for each consecutive restart after it.
+pub(crate) const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+/// No restart waits longer than this, before jitter.
+pub(crate) const BACKOFF_CAP: Duration = Duration::from_secs(30);
+/// The restart count resets after this much continuous running: twice the
+/// cap, so a service that dies at the cap never looks healthy.
+pub(crate) const HEALTHY_AFTER: Duration = Duration::from_secs(60);
+/// From this many consecutive restarts the service is `crash-looping`.
+pub(crate) const CRASH_LOOP_AFTER: u32 = 5;
+/// A start that brings neither `ready` nor `setup_failed` in this long is
+/// killed and retried, so a silent launcher cannot hang a service.
+pub(crate) const START_BOUND: Duration = Duration::from_secs(10);
+/// A `run` cgroup still populated this long after its kill is `stuck`.
+pub(crate) const KILL_WAIT: Duration = Duration::from_secs(5);
+/// The jitter either way, in thousandths of the delay (±25%).
+const JITTER_PERMILLE: u64 = 250;
+
+/// The step of a child's setup that failed, as `setup_failed` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Clone,
+    Ambient,
+    Landlock,
+    Seccomp,
+    Execve,
+    /// Any other step (signals, `setsid`, fds, `chdir`, rlimits).
+    Other,
+}
+
+/// How a service's main process ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exit {
+    Code(i32),
+    Signal(i32),
+}
+
+/// What ended one instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    Exit(Exit),
+    /// The child exited before `execve`, or `execve` failed.
+    Setup {
+        step: Step,
+        errno: i32,
+    },
+    /// The `run` cgroup emptied during a start that reported nothing.
+    Vanished,
+    /// No `ready` or `setup_failed` within `START_BOUND`.
+    StartBound,
+    /// A `once` service ran past its `run_timeout_s`.
+    RunTimeout,
+}
+
+/// Why a service will not be started again before reboot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// A setup error no retry can change.
+    Setup { step: Step, errno: i32 },
+    /// Its launcher died, and only a reboot brings a new one.
+    LauncherLost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// The launcher sent `ready`, and PID 1 recorded the pid and sent `go`.
+    Ready,
+    SetupFailed {
+        step: Step,
+        errno: i32,
+    },
+    /// The main process was reaped.
+    Exited(Exit),
+    /// `run/cgroup.events` reports `populated 0`. `random` picks the
+    /// jitter of a restart that follows.
+    Emptied {
+        random: u32,
+    },
+    /// The launcher's socket ended, or its `SIGCHLD`.
+    LauncherLost,
+    /// The ordered shutdown reached this service's phase.
+    Stop,
+    /// A phase's latest start passed while this service still ran.
+    Kill,
+    /// The loop woke up; deadlines are checked against the time.
+    Tick,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    /// Send `start` to the service's launcher.
+    Start,
+    /// `SIGTERM` to the main process.
+    Term,
+    /// Write `1` to the service's `run/cgroup.kill`.
+    Kill,
+    Report(Report),
+}
+
+/// A service state change, for the records (init.md, "State reports").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Report {
+    Starting,
+    Running,
+    Exited(End),
+    Backoff(Duration),
+    CrashLooping,
+    Failed(Why),
+    Stuck,
+    /// The launcher died outside a shutdown; the machine is `degraded`.
+    LauncherLost,
+    Stopping,
+    KilledAtDeadline,
+    Stopped,
+}
+
+impl Report {
+    /// The service state the record carries.
+    pub(crate) fn state(self) -> &'static str {
+        match self {
+            Report::Starting => "starting",
+            Report::Running => "running",
+            Report::Exited(_) => "exited",
+            Report::Backoff(_) => "backoff",
+            Report::CrashLooping => "crash-looping",
+            Report::Failed(_) | Report::LauncherLost => "failed",
+            Report::Stuck => "stuck",
+            Report::Stopping => "stopping",
+            Report::KilledAtDeadline => "killed-at-deadline",
+            Report::Stopped => "stopped",
+        }
+    }
+}
+
+/// What follows once a drained instance's cgroup is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    Restart,
+    Done,
+    Fail(Why),
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Its phase has not come yet.
+    Idle,
+    Backoff {
+        at: Duration,
+    },
+    Starting {
+        since: Duration,
+    },
+    Running {
+        since: Duration,
+    },
+    /// `SIGTERM` sent; killed at the deadline.
+    Stopping {
+        deadline: Duration,
+    },
+    /// The instance ended or was killed; waiting for `populated 0` (I4).
+    Draining {
+        since: Duration,
+        then: Then,
+        stuck: bool,
+    },
+    /// A `once` service that exited 0.
+    Done,
+    Failed,
+    Stopped,
+}
+
+#[derive(Debug)]
+pub(crate) struct Service {
+    kind: Kind,
+    stop_timeout: Duration,
+    run_timeout: Option<Duration>,
+    state: State,
+    /// Consecutive restarts (I5).
+    restarts: u32,
+    /// Whether an instance ever reached `running`, for the next phase (I6).
+    ever_ran: bool,
+    launcher_lost: bool,
+    /// Set by the first `Stop` or `Kill`; nothing starts after it (I7).
+    stopping: bool,
+}
+
+impl Service {
+    pub(crate) fn new(kind: Kind, stop_timeout_s: u32, run_timeout_s: Option<u32>) -> Service {
+        Service {
+            kind,
+            stop_timeout: Duration::from_secs(u64::from(stop_timeout_s)),
+            run_timeout: run_timeout_s.map(|s| Duration::from_secs(u64::from(s))),
+            state: State::Idle,
+            restarts: 0,
+            ever_ran: false,
+            launcher_lost: false,
+            stopping: false,
+        }
+    }
+
+    /// The machine starts the service when its phase comes (I6).
+    pub(crate) fn start(&mut self, now: Duration) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.state == State::Idle && !self.stopping {
+            if self.launcher_lost {
+                self.fail(Why::LauncherLost, &mut actions);
+            } else {
+                self.begin_start(now, &mut actions);
+            }
+        }
+        actions
+    }
+
+    pub(crate) fn handle(&mut self, now: Duration, event: Event) -> Vec<Action> {
+        let mut actions = Vec::new();
+        match event {
+            Event::Ready => {
+                if let State::Starting { .. } = self.state {
+                    self.state = State::Running { since: now };
+                    self.ever_ran = true;
+                    actions.push(Action::Report(Report::Running));
+                }
+            }
+            Event::SetupFailed { step, errno } => {
+                if let State::Starting { .. } = self.state {
+                    let then = if permanent(step, errno) {
+                        Then::Fail(Why::Setup { step, errno })
+                    } else {
+                        Then::Restart
+                    };
+                    self.end(now, End::Setup { step, errno }, then, &mut actions);
+                }
+            }
+            Event::Exited(exit) => self.on_exit(now, exit, &mut actions),
+            Event::Emptied { random } => self.on_emptied(now, random, &mut actions),
+            Event::LauncherLost => self.on_launcher_lost(now, &mut actions),
+            Event::Stop => self.on_stop(now, &mut actions),
+            Event::Kill => self.on_kill(now, &mut actions),
+            Event::Tick => self.on_tick(now, &mut actions),
+        }
+        actions
+    }
+
+    /// When the loop must wake up for this service even if nothing happens.
+    pub(crate) fn next_deadline(&self) -> Option<Duration> {
+        match self.state {
+            State::Backoff { at } if !self.stopping => Some(at),
+            State::Starting { since } => Some(since.saturating_add(START_BOUND)),
+            State::Running { since } => self.run_timeout.map(|t| since.saturating_add(t)),
+            State::Stopping { deadline } => Some(deadline),
+            State::Draining {
+                since,
+                stuck: false,
+                ..
+            } => Some(since.saturating_add(KILL_WAIT)),
+            _ => None,
+        }
+    }
+
+    /// Whether services in the next phase may start (I6): a long-running
+    /// service has reached `running` once, a `once` service has exited 0.
+    pub(crate) fn lets_next_phase_start(&self) -> bool {
+        match self.kind {
+            Kind::LongRunning => self.ever_ran,
+            Kind::Once => self.state == State::Done,
+        }
+    }
+
+    /// Whether the service has no process left and none will start, so the
+    /// shutdown may move to the next phase down.
+    pub(crate) fn is_down(&self) -> bool {
+        match self.state {
+            State::Idle | State::Done | State::Failed | State::Stopped => true,
+            State::Backoff { .. } => self.stopping,
+            // A stuck cgroup is reported and shutdown goes on.
+            State::Draining { stuck, .. } => stuck,
+            State::Starting { .. } | State::Running { .. } | State::Stopping { .. } => false,
+        }
+    }
+
+    pub(crate) fn crash_looping(&self) -> bool {
+        self.restarts >= CRASH_LOOP_AFTER
+    }
+
+    fn begin_start(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        actions.push(Action::Start);
+        actions.push(Action::Report(Report::Starting));
+        self.state = State::Starting { since: now };
+    }
+
+    /// An instance ended: kill what it left behind and wait for the cgroup
+    /// to empty before anything else (I4).
+    fn end(&mut self, now: Duration, end: End, then: Then, actions: &mut Vec<Action>) {
+        actions.push(Action::Kill);
+        actions.push(Action::Report(Report::Exited(end)));
+        self.state = State::Draining {
+            since: now,
+            then,
+            stuck: false,
+        };
+    }
+
+    fn fail(&mut self, why: Why, actions: &mut Vec<Action>) {
+        actions.push(Action::Report(Report::Failed(why)));
+        self.state = State::Failed;
+    }
+
+    fn on_exit(&mut self, now: Duration, exit: Exit, actions: &mut Vec<Action>) {
+        match self.state {
+            State::Running { since } => {
+                if now.saturating_sub(since) >= HEALTHY_AFTER {
+                    self.restarts = 0;
+                }
+                // A long-running service exiting 0 is a failure: nothing
+                // long-running should exit on its own.
+                let then = if self.kind == Kind::Once && exit == Exit::Code(0) {
+                    Then::Done
+                } else if self.stopping {
+                    Then::Stop
+                } else {
+                    Then::Restart
+                };
+                self.end(now, End::Exit(exit), then, actions);
+            }
+            State::Starting { .. } => self.end(now, End::Exit(exit), Then::Restart, actions),
+            State::Stopping { .. } => self.end(now, End::Exit(exit), Then::Stop, actions),
+            // The main process of an instance that was already killed.
+            State::Draining { .. } => actions.push(Action::Report(Report::Exited(End::Exit(exit)))),
+            _ => {}
+        }
+    }
+
+    fn on_emptied(&mut self, now: Duration, random: u32, actions: &mut Vec<Action>) {
+        match self.state {
+            State::Draining { since, then, .. } => match then {
+                Then::Done => self.state = State::Done,
+                Then::Fail(why) => self.fail(why, actions),
+                Then::Stop => {
+                    actions.push(Action::Report(Report::Stopped));
+                    self.state = State::Stopped;
+                }
+                Then::Restart => self.restart(now, since, random, actions),
+            },
+            // A start that ended without `ready` or `setup_failed`.
+            State::Starting { .. } => {
+                actions.push(Action::Report(Report::Exited(End::Vanished)));
+                self.restart(now, now, random, actions);
+            }
+            _ => {}
+        }
+    }
+
+    fn restart(&mut self, now: Duration, ended: Duration, random: u32, actions: &mut Vec<Action>) {
+        if self.stopping {
+            actions.push(Action::Report(Report::Stopped));
+            self.state = State::Stopped;
+            return;
+        }
+        if self.launcher_lost {
+            self.fail(Why::LauncherLost, actions);
+            return;
+        }
+        self.restarts = self.restarts.saturating_add(1);
+        let delay = backoff(self.restarts, random);
+        actions.push(Action::Report(Report::Backoff(delay)));
+        if self.restarts == CRASH_LOOP_AFTER {
+            actions.push(Action::Report(Report::CrashLooping));
+        }
+        self.state = State::Backoff {
+            at: ended.saturating_add(delay).max(now),
+        };
+    }
+
+    fn on_launcher_lost(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        if self.launcher_lost {
+            return;
+        }
+        self.launcher_lost = true;
+        // During an ordered shutdown a launcher that exits is expected.
+        if self.stopping {
+            return;
+        }
+        actions.push(Action::Report(Report::LauncherLost));
+        match self.state {
+            // Nothing can start the next instance.
+            State::Backoff { .. } => self.fail(Why::LauncherLost, actions),
+            State::Starting { .. } => {
+                self.end(now, End::Vanished, Then::Fail(Why::LauncherLost), actions)
+            }
+            // A running instance keeps running; Idle fails at its start.
+            _ => {}
+        }
+    }
+
+    fn on_stop(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        self.stopping = true;
+        match self.state {
+            State::Idle | State::Backoff { .. } => {
+                actions.push(Action::Report(Report::Stopped));
+                self.state = State::Stopped;
+            }
+            State::Starting { .. } => {
+                actions.push(Action::Kill);
+                actions.push(Action::Report(Report::Stopping));
+                self.state = State::Draining {
+                    since: now,
+                    then: Then::Stop,
+                    stuck: false,
+                };
+            }
+            State::Running { .. } => {
+                actions.push(Action::Term);
+                actions.push(Action::Report(Report::Stopping));
+                self.state = State::Stopping {
+                    deadline: now.saturating_add(self.stop_timeout),
+                };
+            }
+            State::Draining {
+                since,
+                then: Then::Restart,
+                stuck,
+            } => {
+                self.state = State::Draining {
+                    since,
+                    then: Then::Stop,
+                    stuck,
+                };
+            }
+            State::Draining { .. }
+            | State::Stopping { .. }
+            | State::Done
+            | State::Failed
+            | State::Stopped => {}
+        }
+    }
+
+    fn on_kill(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        self.stopping = true;
+        match self.state {
+            State::Starting { .. } | State::Running { .. } | State::Stopping { .. } => {
+                actions.push(Action::Kill);
+                actions.push(Action::Report(Report::KilledAtDeadline));
+                self.state = State::Draining {
+                    since: now,
+                    then: Then::Stop,
+                    stuck: false,
+                };
+            }
+            _ => self.on_stop(now, actions),
+        }
+    }
+
+    fn on_tick(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        match self.state {
+            State::Backoff { at } if now >= at && !self.stopping => {
+                self.begin_start(now, actions);
+            }
+            State::Starting { since } if now >= since.saturating_add(START_BOUND) => {
+                self.end(now, End::StartBound, Then::Restart, actions);
+            }
+            State::Running { since } => {
+                if let Some(timeout) = self.run_timeout
+                    && now >= since.saturating_add(timeout)
+                {
+                    self.end(now, End::RunTimeout, Then::Restart, actions);
+                }
+            }
+            State::Stopping { deadline } if now >= deadline => {
+                actions.push(Action::Kill);
+                actions.push(Action::Report(Report::KilledAtDeadline));
+                self.state = State::Draining {
+                    since: now,
+                    then: Then::Stop,
+                    stuck: false,
+                };
+            }
+            State::Draining {
+                since,
+                then,
+                stuck: false,
+            } if now >= since.saturating_add(KILL_WAIT) => {
+                // Reported once; the restart keeps waiting for the cgroup.
+                actions.push(Action::Report(Report::Stuck));
+                self.state = State::Draining {
+                    since,
+                    then,
+                    stuck: true,
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The n-th consecutive restart's delay (I5): `min(1 s × 2^(n-1), 30 s)`,
+/// moved by up to 25% either way so a cluster-wide cold start does not
+/// retry in step. `random` is any value; its remainder picks the jitter.
+pub(crate) fn backoff(n: u32, random: u32) -> Duration {
+    let doublings = n.saturating_sub(1).min(16);
+    let base = BACKOFF_FIRST
+        .saturating_mul(2u32.saturating_pow(doublings))
+        .min(BACKOFF_CAP);
+    let span = JITTER_PERMILLE.saturating_mul(2).saturating_add(1);
+    let pick = u64::from(random).checked_rem(span).unwrap_or(0);
+    // 750 to 1250 thousandths of the base.
+    let permille = 1000u64.saturating_sub(JITTER_PERMILLE).saturating_add(pick);
+    let millis = u64::try_from(base.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(
+        millis
+            .saturating_mul(permille)
+            .checked_div(1000)
+            .unwrap_or(0),
+    )
+}
+
+/// The final steps after the last phase: the kill of every group, the
+/// shutdown record and `syncfs` (init.md, "Ordered shutdown").
+pub(crate) const FINAL_STEPS: Duration = Duration::from_secs(35);
+
+/// The latest time each phase with a running service receives `SIGTERM`,
+/// for a shutdown requested at `request` with a platform budget of
+/// `budget_s` (I8). `running` lists each such phase with the largest
+/// `stop_timeout_s` in it, in any order. With no budget there is no latest
+/// time; a latest time that has already passed is `request`.
+pub(crate) fn latest_starts(
+    request: Duration,
+    budget_s: u32,
+    running: &[(u8, u32)],
+) -> Vec<(u8, Option<Duration>)> {
+    let phases = by_phase(running);
+    let end = request
+        .saturating_add(Duration::from_secs(u64::from(budget_s)))
+        .saturating_sub(FINAL_STEPS);
+    let mut used = Duration::ZERO;
+    phases
+        .into_iter()
+        .map(|(phase, stop_timeout_s)| {
+            used = used.saturating_add(phase_cost(stop_timeout_s));
+            let latest = (budget_s != 0).then(|| end.saturating_sub(used).max(request));
+            (phase, latest)
+        })
+        .collect()
+}
+
+/// The longest a shutdown takes from request to `reboot(2)` with no
+/// platform budget: each running phase's deadline and kill wait, then the
+/// final steps.
+pub(crate) fn worst_case(running: &[(u8, u32)]) -> Duration {
+    by_phase(running)
+        .into_iter()
+        .fold(FINAL_STEPS, |sum, (_, t)| sum.saturating_add(phase_cost(t)))
+}
+
+/// One entry per phase, lowest first, with its largest stop timeout.
+fn by_phase(running: &[(u8, u32)]) -> Vec<(u8, u32)> {
+    let mut phases: Vec<(u8, u32)> = running.to_vec();
+    phases.sort_unstable();
+    phases.dedup_by(|a, b| {
+        if a.0 == b.0 {
+            b.1 = b.1.max(a.1);
+            true
+        } else {
+            false
+        }
+    });
+    phases
+}
+
+fn phase_cost(stop_timeout_s: u32) -> Duration {
+    Duration::from_secs(u64::from(stop_timeout_s)).saturating_add(KILL_WAIT)
+}
+
+/// Whether a setup error is one no retry can change (init.md, "Restart with
+/// backoff"). Everything else, `EAGAIN` and `ENOMEM` from `clone3`
+/// included, is retried: a wrong retry costs a few attempts, a wrong
+/// give-up costs the service until reboot.
+pub(crate) fn permanent(step: Step, errno: i32) -> bool {
+    match step {
+        Step::Execve => matches!(errno, ENOENT | EACCES | ENOEXEC | ELIBBAD),
+        Step::Landlock => matches!(errno, EINVAL | EPERM | ENOSYS | EOPNOTSUPP),
+        Step::Seccomp | Step::Ambient => matches!(errno, EINVAL | EPERM),
+        Step::Clone | Step::Other => false,
+    }
+}
+
+const EPERM: i32 = 1;
+const ENOENT: i32 = 2;
+const ENOEXEC: i32 = 8;
+const EACCES: i32 = 13;
+const EINVAL: i32 = 22;
+const ENOSYS: i32 = 38;
+const ELIBBAD: i32 = 80;
+const EOPNOTSUPP: i32 = 95;
+
+#[cfg(test)]
+mod tests;

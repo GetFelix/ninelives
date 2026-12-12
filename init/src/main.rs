@@ -51,7 +51,12 @@ fn entry() -> ! {
     let booted = boot::run();
     // TODO(#4): the shutdown `syncfs` on it; until then it is only held.
     let _data = booted.data;
-    let mut os = host::LinuxOs::new(booted.console, booted.signals, booted.buttons);
+    let mut os = host::LinuxOs::new(
+        booted.console,
+        booted.signals,
+        booted.buttons,
+        booted.launchers,
+    );
     let (mut machine, first) = machine::Machine::start(booted.outcome, event_loop::Os::now(&os));
     event_loop::run(&mut os, &mut machine, first)
 }

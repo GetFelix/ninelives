@@ -267,3 +267,53 @@ fn the_example_join_env_fits_one_datagram() {
     ];
     assert!(start_max_len(&names) <= MAX_DATAGRAM);
 }
+
+#[test]
+fn up_round_trips_with_every_failure() {
+    assert_eq!(decode_up(&encode_up(Up::Up)), Ok(Up::Up));
+    for step in launcher::FAILURES {
+        let up = Up::Failed { step, errno: 13 };
+        assert_eq!(decode_up(&encode_up(up)), Ok(up), "{step}");
+    }
+    assert_eq!(encode_up(Up::Up), [UP, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        encode_up(Up::Failed {
+            step: "launcher: setresuid",
+            errno: 1,
+        }),
+        [UP_FAILED, 0, 0, 0, 0, 0, 0, 0, 0, 10, 1, 0, 0, 0]
+    );
+}
+
+/// PID 1 refuses anything but the two exact layouts at generation 0, and
+/// never records a step name the launcher wrote.
+#[test]
+fn pid1_refuses_a_bad_up() {
+    let failed = |code: u8, errno: i32| {
+        let mut out = header(UP_FAILED, 0);
+        out.push(code);
+        out.extend_from_slice(&errno.to_le_bytes());
+        out
+    };
+    assert_eq!(decode_up(&[]), Err(Bad::Empty));
+    assert_eq!(decode_up(&header(UP, 1)), Err(Bad::Generation));
+    assert_eq!(decode_up(&header(READY, 0)), Err(Bad::UnknownType));
+    let mut long = header(UP, 0);
+    long.push(0);
+    assert_eq!(decode_up(&long), Err(Bad::Length));
+    assert_eq!(decode_up(&header(UP_FAILED, 0)), Err(Bad::Length));
+    assert_eq!(decode_up(&failed(u8::MAX, 1)), Err(Bad::UnknownStep));
+    assert_eq!(decode_up(&failed(29, 1)), Err(Bad::UnknownStep));
+    assert_eq!(decode_up(&failed(0, -1)), Err(Bad::Errno));
+    assert_eq!(decode_up(&failed(0, 4096)), Err(Bad::Errno));
+    // A step without a code is sent as one PID 1 refuses.
+    assert_eq!(
+        decode_up(&encode_up(Up::Failed {
+            step: "made up",
+            errno: 1,
+        })),
+        Err(Bad::UnknownStep)
+    );
+    // And the start replies are not first messages.
+    assert_eq!(decode_reply(&encode_up(Up::Up)), Err(Bad::UnknownType));
+}

@@ -4,25 +4,30 @@
 use std::ffi::CString;
 use std::os::fd::OwnedFd;
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{AtFlags, CWD, Mode, OFlags, chownat, mkdir, open};
 use rustix::io::{Errno, read, write};
 use rustix::mount::{MountFlags, mount, mount_bind, mount_remount};
-use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
-use rustix::process::Uid;
+use rustix::net::{
+    AddressFamily, RecvFlags, SocketFlags, SocketType, recv, socket_with, socketpair,
+};
+use rustix::process::{Pid, Signal, Uid, kill_process};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use rustix::system::{RebootCommand, reboot, sethostname};
 
 use crate::boot_plan::{self, BootOps};
 use crate::cgroups;
-use crate::config::{self, Machine};
+use crate::config::{self, Machine, Service};
 use crate::console::{self, Console};
 use crate::data;
+use crate::launch::{self, Up};
+use crate::launcher;
 use crate::machine::{BootOutcome, Failure};
 use crate::mounts::{self, Flags, Mount};
 use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
 use crate::record::{self, MachineState, Record};
-use crate::sys;
+use crate::sys::{self, Forked};
 
 pub(crate) struct Booted {
     pub(crate) console: Console,
@@ -32,6 +37,9 @@ pub(crate) struct Booted {
     /// `$DATA`, the mounted data partition, kept for the life of the
     /// machine for the shutdown `syncfs`.
     pub(crate) data: Option<OwnedFd>,
+    /// PID 1's end of each launcher's socket. While PID 1 holds it, the
+    /// launcher waits.
+    pub(crate) launchers: Vec<OwnedFd>,
     pub(crate) outcome: BootOutcome,
 }
 
@@ -44,6 +52,7 @@ pub(crate) fn run() -> Booted {
         console: Console::absent(),
         buttons: Vec::new(),
         data: None,
+        launchers: Vec::new(),
     };
     // TODO(#48): the config goes to the loop once it starts services.
     let planned = boot_plan::run(&mut ops);
@@ -80,6 +89,7 @@ pub(crate) fn run() -> Booted {
         signals,
         buttons: ops.buttons,
         data: ops.data,
+        launchers: ops.launchers,
         outcome,
     }
 }
@@ -88,6 +98,7 @@ struct Linux {
     console: Console,
     buttons: Vec<OwnedFd>,
     data: Option<OwnedFd>,
+    launchers: Vec<OwnedFd>,
 }
 
 impl BootOps for Linux {
@@ -183,8 +194,88 @@ impl BootOps for Linux {
         Ok(self.buttons.len())
     }
 
+    fn launcher(&mut self, service: &'static Service) -> Result<(), Failure> {
+        let (ours, theirs) = socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .map_err(|e| Failure {
+            step: "launcher: socketpair",
+            errno: e.raw_os_error(),
+        })?;
+        let pid = match sys::fork() {
+            Ok(Forked::Child) => launcher::linux::run(theirs, service),
+            Ok(Forked::Parent(pid)) => pid,
+            Err(e) => {
+                return Err(Failure {
+                    step: "launcher: fork",
+                    errno: e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()),
+                });
+            }
+        };
+        // Only the launcher holds its end, so its exit is an end of file here.
+        drop(theirs);
+        match first_message(&ours) {
+            Ok(()) => {
+                self.launchers.push(ours);
+                Ok(())
+            }
+            Err(failure) => {
+                // It has exited or must: a launcher PID 1 does not hold must
+                // not wait. The loop reaps it.
+                if let Some(pid) = Pid::from_raw(pid) {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+                Err(failure)
+            }
+        }
+    }
+
     fn record(&mut self, record: &Record) {
         self.console.write(record);
+    }
+}
+
+/// How long PID 1 waits for a launcher's first message. Its drop is a few
+/// dozen system calls; this only keeps a launcher that hangs from holding
+/// up the boot.
+const LAUNCHER_BOUND: Timespec = Timespec {
+    tv_sec: 5,
+    tv_nsec: 0,
+};
+
+/// `up`, or why not. PID 1 takes nothing from the launcher but the layout
+/// `launch::decode_up` accepts.
+fn first_message(socket: &OwnedFd) -> Result<(), Failure> {
+    let silent = |errno: Errno| Failure {
+        step: "launcher: no reply",
+        errno: errno.raw_os_error(),
+    };
+    let mut fds = [PollFd::new(socket, PollFlags::IN)];
+    match poll(&mut fds, Some(&LAUNCHER_BOUND)) {
+        Ok(0) => return Err(silent(Errno::TIMEDOUT)),
+        Ok(_) => {}
+        Err(e) => return Err(silent(e)),
+    }
+    let mut buf = [0u8; 32];
+    let (got, len) = recv(socket, &mut buf, RecvFlags::TRUNC).map_err(silent)?;
+    if len == 0 {
+        // It exited without a word.
+        return Err(silent(Errno::PIPE));
+    }
+    let bad = Failure {
+        step: "launcher: bad reply",
+        errno: Errno::PROTO.raw_os_error(),
+    };
+    if len > got {
+        return Err(bad);
+    }
+    match launch::decode_up(buf.get(..got).ok_or(bad)?) {
+        Ok(Up::Up) => Ok(()),
+        Ok(Up::Failed { step, errno }) => Err(Failure { step, errno }),
+        Err(_) => Err(bad),
     }
 }
 

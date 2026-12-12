@@ -34,6 +34,9 @@ pub(crate) struct LinuxOs {
     console: Console,
     signals: Option<OwnedFd>,
     buttons: Vec<OwnedFd>,
+    /// PID 1's end of each launcher's socket, held so the launchers wait.
+    /// Nothing is sent until they can start services (#48).
+    _launchers: Vec<OwnedFd>,
     worker: Option<Worker>,
 }
 
@@ -53,6 +56,7 @@ impl LinuxOs {
         mut console: Console,
         signals: Option<OwnedFd>,
         buttons: Vec<OwnedFd>,
+        launchers: Vec<OwnedFd>,
     ) -> LinuxOs {
         let worker = match Worker::start() {
             Ok(w) => Some(w),
@@ -69,6 +73,7 @@ impl LinuxOs {
             console,
             signals,
             buttons,
+            _launchers: launchers,
             worker,
         }
     }

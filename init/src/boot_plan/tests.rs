@@ -14,6 +14,7 @@ enum Call {
     NoCoreDumps,
     RaiseNofile(u64),
     OpenPowerButtons,
+    Launcher(String),
     // Boxed: a record is far larger than the other calls.
     Record(Box<Record>),
 }
@@ -31,6 +32,8 @@ struct Fake {
     fail_core: bool,
     fail_nofile: bool,
     buttons: Result<usize, i32>,
+    /// Services whose launcher fails, with the failure.
+    fail_launcher: Option<(&'static str, Failure)>,
 }
 
 impl Default for Fake {
@@ -47,6 +50,7 @@ impl Default for Fake {
             fail_core: false,
             fail_nofile: false,
             buttons: Ok(1),
+            fail_launcher: None,
         }
     }
 }
@@ -110,6 +114,13 @@ impl BootOps for Fake {
     fn open_power_buttons(&mut self) -> Result<usize, i32> {
         self.calls.push(Call::OpenPowerButtons);
         self.buttons
+    }
+    fn launcher(&mut self, service: &'static Service) -> Result<(), Failure> {
+        self.calls.push(Call::Launcher(service.name.clone()));
+        match self.fail_launcher {
+            Some((name, failure)) if name == service.name => Err(failure),
+            _ => Ok(()),
+        }
     }
     fn record(&mut self, record: &Record) {
         self.calls.push(Call::Record(Box::new(*record)));
@@ -658,4 +669,83 @@ fn without_a_config_no_cgroup_is_touched() {
     };
     emergency(&mut fake);
     assert!(cgroup_calls(&fake.calls).is_empty());
+}
+
+fn launcher_records(calls: &[Call]) -> Vec<Record> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Record(r) if r.service.is_some() => Some(**r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Step 9: a launcher per service, whatever the role, each recorded, after
+/// the power button and so after everything PID 1 opens as root.
+#[test]
+fn every_service_gets_a_launcher_after_the_power_button() {
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    let one = position(&fake.calls, &Call::Launcher("one".to_owned()));
+    let two = position(&fake.calls, &Call::Launcher("two".to_owned()));
+    assert!(position(&fake.calls, &Call::OpenPowerButtons) < one);
+    assert!(position(&fake.calls, &Call::RaiseNofile(65536)) < one);
+    assert!(one < two);
+    let records = launcher_records(&fake.calls);
+    assert_eq!(records.len(), 2);
+    for (record, name) in records.iter().zip(["one", "two"]) {
+        assert_eq!(record.service, Some(name));
+        assert_eq!(record.step, Some("launcher"));
+        assert_eq!(record.result, Some("up"));
+        assert_eq!(record.error, None);
+    }
+}
+
+/// A launcher that fails is recorded with its step and errno; the others
+/// still get theirs and the machine is not an emergency.
+#[test]
+fn a_failed_launcher_is_recorded_and_boot_goes_on() {
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        fail_launcher: Some((
+            "one",
+            Failure {
+                step: "launcher: setresuid",
+                errno: 1,
+            },
+        )),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(fake.calls.contains(&Call::Launcher("two".to_owned())));
+    let records = launcher_records(&fake.calls);
+    assert_eq!(records[0].service, Some("one"));
+    assert_eq!(records[0].step, Some("launcher: setresuid"));
+    assert_eq!(records[0].result, None);
+    assert_eq!(records[0].error, Some(1));
+    assert_eq!(records[1].result, Some("up"));
+}
+
+/// No launcher in an emergency: a machine that runs nothing needs none, and
+/// none without a config.
+#[test]
+fn an_emergency_or_a_missing_config_forks_no_launcher() {
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        fail_loopback: true,
+        ..Fake::default()
+    };
+    assert!(emergency(&mut fake).is_some());
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::Launcher(_))));
+
+    let mut fake = Fake {
+        config: Err(2),
+        ..Fake::default()
+    };
+    assert!(emergency(&mut fake).is_some());
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::Launcher(_))));
 }

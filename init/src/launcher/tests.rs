@@ -268,3 +268,86 @@ fn step_names_are_distinct() {
         DROP.iter().chain(&SANDBOX).map(|s| s.name()).collect();
     assert_eq!(names.len(), DROP.len() + SANDBOX.len());
 }
+
+/// Every name a launcher can fail with has a code, so its report to PID 1
+/// never loses the step.
+#[test]
+fn every_failure_has_a_code() {
+    let steps = DROP.iter().chain(&SANDBOX).map(|s| s.name());
+    let others = [
+        "launcher: uid or gid 0",
+        "launcher: unknown capability",
+        "launcher: read back",
+        "launcher: cgroup",
+    ];
+    for name in steps.chain(others) {
+        assert!(failure_code(name).is_some(), "{name}");
+    }
+    let names: std::collections::BTreeSet<&str> = FAILURES.iter().copied().collect();
+    assert_eq!(names.len(), FAILURES.len());
+    assert_eq!(failure_code("launcher: something else"), None);
+}
+
+/// Each name `check` returns has a code, found by failing it.
+#[test]
+fn every_verify_failure_has_a_code() {
+    let ids = ids(&service("time")).unwrap();
+    let base = good(ids);
+    let states = [
+        State {
+            uid: [0; 3],
+            ..base
+        },
+        State {
+            gid: [0; 3],
+            ..base
+        },
+        State { fsuid: 0, ..base },
+        State { groups: 1, ..base },
+        State {
+            permitted: 0,
+            ..base
+        },
+        State {
+            inheritable: 0,
+            ..base
+        },
+        State {
+            effective: 1,
+            ..base
+        },
+        State { ambient: 1, ..base },
+        State {
+            bounding: 0,
+            ..base
+        },
+        State {
+            securebits: 0,
+            ..base
+        },
+        State {
+            no_new_privs: false,
+            ..base
+        },
+        State {
+            dumpable: true,
+            ..base
+        },
+    ];
+    for state in states {
+        let name = check(ids, &state).unwrap_err();
+        assert!(failure_code(name).is_some(), "{name}");
+    }
+}
+
+/// The drop alone stops at the kernel's confirmation: no sandbox step.
+#[test]
+fn the_drop_alone_runs_no_sandbox_step() {
+    let ids = ids(&service("time")).unwrap();
+    let mut fake = Fake {
+        state: Some(good(ids)),
+        ..Fake::default()
+    };
+    assert_eq!(drop_privilege(&mut fake, ids), Ok(good(ids)));
+    assert_eq!(fake.applied, DROP);
+}

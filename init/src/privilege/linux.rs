@@ -66,7 +66,9 @@ fn apply(step: Step) -> Result<(), Errno> {
     }
 }
 
-fn read_back() -> Result<State, Errno> {
+/// The calling thread's ids and capability state, as the kernel reports
+/// them. A launcher reads its own back the same way.
+pub(crate) fn read_back() -> Result<State, Errno> {
     let caps = capabilities(None)?;
     let mut bounding = 0u64;
     let mut ambient = 0u64;
@@ -98,12 +100,12 @@ fn read_back() -> Result<State, Errno> {
 
 /// Every capability number a 64-bit set can hold. The kernel answers `EINVAL`
 /// for the ones past the last it knows.
-fn every_capability() -> impl Iterator<Item = CapabilitySet> {
+pub(crate) fn every_capability() -> impl Iterator<Item = CapabilitySet> {
     (0..u64::BITS).map(|n| CapabilitySet::from_bits_retain(1 << n))
 }
 
 /// A capability the running kernel does not have is in no set.
-fn in_set(answer: Result<bool, Errno>) -> Result<bool, Errno> {
+pub(crate) fn in_set(answer: Result<bool, Errno>) -> Result<bool, Errno> {
     match answer {
         Err(Errno::INVAL) => Ok(false),
         other => other,

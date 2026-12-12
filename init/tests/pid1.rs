@@ -792,3 +792,94 @@ fn the_cgroup_tree_is_written_and_the_init_moves_into_it() {
     init.signal("USR2");
     assert!(powered_off(init.wait()));
 }
+
+/// A second service, the one that may hold `CAP_SYS_TIME`.
+const TIME_SERVICE: &str = "\n\
+    [[service]]\n\
+    name = \"time\"\n\
+    roles = [\"core\", \"storage\", \"worker\"]\n\
+    phase = 1\n\
+    kind = \"long-running\"\n\
+    exec = [\"/usr/sbin/chronyd\"]\n\
+    uid = 1002\n\
+    gid = 1002\n\
+    ambient = [\"CAP_SYS_TIME\"]\n\
+    seccomp = \"/usr/lib/ninelives/seccomp/time.bpf\"\n\
+    landlock = { read = [\"/usr\"] }\n\
+    stop_timeout_s = 5\n\
+    cgroup = { cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+    memory_max = \"64M\", io_weight = 100, pids_max = 16 }\n";
+
+/// Step 9: each service's launcher, forked as root before the drop, sits
+/// in its own `launcher/` group at its service's ids, with only that
+/// service's capabilities, -1000 for the OOM killer, not dumpable, and only
+/// its socket and its three files open. The kernel's own view.
+#[test]
+fn each_launcher_drops_to_its_services_ids_in_its_group() {
+    if !root_available() {
+        return;
+    }
+    let config = format!("{}{TIME_SERVICE}", config_with_a_service());
+    let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    init.expect(|l| l.contains(r#""machine":"up""#));
+    for name in ["one", "time"] {
+        assert!(
+            init.seen
+                .iter()
+                .any(|l| l.contains(&format!(r#""service":"{name}""#))
+                    && l.contains(r#""step":"launcher""#)
+                    && l.contains(r#""result":"up""#)),
+            "{name}: {:?}",
+            init.seen
+        );
+    }
+
+    let launchers: Vec<u32> = processes()
+        .into_iter()
+        .filter(|(_, p)| p.ppid == init.pid)
+        .map(|(pid, _)| pid)
+        .collect();
+    assert_eq!(launchers.len(), 2, "{launchers:?}");
+    for pid in launchers {
+        let status = status(pid);
+        let (name, uid, caps) = match status["Uid"].as_str() {
+            "1001\t1001\t1001\t1001" => ("one", "1001", "0000000000000000"),
+            "1002\t1002\t1002\t1002" => ("time", "1002", "0000000002000000"),
+            other => panic!("launcher {pid} at uid {other}: {status:?}"),
+        };
+        assert_eq!(status["Gid"], format!("{uid}\t{uid}\t{uid}\t{uid}"));
+        assert_eq!(status["Groups"], "", "{status:?}");
+        assert_eq!(status["CapPrm"], caps, "{status:?}");
+        assert_eq!(status["CapInh"], caps, "{status:?}");
+        assert_eq!(status["CapEff"], "0000000000000000", "{status:?}");
+        assert_eq!(status["CapAmb"], "0000000000000000", "{status:?}");
+        assert_eq!(status["CapBnd"], caps, "{status:?}");
+        assert_eq!(status["NoNewPrivs"], "1", "{status:?}");
+
+        let out = sudo(&[
+            "sh",
+            "-c",
+            "cat /proc/$1/cgroup /proc/$1/oom_score_adj && stat -c %u /proc/$1/status \
+             && ls /proc/$1/fd | wc -l",
+            "sh",
+            &pid.to_string(),
+        ]);
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].ends_with(&format!("/ninelives/system/{name}/launcher")),
+            "{text}"
+        );
+        // -1000, and the minimum that lets it write -1000 again after each
+        // start without a capability.
+        assert_eq!(lines[1], "-1000", "{text}");
+        // Not dumpable: the kernel gives its /proc entries to root.
+        assert_eq!(lines[2], "0", "{text}");
+        // The socket, /dev/null, the run/ group and oom_score_adj.
+        assert_eq!(lines[3].trim(), "4", "{text}");
+    }
+
+    init.signal("USR2");
+    assert!(powered_off(init.wait()));
+}

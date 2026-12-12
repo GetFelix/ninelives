@@ -398,6 +398,14 @@ and reads only the kernel, the read-only root and directory entries on
    which nothing holds after the drop), `/dev/watchdog` if present, and each
    `/dev/input/eventN` on the host bus that reports `KEY_POWER`.
 9. Fork the launchers ([Launchers](#launchers)), before any thread exists.
+   Each sends `up` once the kernel has confirmed its drop, or `up_failed`
+   with the step and errno, and PID 1 waits up to 5 s for it. A launcher
+   that fails, says nothing in time or sends anything else is recorded
+   with its service's name and boot goes on: it has exited or is killed,
+   so nothing runs under its service's ids, and the service has no
+   launcher when it next needs a start (see "A launcher that dies cannot
+   be replaced" below). Refusing to boot would cost every other service
+   for one; nothing is gained by it.
 10. Run phase 0: send `start` to the firewall's launcher and wait up to 30 s
     for the loader to exit 0. Anything else is `emergency`. The launcher
     runs the service's `exec` with one more argument, the scope: the role
@@ -423,7 +431,9 @@ A process that can start other processes under several uids can become any
 uid, including 0, and with uid 0 it can rewrite root-owned files. So PID 1
 never holds
 `CAP_SETUID` or `CAP_SETGID` after boot. Instead, before the drop, it forks
-one launcher per service, and each launcher:
+one launcher per service, and each launcher, once it has moved itself into
+its service's `launcher/` group so that everything it does is counted
+against that service:
 
 1. closes every fd except its end of the socketpair and its service's pipe
    write ends (`close_range`), so it holds nothing PID 1 opened for itself
@@ -481,6 +491,8 @@ only `start` has a variable part, the values:
 | launcher | `ready(generation)`, with the child's pidfd as `SCM_RIGHTS` | The child finished its setup and waits before `execve`. |
 | PID 1 | `go(generation)` | PID 1 has recorded the pid; the child may `execve`. |
 | launcher | `setup_failed(generation, step, errno)` | The child exited before `execve`, or `execve` failed. |
+| launcher | `up` | Sent once, first, at boot: the drop worked and the kernel confirmed it. |
+| launcher | `up_failed(step, errno)` | Sent instead of `up`: the step it stopped at, which PID 1 records. The launcher exits. |
 
 The launcher does not trust `start`. It was forked with the parsed config,
 so it holds its service's `join_env` list itself, refuses a `start` whose
@@ -488,7 +500,9 @@ names differ from it or come in another order, and checks each value again
 (printable ASCII, under 1 KiB). It also refuses a `start` whose generation
 is not greater than the last one it accepted, so an old `start` cannot be
 sent again. PID 1 refuses any reply that is not exactly one of the two
-layouts, an unknown step, and an errno outside 0 to 4095. `init check`
+layouts, an unknown step, and an errno outside 0 to 4095; at boot it takes
+only `up` or `up_failed`, at generation 0. A step travels as a number, and
+PID 1 records its own name for it, never text the launcher sent. `init check`
 refuses a `join_env` list whose `start`, with every value at 1 KiB, would
 not fit in one 8 KiB datagram. A compromised PID 1 can then pick only values the join could have
 written, for names the image chose, and never for a service with a

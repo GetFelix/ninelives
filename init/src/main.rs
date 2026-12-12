@@ -17,6 +17,7 @@ mod event_loop;
 mod firewall;
 mod machine;
 mod mounts;
+mod phases;
 mod power;
 mod privilege;
 mod record;

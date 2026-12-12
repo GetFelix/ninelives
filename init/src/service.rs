@@ -449,6 +449,33 @@ impl Service {
         }
     }
 
+    /// The shutdown began but this service's phase has not come yet: start
+    /// nothing more (I7), and leave a running instance running. A start
+    /// already under way finishes and is stopped with its phase.
+    pub(crate) fn hold(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        self.stopping = true;
+        match self.state {
+            State::Idle | State::Backoff { .. } => {
+                actions.push(Action::Report(Report::Stopped));
+                self.state = State::Stopped;
+            }
+            State::Draining {
+                since,
+                then: Then::Restart,
+                stuck,
+            } => {
+                self.state = State::Draining {
+                    since,
+                    then: Then::Stop,
+                    stuck,
+                };
+            }
+            _ => {}
+        }
+        actions
+    }
+
     fn on_kill(&mut self, now: Duration, actions: &mut Vec<Action>) {
         self.stopping = true;
         match self.state {

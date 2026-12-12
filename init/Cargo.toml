@@ -19,7 +19,7 @@ toml = { version = "1.2.3", default-features = false, features = ["parse", "std"
 # The init is Linux-only; the pure logic and its unit tests build anywhere.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2.191", default-features = false }
-rustix = { version = "1.1.6", default-features = false, features = ["std", "event", "fs", "mount", "process", "system", "time", "thread"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "event", "fs", "mount", "net", "process", "system", "time", "thread"] }
 
 [lints]
 workspace = true

@@ -100,6 +100,7 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | The data partition, its `syncfs` at shutdown, records on `$DATA` | [#4](https://github.com/GetFelix/ninelives/issues/4), [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Directories, the cgroup tree, host name, loopback, rlimits (steps 5 to 7) | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Launchers, services, restart, phases, the ordered shutdown of services | [#48](https://github.com/GetFelix/ninelives/issues/48) |
+| Running `init firewall load` as the phase 0 firewall service with its scope; until then nothing loads the packet filter at boot | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The watchdog, the `/dev/kmsg` reader, the request FIFO, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 
 ## `init check`
@@ -109,7 +110,8 @@ Run as anything but PID 1, the binary does one thing: `init check
 It prints every problem, one per line with where it is, and exits 0 when
 there are none, 1 when there are, and 2 on bad usage or a file it cannot
 read (missing, not a regular file). Any other arguments get the usage line
-and exit 2; the binary never mounts or reboots outside PID 1.
+and exit 2; the binary never mounts or reboots outside PID 1. The one other
+command is `init firewall`, below.
 
 ```bash
 cargo run --release -- check ../images/qemu-x86_64/init.toml   # once the image has one
@@ -147,10 +149,28 @@ What it checks, beyond the shape (unknown keys at every level, types, a
 - `[[mount]]` targets and the data mount are not at, under or above `/dev`,
   `/proc`, `/sys`, `/run`, `/usr`, `/etc` or each other, appear once, and
   mount with `nosuid` and `nodev`.
+- `connect` and `listen` ports are `tcp/N` or `udp/N`; phase 0 has none;
+  only long-running services listen, never two on one port; only the join
+  has `metadata = true`, and only with `machine.metadata` addresses, which
+  are unicast ([firewall.md](../docs/components/firewall.md#the-config)).
 
 Not yet: comparing the uids and gids with `images/users.toml`
 ([image.md](../docs/components/image.md), "Checks"), and the image job
 running the check, which waits for the image to ship an `init.toml`.
+
+## `init firewall`
+
+`init firewall print <init.toml> <scope>` checks the config as `init check`
+does and prints the packet filter for a scope (`first-boot`, `core`,
+`storage` or `worker`) as `nft list ruleset` shows it. `init firewall load`
+with the same arguments sends that ruleset to the kernel in one nfnetlink
+batch and exits 0 only when every message was acknowledged; it needs
+`CAP_NET_ADMIN`, and is what the phase 0 firewall service will run
+([firewall.md](../docs/components/firewall.md)).
+
+```bash
+cargo run -- firewall print ../images/qemu-x86_64/init.toml core   # once the image has one
+```
 
 ## Layout
 
@@ -162,12 +182,14 @@ running the check, which waits for the image to ship an `init.toml`.
 | `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table, the record encoder and sink state. Pure. |
 | `privilege` | The drop's steps, order and the state the kernel must confirm; `privilege/linux.rs` makes the calls. |
 | `boot`, `host`, `console`, `clock` | Linux only: the boot system calls, the real `Os`, the console and panic hook. |
-| `config`, `cli` | The config's parser and checks (pure), and `init check`, the only thing the binary does when it is not PID 1. |
+| `config`, `cli` | The config's parser and checks (pure), and `init check` and `init firewall`, all the binary does when it is not PID 1. |
+| `firewall` | The packet filter: which services a scope covers, the ruleset, its text and its nfnetlink batch (pure); `firewall/linux.rs` sends the batch. |
 | `sys` | Every `unsafe` in the crate: the C entry point, the signal mask, `signalfd`, the id reads and the `EVIOCGID` and `EVIOCGBIT` ioctls. |
 
 ## Dependencies
 
-- **rustix**: the system calls (mount, waitid, reboot, poll, eventfd, sync)
+- **rustix**: the system calls (mount, waitid, reboot, poll, eventfd, sync,
+  and the netlink socket the packet filter is sent on)
   without `unsafe` in this crate, as [0005](../docs/decisions/0005-rust-and-unsafe.md) asks.
 - **libc**: `sigfillset`, `pthread_sigmask`, `signalfd`, `getresuid`, `getresgid`, `setfsuid` and `setfsgid`, which rustix
   does not wrap. glibc's versions also keep the signals glibc reserves for
@@ -185,7 +207,7 @@ Both are Linux-only dependencies; the pure modules build without them.
 
 ```bash
 cargo build --release          # Linux; the binary is target/release/init
-cargo test                     # any OS: unit tests; on Linux also tests/pid1.rs
+cargo test                     # any OS: unit tests; on Linux also tests/pid1.rs and tests/firewall.rs
 cargo clippy --all-targets -- -D warnings
 cargo deny check
 python3 ../scripts/check_unsafe.py .   # unsafe only in mod sys
@@ -201,6 +223,10 @@ line, the mounts and their options, the read-only `/proc/sys`, orphan
 reaping, the exit through `reboot(2)` for each stop signal, a failed
 mount that leaves the machine `emergency` with `/proc/sys` still locked, and
 that PID 1 is uid 900 with exactly the two capabilities in `/proc/<pid>/status`.
+`tests/firewall.rs`, also through `sudo`, loads the packet filter in a
+network namespace of its own, compares it with `nft list ruleset` where
+`nft` is installed, and connects over loopback as several uids to check
+that only the listed ones get through.
 Not yet tested end to end: the panic hook firing and the signalfd and worker
 failures, which need the test image's fault hooks. Without
 passwordless sudo those tests skip; CI sets `NL_INIT_ROOT_TESTS=1` so they

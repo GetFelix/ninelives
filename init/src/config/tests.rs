@@ -5,7 +5,7 @@
 use super::*;
 
 /// A whole machine's services, every role: valid.
-const VALID: &str = r#"
+pub(crate) const VALID: &str = r#"
 version = 1
 
 [machine]
@@ -18,6 +18,7 @@ data_wait_s = 60
 hostname = "ninelives"
 watchdog_s = 60
 shutdown_budget_s = 0
+metadata = ["169.254.169.254", "fd00:ec2::254"]
 
 [[mount]]
 target = "/tmp"
@@ -54,6 +55,7 @@ seccomp = "/usr/lib/ninelives/seccomp/time.bpf"
 landlock.read = ["/etc/chrony"]
 landlock.execute = ["/usr/sbin/chronyd"]
 landlock.write = ["/var/lib/ninelives/time"]
+connect = ["udp/123"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
 quota = "16M"
@@ -67,6 +69,8 @@ first_boot = true
 exec = ["/usr/lib/ninelives/nl-join"]
 uid = 1003
 gid = 1003
+connect = ["tcp/443"]
+metadata = true
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
 landlock.write = ["/var/lib/ninelives/join", "/var/lib/ninelives/credentials", "/var/lib/ninelives/trust"]
 stop_timeout_s = 5
@@ -84,6 +88,7 @@ uid = 1105
 gid = 1105
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
 landlock.write = ["/var/lib/ninelives/credentials/felixd"]
+connect = ["tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
 
@@ -98,6 +103,7 @@ gid = 1101
 state_dir = "felix-controlplane"
 seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"
 landlock.write = ["/var/lib/ninelives/felix-controlplane"]
+listen = ["tcp/8443"]
 stop_timeout_s = 30
 cgroup = { cpu_weight = 1000, memory_min = "512M", memory_low = "512M", memory_max = "max", io_weight = 1000, pids_max = 1024 }
 quota = "8G"
@@ -113,6 +119,8 @@ gid = 1102
 state_dir = "felix-broker"
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
 landlock.write = ["/var/lib/ninelives/felix-broker"]
+listen = ["tcp/7000", "udp/7000"]
+connect = ["tcp/8443"]
 stop_timeout_s = 60
 rlimits = { nofile = 65536, memlock = 0 }
 cgroup = { cpu_weight = 1000, memory_min = "1G", memory_low = "1G", memory_max = "max", io_weight = 1000, pids_max = 4096 }
@@ -133,6 +141,7 @@ seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
 landlock.read = ["/usr/lib", "/proc", "/var/lib/ninelives/credentials/felixd"]
 landlock.execute = ["/usr/lib/felixd/felixd"]
 landlock.devices = ["/dev/null", "/dev/urandom"]
+connect = ["udp/7000", "tcp/8443"]
 stop_timeout_s = 135
 rlimits = { nofile = 65536 }
 oom_score_adj = 0
@@ -951,4 +960,124 @@ fn core_dumps_stay_off_and_memory_limits_are_ordered() {
 fn two_services_cannot_share_a_state_dir() {
     let text = with("state_dir = \"felixd\"", "state_dir = \"time\"");
     refused(&text, "`state_dir` `time` is used by another service");
+}
+
+#[test]
+fn ports_are_tcp_or_udp_with_a_plain_number() {
+    for bad in [
+        "tcp/0",
+        "tcp/65536",
+        "tcp/080",
+        "tcp/+80",
+        "tcp/ 80",
+        "sctp/80",
+        "TCP/80",
+        "tcp80",
+        "tcp/",
+    ] {
+        refused(
+            &with("connect = [\"udp/123\"]", &format!("connect = [\"{bad}\"]")),
+            "is not tcp/N or udp/N with N 1 to 65535",
+        );
+    }
+    refused(
+        &with(
+            "connect = [\"udp/123\"]",
+            "connect = [\"udp/123\", \"udp/123\"]",
+        ),
+        "`udp/123` listed twice",
+    );
+    let c = load(
+        with(
+            "connect = [\"udp/123\"]",
+            "connect = [\"udp/1\", \"tcp/65535\"]",
+        )
+        .as_bytes(),
+    )
+    .unwrap_or_else(|p| panic!("{p:#?}"));
+    let time = c.services.iter().find(|s| s.name == "time").unwrap();
+    assert_eq!(
+        time.connect,
+        [
+            Port {
+                proto: Proto::Udp,
+                number: 1
+            },
+            Port {
+                proto: Proto::Tcp,
+                number: 65535
+            }
+        ]
+    );
+}
+
+#[test]
+fn phase_0_has_no_network_rules() {
+    refused(
+        &with(
+            "run_timeout_s = 30\n",
+            "run_timeout_s = 30\nconnect = [\"tcp/443\"]\n",
+        ),
+        "a phase 0 service has no `connect`, `listen` or `metadata`",
+    );
+}
+
+#[test]
+fn only_long_running_services_listen_and_never_two_on_one_port() {
+    refused(
+        &with(
+            "connect = [\"tcp/443\"]",
+            "connect = [\"tcp/443\"]\nlisten = [\"tcp/9000\"]",
+        ),
+        "only a long-running service may `listen`",
+    );
+    refused(
+        &with("listen = [\"tcp/8443\"]", "listen = [\"tcp/7000\"]"),
+        "listens on tcp/7000 as service felix-controlplane does",
+    );
+}
+
+#[test]
+fn only_the_join_reaches_metadata_and_only_where_there_is_one() {
+    refused(
+        &with(
+            "connect = [\"udp/123\"]",
+            "connect = [\"udp/123\"]\nmetadata = true",
+        ),
+        "only the `first_boot` service (the join) may reach `metadata`",
+    );
+    refused(
+        &with("metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]\n", ""),
+        "`metadata` is true but `machine.metadata` lists no address",
+    );
+}
+
+#[test]
+fn metadata_addresses_are_unicast_and_listed_once() {
+    let line = "metadata = [\"169.254.169.254\", \"fd00:ec2::254\"]";
+    for bad in [
+        "127.0.0.1",
+        "0.0.0.0",
+        "::1",
+        "::",
+        "224.0.0.1",
+        "ff02::1",
+        "::ffff:169.254.169.254",
+    ] {
+        refused(
+            &with(line, &format!("metadata = [\"{bad}\"]")),
+            &format!("`{bad}` is not a unicast address on the network"),
+        );
+    }
+    refused(
+        &with(
+            line,
+            "metadata = [\"169.254.169.254\", \"169.254.169.254\"]",
+        ),
+        "listed twice",
+    );
+    refused(
+        &with(line, "metadata = [\"metadata.google.internal\"]"),
+        "is not an IPv4 or IPv6 address",
+    );
 }

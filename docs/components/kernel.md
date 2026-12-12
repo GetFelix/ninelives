@@ -437,9 +437,9 @@ exits, and the DHCP client (S6). The DHCP client's seccomp filter refuses
 `socket(AF_NETLINK, *, NETLINK_NETFILTER)` by matching the first and third
 arguments. The kernel has no way to freeze a ruleset, so this is the whole
 guarantee: after the loader exits, no process holds both `CAP_NET_ADMIN`
-and a filter that lets it open that family. Whether the loader is PID 1
-before the drop or the phase-0 service is the network design's call; the
-kernel side is the same.
+and a filter that lets it open that family. The loader is the phase-0
+firewall service, which runs the init binary's `init firewall load`
+([firewall.md](firewall.md)); PID 1 itself never opens the family.
 
 **Traffic control is compiled out.** `CONFIG_NET_SCHED=n`. That removes
 the tc netlink interface entirely (`sch_api`, `cls_api`, `act_api` are not

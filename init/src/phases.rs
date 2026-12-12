@@ -3,6 +3,10 @@
 //! when, and the kill at a phase's latest time under a platform budget (I8).
 //! Each service's own life is `service::Service`; this only orders them.
 //!
+//! On first boot it also holds back every phase above the join's until the
+//! role the join wrote has been read, and then drops the role-gated services
+//! that are not for it (I24).
+//!
 //! Pure, like `machine`, which owns one per boot. Until the boot reads the
 //! services from `init.toml` (the rest of #48) it is always empty.
 
@@ -10,7 +14,7 @@
 
 use std::time::Duration;
 
-use crate::config::Kind;
+use crate::config::{self, ALL_ROLES, Kind};
 use crate::service::{self, Service, latest_starts};
 
 /// One service that runs on this machine, this boot. The machine picks
@@ -24,12 +28,38 @@ pub(crate) struct Spec {
     pub(crate) kind: Kind,
     pub(crate) stop_timeout_s: u32,
     pub(crate) run_timeout_s: Option<u32>,
+    /// The roles it runs on, as `init.toml` gives them.
+    pub(crate) roles: &'static [config::Role],
+}
+
+impl Spec {
+    /// Whether it runs on fewer than every role, so needs the role.
+    pub(crate) fn role_gated(&self) -> bool {
+        ALL_ROLES.iter().any(|r| !self.roles.contains(r))
+    }
+}
+
+/// Where the machine's role stands for this boot's services.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// Nothing waits on it: it was read before phase 0, or no service needs
+    /// it. The specs are already the ones for this machine.
+    Settled,
+    /// First boot: the join, in this phase, writes the role. No phase above
+    /// it starts until the role has been read and every role-gated service
+    /// not for it dropped.
+    AfterJoin(u8),
+    /// It was needed and missing or invalid, for this reason. The specs hold
+    /// no role-gated service; the reason is reported when the phases start.
+    Missing(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     /// An event for the service at this index of the specs.
     Service(usize, service::Event),
+    /// The role, read after the join exited 0, or why it could not be.
+    Role(Result<config::Role, &'static str>),
     /// The ordered shutdown begins.
     Stop,
     /// The loop woke up; deadlines are checked against the time.
@@ -42,6 +72,11 @@ pub(crate) enum Action {
     Service(usize, service::Action),
     /// Every service is down after a stop: the final steps may begin.
     AllDown,
+    /// The join's phase is done: read `$DATA/join/role` and answer with
+    /// `Event::Role`.
+    ReadRole,
+    /// No role-gated service runs this boot, for this reason.
+    NoRole(&'static str),
 }
 
 #[derive(Debug)]
@@ -59,6 +94,11 @@ pub(crate) struct Phases {
     specs: Vec<Spec>,
     services: Vec<Service>,
     budget_s: u32,
+    role: Role,
+    /// Whether `ReadRole` has been sent.
+    asked_role: bool,
+    /// Services left out once the role was known; they never start.
+    dropped: Vec<bool>,
     /// The highest phase whose services have been started.
     started: Option<u8>,
     shutdown: Option<Shutdown>,
@@ -71,18 +111,32 @@ impl Phases {
             .iter()
             .map(|s| Service::new(s.kind, s.stop_timeout_s, s.run_timeout_s))
             .collect();
+        let dropped = vec![false; specs.len()];
         Phases {
             specs,
             services,
             budget_s,
+            role: Role::Settled,
+            asked_role: false,
+            dropped,
             started: None,
             shutdown: None,
         }
     }
 
+    /// The same phases with the role where it stands at boot.
+    pub(crate) fn with_role(mut self, role: Role) -> Phases {
+        self.role = role;
+        self
+    }
+
     /// Start the lowest phase, and any after it that it already lets start.
     pub(crate) fn start(&mut self, now: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
+        if let Role::Missing(why) = self.role {
+            actions.push(Action::NoRole(why));
+            self.role = Role::Settled;
+        }
         self.advance(now, &mut actions);
         actions
     }
@@ -91,6 +145,7 @@ impl Phases {
         let mut actions = Vec::new();
         match event {
             Event::Service(index, event) => self.send(index, now, event, &mut actions),
+            Event::Role(role) => self.settle_role(role, &mut actions),
             Event::Stop => self.begin_stop(now, &mut actions),
             Event::Tick => {
                 for index in 0..self.services.len() {
@@ -106,12 +161,12 @@ impl Phases {
         actions
     }
 
-    /// When the loop must wake up even if nothing happens.
     /// The name of the service at this index of the specs.
     pub(crate) fn name(&self, index: usize) -> &'static str {
         self.specs.get(index).map_or("?", |s| s.name)
     }
 
+    /// When the loop must wake up even if nothing happens.
     pub(crate) fn next_deadline(&self) -> Option<Duration> {
         let services = self.services.iter().filter_map(Service::next_deadline);
         let latest = self
@@ -136,11 +191,32 @@ impl Phases {
         }
     }
 
+    /// Drop every role-gated service that is not for this role, or all of
+    /// them when there is none. Only an answer to `ReadRole` counts.
+    fn settle_role(&mut self, role: Result<config::Role, &'static str>, actions: &mut Vec<Action>) {
+        if !matches!(self.role, Role::AfterJoin(_)) || !self.asked_role {
+            return;
+        }
+        for (spec, dropped) in self.specs.iter().zip(self.dropped.iter_mut()) {
+            if spec.role_gated() {
+                *dropped = match role {
+                    Ok(r) => !spec.roles.contains(&r),
+                    Err(_) => true,
+                };
+            }
+        }
+        if let Err(why) = role {
+            actions.push(Action::NoRole(why));
+        }
+        self.role = Role::Settled;
+    }
+
     fn indices_in(&self, phase: u8) -> Vec<usize> {
         self.specs
             .iter()
+            .zip(&self.dropped)
             .enumerate()
-            .filter(|(_, s)| s.phase == phase)
+            .filter(|(_, (s, dropped))| s.phase == phase && !**dropped)
             .map(|(i, _)| i)
             .collect()
     }
@@ -149,7 +225,9 @@ impl Phases {
     fn next_phase(&self, after: Option<u8>) -> Option<u8> {
         self.specs
             .iter()
-            .map(|s| s.phase)
+            .zip(&self.dropped)
+            .filter(|(_, dropped)| !**dropped)
+            .map(|(s, _)| s.phase)
             .filter(|p| after.is_none_or(|a| *p > a))
             .min()
     }
@@ -170,6 +248,15 @@ impl Phases {
             let Some(next) = self.next_phase(self.started) else {
                 return;
             };
+            if let Role::AfterJoin(join) = self.role
+                && next > join
+            {
+                if !self.asked_role {
+                    self.asked_role = true;
+                    actions.push(Action::ReadRole);
+                }
+                return;
+            }
             self.started = Some(next);
             for index in self.indices_in(next) {
                 if let Some(service) = self.services.get_mut(index) {

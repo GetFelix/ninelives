@@ -10,6 +10,7 @@
 
 use std::time::Duration;
 
+use crate::config;
 use crate::phases::{self, Phases};
 use crate::record::{MachineState, Record};
 use crate::service::{self, End, Exit, Report, Why};
@@ -76,6 +77,11 @@ pub(crate) enum Event {
     /// Nothing sends one until the launchers exist (#48).
     #[cfg_attr(not(test), allow(dead_code))]
     Service(usize, service::Event),
+    /// The worker read `$DATA/join/role` after the join exited 0: the role,
+    /// or why there is none. Nothing reads it until the data partition is
+    /// mounted (#48).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Role(Result<config::Role, &'static str>),
     /// The loop woke up; deadlines are checked against the time.
     Tick,
 }
@@ -92,6 +98,9 @@ pub(crate) enum Action {
     /// a message to its launcher, a signal or a `cgroup.kill` write. Its
     /// state changes come as records.
     Service(usize, service::Action),
+    /// Hand the read of `$DATA/join/role` to the worker thread, which
+    /// reports `Event::Role`.
+    ReadRole,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +237,12 @@ impl Machine {
                     self.services_did(done, now, &mut actions);
                 }
             }
+            Event::Role(role) => {
+                if let Phase::Up | Phase::Stopping { .. } = self.phase {
+                    let done = self.services.handle(now, phases::Event::Role(role));
+                    self.services_did(done, now, &mut actions);
+                }
+            }
             Event::Tick => self.on_tick(now, &mut actions),
         }
         actions
@@ -356,17 +371,32 @@ impl Machine {
                 phases::Action::Service(index, service::Action::Report(report)) => {
                     let name = self.services.name(index);
                     actions.push(Action::Record(service_record(self.state(), name, report)));
-                    let lost = matches!(report, Report::Failed(_) | Report::LauncherLost);
-                    if lost && !self.degraded && self.phase == Phase::Up {
-                        self.degraded = true;
-                        actions.push(Action::Record(Record::new(MachineState::Degraded)));
+                    if matches!(report, Report::Failed(_) | Report::LauncherLost) {
+                        self.degrade(actions);
                     }
                 }
+                phases::Action::NoRole(why) => {
+                    actions.push(Action::Record(Record {
+                        step: Some("role"),
+                        result: Some(why),
+                        ..Record::new(self.state())
+                    }));
+                    self.degrade(actions);
+                }
+                phases::Action::ReadRole => actions.push(Action::ReadRole),
                 phases::Action::Service(index, action) => {
                     actions.push(Action::Service(index, action));
                 }
                 phases::Action::AllDown => self.final_steps(now, actions),
             }
+        }
+    }
+
+    /// Some service will not run this boot; the rest run on.
+    fn degrade(&mut self, actions: &mut Vec<Action>) {
+        if !self.degraded && self.phase == Phase::Up {
+            self.degraded = true;
+            actions.push(Action::Record(Record::new(MachineState::Degraded)));
         }
     }
 

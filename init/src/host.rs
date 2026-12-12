@@ -278,4 +278,12 @@ impl Os for LinuxOs {
         // init.toml and forks their launchers, the next part of #48. Until
         // then no action can name one.
     }
+
+    fn read_role(&mut self) -> Result<(), &'static str> {
+        // Only the join's exit asks for this, and no join runs until the
+        // boot reads init.toml (#48). The role lives on the data partition,
+        // which nothing mounts yet, so there is none to read: no role-gated
+        // service starts (I24).
+        Err("no data partition")
+    }
 }

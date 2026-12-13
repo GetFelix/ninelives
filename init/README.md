@@ -152,7 +152,14 @@ and the kernel starts it with `init=`. In order:
    confirm powers the machine off: nothing runs with a root PID 1. The drop
    happens in `emergency` too.
 8. Opens a signalfd, starts the worker thread (after the drop, so it
-   inherits it), writes the ready line and enters the event loop.
+   inherits it), then loads its own seccomp filter on both threads at once
+   (`own_filter.rs`, the drop's last step): an allow-list of the calls the
+   loop and the worker make, with `kill` limited to `SIGKILL`,
+   `pidfd_send_signal` to `SIGTERM`, `reboot` to restart and power off,
+   `prctl` to naming the thread and no executable mapping, and everything
+   else denied with `EKEYREJECTED`. It records `"step":"drop: seccomp","result":"loaded"`,
+   or powers off if the load fails. Then it writes the ready line and enters
+   the event loop.
 
 The loop reaps every exited child on `SIGCHLD` (I2), records and ignores
 signals it has no use for, and on a stop request runs the final steps of
@@ -207,7 +214,6 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 
 | Part of init.md | Where |
 |---|---|
-| PID 1's own seccomp filter (the last step of the drop) | [#68](https://github.com/GetFelix/ninelives/issues/68) follow-up |
 | Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The messages between PID 1 and a launcher, and both sides' checks on them, are in `launch.rs`, tested. The boot forks every launcher and each drops to its service's ids (step 6 above), builds and enters its own sandbox, and serves starts (`start.rs`). PID 1 runs phase 0 before the drop, giving the firewall its scope, and reads `$DATA/join/role` and `$DATA/join/env` and checks the env against the config, so a refused env leaves out every service that needs it and records the machine `degraded` (I12); it gives the machine this boot's services, sends each `start` and checks each `ready` (`link.rs`, `host/services.rs`). Each service's stdout and stderr reach PID 1 through one pipe, which it keeps reading; the worker thread writes it to `$DATA/init/output/<service>`, two files of 16 MiB rotated (`output.rs`). Every record also waits in a ring of 1024 until the worker writes it to `$DATA/init/records.jsonl`, two files of 4 MiB rotated (`record/journal.rs`). At shutdown the machine records whether every service exited on its own, the worker appends the `sync` `done` line after the sync and syncs it, and the next boot reads the end of the file and records `previous shutdown` as `clean`, `forced`, `unknown` or `none` (`record/previous.rs`). From step 8 on, PID 1 pets `/dev/watchdog` at a third of its timeout, from its boot waits and every round of the loop, up to `reboot(2)`; only the machine's own PID 1 opens it, never PID 1 of a namespace (`watchdog.rs`). The loop also reads `/dev/kmsg`, opened as root in step 8, into `$DATA/init/output/kernel` like a service's output. At shutdown, once every phase has stopped, PID 1 kills every service group the config names, launchers and orphans included, and records any group it could not kill (`group kill`); then the worker closes its files on `$DATA`, runs `syncfs` on the fd from step 4 and then `sync()`, and writes the `sync` `done` line only when `syncfs` returned 0, so a write-back error makes the next boot read `forced` ([#4](https://github.com/GetFelix/ninelives/issues/4)). After every iteration of the loop that changed the machine's state, a service's state or the longest iteration, PID 1 replaces `/run/ninelives/init/state.json` with write-and-rename (`state.rs`) | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 
 ## `init check`

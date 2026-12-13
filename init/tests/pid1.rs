@@ -795,6 +795,30 @@ fn pid1_drops_root_and_keeps_two_capabilities() {
     assert!(drop.contains(r#""securebits":207"#), "{drop}");
     assert!(drop.contains(r#""dumpable":0"#), "{drop}");
 
+    // Step 6: every thread of PID 1, the loop's and the worker's, is held
+    // to its one filter, loaded once the worker ran.
+    assert!(
+        init.seen
+            .iter()
+            .any(|l| l.contains(r#""step":"drop: seccomp","result":"loaded""#)),
+        "{:?}",
+        init.seen
+    );
+    let out = sudo(&[
+        "sh",
+        "-c",
+        &format!("grep -h '^Seccomp' /proc/{}/task/*/status", init.pid),
+    ]);
+    let lines = String::from_utf8_lossy(&out.stdout).into_owned();
+    let modes = lines.lines().filter(|l| l.starts_with("Seccomp:")).count();
+    assert!(modes >= 2, "{lines}");
+    assert!(
+        lines
+            .lines()
+            .all(|l| l == "Seccomp:\t2" || l == "Seccomp_filters:\t1"),
+        "{lines}"
+    );
+
     // The drop leaves a PID 1 that can still reboot: reboot(2) needs the
     // capability it raises for the call.
     init.signal("USR2");

@@ -951,7 +951,28 @@ with the ids, the five capability sets as hex (as `/proc/<pid>/status` prints
 them), the securebits and `no_new_privs`, so a test can read them off the
 console without a shell in the image. `/proc/<pid>/status` has no securebits
 field, so this record is also the only place they show without a fault hook.
-Steps 1 to 5 are implemented; step 6, PID 1's seccomp filter, is not yet.
+
+Decided with step 6 ([#68](https://github.com/GetFelix/ninelives/issues/68)):
+the filter is loaded once the loop's worker thread runs, with
+`SECCOMP_FILTER_FLAG_TSYNC`, so one load holds both threads to it. Between
+the drop and the load PID 1 runs only the rest of boot, as its own uid with
+`no_new_privs` and nothing effective. No thread can be made after the load,
+since `clone` and `clone3` are denied and seccomp cannot read `clone3`'s
+flags: a worker that died stays gone, and what it would have written is
+recorded as lost, as when it never started. The list comes from an audit of
+every call the loop and the worker make, in the code and in Rust's std and
+glibc beneath it, on x86_64 and aarch64; `own_filter.rs` holds it, with
+the reason for each. Where an argument is a plain number that says what a
+call does, the filter checks it too: `kill` only sends `SIGKILL`,
+`pidfd_send_signal` only `SIGTERM`, `reboot` only restarts or powers off
+(never halt, `kexec` or ctrl-alt-del), `prctl` only names a thread,
+`fcntl` only asks `F_GETFD` (Rust's debug builds ask it when an fd is
+dropped), `tgkill` only sends the abort's `SIGABRT`, and `mmap` and
+`mprotect` never make memory executable. There is no `ioctl` at all: the
+watchdog is petted with `write`, and every other `ioctl` is in boot. Another
+architecture, and on x86_64 every x32 number, is denied outright. The load
+writes `"step":"drop: seccomp","result":"loaded"`; a failed load is that
+step with its errno, and the machine powers off.
 
 Before `reboot(2)` PID 1 raises `CAP_SYS_BOOT` to effective with `capset`,
 and lowers it again if the call returns. If it cannot be lowered, PID 1

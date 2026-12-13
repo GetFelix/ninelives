@@ -30,8 +30,8 @@ pub(crate) trait Os {
     /// start with no launcher to send it to, or events held for a start
     /// that the action killed.
     fn service(&mut self, index: usize, action: service::Action) -> Vec<service::Event>;
-    /// Hands the read of `$DATA/join/role` to the worker thread, which
-    /// reports `Event::Role`. An error means it cannot be read at all, and
+    /// Hands the read of `$DATA/join/role` and `$DATA/join/env` to the
+    /// worker thread, which reports `Event::Env` and then `Event::Role`. An error means it cannot be read at all, and
     /// says why.
     fn read_role(&mut self) -> Result<(), &'static str>;
 }
@@ -87,7 +87,11 @@ fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: 
                 }
                 None
             }
-            Action::ReadRole => os.read_role().err().map(|why| Event::Role(Err(why))),
+            Action::ReadRole => os.read_role().err().map(|why| {
+                // Neither file can be read: no service waits on either.
+                queue.extend(machine.handle(now, Event::Env(Err(why))));
+                Event::Role(Err(why))
+            }),
         };
         if let Some(event) = follow_up {
             queue.extend(machine.handle(now, event));

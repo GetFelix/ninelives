@@ -418,6 +418,7 @@ mod with_services {
             stop_timeout_s,
             run_timeout_s: None,
             roles: &crate::config::ALL_ROLES,
+            join_env: false,
         }
     }
 
@@ -446,6 +447,11 @@ mod with_services {
 
     /// First boot: the join in phase 0, a core-only service in phase 1.
     fn first_boot() -> Machine {
+        first_boot_with(false)
+    }
+
+    /// The same, with the phase 1 service taking values from the join.
+    fn first_boot_with(join_env: bool) -> Machine {
         let specs = vec![
             Spec {
                 name: "join",
@@ -454,6 +460,7 @@ mod with_services {
                 stop_timeout_s: 5,
                 run_timeout_s: Some(300),
                 roles: &crate::config::ALL_ROLES,
+                join_env: false,
             },
             Spec {
                 name: "felix-controlplane",
@@ -462,6 +469,7 @@ mod with_services {
                 stop_timeout_s: 30,
                 run_timeout_s: None,
                 roles: &[crate::config::Role::Core],
+                join_env,
             },
         ];
         let phases = Phases::new(specs, 0).with_role(phases::Role::AfterJoin(0));
@@ -498,6 +506,34 @@ mod with_services {
             ]
         );
         assert_eq!(m.state(), MachineState::Degraded);
+    }
+
+    #[test]
+    fn an_env_that_cannot_be_used_is_recorded_and_degrades_the_machine() {
+        let mut m = first_boot_with(true);
+        let mut actions = m.handle(secs(1), Event::Env(Err("join env too large")));
+        actions.extend(m.handle(secs(1), Event::Role(Ok(crate::config::Role::Core))));
+        assert!(!actions.contains(&Action::Service(1, service::Action::Start)));
+        assert_eq!(
+            records(&actions),
+            [
+                Record {
+                    step: Some("join env"),
+                    result: Some("join env too large"),
+                    ..Record::new(MachineState::Up)
+                },
+                Record::new(MachineState::Degraded),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_good_env_starts_the_service_that_needs_it() {
+        let mut m = first_boot_with(true);
+        assert!(m.handle(secs(1), Event::Env(Ok(()))).is_empty());
+        let actions = m.handle(secs(1), Event::Role(Ok(crate::config::Role::Core)));
+        assert!(actions.contains(&Action::Service(1, service::Action::Start)));
+        assert_eq!(m.state(), MachineState::Up);
     }
 
     #[test]

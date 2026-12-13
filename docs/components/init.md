@@ -635,9 +635,26 @@ once, because an empty group sends no notification. PID 1 reaps with
 PID 1's own process group would never see it. On this boot PID 1 runs the
 services `select` picks for the role in `$DATA/join/role`, read after the
 drop beneath `$DATA` without following links; without the data partition
-only `time` and `network`; and a service with a `join_env` list is held
-back with a record until PID 1 reads `$DATA/join/env`. The launchers of
-services that do not run this boot are closed and exit.
+only `time` and `network`. The launchers of services that do not run this
+boot are closed and exit.
+
+Decided in the fifth slice of step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+`$DATA/join/env`. PID 1 reads it with the role, from the same place and
+with the same opening rules: on a boot after the join, in the boot after
+the drop, before the loop runs; on first boot, on the worker thread once
+the join has exited 0, and the machine hears the env before the role. The
+file is `NAME=value` lines, each ending in a newline, at most 4 KiB. It is
+refused whole when a line is not `NAME=value`, a name is in no service's
+`join_env`, is one glibc trusts (`LD_*`, `GLIBC_TUNABLES`) or comes twice,
+a value is not printable ASCII under 1 KiB, or a service that runs on this
+role lists a name the file does not give; a name only another role's
+service lists may be there, unused. A missing file is refused the same way
+when any service of this role needs a value. When the file is refused,
+every service with a `join_env` list is left out of this boot, with a
+`join env` record naming the reason, and the machine is `degraded`; the
+other services run. The values stay in PID 1's memory and go only into each
+service's `start`, in its `join_env` order; a unit without every value it
+needs never sends a `start` and treats its launcher as lost.
 
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)

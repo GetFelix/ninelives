@@ -5,7 +5,9 @@
 //!
 //! On first boot it also holds back every phase above the join's until the
 //! role the join wrote has been read, and then drops the role-gated services
-//! that are not for it (I24).
+//! that are not for it (I24). A service with a `join_env` list starts only
+//! once `$DATA/join/env` has been read and checked; when it cannot be, every
+//! such service is dropped (I12).
 //!
 //! Pure, like `machine`, which owns one per boot; `select` picks the
 //! services from `init.toml`.
@@ -28,6 +30,8 @@ pub(crate) struct Spec {
     pub(crate) run_timeout_s: Option<u32>,
     /// The roles it runs on, as `init.toml` gives them.
     pub(crate) roles: &'static [config::Role],
+    /// It takes values from `$DATA/join/env`.
+    pub(crate) join_env: bool,
 }
 
 impl Spec {
@@ -58,6 +62,9 @@ pub(crate) enum Event {
     Service(usize, service::Event),
     /// The role, read after the join exited 0, or why it could not be.
     Role(Result<config::Role, &'static str>),
+    /// `$DATA/join/env`, read and checked with the role, or why it could not
+    /// be. It comes before `Role`.
+    Env(Result<(), &'static str>),
     /// The ordered shutdown begins.
     Stop,
     /// The loop woke up; deadlines are checked against the time.
@@ -75,6 +82,8 @@ pub(crate) enum Action {
     ReadRole,
     /// No role-gated service runs this boot, for this reason.
     NoRole(&'static str),
+    /// No service with a `join_env` list runs this boot, for this reason.
+    NoEnv(&'static str),
 }
 
 #[derive(Debug)]
@@ -95,6 +104,9 @@ pub(crate) struct Phases {
     role: Role,
     /// Whether `ReadRole` has been sent.
     asked_role: bool,
+    /// Why `$DATA/join/env` could not be used, found before the phases
+    /// start; reported when they do.
+    no_env: Option<&'static str>,
     /// Services left out once the role was known; they never start.
     dropped: Vec<bool>,
     /// The highest phase whose services have been started.
@@ -116,6 +128,7 @@ impl Phases {
             budget_s,
             role: Role::Settled,
             asked_role: false,
+            no_env: None,
             dropped,
             started: None,
             shutdown: None,
@@ -128,9 +141,19 @@ impl Phases {
         self
     }
 
+    /// The same phases with `$DATA/join/env` as it was read at boot: an
+    /// error drops every service with a `join_env` list when they start.
+    pub(crate) fn with_env(mut self, env: Result<(), &'static str>) -> Phases {
+        self.no_env = env.err();
+        self
+    }
+
     /// Start the lowest phase, and any after it that it already lets start.
     pub(crate) fn start(&mut self, now: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
+        if let Some(why) = self.no_env.take() {
+            self.drop_join_env(why, &mut actions);
+        }
         if let Role::Missing(why) = self.role {
             actions.push(Action::NoRole(why));
             self.role = Role::Settled;
@@ -144,6 +167,13 @@ impl Phases {
         match event {
             Event::Service(index, event) => self.send(index, now, event, &mut actions),
             Event::Role(role) => self.settle_role(role, &mut actions),
+            Event::Env(Err(why)) => {
+                // Only the read the role's answer comes with counts.
+                if matches!(self.role, Role::AfterJoin(_)) && self.asked_role {
+                    self.drop_join_env(why, &mut actions);
+                }
+            }
+            Event::Env(Ok(())) => {}
             Event::Stop => self.begin_stop(now, &mut actions),
             Event::Tick => {
                 for index in 0..self.services.len() {
@@ -195,18 +225,33 @@ impl Phases {
         if !matches!(self.role, Role::AfterJoin(_)) || !self.asked_role {
             return;
         }
+        // Only ever adds to what is dropped: the env, read first, may have
+        // dropped a service this role would run.
         for (spec, dropped) in self.specs.iter().zip(self.dropped.iter_mut()) {
-            if spec.role_gated() {
-                *dropped = match role {
-                    Ok(r) => !spec.roles.contains(&r),
-                    Err(_) => true,
-                };
+            if spec.role_gated() && !role.is_ok_and(|r| spec.roles.contains(&r)) {
+                *dropped = true;
             }
         }
         if let Err(why) = role {
             actions.push(Action::NoRole(why));
         }
         self.role = Role::Settled;
+    }
+
+    /// Drop every service with a `join_env` list, for this reason. None of
+    /// them has started: each is after the join, or the phases have not
+    /// begun.
+    fn drop_join_env(&mut self, why: &'static str, actions: &mut Vec<Action>) {
+        let mut any = false;
+        for (spec, dropped) in self.specs.iter().zip(self.dropped.iter_mut()) {
+            if spec.join_env && !*dropped {
+                *dropped = true;
+                any = true;
+            }
+        }
+        if any {
+            actions.push(Action::NoEnv(why));
+        }
     }
 
     fn indices_in(&self, phase: u8) -> Vec<usize> {

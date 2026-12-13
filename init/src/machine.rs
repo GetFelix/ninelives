@@ -85,6 +85,9 @@ pub(crate) enum Event {
     /// The worker read `$DATA/join/role` after the join exited 0: the role,
     /// or why there is none.
     Role(Result<config::Role, &'static str>),
+    /// The worker read `$DATA/join/env` with the role: whether its values
+    /// can be used. It comes before `Role`.
+    Env(Result<(), &'static str>),
     /// The loop woke up; deadlines are checked against the time.
     Tick,
 }
@@ -269,6 +272,12 @@ impl Machine {
                     self.services_did(done, now, &mut actions);
                 }
             }
+            Event::Env(env) => {
+                if let Phase::Up | Phase::Stopping { .. } = self.phase {
+                    let done = self.services.handle(now, phases::Event::Env(env));
+                    self.services_did(done, now, &mut actions);
+                }
+            }
             Event::Tick => self.on_tick(now, &mut actions),
         }
         actions
@@ -404,6 +413,14 @@ impl Machine {
                 phases::Action::NoRole(why) => {
                     actions.push(Action::Record(Record {
                         step: Some("role"),
+                        result: Some(why),
+                        ..Record::new(self.state())
+                    }));
+                    self.degrade(actions);
+                }
+                phases::Action::NoEnv(why) => {
+                    actions.push(Action::Record(Record {
+                        step: Some("join env"),
                         result: Some(why),
                         ..Record::new(self.state())
                     }));

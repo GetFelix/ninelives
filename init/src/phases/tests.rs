@@ -21,6 +21,7 @@ fn long(phase: u8, stop_timeout_s: u32) -> Spec {
         stop_timeout_s,
         run_timeout_s: None,
         roles: &ALL_ROLES,
+        join_env: false,
     }
 }
 
@@ -32,6 +33,7 @@ fn once(phase: u8) -> Spec {
         stop_timeout_s: 5,
         run_timeout_s: Some(300),
         roles: &ALL_ROLES,
+        join_env: false,
     }
 }
 
@@ -306,6 +308,11 @@ fn first_boot() -> Phases {
 /// actions.
 fn through_the_join(p: &mut Phases) -> Vec<Action> {
     assert_eq!(started(&p.start(T0)), [0]);
+    through_the_rest_of_the_join(p)
+}
+
+/// The same, after `start`.
+fn through_the_rest_of_the_join(p: &mut Phases) -> Vec<Action> {
     assert_eq!(started(&ready(p, T0, 0)), [1]);
     ready(p, T0, 1);
     exits(p, T0, 1, 0)
@@ -355,6 +362,62 @@ fn no_role_after_the_join_starts_no_role_gated_service() {
     assert!(actions.contains(&Action::NoRole("unknown role")));
     assert_eq!(started(&actions), [2]);
     assert_eq!(started(&ready(&mut p, secs(1), 2)), [5]);
+}
+
+#[test]
+fn an_env_that_cannot_be_used_drops_only_the_services_that_need_it() {
+    let mut p = first_boot();
+    through_the_join(&mut p);
+    let actions = p.handle(secs(1), Event::Env(Err("join env too large")));
+    assert_eq!(actions, [Action::NoEnv("join env too large")]);
+    let actions = p.handle(secs(1), Event::Role(Ok(config::Role::Worker)));
+    assert_eq!(started(&actions), [2]);
+    // felixd, phase 5, needed the env; nothing is left to start.
+    assert!(started(&ready(&mut p, secs(1), 2)).is_empty());
+}
+
+#[test]
+fn a_good_env_changes_nothing() {
+    let mut p = first_boot();
+    through_the_join(&mut p);
+    assert!(p.handle(secs(1), Event::Env(Ok(()))).is_empty());
+    p.handle(secs(1), Event::Role(Ok(config::Role::Worker)));
+    assert_eq!(started(&ready(&mut p, secs(1), 2)), [5]);
+}
+
+#[test]
+fn an_env_nobody_asked_for_is_ignored() {
+    let mut p = first_boot();
+    p.start(T0);
+    assert!(
+        p.handle(secs(1), Event::Env(Err("join env too large")))
+            .is_empty()
+    );
+    through_the_rest_of_the_join(&mut p);
+    p.handle(secs(1), Event::Role(Ok(config::Role::Worker)));
+    assert_eq!(started(&ready(&mut p, secs(1), 2)), [5]);
+}
+
+#[test]
+fn an_env_that_failed_at_boot_is_reported_when_the_phases_start() {
+    let config: &'static _ = Box::leak(Box::new(
+        crate::config::load(VALID.as_bytes()).expect("VALID loads"),
+    ));
+    let (specs, role) = crate::select::services(config, RoleFile::Read(Ok(config::Role::Worker)));
+    let felixd = specs
+        .iter()
+        .position(|s| s.name == "felixd")
+        .expect("felixd");
+    let mut p = Phases::new(specs, 0)
+        .with_role(role)
+        .with_env(Err("join env unreadable"));
+    let actions = p.start(T0);
+    assert_eq!(actions.first(), Some(&Action::NoEnv("join env unreadable")));
+    let mut seen = started(&actions);
+    for index in 0..felixd {
+        seen.extend(started(&ready(&mut p, T0, index)));
+    }
+    assert!(!seen.contains(&felixd));
 }
 
 #[test]

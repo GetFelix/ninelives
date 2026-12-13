@@ -29,7 +29,7 @@ use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
 use crate::record::{self, MachineState, Record};
 use crate::runtime;
-use crate::select::RoleFile;
+use crate::select::{JoinEnv, RoleFile};
 use crate::sys::{self, Forked};
 
 pub(crate) struct Booted {
@@ -49,6 +49,9 @@ pub(crate) struct Booted {
     pub(crate) config: Option<&'static Config>,
     /// `$DATA/join/role`, read after the drop, or `None` without `$DATA`.
     pub(crate) role: Option<RoleFile>,
+    /// `$DATA/join/env`, read with the role on a boot after the join, or
+    /// `None` on a first boot or without `$DATA`.
+    pub(crate) env: Option<Result<JoinEnv, &'static str>>,
     pub(crate) outcome: BootOutcome,
 }
 
@@ -104,6 +107,14 @@ pub(crate) fn run() -> Booted {
     // readable by the init's group, and a link there must not reach
     // anything root could read.
     let role = ops.data.as_ref().map(data::linux::read_role);
+    // On a first boot the join has not written it yet; it is read with the
+    // role once the join exits 0.
+    let env = match (&ops.data, role, planned.config) {
+        (Some(data), Some(RoleFile::Read(role)), Some(config)) => {
+            Some(data::linux::read_env(data, config, role.ok()))
+        }
+        _ => None,
+    };
     Booted {
         console: ops.console,
         signals,
@@ -113,6 +124,7 @@ pub(crate) fn run() -> Booted {
         launchers: ops.launchers,
         config: planned.config,
         role,
+        env,
         outcome,
     }
 }

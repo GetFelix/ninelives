@@ -23,7 +23,7 @@ use crate::machine::{Event, StopKind};
 use crate::output::{self, Chunk, files::Files};
 use crate::privilege::{self, linux::Raised};
 use crate::record::journal::{self, Batch};
-use crate::record::{MachineState, Record};
+use crate::record::{Header, MachineState, Record, encode_json, previous};
 use crate::request;
 use crate::select::{JoinEnv, RoleFile};
 use crate::service;
@@ -76,10 +76,20 @@ struct Worker {
 }
 
 enum Job {
-    Sync,
+    /// The shutdown sync, then the `sync` `done` line, appended to the
+    /// records file and synced, with this boot id.
+    Sync {
+        boot: Option<String>,
+    },
     Role,
+    /// Read how the previous boot ended, before this boot's records are
+    /// appended.
+    Previous,
     Records(Batch),
-    Output { service: &'static str, chunk: Chunk },
+    Output {
+        service: &'static str,
+        chunk: Chunk,
+    },
 }
 
 impl Job {
@@ -88,13 +98,19 @@ impl Job {
         match self {
             Job::Records(batch) => batch.bytes.len(),
             Job::Output { chunk, .. } => chunk.bytes.len(),
-            Job::Sync | Job::Role => 0,
+            Job::Sync { .. } | Job::Role | Job::Previous => 0,
         }
     }
 }
 
 enum Done {
     Sync,
+    /// How the previous boot ended, and the errno if its records could
+    /// not be read.
+    Previous {
+        shutdown: &'static str,
+        errno: Option<i32>,
+    },
     /// A batch of records could not be written. `first` the first time
     /// since the last write that worked, so the failure is recorded once.
     RecordsLost {
@@ -140,7 +156,7 @@ impl LinuxOs {
                 None
             }
         };
-        LinuxOs {
+        let mut os = LinuxOs {
             console,
             signals,
             buttons,
@@ -150,7 +166,17 @@ impl LinuxOs {
             config,
             worker,
             machine: MachineState::Booting,
+        };
+        // First of the worker's jobs, so the previous boot's records are
+        // read before this boot's are appended.
+        if os.data.is_some() && os.hand(Job::Previous).is_err() {
+            os.console.write(&Record {
+                step: Some("previous shutdown"),
+                result: Some("not read"),
+                ..Record::new(MachineState::Booting)
+            });
         }
+        os
     }
 
     /// Hands a job to the worker, starting it again if it never started or
@@ -370,26 +396,50 @@ impl Worker {
                 let mut records: Option<Files> = None;
                 // Whether the last records write failed.
                 let mut records_failing = false;
+                // The previous boot's file ends in a torn line, so this
+                // boot's first line starts on a new one.
+                let mut newline = false;
                 // Services whose last write failed, so a failure is
                 // reported once, not per chunk.
                 let mut failing: HashSet<&'static str> = HashSet::new();
                 for job in rx {
                     let result = match job {
-                        Job::Sync => {
+                        Job::Sync { boot } => {
                             rustix::fs::sync();
+                            if data.is_some() {
+                                // Errors are left: the machine records the
+                                // sync on the console either way.
+                                let _ = records_dir(&mut records, data.as_deref()).and_then(|f| {
+                                    append_records(f, &mut newline, &synced_line(boot.as_deref()))?;
+                                    f.sync(journal::FILE)
+                                });
+                            }
                             Done::Sync
                         }
+                        Job::Previous => {
+                            let read = records_dir(&mut records, data.as_deref())
+                                .and_then(|f| f.tail(journal::FILE, previous::TAIL));
+                            match read {
+                                Ok(Some((tail, whole))) => {
+                                    newline = tail.last().is_some_and(|&b| b != b'\n');
+                                    Done::Previous {
+                                        shutdown: previous::previous_shutdown(&tail, whole),
+                                        errno: None,
+                                    }
+                                }
+                                Ok(None) => Done::Previous {
+                                    shutdown: "none",
+                                    errno: None,
+                                },
+                                Err(e) => Done::Previous {
+                                    shutdown: "unknown",
+                                    errno: Some(e.raw_os_error()),
+                                },
+                            }
+                        }
                         Job::Records(batch) => {
-                            let result = match (&mut records, data.as_deref()) {
-                                (Some(records), _) => records.append(journal::FILE, &batch.bytes),
-                                (None, Some(data)) => Files::open(data, "init", journal::FILE_MAX)
-                                    .and_then(|mut f| {
-                                        let result = f.append(journal::FILE, &batch.bytes);
-                                        records = Some(f);
-                                        result
-                                    }),
-                                (None, None) => Err(Errno::NODEV),
-                            };
+                            let result = records_dir(&mut records, data.as_deref())
+                                .and_then(|f| append_records(f, &mut newline, &batch.bytes));
                             written.fetch_sub(batch.bytes.len(), Ordering::Relaxed);
                             match result {
                                 Ok(()) => {
@@ -462,6 +512,49 @@ impl Worker {
     }
 }
 
+/// `$DATA/init`, where the records file is, opened on first use.
+fn records_dir<'a>(
+    slot: &'a mut Option<Files>,
+    data: Option<&OwnedFd>,
+) -> Result<&'a mut Files, Errno> {
+    if slot.is_none() {
+        let data = data.ok_or(Errno::NODEV)?;
+        *slot = Some(Files::open(data, "init", journal::FILE_MAX)?);
+    }
+    slot.as_mut().ok_or(Errno::NODEV)
+}
+
+/// Appends lines to the records file, after a newline if the previous
+/// boot left its last line torn.
+fn append_records(files: &mut Files, newline: &mut bool, bytes: &[u8]) -> Result<(), Errno> {
+    if *newline {
+        files.append(journal::FILE, b"\n")?;
+        *newline = false;
+    }
+    files.append(journal::FILE, bytes)
+}
+
+/// The line that says the shutdown sync returned, made when it did.
+fn synced_line(boot: Option<&str>) -> Vec<u8> {
+    let mut line = Vec::with_capacity(256);
+    let header = Header {
+        boot,
+        mono: clock::monotonic(),
+        wall: clock::realtime(),
+        dropped: 0,
+    };
+    encode_json(
+        &mut line,
+        &header,
+        &Record {
+            step: Some("sync"),
+            result: Some("done"),
+            ..Record::new(MachineState::Stopping)
+        },
+    );
+    line
+}
+
 impl Os for LinuxOs {
     fn now(&self) -> Duration {
         clock::monotonic()
@@ -526,6 +619,14 @@ impl Os for LinuxOs {
                 for done in w.results.try_iter() {
                     match done {
                         Done::Sync => events.push(Event::SyncDone),
+                        Done::Previous { shutdown, errno } => {
+                            self.console.write(&Record {
+                                step: Some("previous shutdown"),
+                                result: Some(shutdown),
+                                error: errno,
+                                ..Record::new(self.machine)
+                            });
+                        }
                         Done::RecordsLost {
                             count,
                             errno,
@@ -638,7 +739,8 @@ impl Os for LinuxOs {
         // Every record so far, whatever is waiting, so the sync covers
         // them.
         self.hand_records(usize::MAX);
-        self.hand(Job::Sync)
+        let boot = self.console.boot_id().map(str::to_owned);
+        self.hand(Job::Sync { boot })
     }
 
     fn reboot(&mut self, kind: StopKind) -> i32 {

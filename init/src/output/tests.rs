@@ -198,3 +198,24 @@ fn two_records_files_stay_under_the_inits_quota() {
     const { assert!(journal::FILE_MAX * 2 + (64 << 10) <= 8 << 20) };
     const { assert!(PENDING_MAX as u64 <= journal::FILE_MAX) };
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_end_of_the_records_file_is_read_before_it_is_appended_to() {
+    use crate::record::journal;
+    let scratch = Scratch::new("tail");
+    let mut files = files::Files::open(&scratch.fd(), "init", journal::FILE_MAX).unwrap();
+    assert_eq!(files.tail(journal::FILE, 4).unwrap(), None);
+    files.append(journal::FILE, b"one\ntwo\n").unwrap();
+    files.sync(journal::FILE).unwrap();
+    assert_eq!(
+        files.tail(journal::FILE, 4).unwrap(),
+        Some((b"two\n".to_vec(), false))
+    );
+    assert_eq!(
+        files.tail(journal::FILE, 64).unwrap(),
+        Some((b"one\ntwo\n".to_vec(), true))
+    );
+    std::os::unix::fs::symlink("/etc/hostname", scratch.0.join("init/link")).unwrap();
+    assert!(files.tail("link", 64).is_err());
+}

@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 
-use rustix::fs::{Mode, OFlags, ResolveFlags, fstat, openat2, renameat};
-use rustix::io::{Errno, write};
+use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, fsync, openat2, renameat};
+use rustix::io::{Errno, pread, write};
 
 use super::{Chunk, FILE_MAX, rotate};
 
@@ -93,6 +93,51 @@ impl Files {
             }
         }
         Ok(())
+    }
+
+    /// The last `max` bytes of the file `name`, and whether they start at
+    /// its first byte; `None` if there is no such file. Read before the
+    /// file is written to, so a later append cannot change it.
+    pub(crate) fn tail(&self, name: &str, max: u64) -> Result<Option<(Vec<u8>, bool)>, Errno> {
+        let fd = match openat2(
+            &self.dir,
+            name,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let stat = fstat(&fd)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            return Err(Errno::INVAL);
+        }
+        let size = u64::try_from(stat.st_size).unwrap_or(0);
+        let start = size.saturating_sub(max);
+        let mut bytes = vec![0u8; usize::try_from(size.saturating_sub(start)).unwrap_or(0)];
+        let mut got = 0usize;
+        while let Some(rest) = bytes.get_mut(got..).filter(|r| !r.is_empty()) {
+            let at = start.saturating_add(u64::try_from(got).unwrap_or(u64::MAX));
+            match pread(&fd, rest, at) {
+                Ok(0) => break,
+                Ok(n) => got = got.saturating_add(n),
+                Err(Errno::INTR) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        bytes.truncate(got);
+        Ok(Some((bytes, start == 0)))
+    }
+
+    /// `fsync` on the file `name`, if it is open: what was appended to it
+    /// is on the device when this returns 0.
+    pub(crate) fn sync(&self, name: &str) -> Result<(), Errno> {
+        match self.open.get(name) {
+            Some(open) => fsync(&open.fd),
+            None => Ok(()),
+        }
     }
 
     /// The file, made if missing, never through a link. Only the init can

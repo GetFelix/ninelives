@@ -25,6 +25,7 @@ use crate::launch::{self, Up};
 use crate::launcher;
 use crate::machine::{BootOutcome, Failure};
 use crate::mounts::{self, Flags, Mount};
+use crate::phase0;
 use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
 use crate::record::{self, MachineState, Record};
@@ -47,7 +48,7 @@ pub(crate) struct Booted {
     pub(crate) launchers: Vec<Option<Launcher>>,
     /// The config, once it is read and checked.
     pub(crate) config: Option<&'static Config>,
-    /// `$DATA/join/role`, read after the drop, or `None` without `$DATA`.
+    /// `$DATA/join/role`, read before phase 0, or `None` without `$DATA`.
     pub(crate) role: Option<RoleFile>,
     /// `$DATA/join/env`, read with the role on a boot after the join, or
     /// `None` on a first boot or without `$DATA`.
@@ -76,6 +77,19 @@ pub(crate) fn run() -> Booted {
     };
     let planned = boot_plan::run(&mut ops);
 
+    // The role, as root before the drop, because phase 0 loads the packet
+    // filter for it (init.md, step 10). On a later boot the join's uid
+    // never runs again (T71), so only root can have written the file; it
+    // is still read beneath `$DATA` without links or mount crossings, the
+    // partition is `nodev`, and what comes of it is a role or a fixed
+    // reason, never the file's bytes.
+    let role = ops.data.as_ref().map(data::linux::read_role);
+    // Step 10, phase 0, only on a boot that is not an emergency already.
+    let phase_0 = match (planned.emergency, planned.config) {
+        (None, Some(config)) => phase_0(config, &mut ops, role),
+        _ => None,
+    };
+
     // Step 11. Before the worker thread starts, so it inherits the dropped
     // state. The drop happens in an emergency too: no root PID 1, ever (S24).
     let dropped = privilege::drop_root(&mut Privilege);
@@ -96,18 +110,16 @@ pub(crate) fn run() -> Booted {
     // while PID 1 may still be root (I18).
     // An emergency wins over a missing data partition, which was recorded
     // when it failed.
-    let (signals, outcome) = match (dropped, signals, planned.emergency, planned.degraded) {
+    let emergency = planned.emergency.or(phase_0);
+    let (signals, outcome) = match (dropped, signals, emergency, planned.degraded) {
         (Err(f), fd, _, _) => (fd.ok(), BootOutcome::PowerOff(f)),
         (Ok(_), Err(f), _, _) => (None, BootOutcome::PowerOff(f)),
         (Ok(_), Ok(fd), Some(f), _) => (Some(fd), BootOutcome::Emergency(f)),
         (Ok(_), Ok(fd), None, Some(f)) => (Some(fd), BootOutcome::Degraded(f)),
         (Ok(_), Ok(fd), None, None) => (Some(fd), BootOutcome::Up),
     };
-    // After the drop, as PID 1's own uid: the role file is the join's,
-    // readable by the init's group, and a link there must not reach
-    // anything root could read.
-    let role = ops.data.as_ref().map(data::linux::read_role);
-    // On a first boot the join has not written it yet; it is read with the
+    // After the drop, as PID 1's own uid, through the init's group. On a
+    // first boot the join has not written it yet; it is read with the
     // role once the join exits 0.
     let env = match (&ops.data, role, planned.config) {
         (Some(data), Some(RoleFile::Read(role)), Some(config)) => {
@@ -127,6 +139,34 @@ pub(crate) fn run() -> Booted {
         env,
         outcome,
     }
+}
+
+/// Runs each phase 0 service in turn and records how it ended: the first
+/// failure, which makes the boot an emergency, or `None`. Its launcher is
+/// used up either way, so PID 1 never starts it again (I24).
+fn phase_0(config: &'static Config, ops: &mut Linux, role: Option<RoleFile>) -> Option<Failure> {
+    let scope = phase0::scope(role);
+    for (index, service) in phase0::services(config) {
+        let launcher = ops.launchers.get_mut(index).and_then(Option::take);
+        let result = match launcher {
+            Some(launcher) => phase0::linux::run(service, launcher, scope),
+            None => Err(phase0::NO_LAUNCHER.into()),
+        };
+        let ended = result.err();
+        ops.console.write(&Record {
+            service: Some(service.name.as_str()),
+            step: Some("phase 0"),
+            result: Some(ended.map_or("exited 0", |e| e.failure.step)),
+            error: ended.map(|e| e.failure.errno).filter(|e| *e != 0),
+            code: ended.and_then(|e| e.code),
+            signal: ended.and_then(|e| e.signal),
+            ..Record::new(MachineState::Booting)
+        });
+        if let Some(ended) = ended {
+            return Some(ended.failure);
+        }
+    }
+    None
 }
 
 struct Linux {

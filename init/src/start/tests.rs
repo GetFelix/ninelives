@@ -83,7 +83,7 @@ fn the_childs_records_read_back() {
 fn a_start_builds_argv_env_from_nothing_dir_and_soft_limits() {
     let felixd = service("felixd");
     let values: Vec<(&str, &str)> = felixd.join_env.iter().map(|n| (n.as_str(), "v")).collect();
-    let e = exec(&felixd, "/var/lib/ninelives", &values).unwrap();
+    let e = exec(&felixd, "/var/lib/ninelives", &values, None).unwrap();
     assert_eq!(e.path, c("/usr/lib/felixd/felixd"));
     assert_eq!(e.argv, vec![c("/usr/lib/felixd/felixd"), c("agent")]);
     assert_eq!(e.dir, c("/var/lib/ninelives/felixd"));
@@ -107,22 +107,62 @@ fn a_start_builds_argv_env_from_nothing_dir_and_soft_limits() {
 fn a_service_without_a_state_directory_starts_in_the_root() {
     let firewall = service("firewall");
     assert_eq!(firewall.state_dir, None);
-    let e = exec(&firewall, "/var/lib/ninelives", &[]).unwrap();
+    let e = exec(&firewall, "/var/lib/ninelives", &[], None).unwrap();
     assert_eq!(e.dir, c("/"));
     assert!(e.env.is_empty());
+}
+
+#[test]
+fn the_scope_is_the_firewalls_last_argument() {
+    let firewall = service("firewall");
+    let plain = exec(&firewall, "/var/lib/ninelives", &[], None).unwrap();
+    let scoped = exec(
+        &firewall,
+        "/var/lib/ninelives",
+        &[],
+        Some(crate::firewall::Scope::FirstBoot),
+    )
+    .unwrap();
+    assert_eq!(scoped.argv.len(), plain.argv.len() + 1);
+    assert_eq!(scoped.argv.last(), Some(&c("first-boot")));
+    assert_eq!(scoped.path, plain.path);
+}
+
+#[test]
+fn only_the_phase_0_launcher_takes_a_scope() {
+    use crate::config::Role;
+    use crate::firewall::Scope;
+    let plain = encode_start(1, &[]).unwrap();
+    let scoped = crate::launch::encode_start_with(1, &[], Some(Scope::Role(Role::Worker))).unwrap();
+    let names: [&str; 0] = [];
+    assert_eq!(
+        Starts::default().accept(&command(&scoped), &names, false),
+        Err(Bad::Scope)
+    );
+    assert_eq!(
+        Starts::default().accept(&command(&plain), &names, true),
+        Err(Bad::Scope)
+    );
+    assert!(matches!(
+        Starts::default().accept(&command(&scoped), &names, true),
+        Ok(Accepted::Start {
+            scope: Some(Scope::Role(Role::Worker)),
+            ..
+        })
+    ));
 }
 
 #[test]
 fn a_nul_or_an_unknown_limit_builds_nothing() {
     let mut s = service("firewall");
     s.env.insert("A".into(), "b\0c".into());
-    assert_eq!(exec(&s, "/d", &[]), None);
+    assert_eq!(exec(&s, "/d", &[], None), None);
     let mut s = service("firewall");
     s.rlimits.insert("cpu".into(), 1);
-    assert_eq!(exec(&s, "/d", &[]), None);
+    assert_eq!(exec(&s, "/d", &[], None), None);
     let mut s = service("firewall");
     s.exec.clear();
-    assert_eq!(exec(&s, "/d", &[]), None);
+    assert_eq!(exec(&s, "/d", &[], None), None);
 }
 
 fn command(bytes: &[u8]) -> Command<'_> {
@@ -137,37 +177,38 @@ fn starts_take_turns_and_go_must_name_the_waiting_child() {
     let start2 = encode_start(2, &[]).unwrap();
     // go before any start.
     assert_eq!(
-        starts.accept(&command(&encode_go(1)), &names),
+        starts.accept(&command(&encode_go(1)), &names, false),
         Err(Bad::Order)
     );
     assert_eq!(
-        starts.accept(&command(&start1), &names),
+        starts.accept(&command(&start1), &names, false),
         Ok(Accepted::Start {
             generation: 1,
-            values: &[]
+            values: &[],
+            scope: None,
         })
     );
     starts.ready(1);
     // A go for another generation.
     assert_eq!(
-        starts.accept(&command(&encode_go(2)), &names),
+        starts.accept(&command(&encode_go(2)), &names, false),
         Err(Bad::Order)
     );
     assert_eq!(
-        starts.accept(&command(&encode_go(1)), &names),
+        starts.accept(&command(&encode_go(1)), &names, false),
         Ok(Accepted::Go { generation: 1 })
     );
     // Once only.
     assert_eq!(
-        starts.accept(&command(&encode_go(1)), &names),
+        starts.accept(&command(&encode_go(1)), &names, false),
         Err(Bad::Order)
     );
     // An old start again, then the next one.
     assert_eq!(
-        starts.accept(&command(&start1), &names),
+        starts.accept(&command(&start1), &names, false),
         Err(Bad::Generation)
     );
-    assert!(starts.accept(&command(&start2), &names).is_ok());
+    assert!(starts.accept(&command(&start2), &names, false).is_ok());
 }
 
 #[test]
@@ -176,17 +217,17 @@ fn a_newer_start_abandons_the_waiting_child() {
     let mut starts = Starts::default();
     let start1 = encode_start(1, &[]).unwrap();
     let start2 = encode_start(2, &[]).unwrap();
-    assert!(starts.accept(&command(&start1), &names).is_ok());
+    assert!(starts.accept(&command(&start1), &names, false).is_ok());
     starts.ready(1);
     // The same start again is still refused, and leaves the child waiting.
     assert_eq!(
-        starts.accept(&command(&start1), &names),
+        starts.accept(&command(&start1), &names, false),
         Err(Bad::Generation)
     );
-    assert!(starts.accept(&command(&start2), &names).is_ok());
+    assert!(starts.accept(&command(&start2), &names, false).is_ok());
     // The abandoned child never gets its go.
     assert_eq!(
-        starts.accept(&command(&encode_go(1)), &names),
+        starts.accept(&command(&encode_go(1)), &names, false),
         Err(Bad::Order)
     );
 }
@@ -197,19 +238,22 @@ fn a_start_whose_child_failed_lets_the_next_start_in() {
     let mut starts = Starts::default();
     let start1 = encode_start(1, &[]).unwrap();
     let start2 = encode_start(2, &[]).unwrap();
-    assert!(starts.accept(&command(&start1), &names).is_ok());
+    assert!(starts.accept(&command(&start1), &names, false).is_ok());
     // No ready: the child failed its setup, so there is no go to wait for.
     assert_eq!(
-        starts.accept(&command(&encode_go(1)), &names),
+        starts.accept(&command(&encode_go(1)), &names, false),
         Err(Bad::Order)
     );
-    assert!(starts.accept(&command(&start2), &names).is_ok());
+    assert!(starts.accept(&command(&start2), &names, false).is_ok());
 }
 
 #[test]
 fn a_start_with_the_wrong_names_is_refused() {
     let mut starts = Starts::default();
     let start = encode_start(1, &[("A", "x")]).unwrap();
-    assert_eq!(starts.accept(&command(&start), &["B"]), Err(Bad::Names));
-    assert!(starts.accept(&command(&start), &["A"]).is_ok());
+    assert_eq!(
+        starts.accept(&command(&start), &["B"], false),
+        Err(Bad::Names)
+    );
+    assert!(starts.accept(&command(&start), &["A"], false).is_ok());
 }

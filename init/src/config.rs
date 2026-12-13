@@ -109,6 +109,13 @@ impl Role {
             _ => None,
         }
     }
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Role::Core => "core",
+            Role::Storage => "storage",
+            Role::Worker => "worker",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

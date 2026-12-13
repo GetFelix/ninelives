@@ -21,6 +21,7 @@ use super::{
     heard, set_up_child,
 };
 use crate::config::Service;
+use crate::firewall::Scope;
 use crate::launch::{self, MAX_DATAGRAM, Reply, Step, Value};
 use crate::sandbox::linux::Built;
 use crate::sys::{self, Argv, Cloned};
@@ -70,15 +71,23 @@ pub(crate) fn serve(launcher: &Launcher<'_>) -> ! {
         let Ok(command) = launch::decode_command(bytes) else {
             sys::exit_now(1)
         };
-        let accepted = match starts.accept(&command, &launcher.service.join_env) {
+        let accepted = match starts.accept(
+            &command,
+            &launcher.service.join_env,
+            launcher.service.phase == 0,
+        ) {
             Ok(accepted) => accepted,
             Err(_) => sys::exit_now(1),
         };
         let sent = match accepted {
-            Accepted::Start { generation, values } => {
+            Accepted::Start {
+                generation,
+                values,
+                scope,
+            } => {
                 // Closing its go pipe makes a still-waiting child exit.
                 waiting = None;
-                match start(launcher, generation, values) {
+                match start(launcher, generation, values, scope) {
                     Started::Ready(child, pidfd) => {
                         starts.ready(generation);
                         waiting = Some(child);
@@ -196,13 +205,18 @@ fn read_record(errors: &OwnedFd) -> Vec<u8> {
 /// Everything before `ready`: build the child's arguments, clone it into
 /// the service's `run/` group at the service's OOM score, and wait for its
 /// setup.
-fn start(launcher: &Launcher<'_>, generation: u64, values: &[Value<'_>]) -> Started {
+fn start(
+    launcher: &Launcher<'_>,
+    generation: u64,
+    values: &[Value<'_>],
+    scope: Option<Scope>,
+) -> Started {
     let fail = |step: Step, e: Errno| Started::Failed {
         step,
         errno: e.raw_os_error(),
     };
     // A NUL or an unknown limit, which `init check` refuses already.
-    let Some(built) = exec(launcher.service, launcher.data, values) else {
+    let Some(built) = exec(launcher.service, launcher.data, values, scope) else {
         return fail(Step::Execve, Errno::INVAL);
     };
     let (errors, errors_child) = match pipe_with(PipeFlags::CLOEXEC) {

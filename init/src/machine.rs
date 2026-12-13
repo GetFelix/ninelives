@@ -74,6 +74,9 @@ pub(crate) enum Event {
     RequestLost(i32),
     /// The number of children the last reap collected.
     Reaped(u64),
+    /// `syncfs` on `$DATA` failed with this errno; `SyncDone` follows, as
+    /// `sync()` still ran.
+    SyncfsFailed(i32),
     /// The worker finished the shutdown sync.
     SyncDone,
     /// No thread could run the sync; this errno says why.
@@ -233,6 +236,18 @@ impl Machine {
                         ..Record::new(MachineState::Stopping)
                     }));
                     self.reboot(kind, &mut actions);
+                }
+            }
+            Event::SyncfsFailed(errno) => {
+                // Only the sync this machine asked for is reported. Without
+                // `syncfs` the `sync` `done` line is not written, so the next
+                // boot reads this one as `forced`.
+                if let Phase::Syncing { .. } = self.phase {
+                    actions.push(Action::Record(Record {
+                        step: Some("syncfs"),
+                        error: Some(errno),
+                        ..Record::new(MachineState::Stopping)
+                    }));
                 }
             }
             Event::SyncFailed(errno) => {
@@ -465,7 +480,8 @@ impl Machine {
             result: Some(if self.forced { "forced" } else { "clean" }),
             ..Record::new(MachineState::Stopping)
         }));
-        // TODO(#4): syncfs the $DATA fd opened at mount ahead of sync().
+        // The worker runs `syncfs` on `$DATA`, the fd from boot step 4,
+        // then `sync()` (init.md, "Ordered shutdown", steps 3 to 5).
         actions.push(Action::StartSync);
         self.phase = Phase::Syncing {
             kind,

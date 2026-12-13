@@ -152,6 +152,34 @@ fn each_stop_signal_syncs_then_takes_its_action() {
     }
 }
 
+#[test]
+fn a_failed_syncfs_is_recorded_before_the_sync_and_the_reboot() {
+    let mut m = up();
+    m.handle(T0, Event::Signal(SIGUSR2));
+    let actions = m.handle(secs(1), Event::SyncfsFailed(5));
+    assert_eq!(
+        actions,
+        vec![Action::Record(Record {
+            step: Some("syncfs"),
+            error: Some(5),
+            ..Record::new(MachineState::Stopping)
+        })]
+    );
+    let actions = m.handle(secs(1), Event::SyncDone);
+    assert_eq!(records(&actions)[0].result, Some("done"));
+    assert_eq!(reboots(&actions), vec![StopKind::PowerOff]);
+}
+
+#[test]
+fn a_syncfs_failure_outside_the_sync_changes_nothing() {
+    let mut m = up();
+    assert!(m.handle(T0, Event::SyncfsFailed(5)).is_empty());
+    m.handle(T0, Event::Signal(SIGUSR2));
+    m.handle(secs(30), Event::Tick);
+    // After the bound passed the machine is rebooting already.
+    assert!(m.handle(secs(31), Event::SyncfsFailed(5)).is_empty());
+}
+
 /// I10, with the exception it allows: a bound that passed is recorded first.
 #[test]
 fn i10_a_hung_sync_is_recorded_then_reboots_anyway() {
@@ -266,12 +294,13 @@ impl Rng {
     }
 
     fn event(&mut self) -> Event {
-        match self.next() % 8 {
+        match self.next() % 9 {
             0 => Event::Signal((self.next() % 65) as u32),
             1 => Event::Signal([SIGTERM, SIGINT, SIGUSR2][(self.next() % 3) as usize]),
             2 => Event::Signal(SIGCHLD),
             3 => Event::Reaped(self.next() % 4),
             4 => Event::SyncDone,
+            8 => Event::SyncfsFailed(5),
             7 => Event::SyncFailed(11),
             5 => Event::RebootFailed((self.next() % 40) as i32),
             _ => Event::Tick,

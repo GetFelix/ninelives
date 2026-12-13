@@ -60,8 +60,8 @@ fn entry() -> ! {
     refuse_unless_pid1();
     console::install_panic_hook();
     let mut booted = boot::run();
-    // TODO(#4): the shutdown `syncfs` on it; until then it is held, and the
-    // worker reads the role through it after the join.
+    // Held for the life of the machine: the worker reads the role through
+    // it after the join, and runs the shutdown `syncfs` on it.
     let data = booted.data.take().map(std::sync::Arc::new);
     let (phases, units) = services(&mut booted);
     let mut os = host::LinuxOs::new(

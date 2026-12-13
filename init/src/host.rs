@@ -112,7 +112,8 @@ impl Job {
 }
 
 enum Done {
-    Sync,
+    /// The sync ran; the errno if `syncfs` on `$DATA` failed.
+    Sync { syncfs: Option<i32> },
     /// How the previous boot ended, and the errno if its records could
     /// not be read.
     Previous {
@@ -121,18 +122,11 @@ enum Done {
     },
     /// A batch of records could not be written. `first` the first time
     /// since the last write that worked, so the failure is recorded once.
-    RecordsLost {
-        count: u64,
-        errno: i32,
-        first: bool,
-    },
+    RecordsLost { count: u64, errno: i32, first: bool },
     /// A service's output could not be written, the first time since its
     /// last write that worked. The worker reports nothing for a write that
     /// works.
-    OutputFailed {
-        service: &'static str,
-        errno: i32,
-    },
+    OutputFailed { service: &'static str, errno: i32 },
     /// The role and the env the join wrote, each or why it cannot be used.
     Join {
         role: Result<Role, &'static str>,
@@ -457,16 +451,29 @@ impl Worker {
                 for job in rx {
                     let result = match job {
                         Job::Sync { boot } => {
+                            // Final step 3: close every fd on `$DATA` but
+                            // the one from boot step 4; the records file
+                            // is opened again for the line below.
+                            files = None;
+                            records = None;
+                            // Step 4: `syncfs` reports a write-back error
+                            // on `$DATA`, which `sync()` does not.
+                            let syncfs = data
+                                .as_deref()
+                                .and_then(|d| rustix::fs::syncfs(d).err())
+                                .map(Errno::raw_os_error);
                             rustix::fs::sync();
-                            if data.is_some() {
-                                // Errors are left: the machine records the
-                                // sync on the console either way.
+                            // Step 5: only a `syncfs` that returned 0 earns
+                            // the `sync` `done` line. Its own errors are
+                            // left: the machine records the sync on the
+                            // console either way.
+                            if data.is_some() && syncfs.is_none() {
                                 let _ = records_dir(&mut records, data.as_deref()).and_then(|f| {
                                     append_records(f, &mut newline, &synced_line(boot.as_deref()))?;
                                     f.sync(journal::FILE)
                                 });
                             }
-                            Done::Sync
+                            Done::Sync { syncfs }
                         }
                         Job::Previous => {
                             let read = records_dir(&mut records, data.as_deref())
@@ -686,7 +693,10 @@ impl Os for LinuxOs {
             {
                 for done in w.results.try_iter() {
                     match done {
-                        Done::Sync => events.push(Event::SyncDone),
+                        Done::Sync { syncfs } => {
+                            events.extend(syncfs.map(Event::SyncfsFailed));
+                            events.push(Event::SyncDone);
+                        }
                         Done::Previous { shutdown, errno } => {
                             self.console.write(&Record {
                                 step: Some("previous shutdown"),

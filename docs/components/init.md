@@ -808,6 +808,17 @@ would fail again, so it is recorded as `stopped` and the kernel log is no
 longer read. `kernel` is a reserved name, so no service's output can share
 its file.
 
+Decided with the data partition ([#4](https://github.com/GetFelix/ninelives/issues/4)):
+the shutdown `syncfs`. The sync job on the worker closes the worker's own
+files on `$DATA` (final step 3), runs `syncfs` on the fd from boot step 4,
+then `sync()` (step 4), and appends the `sync` `done` line and `fsync`s it
+only if `syncfs` returned 0 (step 5). A `syncfs` that fails is recorded on
+the console as `"step":"syncfs"` with its errno, before the `sync` `done`
+record and `reboot(2)`; with no line in the file the next boot reads this
+one as `forced`. Records and output handed to the worker after the sync
+are written by opening the files again, and are not synced. Without
+`$DATA` the job is `sync()` alone.
+
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)
 and without its fix

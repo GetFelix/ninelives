@@ -505,6 +505,17 @@ jobs:
           name: image-qemu-x86_64-FAILED-checks
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: ignore
+      # The sizes alone, for the size report of this and later pull requests
+      # (#103). Only a good build has them.
+      - name: Measure the outputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/sizes"
+          python3 -I scripts/image_sizes.py measure "$RUNNER_TEMP/image/out" --commit "$GITHUB_SHA" > "$RUNNER_TEMP/sizes/sizes.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-sizes-qemu-x86_64
+          path: ${{ runner.temp }}/sizes/sizes.json
+          if-no-files-found: error
 
   # Build B of the image (image.md, "Reproducibility"): the same commit and
   # pins as the image job, on another runner with no cache of any kind. It
@@ -954,6 +965,17 @@ jobs:
           name: image-qemu-aarch64-FAILED-checks
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: ignore
+      # The sizes alone, for the size report of this and later pull requests
+      # (#103). Only a good build has them.
+      - name: Measure the outputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/sizes"
+          python3 -I scripts/image_sizes.py measure "$RUNNER_TEMP/image/out" --commit "$GITHUB_SHA" > "$RUNNER_TEMP/sizes/sizes.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-sizes-qemu-aarch64
+          path: ${{ runner.temp }}/sizes/sizes.json
+          if-no-files-found: error
 
   image-rebuild-aarch64:
     needs: [kernel-changes, kernel-rebuild-aarch64, init-rebuild-aarch64]
@@ -1139,6 +1161,60 @@ jobs:
 
   # The one check main requires, so a job added later is covered without
   # changing the ruleset. A job skipped by its own condition counts as passed.
+  # Every pull request reports each output's size against the target
+  # branch's latest build (image.md, "Checks": size budget; #103). A report,
+  # not a gate: images/budget.toml is the limit, which check_image.py enforces.
+  # The only job with actions: read, to find that build's size record. It
+  # builds nothing, and reads the record as numbers only.
+  sizes:
+    needs: [image, image-aarch64]
+    if: always() && github.event_name == 'pull_request' && (needs.image.result == 'success' || needs.image-aarch64.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: image-sizes-qemu-*
+          path: ${{ runner.temp }}/head
+      # The newest push run on the target branch that has a size record, per
+      # architecture. Nothing found is a line in the report, not a failure.
+      - name: The target branch's latest size records
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          base=$RUNNER_TEMP/base
+          mkdir -p "$base"
+          if ! runs=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f branch="$BASE_REF" -f event=push -F per_page=20 --jq '.workflow_runs[].id'); then
+            echo "::warning::could not list the target branch's runs"
+            exit 0
+          fi
+          for arch in x86_64 aarch64; do
+            for id in $runs; do
+              art=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?name=image-sizes-qemu-$arch" \
+                --jq '[.artifacts[] | select(.expired | not)][0].id // empty') || continue
+              [[ -n "$art" ]] || continue
+              if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$art/zip" > "$base/$arch.zip" \
+                && unzip -p "$base/$arch.zip" sizes.json > "$base/$arch.json"; then
+                break
+              fi
+              rm -f "$base/$arch.json"
+            done
+          done
+      - name: Size change against the target branch
+        run: |
+          for arch in x86_64 aarch64; do
+            head=$RUNNER_TEMP/head/image-sizes-qemu-$arch/sizes.json
+            [[ -f "$head" ]] || continue
+            python3 -I scripts/image_sizes.py report --arch "$arch" --head "$head" --base "$RUNNER_TEMP/base/$arch.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
   ci-ok:
     name: CI ok
     if: always()

@@ -40,6 +40,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # The pull request's merge commit and the target branch commit it
+          # was made on, for the pin check.
+          fetch-depth: 2
       - name: Scripts compile
         run: python3 -m compileall -q scripts site/scripts
       - name: Pinned cosign
@@ -83,6 +86,11 @@ jobs:
         run: python3 -I scripts/image_lock.py check
       - name: Rust toolchain pins
         run: python3 -I scripts/init_toolchain.py check
+      - name: A moved pin stands alone (I12)
+        if: github.event_name == 'pull_request'
+        # HEAD is the merge commit; its first parent is the target branch as
+        # the pull request was merged onto it, so the diff is the PR's own.
+        run: python3 -I scripts/check_pins.py HEAD^1 HEAD
 
   init:
     runs-on: ubuntu-latest

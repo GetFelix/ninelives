@@ -831,8 +831,8 @@ five-minute run under every real profile, built with the profiles in M1.
 The first slice runs every check above except two. `init check` is tracked in
 [#97](https://github.com/GetFelix/ninelives/issues/97), and Actions hygiene in
 [#65](https://github.com/GetFelix/ninelives/issues/65). The pull request check
-that a pin change touches nothing else (I12) is
-[#101](https://github.com/GetFelix/ninelives/issues/101). The size budget in
+that a pin change touches nothing else (I12) is `scripts/check_pins.py` in the
+python job ([#101](https://github.com/GetFelix/ninelives/issues/101)). The size budget in
 `images/budget.toml` was set from the first build plus 20%. The UKI and ESP
 limits were raised by the splash's 691,254 bytes plus 20% when the splash was
 added. The ESP check also
@@ -996,14 +996,27 @@ The release workflow fails if any of the S12 outputs is missing.
 
 ### How a bump flows through review
 
-The component bump job is [`.github/workflows/bump.yml`](../../.github/workflows/bump.yml) with [`scripts/bump_component.py`](../../scripts/bump_component.py) (#52). It is started by hand with a component and a version, or by a `repository_dispatch` of type `component-release` from an upstream release workflow, and opens a draft pull request on `bump/<name>-<version>`. A pull request opened with the workflow's own token does not start CI, so until the `NL_BUMP_TOKEN` secret is set, someone pushes to the branch or closes and reopens the pull request to run it. *Not built yet:* the rebuild from the tag (S23, [#67](https://github.com/GetFelix/ninelives/issues/67)), the snapshot and kernel bump jobs and CI's diff comments ([#57](https://github.com/GetFelix/ninelives/issues/57)). Today those bumps are a hand-edited pin file, `scripts/image_lock.py generate` for the lock, and the pin-only check is [#101](https://github.com/GetFelix/ninelives/issues/101).
+The component bump job is [`.github/workflows/bump.yml`](../../.github/workflows/bump.yml) with [`scripts/bump_component.py`](../../scripts/bump_component.py) (#52). It is started by hand with a component and a version, or by a `repository_dispatch` of type `component-release` from an upstream release workflow, and opens a draft pull request on `bump/<name>-<version>`. A pull request opened with the workflow's own token does not start CI, so until the `NL_BUMP_TOKEN` secret is set, someone pushes to the branch or closes and reopens the pull request to run it. *Not built yet:* the rebuild from the tag (S23, [#67](https://github.com/GetFelix/ninelives/issues/67)), the snapshot and kernel bump jobs and CI's diff comments ([#57](https://github.com/GetFelix/ninelives/issues/57)). Today those bumps are a hand-edited pin file and `scripts/image_lock.py generate` for the lock, and `scripts/check_pins.py` holds them to the rule below ([#101](https://github.com/GetFelix/ninelives/issues/101)).
 
 Every pin moves the same way: a pull request that changes only pin files
-(`images/components.toml`, `images/debian.lock`, `images/tools.toml`,
-`kernel/version.toml`, `kernel/keys/`, `images/keys/`) and the pages that
-describe what they pin, such as felixd's contract. A pull request that
-changes a pin and anything else fails a check, so a pin change is never one
-line in a large diff.
+(`images/components.toml`, `images/debian.lock`, `images/debian-aarch64.lock`,
+`images/tools.toml`, `init/rust-toolchain.toml`, `kernel/VERSION`,
+`kernel/keys/`, `images/keys/`) and the pages that describe what they pin,
+such as felixd's contract. A pull request that moves a pin and changes
+anything else fails `scripts/check_pins.py`, so a pin change is never one line
+in a large diff. What the check counts:
+
+- **A moved pin** is a changed value in a pin file (a version, URL, hash,
+  digest, snapshot or release), an entry renamed or replaced by another in a
+  hand-written pin file, or any change to a key directory that already exists.
+- **Not a move:** a new entry, tool or key directory, which is reviewed with
+  the code that uses it; a package name added to or dropped from a list of
+  roots in `tools.toml`, since the snapshot pins what they resolve to; a
+  package the generated lock gains or drops; comments and formatting.
+- **What may come with a move:** other pin files, Markdown pages anywhere,
+  and for `kernel/VERSION` the rest of `kernel/` but `keys/`, because a
+  kernel bump regenerates `resolved/` and may need a policy or fragment
+  change (`kernel/README.md`, "Bumping the version").
 
 1. **Opened by a job.** The bump job (#52) opens a component bump when Felix
    or felixd releases. Before opening it, the job verifies the new release's
@@ -1143,7 +1156,7 @@ first published image.
 | A workflow policy check on fixtures: an Action pinned by tag, a `pull_request_target` trigger, missing top-level `permissions: {}`, a checkout without `persist-credentials: false`, a signing job reachable from a branch, a release job that restores a cache, an unhashed download: each fails | *Not built yet,* [#65](https://github.com/GetFelix/ninelives/issues/65). CI, every pull request (#65) | I10, I14, S21 |
 | The signer refuses a token from a different workflow SHA, from a branch, and for a tag whose commit is not on `main` | Signer test, from M3 | I10 |
 | A fixture ESP with an extra file fails the ESP check; in OVMF with Secure Boot on, an unsigned addon in `.extra.d/` is not loaded and PCR 12 stays at its initial value | CI, from M3 (#9) | I8, stub requirement |
-| A pull request that changes a pin file and another file fails the pin check | *Not built yet,* [#101](https://github.com/GetFelix/ninelives/issues/101). CI fixture | I12 |
+| A pull request that moves a pin and changes another file fails the pin check; a new pin, a lock that gains a package, and a kernel bump with its resolved configs pass | unit (`scripts/tests/test_check_pins.py`) | I12 |
 | Release dry run on a test tag: every S12 output present, the signed UKI's digest equals the unsigned one's | *Not built yet,* first published image. Release workflow | I11, I13 |
 | With secure boot on and only NineLives keys enrolled (OVMF): a modified UKI, a modified root, a stock signed shim and a UKI whose hash is in `dbx` do not boot | CI, from M3 (#9) | S13 |
 | With swtpm: an older signed image boots after the minimum version rose and cannot unseal the data key or the cluster key; the updater refuses to install it | CI, from M3 (#8, #60) | I15, S13 |

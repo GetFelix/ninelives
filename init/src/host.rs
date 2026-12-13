@@ -1,27 +1,34 @@
-//! The real `Os`: signalfd, the power button, waitid, the sync worker and
-//! reboot(2).
+//! The real `Os`: signalfd, the power button, the launchers and their
+//! services, waitpid, the worker thread and reboot(2).
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 use rustix::io::{Errno, read, write};
-use rustix::process::{WaitId, WaitIdOptions, waitid};
+use rustix::process::{WaitOptions, wait};
 use rustix::system::{RebootCommand, reboot};
 
 use crate::clock;
+use crate::config::Role;
 use crate::console::Console;
+use crate::data;
 use crate::event_loop::Os;
 use crate::machine::{Event, StopKind};
 use crate::privilege::{self, linux::Raised};
 use crate::record::{MachineState, Record};
 use crate::request;
+use crate::select::RoleFile;
 use crate::service;
 use crate::signals::{self, SIGINFO_SIZE};
 use crate::{power, sys};
+
+mod services;
+
+pub(crate) use services::Unit;
 
 /// How many signalfd reads one wakeup may do, so a flood of signals cannot
 /// keep the loop from its deadlines.
@@ -37,18 +44,32 @@ pub(crate) struct LinuxOs {
     buttons: Vec<OwnedFd>,
     /// The request FIFO, open for reading and writing, so it never hangs up.
     request: Option<OwnedFd>,
-    /// PID 1's end of each launcher's socket, held so the launchers wait.
-    /// Nothing is sent until they can start services (#48).
-    _launchers: Vec<OwnedFd>,
+    /// The boot's services, in the machine's order.
+    services: Vec<Unit>,
+    /// `$DATA`, for the worker's read of the role.
+    data: Option<Arc<OwnedFd>>,
     worker: Option<Worker>,
 }
 
 /// The thread that runs the calls that can block in the kernel (init.md,
-/// "Implementation constraints"). In this slice that is only the shutdown
-/// sync.
+/// "Implementation constraints"): the shutdown sync and the read of the
+/// role after the join.
 struct Worker {
-    jobs: Sender<()>,
+    jobs: Sender<Job>,
+    results: Receiver<Done>,
+    /// Counts the results waiting, so the loop's poll wakes for them.
     done: Arc<OwnedFd>,
+}
+
+#[derive(Clone, Copy)]
+enum Job {
+    Sync,
+    Role,
+}
+
+enum Done {
+    Sync,
+    Role(Result<Role, &'static str>),
 }
 
 impl LinuxOs {
@@ -60,9 +81,10 @@ impl LinuxOs {
         signals: Option<OwnedFd>,
         buttons: Vec<OwnedFd>,
         request: Option<OwnedFd>,
-        launchers: Vec<OwnedFd>,
+        services: Vec<Unit>,
+        data: Option<Arc<OwnedFd>>,
     ) -> LinuxOs {
-        let worker = match Worker::start() {
+        let worker = match Worker::start(data.clone()) {
             Ok(w) => Some(w),
             Err(e) => {
                 console.write(&Record {
@@ -78,9 +100,28 @@ impl LinuxOs {
             signals,
             buttons,
             request,
-            _launchers: launchers,
+            services,
+            data,
             worker,
         }
+    }
+
+    /// Hands a job to the worker, starting it again if it never started or
+    /// has gone: what it runs must not run on the loop's thread, where
+    /// nothing bounds it.
+    fn hand(&mut self, job: Job) -> Result<(), i32> {
+        if let Some(w) = &self.worker
+            && w.jobs.send(job).is_ok()
+        {
+            return Ok(());
+        }
+        let worker = Worker::start(self.data.clone()).map_err(|e| e.raw_os_error())?;
+        worker
+            .jobs
+            .send(job)
+            .map_err(|_| Errno::AGAIN.raw_os_error())?;
+        self.worker = Some(worker);
+        Ok(())
     }
 
     /// Reads one ready power button until it is empty or the bound. A
@@ -213,20 +254,40 @@ impl LinuxOs {
 }
 
 impl Worker {
-    fn start() -> Result<Worker, Errno> {
+    fn start(data: Option<Arc<OwnedFd>>) -> Result<Worker, Errno> {
         let done = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
-        let (jobs, rx) = mpsc::channel::<()>();
+        let (jobs, rx) = mpsc::channel::<Job>();
+        let (tx, results) = mpsc::channel::<Done>();
         let theirs = Arc::clone(&done);
         thread::Builder::new()
-            .name("sync".into())
+            .name("worker".into())
             .spawn(move || {
-                for () in rx {
-                    rustix::fs::sync();
+                for job in rx {
+                    let result = match job {
+                        Job::Sync => {
+                            rustix::fs::sync();
+                            Done::Sync
+                        }
+                        Job::Role => {
+                            Done::Role(match data.as_deref().map(data::linux::read_role) {
+                                Some(RoleFile::Read(role)) => role,
+                                Some(RoleFile::Absent) => Err("join wrote no role"),
+                                None => Err("no data partition"),
+                            })
+                        }
+                    };
+                    if tx.send(result).is_err() {
+                        return;
+                    }
                     let _ = write(&*theirs, &1u64.to_ne_bytes());
                 }
             })
             .map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::AGAIN))?;
-        Ok(Worker { jobs, done })
+        Ok(Worker {
+            jobs,
+            results,
+            done,
+        })
     }
 }
 
@@ -238,7 +299,12 @@ impl Os for LinuxOs {
     fn wait(&mut self, deadline: Option<Duration>, events: &mut Vec<Event>) {
         let timeout = deadline.map(|d| clock::to_timespec(d.saturating_sub(self.now())));
         let done = self.worker.as_ref().map(|w| Arc::clone(&w.done));
-        let mut fds = Vec::with_capacity(self.buttons.len().saturating_add(3));
+        let mut fds = Vec::with_capacity(
+            self.buttons
+                .len()
+                .saturating_add(self.services.len().saturating_mul(2))
+                .saturating_add(3),
+        );
         if let Some(fd) = &self.signals {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
@@ -250,6 +316,16 @@ impl Os for LinuxOs {
         }
         if let Some(fd) = &self.request {
             fds.push(PollFd::new(fd, PollFlags::IN));
+        }
+        // Two slots per service, each polled only if its fd is open, so the
+        // order below can find them.
+        let mut polled = Vec::with_capacity(self.services.len());
+        for unit in &self.services {
+            let socket = unit.socket().map(|fd| PollFd::new(fd, PollFlags::IN));
+            let events = unit.events().map(|fd| PollFd::new(fd, PollFlags::PRI));
+            polled.push((socket.is_some(), events.is_some()));
+            fds.extend(socket);
+            fds.extend(events);
         }
         if poll(&mut fds, timeout.as_ref()).is_err() {
             // Only ENOMEM is possible with signals blocked. Back off so the
@@ -269,26 +345,71 @@ impl Os for LinuxOs {
             && ready.next().is_some_and(|r| !r.is_empty())
         {
             let mut count = [0u8; 8];
-            if read(&**fd, &mut count).is_ok() {
-                events.push(Event::SyncDone);
+            if read(&**fd, &mut count).is_ok()
+                && let Some(w) = &self.worker
+            {
+                for done in w.results.try_iter() {
+                    events.push(match done {
+                        Done::Sync => Event::SyncDone,
+                        Done::Role(role) => Event::Role(role),
+                    });
+                }
             }
         }
         let buttons: Vec<PollFlags> = ready.by_ref().take(self.buttons.len()).collect();
-        let request = ready.next().unwrap_or(PollFlags::empty());
+        let request = if self.request.is_some() {
+            ready.next().unwrap_or(PollFlags::empty())
+        } else {
+            PollFlags::empty()
+        };
+        let mut services = Vec::with_capacity(polled.len());
+        for (socket, cgroup) in polled {
+            let mut take = |open: bool| {
+                if open {
+                    ready.next().unwrap_or(PollFlags::empty())
+                } else {
+                    PollFlags::empty()
+                }
+            };
+            services.push((take(socket), take(cgroup)));
+        }
         self.read_buttons(buttons.into_iter(), events);
         if !request.is_empty() {
             self.read_request(request, events);
         }
+        for (index, (unit, (socket, cgroup))) in self.services.iter_mut().zip(services).enumerate()
+        {
+            if !socket.is_empty() {
+                events.extend(unit.heard().into_iter().map(|e| Event::Service(index, e)));
+            }
+            if !cgroup.is_empty() {
+                events.extend(unit.changed().into_iter().map(|e| Event::Service(index, e)));
+            }
+        }
     }
 
-    fn reap(&mut self) -> u64 {
-        let mut reaped = 0u64;
+    fn reap(&mut self, services: &mut Vec<Event>) -> u64 {
+        let mut orphans = 0u64;
         loop {
-            match waitid(WaitId::All, WaitIdOptions::EXITED | WaitIdOptions::NOHANG) {
-                Ok(Some(_)) => reaped = reaped.saturating_add(1),
+            match wait(WaitOptions::NOHANG) {
+                Ok(Some((pid, status))) => {
+                    // A launcher or a main process updates its service;
+                    // anything else is an orphan.
+                    let ours = self
+                        .services
+                        .iter_mut()
+                        .enumerate()
+                        .find_map(|(index, unit)| Some((index, unit.reaped(pid, status)?)));
+                    match ours {
+                        Some((index, heard)) => {
+                            services.extend(heard.into_iter().map(|e| Event::Service(index, e)))
+                        }
+                        None => orphans = orphans.saturating_add(1),
+                    }
+                }
                 Err(Errno::INTR) => {}
                 // None: children left, none exited. ECHILD: no children.
-                Ok(None) | Err(_) => return reaped,
+                Ok(None) | Err(_) => return orphans,
             }
         }
     }
@@ -298,20 +419,7 @@ impl Os for LinuxOs {
     }
 
     fn start_sync(&mut self) -> Result<(), i32> {
-        if let Some(w) = &self.worker
-            && w.jobs.send(()).is_ok()
-        {
-            return Ok(());
-        }
-        // The worker never started or has gone: try once more now, since the
-        // sync must not run on the loop's thread, where nothing bounds it.
-        let worker = Worker::start().map_err(|e| e.raw_os_error())?;
-        worker
-            .jobs
-            .send(())
-            .map_err(|_| Errno::AGAIN.raw_os_error())?;
-        self.worker = Some(worker);
-        Ok(())
+        self.hand(Job::Sync)
     }
 
     fn reboot(&mut self, kind: StopKind) -> i32 {
@@ -334,17 +442,17 @@ impl Os for LinuxOs {
         }
     }
 
-    fn service(&mut self, _index: usize, _action: service::Action) {
-        // The machine has no services until the boot reads them from
-        // init.toml and forks their launchers, the next part of #48. Until
-        // then no action can name one.
+    fn service(&mut self, index: usize, action: service::Action) -> Vec<service::Event> {
+        match self.services.get_mut(index) {
+            Some(unit) => unit.act(action),
+            // The machine's services and these are built from the same
+            // specs, so no action names one that is not here.
+            None => Vec::new(),
+        }
     }
 
     fn read_role(&mut self) -> Result<(), &'static str> {
-        // Only the join's exit asks for this, and no join runs until the
-        // boot reads init.toml (#48). The role lives on the data partition,
-        // which nothing mounts yet, so there is none to read: no role-gated
-        // service starts (I24).
-        Err("no data partition")
+        self.hand(Job::Role)
+            .map_err(|_| "no thread to read the role")
     }
 }

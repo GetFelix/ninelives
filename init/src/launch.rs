@@ -12,11 +12,14 @@
 //! | `go` | none |
 //! | `ready` | none; the child's pidfd travels as `SCM_RIGHTS` |
 //! | `setup_failed` | step (`u8`), errno (`i32`) |
+//! | `started` | none: the child's `execve` succeeded |
 //! | `up` | none; generation 0 |
 //! | `up_failed` | step (`u8`, an index into `launcher::FAILURES`), errno (`i32`); generation 0 |
 //!
 //! A launcher sends `up` or `up_failed` once, as its first message, before
-//! it waits for `start`.
+//! it waits for `start`. After `go` it answers once more, `started` or
+//! `setup_failed`, so PID 1 knows how the `execve` went before it acts on
+//! the child's exit.
 //!
 //! Neither side trusts the other. The launcher runs at its service's uid,
 //! so PID 1 refuses anything but the exact layouts. The launcher refuses a
@@ -24,10 +27,6 @@
 //! values a join could not have written, so a compromised PID 1 can choose
 //! no more than the join could.
 //!
-//! The launcher's side of `start` and `go` is used; PID 1 sends only its
-//! side of the `up` messages until it starts services (#48).
-
-#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::launcher;
 
@@ -43,6 +42,7 @@ const READY: u8 = 3;
 const SETUP_FAILED: u8 = 4;
 const UP: u8 = 5;
 const UP_FAILED: u8 = 6;
+const STARTED: u8 = 7;
 
 /// The type byte and the generation.
 const HEADER: usize = 9;
@@ -79,12 +79,17 @@ pub(crate) enum Reply {
         step: Step,
         errno: i32,
     },
+    /// After `go`: the child's `execve` succeeded, or the child was gone
+    /// before it could fail.
+    Started { generation: u64 },
 }
 
 impl Reply {
     pub(crate) fn generation(self) -> u64 {
         match self {
-            Reply::Ready { generation } | Reply::SetupFailed { generation, .. } => generation,
+            Reply::Ready { generation }
+            | Reply::SetupFailed { generation, .. }
+            | Reply::Started { generation } => generation,
         }
     }
 }
@@ -135,7 +140,9 @@ const STEPS: [Step; 13] = [
 ];
 
 impl Step {
-    /// The name the record carries.
+    /// The step's name. PID 1's records name the coarser `service::Step`,
+    /// so only the tests read this for now.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Step::OomScore => "oom_score_adj",
@@ -255,6 +262,7 @@ pub(crate) fn encode_go(generation: u64) -> Vec<u8> {
 pub(crate) fn encode_reply(reply: Reply) -> Vec<u8> {
     match reply {
         Reply::Ready { generation } => header(READY, generation),
+        Reply::Started { generation } => header(STARTED, generation),
         Reply::SetupFailed {
             generation,
             step,
@@ -397,7 +405,8 @@ pub(crate) fn decode_reply(bytes: &[u8]) -> Result<Reply, Bad> {
     let (kind, generation, body) = split_header(bytes)?;
     match kind {
         READY if body.is_empty() => Ok(Reply::Ready { generation }),
-        READY => Err(Bad::Length),
+        READY | STARTED if !body.is_empty() => Err(Bad::Length),
+        STARTED => Ok(Reply::Started { generation }),
         SETUP_FAILED if bytes.len() == SETUP_FAILED_LEN => {
             let (&step, errno) = body.split_first().ok_or(Bad::Length)?;
             let step = Step::from_code(step).ok_or(Bad::UnknownStep)?;

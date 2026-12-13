@@ -900,22 +900,48 @@ fn the_cgroup_tree_is_written_and_the_init_moves_into_it() {
     assert!(powered_off(init.wait()));
 }
 
-/// A second service, the one that may hold `CAP_SYS_TIME`.
+/// A second service, the one that may hold `CAP_SYS_TIME`, and one of the
+/// two that start without the data partition. The host's `sleep` stands in
+/// for its program.
 const TIME_SERVICE: &str = "\n\
     [[service]]\n\
     name = \"time\"\n\
     roles = [\"core\", \"storage\", \"worker\"]\n\
     phase = 1\n\
     kind = \"long-running\"\n\
-    exec = [\"/usr/sbin/chronyd\"]\n\
+    exec = [\"/usr/bin/sleep\", \"1000\"]\n\
     uid = 1002\n\
     gid = 1002\n\
     ambient = [\"CAP_SYS_TIME\"]\n\
     seccomp = \"/usr/lib/ninelives/seccomp/time.bpf\"\n\
-    landlock = { read = [\"/usr\"] }\n\
+    landlock = { read = [\"/usr\"], execute = [\"/usr\"] }\n\
     stop_timeout_s = 5\n\
     cgroup = { cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
     memory_max = \"64M\", io_weight = 100, pids_max = 16 }\n";
+
+/// The pids in a service's `launcher/` group: its launcher, while it runs.
+fn launcher_of(name: &str) -> Vec<u32> {
+    processes()
+        .into_keys()
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|c| {
+                c.trim_end()
+                    .ends_with(&format!("/ninelives/system/{name}/launcher"))
+            })
+        })
+        .collect()
+}
+
+/// Waits up to five seconds for `check`, so a test does not race the loop.
+fn eventually(check: impl Fn() -> bool) -> bool {
+    for _ in 0..50 {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
 
 /// Step 9: each service's launcher, forked as root before the drop, sits
 /// in its own `launcher/` group at its service's ids, with only that
@@ -923,6 +949,8 @@ const TIME_SERVICE: &str = "\n\
 /// one seccomp filter (its own, built from the service's program), and only
 /// its socket, its three files and its ruleset open. The kernel's own view.
 /// It reports `up` from inside that filter, so the filter lets it talk.
+/// Without the data partition only `time` runs this boot, so the loop drops
+/// the other launcher, which exits.
 #[test]
 fn each_launcher_drops_to_its_services_ids_in_its_group() {
     if !root_available() {
@@ -943,16 +971,17 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
         );
     }
 
-    let launchers: Vec<u32> = processes()
-        .into_iter()
-        .filter(|(_, p)| p.ppid == init.pid)
-        .map(|(pid, _)| pid)
-        .collect();
-    assert_eq!(launchers.len(), 2, "{launchers:?}");
+    assert!(
+        eventually(|| launcher_of("one").is_empty()),
+        "one's launcher stayed"
+    );
+    // After its start: it holds the same fds again once `started` is sent.
+    init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"running""#));
+    let launchers = launcher_of("time");
+    assert_eq!(launchers.len(), 1, "{launchers:?}");
     for pid in launchers {
         let status = status(pid);
         let (name, uid, caps) = match status["Uid"].as_str() {
-            "1001\t1001\t1001\t1001" => ("one", "1001", "0000000000000000"),
             "1002\t1002\t1002\t1002" => ("time", "1002", "0000000002000000"),
             other => panic!("launcher {pid} at uid {other}: {status:?}"),
         };
@@ -993,6 +1022,41 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
     }
 
     init.signal("USR2");
+    assert!(powered_off(init.wait()));
+}
+
+/// #48: without the data partition the time service starts. Its launcher
+/// clones it into its `run/` group as PID 1's child, PID 1 checks the pidfd
+/// and sends `go`, the program runs at the service's ids with its one
+/// capability, and the ordered shutdown stops it before the power-off.
+#[test]
+fn the_time_service_runs_and_is_stopped_at_shutdown() {
+    if !root_available() {
+        return;
+    }
+    let config = format!("{}{TIME_SERVICE}", image_config());
+    let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"starting""#));
+    init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"running""#));
+
+    let main: Vec<u32> = processes()
+        .into_iter()
+        .filter(|(_, p)| p.ppid == init.pid)
+        .map(|(pid, _)| pid)
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                .is_ok_and(|c| c.trim_end().ends_with("/ninelives/system/time/run"))
+        })
+        .collect();
+    assert_eq!(main.len(), 1, "{main:?}");
+    let status = status(main[0]);
+    assert_eq!(status["Uid"], "1002\t1002\t1002\t1002", "{status:?}");
+    assert_eq!(status["CapAmb"], "0000000002000000", "{status:?}");
+    assert_eq!(status["CapEff"], "0000000002000000", "{status:?}");
+    assert_eq!(status["NoNewPrivs"], "1", "{status:?}");
+
+    init.signal("USR2");
+    init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"stopped""#));
     assert!(powered_off(init.wait()));
 }
 

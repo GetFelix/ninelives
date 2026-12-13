@@ -171,8 +171,11 @@ fn go(socket: &OwnedFd, child: Waiting) -> Result<(), Errno> {
     // PID 1 sees the exit.
     let _ = write(&go, &[1]);
     drop(go);
+    // The pipe closes at a successful `execve`, being close-on-exec, or
+    // when the child is gone. Either way PID 1 hears once more, so it can
+    // tell an `execve` failure from the program's own exit.
     match heard(&read_record(&errors)) {
-        Heard::Closed | Heard::Ready => Ok(()),
+        Heard::Closed | Heard::Ready => send(socket, Reply::Started { generation }, None),
         Heard::Failed { step, errno } => failed(socket, generation, step, errno),
     }
 }

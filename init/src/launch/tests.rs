@@ -44,6 +44,7 @@ fn go_ready_and_setup_failed_round_trip() {
     );
     for reply in [
         Reply::Ready { generation: 9 },
+        Reply::Started { generation: 9 },
         Reply::SetupFailed {
             generation: 9,
             step: Step::Landlock,
@@ -202,7 +203,8 @@ fn pid1_refuses_anything_but_the_exact_reply_layouts() {
         errno: 2,
     });
     assert_eq!(decode_reply(&[]), Err(Bad::Empty));
-    for bytes in [&ready, &failed] {
+    let started = encode_reply(Reply::Started { generation: 1 });
+    for bytes in [&ready, &failed, &started] {
         for len in 1..bytes.len() {
             assert_eq!(decode_reply(&bytes[..len]), Err(Bad::Length), "{len}");
         }

@@ -5,9 +5,8 @@
 //! The services are `Phases`: started once the machine is up, stopped from
 //! the highest phase down at a stop request, after which the final steps of
 //! "Ordered shutdown" run: kill every service group, sync, bounded, then
-//! `reboot(2)`. Nothing reads
-//! the services from `init.toml` at boot yet (#48), so a booted machine has
-//! none and a stop goes straight to the final steps.
+//! `reboot(2)`. A machine with no services, as in an emergency, goes
+//! straight to the final steps at a stop.
 
 use std::time::Duration;
 

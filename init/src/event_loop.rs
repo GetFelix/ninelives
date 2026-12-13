@@ -20,6 +20,10 @@ pub(crate) trait Os {
     /// `services` instead, once the machine may hear it.
     fn reap(&mut self, services: &mut Vec<Event>) -> u64;
     fn record(&mut self, record: &Record);
+    /// Writes `1` to the `cgroup.kill` of every service group the config
+    /// names, and returns each service whose write failed, with its errno.
+    /// A group that was never made has nothing in it and is not a failure.
+    fn kill_groups(&mut self) -> Vec<(&'static str, i32)>;
     /// Hands the sync to a worker thread, which reports `SyncDone`. An
     /// error means no thread could run it.
     fn start_sync(&mut self) -> Result<(), i32>;
@@ -77,6 +81,18 @@ fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: 
             }
             Action::Record(record) => {
                 os.record(&record);
+                None
+            }
+            Action::KillGroups => {
+                // A failure's record goes ahead of the shutdown record and
+                // the sync that follow the kill, in its place in the order.
+                let mut first = Vec::new();
+                for (service, errno) in os.kill_groups() {
+                    first.extend(machine.handle(now, Event::GroupKillFailed { service, errno }));
+                }
+                for action in first.into_iter().rev() {
+                    queue.push_front(action);
+                }
                 None
             }
             Action::StartSync => os.start_sync().err().map(Event::SyncFailed),

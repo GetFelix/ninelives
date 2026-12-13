@@ -1076,6 +1076,18 @@ fn the_time_service_runs_and_is_stopped_at_shutdown() {
 
     init.signal("USR2");
     init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"stopped""#));
+    // Final step 1 killed every group, the time launcher's included, as
+    // PID 1's own uid: no group failed, and the launcher it killed was not
+    // heard as lost.
+    init.expect(|l| l.contains(r#""step":"shutdown""#) && l.contains(r#""result":"clean""#));
+    assert!(
+        !init
+            .seen
+            .iter()
+            .any(|l| l.contains(r#""step":"group kill""#) || l.contains("launcher lost")),
+        "{}",
+        init.seen.join("\n")
+    );
     assert!(powered_off(init.wait()));
 }
 

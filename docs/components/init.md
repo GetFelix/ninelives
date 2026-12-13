@@ -819,6 +819,21 @@ one as `forced`. Records and output handed to the worker after the sync
 are written by opening the files again, and are not synced. Without
 `$DATA` the job is `sync()` alone.
 
+Decided with final step 1 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the kill of every service group. Once every phase has stopped, PID 1
+writes `1` to the `cgroup.kill` of the group of every service the config
+names, whatever this boot's role, so the launchers, a launcher no spec
+took, and every orphan any service left go with them. It owns those files
+after the drop (step 6), opens each at shutdown and does not wait for the
+groups to empty: `SIGKILL` cannot be caught, the reaping goes on in the
+loop, and a process stuck in the kernel would hold up a wait as it holds
+up nothing else here. A group that was never made, as in an emergency
+before step 6, has nothing to kill. A write that fails any other way is
+recorded as `"step":"group kill"` with the service and the errno, ahead of
+the shutdown record, and the shutdown goes on. From here the machine no
+longer hears its services, so a launcher that exits leaves its service
+`stopped`, never `launcher lost`.
+
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)
 and without its fix

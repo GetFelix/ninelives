@@ -134,6 +134,7 @@ fn each_stop_signal_syncs_then_takes_its_action() {
                     action: Some(kind.as_str()),
                     ..Record::new(MachineState::Stopping)
                 }),
+                Action::KillGroups,
                 shutdown("clean"),
                 Action::StartSync,
             ]
@@ -168,6 +169,32 @@ fn a_failed_syncfs_is_recorded_before_the_sync_and_the_reboot() {
     let actions = m.handle(secs(1), Event::SyncDone);
     assert_eq!(records(&actions)[0].result, Some("done"));
     assert_eq!(reboots(&actions), vec![StopKind::PowerOff]);
+}
+
+#[test]
+fn a_group_that_could_not_be_killed_is_recorded_with_its_service() {
+    let mut m = up();
+    let failed = Event::GroupKillFailed {
+        service: "felixd",
+        errno: 13,
+    };
+    // Outside the final steps nothing asked for the kill.
+    assert!(m.handle(T0, failed).is_empty());
+    m.handle(T0, Event::Signal(SIGTERM));
+    assert_eq!(
+        m.handle(T0, failed),
+        vec![Action::Record(Record {
+            service: Some("felixd"),
+            step: Some(GROUP_KILL_STEP),
+            error: Some(13),
+            ..Record::new(MachineState::Stopping)
+        })]
+    );
+    // The machine goes on to the sync and the reboot as before.
+    assert_eq!(
+        reboots(&m.handle(secs(1), Event::SyncDone)),
+        vec![StopKind::Reboot]
+    );
 }
 
 #[test]
@@ -294,13 +321,17 @@ impl Rng {
     }
 
     fn event(&mut self) -> Event {
-        match self.next() % 9 {
+        match self.next() % 10 {
             0 => Event::Signal((self.next() % 65) as u32),
             1 => Event::Signal([SIGTERM, SIGINT, SIGUSR2][(self.next() % 3) as usize]),
             2 => Event::Signal(SIGCHLD),
             3 => Event::Reaped(self.next() % 4),
             4 => Event::SyncDone,
             8 => Event::SyncfsFailed(5),
+            9 => Event::GroupKillFailed {
+                service: "felixd",
+                errno: 16,
+            },
             7 => Event::SyncFailed(11),
             5 => Event::RebootFailed((self.next() % 40) as i32),
             _ => Event::Tick,
@@ -337,6 +368,13 @@ fn i1_i2_i10_hold_over_random_event_sequences() {
             }
             if actions.contains(&Action::StartSync) {
                 assert!(sync_started_at.is_none(), "seed {seed}: one sync per stop");
+                // Final step 1 comes first, in the same batch, once.
+                let kill = actions.iter().position(|a| *a == Action::KillGroups);
+                let sync = actions.iter().position(|a| *a == Action::StartSync);
+                assert!(
+                    kill.is_some() && kill < sync,
+                    "seed {seed}: kill before sync"
+                );
                 sync_started_at = Some(now);
             }
             if matches!(event, Event::SyncDone | Event::SyncFailed(_)) && sync_started_at.is_some()
@@ -393,6 +431,7 @@ fn the_power_button_powers_off_like_sigusr2() {
                     action: Some("poweroff"),
                     ..Record::new(MachineState::Stopping)
                 }),
+                Action::KillGroups,
                 shutdown("clean"),
                 Action::StartSync,
             ]
@@ -642,6 +681,7 @@ mod with_services {
         // Every service exited on its own: the shutdown record says so,
         // ahead of the sync that covers it.
         let at = |a: &Action| actions.iter().position(|b| b == a);
+        assert!(at(&Action::KillGroups).unwrap() < at(&shutdown("clean")).unwrap());
         assert!(at(&shutdown("clean")).unwrap() < at(&Action::StartSync).unwrap());
         assert_eq!(m.next_deadline(), Some(secs(3) + SYNC_BOUND));
         // A launcher that exits now changes nothing.
@@ -850,6 +890,7 @@ fn a_request_stops_like_a_signal_and_names_the_fifo() {
                     action: Some(action),
                     ..Record::new(MachineState::Stopping)
                 }),
+                Action::KillGroups,
                 shutdown("clean"),
                 Action::StartSync,
             ]

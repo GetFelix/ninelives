@@ -13,6 +13,7 @@ enum Call {
     Wait(Option<Duration>),
     Reap,
     Record(Record),
+    KillGroups,
     StartSync,
     Reboot(StopKind),
     Service(usize, service::Action),
@@ -28,6 +29,8 @@ struct FakeOs {
     children: u64,
     reboot_errno: i32,
     sync_errno: Option<i32>,
+    /// What `kill_groups` reports as failed.
+    kill_failures: Vec<(&'static str, i32)>,
 }
 
 impl FakeOs {
@@ -42,6 +45,7 @@ impl FakeOs {
             children: 0,
             reboot_errno: 1,
             sync_errno: None,
+            kill_failures: Vec::new(),
         }
     }
 }
@@ -65,6 +69,11 @@ impl Os for FakeOs {
 
     fn record(&mut self, record: &Record) {
         self.calls.push(Call::Record(*record));
+    }
+
+    fn kill_groups(&mut self) -> Vec<(&'static str, i32)> {
+        self.calls.push(Call::KillGroups);
+        self.kill_failures.clone()
     }
 
     fn start_sync(&mut self) -> Result<(), i32> {
@@ -197,4 +206,31 @@ fn no_sync_thread_means_no_unbounded_sync() {
     assert!(os.calls[sync..].contains(&Call::Reboot(StopKind::PowerOff)));
     // No wait came between the request and the reboot.
     assert!(!os.calls[sync..].iter().any(|c| matches!(c, Call::Wait(_))));
+}
+
+/// Final step 1 comes before the shutdown record and the sync, and a group
+/// it could not kill is recorded in its place, ahead of both.
+#[test]
+fn the_groups_are_killed_before_the_shutdown_record_and_the_sync() {
+    let mut os = FakeOs::new(vec![(0, vec![Event::Signal(SIGUSR2)])]);
+    os.kill_failures = vec![("felixd", 16)];
+    let mut machine = boot(&mut os);
+    os.calls.clear();
+    run_script(&mut os, &mut machine);
+    let kill = os
+        .calls
+        .iter()
+        .position(|c| *c == Call::KillGroups)
+        .unwrap();
+    assert!(matches!(
+        &os.calls[kill + 1],
+        Call::Record(r) if r.service == Some("felixd")
+            && r.step == Some("group kill")
+            && r.error == Some(16)
+    ));
+    assert!(matches!(
+        &os.calls[kill + 2],
+        Call::Record(r) if r.step == Some("shutdown")
+    ));
+    assert_eq!(os.calls[kill + 3], Call::StartSync);
 }

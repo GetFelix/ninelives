@@ -10,11 +10,13 @@ use std::thread;
 use std::time::Duration;
 
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
+use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, read, write};
 use rustix::process::{WaitOptions, wait};
 use rustix::system::{RebootCommand, reboot};
 
 use crate::boot_plan;
+use crate::cgroups;
 use crate::clock;
 use crate::config::{Config, Role};
 use crate::console::Console;
@@ -819,6 +821,38 @@ impl Os for LinuxOs {
     fn record(&mut self, record: &Record) {
         self.machine = record.machine;
         self.console.write(record);
+    }
+
+    fn kill_groups(&mut self) -> Vec<(&'static str, i32)> {
+        // Every group the config names, whatever this boot's role: another
+        // role's group is empty, and a launcher no spec took is in its own.
+        // PID 1 owns each group's `cgroup.kill` after the drop (step 6).
+        let Some(config) = self.config else {
+            return Vec::new();
+        };
+        config
+            .services
+            .iter()
+            .filter_map(|s| {
+                let path = format!(
+                    "{}/{}",
+                    cgroups::MOUNT,
+                    cgroups::path(&cgroups::group(&s.name), "cgroup.kill")
+                );
+                let written = open(
+                    path.as_str(),
+                    OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )
+                .and_then(|fd| write(&fd, b"1"));
+                match written {
+                    // A group that was never made, as in an emergency
+                    // before step 6, holds nothing to kill.
+                    Ok(_) | Err(Errno::NOENT) => None,
+                    Err(e) => Some((s.name.as_str(), e.raw_os_error())),
+                }
+            })
+            .collect()
     }
 
     fn start_sync(&mut self) -> Result<(), i32> {

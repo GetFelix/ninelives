@@ -74,11 +74,14 @@ fn a_chunk_after_a_loss_says_so_first() {
 
 #[test]
 fn a_file_rotates_before_it_passes_the_bound() {
-    assert!(!rotate(0, HELD_MAX), "an empty file is never rotated");
-    assert!(!rotate(FILE_MAX - 10, 10));
-    assert!(rotate(FILE_MAX - 10, 11));
-    assert!(rotate(FILE_MAX, 1));
-    assert!(!rotate(1, 0));
+    assert!(
+        !rotate(0, HELD_MAX, FILE_MAX),
+        "an empty file is never rotated"
+    );
+    assert!(!rotate(FILE_MAX - 10, 10, FILE_MAX));
+    assert!(rotate(FILE_MAX - 10, 11, FILE_MAX));
+    assert!(rotate(FILE_MAX, 1, FILE_MAX));
+    assert!(!rotate(1, 0, FILE_MAX));
     // Two files of at most one bound and one chunk each: I15's 32 MiB.
     assert!((FILE_MAX + HELD_MAX as u64 + 64) * 2 <= 33 << 20);
 }
@@ -114,7 +117,7 @@ impl Drop for Scratch {
 #[test]
 fn chunks_append_to_the_services_file_and_say_what_was_lost() {
     let scratch = Scratch::new("append");
-    let mut files = files::Files::open(&scratch.fd()).unwrap();
+    let mut files = files::Files::output(&scratch.fd()).unwrap();
     let chunk = |dropped, bytes: &[u8]| Chunk {
         dropped,
         bytes: bytes.to_vec(),
@@ -134,7 +137,7 @@ fn chunks_append_to_the_services_file_and_say_what_was_lost() {
 #[test]
 fn a_full_file_rotates_and_the_older_one_is_replaced() {
     let scratch = Scratch::new("rotate");
-    let mut files = files::Files::open(&scratch.fd()).unwrap();
+    let mut files = files::Files::output(&scratch.fd()).unwrap();
     let big = Chunk {
         dropped: 0,
         bytes: vec![b'a'; usize::try_from(FILE_MAX).unwrap()],
@@ -149,7 +152,7 @@ fn a_full_file_rotates_and_the_older_one_is_replaced() {
     assert_eq!(scratch.read("time.1").unwrap().len(), big.bytes.len());
 
     // A file opened afresh, as after a worker restart, keeps its size.
-    let mut again = files::Files::open(&scratch.fd()).unwrap();
+    let mut again = files::Files::output(&scratch.fd()).unwrap();
     again.write("time", &big).unwrap();
     assert_eq!(scratch.read("time").unwrap().len(), big.bytes.len());
     assert_eq!(scratch.read("time.1").unwrap(), b"bbb");
@@ -160,10 +163,38 @@ fn a_full_file_rotates_and_the_older_one_is_replaced() {
 fn a_link_in_place_of_a_file_is_refused() {
     let scratch = Scratch::new("link");
     std::os::unix::fs::symlink("/etc/hostname", scratch.0.join("init/output/time")).unwrap();
-    let mut files = files::Files::open(&scratch.fd()).unwrap();
+    let mut files = files::Files::output(&scratch.fd()).unwrap();
     let chunk = Chunk {
         dropped: 0,
         bytes: b"x".to_vec(),
     };
     assert!(files.write("time", &chunk).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn records_append_to_their_file_and_rotate_at_their_own_bound() {
+    use crate::record::journal;
+    let scratch = Scratch::new("records");
+    let mut files = files::Files::open(&scratch.fd(), "init", 8).unwrap();
+    files.append(journal::FILE, b"one\n").unwrap();
+    files.append(journal::FILE, b"two\n").unwrap();
+    files.append(journal::FILE, b"three\n").unwrap();
+    let read = |name: &str| std::fs::read(scratch.0.join("init").join(name)).ok();
+    assert_eq!(read(journal::FILE).unwrap(), b"three\n");
+    assert_eq!(read("records.jsonl.1").unwrap(), b"one\ntwo\n");
+    let mode = std::fs::metadata(scratch.0.join("init").join(journal::FILE)).unwrap();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode.permissions()) & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn two_records_files_stay_under_the_inits_quota() {
+    use crate::record::journal;
+    // I15: 8 MiB of records, with room left for the blocks that are not
+    // the records themselves.
+    const { assert!(journal::FILE_MAX * 2 + (64 << 10) <= 8 << 20) };
+    const { assert!(PENDING_MAX as u64 <= journal::FILE_MAX) };
 }

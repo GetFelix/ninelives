@@ -72,12 +72,13 @@ impl Chunk {
     }
 }
 
-/// Whether a file of `size` bytes is rotated before `adding` more. A
-/// chunk is never split, and an empty file is never rotated, so a file
-/// holds at most `FILE_MAX` plus one chunk.
-pub(crate) fn rotate(size: u64, adding: usize) -> bool {
+/// Whether a file of `size` bytes is rotated before `adding` more, given
+/// its bound `max` (`FILE_MAX` for output). A chunk is never split, and an
+/// empty file is never rotated, so a file holds at most `max` plus one
+/// chunk, and at most `max` when no chunk is larger.
+pub(crate) fn rotate(size: u64, adding: usize, max: u64) -> bool {
     let adding = u64::try_from(adding).unwrap_or(u64::MAX);
-    size > 0 && size.saturating_add(adding) > FILE_MAX
+    size > 0 && size.saturating_add(adding) > max
 }
 
 impl Held {

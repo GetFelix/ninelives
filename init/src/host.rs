@@ -22,6 +22,7 @@ use crate::event_loop::Os;
 use crate::machine::{Event, StopKind};
 use crate::output::{self, Chunk, files::Files};
 use crate::privilege::{self, linux::Raised};
+use crate::record::journal::{self, Batch};
 use crate::record::{MachineState, Record};
 use crate::request;
 use crate::select::{JoinEnv, RoleFile};
@@ -60,27 +61,47 @@ pub(crate) struct LinuxOs {
 
 /// The thread that runs the calls that can block in the kernel (init.md,
 /// "Implementation constraints"): the shutdown sync, the read of the role
-/// after the join, and the writes of the services' output. One thread for
-/// all three keeps them in order, so output handed over before the sync
-/// is on the disk when the sync returns.
+/// after the join, and the writes of the records and the services' output.
+/// One thread for all of them keeps them in order, so what is handed over
+/// before the sync is on the disk when the sync returns.
 struct Worker {
     jobs: Sender<Job>,
     results: Receiver<Done>,
     /// Counts the results waiting, so the loop's poll wakes for them.
     done: Arc<OwnedFd>,
-    /// Output bytes handed over and not yet written, at most
-    /// `output::PENDING_MAX`.
+    /// Record and output bytes handed over and not yet written, at most
+    /// `output::PENDING_MAX` but for the records handed over before the
+    /// sync.
     pending: Arc<AtomicUsize>,
 }
 
 enum Job {
     Sync,
     Role,
+    Records(Batch),
     Output { service: &'static str, chunk: Chunk },
+}
+
+impl Job {
+    /// The bytes it will write.
+    fn len(&self) -> usize {
+        match self {
+            Job::Records(batch) => batch.bytes.len(),
+            Job::Output { chunk, .. } => chunk.bytes.len(),
+            Job::Sync | Job::Role => 0,
+        }
+    }
 }
 
 enum Done {
     Sync,
+    /// A batch of records could not be written. `first` the first time
+    /// since the last write that worked, so the failure is recorded once.
+    RecordsLost {
+        count: u64,
+        errno: i32,
+        first: bool,
+    },
     /// A service's output could not be written, the first time since its
     /// last write that worked. The worker reports nothing for a write that
     /// works.
@@ -138,10 +159,7 @@ impl LinuxOs {
     fn hand(&mut self, job: Job) -> Result<(), i32> {
         let job = match &self.worker {
             Some(w) => {
-                let len = match &job {
-                    Job::Output { chunk, .. } => chunk.bytes.len(),
-                    _ => 0,
-                };
+                let len = job.len();
                 w.pending.fetch_add(len, Ordering::Relaxed);
                 match w.jobs.send(job) {
                     Ok(()) => return Ok(()),
@@ -154,17 +172,37 @@ impl LinuxOs {
             None => job,
         };
         let worker = Worker::start(self.data.clone(), self.config).map_err(|e| e.raw_os_error())?;
-        if let Job::Output { chunk, .. } = &job {
-            worker
-                .pending
-                .fetch_add(chunk.bytes.len(), Ordering::Relaxed);
-        }
+        worker.pending.fetch_add(job.len(), Ordering::Relaxed);
         worker
             .jobs
             .send(job)
             .map_err(|_| Errno::AGAIN.raw_os_error())?;
         self.worker = Some(worker);
         Ok(())
+    }
+
+    /// The room left for writes, out of `output::PENDING_MAX`.
+    fn room(&self) -> usize {
+        let pending = self
+            .worker
+            .as_ref()
+            .map_or(0, |w| w.pending.load(Ordering::Relaxed));
+        output::PENDING_MAX.saturating_sub(pending)
+    }
+
+    /// Hands the records waiting in the console's journal to the worker,
+    /// as many as fit in `room`. Without the data partition they wait in
+    /// the ring. A batch the worker cannot take is counted as lost.
+    fn hand_records(&mut self, room: usize) {
+        if self.data.is_none() {
+            return;
+        }
+        if let Some(batch) = self.console.take_records(room) {
+            let count = batch.count;
+            if self.hand(Job::Records(batch)).is_err() {
+                self.console.records_lost(count);
+            }
+        }
     }
 
     /// Hands each service's held output to the worker while it has room.
@@ -175,11 +213,7 @@ impl LinuxOs {
             return;
         }
         for index in 0..self.services.len() {
-            let pending = self
-                .worker
-                .as_ref()
-                .map_or(0, |w| w.pending.load(Ordering::Relaxed));
-            let room = output::PENDING_MAX.saturating_sub(pending);
+            let room = self.room();
             let Some(unit) = self.services.get_mut(index) else {
                 break;
             };
@@ -333,6 +367,9 @@ impl Worker {
             .name("worker".into())
             .spawn(move || {
                 let mut files: Option<Files> = None;
+                let mut records: Option<Files> = None;
+                // Whether the last records write failed.
+                let mut records_failing = false;
                 // Services whose last write failed, so a failure is
                 // reported once, not per chunk.
                 let mut failing: HashSet<&'static str> = HashSet::new();
@@ -342,10 +379,38 @@ impl Worker {
                             rustix::fs::sync();
                             Done::Sync
                         }
+                        Job::Records(batch) => {
+                            let result = match (&mut records, data.as_deref()) {
+                                (Some(records), _) => records.append(journal::FILE, &batch.bytes),
+                                (None, Some(data)) => Files::open(data, "init", journal::FILE_MAX)
+                                    .and_then(|mut f| {
+                                        let result = f.append(journal::FILE, &batch.bytes);
+                                        records = Some(f);
+                                        result
+                                    }),
+                                (None, None) => Err(Errno::NODEV),
+                            };
+                            written.fetch_sub(batch.bytes.len(), Ordering::Relaxed);
+                            match result {
+                                Ok(()) => {
+                                    records_failing = false;
+                                    continue;
+                                }
+                                Err(e) => {
+                                    let first = !records_failing;
+                                    records_failing = true;
+                                    Done::RecordsLost {
+                                        count: batch.count,
+                                        errno: e.raw_os_error(),
+                                        first,
+                                    }
+                                }
+                            }
+                        }
                         Job::Output { service, chunk } => {
                             let result = match (&mut files, data.as_deref()) {
                                 (Some(files), _) => files.write(service, &chunk),
-                                (None, Some(data)) => Files::open(data).and_then(|mut f| {
+                                (None, Some(data)) => Files::output(data).and_then(|mut f| {
                                     let result = f.write(service, &chunk);
                                     files = Some(f);
                                     result
@@ -403,6 +468,8 @@ impl Os for LinuxOs {
     }
 
     fn wait(&mut self, deadline: Option<Duration>, events: &mut Vec<Event>) {
+        // The records the last round made, before the poll can sleep.
+        self.hand_records(self.room());
         let timeout = deadline.map(|d| clock::to_timespec(d.saturating_sub(self.now())));
         let done = self.worker.as_ref().map(|w| Arc::clone(&w.done));
         let mut fds = Vec::with_capacity(
@@ -459,6 +526,20 @@ impl Os for LinuxOs {
                 for done in w.results.try_iter() {
                     match done {
                         Done::Sync => events.push(Event::SyncDone),
+                        Done::RecordsLost {
+                            count,
+                            errno,
+                            first,
+                        } => {
+                            self.console.records_lost(count);
+                            if first {
+                                self.console.write(&Record {
+                                    step: Some("records write"),
+                                    error: Some(errno),
+                                    ..Record::new(self.machine)
+                                });
+                            }
+                        }
                         Done::OutputFailed { service, errno } => {
                             self.console.write(&Record {
                                 service: Some(service),
@@ -554,6 +635,9 @@ impl Os for LinuxOs {
     }
 
     fn start_sync(&mut self) -> Result<(), i32> {
+        // Every record so far, whatever is waiting, so the sync covers
+        // them.
+        self.hand_records(usize::MAX);
         self.hand(Job::Sync)
     }
 

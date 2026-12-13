@@ -720,6 +720,29 @@ with step `output write` and its errno until a write for that service
 works again, and the file is opened afresh for the next chunk. Without the
 data partition the output stays held as before.
 
+Decided in the ninth slice of step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the records file. Every record the console sink is given also waits in a
+ring of 1024, from the first instruction, so the file has the records from
+before `/dev` and `$DATA` were mounted that the console could not show. A
+record waits as it was made and is encoded when it leaves, so each line in
+the file carries the boot id, even one from before `/proc` was mounted.
+The lines are the console's without the `ninelives-init ` prefix. At the
+start of every loop round, before the poll can sleep, the loop hands the
+waiting records to the worker thread ahead of any output, as many as fit
+in the same 1 MiB of pending writes; before the sync it hands all of them,
+so the sync covers every record up to the stop. When the ring is full the
+oldest record is dropped, and the next line in the file says how many
+were lost (I16). The worker appends to `$DATA/init/records.jsonl`, opened
+the way the output files are, and renames it to `records.jsonl.1` before a
+write would take it past 4 MiB less 64 KiB: two files then stay under the
+8 MiB of I15 with room for the directory's and the files' own blocks, so
+the quota never refuses the last lines. A write that fails loses its lines,
+counted on the next line that is written, and is recorded once with step
+`records write` until a write works again. The records after the sync,
+`"step":"sync","result":"done"` among them, are not written before
+`reboot(2)`; the slice that reports `previous_shutdown` decides how the
+last ones reach the disk.
+
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)
 and without its fix

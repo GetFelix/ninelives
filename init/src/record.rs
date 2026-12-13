@@ -165,6 +165,10 @@ impl Sink {
         self.boot = boot;
     }
 
+    pub(crate) fn boot_id(&self) -> Option<&str> {
+        self.boot.as_deref()
+    }
+
     /// Another write to the console (the banner) stopped mid-line, so the
     /// next record starts with a newline. If that text was in colour, the
     /// newline comes after `ESC [ 0 m`: the ESC ends any escape code the cut
@@ -219,6 +223,12 @@ impl Sink {
 /// reader can match on a substring such as `"machine":"up"`.
 pub(crate) fn encode(out: &mut impl Out, header: &Header<'_>, record: &Record) {
     out.put(PREFIX);
+    encode_json(out, header, record);
+}
+
+/// Writes the record as one JSON line, `{...}\n`, without the console's
+/// prefix: the form `records.jsonl` keeps.
+pub(crate) fn encode_json(out: &mut impl Out, header: &Header<'_>, record: &Record) {
     out.put(b"{\"v\":");
     put_u64(out, FORMAT_VERSION);
     out.put(b",\"boot\":");
@@ -481,6 +491,8 @@ pub(crate) fn errno_name(errno: i32) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+pub(crate) mod journal;
 
 #[cfg(test)]
 mod tests;

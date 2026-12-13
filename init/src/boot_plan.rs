@@ -9,6 +9,7 @@ use crate::machine::{Failure, REQUEST_STEP, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::record::{MachineState, Record};
 use crate::runtime;
+use crate::watchdog;
 
 pub(crate) trait BootOps {
     fn mount(&mut self, m: &Mount) -> Result<(), i32>;
@@ -36,6 +37,9 @@ pub(crate) trait BootOps {
     /// Raises the hard `RLIMIT_NOFILE` to at least `max`, never lowering it
     /// or the soft limit.
     fn raise_nofile(&mut self, max: u64) -> Result<(), i32>;
+    /// Opens `/dev/watchdog`, if there is one, sets its timeout to
+    /// `timeout_s`, and keeps it to pet.
+    fn open_watchdog(&mut self, timeout_s: u32) -> Result<watchdog::Opened, i32>;
     /// Opens each input device that reports `KEY_POWER`, up to
     /// `power::MAX_DEVICES`, and keeps them for the loop. Returns how many.
     fn open_power_buttons(&mut self) -> Result<usize, i32>;
@@ -240,6 +244,22 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     {
         ops.record(&booting("nofile limit", errno));
     }
+    // Step 8, the watchdog, as root because only root can open it, and only
+    // from a mounted /dev. It is opened in an emergency too, at the
+    // config's timeout or the default without one: the loop runs either
+    // way and pets it. Without it a hung loop hangs the machine until
+    // Felix notices, which loses less than refusing to boot, so a failure
+    // is recorded and boot goes on.
+    if dev_mounted {
+        let timeout_s = config.map_or(watchdog::DEFAULT_TIMEOUT_S, |c| c.machine.watchdog_s);
+        let opened = ops.open_watchdog(timeout_s);
+        ops.record(&Record {
+            step: Some(watchdog::STEP),
+            result: opened.ok().map(watchdog::Opened::result),
+            error: opened.map_or_else(Some, watchdog::Opened::error),
+            ..Record::new(MachineState::Booting)
+        });
+    }
     // Step 8, the power button (#86). Without it every platform stop is a
     // power cut, which loses less than refusing to boot would, so a failure
     // is recorded and boot goes on. Opened here because the device nodes
@@ -271,7 +291,7 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             ..Record::new(MachineState::Booting)
         });
     }
-    // TODO(#48): the rest of step 8 (watchdog, /dev/kmsg reader).
+    // TODO(#48): the rest of step 8 (the /dev/kmsg reader).
     // Step 9, one launcher per service, whatever the role, as with the
     // groups: on a first boot the role is not known yet. A launcher that
     // fails is recorded and boot goes on. It has exited, so nothing runs

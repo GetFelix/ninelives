@@ -455,6 +455,15 @@ fn boots_and_powers_off_on_sigusr2() {
     let booting = init.seen[0].clone();
     assert!(booting.contains(r#""machine":"booting""#), "{booting}");
     assert!(!booting.contains(r#""boot":null"#), "{booting}");
+    // The devtmpfs here is the host's, and so is any /dev/watchdog in it:
+    // the init in a namespace leaves it alone, or the host would reset.
+    assert!(
+        init.seen.iter().any(|l| {
+            l.contains(r#""step":"watchdog""#) && l.contains(r#""result":"not the machine's init""#)
+        }),
+        "{:?}",
+        init.seen
+    );
 
     init.signal("USR2");
     init.expect(|l| l.contains(r#""signal":12,"action":"poweroff""#));

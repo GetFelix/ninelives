@@ -33,6 +33,7 @@ use crate::record::{self, MachineState, Record};
 use crate::runtime;
 use crate::select::{JoinEnv, RoleFile};
 use crate::sys::{self, Forked};
+use crate::watchdog::{self, linux::Watchdog};
 
 pub(crate) struct Booted {
     pub(crate) console: Console,
@@ -41,6 +42,8 @@ pub(crate) struct Booted {
     pub(crate) buttons: Vec<OwnedFd>,
     /// The request FIFO, read by the loop.
     pub(crate) request: Option<OwnedFd>,
+    /// `/dev/watchdog`, petted by the loop.
+    pub(crate) watchdog: Option<Watchdog>,
     /// `$DATA`, the mounted data partition, kept for the life of the
     /// machine for the shutdown `syncfs`.
     pub(crate) data: Option<OwnedFd>,
@@ -75,6 +78,7 @@ pub(crate) fn run() -> Booted {
         console: Console::absent(),
         buttons: Vec::new(),
         request: None,
+        watchdog: None,
         data: None,
         launchers: Vec::new(),
     };
@@ -135,6 +139,7 @@ pub(crate) fn run() -> Booted {
         signals,
         buttons: ops.buttons,
         request: ops.request,
+        watchdog: ops.watchdog,
         data: ops.data,
         launchers: ops.launchers,
         config: planned.config,
@@ -152,7 +157,13 @@ fn phase_0(config: &'static Config, ops: &mut Linux, role: Option<RoleFile>) -> 
     for (index, service) in phase0::services(config) {
         let launcher = ops.launchers.get_mut(index).and_then(Option::take);
         let result = match launcher {
-            Some(launcher) => phase0::linux::run(service, launcher, scope, &mut ops.console),
+            Some(launcher) => phase0::linux::run(
+                service,
+                launcher,
+                scope,
+                &mut ops.console,
+                ops.watchdog.as_mut(),
+            ),
             None => Err(phase0::NO_LAUNCHER.into()),
         };
         let ended = result.err();
@@ -176,6 +187,7 @@ struct Linux {
     console: Console,
     buttons: Vec<OwnedFd>,
     request: Option<OwnedFd>,
+    watchdog: Option<Watchdog>,
     data: Option<OwnedFd>,
     launchers: Vec<Option<Launcher>>,
 }
@@ -277,6 +289,13 @@ impl BootOps for Linux {
         setrlimit(Resource::Nofile, raised).map_err(|e| e.raw_os_error())
     }
 
+    fn open_watchdog(&mut self, timeout_s: u32) -> Result<watchdog::Opened, i32> {
+        let (fd, opened) =
+            watchdog::linux::open_watchdog(timeout_s).map_err(|e| e.raw_os_error())?;
+        self.watchdog = fd;
+        Ok(opened)
+    }
+
     fn open_power_buttons(&mut self) -> Result<usize, i32> {
         self.buttons = power_buttons()?;
         Ok(self.buttons.len())
@@ -288,6 +307,12 @@ impl BootOps for Linux {
     }
 
     fn launcher(&mut self, service: &'static Service, data: &'static str) -> Result<(), Failure> {
+        // Each launcher may take its full 5 s to answer, and nothing else
+        // pets the watchdog in boot, so it is petted before each.
+        // `MIN_TIMEOUT_S` keeps that well inside the timeout.
+        if let Some(w) = &mut self.watchdog {
+            w.pet(&mut self.console, MachineState::Booting);
+        }
         // One entry per service, so the loop finds each by the config's
         // order.
         let launcher = fork_launcher(service, data);

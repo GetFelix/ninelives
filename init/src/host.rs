@@ -28,6 +28,7 @@ use crate::request;
 use crate::select::{JoinEnv, RoleFile};
 use crate::service;
 use crate::signals::{self, SIGINFO_SIZE};
+use crate::watchdog::linux::Watchdog;
 use crate::{power, sys};
 
 mod services;
@@ -48,6 +49,8 @@ pub(crate) struct LinuxOs {
     buttons: Vec<OwnedFd>,
     /// The request FIFO, open for reading and writing, so it never hangs up.
     request: Option<OwnedFd>,
+    /// `/dev/watchdog`, petted by every wait, up to `reboot(2)`.
+    watchdog: Option<Watchdog>,
     /// The boot's services, in the machine's order.
     services: Vec<Unit>,
     /// `$DATA`, for the worker's read of the role and the env.
@@ -161,6 +164,7 @@ impl LinuxOs {
             signals,
             buttons,
             request,
+            watchdog: None,
             services,
             data,
             config,
@@ -177,6 +181,12 @@ impl LinuxOs {
             });
         }
         os
+    }
+
+    /// Hands it the watchdog step 8 opened, if any.
+    pub(crate) fn with_watchdog(mut self, watchdog: Option<Watchdog>) -> LinuxOs {
+        self.watchdog = watchdog;
+        self
     }
 
     /// Hands a job to the worker, starting it again if it never started or
@@ -563,7 +573,20 @@ impl Os for LinuxOs {
     fn wait(&mut self, deadline: Option<Duration>, events: &mut Vec<Event>) {
         // The records the last round made, before the poll can sleep.
         self.hand_records(self.room());
-        let timeout = deadline.map(|d| clock::to_timespec(d.saturating_sub(self.now())));
+        // Every round of the loop passes here, so a loop that runs pets
+        // the watchdog and one that hangs does not. The poll wakes for the
+        // next pet, and while the worker blocks in the shutdown sync the
+        // loop keeps waiting, and so keeps petting, until `reboot(2)`.
+        let machine = self.machine;
+        if let Some(w) = &mut self.watchdog {
+            w.pet(&mut self.console, machine);
+        }
+        let limit = deadline.map(|d| d.saturating_sub(self.now()));
+        let timeout = match &self.watchdog {
+            Some(w) => Some(w.bound(limit)),
+            None => limit,
+        }
+        .map(clock::to_timespec);
         let done = self.worker.as_ref().map(|w| Arc::clone(&w.done));
         let mut fds = Vec::with_capacity(
             self.buttons

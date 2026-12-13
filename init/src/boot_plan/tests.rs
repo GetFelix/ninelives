@@ -16,6 +16,7 @@ enum Call {
     LoopbackUp,
     NoCoreDumps,
     RaiseNofile(u64),
+    OpenWatchdog(u32),
     OpenPowerButtons,
     OpenRequest,
     Launcher(String),
@@ -40,6 +41,7 @@ struct Fake {
     fail_loopback: bool,
     fail_core: bool,
     fail_nofile: bool,
+    watchdog: Result<watchdog::Opened, i32>,
     buttons: Result<usize, i32>,
     request: Result<(), i32>,
     /// Services whose launcher fails, with the failure.
@@ -62,6 +64,7 @@ impl Default for Fake {
             fail_loopback: false,
             fail_core: false,
             fail_nofile: false,
+            watchdog: Ok(watchdog::Opened::Petting(Ok(60))),
             buttons: Ok(1),
             request: Ok(()),
             fail_launcher: None,
@@ -145,6 +148,11 @@ impl BootOps for Fake {
         self.calls.push(Call::RaiseNofile(max));
         if self.fail_nofile { Err(1) } else { Ok(()) }
     }
+    fn open_watchdog(&mut self, timeout_s: u32) -> Result<watchdog::Opened, i32> {
+        self.calls.push(Call::OpenWatchdog(timeout_s));
+        self.watchdog
+    }
+
     fn open_power_buttons(&mut self) -> Result<usize, i32> {
         self.calls.push(Call::OpenPowerButtons);
         self.buttons
@@ -221,12 +229,111 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::LockProcSys,
             Call::CtrlAltDelOff,
             Call::NoCoreDumps,
+            Call::OpenWatchdog(60),
+            Call::Record(Box::new(watchdog_record(Ok(watchdog::Opened::Petting(
+                Ok(60)
+            ))))),
             Call::OpenPowerButtons,
             Call::Record(Box::new(button_record(Ok("watching")))),
             Call::OpenRequest,
             Call::Record(Box::new(request_record(Ok(())))),
         ]
     );
+}
+
+fn watchdog_record(opened: Result<watchdog::Opened, i32>) -> Record {
+    Record {
+        step: Some("watchdog"),
+        result: opened.ok().map(watchdog::Opened::result),
+        error: opened.map_or_else(Some, watchdog::Opened::error),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+#[test]
+fn the_watchdog_is_recorded_and_never_stops_boot() {
+    for (opened, result, error) in [
+        (
+            Ok(watchdog::Opened::Namespace),
+            Some("not the machine's init"),
+            None,
+        ),
+        (Ok(watchdog::Opened::Absent), Some("absent"), None),
+        (Ok(watchdog::Opened::Petting(Ok(60))), Some("petting"), None),
+        (
+            Ok(watchdog::Opened::Petting(Err(22))),
+            Some("petting at the driver's timeout"),
+            Some(22),
+        ),
+        (Err(13), None, Some(13)),
+    ] {
+        let mut fake = Fake {
+            watchdog: opened,
+            ..Fake::default()
+        };
+        assert_eq!(emergency(&mut fake), None, "{opened:?}");
+        let record = watchdog_record(opened);
+        assert_eq!((record.result, record.error), (result, error));
+        assert!(fake.calls.contains(&Call::Record(Box::new(record))));
+    }
+}
+
+#[test]
+fn the_watchdog_takes_the_configs_timeout() {
+    let config: &'static [u8] = String::from_utf8(IMAGE_CONFIG.to_vec())
+        .unwrap()
+        .replace("watchdog_s = 60", "watchdog_s = 45")
+        .into_bytes()
+        .leak();
+    let mut fake = Fake {
+        config: Ok(config),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(fake.calls.contains(&Call::OpenWatchdog(45)));
+}
+
+#[test]
+fn the_watchdog_is_opened_in_an_emergency_too_at_the_default_without_a_config() {
+    let mut fake = Fake {
+        config: Err(2),
+        ..Fake::default()
+    };
+    assert!(emergency(&mut fake).is_some());
+    assert!(
+        fake.calls
+            .contains(&Call::OpenWatchdog(watchdog::DEFAULT_TIMEOUT_S))
+    );
+}
+
+#[test]
+fn without_dev_no_watchdog_is_opened() {
+    let mut fake = Fake {
+        fail_mount: Some("/dev"),
+        ..Fake::default()
+    };
+    emergency(&mut fake);
+    assert!(
+        !fake
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::OpenWatchdog(_)))
+    );
+}
+
+#[test]
+fn the_watchdog_is_opened_before_any_launcher() {
+    let mut fake = Fake {
+        config: Ok(with_services()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    let opened = fake
+        .calls
+        .iter()
+        .position(|c| matches!(c, Call::OpenWatchdog(_)));
+    let one = position(&fake.calls, &Call::Launcher("one".to_owned()));
+    assert!(opened.is_some_and(|o| o < one));
 }
 
 fn button_record(result: Result<&'static str, i32>) -> Record {

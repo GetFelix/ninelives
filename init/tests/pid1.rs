@@ -966,15 +966,18 @@ const TIME_SERVICE: &str = "\n\
     cgroup = { cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
     memory_max = \"64M\", io_weight = 100, pids_max = 16 }\n";
 
-/// The pids in a service's `launcher/` group: its launcher, while it runs.
-fn launcher_of(name: &str) -> Vec<u32> {
+/// The pids in a service's `launcher/` group under this init's own root:
+/// its launcher, while it runs. Other tests run inits with services of
+/// the same name at the same time, so the path is matched from the test's
+/// group, as the host's cgroup namespace shows it.
+fn launcher_of(init: &Pid1, name: &str) -> Vec<u32> {
+    let root = init.cgroup.rsplit('/').next().unwrap_or_default();
+    let path = format!("/{root}/ninelives/system/{name}/launcher");
     processes()
         .into_keys()
         .filter(|pid| {
-            std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|c| {
-                c.trim_end()
-                    .ends_with(&format!("/ninelives/system/{name}/launcher"))
-            })
+            std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                .is_ok_and(|c| c.trim_end().ends_with(&path))
         })
         .collect()
 }
@@ -1019,12 +1022,12 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
     }
 
     assert!(
-        eventually(|| launcher_of("one").is_empty()),
+        eventually(|| launcher_of(&init, "one").is_empty()),
         "one's launcher stayed"
     );
     // After its start: it holds the same fds again once `started` is sent.
     init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"running""#));
-    let launchers = launcher_of("time");
+    let launchers = launcher_of(&init, "time");
     assert_eq!(launchers.len(), 1, "{launchers:?}");
     for pid in launchers {
         let status = status(pid);

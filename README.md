@@ -21,8 +21,10 @@
 
 A distributed operating system built on the [Felix](https://github.com/GetFelix/felix) log.
 
-> **Status:** design stage. The first image builds and boots in qemu in CI
-> (x86_64 and aarch64); nothing else runs yet. The choices for the first three
+> **Status:** early build. An image builds and boots in qemu in CI (x86_64 and
+> aarch64), with our init as PID 1. The init is written as far as starting
+> services, but the image's config lists none yet, so a booted machine runs no
+> services and has not joined a cluster. The choices for the first three
 > milestones are made and recorded in [docs/decisions](docs/decisions/). The
 > plan, the questions still open and what each milestone needs from felixd are
 > in [docs/design.md](docs/design.md), and the work is tracked in
@@ -65,12 +67,12 @@ look at one machine as a failure domain in
 
 | Directory | What it holds |
 |---|---|
-| `boot/` | Bootloader configuration, UEFI and secure-boot signing |
+| `boot/` | The boot splash, and later bootloader configuration, UEFI and secure-boot signing |
 | `kernel/` | The pinned Linux version and the config fragments we change |
-| `init/` | Our init (PID 1), in Rust: mounts, reaping, starting the role's services, shutdown |
+| `init/` | Our init (PID 1), in Rust: mounts, the data partition, cgroups, the packet filter, one sandboxed launcher per service, restart and ordered shutdown. See [init/README.md](init/README.md) |
 | `rootfs/` | The image definition: read-only root, data partition, A/B partitions (proposed) |
 | `system/` | Programs that run on the log: scheduler, name service, `fx` shell |
-| `tools/` | The `fx` CLI, image build wrappers, flashing, the qemu runner |
+| `tools/` | Image build and qemu boot wrappers (`image.sh`, `boot.sh`); later the `fx` CLI and flashing |
 | `images/` | Build targets (qemu x86_64 and aarch64, later clouds and Raspberry Pi) and `components.toml`, the pinned Felix and felixd releases |
 | `docs/` | The design, [decision records](docs/decisions/), [security and networking requirements](docs/requirements.md), [component designs](docs/components/) and the [felixd contract](docs/felixd-contract.md) |
 
@@ -84,8 +86,49 @@ Images are built with [mkosi](https://github.com/systemd/mkosi), in CI.
 
 The first milestone's image builds and boots in qemu, x86_64 and aarch64, in CI
 (`tools/image.sh` and `tools/boot.sh` run the same on a Linux host with docker
-or podman, aarch64 on an arm64 host). The third milestone boots three of them into a cluster that
-survives losing one. Images build on Linux only.
+or podman, aarch64 on an arm64 host). Images build on Linux only.
+
+### What the image does today
+
+The kernel starts our init as PID 1. It mounts the system, reads and checks
+its config (`init check` runs the same checks), sets the host name and
+loopback, builds the cgroup tree and mounts the data partition. Without the
+data partition the machine comes up `degraded` instead of `up`. On the data
+partition it makes the init's and each service's directories with project ids
+and quotas. It makes `/run/ninelives/init` and the request FIFO, then drops
+root. For each service in the config it forks a launcher that builds and enters
+the service's sandbox (Landlock and seccomp) and drops to the service's ids,
+and PID 1 starts the services by phase, choosing them by role and, on first
+boot, waiting for the role the join writes. It loads the packet filter in phase 0, reads the
+join's env, keeps an output pipe per service and writes service output to
+`$DATA/init/output` and its own records to `$DATA/init/records.jsonl`. The
+power button and the request FIFO start an ordered shutdown, which is recorded,
+and the next boot reports how the previous one ended. The details are in
+[init/README.md](init/README.md) and [docs/components/init.md](docs/components/init.md).
+
+The image's `init.toml` has no services in it yet, so on the image none of the
+service steps run. Felix and felixd are pinned in `images/components.toml` but
+are not started. The first-boot join, and the third milestone, which boots
+three machines into a cluster that survives losing one, are not built.
+
+On the console the init prints a banner naming the variant, build and kernel
+before its first record. On x86_64 the kernel image also draws the NineLives
+mark as a boot splash on a display (`boot/splash.bmp`); the aarch64 qemu
+machine has no display, so it has no splash. CI checks the banner on both and
+the splash on x86_64.
+
+### Booting an image
+
+`tools/boot.sh --image FILE.raw --out DIR` boots an image CI built, on a Linux
+host with docker or podman, and checks the console: a clean boot, then one byte
+flipped in the root and one in the hash tree, then the power button and, on
+x86_64, the splash. It uses KVM when `/dev/kvm`
+exists and emulates otherwise, where a boot takes minutes. `scripts/boot_image.py`
+is what it runs inside the container. It boots with qemu's `q35` machine on
+x86_64 and `virt` on aarch64, and has `--corrupt`, `--powerdown` and, on x86_64,
+`--splash OUT.png` modes. It takes `--qemu`, `--ovmf-code` and `--ovmf-vars`, and its
+accelerator is `kvm` or `tcg` (there is no macOS hypervisor option), so on a
+Mac a boot would be emulated and slow. That path is not tested; CI's is.
 
 How work moves from decision to design to code, and the standards code is
 held to, are in [CONTRIBUTING.md](CONTRIBUTING.md).

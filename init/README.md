@@ -21,7 +21,8 @@ and the kernel starts it with `init=`. In order:
    non-blocking handle on the console, `/dev/kmsg` if there is none. Fds 0
    to 2 are the console the kernel opened; any that is closed, on a machine
    with no console device, is filled so later descriptors cannot land there.
-3. Mounts `/proc` (`hidepid=invisible`), `/sys`, `/sys/fs/cgroup` (cgroup2,
+3. Mounts `/proc` (`hidepid=invisible,gid=902`, the `nl-inspect` group,
+   which has no members in production), `/sys`, `/sys/fs/cgroup` (cgroup2,
    `nsdelegate,memory_recursiveprot`) and `/run` (`mode=0755,size=16m`),
    all `nosuid,nodev,noexec`. The first failure stops the mounts and the
    machine goes `emergency`.
@@ -207,7 +208,6 @@ reads `/proc/1/status` as well is [#98](https://github.com/GetFelix/ninelives/is
 | Part of init.md | Where |
 |---|---|
 | PID 1's own seccomp filter (the last step of the drop) | [#68](https://github.com/GetFelix/ninelives/issues/68) follow-up |
-| `gid=nl-inspect` on `/proc`, which needs the config's group | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | Launchers, services, restart, phases, the ordered shutdown of services. The decisions (restart with backoff, crash-looping, permanent setup errors, the cgroup wait, the start and run bounds, `SIGTERM` then the kill, each phase's latest start under a budget) are in `service.rs`, and the order of phases at boot and shutdown in `phases.rs`, both tested, with no system calls. The machine runs them: services start once it is up, a stop request stops them from the highest phase down before the sync, a service that fails for good records the machine `degraded`, and each service state change is a record with the service's name. Which services run on this boot is `select.rs`: those for the machine's role, the join only on first boot, and on first boot nothing after the join until the role it wrote has been read and checked; a missing or invalid role starts no role-gated service and records the machine `degraded` (I24). The messages between PID 1 and a launcher, and both sides' checks on them, are in `launch.rs`, tested. The boot forks every launcher and each drops to its service's ids (step 6 above), builds and enters its own sandbox, and serves starts (`start.rs`). PID 1 runs phase 0 before the drop, giving the firewall its scope, and reads `$DATA/join/role` and `$DATA/join/env` and checks the env against the config, so a refused env leaves out every service that needs it and records the machine `degraded` (I12); it gives the machine this boot's services, sends each `start` and checks each `ready` (`link.rs`, `host/services.rs`). Each service's stdout and stderr reach PID 1 through one pipe, which it keeps reading; the worker thread writes it to `$DATA/init/output/<service>`, two files of 16 MiB rotated (`output.rs`). Every record also waits in a ring of 1024 until the worker writes it to `$DATA/init/records.jsonl`, two files of 4 MiB rotated (`record/journal.rs`). At shutdown the machine records whether every service exited on its own, the worker appends the `sync` `done` line after the sync and syncs it, and the next boot reads the end of the file and records `previous shutdown` as `clean`, `forced`, `unknown` or `none` (`record/previous.rs`). From step 8 on, PID 1 pets `/dev/watchdog` at a third of its timeout, from its boot waits and every round of the loop, up to `reboot(2)`; only the machine's own PID 1 opens it, never PID 1 of a namespace (`watchdog.rs`). The loop also reads `/dev/kmsg`, opened as root in step 8, into `$DATA/init/output/kernel` like a service's output. At shutdown, once every phase has stopped, PID 1 kills every service group the config names, launchers and orphans included, and records any group it could not kill (`group kill`); then the worker closes its files on `$DATA`, runs `syncfs` on the fd from step 4 and then `sync()`, and writes the `sync` `done` line only when `syncfs` returned 0, so a write-back error makes the next boot read `forced` ([#4](https://github.com/GetFelix/ninelives/issues/4)) | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 | The watchdog, the `/dev/kmsg` reader, `/run/ninelives/init/state.json` | [#48](https://github.com/GetFelix/ninelives/issues/48) |
 
@@ -236,7 +236,9 @@ What it checks, beyond the shape (unknown keys at every level, types, a
   service's, except a renewal helper's (`renews`), which must be its service's, on the same
   roles, with a Landlock write list of exactly that service's credential
   directory. A renewal helper and its service are long-running, and neither
-  is the join.
+  is the join. No service is in `nl-stop` (901), and only a service named
+  `nl-inspect` with no ambient capabilities is in `nl-inspect` (902), the
+  group that sees every process in `/proc`.
 - `env` and `join_env` are disjoint, hold variable names only, never `LD_*`
   or another variable glibc drops for setuid programs, and `join_env` is refused on a service that holds a
   capability.

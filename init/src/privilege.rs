@@ -13,6 +13,12 @@ const _: () = assert!(INIT_UID != 0 && INIT_GID != 0);
 /// members in production (init.md, "Signals and requests").
 pub(crate) const STOP_GID: u32 = 901;
 const _: () = assert!(STOP_GID != 0 && STOP_GID != INIT_GID);
+/// `nl-inspect` in images/users.toml: the group `/proc` lets see every
+/// process (`gid=` beside `hidepid=invisible`), with no members in
+/// production; only the test image's inspector service runs in it (init.md,
+/// "Mounts").
+pub(crate) const INSPECT_GID: u32 = 902;
+const _: () = assert!(INSPECT_GID != 0 && INSPECT_GID != INIT_GID && INSPECT_GID != STOP_GID);
 
 /// For a signal to a service, which runs at its own uid.
 pub(crate) const CAP_KILL: u64 = 1 << 5;

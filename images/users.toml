@@ -35,3 +35,10 @@ gid = 900
 [[group]]
 name = "nl-stop"
 gid = 901
+
+# INSPECT_GID in init/src/privilege.rs: the group /proc is mounted with
+# (gid=, beside hidepid=invisible), which sees every process. No user is in
+# it in production; only the test image's inspector service runs in it.
+[[group]]
+name = "nl-inspect"
+gid = 902

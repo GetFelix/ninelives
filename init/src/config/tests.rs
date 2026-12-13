@@ -717,6 +717,27 @@ fn no_service_is_in_nl_stop() {
     refused(&with("gid = 1003", "gid = 901"), "nl-stop's");
 }
 
+/// A service in `nl-inspect` sees every process in `/proc`: only the test
+/// image's inspector, with no capabilities, may be.
+#[test]
+fn only_the_inspector_is_in_nl_inspect() {
+    refused(
+        &with("gid = 1003", "gid = 902"),
+        "only a service named nl-inspect with no ambient capabilities",
+    );
+    let inspector =
+        with("name = \"time\"", "name = \"nl-inspect\"").replacen("gid = 1002", "gid = 902", 1);
+    refused(&inspector, "nl-inspect's");
+    assert!(inspector.contains("ambient = [\"CAP_SYS_TIME\"]\n"));
+    let inspector = inspector.replacen("ambient = [\"CAP_SYS_TIME\"]\n", "", 1);
+    if let Err(Problems(found)) = load(inspector.as_bytes()) {
+        assert!(
+            !found.iter().any(|p| p.contains("nl-inspect's")),
+            "{found:?}"
+        );
+    }
+}
+
 #[test]
 fn a_renewal_helper_is_the_only_shared_uid() {
     // The helper shares felixd's ids without a uid problem.

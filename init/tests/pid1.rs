@@ -632,7 +632,7 @@ fn mounts_match_init_md_and_proc_sys_is_read_only() {
             "/proc",
             "proc",
             &["nosuid", "nodev", "noexec"][..],
-            &["hidepid=invisible"][..],
+            &["hidepid=invisible", "gid=902"][..],
         ),
         ("/sys", "sysfs", &["nosuid", "nodev", "noexec"], &[]),
         ("/dev", "devtmpfs", &["nosuid", "noexec"], &[]),

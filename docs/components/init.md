@@ -309,7 +309,7 @@ and reads only the kernel, the read-only root and directory entries on
 
    | Target | Type | Options | Why |
    |---|---|---|---|
-   | `/proc` | proc | `nosuid,nodev,noexec,hidepid=invisible,gid=nl-inspect` | Services cannot see each other's processes. The `nl-inspect` group has no members in production; the test image adds an inspector to it. |
+   | `/proc` | proc | `nosuid,nodev,noexec,hidepid=invisible,gid=nl-inspect` | Services cannot see each other's processes. The `nl-inspect` group (902, fixed in `images/users.toml` and the init, since `/proc` is mounted before the config is read) has no members in production; the test image adds an inspector to it. `init check` refuses gid 902 for any service but one named `nl-inspect` with no ambient capabilities. |
    | `/sys` | sysfs | `nosuid,nodev,noexec` | |
    | `/dev` | devtmpfs | `nosuid,noexec` | `CONFIG_DEVTMPFS_MOUNT` is off, so PID 1 mounts it. |
    | `/sys/fs/cgroup` | cgroup2 | `nosuid,nodev,noexec,nsdelegate,memory_recursiveprot` | |

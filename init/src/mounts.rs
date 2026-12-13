@@ -48,10 +48,11 @@ pub(crate) const EARLY: [Mount; 5] = [
         step: "mount /proc",
         target: "/proc",
         fstype: "proc",
-        // TODO(#48): add gid=<nl-inspect> once the config names that group.
-        // Without it only a process's own uid sees it, which is stricter.
+        // A process sees only its own uid's processes, but for the members
+        // of `nl-inspect` (`privilege::INSPECT_GID`, checked in the tests),
+        // which has none in production.
         flags: ALL,
-        data: "hidepid=invisible",
+        data: "hidepid=invisible,gid=902",
     },
     Mount {
         step: "mount /sys",

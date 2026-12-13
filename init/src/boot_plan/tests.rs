@@ -8,6 +8,7 @@ enum Call {
     DataDir(String),
     RunNode(&'static str),
     Cgroup(cgroups::Step),
+    EnableIocost,
     OpenConsole,
     ReadBootId,
     LockProcSys,
@@ -42,6 +43,7 @@ struct Fake {
     fail_loopback: bool,
     fail_core: bool,
     fail_nofile: bool,
+    iocost: Result<iocost::Enabled, i32>,
     watchdog: Result<watchdog::Opened, i32>,
     kernel_log: Result<(), i32>,
     buttons: Result<usize, i32>,
@@ -66,6 +68,7 @@ impl Default for Fake {
             fail_loopback: false,
             fail_core: false,
             fail_nofile: false,
+            iocost: Ok(iocost::Enabled::On),
             watchdog: Ok(watchdog::Opened::Petting(Ok(60))),
             kernel_log: Ok(()),
             buttons: Ok(1),
@@ -151,6 +154,11 @@ impl BootOps for Fake {
         self.calls.push(Call::RaiseNofile(max));
         if self.fail_nofile { Err(1) } else { Ok(()) }
     }
+    fn enable_iocost(&mut self) -> Result<iocost::Enabled, i32> {
+        self.calls.push(Call::EnableIocost);
+        self.iocost
+    }
+
     fn open_watchdog(&mut self, timeout_s: u32) -> Result<watchdog::Opened, i32> {
         self.calls.push(Call::OpenWatchdog(timeout_s));
         self.watchdog
@@ -200,7 +208,7 @@ fn a_clean_boot_runs_every_step_in_order() {
     let mut fake = Fake::default();
     assert_eq!(emergency(&mut fake), None);
     // The cgroup steps are checked on their own below.
-    let first = position(&fake.calls, &Call::RunNode("resolv")) + 1;
+    let first = position(&fake.calls, &Call::RunNode("resolv")) + 3;
     let cgroup_steps = cgroup_calls(&fake.calls).len();
     assert!(
         fake.calls[first..first + cgroup_steps]
@@ -232,6 +240,8 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::RunNode("ninelives/init"),
             Call::RunNode("ninelives/init/request"),
             Call::RunNode("resolv"),
+            Call::EnableIocost,
+            Call::Record(Box::new(iocost_record(Ok(iocost::Enabled::On)))),
             Call::SetHostname("ninelives".to_owned()),
             Call::LoopbackUp,
             Call::LockProcSys,
@@ -249,6 +259,15 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::Record(Box::new(request_record(Ok(())))),
         ]
     );
+}
+
+fn iocost_record(enabled: Result<iocost::Enabled, i32>) -> Record {
+    Record {
+        step: Some("iocost"),
+        result: enabled.ok().map(iocost::Enabled::result),
+        error: enabled.err(),
+        ..Record::new(MachineState::Booting)
+    }
 }
 
 fn watchdog_record(opened: Result<watchdog::Opened, i32>) -> Record {
@@ -1242,4 +1261,87 @@ fn the_request_fifo_is_opened_before_any_launcher() {
         position(&fake.calls, &Call::OpenRequest)
             < position(&fake.calls, &Call::Launcher("one".to_owned()))
     );
+}
+
+/// iocost comes before every cgroup step, since the limits' `io.weight`
+/// needs it; a failure is recorded and `degraded`, and the tree is still
+/// written, since only the weights are lost.
+#[test]
+fn iocost_comes_before_the_limits_and_a_failure_is_degraded() {
+    let mut fake = Fake::default();
+    let planned = run(&mut fake);
+    assert_eq!(planned.degraded, None);
+    let iocost = position(&fake.calls, &Call::EnableIocost);
+    let first_cgroup = fake
+        .calls
+        .iter()
+        .position(|c| matches!(c, Call::Cgroup(_)))
+        .unwrap();
+    assert!(iocost < first_cgroup);
+
+    let mut fake = Fake {
+        iocost: Err(13),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(
+        planned.degraded,
+        Some(Failure {
+            step: "iocost",
+            errno: 13,
+        })
+    );
+    assert!(
+        fake.calls
+            .contains(&Call::Record(Box::new(iocost_record(Err(13)))))
+    );
+    assert!(!cgroup_calls(&fake.calls).is_empty());
+    assert!(fake.calls.contains(&Call::OpenRequest));
+}
+
+/// PID 1 of a namespace leaves the host's disk alone, and that is no
+/// reason to be `degraded`.
+#[test]
+fn iocost_in_a_namespace_is_recorded_and_changes_nothing() {
+    let mut fake = Fake {
+        iocost: Ok(iocost::Enabled::Namespace),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.degraded, None);
+    assert!(fake.calls.contains(&Call::Record(Box::new(iocost_record(Ok(
+        iocost::Enabled::Namespace
+    ))))));
+}
+
+/// An earlier reason to be `degraded` stays the reason; an emergency, or
+/// no config, tries no iocost at all.
+#[test]
+fn iocost_keeps_an_earlier_reason_and_runs_only_with_a_config() {
+    let missing = Failure {
+        step: crate::data::NOT_FOUND,
+        errno: 110,
+    };
+    let mut fake = Fake {
+        fail_data: Some(missing),
+        iocost: Err(13),
+        ..Fake::default()
+    };
+    assert_eq!(run(&mut fake).degraded, Some(missing));
+    assert!(fake.calls.contains(&Call::EnableIocost));
+
+    for mut fake in [
+        Fake {
+            config: Err(2),
+            ..Fake::default()
+        },
+        Fake {
+            fail_mount: Some("/proc"),
+            ..Fake::default()
+        },
+    ] {
+        assert!(emergency(&mut fake).is_some());
+        assert!(!fake.calls.contains(&Call::EnableIocost));
+    }
 }

@@ -18,6 +18,7 @@ mod config;
 mod data;
 mod event_loop;
 mod firewall;
+mod iocost;
 mod launch;
 mod launcher;
 mod link;

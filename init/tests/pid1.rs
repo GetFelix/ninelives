@@ -886,6 +886,10 @@ fn the_cgroup_tree_is_written_and_the_init_moves_into_it() {
         return;
     }
     let mut init = Pid1::spawn_with(Some(&config_with_a_service()), &["/dev", "/sys", "/proc"]);
+    // The host's disk and cgroup root are not the namespace's to change.
+    init.expect(|l| {
+        l.contains(r#""step":"iocost""#) && l.contains(r#""result":"not the machine's init""#)
+    });
     init.expect(|l| l.contains(BOOTED));
     let g = "/sys/fs/cgroup/ninelives/system/one";
     let out = init.nsenter(&format!(

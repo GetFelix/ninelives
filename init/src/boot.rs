@@ -21,6 +21,7 @@ use crate::cgroups;
 use crate::config::{self, Config, Machine, Service};
 use crate::console::{self, Console};
 use crate::data;
+use crate::iocost;
 use crate::launch::{self, Up};
 use crate::launcher;
 use crate::machine::{BootOutcome, Failure};
@@ -292,6 +293,10 @@ impl BootOps for Linux {
             maximum: Some(max),
         };
         setrlimit(Resource::Nofile, raised).map_err(|e| e.raw_os_error())
+    }
+
+    fn enable_iocost(&mut self) -> Result<iocost::Enabled, i32> {
+        iocost::linux::enable().map_err(Errno::raw_os_error)
     }
 
     fn open_watchdog(&mut self, timeout_s: u32) -> Result<watchdog::Opened, i32> {

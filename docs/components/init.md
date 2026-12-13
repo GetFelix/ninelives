@@ -819,6 +819,20 @@ one as `forced`. Records and output handed to the worker after the sync
 are written by opening the files again, and are not synced. Without
 `$DATA` the job is `sync()` alone.
 
+Decided with step 6 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+iocost. Before the first cgroup step the init finds the one disk the root
+is on, as step 4 does (under the dm-verity device's slaves), reads its
+device number from `/sys/class/block/<disk>/dev` and writes
+`<major>:<minor> enable=1` to `io.cost.qos` at the cgroup root. Only the
+controller is turned on; the kernel keeps its own cost model and QoS
+defaults for the device, which nothing here has measured better. The
+record is `"step":"iocost"` with `enabled` or the errno; a root on two
+disks or none is `ENODEV`. A failure is `degraded`, as the step says, and
+the tree is still written. PID 1 of a PID namespace, as the root tests
+run the init, sees a cgroup root that is not the machine's and a disk
+that is the host's, so it leaves both alone and records `not the
+machine's init`, told apart by `/proc/2/stat` as for the watchdog.
+
 Decided with final step 1 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
 the kill of every service group. Once every phase has stopped, PID 1
 writes `1` to the `cgroup.kill` of the group of every service the config

@@ -204,7 +204,7 @@ const CLASS_BLOCK: &str = "/sys/class/block";
 /// The root filesystem's device is `/sys/dev/block/<major>:<minor>`. A root
 /// that is not on a block device (a tmpfs or an overlay) has none there,
 /// and fails with `ENOENT` at once rather than after the wait.
-fn root_disks() -> Result<Vec<String>, Errno> {
+pub(crate) fn root_disks() -> Result<Vec<String>, Errno> {
     let st = stat("/")?;
     let device = format!("/sys/dev/block/{}:{}", major(st.st_dev), minor(st.st_dev));
     let mut under: Vec<String> = match std::fs::read_dir(format!("{device}/slaves")) {

@@ -1,8 +1,10 @@
 //! The real `Os`: signalfd, the power button, the launchers and their
 //! services, waitpid, the worker thread and reboot(2).
 
+use std::collections::HashSet;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -18,6 +20,7 @@ use crate::console::Console;
 use crate::data;
 use crate::event_loop::Os;
 use crate::machine::{Event, StopKind};
+use crate::output::{self, Chunk, files::Files};
 use crate::privilege::{self, linux::Raised};
 use crate::record::{MachineState, Record};
 use crate::request;
@@ -56,23 +59,35 @@ pub(crate) struct LinuxOs {
 }
 
 /// The thread that runs the calls that can block in the kernel (init.md,
-/// "Implementation constraints"): the shutdown sync and the read of the
-/// role after the join.
+/// "Implementation constraints"): the shutdown sync, the read of the role
+/// after the join, and the writes of the services' output. One thread for
+/// all three keeps them in order, so output handed over before the sync
+/// is on the disk when the sync returns.
 struct Worker {
     jobs: Sender<Job>,
     results: Receiver<Done>,
     /// Counts the results waiting, so the loop's poll wakes for them.
     done: Arc<OwnedFd>,
+    /// Output bytes handed over and not yet written, at most
+    /// `output::PENDING_MAX`.
+    pending: Arc<AtomicUsize>,
 }
 
-#[derive(Clone, Copy)]
 enum Job {
     Sync,
     Role,
+    Output { service: &'static str, chunk: Chunk },
 }
 
 enum Done {
     Sync,
+    /// A service's output could not be written, the first time since its
+    /// last write that worked. The worker reports nothing for a write that
+    /// works.
+    OutputFailed {
+        service: &'static str,
+        errno: i32,
+    },
     /// The role and the env the join wrote, each or why it cannot be used.
     Join {
         role: Result<Role, &'static str>,
@@ -121,18 +136,60 @@ impl LinuxOs {
     /// has gone: what it runs must not run on the loop's thread, where
     /// nothing bounds it.
     fn hand(&mut self, job: Job) -> Result<(), i32> {
-        if let Some(w) = &self.worker
-            && w.jobs.send(job).is_ok()
-        {
-            return Ok(());
-        }
+        let job = match &self.worker {
+            Some(w) => {
+                let len = match &job {
+                    Job::Output { chunk, .. } => chunk.bytes.len(),
+                    _ => 0,
+                };
+                w.pending.fetch_add(len, Ordering::Relaxed);
+                match w.jobs.send(job) {
+                    Ok(()) => return Ok(()),
+                    Err(mpsc::SendError(job)) => {
+                        w.pending.fetch_sub(len, Ordering::Relaxed);
+                        job
+                    }
+                }
+            }
+            None => job,
+        };
         let worker = Worker::start(self.data.clone(), self.config).map_err(|e| e.raw_os_error())?;
+        if let Job::Output { chunk, .. } = &job {
+            worker
+                .pending
+                .fetch_add(chunk.bytes.len(), Ordering::Relaxed);
+        }
         worker
             .jobs
             .send(job)
             .map_err(|_| Errno::AGAIN.raw_os_error())?;
         self.worker = Some(worker);
         Ok(())
+    }
+
+    /// Hands each service's held output to the worker while it has room.
+    /// Without the data partition the output stays held, and what does not
+    /// fit is dropped and counted.
+    fn hand_output(&mut self) {
+        if self.data.is_none() {
+            return;
+        }
+        for index in 0..self.services.len() {
+            let pending = self
+                .worker
+                .as_ref()
+                .map_or(0, |w| w.pending.load(Ordering::Relaxed));
+            let room = output::PENDING_MAX.saturating_sub(pending);
+            let Some(unit) = self.services.get_mut(index) else {
+                break;
+            };
+            let service = unit.name();
+            if let Some(chunk) = unit.take_output(room) {
+                // A worker that cannot be started loses this chunk; the
+                // next hand-over tries to start it again.
+                let _ = self.hand(Job::Output { service, chunk });
+            }
+        }
     }
 
     /// Reads one ready power button until it is empty or the bound. A
@@ -270,14 +327,43 @@ impl Worker {
         let (jobs, rx) = mpsc::channel::<Job>();
         let (tx, results) = mpsc::channel::<Done>();
         let theirs = Arc::clone(&done);
+        let pending = Arc::new(AtomicUsize::new(0));
+        let written = Arc::clone(&pending);
         thread::Builder::new()
             .name("worker".into())
             .spawn(move || {
+                let mut files: Option<Files> = None;
+                // Services whose last write failed, so a failure is
+                // reported once, not per chunk.
+                let mut failing: HashSet<&'static str> = HashSet::new();
                 for job in rx {
                     let result = match job {
                         Job::Sync => {
                             rustix::fs::sync();
                             Done::Sync
+                        }
+                        Job::Output { service, chunk } => {
+                            let result = match (&mut files, data.as_deref()) {
+                                (Some(files), _) => files.write(service, &chunk),
+                                (None, Some(data)) => Files::open(data).and_then(|mut f| {
+                                    let result = f.write(service, &chunk);
+                                    files = Some(f);
+                                    result
+                                }),
+                                (None, None) => Err(Errno::NODEV),
+                            };
+                            written.fetch_sub(chunk.bytes.len(), Ordering::Relaxed);
+                            match result {
+                                Ok(()) => {
+                                    failing.remove(service);
+                                    continue;
+                                }
+                                Err(_) if !failing.insert(service) => continue,
+                                Err(e) => Done::OutputFailed {
+                                    service,
+                                    errno: e.raw_os_error(),
+                                },
+                            }
                         }
                         Job::Role => {
                             let role = match data.as_deref().map(data::linux::read_role) {
@@ -306,6 +392,7 @@ impl Worker {
             jobs,
             results,
             done,
+            pending,
         })
     }
 }
@@ -372,6 +459,14 @@ impl Os for LinuxOs {
                 for done in w.results.try_iter() {
                     match done {
                         Done::Sync => events.push(Event::SyncDone),
+                        Done::OutputFailed { service, errno } => {
+                            self.console.write(&Record {
+                                service: Some(service),
+                                step: Some("output write"),
+                                error: Some(errno),
+                                ..Record::new(self.machine)
+                            });
+                        }
                         Done::Join { role, env } => {
                             // The values go to the units before the machine
                             // hears the role and starts the next phase.
@@ -424,6 +519,7 @@ impl Os for LinuxOs {
                 events.extend(unit.changed().into_iter().map(|e| Event::Service(index, e)));
             }
         }
+        self.hand_output();
     }
 
     fn reap(&mut self, services: &mut Vec<Event>) -> u64 {

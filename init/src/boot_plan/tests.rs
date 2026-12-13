@@ -208,6 +208,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::MountData,
             Call::DataDir(String::new()),
             Call::DataDir("init".to_owned()),
+            Call::DataDir("init/output".to_owned()),
             Call::DataDir("join".to_owned()),
             Call::DataDir("credentials".to_owned()),
             Call::DataDir("trust".to_owned()),

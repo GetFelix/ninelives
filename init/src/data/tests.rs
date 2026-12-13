@@ -312,6 +312,7 @@ fn every_directory_has_init_mds_owner_and_mode() {
         vec![
             d("", 0, 0, 0o755),
             d("init", 900, 900, 0o700),
+            d("init/output", 900, 900, 0o700),
             d("join", 1003, 900, 0o2750),
             d("credentials", 0, 0, 0o755),
             d("trust", 1003, 1003, 0o755),
@@ -347,7 +348,10 @@ fn the_image_config_gets_only_the_fixed_directories() {
         Err(p) => panic!("{p:?}"),
     };
     let paths: Vec<String> = dirs(&c).into_iter().map(|d| d.path).collect();
-    assert_eq!(paths, ["", "init", "join", "credentials", "trust"]);
+    assert_eq!(
+        paths,
+        ["", "init", "init/output", "join", "credentials", "trust"]
+    );
 }
 
 #[test]
@@ -362,16 +366,17 @@ fn parents_come_before_their_children_and_no_path_leaves_data() {
             assert!(all[..i].iter().any(|p| p.path == parent), "{dir:?}");
         }
     }
-    assert_eq!(dir_step(&all[2], Stage::Dir), "data dir /join");
-    assert_eq!(dir_step(&all[2], Stage::Project), "data project /join");
-    assert_eq!(dir_step(&all[2], Stage::Quota), "data quota /join");
+    assert_eq!(dir_step(&all[3], Stage::Dir), "data dir /join");
+    assert_eq!(dir_step(&all[3], Stage::Project), "data project /join");
+    assert_eq!(dir_step(&all[3], Stage::Quota), "data quota /join");
 }
 
 const MIB: u64 = 1 << 20;
 
 /// Every directory's project and quota: `$DATA` is project 0 with its own
-/// small limit, the init gets I15's records plus output per service (seven
-/// here), each state directory its config `quota`.
+/// small limit, the init gets I15's records and, in `init/output`, output
+/// per service (seven here) and for the kernel, each state directory its
+/// config `quota`.
 #[test]
 fn every_directory_has_its_project_and_quota() {
     let all = dirs(&valid());
@@ -381,9 +386,10 @@ fn every_directory_has_its_project_and_quota() {
             .map(|d| (d.project, d.quota))
     };
     assert_eq!(quota(""), Some((0, 64 * MIB)));
+    assert_eq!(quota("init"), Some((project_id("init"), 8 * MIB)));
     assert_eq!(
-        quota("init"),
-        Some((project_id("init"), (8 + 7 * 32) * MIB))
+        quota("init/output"),
+        Some((project_id("init/output"), 8 * 32 * MIB))
     );
     assert_eq!(quota("join"), Some((project_id("join"), 16 * MIB)));
     assert_eq!(quota("credentials"), Some((project_id("credentials"), MIB)));

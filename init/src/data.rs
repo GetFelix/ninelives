@@ -187,7 +187,9 @@ pub(crate) enum Stage {
 /// such as a file a service moved out of its own project before its filter
 /// refused that (init.md, step 5). Nothing the init makes lives there.
 pub(crate) const PROJECT_0_QUOTA: u64 = 64 << 20;
-/// I15: the init's records, plus this much output per service.
+/// I15: the init's records in `init`, and in `init/output` this much
+/// output per service and for the kernel log, a project of its own so that
+/// output cannot crowd out the records.
 const INIT_RECORDS: u64 = 8 << 20;
 const OUTPUT_PER_SERVICE: u64 = 32 << 20;
 /// The join's own files: `env`, `role` and what the join keeps beside them.
@@ -248,13 +250,19 @@ pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
         project: project_id(path),
         quota,
     };
-    let services = u64::try_from(config.services.len()).unwrap_or(u64::MAX);
-    let init_quota = OUTPUT_PER_SERVICE
-        .saturating_mul(services)
-        .saturating_add(INIT_RECORDS);
+    // Each service's output, and the kernel's.
+    let outputs = u64::try_from(config.services.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
     let mut dirs = vec![
         dir("", (0, 0), 0o755, PROJECT_0_QUOTA),
-        dir("init", init, 0o700, init_quota),
+        dir("init", init, 0o700, INIT_RECORDS),
+        dir(
+            "init/output",
+            init,
+            0o700,
+            OUTPUT_PER_SERVICE.saturating_mul(outputs),
+        ),
         // setgid: the join's files take group init, so PID 1 can read
         // `join/env` and `join/role`.
         dir("join", (join.0, init.1), 0o2750, JOIN_QUOTA),

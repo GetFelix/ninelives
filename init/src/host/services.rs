@@ -28,7 +28,7 @@ use crate::cgroups;
 use crate::firewall::Scope;
 use crate::launch;
 use crate::link::{self, Heard, Link};
-use crate::output::{self, Held};
+use crate::output::{self, Chunk, Held};
 use crate::privilege::{self, linux::Raised};
 use crate::record::{MachineState, Record};
 use crate::select::JoinEnv;
@@ -137,6 +137,16 @@ impl Unit {
 
     pub(crate) fn events(&self) -> Option<&OwnedFd> {
         self.events.as_ref()
+    }
+
+    /// As `init.toml` names it.
+    pub(crate) fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// What is held of its output, for the worker, if `room` takes it.
+    pub(crate) fn take_output(&mut self, room: usize) -> Option<Chunk> {
+        self.held.take(room)
     }
 
     /// The output pipe's read end, while the pipe can still give anything.

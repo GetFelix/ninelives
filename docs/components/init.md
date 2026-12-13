@@ -341,7 +341,8 @@ and reads only the kernel, the read-only root and directory entries on
    live in Felix.
 5. Directories, each opened with `openat2(RESOLVE_NO_SYMLINKS |
    RESOLVE_BENEATH | RESOLVE_NO_XDEV)` and changed through the fd: `$DATA`
-   (root, 0755), `$DATA/init` (init, 0700), `$DATA/join` (`nl-join`, group
+   (root, 0755), `$DATA/init` (init, 0700), `$DATA/init/output` (init,
+   0700, a project of its own), `$DATA/join` (`nl-join`, group
    init, 2750), `$DATA/credentials` (root, 0755), `$DATA/trust` (`nl-join`,
    0755), and per service `$DATA/<state_dir>` (service, 0700) and
    `$DATA/credentials/<service>` (`nl-join`, group service, 2770). The
@@ -360,7 +361,7 @@ and reads only the kernel, the read-only root and directory entries on
    on every boot and every image, and files made on an earlier boot still
    count against the right quota; `init check` refuses a config where two
    meet or one is 0, and a `quota` under 1M, since 0 is no limit. Every parent
-   here is root-owned, so no service can swap an entry the init opens, and
+   here is root-owned, but `init/output`'s, which only PID 1 can write, so no service can swap an entry the init opens, and
    the init changes only the directory itself, never what is in it.
    `nl-join` is the `first_boot` service's uid; a config with no join
    still gets its directories, owned by root. The first directory that
@@ -695,7 +696,29 @@ once the launcher and every instance are gone. Until the sink on
 64 KiB of each service's output and counts what it drops; the first loss
 is one record with step `output` and result `held output full`. Phase 0's
 loader is read the same way while PID 1 waits for it, so it cannot block
-on a full pipe.
+on a full pipe; its output is not kept.
+
+Decided in the eighth slice of step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the output files. `$DATA/init/output` is made in step 5 like the other
+directories, owned by the init, mode 0700, with a project of its own: 32
+MiB for each service and for the kernel log, so output that fills its
+quota cannot keep the init's records in `$DATA/init`, now 8 MiB on their
+own, from landing. The worker thread writes the files, never the loop
+(I14): after each wakeup the loop hands each service's held output to the
+worker while less than 1 MiB is waiting to be written across all
+services; when the disk is slow or a sync holds the worker, output waits
+in the 64 KiB hold and then is dropped and counted. Because the sync runs
+on the same thread, output handed over before a stop is written before
+the sync. Each chunk is appended to `$DATA/init/output/<service>`, opened
+beneath `$DATA/init/output` without links, created mode 0600; before a
+chunk would take the file past 16 MiB it is renamed to `<service>.1`,
+replacing the older one, so a service holds at most two files and 32 MiB
+plus one chunk each. After a loss the next chunk starts with a line of the
+init's own, `ninelives-init: dropped N bytes of output`, so the gap shows
+where it happened. A write that fails drops its chunk, is recorded once
+with step `output write` and its errno until a write for that service
+works again, and the file is opened afresh for the next chunk. Without the
+data partition the output stays held as before.
 
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)

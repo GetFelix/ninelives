@@ -4,10 +4,13 @@
 //! PID 1 holds the read end, non-blocking, and keeps reading it, so a
 //! service never blocks on a log line however slow the sinks are.
 //!
-//! Pure: what PID 1 keeps of what it reads. Until `$DATA/init/output`
-//! exists the bytes are held, up to [`HELD_MAX`] per service, and what does
-//! not fit is dropped and counted. The bytes are opaque: never parsed,
-//! never acted on, never written to the console. `linux` reads the pipe.
+//! Pure: what PID 1 keeps of what it reads, and when a file rotates. The
+//! bytes are held, up to [`HELD_MAX`] per service, until the worker can take
+//! them for `$DATA/init/output/<service>`; what does not fit is dropped and
+//! counted, and the count goes into the file before the next bytes. Without
+//! the data partition they stay held. The bytes are opaque: never parsed,
+//! never acted on, never written to the console. `linux` reads the pipe and
+//! writes the files.
 
 /// What PID 1 holds of one service's output before it has somewhere to
 /// write it.
@@ -22,12 +25,59 @@ pub(crate) const READ_BYTES: usize = 16 * 1024;
 /// the next wakeup comes at once.
 pub(crate) const MAX_READS: usize = 4;
 
+/// One file's size before it is rotated: `<service>` becomes
+/// `<service>.1`, replacing the one before, so a service has at most two.
+pub(crate) const FILE_MAX: u64 = 16 << 20;
+
+/// The most output bytes handed to the worker and not yet written, across
+/// every service. When the disk is slow or a sync holds the worker, output
+/// waits in each service's [`Held`] and then is dropped, never queued
+/// without bound.
+pub(crate) const PENDING_MAX: usize = 1 << 20;
+
 /// One service's held output.
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     bytes: Vec<u8>,
     /// Bytes read and not kept since the service started.
     dropped: u64,
+    /// Of those, the ones no file has been told of yet.
+    untold: u64,
+}
+
+/// What the worker writes for one service: the loss since the last chunk,
+/// then the bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Chunk {
+    pub(crate) dropped: u64,
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl Chunk {
+    /// The bytes as they go into the file: a line of the init's own first
+    /// when output was lost, so the gap shows where it happened.
+    pub(crate) fn file_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.bytes.len().saturating_add(64));
+        if self.dropped > 0 {
+            out.extend_from_slice(
+                format!(
+                    "\nninelives-init: dropped {} bytes of output\n",
+                    self.dropped
+                )
+                .as_bytes(),
+            );
+        }
+        out.extend_from_slice(&self.bytes);
+        out
+    }
+}
+
+/// Whether a file of `size` bytes is rotated before `adding` more. A
+/// chunk is never split, and an empty file is never rotated, so a file
+/// holds at most `FILE_MAX` plus one chunk.
+pub(crate) fn rotate(size: u64, adding: usize) -> bool {
+    let adding = u64::try_from(adding).unwrap_or(u64::MAX);
+    size > 0 && size.saturating_add(adding) > FILE_MAX
 }
 
 impl Held {
@@ -40,7 +90,25 @@ impl Held {
         let first = self.dropped == 0 && !lost.is_empty();
         let lost = u64::try_from(lost.len()).unwrap_or(u64::MAX);
         self.dropped = self.dropped.saturating_add(lost);
+        self.untold = self.untold.saturating_add(lost);
         first
+    }
+
+    /// Hands over what is held, if anything is, and with it the loss since
+    /// the last chunk; `room` is what the worker can still take.
+    pub(crate) fn take(&mut self, room: usize) -> Option<Chunk> {
+        if self.bytes.is_empty() && self.untold == 0 {
+            return None;
+        }
+        if self.bytes.len() > room {
+            return None;
+        }
+        let chunk = Chunk {
+            dropped: self.untold,
+            bytes: std::mem::take(&mut self.bytes),
+        };
+        self.untold = 0;
+        Some(chunk)
     }
 
     // Read by the sink on `$DATA/init/output`, the next slice (#48).
@@ -55,6 +123,8 @@ impl Held {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod files;
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
 

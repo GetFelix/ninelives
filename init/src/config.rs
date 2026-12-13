@@ -14,6 +14,7 @@ use std::net::IpAddr;
 use toml::{Table, Value};
 
 use crate::privilege::{INIT_GID, INIT_UID, STOP_GID};
+use crate::watchdog;
 
 /// The config is a few kilobytes; anything near this is not one. The cap
 /// bounds what the parser is handed before the drop.
@@ -937,8 +938,8 @@ fn check_machine(m: &Machine, p: &mut Problems) {
     if m.data_wait_s == 0 {
         p.add("machine.data_wait_s", "must be at least 1");
     }
-    if m.watchdog_s == 0 {
-        p.add("machine.watchdog_s", "must be at least 1");
+    if !(watchdog::MIN_TIMEOUT_S..=watchdog::MAX_TIMEOUT_S).contains(&m.watchdog_s) {
+        p.add("machine.watchdog_s", "must be 10 to 3600");
     }
 }
 

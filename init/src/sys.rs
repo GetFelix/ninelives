@@ -1,5 +1,5 @@
 //! Every `unsafe` in the init lives here ([0005]): the C entry point, the
-//! signal calls, the id calls rustix does not wrap (`getresuid`,
+//! signal calls, the watchdog's timeout, the id calls rustix does not wrap (`getresuid`,
 //! `getresgid`, `setfsuid`, `setfsgid`), the Landlock and seccomp calls, the interface
 //! flags rustix does not wrap either, the launchers' `fork`, `close_range`
 //! and `_exit`, and a start's `clone3`, signal reset, `dup3` and `execve`. Each item is a safe wrapper, and nothing
@@ -30,10 +30,12 @@ const _: () = {
 /// `time_t`. The power button's parser reads records of this size.
 pub(crate) const INPUT_EVENT_SIZE: usize = size_of::<libc::input_event>();
 
-// The two evdev requests below use the generic ioctl encoding, which x86_64
+// The evdev and watchdog requests below use the generic ioctl encoding, which x86_64
 // and aarch64 share and some other architectures do not.
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-compile_error!("the evdev ioctl numbers assume the generic encoding of x86_64 and aarch64");
+compile_error!(
+    "the evdev and watchdog ioctl numbers assume the generic encoding of x86_64 and aarch64"
+);
 
 /// `_IOC(_IOC_READ, 'E', nr, size)`: direction 2 in bits 30 and 31, the
 /// size in bits 16 to 29, the type 'E' in bits 8 to 15, the number below.
@@ -54,6 +56,30 @@ const _: () = {
     assert!(size_of::<libc::input_id>() == power::INPUT_ID_LEN);
     assert!(power::EV_KEY == 1);
 };
+
+/// `WDIOC_SETTIMEOUT`, `_IOWR('W', 6, int)`: direction 3 (read and write)
+/// in bits 30 and 31, the size of an `int`, the type 'W' and number 6.
+const WDIOC_SETTIMEOUT: libc::Ioctl = (3 << 30) | (4 << 16) | ((b'W' as libc::Ioctl) << 8) | 6;
+
+// Checked against <linux/watchdog.h> on x86_64.
+const _: () = {
+    assert!(WDIOC_SETTIMEOUT == 0xC004_5706);
+    assert!(size_of::<libc::c_int>() == 4);
+};
+
+/// Sets a watchdog's timeout to `seconds` and returns the one the driver
+/// took, which it may round.
+pub(crate) fn watchdog_set_timeout(fd: impl AsFd, seconds: u32) -> io::Result<u32> {
+    let mut timeout =
+        libc::c_int::try_from(seconds).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: the request reads and writes one `int`, which `timeout` is,
+    // and the pointer is valid for the call.
+    let rc = unsafe { libc::ioctl(fd.as_fd().as_raw_fd(), WDIOC_SETTIMEOUT, &raw mut timeout) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    u32::try_from(timeout).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
+}
 
 /// The `struct input_id` of an input device; the bus type is first.
 pub(crate) fn input_id(fd: impl AsFd) -> io::Result<[u8; power::INPUT_ID_LEN]> {

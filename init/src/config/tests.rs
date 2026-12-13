@@ -398,10 +398,12 @@ fn machine_values_are_checked() {
         &with("hostname = \"ninelives\"", "hostname = \"-x\""),
         "machine.hostname",
     );
-    refused(
-        &with("watchdog_s = 60", "watchdog_s = 0"),
-        "machine.watchdog_s",
-    );
+    for watchdog_s in ["0", "9", "3601"] {
+        refused(
+            &with("watchdog_s = 60", &format!("watchdog_s = {watchdog_s}")),
+            "machine.watchdog_s",
+        );
+    }
 }
 
 #[test]

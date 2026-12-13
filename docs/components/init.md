@@ -766,6 +766,30 @@ line this boot writes starts on a new one. A read that fails records
 `unknown` with the errno. Without `$DATA` there is no history and no such
 record.
 
+Decided in the eleventh slice of step 8 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the watchdog. Step 8 opens `/dev/watchdog` from a mounted `/dev`, in an
+emergency too, sets its timeout to `machine.watchdog_s`, or 60 s without a
+config, and records `"step":"watchdog"` with `petting`, `absent`, or the
+errno of an open that failed; boot goes on in each case, as with the
+button. A timeout the driver refuses is recorded as `petting at the
+driver's timeout` with the errno, and the init then pets every second,
+inside any driver's default. Otherwise it pets every third of the timeout
+the driver took, at most every 10 s, so two pets can be lost before it
+fires. A pet is one zero byte, never `V`. `watchdog_s` must be 10 to 3600:
+in boot nothing but PID 1's own waits can pet, so the watchdog is petted
+before each launcher, whose 5 s wait must fit well inside the timeout, and
+from phase 0's wait, which wakes for each pet. After the drop every round
+of the loop pets it if a pet is due, and the loop's poll wakes for the next
+one; while the worker blocks in the shutdown sync the loop keeps waiting,
+so it keeps petting until `reboot(2)`. A failed pet is recorded once, with
+step `watchdog` and `pet failed`, until one works again. Only the machine's
+own PID 1 opens the device: PID 1 of a PID namespace, as the root tests run
+the init, mounts the host's devtmpfs, where opening the host's watchdog
+would reset the host once the namespace ended. The init tells the two apart
+by `/proc/2/stat`, which on the machine is always `kthreadd` with parent 0,
+and in a namespace is absent or a process whose parent is not 0. Anywhere
+else the device is left alone and the record says `not the machine's init`.
+
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)
 and without its fix
@@ -1223,9 +1247,11 @@ previous boot's records and reports `previous_shutdown`:
 
 ### Watchdog and panics
 
-- If `/dev/watchdog` exists, the init sets `watchdog_s` (60 s) and pets it
-  every 10 s from the main loop, through shutdown, up to `reboot(2)`. If the
-  loop hangs, the machine resets. The kernel config builds in `softdog` as a
+- If `/dev/watchdog` exists, the init sets `watchdog_s` (60 s; 10 to 3600)
+  and pets it every 10 s, or every third of a shorter timeout, from the main
+  loop, through shutdown, up to `reboot(2)`, and in boot from its own waits
+  (see the eleventh slice under [Launchers](#launchers)). If the loop
+  hangs, the machine resets. The kernel config builds in `softdog` as a
   fallback where there is no hardware watchdog (qemu has i6300esb). The
   watchdog proves the init's loop runs, nothing about services.
 - The init is built with `panic = "abort"`. A panic hook writes the message

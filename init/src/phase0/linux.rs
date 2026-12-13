@@ -15,6 +15,7 @@ use crate::firewall::Scope;
 use crate::host::Unit;
 use crate::record::MachineState;
 use crate::service::{Action, Event};
+use crate::watchdog::linux::Watchdog;
 
 /// Starts `service` through its launcher with `scope` and waits for it to
 /// exit. The launcher's socket closes when this returns, so it exits.
@@ -23,6 +24,7 @@ pub(crate) fn run(
     launcher: Launcher,
     scope: Scope,
     console: &mut Console,
+    mut watchdog: Option<&mut Watchdog>,
 ) -> Result<(), Ended> {
     let mut unit = Unit::new(&service.name, &[], Some(launcher)).with_scope(scope);
     let deadline = clock::monotonic().saturating_add(DEADLINE);
@@ -30,6 +32,11 @@ pub(crate) fn run(
         return done;
     }
     loop {
+        // Phase 0 can take `DEADLINE`, longer than a watchdog timeout, so
+        // its wait pets the watchdog and wakes for the next pet.
+        if let Some(w) = watchdog.as_deref_mut() {
+            w.pet(console, MachineState::Booting);
+        }
         let left = deadline.saturating_sub(clock::monotonic());
         if left.is_zero() {
             // The group's kill takes the loader and anything it started;
@@ -56,7 +63,8 @@ pub(crate) fn run(
             if let Some(output) = unit.output() {
                 fds.push(PollFd::new(output, PollFlags::IN));
             }
-            if poll(&mut fds, Some(&clock::to_timespec(left))).is_err() {
+            let sleep = watchdog.as_deref().map_or(left, |w| w.bound(Some(left)));
+            if poll(&mut fds, Some(&clock::to_timespec(sleep))).is_err() {
                 continue;
             }
             let mut ready = fds.iter().map(|f| !f.revents().is_empty());

@@ -36,6 +36,7 @@ mod select;
 mod service;
 mod signals;
 mod start;
+mod watchdog;
 
 #[cfg(all(target_os = "linux", not(test)))]
 mod boot;
@@ -71,7 +72,8 @@ fn entry() -> ! {
         units,
         data,
         booted.config,
-    );
+    )
+    .with_watchdog(booted.watchdog);
     let now = event_loop::Os::now(&os);
     let (mut machine, first) = machine::Machine::with_services(booted.outcome, phases, now);
     event_loop::run(&mut os, &mut machine, first)

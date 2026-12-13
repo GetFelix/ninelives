@@ -25,6 +25,15 @@ fn records(actions: &[Action]) -> Vec<Record> {
         .collect()
 }
 
+/// The shutdown record the final steps start with.
+fn shutdown(result: &'static str) -> Action {
+    Action::Record(Record {
+        step: Some("shutdown"),
+        result: Some(result),
+        ..Record::new(MachineState::Stopping)
+    })
+}
+
 fn reboots(actions: &[Action]) -> Vec<StopKind> {
     actions
         .iter()
@@ -125,6 +134,7 @@ fn each_stop_signal_syncs_then_takes_its_action() {
                     action: Some(kind.as_str()),
                     ..Record::new(MachineState::Stopping)
                 }),
+                shutdown("clean"),
                 Action::StartSync,
             ]
         );
@@ -354,6 +364,7 @@ fn the_power_button_powers_off_like_sigusr2() {
                     action: Some("poweroff"),
                     ..Record::new(MachineState::Stopping)
                 }),
+                shutdown("clean"),
                 Action::StartSync,
             ]
         );
@@ -599,7 +610,10 @@ mod with_services {
         assert!(actions.contains(&Action::Service(0, service::Action::Term)));
         assert!(!actions.contains(&Action::StartSync));
         let actions = gone(&mut m, secs(3), 0);
-        assert!(actions.contains(&Action::StartSync));
+        // Every service exited on its own: the shutdown record says so,
+        // ahead of the sync that covers it.
+        let at = |a: &Action| actions.iter().position(|b| b == a);
+        assert!(at(&shutdown("clean")).unwrap() < at(&Action::StartSync).unwrap());
         assert_eq!(m.next_deadline(), Some(secs(3) + SYNC_BOUND));
         // A launcher that exits now changes nothing.
         assert!(
@@ -621,6 +635,7 @@ mod with_services {
         assert!(actions.contains(&Action::Service(0, service::Action::Term)));
         let actions = gone(&mut m, secs(32), 0);
         assert!(actions.contains(&Action::StartSync));
+        assert!(actions.contains(&shutdown("forced")));
         assert_eq!(
             reboots(&m.handle(secs(33), Event::SyncDone)),
             [StopKind::PowerOff]
@@ -806,6 +821,7 @@ fn a_request_stops_like_a_signal_and_names_the_fifo() {
                     action: Some(action),
                     ..Record::new(MachineState::Stopping)
                 }),
+                shutdown("clean"),
                 Action::StartSync,
             ]
         );

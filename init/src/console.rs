@@ -119,6 +119,11 @@ impl Console {
         self.journal.take(self.sink.boot_id(), room)
     }
 
+    /// The boot id the records carry, once it is known.
+    pub(crate) fn boot_id(&self) -> Option<&str> {
+        self.sink.boot_id()
+    }
+
     /// Counts records that left for the file and were not written.
     pub(crate) fn records_lost(&mut self, count: u64) {
         self.journal.lost(count);

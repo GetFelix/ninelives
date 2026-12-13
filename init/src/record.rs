@@ -493,6 +493,7 @@ pub(crate) fn errno_name(errno: i32) -> Option<&'static str> {
 }
 
 pub(crate) mod journal;
+pub(crate) mod previous;
 
 #[cfg(test)]
 mod tests;

@@ -738,10 +738,33 @@ write would take it past 4 MiB less 64 KiB: two files then stay under the
 8 MiB of I15 with room for the directory's and the files' own blocks, so
 the quota never refuses the last lines. A write that fails loses its lines,
 counted on the next line that is written, and is recorded once with step
-`records write` until a write works again. The records after the sync,
-`"step":"sync","result":"done"` among them, are not written before
-`reboot(2)`; the slice that reports `previous_shutdown` decides how the
-last ones reach the disk.
+`records write` until a write works again. The records after the sync are
+not written before `reboot(2)`, but for the `sync` `done` line, which the
+tenth slice has the worker write.
+
+Decided in the tenth slice of step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the shutdown record and `previous_shutdown`. When every service is down the
+machine records `"step":"shutdown"` with `"result":"clean"`, or `"forced"`
+if a service was killed at its deadline or left `stuck` during the stop.
+The record carries no list: each service's end is already in its own
+record just before it, and the time taken is the difference of `mono_ms`
+between the stop's record and this one. It goes to the records file
+ahead of the sync, so the sync covers it. After the sync returns, the
+worker itself appends the `"step":"sync","result":"done"` line, made when
+the sync returned, and `fsync`s the file, all inside the sync's bound
+(final steps 2 and 5). The first job the worker runs on a boot with
+`$DATA` reads the last 64 KiB of `records.jsonl`, before this boot appends
+to it, and the init records `"step":"previous shutdown"` with the result:
+`clean`, `forced` or `unknown` as above, judged from the lines of the last
+boot id in the file, or `none` when the file does not exist, as on a
+machine's first boot. A line counts only if it is whole and in the
+encoder's form (printable ASCII, starting `{"v":1,"boot":`, ending `}`), so
+a torn line or one written by anyone else cannot make a boot read
+`clean`; inside a string the encoder escapes every `"`, so a field can only
+match where the encoder put it. If the file ends in a torn line, the first
+line this boot writes starts on a new one. A read that fails records
+`unknown` with the errno. Without `$DATA` there is no history and no such
+record.
 
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)
@@ -1185,8 +1208,10 @@ can drop unsynced appends without leaving one. Felix's own recovery plan
 disk so the tool stays off the image, S1) is a second check that nothing
 needed repair.
 
-The shutdown record lists, per service, `exited(status)` or
-`killed-at-deadline`, and the time taken. On the next boot the init reads the
+The shutdown record says whether every service exited on its own; each
+service's `exited(status)` or `killed-at-deadline`, and the time taken, are
+in the records before it (the tenth slice, under [Launchers](#launchers),
+says why). On the next boot the init reads the
 previous boot's records and reports `previous_shutdown`:
 
 - `clean`: a shutdown record in which every service exited on its own,

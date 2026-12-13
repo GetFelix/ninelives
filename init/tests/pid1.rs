@@ -458,6 +458,7 @@ fn boots_and_powers_off_on_sigusr2() {
 
     init.signal("USR2");
     init.expect(|l| l.contains(r#""signal":12,"action":"poweroff""#));
+    init.expect(|l| l.contains(r#""step":"shutdown","result":""#));
     init.expect(|l| l.contains(r#""step":"sync","result":"done""#));
     init.expect(|l| l.contains(r#""action":"poweroff","step":"reboot""#));
     let status = init.wait();

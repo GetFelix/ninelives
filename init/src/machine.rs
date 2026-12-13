@@ -137,6 +137,9 @@ pub(crate) struct Machine {
     services: Phases,
     /// A service failed for good or lost its launcher; the rest run on.
     degraded: bool,
+    /// A service was killed or left `stuck` during the stop, so the
+    /// shutdown record reads `forced`.
+    forced: bool,
 }
 
 impl Machine {
@@ -158,6 +161,7 @@ impl Machine {
             orphans_reaped: 0,
             services,
             degraded: false,
+            forced: false,
         };
         // A child that exited before the signal mask was set raised a SIGCHLD
         // the kernel dropped, so reap once before waiting for any (I2).
@@ -406,6 +410,11 @@ impl Machine {
                 phases::Action::Service(index, service::Action::Report(report)) => {
                     let name = self.services.name(index);
                     actions.push(Action::Record(service_record(self.state(), name, report)));
+                    if matches!(self.phase, Phase::Stopping { .. })
+                        && matches!(report, Report::KilledAtDeadline | Report::Stuck)
+                    {
+                        self.forced = true;
+                    }
                     if matches!(report, Report::Failed(_) | Report::LauncherLost) {
                         self.degrade(actions);
                     }
@@ -448,6 +457,14 @@ impl Machine {
             return;
         };
         // TODO(#48): kill every service group, launchers included.
+        // The shutdown record goes to the records file ahead of the sync,
+        // which covers it; the worker appends the `sync` `done` line after
+        // the sync and syncs that too (init.md, "Ordered shutdown").
+        actions.push(Action::Record(Record {
+            step: Some("shutdown"),
+            result: Some(if self.forced { "forced" } else { "clean" }),
+            ..Record::new(MachineState::Stopping)
+        }));
         // TODO(#4): syncfs the $DATA fd opened at mount ahead of sync().
         actions.push(Action::StartSync);
         self.phase = Phase::Syncing {

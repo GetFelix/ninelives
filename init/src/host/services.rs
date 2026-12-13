@@ -25,6 +25,7 @@ use rustix::system::{RebootCommand, reboot};
 
 use crate::boot::Launcher;
 use crate::cgroups;
+use crate::firewall::Scope;
 use crate::launch;
 use crate::link::{self, Heard, Link};
 use crate::privilege::{self, linux::Raised};
@@ -57,6 +58,8 @@ pub(crate) struct Unit {
     join_env: &'static [String],
     /// The values for that list, once `$DATA/join/env` has been read.
     values: Vec<(String, String)>,
+    /// The scope its `start` carries: the phase 0 firewall's only.
+    scope: Option<Scope>,
 }
 
 impl Unit {
@@ -88,7 +91,20 @@ impl Unit {
             armed: false,
             join_env,
             values: Vec::new(),
+            scope: None,
         }
+    }
+
+    /// The same unit, whose `start` carries `scope`: phase 0's.
+    pub(crate) fn with_scope(mut self, scope: Scope) -> Unit {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// The instance's main process and its pidfd, from `go` until it is
+    /// reaped.
+    pub(crate) fn main(&self) -> Option<(Pid, &OwnedFd)> {
+        self.main.as_ref().map(|(pid, fd)| (*pid, fd))
     }
 
     /// Takes its values from the join's checked env. A name the env does
@@ -162,7 +178,7 @@ impl Unit {
             .iter()
             .map(|(n, v)| (n.as_str(), v.as_str()))
             .collect();
-        let sent = launch::encode_start(generation, &values)
+        let sent = launch::encode_start_with(generation, &values, self.scope)
             .map_err(|_| Errno::INVAL)
             .and_then(|m| send(socket, &m));
         match sent {

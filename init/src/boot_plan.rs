@@ -291,9 +291,8 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             });
         }
     }
-    // TODO(#48): step 10, phase 0, once a launcher can start its service.
-    // Step 11, the privilege drop, is `privilege::drop_root`, which `boot::run`
-    // calls next.
+    // Step 10, phase 0, and step 11, the privilege drop, are `boot::run`'s,
+    // next.
     Planned {
         config,
         emergency,

@@ -8,7 +8,7 @@
 //!
 //! | Type | Body |
 //! |---|---|
-//! | `start` | count (`u8`), then per value: name length (`u8`), name, value length (`u16`), value |
+//! | `start` | count (`u8`), then per value: name length (`u8`), name, value length (`u16`), value; then the scope (`u8`): 0 none, 1 `first-boot`, 2 `core`, 3 `storage`, 4 `worker` |
 //! | `go` | none |
 //! | `ready` | none; the child's pidfd travels as `SCM_RIGHTS` |
 //! | `setup_failed` | step (`u8`), errno (`i32`) |
@@ -25,9 +25,12 @@
 //! so PID 1 refuses anything but the exact layouts. The launcher refuses a
 //! `start` whose names are not its own `join_env` list in order, or whose
 //! values a join could not have written, so a compromised PID 1 can choose
-//! no more than the join could.
+//! no more than the join could. Only the phase 0 firewall's launcher takes
+//! a scope, one of four fixed words.
 //!
 
+use crate::config::Role;
+use crate::firewall::Scope;
 use crate::launcher;
 
 /// The largest datagram either side sends or accepts.
@@ -59,10 +62,12 @@ pub(crate) type Value<'a> = (&'a str, &'a str);
 /// From PID 1 to a launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {
-    /// Start one instance, with the `join_env` values, name and value.
+    /// Start one instance, with the `join_env` values, name and value, and
+    /// for the phase 0 firewall the scope, its last argument.
     Start {
         generation: u64,
         values: Vec<Value<'a>>,
+        scope: Option<Scope>,
     },
     /// PID 1 has recorded the child's pid; it may `execve`.
     Go { generation: u64 },
@@ -200,6 +205,9 @@ pub(crate) enum Bad {
     Value,
     /// A generation no greater than the last `start`'s.
     Generation,
+    /// A scope byte that names none, or a scope for a service that takes
+    /// none, or none for the one that does.
+    Scope,
     UnknownStep,
     Errno,
     /// A `start` while a child waits for `go`, or a `go` for no waiting
@@ -211,7 +219,8 @@ pub(crate) enum Bad {
 /// every value at `MAX_VALUE`. `init check` refuses a list for which this
 /// is over `MAX_DATAGRAM`, so a start never fails for its size.
 pub(crate) fn start_max_len<S: AsRef<str>>(names: &[S]) -> usize {
-    names.iter().fold(HEADER.saturating_add(1), |len, name| {
+    // The count, then the values, then the scope byte.
+    names.iter().fold(HEADER.saturating_add(2), |len, name| {
         len.saturating_add(1)
             .saturating_add(name.as_ref().len())
             .saturating_add(2)
@@ -231,10 +240,22 @@ fn header(kind: u8, generation: u64) -> Vec<u8> {
     out
 }
 
+/// `start` with no scope, as PID 1 sends it to every service after phase 0;
+/// the tests' shorthand.
+#[cfg(test)]
+pub(crate) fn encode_start(generation: u64, values: &[(&str, &str)]) -> Result<Vec<u8>, Bad> {
+    encode_start_with(generation, values, None)
+}
+
 /// `start`, as PID 1 sends it. PID 1 checks the values as the launcher
 /// will, so a value the join wrote badly fails the start on PID 1's side
-/// with a reason, not as a broken launcher.
-pub(crate) fn encode_start(generation: u64, values: &[(&str, &str)]) -> Result<Vec<u8>, Bad> {
+/// with a reason, not as a broken launcher. The last byte is the scope:
+/// 0 for none.
+pub(crate) fn encode_start_with(
+    generation: u64,
+    values: &[(&str, &str)],
+    scope: Option<Scope>,
+) -> Result<Vec<u8>, Bad> {
     let count = u8::try_from(values.len()).map_err(|_| Bad::TooLarge)?;
     let mut out = header(START, generation);
     out.push(count);
@@ -249,6 +270,7 @@ pub(crate) fn encode_start(generation: u64, values: &[(&str, &str)]) -> Result<V
         out.extend_from_slice(&value_len.to_le_bytes());
         out.extend_from_slice(value.as_bytes());
     }
+    out.push(scope_code(scope));
     if out.len() > MAX_DATAGRAM {
         return Err(Bad::TooLarge);
     }
@@ -362,10 +384,18 @@ pub(crate) fn decode_command(bytes: &[u8]) -> Result<Command<'_>, Bad> {
                 let value = std::str::from_utf8(value).map_err(|_| Bad::Value)?;
                 values.push((name, value));
             }
+            let &[scope] = take(&mut body, 1)? else {
+                return Err(Bad::Length);
+            };
+            let scope = scope_from_code(scope).ok_or(Bad::Scope)?;
             if !body.is_empty() {
                 return Err(Bad::Length);
             }
-            Ok(Command::Start { generation, values })
+            Ok(Command::Start {
+                generation,
+                values,
+                scope,
+            })
         }
         _ => Err(Bad::UnknownType),
     }
@@ -380,7 +410,10 @@ pub(crate) fn check_start<'a, S: AsRef<str>>(
     join_env: &[S],
     last: Option<u64>,
 ) -> Result<(u64, &'a [Value<'a>]), Bad> {
-    let Command::Start { generation, values } = command else {
+    let Command::Start {
+        generation, values, ..
+    } = command
+    else {
         return Err(Bad::UnknownType);
     };
     if values.len() != join_env.len()
@@ -398,6 +431,40 @@ pub(crate) fn check_start<'a, S: AsRef<str>>(
         return Err(Bad::Generation);
     }
     Ok((*generation, values.as_slice()))
+}
+
+/// The launcher's check on a `start`'s scope: the phase 0 service, and only
+/// it, is given one.
+pub(crate) fn check_scope(command: &Command<'_>, takes_scope: bool) -> Result<Option<Scope>, Bad> {
+    let Command::Start { scope, .. } = command else {
+        return Err(Bad::UnknownType);
+    };
+    if scope.is_some() != takes_scope {
+        return Err(Bad::Scope);
+    }
+    Ok(*scope)
+}
+
+fn scope_code(scope: Option<Scope>) -> u8 {
+    match scope {
+        None => 0,
+        Some(Scope::FirstBoot) => 1,
+        Some(Scope::Role(Role::Core)) => 2,
+        Some(Scope::Role(Role::Storage)) => 3,
+        Some(Scope::Role(Role::Worker)) => 4,
+    }
+}
+
+/// `None` for a byte that names no scope; `Some(None)` for 0.
+fn scope_from_code(code: u8) -> Option<Option<Scope>> {
+    Some(match code {
+        0 => None,
+        1 => Some(Scope::FirstBoot),
+        2 => Some(Scope::Role(Role::Core)),
+        3 => Some(Scope::Role(Role::Storage)),
+        4 => Some(Scope::Role(Role::Worker)),
+        _ => return None,
+    })
 }
 
 /// A message from a launcher, as PID 1 reads it.

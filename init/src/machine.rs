@@ -563,7 +563,8 @@ pub(crate) fn service_record(machine: MachineState, name: &'static str, report: 
 pub(crate) fn emergency_record(failure: Failure) -> Record {
     Record {
         step: Some(failure.step),
-        error: Some(failure.errno),
+        // 0 for a failure that has no errno, such as phase 0's exit code.
+        error: (failure.errno != 0).then_some(failure.errno),
         ..Record::new(MachineState::Emergency)
     }
 }

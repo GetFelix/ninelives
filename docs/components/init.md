@@ -421,7 +421,9 @@ and reads only the kernel, the read-only root and directory entries on
     runs the service's `exec` with one more argument, the scope: the role
     read and checked from `$DATA/join/role`, or `first-boot` when there is
     no such role ([firewall.md](firewall.md#first-boot)). On a later boot
-    the role is therefore read here. The launcher exits after. Loading the ruleset as part of early boot means no process
+    the role is therefore read here, as root. A loader still running at
+    30 s is killed through its `run/cgroup.kill`. The launcher exits
+    after. Loading the ruleset as part of early boot means no process
     holds netfilter access once services run: the DHCP applier's
     `CAP_NET_ADMIN` reaches only routing netlink
     ([What each service keeps](#what-each-service-keeps)).
@@ -540,7 +542,7 @@ only `start` has a variable part, the values:
 
 | From | Message | Meaning |
 |---|---|---|
-| PID 1 | `start(generation, join_env values)` | Start one instance. |
+| PID 1 | `start(generation, join_env values, scope)` | Start one instance. The scope is none except for a phase 0 service. |
 | launcher | `ready(generation)`, with the child's pidfd as `SCM_RIGHTS` | The child finished its setup and waits before `execve`. |
 | PID 1 | `go(generation)` | PID 1 has recorded the pid; the child may `execve`. |
 | launcher | `started(generation)` | After `go`: the child's `execve` succeeded. |
@@ -633,8 +635,8 @@ cannot block the loop. After each `cgroup.kill` PID 1 reads `populated` at
 once, because an empty group sends no notification. PID 1 reaps with
 `waitpid(-1)`: a service's main process has called `setsid`, so a wait for
 PID 1's own process group would never see it. On this boot PID 1 runs the
-services `select` picks for the role in `$DATA/join/role`, read after the
-drop beneath `$DATA` without following links; without the data partition
+services `select` picks for the role in `$DATA/join/role`, read beneath
+`$DATA` without following links (before phase 0 since the sixth slice); without the data partition
 only `time` and `network`. The launchers of services that do not run this
 boot are closed and exit.
 
@@ -655,6 +657,27 @@ every service with a `join_env` list is left out of this boot, with a
 other services run. The values stay in PID 1's memory and go only into each
 service's `start`, in its `join_env` order; a unit without every value it
 needs never sends a `start` and treats its launcher as lost.
+
+Decided in the sixth slice of step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+phase 0, step 10. PID 1 reads `$DATA/join/role` before the drop, as root,
+because the scope has to be known before the firewall runs and nothing
+after the drop could load another ruleset. Reading as root is safe enough
+here: on a boot after the join only root can have written the file (T71),
+it is opened beneath `$DATA` with the same rules as before on a `nodev`
+partition, and what PID 1 takes from it is a role or a fixed reason, never
+its bytes. `start` carries the scope as one byte after the values (0 none,
+1 `first-boot`, 2 to 4 the roles), and only a phase 0 launcher accepts a
+scope other than none, so no other service can be handed one. The scope is
+`first-boot` when the file is missing, unreadable or invalid, or there is
+no data partition: an invalid role starts no role-gated service (I24) and
+the join does not run on a later boot, so the wider ruleset opens rules
+only for uids that do not run. PID 1 starts each phase 0 service in turn
+through the same unit as any service and waits on its socket and pidfd for
+up to 30 s, then kills its group. Exit 0 is recorded `exited 0` with step
+`phase 0`; a non-zero exit with its `code`, a signal with its `signal`, a
+failed setup with its step and errno, a lost launcher or the deadline is
+`emergency`, as is a phase 0 service with no launcher. The launcher is used
+up either way. Phase 0 is skipped on a boot that is already an emergency.
 
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)

@@ -13,7 +13,8 @@
 use std::ffi::CString;
 
 use crate::config::Service;
-use crate::launch::{Bad, Command, Step, Value, check_start};
+use crate::firewall::Scope;
+use crate::launch::{Bad, Command, Step, Value, check_scope, check_start};
 
 /// The child's steps between `clone3` and its wait for `go`, in order.
 /// Seccomp is last so the service's filter can forbid what the others
@@ -132,14 +133,21 @@ pub(crate) struct Exec {
 }
 
 /// Builds a start's [`Exec`], with the state directory under `data`, the
-/// data partition's mount. `None` if a string holds a NUL or a limit is
+/// data partition's mount, and the scope, if any, as the last argument. `None` if a string holds a NUL or a limit is
 /// one the launcher does not know, which `init check` refuses already.
-pub(crate) fn exec(service: &Service, data: &str, values: &[Value<'_>]) -> Option<Exec> {
+pub(crate) fn exec(
+    service: &Service,
+    data: &str,
+    values: &[Value<'_>],
+    scope: Option<Scope>,
+) -> Option<Exec> {
     let c = |s: &str| CString::new(s).ok();
     let argv = service
         .exec
         .iter()
-        .map(|a| c(a))
+        .map(String::as_str)
+        .chain(scope.map(Scope::word))
+        .map(c)
         .collect::<Option<Vec<_>>>()?;
     let path = argv.first()?.clone();
     let env = service
@@ -173,6 +181,7 @@ pub(crate) enum Accepted<'a> {
     Start {
         generation: u64,
         values: &'a [Value<'a>],
+        scope: Option<Scope>,
     },
     Go {
         generation: u64,
@@ -191,17 +200,25 @@ pub(crate) struct Starts {
 }
 
 impl Starts {
+    /// `takes_scope` is whether this launcher's service is the phase 0
+    /// one, the only one given a scope.
     pub(crate) fn accept<'a, S: AsRef<str>>(
         &mut self,
         command: &'a Command<'a>,
         join_env: &[S],
+        takes_scope: bool,
     ) -> Result<Accepted<'a>, Bad> {
         match command {
             Command::Start { .. } => {
                 let (generation, values) = check_start(command, join_env, self.last)?;
+                let scope = check_scope(command, takes_scope)?;
                 self.last = Some(generation);
                 self.waiting = None;
-                Ok(Accepted::Start { generation, values })
+                Ok(Accepted::Start {
+                    generation,
+                    values,
+                    scope,
+                })
             }
             Command::Go { generation } => {
                 if self.waiting != Some(*generation) {

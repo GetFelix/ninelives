@@ -1060,6 +1060,71 @@ fn the_time_service_runs_and_is_stopped_at_shutdown() {
     assert!(powered_off(init.wait()));
 }
 
+/// A phase 0 service, as the firewall is, that runs `exec`.
+fn phase_0_service(exec: &str) -> String {
+    format!(
+        "\n\
+        [[service]]\n\
+        name = \"zero\"\n\
+        roles = [\"core\", \"storage\", \"worker\"]\n\
+        phase = 0\n\
+        kind = \"once\"\n\
+        exec = [\"{exec}\"]\n\
+        uid = 1003\n\
+        gid = 1003\n\
+        seccomp = \"/usr/lib/ninelives/seccomp/one.bpf\"\n\
+        landlock = {{ read = [\"/usr\"], execute = [\"/usr\"] }}\n\
+        stop_timeout_s = 5\n\
+        run_timeout_s = 30\n\
+        cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+        memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n"
+    )
+}
+
+/// #48, step 10: a phase 0 service runs to its end before the drop, and
+/// its exit 0 lets the boot go on.
+#[test]
+fn a_phase_0_service_runs_before_the_boot_goes_on() {
+    if !root_available() {
+        return;
+    }
+    let config = format!("{}{}", image_config(), phase_0_service("/usr/bin/true"));
+    let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    init.expect(|l| {
+        l.contains(r#""service":"zero""#)
+            && l.contains(r#""step":"phase 0""#)
+            && l.contains(r#""result":"exited 0""#)
+    });
+    init.expect(|l| l.contains(BOOTED));
+    init.signal("USR2");
+    assert!(powered_off(init.wait()));
+}
+
+/// A phase 0 service that fails makes the machine `emergency`, with its
+/// exit code, and the machine still stops.
+#[test]
+fn a_failed_phase_0_service_is_an_emergency() {
+    if !root_available() {
+        return;
+    }
+    let config = format!("{}{}", image_config(), phase_0_service("/usr/bin/false"));
+    let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    let line =
+        init.expect(|l| l.contains(r#""service":"zero""#) && l.contains(r#""step":"phase 0""#));
+    assert!(
+        line.contains(r#""result":"phase 0 exited non-zero""#),
+        "{line}"
+    );
+    assert!(line.contains(r#""code":1"#), "{line}");
+    let line = init.expect(|l| l.contains(r#""machine":"emergency""#));
+    assert!(
+        line.contains(r#""step":"phase 0 exited non-zero""#),
+        "{line}"
+    );
+    init.signal("USR2");
+    assert!(powered_off(init.wait()));
+}
+
 /// The request FIFO: made in step 5 with its owner, group and mode, read by
 /// the loop after the drop, `r` reboots and `p` powers off, anything else
 /// is ignored.

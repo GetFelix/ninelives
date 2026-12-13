@@ -24,6 +24,16 @@ pub(crate) enum Scope {
     Role(Role),
 }
 
+impl Scope {
+    /// The word the loader takes as its last argument.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Scope::FirstBoot => "first-boot",
+            Scope::Role(r) => r.name(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
     Accept,

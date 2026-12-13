@@ -31,9 +31,45 @@ fn start_round_trips_and_passes_the_launchers_checks() {
 #[test]
 fn a_service_without_join_env_gets_an_empty_start() {
     let bytes = encode_start(1, &[]).unwrap();
-    assert_eq!(bytes.len(), 10);
+    // Header, count, scope.
+    assert_eq!(bytes.len(), 11);
     let command = decode_command(&bytes).unwrap();
     assert_eq!(check_start(&command, &[] as &[&str], None).unwrap().0, 1);
+}
+
+#[test]
+fn the_scope_round_trips_for_the_phase_0_service_only() {
+    use crate::config::Role;
+    use crate::firewall::Scope;
+    for scope in [
+        Scope::FirstBoot,
+        Scope::Role(Role::Core),
+        Scope::Role(Role::Storage),
+        Scope::Role(Role::Worker),
+    ] {
+        let bytes = encode_start_with(3, &[], Some(scope)).unwrap();
+        let command = decode_command(&bytes).unwrap();
+        assert_eq!(check_scope(&command, true), Ok(Some(scope)));
+        assert_eq!(check_scope(&command, false), Err(Bad::Scope));
+    }
+    let bytes = encode_start(3, &[]).unwrap();
+    let command = decode_command(&bytes).unwrap();
+    assert_eq!(check_scope(&command, false), Ok(None));
+    assert_eq!(check_scope(&command, true), Err(Bad::Scope));
+}
+
+#[test]
+fn a_scope_byte_that_names_no_scope_is_refused() {
+    let mut bytes = encode_start(3, &[]).unwrap();
+    for code in [5u8, 9, 0xff] {
+        if let Some(last) = bytes.last_mut() {
+            *last = code;
+        }
+        assert_eq!(decode_command(&bytes), Err(Bad::Scope));
+    }
+    // A start cut before its scope byte.
+    bytes.pop();
+    assert_eq!(decode_command(&bytes), Err(Bad::Length));
 }
 
 #[test]
@@ -108,6 +144,7 @@ fn the_launcher_refuses_a_value_a_join_could_not_write() {
         bytes.extend_from_slice(b"FELIX_BROKERS");
         bytes.extend_from_slice(&u16::try_from(value.len()).unwrap().to_le_bytes());
         bytes.extend_from_slice(value.as_bytes());
+        bytes.push(0);
         let command = decode_command(&bytes).unwrap();
         assert_eq!(
             check_start(&command, &["FELIX_BROKERS"], None),

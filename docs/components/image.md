@@ -814,7 +814,7 @@ Each check fails the build on any violation. Each allowlist lives in
 | erofs structure | `fsck.erofs` passes on the root image, and `scripts/erofs_read.py` can read every inode. | S13 |
 | Verity | `veritysetup verify` passes for the root against its hash tree and the root hash in the UKI. | S13 |
 | Kernel config | kernel-hardening-checker passes with the listed exceptions, and `CONFIG_MODULES` is off (0007). The image job fetches the tarball pinned in `images/tools.toml` with the build inputs and runs it on the `.config` of the kernel artifact the image was built from, with the kernel job's policy and exceptions (`scripts/image_hardening.py`). The artifact's `bzImage` is what the UKI holds, and its `.config` hash is in the inventory. | S2 |
-| Init config | `init check` passes on the image's `init.toml`. *Built so far:* the init job's tests run it on `images/init.toml`, the file the build installs, and "Every file has an origin" holds the image's copy to that file's hash. The image job does not yet run the check on the sealed root itself ([#48](https://github.com/GetFelix/ninelives/issues/48)). | init design |
+| Init config | `init check` passes on the image's `init.toml`. The image's own init, `/usr/lib/ninelives/init` read from the sealed root, runs `init check` on the sealed root's `/usr/lib/ninelives/init.toml`, so the config that boots is checked by the binary that reads it ([#97](https://github.com/GetFelix/ninelives/issues/97)). Run as anything but PID 1 the binary only parses the file. The init job's tests also run it on `images/init.toml`, and "Every file has an origin" holds the image's copy to that file's hash. | init design |
 | Actions hygiene | The workflow checks in [Actions hygiene](#actions-hygiene). | S21 |
 | Size budget | Each output is within `images/budget.toml`: the root partition, the UKI, the ESP's contents and the raw image. The budget is set from the first M0 build with a margin, the build warns at 90%, and raising it is a reviewed change that says why. Every pull request reports the size change (*not built yet:* the job summary shows the sizes and the check fails over budget, but nothing compares with the target branch, [#103](https://github.com/GetFelix/ninelives/issues/103)). | S1 |
 
@@ -828,8 +828,7 @@ as an API change: its pull request names each call added, which program
 makes it and why. The trace that records the calls is the kernel design's
 five-minute run under every real profile, built with the profiles in M1.
 
-The first slice runs every check above except two. `init check` is tracked in
-[#97](https://github.com/GetFelix/ninelives/issues/97), and Actions hygiene in
+The first slice runs every check above except Actions hygiene, which is
 [#65](https://github.com/GetFelix/ninelives/issues/65). The pull request check
 that a pin change touches nothing else (I12) is
 [#101](https://github.com/GetFelix/ninelives/issues/101). The size budget in

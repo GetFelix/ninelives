@@ -11,7 +11,8 @@ check returns every violation it finds, so one run shows the whole list.
 --meta holds origins.json and stage.json from image_stage.py. Writes
 X.files.json next to the other outputs. Needs no privilege: the root is read
 from the erofs format (erofs_read.py), and veritysetup verify works on files.
-Needs the build tools (veritysetup, fsck.erofs, mcopy).
+Needs the build tools (veritysetup, fsck.erofs, mcopy), and runs the image's
+own init, which must be for this machine's architecture, for `init check`.
 """
 import argparse
 import json
@@ -304,6 +305,33 @@ def check_modules(entries):
     executable and ELF checks would not see it."""
     return [f"kernel module: {e.path} is in the sealed root" for e in entries
             if e.kind != "dir" and (MODULE_NAME.search(e.path) or e.path.startswith(MODULE_DIRS))]
+
+
+INIT = "/usr/lib/ninelives/init"
+INIT_CONFIG = "/usr/lib/ninelives/init.toml"
+
+
+def check_init_config(entries, work: pathlib.Path, run=subprocess.run):
+    """The init's half of the checks table (#97): the image's own init runs
+    `init check` on the image's own init.toml, both read from the sealed
+    root, so the config that boots is the one checked by the binary that
+    reads it. Run as anything but PID 1 the binary only parses the file."""
+    by_path = {e.path: e for e in entries}
+    missing = [p for p in (INIT, INIT_CONFIG) if p not in by_path or by_path[p].kind != "file"]
+    if missing:
+        return [f"init check: {p} is not a file in the sealed root" for p in missing]
+    binary, config = work / "init", work / "init.toml"
+    binary.write_bytes(by_path[INIT].content())
+    binary.chmod(0o500)
+    config.write_bytes(by_path[INIT_CONFIG].content())
+    try:
+        r = run([str(binary), "check", str(config)], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [f"init check: the image's init did not run: {e}"]
+    if r.returncode != 0:
+        said = " ".join((r.stdout + r.stderr).split())
+        return [f"init check: the image's init refuses its own init.toml (exit {r.returncode}): {said}"]
+    return []
 
 
 def check_secrets(entries):
@@ -637,6 +665,9 @@ def main() -> int:
         errors += check_executables(entries, execs) + check_elf(entries) + check_needed(entries, execs) + check_needed_resolve(entries)
         errors += check_packages(stage, keep, removals, lock) + check_origins(entries, origins) + check_faketime(entries) + check_secrets(entries)
         errors += check_modules(entries)
+        initdir = d / "init"
+        initdir.mkdir()
+        errors += check_init_config(entries, initdir)
         files = [{"path": e.path, "type": e.kind, "mode": e.mode, "uid": e.uid, "gid": e.gid, "size": e.size,
                   **({"sha256": e.sha256()} if e.kind == "file" else {}), **({"link": e.link} if e.link else {})}
                  for e in entries]

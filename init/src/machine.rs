@@ -4,9 +4,9 @@
 //!
 //! The services are `Phases`: started once the machine is up, stopped from
 //! the highest phase down at a stop request, after which the final steps of
-//! "Ordered shutdown" run: sync, bounded, then `reboot(2)`. Nothing reads
-//! the services from `init.toml` at boot yet (#48), so a booted machine has
-//! none and a stop goes straight to the final steps.
+//! "Ordered shutdown" run: kill every service group, sync, bounded, then
+//! `reboot(2)`. A machine with no services, as in an emergency, goes
+//! straight to the final steps at a stop.
 
 use std::time::Duration;
 
@@ -74,6 +74,12 @@ pub(crate) enum Event {
     RequestLost(i32),
     /// The number of children the last reap collected.
     Reaped(u64),
+    /// A service's group could not be killed in the first final step:
+    /// writing its `cgroup.kill` failed with this errno.
+    GroupKillFailed { service: &'static str, errno: i32 },
+    /// `syncfs` on `$DATA` failed with this errno; `SyncDone` follows, as
+    /// `sync()` still ran.
+    SyncfsFailed(i32),
     /// The worker finished the shutdown sync.
     SyncDone,
     /// No thread could run the sync; this errno says why.
@@ -97,6 +103,10 @@ pub(crate) enum Action {
     /// `waitid` until no exited child is left.
     Reap,
     Record(Record),
+    /// Write `1` to every service group's `cgroup.kill`, launchers and
+    /// orphans included. A group that could not be killed comes back as
+    /// `GroupKillFailed`, whose record goes ahead of what follows.
+    KillGroups,
     /// Hand the sync to the worker thread, which reports `SyncDone`.
     StartSync,
     Reboot(StopKind),
@@ -233,6 +243,30 @@ impl Machine {
                         ..Record::new(MachineState::Stopping)
                     }));
                     self.reboot(kind, &mut actions);
+                }
+            }
+            Event::GroupKillFailed { service, errno } => {
+                // Only the kill this machine asked for, which runs once the
+                // final steps have begun.
+                if let Phase::Syncing { .. } = self.phase {
+                    actions.push(Action::Record(Record {
+                        service: Some(service),
+                        step: Some(GROUP_KILL_STEP),
+                        error: Some(errno),
+                        ..Record::new(MachineState::Stopping)
+                    }));
+                }
+            }
+            Event::SyncfsFailed(errno) => {
+                // Only the sync this machine asked for is reported. Without
+                // `syncfs` the `sync` `done` line is not written, so the next
+                // boot reads this one as `forced`.
+                if let Phase::Syncing { .. } = self.phase {
+                    actions.push(Action::Record(Record {
+                        step: Some("syncfs"),
+                        error: Some(errno),
+                        ..Record::new(MachineState::Stopping)
+                    }));
                 }
             }
             Event::SyncFailed(errno) => {
@@ -456,7 +490,12 @@ impl Machine {
         let Phase::Stopping { kind } = self.phase else {
             return;
         };
-        // TODO(#48): kill every service group, launchers included.
+        // Final step 1: every service group, launchers included, and with
+        // them every orphan a service left, since cgroup membership survives
+        // reparenting. The services have all stopped, so a launcher that
+        // exits now is not heard: its service stays `stopped`, never
+        // `launcher lost` (init.md, "Ordered shutdown").
+        actions.push(Action::KillGroups);
         // The shutdown record goes to the records file ahead of the sync,
         // which covers it; the worker appends the `sync` `done` line after
         // the sync and syncs that too (init.md, "Ordered shutdown").
@@ -465,7 +504,8 @@ impl Machine {
             result: Some(if self.forced { "forced" } else { "clean" }),
             ..Record::new(MachineState::Stopping)
         }));
-        // TODO(#4): syncfs the $DATA fd opened at mount ahead of sync().
+        // The worker runs `syncfs` on `$DATA`, the fd from boot step 4,
+        // then `sync()` (init.md, "Ordered shutdown", steps 3 to 5).
         actions.push(Action::StartSync);
         self.phase = Phase::Syncing {
             kind,
@@ -500,6 +540,9 @@ enum Origin {
     /// Boot could not set up the loop, so the init stops on its own.
     Boot,
 }
+
+/// The step of a group that final step 1 could not kill.
+pub(crate) const GROUP_KILL_STEP: &str = "group kill";
 
 /// The step a request FIFO record names.
 pub(crate) const REQUEST_STEP: &str = "request fifo";

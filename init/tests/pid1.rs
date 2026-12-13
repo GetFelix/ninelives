@@ -465,6 +465,15 @@ fn boots_and_powers_off_on_sigusr2() {
         init.seen
     );
 
+    // The kernel log is the host's here, opened as root before the drop.
+    assert!(
+        init.seen.iter().any(|l| {
+            l.contains(r#""step":"kernel log""#) && l.contains(r#""result":"reading""#)
+        }),
+        "{:?}",
+        init.seen
+    );
+
     init.signal("USR2");
     init.expect(|l| l.contains(r#""signal":12,"action":"poweroff""#));
     init.expect(|l| l.contains(r#""step":"shutdown","result":""#));
@@ -1067,6 +1076,18 @@ fn the_time_service_runs_and_is_stopped_at_shutdown() {
 
     init.signal("USR2");
     init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"stopped""#));
+    // Final step 1 killed every group, the time launcher's included, as
+    // PID 1's own uid: no group failed, and the launcher it killed was not
+    // heard as lost.
+    init.expect(|l| l.contains(r#""step":"shutdown""#) && l.contains(r#""result":"clean""#));
+    assert!(
+        !init
+            .seen
+            .iter()
+            .any(|l| l.contains(r#""step":"group kill""#) || l.contains("launcher lost")),
+        "{}",
+        init.seen.join("\n")
+    );
     assert!(powered_off(init.wait()));
 }
 
@@ -1096,7 +1117,9 @@ fn a_service_that_floods_its_output_cannot_stall_the_init() {
     assert_eq!(
         init.seen
             .iter()
-            .filter(|l| l.contains(r#""result":"held output full""#))
+            .filter(|l| {
+                l.contains(r#""service":"time""#) && l.contains(r#""result":"held output full""#)
+            })
             .count(),
         1,
         "{:?}",

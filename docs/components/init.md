@@ -790,6 +790,50 @@ by `/proc/2/stat`, which on the machine is always `kthreadd` with parent 0,
 and in a namespace is absent or a process whose parent is not 0. Anywhere
 else the device is left alone and the record says `not the machine's init`.
 
+Decided in the twelfth slice of step 8 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the kernel log. Step 8 opens `/dev/kmsg` read-only, non-blocking and
+close-on-exec from a mounted `/dev`, in an emergency too, and records
+`"step":"kernel log"` with `reading` or the errno; boot goes on either way.
+The loop polls it with the pipes and reads one record per read, at most 64
+a wakeup, into a 64 KiB hold of its own, which the worker writes to
+`$DATA/init/output/kernel` exactly as a service's output: same quota,
+rotation, loss line and `output write` record. Until the loop runs the
+kernel keeps the records in its own ring, so nothing from boot is lost
+unless the ring wraps. When it has wrapped, the read skips ahead and the
+file gets the line `ninelives-init: kernel log records were overwritten
+before they were read` where the gap is. The records are kept as the
+kernel writes them, prefix and all, never parsed. A hold that fills is
+recorded once as `held output full`; a read that fails in any other way
+would fail again, so it is recorded as `stopped` and the kernel log is no
+longer read. `kernel` is a reserved name, so no service's output can share
+its file.
+
+Decided with the data partition ([#4](https://github.com/GetFelix/ninelives/issues/4)):
+the shutdown `syncfs`. The sync job on the worker closes the worker's own
+files on `$DATA` (final step 3), runs `syncfs` on the fd from boot step 4,
+then `sync()` (step 4), and appends the `sync` `done` line and `fsync`s it
+only if `syncfs` returned 0 (step 5). A `syncfs` that fails is recorded on
+the console as `"step":"syncfs"` with its errno, before the `sync` `done`
+record and `reboot(2)`; with no line in the file the next boot reads this
+one as `forced`. Records and output handed to the worker after the sync
+are written by opening the files again, and are not synced. Without
+`$DATA` the job is `sync()` alone.
+
+Decided with final step 1 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the kill of every service group. Once every phase has stopped, PID 1
+writes `1` to the `cgroup.kill` of the group of every service the config
+names, whatever this boot's role, so the launchers, a launcher no spec
+took, and every orphan any service left go with them. It owns those files
+after the drop (step 6), opens each at shutdown and does not wait for the
+groups to empty: `SIGKILL` cannot be caught, the reaping goes on in the
+loop, and a process stuck in the kernel would hold up a wait as it holds
+up nothing else here. A group that was never made, as in an emergency
+before step 6, has nothing to kill. A write that fails any other way is
+recorded as `"step":"group kill"` with the service and the errno, ahead of
+the shutdown record, and the shutdown goes on. From here the machine no
+longer hears its services, so a launcher that exits leaves its service
+`stopped`, never `launcher lost`.
+
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)
 and without its fix

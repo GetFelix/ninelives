@@ -124,6 +124,24 @@ impl Held {
     }
 }
 
+/// The kernel log's file in `$DATA/init/output`, a name no service may
+/// take (`config`'s reserved names).
+pub(crate) const KERNEL: &str = "kernel";
+
+/// The most one `/dev/kmsg` record can be: each read returns one whole
+/// record, and one larger than the buffer is refused, not cut.
+pub(crate) const KERNEL_RECORD_BYTES: usize = 8 * 1024;
+
+/// The most kernel log records read per wakeup, the kernel log's
+/// `MAX_READS`. A record is a line or a few, so this is about as many bytes
+/// as one service's reads.
+pub(crate) const KERNEL_MAX_READS: usize = 64;
+
+/// The line kept in place of records the kernel overwrote before PID 1
+/// read them, so the gap shows where it happened.
+pub(crate) const KERNEL_OVERWRITTEN: &[u8] =
+    b"ninelives-init: kernel log records were overwritten before they were read\n";
+
 #[cfg(target_os = "linux")]
 pub(crate) mod files;
 #[cfg(all(target_os = "linux", not(test)))]

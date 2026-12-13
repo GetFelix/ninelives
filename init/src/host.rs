@@ -10,17 +10,20 @@ use std::thread;
 use std::time::Duration;
 
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
+use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, read, write};
 use rustix::process::{WaitOptions, wait};
 use rustix::system::{RebootCommand, reboot};
 
+use crate::boot_plan;
+use crate::cgroups;
 use crate::clock;
 use crate::config::{Config, Role};
 use crate::console::Console;
 use crate::data;
 use crate::event_loop::Os;
 use crate::machine::{Event, StopKind};
-use crate::output::{self, Chunk, files::Files};
+use crate::output::{self, Chunk, Held, files::Files};
 use crate::privilege::{self, linux::Raised};
 use crate::record::journal::{self, Batch};
 use crate::record::{Header, MachineState, Record, encode_json, previous};
@@ -51,6 +54,10 @@ pub(crate) struct LinuxOs {
     request: Option<OwnedFd>,
     /// `/dev/watchdog`, petted by every wait, up to `reboot(2)`.
     watchdog: Option<Watchdog>,
+    /// `/dev/kmsg`, while it can be read, and what is held of it for
+    /// `$DATA/init/output/kernel`, as a service's output is.
+    kernel_log: Option<OwnedFd>,
+    kernel_held: Held,
     /// The boot's services, in the machine's order.
     services: Vec<Unit>,
     /// `$DATA`, for the worker's read of the role and the env.
@@ -107,7 +114,8 @@ impl Job {
 }
 
 enum Done {
-    Sync,
+    /// The sync ran; the errno if `syncfs` on `$DATA` failed.
+    Sync { syncfs: Option<i32> },
     /// How the previous boot ended, and the errno if its records could
     /// not be read.
     Previous {
@@ -116,18 +124,11 @@ enum Done {
     },
     /// A batch of records could not be written. `first` the first time
     /// since the last write that worked, so the failure is recorded once.
-    RecordsLost {
-        count: u64,
-        errno: i32,
-        first: bool,
-    },
+    RecordsLost { count: u64, errno: i32, first: bool },
     /// A service's output could not be written, the first time since its
     /// last write that worked. The worker reports nothing for a write that
     /// works.
-    OutputFailed {
-        service: &'static str,
-        errno: i32,
-    },
+    OutputFailed { service: &'static str, errno: i32 },
     /// The role and the env the join wrote, each or why it cannot be used.
     Join {
         role: Result<Role, &'static str>,
@@ -165,6 +166,8 @@ impl LinuxOs {
             buttons,
             request,
             watchdog: None,
+            kernel_log: None,
+            kernel_held: Held::default(),
             services,
             data,
             config,
@@ -181,6 +184,12 @@ impl LinuxOs {
             });
         }
         os
+    }
+
+    /// Hands it the kernel log step 8 opened, if any.
+    pub(crate) fn with_kernel_log(mut self, kernel_log: Option<OwnedFd>) -> LinuxOs {
+        self.kernel_log = kernel_log;
+        self
     }
 
     /// Hands it the watchdog step 8 opened, if any.
@@ -248,6 +257,12 @@ impl LinuxOs {
         if self.data.is_none() {
             return;
         }
+        if let Some(chunk) = self.kernel_held.take(self.room()) {
+            let _ = self.hand(Job::Output {
+                service: output::KERNEL,
+                chunk,
+            });
+        }
         for index in 0..self.services.len() {
             let room = self.room();
             let Some(unit) = self.services.get_mut(index) else {
@@ -259,6 +274,29 @@ impl LinuxOs {
                 // next hand-over tries to start it again.
                 let _ = self.hand(Job::Output { service, chunk });
             }
+        }
+    }
+
+    /// Reads the ready kernel log into its hold. The first loss is recorded
+    /// once, as a service's is; a kernel log that cannot be read is
+    /// recorded and no longer polled.
+    fn read_kernel_log(&mut self) {
+        let Some(fd) = &self.kernel_log else { return };
+        let drained = output::linux::drain_kernel(fd, &mut self.kernel_held);
+        if drained.first_loss {
+            self.console.write(&Record {
+                step: Some(boot_plan::KERNEL_LOG_STEP),
+                result: Some("held output full"),
+                ..Record::new(self.machine)
+            });
+        }
+        if drained.closed {
+            self.kernel_log = None;
+            self.console.write(&Record {
+                step: Some(boot_plan::KERNEL_LOG_STEP),
+                result: Some("stopped"),
+                ..Record::new(self.machine)
+            });
         }
     }
 
@@ -415,16 +453,29 @@ impl Worker {
                 for job in rx {
                     let result = match job {
                         Job::Sync { boot } => {
+                            // Final step 3: close every fd on `$DATA` but
+                            // the one from boot step 4; the records file
+                            // is opened again for the line below.
+                            files = None;
+                            records = None;
+                            // Step 4: `syncfs` reports a write-back error
+                            // on `$DATA`, which `sync()` does not.
+                            let syncfs = data
+                                .as_deref()
+                                .and_then(|d| rustix::fs::syncfs(d).err())
+                                .map(Errno::raw_os_error);
                             rustix::fs::sync();
-                            if data.is_some() {
-                                // Errors are left: the machine records the
-                                // sync on the console either way.
+                            // Step 5: only a `syncfs` that returned 0 earns
+                            // the `sync` `done` line. Its own errors are
+                            // left: the machine records the sync on the
+                            // console either way.
+                            if data.is_some() && syncfs.is_none() {
                                 let _ = records_dir(&mut records, data.as_deref()).and_then(|f| {
                                     append_records(f, &mut newline, &synced_line(boot.as_deref()))?;
                                     f.sync(journal::FILE)
                                 });
                             }
-                            Done::Sync
+                            Done::Sync { syncfs }
                         }
                         Job::Previous => {
                             let read = records_dir(&mut records, data.as_deref())
@@ -606,6 +657,9 @@ impl Os for LinuxOs {
         if let Some(fd) = &self.request {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
+        if let Some(fd) = &self.kernel_log {
+            fds.push(PollFd::new(fd, PollFlags::IN));
+        }
         // Three slots per service, each polled only if its fd is open, so
         // the order below can find them.
         let mut polled = Vec::with_capacity(self.services.len());
@@ -641,7 +695,10 @@ impl Os for LinuxOs {
             {
                 for done in w.results.try_iter() {
                     match done {
-                        Done::Sync => events.push(Event::SyncDone),
+                        Done::Sync { syncfs } => {
+                            events.extend(syncfs.map(Event::SyncfsFailed));
+                            events.push(Event::SyncDone);
+                        }
                         Done::Previous { shutdown, errno } => {
                             self.console.write(&Record {
                                 step: Some("previous shutdown"),
@@ -693,6 +750,11 @@ impl Os for LinuxOs {
         } else {
             PollFlags::empty()
         };
+        let kernel_log = if self.kernel_log.is_some() {
+            ready.next().unwrap_or(PollFlags::empty())
+        } else {
+            PollFlags::empty()
+        };
         let mut services = Vec::with_capacity(polled.len());
         for (socket, cgroup, output) in polled {
             let mut take = |open: bool| {
@@ -707,6 +769,9 @@ impl Os for LinuxOs {
         self.read_buttons(buttons.into_iter(), events);
         if !request.is_empty() {
             self.read_request(request, events);
+        }
+        if !kernel_log.is_empty() {
+            self.read_kernel_log();
         }
         for (index, (unit, (socket, cgroup, output))) in
             self.services.iter_mut().zip(services).enumerate()
@@ -756,6 +821,38 @@ impl Os for LinuxOs {
     fn record(&mut self, record: &Record) {
         self.machine = record.machine;
         self.console.write(record);
+    }
+
+    fn kill_groups(&mut self) -> Vec<(&'static str, i32)> {
+        // Every group the config names, whatever this boot's role: another
+        // role's group is empty, and a launcher no spec took is in its own.
+        // PID 1 owns each group's `cgroup.kill` after the drop (step 6).
+        let Some(config) = self.config else {
+            return Vec::new();
+        };
+        config
+            .services
+            .iter()
+            .filter_map(|s| {
+                let path = format!(
+                    "{}/{}",
+                    cgroups::MOUNT,
+                    cgroups::path(&cgroups::group(&s.name), "cgroup.kill")
+                );
+                let written = open(
+                    path.as_str(),
+                    OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )
+                .and_then(|fd| write(&fd, b"1"));
+                match written {
+                    // A group that was never made, as in an emergency
+                    // before step 6, holds nothing to kill.
+                    Ok(_) | Err(Errno::NOENT) => None,
+                    Err(e) => Some((s.name.as_str(), e.raw_os_error())),
+                }
+            })
+            .collect()
     }
 
     fn start_sync(&mut self) -> Result<(), i32> {

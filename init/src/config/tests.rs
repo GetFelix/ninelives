@@ -993,10 +993,14 @@ fn glibcs_unsafe_variables_are_refused() {
 
 #[test]
 fn the_inits_own_names_are_reserved() {
-    refused(
-        &with("name = \"time\"", "name = \"init\""),
-        "the init's own",
-    );
+    for name in ["init", "kernel"] {
+        refused(
+            &with("name = \"time\"", &format!("name = \"{name}\"")),
+            "the init's own",
+        );
+    }
+    // The kernel log's file sits beside the services' output.
+    assert_eq!(crate::output::KERNEL, "kernel");
 }
 
 #[test]

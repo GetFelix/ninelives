@@ -44,6 +44,8 @@ pub(crate) struct Booted {
     pub(crate) request: Option<OwnedFd>,
     /// `/dev/watchdog`, petted by the loop.
     pub(crate) watchdog: Option<Watchdog>,
+    /// `/dev/kmsg`, read by the loop into `$DATA/init/output/kernel`.
+    pub(crate) kernel_log: Option<OwnedFd>,
     /// `$DATA`, the mounted data partition, kept for the life of the
     /// machine for the shutdown `syncfs`.
     pub(crate) data: Option<OwnedFd>,
@@ -79,6 +81,7 @@ pub(crate) fn run() -> Booted {
         buttons: Vec::new(),
         request: None,
         watchdog: None,
+        kernel_log: None,
         data: None,
         launchers: Vec::new(),
     };
@@ -140,6 +143,7 @@ pub(crate) fn run() -> Booted {
         buttons: ops.buttons,
         request: ops.request,
         watchdog: ops.watchdog,
+        kernel_log: ops.kernel_log,
         data: ops.data,
         launchers: ops.launchers,
         config: planned.config,
@@ -188,6 +192,7 @@ struct Linux {
     buttons: Vec<OwnedFd>,
     request: Option<OwnedFd>,
     watchdog: Option<Watchdog>,
+    kernel_log: Option<OwnedFd>,
     data: Option<OwnedFd>,
     launchers: Vec<Option<Launcher>>,
 }
@@ -294,6 +299,11 @@ impl BootOps for Linux {
             watchdog::linux::open_watchdog(timeout_s).map_err(|e| e.raw_os_error())?;
         self.watchdog = fd;
         Ok(opened)
+    }
+
+    fn open_kernel_log(&mut self) -> Result<(), i32> {
+        self.kernel_log = Some(output::linux::open_kernel_log().map_err(|e| e.raw_os_error())?);
+        Ok(())
     }
 
     fn open_power_buttons(&mut self) -> Result<usize, i32> {

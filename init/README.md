@@ -4,7 +4,8 @@ The NineLives init, PID 1, in Rust ([decision 0002](../docs/decisions/0002-our-o
 The design is [docs/components/init.md](../docs/components/init.md). This is
 its first slice ([#47](https://github.com/GetFelix/ninelives/issues/47)):
 enough for the M0 image to boot, report that it is up, reap orphans and stop
-cleanly. It starts no services.
+cleanly. It starts the services `init.toml` lists for the machine's role; the
+image's config lists none yet.
 
 After early boot PID 1 is not root (S24, [#68](https://github.com/GetFelix/ninelives/issues/68)):
 it is uid and gid 900 (`init` in `images/users.toml`) and keeps only
@@ -136,7 +137,8 @@ and the kernel starts it with `init=`. In order:
    the service's name, or the failing step and errno, and boot goes on: a
    launcher that failed has exited, so nothing runs under its service's
    ids. It then serves `start` and `go` until PID 1's end closes (see
-   [Launchers](../docs/components/init.md#launchers)), but PID 1 sends no `start` yet.
+   [Launchers](../docs/components/init.md#launchers)). PID 1 sends each service its
+   `start` once the machine is up.
 7. Drops root ([Privilege](../docs/components/init.md#privilege)), in this
    order: securebits `NOROOT`, `NO_SETUID_FIXUP` and `NO_CAP_AMBIENT_RAISE`, each locked; the
    bounding set cut to `CAP_KILL` and `CAP_SYS_BOOT`; the ambient set

@@ -1060,6 +1060,40 @@ fn the_time_service_runs_and_is_stopped_at_shutdown() {
     assert!(powered_off(init.wait()));
 }
 
+/// #48: a service's stdout and stderr go to PID 1 through its output pipe,
+/// never to the console. A service that writes without pause fills what
+/// PID 1 holds, which is recorded once, and the loop stays responsive.
+#[test]
+fn a_service_that_floods_its_output_cannot_stall_the_init() {
+    if !root_available() {
+        return;
+    }
+    let flood = TIME_SERVICE.replace(r#""/usr/bin/sleep", "1000""#, r#""/usr/bin/yes""#);
+    assert_ne!(flood, TIME_SERVICE);
+    let config = format!("{}{flood}", image_config());
+    let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"running""#));
+    init.expect(|l| {
+        l.contains(r#""service":"time""#)
+            && l.contains(r#""step":"output""#)
+            && l.contains(r#""result":"held output full""#)
+    });
+    init.signal("USR2");
+    init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"stopped""#));
+    assert!(powered_off(init.wait()));
+    // `expect` refuses any console line that is not a record, so a `y`
+    // there would have failed the test already.
+    assert_eq!(
+        init.seen
+            .iter()
+            .filter(|l| l.contains(r#""result":"held output full""#))
+            .count(),
+        1,
+        "{:?}",
+        init.seen
+    );
+}
+
 /// A phase 0 service, as the firewall is, that runs `exec`.
 fn phase_0_service(exec: &str) -> String {
     format!(

@@ -351,3 +351,11 @@ fn the_drop_alone_runs_no_sandbox_step() {
     assert_eq!(drop_privilege(&mut fake, ids), Ok(good(ids)));
     assert_eq!(fake.applied, DROP);
 }
+
+#[test]
+fn a_launcher_closes_every_fd_but_its_socket_and_its_pipe() {
+    assert_eq!(gaps(3, 4), vec![(0, 2), (5, u32::MAX)]);
+    assert_eq!(gaps(9, 4), vec![(0, 3), (5, 8), (10, u32::MAX)]);
+    assert_eq!(gaps(0, 0), vec![(1, u32::MAX)]);
+    assert_eq!(gaps(u32::MAX, 5), vec![(0, 4), (6, u32::MAX - 1)]);
+}

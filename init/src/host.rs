@@ -51,6 +51,8 @@ pub(crate) struct LinuxOs {
     /// The config, which the env is checked against.
     config: Option<&'static Config>,
     worker: Option<Worker>,
+    /// The machine's state in its latest record, for the host's own.
+    machine: MachineState,
 }
 
 /// The thread that runs the calls that can block in the kernel (init.md,
@@ -111,6 +113,7 @@ impl LinuxOs {
             data,
             config,
             worker,
+            machine: MachineState::Booting,
         }
     }
 
@@ -318,7 +321,7 @@ impl Os for LinuxOs {
         let mut fds = Vec::with_capacity(
             self.buttons
                 .len()
-                .saturating_add(self.services.len().saturating_mul(2))
+                .saturating_add(self.services.len().saturating_mul(3))
                 .saturating_add(3),
         );
         if let Some(fd) = &self.signals {
@@ -333,15 +336,17 @@ impl Os for LinuxOs {
         if let Some(fd) = &self.request {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
-        // Two slots per service, each polled only if its fd is open, so the
-        // order below can find them.
+        // Three slots per service, each polled only if its fd is open, so
+        // the order below can find them.
         let mut polled = Vec::with_capacity(self.services.len());
         for unit in &self.services {
             let socket = unit.socket().map(|fd| PollFd::new(fd, PollFlags::IN));
             let events = unit.events().map(|fd| PollFd::new(fd, PollFlags::PRI));
-            polled.push((socket.is_some(), events.is_some()));
+            let output = unit.output().map(|fd| PollFd::new(fd, PollFlags::IN));
+            polled.push((socket.is_some(), events.is_some(), output.is_some()));
             fds.extend(socket);
             fds.extend(events);
+            fds.extend(output);
         }
         if poll(&mut fds, timeout.as_ref()).is_err() {
             // Only ENOMEM is possible with signals blocked. Back off so the
@@ -389,7 +394,7 @@ impl Os for LinuxOs {
             PollFlags::empty()
         };
         let mut services = Vec::with_capacity(polled.len());
-        for (socket, cgroup) in polled {
+        for (socket, cgroup, output) in polled {
             let mut take = |open: bool| {
                 if open {
                     ready.next().unwrap_or(PollFlags::empty())
@@ -397,14 +402,21 @@ impl Os for LinuxOs {
                     PollFlags::empty()
                 }
             };
-            services.push((take(socket), take(cgroup)));
+            services.push((take(socket), take(cgroup), take(output)));
         }
         self.read_buttons(buttons.into_iter(), events);
         if !request.is_empty() {
             self.read_request(request, events);
         }
-        for (index, (unit, (socket, cgroup))) in self.services.iter_mut().zip(services).enumerate()
+        for (index, (unit, (socket, cgroup, output))) in
+            self.services.iter_mut().zip(services).enumerate()
         {
+            // Output first: a service's last lines come before its exit.
+            if !output.is_empty()
+                && let Some(record) = unit.drain(self.machine)
+            {
+                self.console.write(&record);
+            }
             if !socket.is_empty() {
                 events.extend(unit.heard().into_iter().map(|e| Event::Service(index, e)));
             }
@@ -441,6 +453,7 @@ impl Os for LinuxOs {
     }
 
     fn record(&mut self, record: &Record) {
+        self.machine = record.machine;
         self.console.write(record);
     }
 

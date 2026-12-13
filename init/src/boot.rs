@@ -25,6 +25,7 @@ use crate::launch::{self, Up};
 use crate::launcher;
 use crate::machine::{BootOutcome, Failure};
 use crate::mounts::{self, Flags, Mount};
+use crate::output;
 use crate::phase0;
 use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
@@ -61,6 +62,8 @@ pub(crate) struct Launcher {
     pub(crate) pid: Pid,
     /// PID 1's end of its socket.
     pub(crate) socket: OwnedFd,
+    /// The read end of its service's output pipe, non-blocking.
+    pub(crate) output: OwnedFd,
 }
 
 pub(crate) fn run() -> Booted {
@@ -149,7 +152,7 @@ fn phase_0(config: &'static Config, ops: &mut Linux, role: Option<RoleFile>) -> 
     for (index, service) in phase0::services(config) {
         let launcher = ops.launchers.get_mut(index).and_then(Option::take);
         let result = match launcher {
-            Some(launcher) => phase0::linux::run(service, launcher, scope),
+            Some(launcher) => phase0::linux::run(service, launcher, scope, &mut ops.console),
             None => Err(phase0::NO_LAUNCHER.into()),
         };
         let ended = result.err();
@@ -308,8 +311,12 @@ fn fork_launcher(service: &'static Service, data: &'static str) -> Result<Launch
         step: "launcher: socketpair",
         errno: e.raw_os_error(),
     })?;
+    let (output, output_theirs) = output::linux::pipe().map_err(|e| Failure {
+        step: "launcher: pipe",
+        errno: e.raw_os_error(),
+    })?;
     let pid = match sys::fork() {
-        Ok(Forked::Child) => launcher::linux::run(theirs, service, data),
+        Ok(Forked::Child) => launcher::linux::run(theirs, output_theirs, service, data),
         Ok(Forked::Parent(pid)) => pid,
         Err(e) => {
             return Err(Failure {
@@ -319,10 +326,17 @@ fn fork_launcher(service: &'static Service, data: &'static str) -> Result<Launch
         }
     };
     // Only the launcher holds its end, so its exit is an end of file here.
+    // The pipe's write end likewise: the launcher and its instances hold
+    // it, so the pipe closes once all of them are gone.
     drop(theirs);
+    drop(output_theirs);
     let pid = Pid::from_raw(pid);
     match (first_message(&ours), pid) {
-        (Ok(()), Some(pid)) => Ok(Launcher { pid, socket: ours }),
+        (Ok(()), Some(pid)) => Ok(Launcher {
+            pid,
+            socket: ours,
+            output,
+        }),
         (result, pid) => {
             // It has exited or must: a launcher PID 1 does not hold must
             // not wait. The loop reaps it.

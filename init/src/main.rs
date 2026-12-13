@@ -23,6 +23,7 @@ mod launcher;
 mod link;
 mod machine;
 mod mounts;
+mod output;
 mod phase0;
 mod phases;
 mod power;

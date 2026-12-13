@@ -343,13 +343,10 @@ impl Child<'_> {
         match step {
             Step::Signals => sys::reset_signals().map_err(io),
             Step::Setsid => setsid().map(drop),
-            // fds 0 to 2 are the launcher's /dev/null, without
-            // close-on-exec. Until the output pipes exist (#48) stdout and
-            // stderr stay there; this makes sure of it.
-            Step::Stdio => {
-                sys::dup3(0, 1).map_err(io)?;
-                sys::dup3(0, 2).map_err(io)
-            }
+            // The launcher's fds, without close-on-exec: 0 is /dev/null, 1
+            // and 2 the service's output pipe. stderr is made stdout's
+            // copy, so both reach PID 1 through the one pipe.
+            Step::Stdio => sys::dup3(1, 2).map_err(io),
             // Close-on-exec, not closed: the ruleset, the program and the
             // error pipe are still needed until `execve`.
             Step::CloseRange => sys::cloexec_from(3).map_err(io),

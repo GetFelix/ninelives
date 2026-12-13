@@ -380,11 +380,11 @@ pub(crate) fn panic_line(mono: Duration, message: &[u8]) -> FixedBuf<PANIC_LINE_
     out
 }
 
-fn millis(d: Duration) -> u64 {
+pub(crate) fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-fn put_u64(out: &mut impl Out, mut n: u64) {
+pub(crate) fn put_u64(out: &mut impl Out, mut n: u64) {
     let mut digits = [0u8; 20];
     let mut start = digits.len();
     loop {
@@ -408,7 +408,7 @@ fn hex(nibble: u8) -> u8 {
         .unwrap_or(b'?')
 }
 
-fn put_str(out: &mut impl Out, s: &[u8]) {
+pub(crate) fn put_str(out: &mut impl Out, s: &[u8]) {
     out.put(b"\"");
     for &b in s {
         put_escaped(out, b);

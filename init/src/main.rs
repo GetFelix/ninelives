@@ -37,6 +37,7 @@ mod select;
 mod service;
 mod signals;
 mod start;
+mod state;
 mod watchdog;
 
 #[cfg(all(target_os = "linux", not(test)))]

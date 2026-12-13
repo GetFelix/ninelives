@@ -7,8 +7,9 @@ use std::os::fd::OwnedFd;
 
 use rustix::fs::{
     FileType, Mode, OFlags, ResolveFlags, fchmod, fchown, fstat, mkdirat, mknodat, open, openat2,
+    renameat,
 };
-use rustix::io::Errno;
+use rustix::io::{Errno, write};
 use rustix::process::{Gid, Uid};
 
 use super::{Kind, Node};
@@ -65,6 +66,42 @@ pub(crate) fn open_request() -> Result<OwnedFd, Errno> {
     } else {
         Err(Errno::EXIST)
     }
+}
+
+/// Opens the init's directory, where step 5 made it, for the state
+/// snapshot. `NOENT` means this boot has none, as in an emergency before
+/// step 5.
+pub(crate) fn open_init_dir() -> Result<OwnedFd, Errno> {
+    let run = open(
+        "/run",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?;
+    beneath(&run, super::INIT_DIR, Kind::Dir)
+}
+
+/// Replaces the state snapshot in the init's directory: written whole
+/// under another name, then renamed over it, so a reader sees the old
+/// snapshot or the new one, never part of one. `/run` is a tmpfs, so
+/// neither call waits for a disk (I14).
+pub(crate) fn write_state(dir: &OwnedFd, bytes: &[u8]) -> Result<(), Errno> {
+    let fd = openat2(
+        dir,
+        super::STATE_NEW,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::from_raw_mode(0o644),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
+    )?;
+    if FileType::from_raw_mode(fstat(&fd)?.st_mode) != FileType::RegularFile {
+        return Err(Errno::EXIST);
+    }
+    // A tmpfs writes all of a small buffer or fails; anything short is
+    // still refused, so a cut snapshot is never renamed into place.
+    if write(&fd, bytes)? != bytes.len() {
+        return Err(Errno::NOSPC);
+    }
+    drop(fd);
+    renameat(dir, super::STATE_NEW, dir, super::STATE)
 }
 
 /// Opens a node beneath `at`, refusing links, `..` and mount crossings,

@@ -1381,6 +1381,22 @@ Records are JSON lines, one per state change, each with a format version,
 | `/run/ninelives/init/state.json` | after `/run` is mounted | A snapshot of current state, replaced with write-and-rename, readable by the diagnostics service (S11). Includes the longest main loop iteration so far. |
 | `$DATA/init/records.jsonl` | after `$DATA` is mounted | The history that survives a reboot (S11). Two files of 4 MiB, rotated. Records from before the mount wait in a 1024-record ring. |
 
+Decided with `state.json` ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the snapshot is one JSON object, `{"v":1,"boot":…,"mono_ms":…,"wall_ms":…,"machine":…,"longest_iteration_us":…,"services":{"<name>":"<state>",…}}`,
+with each service in the order its first record named it. The loop writes
+it at the end of an iteration in which the machine's state, a service's
+state, or the longest iteration by a whole millisecond changed, so a quiet
+machine never rewrites it. An iteration is measured from the wakeup to the
+last action, without the wait, and without the write of the snapshot
+itself. The file is written as `state.json.new`, mode 0644, beneath an fd
+of `/run/ninelives/init` with no links, `..` or mount crossings, then
+renamed over `state.json`. `/run` is a tmpfs, so the write never waits for
+a disk (I14). The directory is opened at the first iteration of the loop;
+where step 5 made none, as in an emergency before it, there is no snapshot
+and nothing is recorded. A failed write is recorded once on the console as
+`state file` with its errno, and retried at the next iteration; the record
+does not change the snapshot, since it is about the snapshot.
+
 Each service's stdout and stderr go to `$DATA/init/output/<service>`, two
 files of 16 MiB each, rotated, written by the init. Before `$DATA` is
 mounted, output is held in a 64 KiB buffer per service. The kernel log,

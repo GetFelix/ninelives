@@ -172,6 +172,7 @@ landlock.execute = ["/usr/lib/felixd/felixd", "/usr/lib/x86_64-linux-gnu"]
 landlock.write = []                 # felixd writes nothing locally
 landlock.devices = ["/dev/null", "/dev/urandom"]
 stop_timeout_s = 135
+on_launcher_loss = "reboot"         # or "fail", the default; I23
 rlimits = { nofile = 65536 }
 oom_score_adj = 0                   # the default; -1000 is refused
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "2G", io_weight = 100, pids_max = 1024 }
@@ -248,6 +249,13 @@ What each part is for:
   service's lines in the packet filter, and `machine.metadata` the cloud
   metadata addresses only the join may reach. The firewall service builds
   its ruleset from them ([firewall.md](firewall.md)).
+- `on_launcher_loss = "reboot"` marks the services whose lost launcher
+  reboots the machine, within I23's limit: Felix, felixd and their renewal
+  helpers ([A launcher that dies cannot be
+  replaced](#a-launcher-that-dies-cannot-be-replaced)). `init check` allows
+  it only on a long-running service with no `ambient`, in a phase after the
+  join's, so the time, network and firewall services and the join can never
+  reboot a machine. The default, `fail`, leaves the service `failed`.
 - `quota` is an ext4 project quota on the state directory, so one service
   filling the disk cannot starve Felix or the init's records.
 - `kind = "once"` is for the firewall (phase 0) and the join: each must
@@ -766,6 +774,13 @@ line this boot writes starts on a new one. A read that fails records
 `unknown` with the errno. Without `$DATA` there is no history and no such
 record.
 
+Decided with I23 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the same job reads `records.jsonl.1` and `records.jsonl` whole, at most
+8 MiB each, and counts the earlier boots' launcher-loss reboots from them
+(below). The `previous shutdown` record carries this boot's
+`boot_count`, so the count is in the file before any reboot the machine
+could allow on it.
+
 Decided in the eleventh slice of step 8 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
 the watchdog. Step 8 opens `/dev/watchdog` from a mounted `/dev`, in an
 emergency too, sets its timeout to `machine.watchdog_s`, or 60 s without a
@@ -884,8 +899,9 @@ service next needs a start depends on the service:
   writes a `launcher-loss-reboot` record to `$DATA/init` and `fsync`s it,
   and does not reboot if that fails.
 - **The reboot is rate limited across boots.** At most 2
-  `launcher-loss-reboot`s in any 24 hours. Each boot's first record carries
-  a boot counter, one more than the previous boot's, and every record
+  `launcher-loss-reboot`s in any 24 hours. Each boot's `previous shutdown`
+  record carries a boot counter, `boot_count`, one more than the previous
+  boot's, and every record
   carries `CLOCK_MONOTONIC` uptime, and PID 1 also writes an uptime record
   every hour. PID 1 measures the last 24 hours by
   summing uptime back through the boots in its records, taking each earlier
@@ -906,6 +922,43 @@ service next needs a start depends on the service:
 - **Every other service: `failed`, machine `degraded`.** It is never
   restarted. Losing time sync or DHCP renewal leaves the machine useful, and
   both show in the records.
+
+Decided with I23 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+
+- **Which services.** Those with `on_launcher_loss = "reboot"` in
+  `init.toml`, which `init check` allows only on a long-running service
+  with no capability that starts after the join. The machine acts when such
+  a service records `failed` with `launcher lost`, which is when it needs a
+  start it cannot have.
+- **The records.** Within the limit PID 1 records
+  `{"service":S,"action":"reboot","step":"launcher-loss-reboot"}`, hands
+  every record so far to the worker, and has it `fsync` the records file
+  and then `$DATA/init`, so a rotation's rename is on the disk too. Only
+  then does the ordered shutdown begin, with the stop record
+  `"action":"reboot","step":"launcher lost"`. Only the first record is
+  counted. If the sync fails, or a records write failed before it, PID 1
+  records the same step with `"result":"record not written"` and the
+  errno, and does not reboot; the first record may still be on the disk and
+  be counted, which can only refuse a later reboot. Outside the limit the
+  record is the same step with `"result":"limit reached"` or
+  `"result":"count unknown"`, and the service stays `failed`. A reboot
+  recorded this boot counts at once. A second loss while a reboot's record
+  is syncing adds nothing, as that reboot is on its way.
+- **Reading the count.** Lines are grouped by boot id across
+  `records.jsonl.1` then `records.jsonl`. A boot's uptime is its last
+  record's `mono_ms`. Walking back from the newest boot, the walk stops at a
+  boot whose `boot_count` is not the next one down, or that has a torn line
+  between two of its records, a line without a boot id, a `mono_ms` that
+  goes back, two counts, or an id that shows up again after another boot's.
+  A torn line at the end of a boot is not a torn record: a power cut leaves
+  one, and a counted record is synced before any shutdown begins, so a torn
+  last line never held one. More than one torn line between two boots is
+  not a power cut, and stops the walk. When the newest earlier boot has no
+  count (a power cut before its `previous shutdown` record, or an init that
+  wrote none), this boot starts a new count at 1, and a reboot waits until
+  the new count covers 24 hours of uptime: the walk cannot pass the boot
+  with no count, so it reaches the first boot only on a machine whose
+  records start at count 1.
 
 Nothing kills a launcher but a bug, PID 1 at shutdown, or a process with its
 uid, and its service cannot (see [Escalation](#escalation-through-the-init)).
@@ -1443,7 +1496,7 @@ ASCII only (any other byte is escaped). Its fields come in a fixed order:
 `v` (the format version, 1), `boot` (the kernel's boot id, `null` until
 `/proc` is mounted), `mono_ms`, `wall_ms`, `machine`, then whichever of
 `service`, `state`, `signal`, `action`, `step`, `result`, `error`, `code`,
-`delay_ms`, `orphans_reaped` and `dropped` apply. A service's record names
+`delay_ms`, `orphans_reaped`, `boot_count` and `dropped` apply. A service's record names
 the service as `init.toml` does and gives its state; an exit carries `code`
 or `signal`, a setup failure its `step` and `error`, a backoff `delay_ms`,
 and an end with neither a `result` (`exited before ready`,

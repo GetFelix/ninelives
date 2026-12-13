@@ -38,6 +38,10 @@ pub(crate) trait Os {
     /// worker thread, which reports `Event::Env` and then `Event::Role`. An error means it cannot be read at all, and
     /// says why.
     fn read_role(&mut self) -> Result<(), &'static str>;
+    /// Hands every record so far to the worker thread, then a sync of the
+    /// records file and its directory, which reports `RecordsSynced`. An
+    /// error means the records cannot reach the disk, and says why.
+    fn sync_records(&mut self) -> Result<(), i32>;
     /// One iteration's work, from the wakeup to the last action, took this
     /// long. It goes into the state snapshot, which is written here when
     /// it changed (init.md, "State reports"; I14).
@@ -109,6 +113,10 @@ fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: 
                 }
                 None
             }
+            Action::SyncRecords => os
+                .sync_records()
+                .err()
+                .map(|errno| Event::RecordsSynced(Err(errno))),
             Action::ReadRole => os.read_role().err().map(|why| {
                 // Neither file can be read: no service waits on either.
                 queue.extend(machine.handle(now, Event::Env(Err(why))));

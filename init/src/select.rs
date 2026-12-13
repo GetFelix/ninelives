@@ -202,6 +202,7 @@ fn spec(s: &'static Service) -> Spec {
         run_timeout_s: s.run_timeout_s,
         roles: &s.roles,
         join_env: !s.join_env.is_empty(),
+        reboot_on_loss: s.reboot_on_loss,
     }
 }
 

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use crate::config;
 use crate::phases::{self, Phases};
+use crate::record::ledger::{self, Ledger, Verdict};
 use crate::record::{MachineState, Record};
 use crate::service::{self, End, Exit, Report, Why};
 use crate::signals::{self, Meaning};
@@ -23,6 +24,9 @@ pub(crate) const EMERGENCY_REPEAT: Duration = Duration::from_secs(30);
 /// How long after a failed `reboot(2)` it is tried again. PID 1 cannot exit
 /// (I1), so retrying is the only way forward.
 pub(crate) const REBOOT_RETRY: Duration = Duration::from_secs(30);
+/// How often PID 1 records its uptime, so the next boots can sum it after
+/// a power cut at most this much short (I23).
+pub(crate) const UPTIME_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StopKind {
@@ -94,10 +98,19 @@ pub(crate) enum Event {
     /// The worker read `$DATA/join/env` with the role: whether its values
     /// can be used. It comes before `Role`.
     Env(Result<(), &'static str>),
+    /// The worker read the earlier boots' records: what they show of
+    /// launcher-loss reboots (I23).
+    Ledger(Ledger),
+    /// The worker synced the records file after a launcher-loss record, or
+    /// could not, with this errno.
+    RecordsSynced(Result<(), i32>),
     /// The loop woke up; deadlines are checked against the time.
     Tick,
 }
 
+// Most actions are records, which go out by value: boxing them would
+// allocate on the loop for every state change.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     /// `waitid` until no exited child is left.
@@ -117,6 +130,9 @@ pub(crate) enum Action {
     /// Hand the read of `$DATA/join/role` to the worker thread, which
     /// reports `Event::Role`.
     ReadRole,
+    /// Hand every record so far to the worker, then `fsync` the records
+    /// file and its directory; the worker reports `RecordsSynced`.
+    SyncRecords,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +166,15 @@ pub(crate) struct Machine {
     /// A service was killed or left `stuck` during the stop, so the
     /// shutdown record reads `forced`.
     forced: bool,
+    /// What the earlier boots' records show, once the worker has read them.
+    ledger: Option<Ledger>,
+    /// Launcher-loss reboots this boot recorded.
+    losses: usize,
+    /// A launcher-loss reboot waiting for its record's `fsync`: the
+    /// service whose launcher was lost.
+    loss_pending: Option<&'static str>,
+    /// When the next uptime record is due.
+    uptime_at: Duration,
 }
 
 impl Machine {
@@ -172,6 +197,10 @@ impl Machine {
             services,
             degraded: false,
             forced: false,
+            ledger: None,
+            losses: 0,
+            loss_pending: None,
+            uptime_at: now.saturating_add(UPTIME_EVERY),
         };
         // A child that exited before the signal mask was set raised a SIGCHLD
         // the kernel dropped, so reap once before waiting for any (I2).
@@ -316,6 +345,8 @@ impl Machine {
                     self.services_did(done, now, &mut actions);
                 }
             }
+            Event::Ledger(ledger) => self.ledger = Some(ledger),
+            Event::RecordsSynced(synced) => self.on_records_synced(synced, now, &mut actions),
             Event::Tick => self.on_tick(now, &mut actions),
         }
         actions
@@ -324,8 +355,12 @@ impl Machine {
     /// When the loop must wake up even if nothing happens.
     pub(crate) fn next_deadline(&self) -> Option<Duration> {
         match self.phase {
-            Phase::Up | Phase::Stopping { .. } => self.services.next_deadline(),
-            Phase::Emergency { repeat_at, .. } => Some(repeat_at),
+            Phase::Up | Phase::Stopping { .. } => Some(
+                self.services
+                    .next_deadline()
+                    .map_or(self.uptime_at, |d| d.min(self.uptime_at)),
+            ),
+            Phase::Emergency { repeat_at, .. } => Some(repeat_at.min(self.uptime_at)),
             Phase::Syncing { deadline, .. } => Some(deadline),
             Phase::Rebooting { retry_at, .. } => retry_at,
         }
@@ -384,6 +419,19 @@ impl Machine {
     }
 
     fn on_tick(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        // Every phase that can run for hours, so a later boot can sum this
+        // one's uptime from its last record (I23).
+        if matches!(
+            self.phase,
+            Phase::Up | Phase::Emergency { .. } | Phase::Stopping { .. }
+        ) && now >= self.uptime_at
+        {
+            actions.push(Action::Record(Record {
+                step: Some("uptime"),
+                ..Record::new(self.state())
+            }));
+            self.uptime_at = now.saturating_add(UPTIME_EVERY);
+        }
         match self.phase {
             Phase::Up | Phase::Stopping { .. } => {
                 let done = self.services.handle(now, phases::Event::Tick);
@@ -452,6 +500,11 @@ impl Machine {
                     if matches!(report, Report::Failed(_) | Report::LauncherLost) {
                         self.degrade(actions);
                     }
+                    if report == Report::Failed(Why::LauncherLost)
+                        && self.services.reboots_on_loss(index)
+                    {
+                        self.launcher_loss(name, now, actions);
+                    }
                 }
                 phases::Action::NoRole(why) => {
                     actions.push(Action::Record(Record {
@@ -475,6 +528,68 @@ impl Machine {
                 }
                 phases::Action::AllDown => self.final_steps(now, actions),
             }
+        }
+    }
+
+    /// A service that reboots on a lost launcher needs a start it cannot
+    /// have (init.md, "A launcher that dies cannot be replaced"; I23).
+    /// Within the limit, the reboot's record goes out and is synced first;
+    /// otherwise the service stays `failed` and the record says why.
+    fn launcher_loss(&mut self, name: &'static str, now: Duration, actions: &mut Vec<Action>) {
+        // A stop already under way, or a reboot already on its way.
+        if self.phase != Phase::Up || self.loss_pending.is_some() {
+            return;
+        }
+        let verdict = self
+            .ledger
+            .map_or(Verdict::CountUnknown, |l| l.verdict(now, self.losses));
+        match verdict.reason() {
+            Some(reason) => actions.push(Action::Record(Record {
+                service: Some(name),
+                step: Some(ledger::STEP),
+                result: Some(reason),
+                ..Record::new(self.state())
+            })),
+            None => {
+                // The record the next boots count. It counts this boot too,
+                // even if its sync fails: refusing is the safe error.
+                actions.push(Action::Record(Record {
+                    service: Some(name),
+                    action: Some(StopKind::Reboot.as_str()),
+                    step: Some(ledger::STEP),
+                    ..Record::new(self.state())
+                }));
+                self.losses = self.losses.saturating_add(1);
+                self.loss_pending = Some(name);
+                actions.push(Action::SyncRecords);
+            }
+        }
+    }
+
+    /// The launcher-loss record is on the disk, or could not be put there.
+    fn on_records_synced(
+        &mut self,
+        synced: Result<(), i32>,
+        now: Duration,
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(name) = self.loss_pending.take() else {
+            return;
+        };
+        // A stop that began meanwhile goes on as it was asked.
+        if self.phase != Phase::Up {
+            return;
+        }
+        match synced {
+            Ok(()) => self.begin_stop(StopKind::Reboot, Origin::LauncherLoss(name), now, actions),
+            // No reboot the next boots could not count.
+            Err(errno) => actions.push(Action::Record(Record {
+                service: Some(name),
+                step: Some(ledger::STEP),
+                result: Some("record not written"),
+                error: Some(errno),
+                ..Record::new(self.state())
+            })),
         }
     }
 
@@ -539,6 +654,10 @@ enum Origin {
     Request,
     /// Boot could not set up the loop, so the init stops on its own.
     Boot,
+    /// The service's launcher was lost and the service needs a start
+    /// (I23). Recorded as the step `launcher lost`, apart from the
+    /// counted `launcher-loss-reboot` record before it.
+    LauncherLoss(&'static str),
 }
 
 /// The step of a group that final step 1 could not kill.
@@ -563,6 +682,11 @@ impl Origin {
                 ..Record::new(machine)
             },
             Origin::Boot => Record::new(machine),
+            Origin::LauncherLoss(name) => Record {
+                service: Some(name),
+                step: Some("launcher lost"),
+                ..Record::new(machine)
+            },
         }
     }
 }

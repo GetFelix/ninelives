@@ -19,6 +19,13 @@ pub(crate) const RING: usize = 1024;
 /// The file the records go to, in `$DATA/init`.
 pub(crate) const FILE: &str = "records.jsonl";
 
+/// The file before it, which a rotation renames `FILE` to.
+pub(crate) const OLDER: &str = "records.jsonl.1";
+
+/// The most of each file read at boot for the launcher-loss count: more
+/// than a file holds, which rotates at `FILE_MAX` plus at most one batch.
+pub(crate) const READ_MAX: u64 = 8 << 20;
+
 /// A records file is renamed to `records.jsonl.1` before it would pass
 /// this. Two files stay under the init's 8 MiB quota (I15) with room for
 /// the directory's and the files' own blocks, so a write is never refused

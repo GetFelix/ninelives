@@ -54,8 +54,8 @@ pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
 const RESERVED_STATE_DIRS: [&str; 4] = ["init", "join", "credentials", "trust"];
 
 /// Names the cgroup tree and the init use for themselves (init.md,
-/// "cgroups").
-const RESERVED_NAMES: [&str; 5] = ["init", "system", "felix", "launcher", "run"];
+/// "cgroups"), and the kernel log's file beside the services' output.
+const RESERVED_NAMES: [&str; 6] = ["init", "system", "felix", "launcher", "run", "kernel"];
 
 /// glibc's list of variables it drops for secure-execution programs
 /// (`UNSECURE_ENVVARS`), less the `LD_` prefix handled separately. The image

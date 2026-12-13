@@ -73,7 +73,8 @@ fn entry() -> ! {
         data,
         booted.config,
     )
-    .with_watchdog(booted.watchdog);
+    .with_watchdog(booted.watchdog)
+    .with_kernel_log(booted.kernel_log);
     let now = event_loop::Os::now(&os);
     let (mut machine, first) = machine::Machine::with_services(booted.outcome, phases, now);
     event_loop::run(&mut os, &mut machine, first)

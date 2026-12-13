@@ -14,13 +14,14 @@ use rustix::io::{Errno, read, write};
 use rustix::process::{WaitOptions, wait};
 use rustix::system::{RebootCommand, reboot};
 
+use crate::boot_plan;
 use crate::clock;
 use crate::config::{Config, Role};
 use crate::console::Console;
 use crate::data;
 use crate::event_loop::Os;
 use crate::machine::{Event, StopKind};
-use crate::output::{self, Chunk, files::Files};
+use crate::output::{self, Chunk, Held, files::Files};
 use crate::privilege::{self, linux::Raised};
 use crate::record::journal::{self, Batch};
 use crate::record::{Header, MachineState, Record, encode_json, previous};
@@ -51,6 +52,10 @@ pub(crate) struct LinuxOs {
     request: Option<OwnedFd>,
     /// `/dev/watchdog`, petted by every wait, up to `reboot(2)`.
     watchdog: Option<Watchdog>,
+    /// `/dev/kmsg`, while it can be read, and what is held of it for
+    /// `$DATA/init/output/kernel`, as a service's output is.
+    kernel_log: Option<OwnedFd>,
+    kernel_held: Held,
     /// The boot's services, in the machine's order.
     services: Vec<Unit>,
     /// `$DATA`, for the worker's read of the role and the env.
@@ -165,6 +170,8 @@ impl LinuxOs {
             buttons,
             request,
             watchdog: None,
+            kernel_log: None,
+            kernel_held: Held::default(),
             services,
             data,
             config,
@@ -181,6 +188,12 @@ impl LinuxOs {
             });
         }
         os
+    }
+
+    /// Hands it the kernel log step 8 opened, if any.
+    pub(crate) fn with_kernel_log(mut self, kernel_log: Option<OwnedFd>) -> LinuxOs {
+        self.kernel_log = kernel_log;
+        self
     }
 
     /// Hands it the watchdog step 8 opened, if any.
@@ -248,6 +261,12 @@ impl LinuxOs {
         if self.data.is_none() {
             return;
         }
+        if let Some(chunk) = self.kernel_held.take(self.room()) {
+            let _ = self.hand(Job::Output {
+                service: output::KERNEL,
+                chunk,
+            });
+        }
         for index in 0..self.services.len() {
             let room = self.room();
             let Some(unit) = self.services.get_mut(index) else {
@@ -259,6 +278,29 @@ impl LinuxOs {
                 // next hand-over tries to start it again.
                 let _ = self.hand(Job::Output { service, chunk });
             }
+        }
+    }
+
+    /// Reads the ready kernel log into its hold. The first loss is recorded
+    /// once, as a service's is; a kernel log that cannot be read is
+    /// recorded and no longer polled.
+    fn read_kernel_log(&mut self) {
+        let Some(fd) = &self.kernel_log else { return };
+        let drained = output::linux::drain_kernel(fd, &mut self.kernel_held);
+        if drained.first_loss {
+            self.console.write(&Record {
+                step: Some(boot_plan::KERNEL_LOG_STEP),
+                result: Some("held output full"),
+                ..Record::new(self.machine)
+            });
+        }
+        if drained.closed {
+            self.kernel_log = None;
+            self.console.write(&Record {
+                step: Some(boot_plan::KERNEL_LOG_STEP),
+                result: Some("stopped"),
+                ..Record::new(self.machine)
+            });
         }
     }
 
@@ -606,6 +648,9 @@ impl Os for LinuxOs {
         if let Some(fd) = &self.request {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
+        if let Some(fd) = &self.kernel_log {
+            fds.push(PollFd::new(fd, PollFlags::IN));
+        }
         // Three slots per service, each polled only if its fd is open, so
         // the order below can find them.
         let mut polled = Vec::with_capacity(self.services.len());
@@ -693,6 +738,11 @@ impl Os for LinuxOs {
         } else {
             PollFlags::empty()
         };
+        let kernel_log = if self.kernel_log.is_some() {
+            ready.next().unwrap_or(PollFlags::empty())
+        } else {
+            PollFlags::empty()
+        };
         let mut services = Vec::with_capacity(polled.len());
         for (socket, cgroup, output) in polled {
             let mut take = |open: bool| {
@@ -707,6 +757,9 @@ impl Os for LinuxOs {
         self.read_buttons(buttons.into_iter(), events);
         if !request.is_empty() {
             self.read_request(request, events);
+        }
+        if !kernel_log.is_empty() {
+            self.read_kernel_log();
         }
         for (index, (unit, (socket, cgroup, output))) in
             self.services.iter_mut().zip(services).enumerate()

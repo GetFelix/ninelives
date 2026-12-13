@@ -790,6 +790,24 @@ by `/proc/2/stat`, which on the machine is always `kthreadd` with parent 0,
 and in a namespace is absent or a process whose parent is not 0. Anywhere
 else the device is left alone and the record says `not the machine's init`.
 
+Decided in the twelfth slice of step 8 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the kernel log. Step 8 opens `/dev/kmsg` read-only, non-blocking and
+close-on-exec from a mounted `/dev`, in an emergency too, and records
+`"step":"kernel log"` with `reading` or the errno; boot goes on either way.
+The loop polls it with the pipes and reads one record per read, at most 64
+a wakeup, into a 64 KiB hold of its own, which the worker writes to
+`$DATA/init/output/kernel` exactly as a service's output: same quota,
+rotation, loss line and `output write` record. Until the loop runs the
+kernel keeps the records in its own ring, so nothing from boot is lost
+unless the ring wraps. When it has wrapped, the read skips ahead and the
+file gets the line `ninelives-init: kernel log records were overwritten
+before they were read` where the gap is. The records are kept as the
+kernel writes them, prefix and all, never parsed. A hold that fills is
+recorded once as `held output full`; a read that fails in any other way
+would fail again, so it is recorded as `stopped` and the kernel log is no
+longer read. `kernel` is a reserved name, so no service's output can share
+its file.
+
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)
 and without its fix

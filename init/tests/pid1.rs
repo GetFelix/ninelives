@@ -465,6 +465,15 @@ fn boots_and_powers_off_on_sigusr2() {
         init.seen
     );
 
+    // The kernel log is the host's here, opened as root before the drop.
+    assert!(
+        init.seen.iter().any(|l| {
+            l.contains(r#""step":"kernel log""#) && l.contains(r#""result":"reading""#)
+        }),
+        "{:?}",
+        init.seen
+    );
+
     init.signal("USR2");
     init.expect(|l| l.contains(r#""signal":12,"action":"poweroff""#));
     init.expect(|l| l.contains(r#""step":"shutdown","result":""#));
@@ -1096,7 +1105,9 @@ fn a_service_that_floods_its_output_cannot_stall_the_init() {
     assert_eq!(
         init.seen
             .iter()
-            .filter(|l| l.contains(r#""result":"held output full""#))
+            .filter(|l| {
+                l.contains(r#""service":"time""#) && l.contains(r#""result":"held output full""#)
+            })
             .count(),
         1,
         "{:?}",

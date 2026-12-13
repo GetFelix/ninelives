@@ -40,6 +40,8 @@ pub(crate) trait BootOps {
     /// Opens `/dev/watchdog`, if there is one, sets its timeout to
     /// `timeout_s`, and keeps it to pet.
     fn open_watchdog(&mut self, timeout_s: u32) -> Result<watchdog::Opened, i32>;
+    /// Opens `/dev/kmsg` to read the kernel log, and keeps it for the loop.
+    fn open_kernel_log(&mut self) -> Result<(), i32>;
     /// Opens each input device that reports `KEY_POWER`, up to
     /// `power::MAX_DEVICES`, and keeps them for the loop. Returns how many.
     fn open_power_buttons(&mut self) -> Result<usize, i32>;
@@ -55,6 +57,9 @@ pub(crate) trait BootOps {
     fn launcher(&mut self, service: &'static Service, data: &'static str) -> Result<(), Failure>;
     fn record(&mut self, record: &Record);
 }
+
+/// The step the kernel log's records name.
+pub(crate) const KERNEL_LOG_STEP: &str = "kernel log";
 
 /// `EINVAL`, the error a config that fails its checks is recorded with.
 const EINVAL: i32 = 22;
@@ -260,6 +265,20 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             ..Record::new(MachineState::Booting)
         });
     }
+    // Step 8, the kernel log, read-only, as root because with
+    // `dmesg_restrict` only an open with `CAP_SYSLOG` may read it, and only
+    // from a mounted /dev. In an emergency too: it may say why. Without it
+    // only the kernel's own messages are lost from the disk, so a failure
+    // is recorded and boot goes on.
+    if dev_mounted {
+        let result = ops.open_kernel_log();
+        ops.record(&Record {
+            step: Some(KERNEL_LOG_STEP),
+            result: result.is_ok().then_some("reading"),
+            error: result.err(),
+            ..Record::new(MachineState::Booting)
+        });
+    }
     // Step 8, the power button (#86). Without it every platform stop is a
     // power cut, which loses less than refusing to boot would, so a failure
     // is recorded and boot goes on. Opened here because the device nodes
@@ -291,7 +310,6 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             ..Record::new(MachineState::Booting)
         });
     }
-    // TODO(#48): the rest of step 8 (the /dev/kmsg reader).
     // Step 9, one launcher per service, whatever the role, as with the
     // groups: on a first boot the role is not known yet. A launcher that
     // fails is recorded and boot goes on. It has exited, so nothing runs

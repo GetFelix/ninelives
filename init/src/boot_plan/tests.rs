@@ -17,6 +17,7 @@ enum Call {
     NoCoreDumps,
     RaiseNofile(u64),
     OpenWatchdog(u32),
+    OpenKernelLog,
     OpenPowerButtons,
     OpenRequest,
     Launcher(String),
@@ -42,6 +43,7 @@ struct Fake {
     fail_core: bool,
     fail_nofile: bool,
     watchdog: Result<watchdog::Opened, i32>,
+    kernel_log: Result<(), i32>,
     buttons: Result<usize, i32>,
     request: Result<(), i32>,
     /// Services whose launcher fails, with the failure.
@@ -65,6 +67,7 @@ impl Default for Fake {
             fail_core: false,
             fail_nofile: false,
             watchdog: Ok(watchdog::Opened::Petting(Ok(60))),
+            kernel_log: Ok(()),
             buttons: Ok(1),
             request: Ok(()),
             fail_launcher: None,
@@ -153,6 +156,11 @@ impl BootOps for Fake {
         self.watchdog
     }
 
+    fn open_kernel_log(&mut self) -> Result<(), i32> {
+        self.calls.push(Call::OpenKernelLog);
+        self.kernel_log
+    }
+
     fn open_power_buttons(&mut self) -> Result<usize, i32> {
         self.calls.push(Call::OpenPowerButtons);
         self.buttons
@@ -233,6 +241,8 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::Record(Box::new(watchdog_record(Ok(watchdog::Opened::Petting(
                 Ok(60)
             ))))),
+            Call::OpenKernelLog,
+            Call::Record(Box::new(kernel_log_record(Ok(())))),
             Call::OpenPowerButtons,
             Call::Record(Box::new(button_record(Ok("watching")))),
             Call::OpenRequest,
@@ -334,6 +344,46 @@ fn the_watchdog_is_opened_before_any_launcher() {
         .position(|c| matches!(c, Call::OpenWatchdog(_)));
     let one = position(&fake.calls, &Call::Launcher("one".to_owned()));
     assert!(opened.is_some_and(|o| o < one));
+}
+
+fn kernel_log_record(result: Result<(), i32>) -> Record {
+    Record {
+        step: Some("kernel log"),
+        result: result.is_ok().then_some("reading"),
+        error: result.err(),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+#[test]
+fn the_kernel_log_is_recorded_and_never_stops_boot() {
+    for result in [Ok(()), Err(1)] {
+        let mut fake = Fake {
+            kernel_log: result,
+            ..Fake::default()
+        };
+        assert_eq!(emergency(&mut fake), None, "{result:?}");
+        assert!(
+            fake.calls
+                .contains(&Call::Record(Box::new(kernel_log_record(result))))
+        );
+    }
+}
+
+#[test]
+fn the_kernel_log_is_opened_in_an_emergency_too_but_never_without_dev() {
+    let mut fake = Fake {
+        config: Err(2),
+        ..Fake::default()
+    };
+    assert!(emergency(&mut fake).is_some());
+    assert!(fake.calls.contains(&Call::OpenKernelLog));
+    let mut fake = Fake {
+        fail_mount: Some("/dev"),
+        ..Fake::default()
+    };
+    emergency(&mut fake);
+    assert!(!fake.calls.contains(&Call::OpenKernelLog));
 }
 
 fn button_record(result: Result<&'static str, i32>) -> Record {

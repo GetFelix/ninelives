@@ -595,9 +595,9 @@ close-on-exec pipes, one for the child's records and one for `go`, writes
 the service's OOM score, clones, and writes -1000 back; if that write
 fails it exits rather than run on killable. The child closes the
 launcher's ends of both pipes, then, in this order: resets its signal mask
-and every handler to the default (step `signals`), `setsid`, points stdout
-and stderr at its stdin, the launcher's `/dev/null`, until the output pipes
-exist (`stdio`), marks every fd from 3 on close-on-exec (`close_range`),
+and every handler to the default (step `signals`), `setsid`, makes stderr
+a copy of stdout, both the service's output pipe since the seventh slice
+(`stdio`), marks every fd from 3 on close-on-exec (`close_range`),
 changes to `$DATA/<state_dir>`, or `/` without one (`chdir`), sets each
 configured soft rlimit under the hard limit it inherited (`rlimits`), raises
 its `ambient` capabilities (`capabilities`), and enters the service's
@@ -678,6 +678,24 @@ up to 30 s, then kills its group. Exit 0 is recorded `exited 0` with step
 failed setup with its step and errno, a lost launcher or the deadline is
 `emergency`, as is a phase 0 service with no launcher. The launcher is used
 up either way. Phase 0 is skipped on a boot that is already an emergency.
+
+Decided in the seventh slice of step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the output pipes. PID 1 makes one pipe per service just before it forks
+the launcher, both ends close-on-exec. The launcher keeps the write end
+through its `close_range` and puts it on its fds 1 and 2, with
+`/dev/null` on 0, so every instance inherits it; the child's `stdio` step
+makes stderr a copy of stdout, so a service's two streams arrive in the
+order it wrote them, as one stream. PID 1 holds the read end,
+non-blocking, and polls it with the service's socket and group: each
+wakeup reads at most 4 times 16 KiB per pipe, so a service that never
+stops writing cannot hold up the loop, and its pipe stays readable for the
+next wakeup. A pipe is read until its write end has closed, which is only
+once the launcher and every instance are gone. Until the sink on
+`$DATA/init/output` exists, which is the next slice, PID 1 holds the first
+64 KiB of each service's output and counts what it drops; the first loss
+is one record with step `output` and result `held output full`. Phase 0's
+loader is read the same way while PID 1 waits for it, so it cannot block
+on a full pipe.
 
 Every restart writes `run/cgroup.kill`. Kernels with
 [b69bb476dee9](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=b69bb476dee9)

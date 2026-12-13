@@ -1,6 +1,7 @@
 //! Runs one phase 0 service in early boot, as root, before the drop and
 //! before the loop exists: its own small loop over the launcher's socket
-//! and the main process's pidfd, bounded by `DEADLINE`.
+//! and the main process's pidfd, bounded by `DEADLINE`. It reads the
+//! service's output pipe too, so the loader never blocks on a full pipe.
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::process::{WaitOptions, waitpid};
@@ -9,8 +10,10 @@ use super::{DEADLINE, Ended, NO_LAUNCHER, TIMED_OUT, heard};
 use crate::boot::Launcher;
 use crate::clock;
 use crate::config::Service;
+use crate::console::Console;
 use crate::firewall::Scope;
 use crate::host::Unit;
+use crate::record::MachineState;
 use crate::service::{Action, Event};
 
 /// Starts `service` through its launcher with `scope` and waits for it to
@@ -19,6 +22,7 @@ pub(crate) fn run(
     service: &'static Service,
     launcher: Launcher,
     scope: Scope,
+    console: &mut Console,
 ) -> Result<(), Ended> {
     let mut unit = Unit::new(&service.name, &[], Some(launcher)).with_scope(scope);
     let deadline = clock::monotonic().saturating_add(DEADLINE);
@@ -34,9 +38,9 @@ pub(crate) fn run(
             return Err(TIMED_OUT.into());
         }
         let main_pid = unit.main().map(|(pid, _)| pid);
-        let (socket_ready, main_ready) = {
+        let (socket_ready, main_ready, output_ready) = {
             let main = unit.main();
-            let mut fds = Vec::with_capacity(2);
+            let mut fds = Vec::with_capacity(3);
             if let Some(socket) = unit.socket() {
                 fds.push(PollFd::new(socket, PollFlags::IN));
             }
@@ -48,14 +52,22 @@ pub(crate) fn run(
                 // Neither a launcher nor a process: nothing can answer.
                 return Err(NO_LAUNCHER.into());
             }
+            let has_output = unit.output().is_some();
+            if let Some(output) = unit.output() {
+                fds.push(PollFd::new(output, PollFlags::IN));
+            }
             if poll(&mut fds, Some(&clock::to_timespec(left))).is_err() {
                 continue;
             }
             let mut ready = fds.iter().map(|f| !f.revents().is_empty());
             let socket = has_socket && ready.next().unwrap_or(false);
             let main = main.is_some() && ready.next().unwrap_or(false);
-            (socket, main)
+            let output = has_output && ready.next().unwrap_or(false);
+            (socket, main, output)
         };
+        if output_ready && let Some(record) = unit.drain(MachineState::Booting) {
+            console.write(&record);
+        }
         let mut events = Vec::new();
         if socket_ready {
             events.extend(unit.heard());

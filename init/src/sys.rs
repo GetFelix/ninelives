@@ -636,7 +636,8 @@ pub(crate) fn reset_signals() -> io::Result<()> {
 /// Makes `new` a copy of `old`, without close-on-exec.
 pub(crate) fn dup3(old: RawFd, new: RawFd) -> io::Result<()> {
     // SAFETY: dup3 takes no pointers. It replaces whatever `new` named,
-    // which the one caller, a child about to `execve`, means it to.
+    // which each caller, a launcher putting its output pipe on its stdio or
+    // a child about to `execve`, means it to.
     if unsafe { libc::syscall(libc::SYS_dup3, old, new, 0) } < 0 {
         return Err(io::Error::last_os_error());
     }

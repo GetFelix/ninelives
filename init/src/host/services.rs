@@ -28,7 +28,9 @@ use crate::cgroups;
 use crate::firewall::Scope;
 use crate::launch;
 use crate::link::{self, Heard, Link};
+use crate::output::{self, Held};
 use crate::privilege::{self, linux::Raised};
+use crate::record::{MachineState, Record};
 use crate::select::JoinEnv;
 use crate::service::{Action, Event};
 
@@ -38,6 +40,8 @@ const REPLY_BYTES: usize = 64;
 
 /// One service, as the host sees it.
 pub(crate) struct Unit {
+    /// As `init.toml` names it, for its records.
+    name: &'static str,
     link: Link,
     /// The launcher's pid until it is reaped.
     launcher: Option<Pid>,
@@ -60,13 +64,20 @@ pub(crate) struct Unit {
     values: Vec<(String, String)>,
     /// The scope its `start` carries: the phase 0 firewall's only.
     scope: Option<Scope>,
+    /// The read end of its output pipe, until the write end has closed.
+    output: Option<OwnedFd>,
+    held: Held,
 }
 
 impl Unit {
     /// The service `name`, which takes the values `join_env` names, with
     /// its launcher if it started. The group's files are opened now, after
     /// the drop, as PID 1's own uid.
-    pub(crate) fn new(name: &str, join_env: &'static [String], launcher: Option<Launcher>) -> Unit {
+    pub(crate) fn new(
+        name: &'static str,
+        join_env: &'static [String],
+        launcher: Option<Launcher>,
+    ) -> Unit {
         let run = format!("{}/{}/run", cgroups::MOUNT, cgroups::group(name));
         let file = |name: &str, flags: OFlags| {
             open(
@@ -76,11 +87,12 @@ impl Unit {
             )
             .ok()
         };
-        let (pid, socket) = match launcher {
-            Some(l) => (Some(l.pid), Some(l.socket)),
-            None => (None, None),
+        let (pid, socket, output) = match launcher {
+            Some(l) => (Some(l.pid), Some(l.socket), Some(l.output)),
+            None => (None, None, None),
         };
         Unit {
+            name,
             link: Link::new(),
             launcher: pid,
             socket,
@@ -92,6 +104,8 @@ impl Unit {
             join_env,
             values: Vec::new(),
             scope: None,
+            output,
+            held: Held::default(),
         }
     }
 
@@ -123,6 +137,28 @@ impl Unit {
 
     pub(crate) fn events(&self) -> Option<&OwnedFd> {
         self.events.as_ref()
+    }
+
+    /// The output pipe's read end, while the pipe can still give anything.
+    pub(crate) fn output(&self) -> Option<&OwnedFd> {
+        self.output.as_ref()
+    }
+
+    /// The output pipe is readable or has hung up: reads what it can. The
+    /// first time output is dropped it returns a record of that, once,
+    /// because the service is writing faster than PID 1 can keep it.
+    pub(crate) fn drain(&mut self, machine: MachineState) -> Option<Record> {
+        let pipe = self.output.as_ref()?;
+        let drained = output::linux::drain(pipe, &mut self.held);
+        if drained.closed {
+            self.output = None;
+        }
+        drained.first_loss.then(|| Record {
+            service: Some(self.name),
+            step: Some("output"),
+            result: Some("held output full"),
+            ..Record::new(machine)
+        })
     }
 
     /// Carries out the machine's action and returns what it must hear at

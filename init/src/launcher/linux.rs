@@ -19,7 +19,7 @@ use rustix::thread::{
     set_no_new_privs, set_thread_groups, set_thread_res_gid, set_thread_res_uid,
 };
 
-use super::{Ids, LauncherOps, SECUREBITS, Step, ids, set_up};
+use super::{Ids, LauncherOps, SECUREBITS, Step, gaps, ids, set_up};
 use crate::cgroups;
 use crate::config::Service;
 use crate::launch::{self, Up};
@@ -31,8 +31,9 @@ use crate::start::linux::{Launcher, serve};
 use crate::sys;
 
 /// The files a launcher opens before its drop, for its starts. It also
-/// holds `/dev/null` as its fds 0, 1 and 2, which every child inherits as
-/// its stdio, so nothing else it opens can take those numbers.
+/// holds `/dev/null` as its fd 0 and its service's output pipe as fds 1 and
+/// 2, which every child inherits as its stdio, so nothing else it opens can
+/// take those numbers.
 struct Files {
     /// The service's `run/` group, for `CLONE_INTO_CGROUP`.
     run: OwnedFd,
@@ -41,8 +42,11 @@ struct Files {
 }
 
 struct Linux<'a> {
-    /// Its end of the socketpair, the one fd it keeps.
+    /// Its end of the socketpair, which it keeps.
     socket: u32,
+    /// The write end of its service's output pipe, until it is on fds 1
+    /// and 2.
+    output: u32,
     /// The service's group under `cgroups::MOUNT`.
     group: String,
     service: &'a Service,
@@ -53,18 +57,26 @@ struct Linux<'a> {
 
 /// The forked child's whole life. Never returns: it must not run any of
 /// PID 1's code after the fork.
-pub(crate) fn run(socket: OwnedFd, service: &Service, data: &str) -> ! {
+pub(crate) fn run(socket: OwnedFd, output: OwnedFd, service: &Service, data: &str) -> ! {
     // The parent's hook writes to PID 1's console fd, which this process
     // closes; the number may later name one of its own files.
     std::panic::set_hook(Box::new(|_| {}));
-    // Above 2, so the child's stdio cannot be the socket.
-    let Ok(high) = fcntl_dupfd_cloexec(&socket, 3) else {
+    // Above 2, so the child's stdio cannot be the socket, and fds 1 and 2
+    // are free for the output pipe.
+    let (Ok(high), Ok(output_high)) = (
+        fcntl_dupfd_cloexec(&socket, 3),
+        fcntl_dupfd_cloexec(&output, 3),
+    ) else {
         sys::exit_now(1)
     };
     drop(socket);
+    drop(output);
     let socket = high;
+    let output = output_high;
+    let raw = |fd: &OwnedFd| u32::try_from(fd.as_raw_fd()).unwrap_or(u32::MAX);
     let mut ops = Linux {
-        socket: u32::try_from(socket.as_raw_fd()).unwrap_or(u32::MAX),
+        socket: raw(&socket),
+        output: raw(&output),
         group: cgroups::group(&service.name),
         service,
         files: None,
@@ -74,6 +86,8 @@ pub(crate) fn run(socket: OwnedFd, service: &Service, data: &str) -> ! {
         Ok(_) => Up::Up,
         Err(Failure { step, errno }) => Up::Failed { step, errno },
     };
+    // On fds 1 and 2 now, or the launcher is about to exit.
+    drop(output);
     let message = launch::encode_up(up);
     let sent = sendmsg(
         &socket,
@@ -197,30 +211,30 @@ impl Linux<'_> {
         }
     }
 
-    /// Every fd but the socket: the console, `/dev/kmsg`, the power
-    /// buttons, other launchers' sockets and whatever else PID 1 held.
+    /// Every fd but the socket and the output pipe's write end: the
+    /// console, `/dev/kmsg`, the power buttons, other launchers' sockets and
+    /// pipes, and whatever else PID 1 held.
     fn close_fds(&self) -> Result<(), Errno> {
         let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
-        if let Some(below) = self.socket.checked_sub(1) {
-            sys::close_range(0, below).map_err(io)?;
-        }
-        if let Some(above) = self.socket.checked_add(1) {
-            sys::close_range(above, u32::MAX).map_err(io)?;
+        for (first, last) in gaps(self.socket, self.output) {
+            sys::close_range(first, last).map_err(io)?;
         }
         Ok(())
     }
 
     fn open_files(&self) -> Result<Files, Errno> {
-        // fds 0 to 2 are free after `close_fds` and the socket is above
-        // them, so these three opens take exactly 0, 1 and 2. Not
-        // close-on-exec, and kept for the launcher's life.
-        for want in 0..=2 {
-            let null = open("/dev/null", OFlags::RDWR | OFlags::NOFOLLOW, Mode::empty())?;
-            if null.as_raw_fd() != want {
-                return Err(Errno::BADF);
-            }
-            let _ = null.into_raw_fd();
+        // fds 0 to 2 are free after `close_fds`, and the socket and the
+        // pipe are above them, so this open takes exactly 0. None of the
+        // three is close-on-exec, and each is kept for the launcher's life.
+        let null = open("/dev/null", OFlags::RDWR | OFlags::NOFOLLOW, Mode::empty())?;
+        if null.as_raw_fd() != 0 {
+            return Err(Errno::BADF);
         }
+        let _ = null.into_raw_fd();
+        let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
+        let output = i32::try_from(self.output).map_err(|_| Errno::BADF)?;
+        sys::dup3(output, 1).map_err(io)?;
+        sys::dup3(output, 2).map_err(io)?;
         let run = open(
             format!("{}/{}/run", cgroups::MOUNT, self.group),
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,

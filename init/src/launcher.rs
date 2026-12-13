@@ -264,6 +264,24 @@ pub(crate) fn set_up(ops: &mut impl LauncherOps, ids: Ids) -> Result<State, Fail
     Ok(state)
 }
 
+/// The ranges `close_range` closes to keep exactly `a` and `b`.
+pub(crate) fn gaps(a: u32, b: u32) -> Vec<(u32, u32)> {
+    let (low, high) = (a.min(b), a.max(b));
+    let mut gaps = Vec::with_capacity(3);
+    if let Some(below) = low.checked_sub(1) {
+        gaps.push((0, below));
+    }
+    if let (Some(first), Some(last)) = (low.checked_add(1), high.checked_sub(1))
+        && first <= last
+    {
+        gaps.push((first, last));
+    }
+    if let Some(above) = high.checked_add(1) {
+        gaps.push((above, u32::MAX));
+    }
+    gaps
+}
+
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
 

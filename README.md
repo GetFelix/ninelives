@@ -128,7 +128,8 @@ is what it runs inside the container. It boots with qemu's `q35` machine on
 x86_64 and `virt` on aarch64, and has `--corrupt`, `--powerdown` and, on x86_64,
 `--splash OUT.png` modes. It takes `--qemu`, `--ovmf-code` and `--ovmf-vars`, and its
 accelerator is `kvm` or `tcg` (there is no macOS hypervisor option), so on a
-Mac a boot would be emulated and slow. That path is not tested; CI's is.
+Mac a boot is emulated (`tcg`) and slow, but it works: the x86_64 image boots
+to `"machine":"up"` under qemu on an Apple silicon Mac.
 
 How work moves from decision to design to code, and the standards code is
 held to, are in [CONTRIBUTING.md](CONTRIBUTING.md).

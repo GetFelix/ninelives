@@ -1,0 +1,272 @@
+# fx
+
+`fx` is the command people use to work with a NineLives cluster: start a
+program on the log, look at a program's state at a past moment, and ask which
+inputs produced a record. It is a client on the user's own computer
+([0011](../decisions/0011-fx-is-a-client.md)), tracked in
+[#12](https://github.com/GetFelix/ninelives/issues/12).
+
+Status: design. The first slice, `fx why`, is in
+[`tools/fx/`](../../tools/fx/) once its pull request merges. `fx at` and
+`fx run` are not built.
+
+## What it does
+
+fx connects to the cluster's Felix brokers as the person running it and
+answers three questions from the log. `fx why <path>@<offset>` walks from a
+record back through the step that wrote it, the claim and spec it ran under,
+and the input that step consumed, upstream through every workload in the
+pipeline, until it reaches a record no workload produced. `fx at <time> <path>
+inspect` prints a workload's state at a past offset or time. `fx run` submits
+a workload through felixd's intake and waits for admission's decision. Names
+in all three are paths in one tree, so a later name service changes where
+names point, not how people write them.
+
+## What it does not do
+
+- **It is not an interactive shell, and it is not on cluster machines.** A
+  production image has no interactive shell (S1). fx runs where its user is.
+  Each command is one process that exits; there is no prompt, no session and
+  no scripting language. A prompt that reads commands is not planned.
+- **It never uses a machine's credentials.** Not the node token, not the
+  admission token, not the control plane token. Operator commands that need
+  them (`felixd init`, `felixd drain`, `felixd run --upgrade-at`, system
+  workloads) stay with `felixd`, run by an operator.
+- **It writes nothing but intake requests.** `fx why` and `fx at` make no
+  write call at all. `fx run` publishes one request on `sys.intake` and uploads
+  its module, which is what felixd's submitter role allows. It never writes a
+  spec, a lease or a workload's streams.
+- **It does not rebuild state by itself in `why`.** `why` reports the records
+  that are on the log. Rebuilding state is `fx at`, which replays the module.
+- **It keeps no state.** No cache, no history file, no config it writes.
+- **It is not the name service.** Until #11, paths map to felixd's names by a
+  fixed rule (below). Per-user views of the tree come with #11.
+- **No `ps`, `kill` or `check`.** felixd's `ps` and `check` cover them; fx
+  adds only what felixd does not have.
+
+## Interfaces
+
+### Paths
+
+| Path | Means, until the name service ([#11](https://github.com/GetFelix/ninelives/issues/11)) |
+|---|---|
+| `/proc/<id>` | Workload `<id>`. Where a stream is meant, its output stream `wl.<id>.out`. `<id>` follows felixd's id rule: 1 to 64 bytes of `a-z`, `0-9` and `-`. |
+| `/stream/<name>` | Stream `<name>` in the workload namespace. `<name>` is 1 to 255 bytes of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and does not start with `sys.`. |
+| `/sys/<name>` | System stream `sys.<name>`, in the system namespace (`<namespace>.sys`), such as `/sys/specs` or `/sys/intake`. |
+
+A position follows a path after `@`: `@<offset>`, a decimal offset on the
+stream, or, for `fx at` only, `@<time>` in RFC 3339 (`2026-10-24T14:02:00Z`).
+Anything else, including a trailing `/`, a second `@` or an empty part, is
+refused. A path names exactly one stream.
+
+### Commands
+
+| Command | What it reads | What it writes | Slice |
+|---|---|---|---|
+| `fx why <path>@<offset>` | The record, the claim of its epoch, the spec record that claim names, the merge log entry for a step with several inputs, and the same for each upstream workload | Nothing | 1 |
+| `fx at <time\|offset> <path> inspect` | The workload's spec, nearest snapshot and inputs, as `felixd replay --to` does | Nothing | 2 |
+| `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
+
+`fx at` and `fx run` reuse felixd's replay and submit code at the pinned
+release once they can be linked without a yanked dependency
+([0011](../decisions/0011-fx-is-a-client.md#options-considered)); their
+slices settle how, and update this page first.
+
+### The `why` walk
+
+For a record at offset `o` on workload `W`'s output stream:
+
+1. Read the record at `o` on `wl.W.out` and decode it. An output or a
+   rejection names its step's input offset `s` and the writer's epoch `e`.
+   Any other record (a claim, a failure, a trim, a degraded, needs-operator or
+   divergence record) was written by felixd itself, not by a step. The walk
+   reports what it is and ends there.
+2. Read back from `o` for the claim of epoch `e`, at most 65,536 records. The
+   claim names the node that wrote the epoch and, since spec records exist,
+   the `sys.specs` offset of the spec it ran.
+3. Read that spec record. It gives the inputs, the module that ran input `s`
+   (after upgrades) and, for a record admission's projector wrote, the
+   `wl.admission.out` offset of the decision that admitted it. If the claim
+   was not found or names no spec, the spec comes from the `workloads` cache
+   instead, and the output says so, because the cache holds the current spec,
+   not necessarily the one that ran.
+4. With one input, the step consumed offset `s` of that input. With several,
+   read entry `s` of `wl.W.merge`: it names which input and which offset.
+5. If that input is another workload's output stream (`wl.<X>.out`), repeat
+   from step 1 for `X` at that offset. Otherwise the input record is a source,
+   published by someone outside felixd, and the walk ends there.
+
+Each hop reports the stream, offset, append time and Felix's recorded
+publisher of every record it read. The publisher is the principal the broker
+authenticated, so it is worth more than the node id a claim states about
+itself.
+
+The walk ends early, with the reason, when a record is trimmed, a record's
+version or kind is one fx does not know, a read fails, the claim is not found
+within the bound, it has taken 64 hops, or it would visit a record twice.
+
+### Output
+
+Text by default, one line per fact, for people. `--json` prints one JSON
+object with the hops and how the walk ended, for programs. In both, every
+string and byte that came from the log is escaped (below). Exit status: 0 when
+the walk reached a source record or a record felixd wrote, 1 when it ended
+early, 2 for a usage, configuration or connection error before the walk.
+
+### Configuration
+
+Flags, or the environment variables beside them. None has a default that
+reaches a network.
+
+| Flag | Variable | Required | |
+|---|---|---|---|
+| `--brokers` | `FX_BROKERS` | yes | `host:port` or `ip:port`, comma separated |
+| `--server-name` | `FX_SERVER_NAME` | yes | The name on the brokers' certificate. No default: felixd's `localhost` default would accept Felix's self-signed development certificate (T2). |
+| `--tenant` | `FX_TENANT` | yes | |
+| `--namespace` | `FX_NAMESPACE` | no, `default` | The workload namespace; system streams are in `<namespace>.sys` |
+| `--token-file` | `FX_TOKEN_FILE` | yes | The user's Felix token. Read again each time a stream opens, so a refreshed file is used. |
+| `--ca-file` | `FX_CA_FILE` | yes | The cluster CA. fx never falls back to the platform's trust store. |
+| `--cert-file`, `--key-file` | `FX_CERT_FILE`, `FX_KEY_FILE` | both or neither | The user's client certificate, issued to the token's subject (S10) |
+| `--timeout-secs` | `FX_TIMEOUT_SECS` | no, 30 | For connecting and for each read |
+
+A token is never taken on the command line or as an environment variable's
+value, where other users and logs can see it.
+
+### Felix calls
+
+fx uses `felix-client` at the version felixd 0.1.0 uses (0.7.2), with TLS
+1.3 and the CA file as the only trust root. The `why` walk calls only
+`read` (a range of one stream) and `cache_get` (`workloads`). The type that
+holds the connection exposes nothing else.
+
+### Records read
+
+Formats are felixd 0.1.0's ([records.md](https://github.com/GetFelix/felixd/blob/v0.1.0/docs/records.md)):
+
+- Output stream records, versions 2, 3 and 4: an output's header (input
+  offset, index, epoch), name, key and payload; a rejection's code and
+  detail; a claim's epoch, node and spec record. Other kinds are recognised by
+  their version and kind bytes and not read further.
+- Merge log records, version 1: entries and claims.
+- Spec records (JSON, format 1) and `workloads` values (format 1): `id`,
+  `module`, `input` or `inputs`, `upgrades`, `admitted`.
+
+Anything else is refused, never guessed.
+
+## Invariants
+
+- **I1.** `fx why` and `fx at` make no Felix call that writes. The interface
+  the walk reads through has no write method, and the Felix adapter calls only
+  `read` and `cache_get`.
+- **I2.** Text output is printable ASCII and line feeds. Every byte that came
+  from the log is escaped: printable ASCII other than `\` as itself, anything
+  else as `\xNN`. A payload is shown up to 64 bytes in text and 4096 bytes in
+  JSON, with its full length.
+- **I3.** A walk takes at most 64 hops, reads at most 65,536 records looking
+  for one claim, and never visits the same stream and offset twice.
+- **I4.** Each hop's spec says where it came from: the claim of the record's
+  epoch, or the `workloads` cache when that claim was not found.
+- **I5.** For a workload with one input, the hop upstream is that input at the
+  output's input offset. For several, it is the input and offset that merge
+  log entry names, and nothing else.
+- **I6.** A record of a version or kind fx does not know ends the walk with
+  that reason; it is never decoded as something else.
+- **I7.** fx refuses to start without a CA file, a server name and a token
+  file, and when the token or key file can be read by its group or by
+  others, or belongs to another user. It checks this before it connects.
+- **I8.** A path maps to exactly one stream, and `/proc/<id>` maps to the same
+  output stream name felixd builds for `<id>`.
+- **I9.** fx's decoders read the bytes felixd-core at the pinned release
+  writes, and the felixd version fx decodes is the one
+  [`images/components.toml`](../../images/components.toml) pins.
+
+## Failure modes
+
+| What fails | What happens | Why that is acceptable |
+|---|---|---|
+| A broker is unreachable or the handshake fails | Exit 2 with the error, before any output | Nothing was read, so there is nothing partial to show |
+| The token is refused | felix-client reads the token file again and retries once; then exit 2 | A refreshed file works without restarting fx |
+| A read hangs | It times out after `--timeout-secs`; the walk ends early with the hops found so far | People see what was found and why it stopped, rather than a hang (a Plan 9 lesson) |
+| History was trimmed | The walk ends at that hop: "trimmed below offset n" | Retention is a policy; fx reports where it cut the answer short |
+| A record from a newer felixd | The walk ends: "record version v kind k, which this fx does not know" | Guessing a format would give wrong answers that look right |
+| The claim is beyond the bound, or older than spec records | The spec comes from the `workloads` cache, labelled as such | The cache is right unless the workload was changed since; the label says so |
+| A record holds escape sequences or huge payloads | Escaped and cut as I2 says | Records are written by workloads that may be hostile (X2); a terminal must not run what they hold |
+| A pipeline loops, or is very deep | The walk stops at the repeat or at 64 hops | felixd does not let a workload read its own output, but fx does not rely on that |
+| fx itself panics | The process ends; it wrote nothing, so nothing needs repair | It runs on a person's computer and holds no state |
+
+## Security
+
+**Runs as** the person who starts it, on their computer, with no privilege.
+It is not in the image, so it adds nothing to any machine's surface (S1).
+
+**Authenticates** to the brokers with the user's Felix token and, where the
+listener asks for one, their client certificate, issued to the token's subject
+(S10). It verifies the brokers against the cluster CA file and the configured
+server name only, so a fake broker without a certificate from that CA gets no
+token (T2). It never reads a machine's credentials, and a production machine
+has no fx to run them with.
+
+**Reaches** the brokers listed, and only them. **Can touch** what the user's
+grants allow, and through `why` and `at` only by reading. `fx run` goes through
+intake, so admission decides it, and the request carries the user's principal
+as publisher (T14's mitigation, an admission policy that lists requesters,
+applies to it unchanged).
+
+**Trusts** the CA file and the broker it verifies. **Does not trust** anything
+it reads: records are written by workloads and nodes that may be compromised
+(X2, X4, T27). Decoders check every length against the record, refuse unknown
+versions, and fx escapes every byte it prints, so a record cannot inject
+terminal control sequences. The walk reports what records say and who Felix
+says published them; it does not vouch that an output is correct, which is
+`felixd check --complete`'s job.
+
+**Secrets:** the token stays in memory, is never printed, logged or written,
+and is never accepted on the command line (S8). Token and key files that other
+users can read are refused (I7).
+
+### Grants
+
+felixd 0.1 has no read-only role. `fx why` needs these rules for the user's
+principal in tenant `t` and namespace `n`:
+
+| Action | Object | For |
+|---|---|---|
+| `stream.subscribe` | `stream:t/n/*` | Output streams, merge logs and source inputs |
+| `stream.subscribe` | `stream:t/n.sys/sys.specs` | Spec records |
+| `cache.read` | `cache:t/n/workloads` | The fallback when a claim is not found |
+
+A user with fewer gets a walk that ends at the first record they cannot read.
+`fx run` needs felixd's submitter role.
+
+### Requirements and threats
+
+S1 (not in the image), S8 (the token stays in memory), S10 (client
+certificate, CA-pinned TLS 1.3), S19 (each person their own credentials). T2
+(fake broker), T14 (submissions go through admission), T27 (forged outputs:
+`why` shows Felix's recorded publisher beside the claimed node, and does not
+vouch for content). A record crafted to attack the reader's terminal is
+answered by I2.
+
+## Test plan
+
+| Invariant or failure | Test | Where |
+|---|---|---|
+| I1 | The walk's log interface has only reads; a test fails if the Felix adapter's source calls a write method | unit |
+| I2 | Every byte value 0 to 255 through the escaper; a payload holding escape sequences and one over the limits | unit |
+| I3 | A loop, a pipeline 70 deep, and a claim past the read-back bound, on an in-memory log | unit |
+| I4 | A record whose epoch's claim is missing gets its spec from the cache, labelled | unit |
+| I5 | One-input and several-input walks, the latter through a merge log | unit |
+| I6 | Unknown versions and kinds end the walk; truncated records are refused | unit |
+| I7 | Configuration with each required setting missing; token and key files with group or other read bits | unit |
+| I8 | The path grammar, its refusals, and `/proc/<id>` against felixd's name | unit |
+| I9 | Decoding the fixture records felixd-core v0.1.0 wrote; the felixd version against `components.toml` | unit, CI |
+| A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
+
+## Open questions
+
+| Question | Who decides | By when |
+|---|---|---|
+| Who issues users' tokens and client certificates | The operator tooling design (not written, [join.md](join.md)) | Before fx is used against a production cluster |
+| A read-only role in felixd for the grants above | felixd | Slice 2 |
+| How `fx at` and `fx run` reuse felixd's replay and submit code | This page, updated in their slices | Slice 2 |
+| Whether fx is published as a release binary, and how | NineLives maintainers | First published image (S12) |

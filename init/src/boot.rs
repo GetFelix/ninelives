@@ -216,7 +216,8 @@ impl BootOps for Linux {
     }
 
     fn open_console(&mut self) {
-        self.console = Console::open(console::fill_stdio());
+        let absent = std::mem::replace(&mut self.console, Console::absent());
+        self.console = absent.open(console::fill_stdio());
         banner::linux::show(&mut self.console);
     }
 

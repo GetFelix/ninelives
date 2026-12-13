@@ -10,6 +10,7 @@ use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd, write};
 
 use crate::clock;
+use crate::record::journal::{Batch, Journal};
 use crate::record::{self, FixedBuf, Record, Sink};
 
 /// A second handle on the console for the panic hook, which cannot borrow
@@ -19,6 +20,8 @@ static PANIC_CONSOLE: OnceLock<OwnedFd> = OnceLock::new();
 pub(crate) struct Console {
     fd: Option<OwnedFd>,
     sink: Sink,
+    /// Every record also waits here for `$DATA/init/records.jsonl`.
+    journal: Journal,
 }
 
 impl Console {
@@ -28,6 +31,7 @@ impl Console {
         Console {
             fd: None,
             sink: Sink::new(),
+            journal: Journal::new(),
         }
     }
 
@@ -40,7 +44,8 @@ impl Console {
     /// kernel opens the console once for all three. That is intended. Only
     /// std writes to them, on its abort path, and losing that message to a
     /// full console is better than PID 1 blocking on it (I14).
-    pub(crate) fn open(stdout_is_console: bool) -> Console {
+    /// The records that wait for `$DATA` stay with it.
+    pub(crate) fn open(self, stdout_is_console: bool) -> Console {
         let fd = stdout_is_console
             .then(|| fcntl_dupfd_cloexec(stdout().as_fd(), 3).ok())
             .flatten()
@@ -61,6 +66,7 @@ impl Console {
         Console {
             fd,
             sink: Sink::new(),
+            journal: self.journal,
         }
     }
 
@@ -96,13 +102,26 @@ impl Console {
         }
     }
 
-    /// Writes one record without blocking; see [`Sink::emit`].
+    /// Writes one record without blocking; see [`Sink::emit`]. The record
+    /// also waits for the records file.
     pub(crate) fn write(&mut self, record: &Record) {
         let fd = self.fd.as_ref();
-        self.sink
-            .emit(clock::monotonic(), clock::realtime(), record, |bytes| {
-                fd.and_then(|fd| write(fd, bytes).ok())
-            });
+        let (mono, wall) = (clock::monotonic(), clock::realtime());
+        self.sink.emit(mono, wall, record, |bytes| {
+            fd.and_then(|fd| write(fd, bytes).ok())
+        });
+        self.journal.push(mono, wall, record);
+    }
+
+    /// The records waiting for the records file, in at most `room` bytes;
+    /// see [`Journal::take`].
+    pub(crate) fn take_records(&mut self, room: usize) -> Option<Batch> {
+        self.journal.take(self.sink.boot_id(), room)
+    }
+
+    /// Counts records that left for the file and were not written.
+    pub(crate) fn records_lost(&mut self, count: u64) {
+        self.journal.lost(count);
     }
 }
 

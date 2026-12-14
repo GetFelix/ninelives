@@ -120,6 +120,13 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
+      # The test image's init (the test-image feature, image.md "Variants"):
+      # the same code plus `init probe`. Its unit tests and the probe's own;
+      # the root tests above cover the rest, which the feature does not touch.
+      - name: clippy, test image's init
+        run: cargo clippy --locked --all-targets --features test-image -- -D warnings
+      - name: test, test image's init
+        run: cargo test --locked --features test-image --bin init --test probe --test check
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -297,11 +304,20 @@ jobs:
         run: scripts/init-build.sh prepare --work /__w/_temp/init
       - name: Build
         run: scripts/init-build.sh build --work /__w/_temp/init
+      # After the production init is copied out, so nothing of it changes:
+      # the same pins with the test-image feature, for the test image only.
+      - name: Build the test image's init
+        run: scripts/init-build.sh build --work /__w/_temp/init --test-image
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: init-x86_64
           path: /__w/_temp/init/out/init
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: init-test-x86_64
+          path: /__w/_temp/init/out/init-test
           if-no-files-found: error
 
   # Build B of the kernel (image.md, "Reproducibility"): the x86_64 kernel again
@@ -734,6 +750,95 @@ jobs:
         with:
           name: boot-splash-screendump
           path: ${{ runner.temp }}/boot/out/splash-screendump.png
+          if-no-files-found: warn
+
+  # The test image (image.md, "Variants"; #98): the production image's build
+  # with the test image's init and images/test/'s services, users and seccomp
+  # program, held to the same checks. It is never published, so it has no
+  # rebuild; it exists to be booted by boot-test. x86_64 only for now.
+  image-test:
+    needs: [kernel-changes, kernel, init-binary]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-x86_64
+          path: ${{ runner.temp }}/image/kernel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: init-test-x86_64
+          path: ${{ runner.temp }}/image/init
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and check the test image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+          NL_VARIANT: test
+        run: |
+          chmod +x "$RUNNER_TEMP/image/init/init-test"
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+      - name: Hand the build's files to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: image-test-qemu-x86_64
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: image-test-qemu-x86_64-FAILED-checks
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: ignore
+
+  # The test image in qemu (init.md, "Test plan"; #48): its probe services
+  # restart with backoff and stop on the power button, the one that ignores
+  # SIGTERM is killed at its deadline, and the machine still powers off.
+  boot-test:
+    needs: [kernel-changes, image-test]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    # One boot, at most 15 min under TCG, and the power-down after it.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-test-qemu-x86_64
+          path: ${{ runner.temp }}/boot/image
+      - name: Boot the test image and watch its services
+        run: |
+          tools/boot.sh --services --out "$RUNNER_TEMP/boot/out" \
+            --image "$(ls "$RUNNER_TEMP"/boot/image/*-test-x86_64.raw)"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Test image boot'
+            echo '```'
+            grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt || true
+            echo '```'
+            echo '### Probe service records'
+            echo '```'
+            tr -d '\r' < "$RUNNER_TEMP/boot/out/serial-services.log" | grep -E '"service":"probe-|"step":"shutdown"' || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boot-test-serial-logs
+          path: ${{ runner.temp }}/boot/out/
           if-no-files-found: warn
 
   # The aarch64 image, built and booted the way the x86_64 one is. Image and
@@ -1228,7 +1333,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64]
+    needs: [lint, python, init, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64]
     runs-on: ubuntu-latest
     steps:
       - run: |

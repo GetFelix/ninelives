@@ -33,6 +33,58 @@ def load_toml(path: pathlib.Path) -> dict:
     return tomllib.loads(path.read_text(encoding="utf-8"))
 
 
+
+# The variants one config builds (image.md, "Variants"). Only production is
+# published. The test variant adds the files under images/test/: services
+# appended to the init's config, their users, and the seccomp program they
+# name. The development variant is not built yet (#98).
+VARIANTS = ("production", "test")
+TEST_DIR = IMAGES / "test"
+# One classic BPF instruction, BPF_RET | BPF_K with SECCOMP_RET_ALLOW: the
+# program the test image's probe services name.
+ALLOW_ALL = bytes([0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x7F])
+TEST_SECCOMP = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+
+
+def check_variant(variant: str) -> None:
+    if variant not in VARIANTS:
+        raise ValueError(f"unknown variant {variant!r}, not one of {', '.join(VARIANTS)}")
+
+
+def variant_init_config(variant: str, images: pathlib.Path = IMAGES) -> bytes:
+    """The init's config for a variant: images/init.toml, and for the test
+    variant images/test/init.toml after it, which may hold only services."""
+    check_variant(variant)
+    config = (images / "init.toml").read_bytes()
+    if variant == "test":
+        extra = (images / "test" / "init.toml").read_bytes()
+        keys = set(tomllib.loads(extra.decode("utf-8")))
+        if keys - {"service"}:
+            raise ValueError(f"images/test/init.toml may hold only [[service]] tables, not {sorted(keys - {'service'})}")
+        config = config.rstrip(b"\n") + b"\n\n" + extra
+    return config
+
+
+def variant_users(variant: str, images: pathlib.Path = IMAGES) -> dict:
+    """images/users.toml, and for the test variant images/test/users.toml's
+    users and groups after its own."""
+    check_variant(variant)
+    users = load_toml(images / "users.toml")
+    if variant == "test":
+        extra = load_toml(images / "test" / "users.toml")
+        if set(extra) - {"user", "group"}:
+            raise ValueError("images/test/users.toml may hold only [[user]] and [[group]] tables")
+        users["user"] = users["user"] + extra.get("user", [])
+        users["group"] = users["group"] + extra.get("group", [])
+    return users
+
+
+def variant_files(variant: str) -> dict[str, bytes]:
+    """The files a variant adds to the root beyond the init's config and the
+    users, by path."""
+    check_variant(variant)
+    return {TEST_SECCOMP: ALLOW_ALL} if variant == "test" else {}
+
 # The architectures the image builds for, and Debian's name for each.
 DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 

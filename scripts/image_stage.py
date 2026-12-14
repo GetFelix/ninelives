@@ -9,7 +9,9 @@ install (docs/components/image.md, "Building the root", steps 2 to 5):
   2. unpack Felix and felixd from the verified archives, refusing anything
      but regular files, and install them 0:0 mode 0555
   3. add the init, its config from images/init.toml, /etc/passwd and
-     /etc/group from images/users.toml, and os-release with the variant
+     /etc/group from images/users.toml, and os-release with the variant;
+     the test variant adds images/test/'s services and users and the
+     seccomp program they name
   4. normalise: owner 0:0 when run as root (an unprivileged build leaves it to
      mkfs.erofs --all-root), no write bits, no setuid or setgid, no extended
      attributes, timestamps at SOURCE_DATE_EPOCH
@@ -17,7 +19,7 @@ install (docs/components/image.md, "Building the root", steps 2 to 5):
      check_image.py holds the finished image to it
 
   image_stage.py --root DIR --store DIR --init FILE --commit SHA \
-      --source-date-epoch N --meta DIR
+      --source-date-epoch N --meta DIR [--variant production|test]
 """
 import argparse
 import json
@@ -202,7 +204,7 @@ def main() -> int:
     ap.add_argument("--store", type=pathlib.Path, required=True)
     ap.add_argument("--init", type=pathlib.Path, required=True)
     ap.add_argument("--commit", required=True)
-    ap.add_argument("--variant", default="production")
+    ap.add_argument("--variant", default="production", choices=ic.VARIANTS)
     ap.add_argument("--source-date-epoch", type=int, required=True)
     ap.add_argument("--meta", type=pathlib.Path, required=True)
     args = ap.parse_args()
@@ -275,13 +277,19 @@ def main() -> int:
     origins["/usr/lib/ninelives/init"] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(init_data).hexdigest(),
                                          "origin": "generated", "package": "ninelives-init"}
     # The init's config (docs/components/init.md, "The config"). The init
-    # refuses to boot without it.
-    config = (ic.IMAGES / "init.toml").read_bytes()
+    # refuses to boot without it. The test variant's services follow the
+    # image's own (images/test/).
+    config = ic.variant_init_config(args.variant)
     write_file(root, "/usr/lib/ninelives/init.toml", config)
     origins["/usr/lib/ninelives/init.toml"] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(config).hexdigest(),
                                               "origin": "generated", "package": "ninelives-image"}
 
-    users = ic.load_toml(ic.IMAGES / "users.toml")
+    for path, data in ic.variant_files(args.variant).items():
+        write_file(root, path, data)
+        origins[path] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(data).hexdigest(),
+                         "origin": "generated", "package": "ninelives-image"}
+
+    users = ic.variant_users(args.variant)
     passwd, group = passwd_group(users)
     generated = {"/etc/passwd": passwd, "/etc/group": group, "/etc/nsswitch.conf": NSSWITCH, "/usr/lib/os-release": os_release(args.variant, args.commit)}
     for path, text in generated.items():

@@ -285,6 +285,70 @@ with open(log, "w") as f:
 """
 
 
+def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> str:
+    return rec(machine, service=name, state=state, **{"mono_ms": mono_ms, **fields})
+
+
+# The test image's probes before the press: probe-crash exits, waits 1 s,
+# starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs.
+SERVICES_BEFORE = [
+    svc("probe-crash", "starting", 3000), svc("probe-deaf", "starting", 3000),
+    svc("probe-crash", "running", 3010), svc("probe-deaf", "running", 3010),
+    svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "backoff", 3020, delay_ms=1100),
+    svc("probe-crash", "starting", 4121), svc("probe-crash", "running", 4130),
+    svc("probe-crash", "exited", 4140, code=3), svc("probe-crash", "backoff", 4140, delay_ms=2200),
+    svc("probe-crash", "starting", 6341), svc("probe-crash", "running", 6350),
+    svc("probe-crash", "exited", 6360, code=3), svc("probe-crash", "backoff", 6360, delay_ms=4100),
+]
+# After the press: the crash probe stops in its wait; the deaf one is killed at 5 s.
+SERVICES_AFTER = [
+    svc("probe-crash", "stopped", 7000, "stopping"), svc("probe-deaf", "stopping", 7000, "stopping"),
+    svc("probe-deaf", "killed-at-deadline", 12001, "stopping"),
+    svc("probe-deaf", "exited", 12010, "stopping", signal=9), svc("probe-deaf", "stopped", 12020, "stopping"),
+    rec("stopping", step="shutdown", result="forced"),
+]
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+                      POWERED_OFF, "[   12.0] reboot: Power down"])
+
+
+class ServicesVerdicts(unittest.TestCase):
+    def test_the_test_images_probes_pass(self):
+        self.assertEqual(bi.verdict(SERVICES, "services"), [])
+        self.assertTrue(bi.services_settled("\n".join([READY, *SERVICES_BEFORE])))
+
+    def test_not_settled_before_the_third_wait_or_without_the_deaf_probe(self):
+        self.assertFalse(bi.services_settled("\n".join([READY, *SERVICES_BEFORE[:-1]])))
+        self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-deaf" not in l)])))
+
+    def test_a_restart_outside_its_backoff_fails(self):
+        log = SERVICES.replace('"delay_ms":2200', '"delay_ms":4000')
+        self.assertTrue(any("restart 2 waits 4000 ms" in e for e in bi.verdict(log, "services")))
+        log = SERVICES.replace(svc("probe-crash", "starting", 4121), svc("probe-crash", "starting", 3500))
+        self.assertTrue(any("restart 1 started 480 ms" in e for e in bi.verdict(log, "services")))
+
+    def test_a_crash_that_is_not_its_exit_code_fails(self):
+        log = SERVICES.replace(svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "exited", 3020, signal=11))
+        self.assertTrue(any("exit 1" in e for e in bi.verdict(log, "services")))
+
+    def test_a_start_after_the_stop_fails(self):
+        log = SERVICES.replace(PRESSED, "\n".join([PRESSED, SERVICES_AFTER[0], svc("probe-crash", "starting", 7100, "stopping")]), 1)
+        self.assertTrue(any("started again after it stopped" in e for e in bi.verdict(log, "services")))
+
+    def test_a_kill_too_early_or_never_fails(self):
+        log = SERVICES.replace('"mono_ms":12001', '"mono_ms":8000')
+        self.assertTrue(any("killed 1000 ms after the stop" in e for e in bi.verdict(log, "services")))
+        log = SERVICES.replace(SERVICES_AFTER[2] + "\n", "")
+        self.assertTrue(any("no killed-at-deadline record" in e for e in bi.verdict(log, "services")))
+
+    def test_a_clean_shutdown_record_fails(self):
+        log = SERVICES.replace('"result":"forced"', '"result":"clean"')
+        self.assertTrue(any("not 'forced'" in e for e in bi.verdict(log, "services")))
+
+    def test_the_power_button_checks_still_apply(self):
+        log = SERVICES.replace(POWERED_OFF + "\n", "")
+        self.assertTrue(any("no final reboot record" in e for e in bi.verdict(log, "services")))
+
+
 class PowerdownVerdicts(unittest.TestCase):
     def test_the_power_buttons_ordered_shutdown_passes(self):
         self.assertEqual(bi.verdict(POWERDOWN, "powerdown"), [])
@@ -363,7 +427,7 @@ class Banner(unittest.TestCase):
 
     def test_no_banner_fails_every_boot_that_reaches_the_init(self):
         log = self.LOG.replace(BANNER + "\n", "")
-        for expect in ("ready", "powerdown", "splash"):
+        for expect in ("ready", "powerdown", "services", "splash"):
             self.assertTrue(any("banner" in e for e in bi.verdict(log, expect)), expect)
 
     def test_a_banner_after_a_record_or_twice_fails(self):
@@ -528,6 +592,19 @@ class Run(unittest.TestCase):
         code, out, _ = self.run_boot(["sleep 30"], "--powerdown", timeout="1")
         self.assertEqual(code, 1)
         self.assertIn("no answer within", out)
+
+    def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
+        after = [*SERVICES_AFTER, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down", "exit"]
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, READY, *SERVICES_BEFORE,
+                                      "await powerdown", PRESSED, *after], "--services")
+        self.assertEqual(code, 0, out)
+
+    def test_services_fail_if_the_probes_never_settle(self):
+        with mock.patch.object(bi, "SERVICES_WAIT", 1):
+            code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, READY, *SERVICES_BEFORE[:4], "sleep 30"],
+                                         "--services")
+        self.assertEqual(code, 1)
+        self.assertIn("was not waiting after two restarts", out)
 
     def test_powerdown_and_corrupt_cannot_be_combined(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

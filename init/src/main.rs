@@ -30,6 +30,8 @@ mod phase0;
 mod phases;
 mod power;
 mod privilege;
+#[cfg(feature = "test-image")]
+mod probe;
 mod record;
 mod request;
 mod runtime;

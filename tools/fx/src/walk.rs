@@ -1,0 +1,1059 @@
+//! `fx why`: the walk from a record back to its source.
+//!
+//! For a record on workload `W`'s output stream: the step that wrote it, the
+//! claim of the writer's epoch, the spec that claim names, and the input
+//! record the step consumed; then the same for that input, upstream, until a
+//! record no workload wrote. See docs/components/fx.md#the-why-walk.
+//!
+//! The walk reads through [`Log`], which has no way to write (I1).
+
+#![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use std::collections::HashSet;
+use std::fmt;
+
+use crate::path::{At, StreamRef, merge_stream};
+use crate::records::{self, MergeRecord, OutRecord, Spec};
+
+/// The most bytes of a payload the walk keeps. Text output shows fewer.
+pub(crate) const KEEP_BYTES: usize = 4096;
+
+/// How far a walk goes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    /// Records the walk explains, at most.
+    pub(crate) hops: usize,
+    /// Records read back from an output to find its epoch's claim.
+    pub(crate) claim_search: u64,
+    /// Records asked for in one read.
+    pub(crate) page: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            hops: 64,
+            claim_search: 65_536,
+            page: 256,
+        }
+    }
+}
+
+/// A record as Felix returns it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Rec {
+    pub(crate) offset: u64,
+    pub(crate) payload: Vec<u8>,
+    /// The principal Felix says published it, when it recorded one.
+    pub(crate) publisher: Option<String>,
+    pub(crate) timestamp_micros: u64,
+}
+
+/// Why a read gave no records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReadError {
+    /// Felix holds this stream only from `oldest` on.
+    Trimmed { oldest: u64 },
+    /// The offset is past the stream's end.
+    NotWritten,
+    /// Felix knows no such stream.
+    NoStream,
+    /// Anything else, as Felix or the network said it.
+    Failed(String),
+}
+
+/// The log, read only. There is no method to write (I1).
+#[allow(async_fn_in_trait)] // Used in this crate only, on one thread.
+pub(crate) trait Log {
+    /// The records at offsets `from..end`, in order; offsets with no record
+    /// are absent. `end - from` is at most [`Limits::page`].
+    async fn read(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Vec<Rec>, ReadError>;
+
+    /// A value from a cache in the workload namespace.
+    async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError>;
+}
+
+/// Bytes from the log, cut to [`KEEP_BYTES`], with their full length.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bytes {
+    pub(crate) kept: Vec<u8>,
+    pub(crate) len: usize,
+}
+
+impl Bytes {
+    fn of(bytes: &[u8]) -> Self {
+        Self {
+            kept: bytes.iter().take(KEEP_BYTES).copied().collect(),
+            len: bytes.len(),
+        }
+    }
+}
+
+/// When a record was appended and who published it, as Felix recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Meta {
+    pub(crate) timestamp_micros: u64,
+    pub(crate) publisher: Option<Bytes>,
+}
+
+impl Meta {
+    fn of(rec: &Rec) -> Self {
+        Self {
+            timestamp_micros: rec.timestamp_micros,
+            publisher: rec.publisher.as_deref().map(|p| Bytes::of(p.as_bytes())),
+        }
+    }
+}
+
+/// One record the walk read, and what it found about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Hop {
+    pub(crate) at: At,
+    pub(crate) meta: Meta,
+    pub(crate) what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum What {
+    /// A step's output or rejection.
+    Step(Box<Step>),
+    /// A record felixd wrote itself: a claim, failure, trim and so on.
+    Marker {
+        workload: String,
+        epoch: u64,
+        kind: String,
+        body: Bytes,
+    },
+    /// A record no workload wrote.
+    Source { payload: Bytes },
+}
+
+/// What a step wrote, and how it came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Step {
+    pub(crate) workload: String,
+    pub(crate) epoch: u64,
+    /// The step's offset: on the input for one input, on the merge log for
+    /// several.
+    pub(crate) step: u64,
+    pub(crate) result: StepResult,
+    pub(crate) claim: Option<Claim>,
+    pub(crate) spec: Option<SpecFound>,
+    pub(crate) via: Option<Via>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StepResult {
+    Output {
+        index: u32,
+        name: String,
+        key: Option<Bytes>,
+        payload: Bytes,
+    },
+    Rejection {
+        code: u32,
+        detail: Bytes,
+    },
+}
+
+/// The claim of the epoch that wrote a record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Claim {
+    pub(crate) offset: u64,
+    /// The node id the claim states for itself.
+    pub(crate) node: Bytes,
+    pub(crate) spec: Option<u64>,
+    pub(crate) meta: Meta,
+}
+
+/// Where a step's spec came from (I4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SpecFrom {
+    /// The `sys.specs` record the claim names: the spec that ran.
+    Record(u64),
+    /// The `workloads` cache: the current spec, which may not be the one that ran.
+    Cache,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SpecFound {
+    pub(crate) from: SpecFrom,
+    /// The module that ran this step.
+    pub(crate) module: String,
+    pub(crate) inputs: Vec<String>,
+    pub(crate) admitted: Option<u64>,
+}
+
+/// Which input record the step consumed (I5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Via {
+    /// One input: the input at the step's offset.
+    Single { input: At },
+    /// Several: the merge log entry at the step's offset names one.
+    Merge {
+        entry: At,
+        index: u16,
+        input: At,
+        meta: Meta,
+    },
+}
+
+/// How a walk ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    /// At a record no workload wrote.
+    Source,
+    /// At a record felixd wrote itself.
+    Marker,
+    /// Before either, for a reason.
+    Stopped { at: Option<At>, why: Stop },
+}
+
+impl End {
+    /// Whether the walk answered the question all the way.
+    pub(crate) fn complete(&self) -> bool {
+        matches!(self, Self::Source | Self::Marker)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Hops(usize),
+    Loop,
+    Trimmed { oldest: u64 },
+    NotWritten,
+    Absent,
+    NoStream,
+    ReadFailed(String),
+    Unknown(String),
+    Malformed(String),
+    NoSpec(String),
+    BadSpec(String),
+    BadMerge(String),
+}
+
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Hops(n) => write!(f, "the walk took {n} steps, its limit"),
+            Self::Loop => f.write_str("the walk came back to a record it had already read"),
+            Self::Trimmed { oldest } => write!(f, "history was trimmed below offset {oldest}"),
+            Self::NotWritten => f.write_str("the offset is past the end of the stream"),
+            Self::Absent => f.write_str("no record at that offset"),
+            Self::NoStream => f.write_str("Felix does not know the stream, or you may not read it"),
+            Self::ReadFailed(e) => write!(f, "a read failed: {e}"),
+            Self::Unknown(e) | Self::Malformed(e) => f.write_str(e),
+            Self::NoSpec(w) => write!(
+                f,
+                "no spec found for workload {w}: the claim was not found and the workloads cache has none"
+            ),
+            Self::BadSpec(e) => write!(f, "the spec could not be read: {e}"),
+            Self::BadMerge(e) => write!(f, "the merge log entry could not be used: {e}"),
+        }
+    }
+}
+
+/// The hops a walk read, and how it ended. Partial walks keep their hops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Walk {
+    pub(crate) start: At,
+    pub(crate) hops: Vec<Hop>,
+    pub(crate) end: End,
+}
+
+/// Walks back from `start`.
+pub(crate) async fn why<L: Log>(log: &L, start: At, limits: Limits) -> Walk {
+    let mut hops = Vec::new();
+    let mut seen = HashSet::new();
+    let mut at = start.clone();
+    let end = loop {
+        if hops.len() >= limits.hops {
+            break stopped(&at, Stop::Hops(limits.hops));
+        }
+        if !seen.insert(at.clone()) {
+            break stopped(&at, Stop::Loop);
+        }
+        match hop(log, &at, limits).await {
+            Ok((hop, Next::Upstream(next))) => {
+                hops.push(hop);
+                at = next;
+            }
+            Ok((hop, Next::Done(end))) => {
+                hops.push(hop);
+                break end;
+            }
+            Err(partial) => {
+                let (hop, why) = *partial;
+                hops.extend(hop);
+                break stopped(&at, why);
+            }
+        }
+    };
+    Walk { start, hops, end }
+}
+
+fn stopped(at: &At, why: Stop) -> End {
+    End::Stopped {
+        at: Some(at.clone()),
+        why,
+    }
+}
+
+enum Next {
+    Upstream(At),
+    Done(End),
+}
+
+/// One hop. On a failure after the record was read, the partial hop comes
+/// back with the reason.
+/// A hop that could not finish: the part read, if any, and why.
+type Partial = Box<(Option<Hop>, Stop)>;
+
+async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Partial> {
+    let rec = read_one(log, at)
+        .await
+        .map_err(|why| Box::new((None, why)))?;
+    let meta = Meta::of(&rec);
+    let Some(workload) = at.stream.output_of() else {
+        let hop = Hop {
+            at: at.clone(),
+            meta,
+            what: What::Source {
+                payload: Bytes::of(&rec.payload),
+            },
+        };
+        return Ok((hop, Next::Done(End::Source)));
+    };
+    let workload = workload.to_owned();
+    let record = records::output(&rec.payload).map_err(|e| {
+        let why = if e.is_unknown() {
+            Stop::Unknown(e.to_string())
+        } else {
+            Stop::Malformed(format!("the record could not be read: {e}"))
+        };
+        Box::new((None, why))
+    })?;
+    let (epoch, step, result) = match record {
+        OutRecord::Output {
+            epoch,
+            input_offset,
+            index,
+            name,
+            key,
+            payload,
+        } => (
+            epoch,
+            input_offset,
+            StepResult::Output {
+                index,
+                name: name.to_owned(),
+                key: key.map(Bytes::of),
+                payload: Bytes::of(payload),
+            },
+        ),
+        OutRecord::Rejection {
+            epoch,
+            input_offset,
+            code,
+            detail,
+        } => (
+            epoch,
+            input_offset,
+            StepResult::Rejection {
+                code,
+                detail: Bytes::of(detail),
+            },
+        ),
+        OutRecord::Claim { epoch, node, .. } => {
+            let what = What::Marker {
+                workload,
+                epoch,
+                kind: "a claim".to_owned(),
+                body: Bytes::of(node),
+            };
+            let hop = Hop {
+                at: at.clone(),
+                meta,
+                what,
+            };
+            return Ok((hop, Next::Done(End::Marker)));
+        }
+        OutRecord::Marker { epoch, kind, body } => {
+            let what = What::Marker {
+                workload,
+                epoch,
+                kind: kind.describe().to_owned(),
+                body: Bytes::of(body),
+            };
+            let hop = Hop {
+                at: at.clone(),
+                meta,
+                what,
+            };
+            return Ok((hop, Next::Done(End::Marker)));
+        }
+    };
+    let mut found = Step {
+        workload,
+        epoch,
+        step,
+        result,
+        claim: None,
+        spec: None,
+        via: None,
+    };
+    let partial = |found: &Step| {
+        Some(Hop {
+            at: at.clone(),
+            meta: meta.clone(),
+            what: What::Step(Box::new(found.clone())),
+        })
+    };
+
+    found.claim = match find_claim(log, &at.stream, at.offset, epoch, limits).await {
+        Ok(claim) => claim,
+        Err(why) => return Err(Box::new((partial(&found), why))),
+    };
+    let spec = match spec_for(log, &found).await {
+        Ok(spec) => spec,
+        Err(why) => return Err(Box::new((partial(&found), why))),
+    };
+    found.spec = Some(SpecFound {
+        from: spec.0,
+        module: spec.1.module_at(step).to_owned(),
+        inputs: spec.1.inputs.clone(),
+        admitted: spec.1.admitted,
+    });
+
+    let via = match spec.1.inputs.as_slice() {
+        [one] => Via::Single {
+            input: At {
+                stream: StreamRef::named(one),
+                offset: step,
+            },
+        },
+        inputs => {
+            let entry = At {
+                stream: StreamRef::named(&merge_stream(&found.workload)),
+                offset: step,
+            };
+            let rec = match read_one(log, &entry).await {
+                Ok(rec) => rec,
+                Err(why) => return Err(Box::new((partial(&found), why))),
+            };
+            let (index, offset) = match records::merge(&rec.payload) {
+                Ok(MergeRecord::Entry { input, offset, .. }) => (input, offset),
+                Ok(MergeRecord::Claim { .. }) => {
+                    let why = Stop::BadMerge(format!("{entry} is a claim, not a step"));
+                    return Err(Box::new((partial(&found), why)));
+                }
+                Err(e) => {
+                    let why = Stop::BadMerge(format!("{entry}: {e}"));
+                    return Err(Box::new((partial(&found), why)));
+                }
+            };
+            let Some(input) = inputs.get(usize::from(index)) else {
+                let why = Stop::BadMerge(format!(
+                    "{entry} names input {index}, the spec has {}",
+                    inputs.len()
+                ));
+                return Err(Box::new((partial(&found), why)));
+            };
+            Via::Merge {
+                entry,
+                index,
+                input: At {
+                    stream: StreamRef::named(input),
+                    offset,
+                },
+                meta: Meta::of(&rec),
+            }
+        }
+    };
+    let next = match &via {
+        Via::Single { input } | Via::Merge { input, .. } => input.clone(),
+    };
+    found.via = Some(via);
+    let hop = Hop {
+        at: at.clone(),
+        meta,
+        what: What::Step(Box::new(found)),
+    };
+    Ok((hop, Next::Upstream(next)))
+}
+
+/// The record at `at`.
+async fn read_one<L: Log>(log: &L, at: &At) -> Result<Rec, Stop> {
+    let end = at.offset.checked_add(1).ok_or(Stop::NotWritten)?;
+    let records = log
+        .read(&at.stream, at.offset, end)
+        .await
+        .map_err(read_stop)?;
+    records
+        .into_iter()
+        .find(|r| r.offset == at.offset)
+        .ok_or(Stop::Absent)
+}
+
+fn read_stop(error: ReadError) -> Stop {
+    match error {
+        ReadError::Trimmed { oldest } => Stop::Trimmed { oldest },
+        ReadError::NotWritten => Stop::NotWritten,
+        ReadError::NoStream => Stop::NoStream,
+        ReadError::Failed(e) => Stop::ReadFailed(e),
+    }
+}
+
+/// The claim of `epoch`, read back from `offset` (I3: at most
+/// `limits.claim_search` records). `None` when it is not there: trimmed,
+/// past the bound, or older than claims.
+async fn find_claim<L: Log>(
+    log: &L,
+    stream: &StreamRef,
+    offset: u64,
+    epoch: u64,
+    limits: Limits,
+) -> Result<Option<Claim>, Stop> {
+    let mut end = offset;
+    let mut searched: u64 = 0;
+    while end > 0 && searched < limits.claim_search {
+        let want = u64::from(limits.page)
+            .min(limits.claim_search.saturating_sub(searched))
+            .min(end);
+        let from = end.saturating_sub(want);
+        let records = match log.read(stream, from, end).await {
+            Ok(records) => records,
+            // The claim was trimmed away with older history.
+            Err(ReadError::Trimmed { oldest }) if oldest >= end => return Ok(None),
+            Err(ReadError::Trimmed { oldest }) => {
+                let held = log.read(stream, oldest, end).await.map_err(read_stop)?;
+                return Ok(claim_in(&held, epoch).flatten());
+            }
+            Err(error) => return Err(read_stop(error)),
+        };
+        if let Some(found) = claim_in(&records, epoch) {
+            return Ok(found);
+        }
+        searched = searched.saturating_add(want);
+        end = from;
+    }
+    Ok(None)
+}
+
+/// Looks through `records` newest first. `Some(Some)` is the claim,
+/// `Some(None)` an older epoch's record, past which it cannot be, `None`
+/// neither.
+fn claim_in(records: &[Rec], epoch: u64) -> Option<Option<Claim>> {
+    for rec in records.iter().rev() {
+        let Ok(record) = records::output(&rec.payload) else {
+            continue;
+        };
+        if record.epoch() < epoch {
+            return Some(None);
+        }
+        if let OutRecord::Claim {
+            epoch: e,
+            node,
+            spec,
+        } = record
+            && e == epoch
+        {
+            return Some(Some(Claim {
+                offset: rec.offset,
+                node: Bytes::of(node),
+                spec,
+                meta: Meta::of(rec),
+            }));
+        }
+    }
+    None
+}
+
+/// The spec a step ran under: the record its claim names, or else the cache.
+async fn spec_for<L: Log>(log: &L, step: &Step) -> Result<(SpecFrom, Spec), Stop> {
+    if let Some(offset) = step.claim.as_ref().and_then(|c| c.spec) {
+        let at = At {
+            stream: StreamRef::named("sys.specs"),
+            offset,
+        };
+        let rec = read_one(log, &at).await?;
+        let spec =
+            records::spec_record(&rec.payload).map_err(|e| Stop::BadSpec(format!("{at}: {e}")))?;
+        if spec.id.as_deref() != Some(step.workload.as_str()) {
+            return Err(Stop::BadSpec(format!(
+                "{at} is not a spec of workload {}",
+                step.workload
+            )));
+        }
+        return Ok((SpecFrom::Record(offset), spec));
+    }
+    let value = log
+        .cache_get("workloads", &step.workload)
+        .await
+        .map_err(read_stop)?
+        .ok_or_else(|| Stop::NoSpec(step.workload.clone()))?;
+    let spec = records::workloads_value(&value)
+        .map_err(|e| Stop::BadSpec(format!("workloads cache: {e}")))?;
+    Ok((SpecFrom::Cache, spec))
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
+pub(crate) mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::path::parse_at;
+    use crate::records::tests::fixture;
+
+    /// A log in memory: streams by name, a trim floor each, and the cache.
+    #[derive(Default)]
+    pub(crate) struct MemLog {
+        pub(crate) streams: HashMap<String, Vec<Rec>>,
+        pub(crate) floors: HashMap<String, u64>,
+        pub(crate) cache: HashMap<String, Vec<u8>>,
+        pub(crate) reads: std::cell::Cell<u64>,
+    }
+
+    impl MemLog {
+        pub(crate) fn put(&mut self, stream: &str, offset: u64, payload: Vec<u8>) {
+            self.streams
+                .entry(stream.to_owned())
+                .or_default()
+                .push(Rec {
+                    offset,
+                    payload,
+                    publisher: Some(format!("{stream}-writer")),
+                    timestamp_micros: 1_700_000_000_000_000 + offset,
+                });
+        }
+    }
+
+    impl Log for MemLog {
+        async fn read(
+            &self,
+            stream: &StreamRef,
+            from: u64,
+            end: u64,
+        ) -> Result<Vec<Rec>, ReadError> {
+            self.reads.set(self.reads.get() + end - from);
+            assert!(end - from <= 256);
+            let Some(records) = self.streams.get(&stream.name) else {
+                return Err(ReadError::NoStream);
+            };
+            if let Some(&oldest) = self.floors.get(&stream.name)
+                && from < oldest
+            {
+                return Err(ReadError::Trimmed { oldest });
+            }
+            let tail = records.iter().map(|r| r.offset + 1).max().unwrap_or(0);
+            if from >= tail {
+                return Err(ReadError::NotWritten);
+            }
+            Ok(records
+                .iter()
+                .filter(|r| (from..end).contains(&r.offset))
+                .cloned()
+                .collect())
+        }
+
+        async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+            assert_eq!(cache, "workloads");
+            Ok(self.cache.get(key).cloned())
+        }
+    }
+
+    pub(crate) fn run<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    fn module(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+
+    fn claim(epoch: u64, spec: Option<u64>, node: &str) -> Vec<u8> {
+        let mut r = vec![4];
+        match spec {
+            Some(s) => {
+                r.push(4);
+                r.extend(epoch.to_be_bytes());
+                r.extend(s.to_be_bytes());
+                r.extend(s.to_be_bytes());
+            }
+            None => {
+                r.push(1);
+                r.extend(epoch.to_be_bytes());
+            }
+        }
+        r.extend(node.as_bytes());
+        r
+    }
+
+    fn output(epoch: u64, input_offset: u64, payload: &[u8]) -> Vec<u8> {
+        let mut r = vec![4, 0];
+        r.extend(epoch.to_be_bytes());
+        r.extend(input_offset.to_be_bytes());
+        r.extend(0u32.to_be_bytes());
+        r.push(3);
+        r.extend(b"out");
+        r.push(0);
+        r.extend(payload);
+        r
+    }
+
+    fn entry(epoch: u64, input: u16, offset: u64) -> Vec<u8> {
+        let mut r = vec![1, 0];
+        r.extend(epoch.to_be_bytes());
+        r.extend(input.to_be_bytes());
+        r.extend(offset.to_be_bytes());
+        r.extend(1_700_000_000_000_000u64.to_be_bytes());
+        r.extend(0u16.to_be_bytes());
+        r
+    }
+
+    fn spec(id: &str, inputs: &[&str]) -> Vec<u8> {
+        let input = match inputs {
+            [one] => format!(r#""input":"{one}""#),
+            many => format!(r#""inputs":{}"#, serde_json::json!(many)),
+        };
+        format!(
+            r#"{{"format":1,"id":"{id}","spec":{{"module":"{}",{input},"upgrades":[{{"at":5,"module":"{}"}}]}},"admitted":3}}"#,
+            module('a'),
+            module('b')
+        )
+        .into_bytes()
+    }
+
+    /// sensors.temp and sensors.humidity are sources; `stats` reads temp;
+    /// `alerts` reads stats and humidity through a merge log.
+    pub(crate) fn pipeline() -> MemLog {
+        let mut log = MemLog::default();
+        log.put("sensors.temp", 7, b"21.5".to_vec());
+        log.put("sensors.humidity", 4, b"40".to_vec());
+        log.put("sys.specs", 10, spec("stats", &["sensors.temp"]));
+        log.put(
+            "sys.specs",
+            11,
+            spec("alerts", &["wl.stats.out", "sensors.humidity"]),
+        );
+        log.put("wl.stats.out", 0, claim(1, Some(10), "node-a"));
+        log.put("wl.stats.out", 1, output(1, 7, b"warm"));
+        log.put("wl.alerts.out", 0, claim(2, Some(11), "node-b"));
+        log.put("wl.alerts.out", 1, output(2, 6, b"\x1b[31mhot\x07"));
+        log.put("wl.alerts.merge", 6, entry(2, 0, 1));
+        log
+    }
+
+    fn walk(log: &MemLog, at: &str) -> Walk {
+        run(why(log, parse_at(at).unwrap(), Limits::default()))
+    }
+
+    fn step(hop: &Hop) -> &Step {
+        match &hop.what {
+            What::Step(step) => step,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn i5_walks_through_a_merge_log_and_one_input_to_the_source() {
+        let log = pipeline();
+        let w = walk(&log, "/proc/alerts@1");
+        assert_eq!(w.end, End::Source);
+        let at: Vec<String> = w.hops.iter().map(|h| h.at.to_string()).collect();
+        assert_eq!(at, ["wl.alerts.out@1", "wl.stats.out@1", "sensors.temp@7"]);
+
+        let alerts = step(&w.hops[0]);
+        assert_eq!(alerts.epoch, 2);
+        assert_eq!(alerts.claim.as_ref().unwrap().offset, 0);
+        let spec = alerts.spec.as_ref().unwrap();
+        assert_eq!(spec.from, SpecFrom::Record(11));
+        // Step 6 is after the upgrade at 5.
+        assert_eq!(spec.module, module('b'));
+        assert_eq!(spec.admitted, Some(3));
+        match alerts.via.as_ref().unwrap() {
+            Via::Merge {
+                entry,
+                index,
+                input,
+                ..
+            } => {
+                assert_eq!(entry.to_string(), "wl.alerts.merge@6");
+                assert_eq!(*index, 0);
+                assert_eq!(input.to_string(), "wl.stats.out@1");
+            }
+            other => panic!("{other:?}"),
+        }
+        let stats = step(&w.hops[1]);
+        assert_eq!(
+            stats.via,
+            Some(Via::Single {
+                input: parse_source("sensors.temp", 7)
+            })
+        );
+        assert_eq!(stats.spec.as_ref().unwrap().module, module('b'));
+        match &w.hops[2].what {
+            What::Source { payload } => assert_eq!(payload.kept, b"21.5"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn parse_source(stream: &str, offset: u64) -> At {
+        At {
+            stream: StreamRef::named(stream),
+            offset,
+        }
+    }
+
+    #[test]
+    fn i5_a_merge_entry_naming_an_input_the_spec_lacks_stops_the_walk() {
+        let mut log = pipeline();
+        log.streams.remove("wl.alerts.merge");
+        log.put("wl.alerts.merge", 6, entry(2, 2, 1));
+        let w = walk(&log, "/proc/alerts@1");
+        assert!(
+            matches!(
+                w.end,
+                End::Stopped {
+                    why: Stop::BadMerge(_),
+                    ..
+                }
+            ),
+            "{:?}",
+            w.end
+        );
+        // The hop found so far is kept.
+        assert_eq!(w.hops.len(), 1);
+        assert!(step(&w.hops[0]).via.is_none());
+    }
+
+    #[test]
+    fn i4_without_the_claim_the_spec_comes_from_the_cache_and_says_so() {
+        let mut log = pipeline();
+        log.streams.get_mut("wl.stats.out").unwrap().remove(0);
+        log.cache.insert(
+            "stats".into(),
+            format!(
+                r#"{{"format":1,"value":{{"module":"{}","input":"sensors.temp"}}}}"#,
+                module('c')
+            )
+            .into_bytes(),
+        );
+        let w = walk(&log, "/proc/stats@1");
+        assert_eq!(w.end, End::Source);
+        let stats = step(&w.hops[0]);
+        assert!(stats.claim.is_none());
+        let spec = stats.spec.as_ref().unwrap();
+        assert_eq!(spec.from, SpecFrom::Cache);
+        assert_eq!(spec.module, module('c'));
+    }
+
+    #[test]
+    fn i4_with_neither_claim_nor_cache_the_walk_stops_and_says_why() {
+        let mut log = pipeline();
+        log.streams.get_mut("wl.stats.out").unwrap().remove(0);
+        let w = walk(&log, "/proc/stats@1");
+        assert_eq!(
+            w.end,
+            End::Stopped {
+                at: Some(parse_at("/proc/stats@1").unwrap()),
+                why: Stop::NoSpec("stats".into())
+            }
+        );
+    }
+
+    #[test]
+    fn i4_a_spec_record_of_another_workload_is_refused() {
+        let mut log = pipeline();
+        log.streams.get_mut("wl.stats.out").unwrap()[0].payload = claim(1, Some(11), "node-a");
+        let w = walk(&log, "/proc/stats@1");
+        assert!(
+            matches!(
+                w.end,
+                End::Stopped {
+                    why: Stop::BadSpec(_),
+                    ..
+                }
+            ),
+            "{:?}",
+            w.end
+        );
+    }
+
+    #[test]
+    fn i3_a_loop_is_stopped() {
+        let mut log = MemLog::default();
+        log.put("sys.specs", 0, spec("a", &["wl.b.out"]));
+        log.put("sys.specs", 1, spec("b", &["wl.a.out"]));
+        log.put("wl.a.out", 0, claim(1, Some(0), "n"));
+        log.put("wl.a.out", 1, output(1, 1, b""));
+        log.put("wl.b.out", 0, claim(1, Some(1), "n"));
+        log.put("wl.b.out", 1, output(1, 1, b""));
+        let w = walk(&log, "/proc/a@1");
+        assert!(
+            matches!(
+                w.end,
+                End::Stopped {
+                    why: Stop::Loop,
+                    ..
+                }
+            ),
+            "{:?}",
+            w.end
+        );
+        assert_eq!(w.hops.len(), 2);
+    }
+
+    #[test]
+    fn i3_a_deep_pipeline_stops_at_the_hop_limit() {
+        let mut log = MemLog::default();
+        for n in 0..70u64 {
+            let up = format!("wl.p{}.out", n + 1);
+            log.put("sys.specs", n, spec(&format!("p{n}"), &[&up]));
+            log.put(&format!("wl.p{n}.out"), 0, claim(1, Some(n), "n"));
+            log.put(&format!("wl.p{n}.out"), 1, output(1, 1, b""));
+        }
+        let w = walk(&log, "/proc/p0@1");
+        assert_eq!(w.hops.len(), 64);
+        assert!(
+            matches!(
+                w.end,
+                End::Stopped {
+                    why: Stop::Hops(64),
+                    ..
+                }
+            ),
+            "{:?}",
+            w.end
+        );
+    }
+
+    #[test]
+    fn i3_the_claim_search_is_bounded() {
+        let mut log = MemLog::default();
+        log.put("wl.s.out", 0, claim(1, Some(0), "n"));
+        for o in 1..=1000u64 {
+            log.put("wl.s.out", o, output(1, 0, b""));
+        }
+        log.put("sensors.x", 0, b"x".to_vec());
+        log.put("sys.specs", 0, spec("s", &["sensors.x"]));
+        let limits = Limits {
+            hops: 64,
+            claim_search: 300,
+            page: 256,
+        };
+        let w = run(why(&log, parse_at("/proc/s@1000").unwrap(), limits));
+        // Not found within 300 records, so the cache is tried, and is empty.
+        assert!(
+            matches!(
+                w.end,
+                End::Stopped {
+                    why: Stop::NoSpec(_),
+                    ..
+                }
+            ),
+            "{:?}",
+            w.end
+        );
+        // 300 records searched, plus the record itself.
+        assert_eq!(log.reads.get(), 301);
+    }
+
+    #[test]
+    fn a_trimmed_or_missing_record_ends_the_walk_with_the_reason() {
+        let mut log = pipeline();
+        log.floors.insert("sensors.temp".into(), 8);
+        let w = walk(&log, "/proc/stats@1");
+        assert_eq!(
+            w.end,
+            End::Stopped {
+                at: Some(parse_source("sensors.temp", 7)),
+                why: Stop::Trimmed { oldest: 8 }
+            }
+        );
+        assert_eq!(w.hops.len(), 1);
+        assert!(matches!(
+            walk(&log, "/proc/stats@9").end,
+            End::Stopped {
+                why: Stop::NotWritten,
+                ..
+            }
+        ));
+        assert!(matches!(
+            walk(&log, "/proc/nobody@0").end,
+            End::Stopped {
+                why: Stop::NoStream,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_claim_trimmed_away_falls_back_to_the_cache() {
+        let mut log = pipeline();
+        log.floors.insert("wl.stats.out".into(), 1);
+        let w = walk(&log, "/proc/stats@1");
+        assert!(
+            matches!(
+                w.end,
+                End::Stopped {
+                    why: Stop::NoSpec(_),
+                    ..
+                }
+            ),
+            "{:?}",
+            w.end
+        );
+    }
+
+    #[test]
+    fn i6_a_record_from_a_newer_felixd_ends_the_walk() {
+        let mut log = pipeline();
+        log.streams.get_mut("wl.stats.out").unwrap()[1].payload[0] = 5;
+        let w = walk(&log, "/proc/stats@1");
+        match w.end {
+            End::Stopped {
+                why: Stop::Unknown(e),
+                ..
+            } => assert!(e.contains("version 5"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn records_felixd_wrote_itself_are_the_answer() {
+        let mut log = pipeline();
+        log.put("wl.stats.out", 2, fixture("failure"));
+        let w = walk(&log, "/proc/stats@2");
+        assert_eq!(w.end, End::Marker);
+        let w = walk(&log, "/proc/stats@0");
+        assert_eq!(w.end, End::Marker);
+    }
+
+    #[test]
+    fn a_rejection_is_walked_to_the_input_it_refused() {
+        let mut log = pipeline();
+        let mut rejection = fixture("rejection");
+        // Epoch 1 and input 7, so it is stats' and reads sensors.temp@7.
+        rejection[2..10].copy_from_slice(&1u64.to_be_bytes());
+        rejection[10..18].copy_from_slice(&7u64.to_be_bytes());
+        log.put("wl.stats.out", 2, rejection);
+        let w = walk(&log, "/proc/stats@2");
+        assert_eq!(w.end, End::Source);
+        assert!(matches!(
+            step(&w.hops[0]).result,
+            StepResult::Rejection { code: 7, .. }
+        ));
+    }
+
+    #[test]
+    fn a_stream_walk_starts_at_a_source() {
+        let log = pipeline();
+        let w = walk(&log, "/stream/sensors.temp@7");
+        assert_eq!(w.end, End::Source);
+        assert_eq!(w.hops.len(), 1);
+    }
+}

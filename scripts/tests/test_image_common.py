@@ -326,10 +326,59 @@ class Variants(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no `console` service"):
                 ic.variant_init_config("production", d)
 
+    def test_the_development_variant_adds_one_console_shell(self):
+        config = ic.tomllib.loads(ic.variant_init_config("development").decode())
+        self.assertEqual(config["machine"], ic.load_toml(ic.IMAGES / "init.toml")["machine"])
+        shells = [s for s in config["service"] if s.get("console")]
+        self.assertEqual([s["name"] for s in shells], ["nl-shell"])
+        shell = shells[0]
+        self.assertEqual(shell["seccomp"], ic.DEV_SECCOMP)
+        self.assertEqual(shell["exec"][0], "/usr/bin/dash")
+        users = ic.variant_users("development")
+        self.assertIn(("nl-shell", shell["uid"]), {(u["name"], u["uid"]) for u in users["user"]})
+        # Its group is nl-stop, the request FIFO's.
+        self.assertIn(("nl-stop", shell["gid"]), {(g["name"], g["gid"]) for g in users["group"]})
+        self.assertEqual(ic.variant_files("development"), {ic.DEV_SECCOMP: ic.ALLOW_ALL})
+        target = {"triplet": "x86_64-linux-gnu", "ld_so": "ld-linux-x86-64.so.2"}
+        self.assertEqual(ic.variant_shells("development", target), ({"/usr/bin/dash"}, {"dash"}))
+        removals = ic.load_removals(ic.ROOT / "rootfs" / "removals.toml")
+        self.assertIn("dash", removals)
+        self.assertNotIn("dash", ic.variant_removals("development", removals))
+        self.assertEqual(ic.variant_removals("production", removals), removals)
+        names = [p["name"] for p in ic.variant_packages("development")]
+        self.assertEqual(names, [p["name"] for p in ic.variant_packages("production")] + ["dash"])
+        paths = [e["path"] for e in ic.variant_executables("development", target)]
+        self.assertEqual(paths, [e["path"] for e in ic.variant_executables("production", target)] + ["/usr/bin/dash"])
+        # The other variants hold no shell and add no package or executable.
+        for variant in ("production", "test"):
+            self.assertEqual(ic.variant_shells(variant, target), (set(), set()))
+            self.assertEqual(ic.variant_packages(variant), ic.load_toml(ic.IMAGES / "packages.toml")["package"])
+
+    def test_only_the_development_variant_may_mark_a_shell(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "packages.toml").write_text('[[package]]\nname = "dash"\nshell = true\n')
+            (d / "development").mkdir()
+            (d / "development" / "packages.toml").write_text("")
+            target = {"triplet": "t", "ld_so": "l"}
+            with self.assertRaisesRegex(ValueError, "only the development variant"):
+                ic.variant_shells("production", target, d)
+
+    def test_the_development_variant_needs_exactly_one_console_service(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "development").mkdir()
+            (d / "init.toml").write_text("version = 1\n")
+            (d / "development" / "init.toml").write_text('[[service]]\nname = "a"\n')
+            with self.assertRaisesRegex(ValueError, "exactly one `console` service"):
+                ic.variant_init_config("development", d)
+            (d / "development" / "init.toml").write_text('[[service]]\nname = "a"\nconsole = true\n')
+            self.assertIn(b"console = true", ic.variant_init_config("development", d))
+
     def test_an_unknown_variant_is_refused(self):
-        for f in (ic.variant_init_config, ic.variant_users, ic.variant_files):
+        for f in (ic.variant_init_config, ic.variant_users, ic.variant_files, ic.variant_packages):
             with self.assertRaises(ValueError):
-                f("development")
+                f("staging")
 
 
 

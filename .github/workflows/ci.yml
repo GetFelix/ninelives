@@ -933,6 +933,95 @@ jobs:
           path: ${{ runner.temp }}/boot/out/
           if-no-files-found: warn
 
+  # The development image (image.md, "Variants"; #98): the production
+  # image's build and init with images/development/'s console shell, held to
+  # the same checks but for the one shell it is allowed. It is never
+  # published; it exists to be booted by boot-development.
+  image-development:
+    permissions:
+      contents: read
+    needs: [kernel-changes, kernel, init-binary]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-x86_64
+          path: ${{ runner.temp }}/image/kernel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: init-x86_64
+          path: ${{ runner.temp }}/image/init
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and check the development image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+          NL_VARIANT: development
+        run: |
+          chmod +x "$RUNNER_TEMP/image/init/init"
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+      - name: Hand the build's files to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: image-development-qemu-x86_64
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: image-development-qemu-x86_64-FAILED-checks
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: ignore
+
+  # The development image in qemu: its shell comes up on the serial console,
+  # and a power-off typed at it through the init's request FIFO is an ordered
+  # stop that powers the machine off.
+  boot-development:
+    permissions:
+      contents: read
+    needs: [kernel-changes, image-development]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    # One boot, at most 15 min under TCG, and the power-off after it.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-development-qemu-x86_64
+          path: ${{ runner.temp }}/boot/image
+      - name: Boot the development image and power it off from its shell
+        run: |
+          tools/boot.sh --shell --out "$RUNNER_TEMP/boot/out" \
+            --image "$(ls "$RUNNER_TEMP"/boot/image/*-development-x86_64.raw)"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Development image boot'
+            echo '```'
+            grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boot-development-serial-logs
+          path: ${{ runner.temp }}/boot/out/
+          if-no-files-found: warn
+
   # The aarch64 image, built and booted the way the x86_64 one is. Image and
   # init builds run natively on GitHub's arm64 runners, in the same pinned
   # container, so the root's maintainer scripts run on the machine they are
@@ -1507,6 +1596,98 @@ jobs:
           path: ${{ runner.temp }}/boot/out/
           if-no-files-found: warn
 
+  # The development image for aarch64, built the way image-development builds
+  # the x86_64 one.
+  image-development-aarch64:
+    needs: [kernel-changes, kernel, init-binary-aarch64]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      NL_ARCH: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-aarch64
+          path: ${{ runner.temp }}/image/kernel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: init-aarch64
+          path: ${{ runner.temp }}/image/init
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and check the development image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+          NL_VARIANT: development
+        run: |
+          chmod +x "$RUNNER_TEMP/image/init/init"
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+      - name: Hand the build's files to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: image-development-qemu-aarch64
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: image-development-qemu-aarch64-FAILED-checks
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: ignore
+
+  # The aarch64 development image in qemu: the same shell check as boot-development.
+  boot-development-aarch64:
+    needs: [kernel-changes, image-development-aarch64]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    # As boot-aarch64: TCG on aarch64 is the slowest case.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      NL_ARCH: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-development-qemu-aarch64
+          path: ${{ runner.temp }}/boot/image
+      - name: Accelerator
+        run: |
+          if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
+      - name: Boot the development image and power it off from its shell
+        run: |
+          tools/boot.sh --shell --out "$RUNNER_TEMP/boot/out" \
+            --image "$(ls "$RUNNER_TEMP"/boot/image/*-development-aarch64.raw)"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Development image boot, aarch64'
+            echo '```'
+            grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boot-development-serial-logs-aarch64
+          path: ${{ runner.temp }}/boot/out/
+          if-no-files-found: warn
+
   # The one check main requires, so a job added later is covered without
   # changing the ruleset. A job skipped by its own condition counts as passed.
   # Every pull request reports each output's size against the target
@@ -1566,7 +1747,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, fx, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64]
+    needs: [lint, python, init, fx, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, image-development, boot-development, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64]
     runs-on: ubuntu-latest
     steps:
       - run: |

@@ -37,13 +37,20 @@ def load_toml(path: pathlib.Path) -> dict:
 # The variants one config builds (image.md, "Variants"). Only production is
 # published. The test variant adds the files under images/test/: services
 # appended to the init's config, their users, and the seccomp program they
-# name. The development variant is not built yet (#98).
-VARIANTS = ("production", "test")
+# name. The development variant adds images/development/'s serial shell: one
+# `console` service, its user, its seccomp program, and the shell's package
+# and executable, the only shell any image may hold (S24).
+VARIANTS = ("production", "test", "development")
 TEST_DIR = IMAGES / "test"
+DEV_DIR = IMAGES / "development"
 # One classic BPF instruction, BPF_RET | BPF_K with SECCOMP_RET_ALLOW: the
 # program the test image's probe services name.
 ALLOW_ALL = bytes([0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x7F])
 TEST_SECCOMP = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+# The development shell's program: allow-all too. The shell is a person at
+# the serial console of a machine that is never published; its user, group,
+# Landlock and the no-root rule are what hold it.
+DEV_SECCOMP = "/usr/lib/ninelives/seccomp/dev-shell.bpf"
 
 
 def check_variant(variant: str) -> None:
@@ -51,35 +58,44 @@ def check_variant(variant: str) -> None:
         raise ValueError(f"unknown variant {variant!r}, not one of {', '.join(VARIANTS)}")
 
 
+def variant_dir(variant: str, images: pathlib.Path = IMAGES) -> pathlib.Path | None:
+    """The directory of a variant's additions, None for production."""
+    check_variant(variant)
+    return None if variant == "production" else images / variant
+
+
 def variant_init_config(variant: str, images: pathlib.Path = IMAGES) -> bytes:
     """The init's config for a variant: images/init.toml, and for the test
-    variant images/test/init.toml after it, which may hold only services."""
-    check_variant(variant)
+    and development variants their own init.toml after it, which may hold
+    only services. Only the development variant may have a `console`
+    service, and it must have exactly one."""
+    extra_dir = variant_dir(variant, images)
     config = (images / "init.toml").read_bytes()
-    if variant == "test":
-        extra = (images / "test" / "init.toml").read_bytes()
+    if extra_dir is not None:
+        extra = (extra_dir / "init.toml").read_bytes()
         keys = set(tomllib.loads(extra.decode("utf-8")))
         if keys - {"service"}:
-            raise ValueError(f"images/test/init.toml may hold only [[service]] tables, not {sorted(keys - {'service'})}")
+            raise ValueError(f"images/{variant}/init.toml may hold only [[service]] tables, not {sorted(keys - {'service'})}")
         config = config.rstrip(b"\n") + b"\n\n" + extra
     consoles = [s.get("name") for s in tomllib.loads(config.decode("utf-8")).get("service", [])
                 if s.get("console", False) is not False]
-    if consoles:
-        # The serial shell's service (init.md, "The config"): no image built
-        # yet may have one; the development variant will (#98).
+    if variant != "development" and consoles:
+        # The serial shell's service (init.md, "The config").
         raise ValueError(f"a {variant} image may have no `console` service, not {consoles}")
+    if variant == "development" and len(consoles) != 1:
+        raise ValueError(f"a development image has exactly one `console` service, not {consoles}")
     return config
 
 
 def variant_users(variant: str, images: pathlib.Path = IMAGES) -> dict:
-    """images/users.toml, and for the test variant images/test/users.toml's
-    users and groups after its own."""
-    check_variant(variant)
+    """images/users.toml, and for the test and development variants their
+    own users.toml's users and groups after its own."""
+    extra_dir = variant_dir(variant, images)
     users = load_toml(images / "users.toml")
-    if variant == "test":
-        extra = load_toml(images / "test" / "users.toml")
+    if extra_dir is not None:
+        extra = load_toml(extra_dir / "users.toml")
         if set(extra) - {"user", "group"}:
-            raise ValueError("images/test/users.toml may hold only [[user]] and [[group]] tables")
+            raise ValueError(f"images/{variant}/users.toml may hold only [[user]] and [[group]] tables")
         users["user"] = users["user"] + extra.get("user", [])
         users["group"] = users["group"] + extra.get("group", [])
     return users
@@ -89,7 +105,53 @@ def variant_files(variant: str) -> dict[str, bytes]:
     """The files a variant adds to the root beyond the init's config and the
     users, by path."""
     check_variant(variant)
-    return {TEST_SECCOMP: ALLOW_ALL} if variant == "test" else {}
+    return {"test": {TEST_SECCOMP: ALLOW_ALL}, "development": {DEV_SECCOMP: ALLOW_ALL}}.get(variant, {})
+
+
+def _variant_list(variant: str, name: str, table: str, images: pathlib.Path, target: dict | None) -> list[dict]:
+    """A list from images/NAME, then the development variant's own NAME's,
+    each filled in for the target if one is given. Only the development
+    variant adds packages and executables: the test image's services run the
+    init itself."""
+    check_variant(variant)
+    load = (lambda p: load_for_target(p, target)) if target is not None else load_toml
+    out = load(images / name).get(table, []) if (images / name).exists() else []
+    if variant == "development":
+        extra = load(images / "development" / name)
+        if set(extra) - {table}:
+            raise ValueError(f"images/development/{name} may hold only [[{table}]] tables")
+        out = out + extra.get(table, [])
+    return out
+
+
+def variant_packages(variant: str, images: pathlib.Path = IMAGES) -> list[dict]:
+    """The packages a variant's root keeps: images/packages.toml, and the
+    development shell's."""
+    return _variant_list(variant, "packages.toml", "package", images, None)
+
+
+def variant_executables(variant: str, target: dict, images: pathlib.Path = IMAGES) -> list[dict]:
+    """The executables a variant's root may hold, for the target."""
+    return _variant_list(variant, "executables.toml", "executable", images, target)
+
+
+def variant_removals(variant: str, removals: dict[str, str], images: pathlib.Path = IMAGES) -> dict[str, str]:
+    """rootfs/removals.toml's packages less the ones the variant keeps as
+    its shell: the development image keeps dash, which every other image
+    removes."""
+    kept = {p["name"] for p in variant_packages(variant, images) if p.get("shell") is True}
+    return {n: r for n, r in removals.items() if n not in kept}
+
+
+def variant_shells(variant: str, target: dict, images: pathlib.Path = IMAGES) -> tuple[set[str], set[str]]:
+    """The shell's executable paths and packages that a variant may hold
+    despite the ban on shells: those marked `shell = true`, which only the
+    development variant's lists may do."""
+    paths = {e["path"] for e in variant_executables(variant, target, images) if e.get("shell") is True}
+    packages = {p["name"] for p in variant_packages(variant, images) if p.get("shell") is True}
+    if variant != "development" and (paths or packages):
+        raise ValueError(f"only the development variant may mark a shell, not {variant}: {sorted(paths | packages)}")
+    return paths, packages
 
 # The architectures the image builds for, and Debian's name for each.
 DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}

@@ -17,9 +17,10 @@
 #
 # DIR for --kernel is the kernel-qemu-ARCH artifact (bzImage or Image, .config).
 # NL_ARCH picks the architecture (x86_64 if unset); the machine running this must be of it.
-# NL_VARIANT picks the variant, production (if unset) or test (image.md,
-# "Variants"); the test variant needs the test image's init
-# (init-build.sh build --test-image).
+# NL_VARIANT picks the variant, production (if unset), test or development
+# (image.md, "Variants"); the test variant needs the test image's init
+# (init-build.sh build --test-image), the development variant the
+# production one.
 # COMMIT and SOURCE_DATE_EPOCH come from the environment (the container has no git).
 # NL_FAKETIME_DAYS=N runs the build phase N days ahead of the real clock.
 # NL_BUILD_UID=N is the unprivileged user's id (default 1000).
@@ -34,7 +35,7 @@ export PYTHONDONTWRITEBYTECODE=1
 . "$repo/scripts/arch.sh"
 kernel_dir="" init_bin="" out="" work=/work
 variant=${NL_VARIANT:-production}
-[[ $variant == production || $variant == test ]] || { echo "NL_VARIANT must be production or test, not $variant" >&2; exit 2; }
+[[ $variant == production || $variant == test || $variant == development ]] || { echo "NL_VARIANT must be production, test or development, not $variant" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
   case $1 in
     --kernel) kernel_dir=$2; shift 2 ;;
@@ -207,8 +208,10 @@ write_apt_config "$sandbox/etc/apt"
 sources "$release_root" > "$sandbox/etc/apt/sources.list.d/mkosi.sources"
 
 mapfile -t root_pkgs < <(python3 -I -c '
-import sys, tomllib
-for p in tomllib.load(open(sys.argv[1], "rb"))["package"]: print(p["name"])' "$repo/images/packages.toml")
+import sys
+sys.path.insert(0, sys.argv[1])
+import image_common as ic
+for p in ic.variant_packages(sys.argv[2]): print(p["name"])' "$repo/scripts" "$variant")
 pkg_args=()
 for p in "${root_pkgs[@]}"; do pkg_args+=(--package "$p"); done
 

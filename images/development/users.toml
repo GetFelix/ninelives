@@ -1,0 +1,11 @@
+# The development image's shell user, added to images/users.toml in the
+# development image only. Its group is nl-stop from images/users.toml
+# (images/development/init.toml).
+
+[[user]]
+name = "nl-shell"
+uid = 1950
+gid = 901
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "development image: the serial console shell (S24, #98)"

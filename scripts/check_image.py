@@ -7,7 +7,7 @@ read them, never taken from the staging directory they were made from. Each
 check returns every violation it finds, so one run shows the whole list.
 
   check_image.py --image X.raw --meta DIR --out DIR [--propose-executables]
-                 [--variant production|test]
+                 [--variant production|test|development]
 
 --meta holds origins.json and stage.json from image_stage.py. Writes
 X.files.json next to the other outputs. Needs no privilege: the root is read
@@ -181,9 +181,13 @@ def is_exec_candidate(e: Entry) -> bool:
     return bool(e.mode & 0o111) or e.content()[:4] == b"\x7fELF"
 
 
-def check_executables(entries, allowlist: list[dict]):
+def check_executables(entries, allowlist: list[dict], shells: frozenset[str] = frozenset()):
+    """`shells` are the paths of the development image's shell, the only
+    shell any image may hold (ic.variant_shells)."""
     out = []
     for item in allowlist:
+        if item["path"] in shells:
+            continue
         if BANNED_NAME.match(posixpath.basename(item["path"])):
             out.append(f"executables.toml: {item['path']} is a shell or interpreter")
         if FS_TOOL_NAME.match(posixpath.basename(item["path"])):
@@ -197,7 +201,7 @@ def check_executables(entries, allowlist: list[dict]):
         if not is_exec_candidate(e):
             continue
         # Every file that is actually there, whatever pattern lets it in.
-        if BANNED_NAME.match(posixpath.basename(e.path)):
+        if BANNED_NAME.match(posixpath.basename(e.path)) and e.path not in shells:
             out.append(f"shell or interpreter: {e.path}")
         if FS_TOOL_NAME.match(posixpath.basename(e.path)):
             out.append(f"filesystem tool: {e.path}")
@@ -253,14 +257,15 @@ def check_needed_resolve(entries):
     return out
 
 
-def check_packages(stage: dict, keep: list[dict], removals: dict[str, str], lock: dict):
+def check_packages(stage: dict, keep: list[dict], removals: dict[str, str], lock: dict,
+                   shells: frozenset[str] = frozenset()):
     out = ic.package_set_errors({p["name"] for p in stage["installed"]}, {p["name"] for p in keep}, removals)
     locked = {p["name"]: p for p in lock["root"]["package"]}
     for p in stage["installed"]:
         l = locked.get(p["name"])
         if l is None or (l["version"], l["sha256"]) != (p["version"], p["sha256"]):
             out.append(f"package: {p['name']} does not match debian.lock")
-        if p["name"] in BANNED_PACKAGES and p["kept"]:
+        if p["name"] in BANNED_PACKAGES and p["kept"] and p["name"] not in shells:
             out.append(f"package: {p['name']} is a package manager, compiler, shell or interpreter")
     if {p["name"] for p in stage["installed"] if p["kept"]} != {p["name"] for p in keep}:
         out.append("package: the kept packages are not packages.toml")
@@ -612,10 +617,11 @@ def main() -> int:
     origins = json.loads((args.meta / "origins.json").read_text())
     stage = json.loads((args.meta / "stage.json").read_text())
     lock = ic.load_toml(ic.lock_path(arch))
-    keep = ic.load_toml(ic.IMAGES / "packages.toml")["package"]
+    keep = ic.variant_packages(args.variant)
     users = ic.variant_users(args.variant)
-    removals = ic.load_removals(ic.ROOT / "rootfs" / "removals.toml")
-    execs = ic.for_arch(ic.load_for_target(ic.IMAGES / "executables.toml", target).get("executable", []), arch) if (ic.IMAGES / "executables.toml").exists() else []
+    removals = ic.variant_removals(args.variant, ic.load_removals(ic.ROOT / "rootfs" / "removals.toml"))
+    execs = ic.for_arch(ic.variant_executables(args.variant, target), arch)
+    shell_paths, shell_packages = (frozenset(x) for x in ic.variant_shells(args.variant, target))
     links = {l["path"]: l["target"] for l in (ic.load_toml(ic.IMAGES / "symlinks.toml").get("symlink", [])
                                               if (ic.IMAGES / "symlinks.toml").exists() else [])}
     budget = ic.load_toml(ic.IMAGES / "budget.toml")[arch]
@@ -690,8 +696,8 @@ def main() -> int:
             return 0
         errors += check_setuid(entries) + check_times(entries, args.source_date_epoch) + check_xattrs(entries) + check_ownership(entries)
         errors += check_special(entries, links) + check_users(entries, users)
-        errors += check_executables(entries, execs) + check_elf(entries) + check_needed(entries, execs) + check_needed_resolve(entries)
-        errors += check_packages(stage, keep, removals, lock) + check_origins(entries, origins) + check_faketime(entries) + check_secrets(entries)
+        errors += check_executables(entries, execs, shell_paths) + check_elf(entries) + check_needed(entries, execs) + check_needed_resolve(entries)
+        errors += check_packages(stage, keep, removals, lock, shell_packages) + check_origins(entries, origins) + check_faketime(entries) + check_secrets(entries)
         errors += check_modules(entries)
         initdir = d / "init"
         initdir.mkdir()

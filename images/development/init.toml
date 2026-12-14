@@ -1,0 +1,24 @@
+# The development image's serial shell (docs/components/image.md,
+# "Variants"; S24; #98), appended to images/init.toml in the development
+# image only, which may only gain [[service]] tables. It is the image's one
+# `console` service: the init gives it the kernel console as stdin, stdout
+# and stderr and its controlling terminal (init.md, "The config"). It runs
+# as nl-shell, never root, with no capability. Its group is nl-stop, the
+# request FIFO's, so a person at the console can power off (`printf p`) or
+# reboot (`printf r`) through /run/ninelives/init/request; init check allows
+# that group only on the console service. Exiting the shell starts a new
+# one after the usual backoff.
+[[service]]
+name = "nl-shell"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "long-running"
+exec = ["/usr/bin/dash", "-i"]
+uid = 1950
+gid = 901
+console = true
+env = { HOME = "/tmp", PATH = "/usr/bin:/usr/sbin", PS1 = "nl-shell$ " }
+seccomp = "/usr/lib/ninelives/seccomp/dev-shell.bpf"
+landlock = { read = ["/"], execute = ["/usr"], write = ["/tmp", "/run/ninelives/init/request"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }

@@ -10,7 +10,7 @@
 
   image_assemble.py --root DIR --kernel FILE --kernel-version V --commit SHA \
       --source-date-epoch N [--target images/qemu-ARCH/target.toml] --out DIR --name NAME \
-      [--variant production|test]
+      [--variant production|test|development]
 
 The target is the one of NL_ARCH (x86_64 if unset) unless --target names another.
 """

@@ -230,11 +230,31 @@ class Checks(unittest.TestCase):
         seen = []
 
         def run(argv, **kw):
+            if argv[1] == "probe":
+                seen.append(tuple(argv[1:]))
+                return Ran(2, "", "init: runs only as PID 1\n")
             seen.append((pathlib.Path(argv[0]).read_bytes(), argv[1], pathlib.Path(argv[2]).read_bytes()))
             return Ran(0, "init check: ok\n", "")
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(ci.check_init_config(image, pathlib.Path(d), run), [])
-        self.assertEqual(seen, [(b"the image's init", "check", b"[machine]\n")])
+        self.assertEqual(seen, [(b"the image's init", "check", b"[machine]\n"), ("probe", "exit", "0")])
+
+    def test_only_the_test_images_init_has_the_probe(self):
+        image = with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"x"),
+                      ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"x"))
+
+        def check(probe_exit, **kw):
+            # A fresh directory each time: the copied init is left read-only.
+            with tempfile.TemporaryDirectory() as d:
+                run = lambda argv, **k: Ran(probe_exit if argv[1] == "probe" else 0, "", "")  # noqa: E731
+                return ci.check_init_config(image, pathlib.Path(d), run, **kw)
+        self.assertEqual(check(2), [])
+        self.assertEqual(check(0, variant="test"), [])
+        out = check(0)
+        self.assertEqual(len(out), 1)
+        self.assertIn("a production image's init exits 2", out[0])
+        out = check(2, variant="test")
+        self.assertIn("a test image's init exits 0", out[0])
 
     def test_init_check_failure_is_a_violation_with_what_it_said(self):
         image = with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"x"),

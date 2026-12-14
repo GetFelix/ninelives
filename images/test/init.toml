@@ -1,0 +1,37 @@
+# The test image's services, appended to images/init.toml in the test image
+# only (docs/components/image.md, "Variants"). Each runs `init probe`, which
+# only the test image's init has (init/src/probe.rs), so the qemu tests can
+# watch the init restart a service and stop one at its deadline (#48,
+# init.md "Test plan"). Only [[service]] tables belong here: the image build
+# refuses anything else. The seccomp program allows every call; these
+# services test the init's restart and stop, not a filter.
+
+# Exits 3 at once, every time: the init restarts it after about 1 s, then
+# 2 s, then 4 s (I5, I7).
+[[service]]
+name = "probe-crash"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "probe", "exit", "3"]
+uid = 1901
+gid = 1901
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Never takes SIGTERM: the ordered shutdown kills it at its 5 s deadline and
+# still powers off, recorded as forced (I9).
+[[service]]
+name = "probe-deaf"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "probe", "deaf"]
+uid = 1902
+gid = 1902
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

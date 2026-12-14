@@ -1,0 +1,26 @@
+# The test image's service users, added to images/users.toml in the test
+# image only, each with its own group (images/test/init.toml).
+
+[[user]]
+name = "probe-crash"
+uid = 1901
+gid = 1901
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-crash service (#48)"
+
+[[group]]
+name = "probe-crash"
+gid = 1901
+
+[[user]]
+name = "probe-deaf"
+uid = 1902
+gid = 1902
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-deaf service (#48)"
+
+[[group]]
+name = "probe-deaf"
+gid = 1902

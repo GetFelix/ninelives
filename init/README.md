@@ -226,7 +226,11 @@ It prints every problem, one per line with where it is, and exits 0 when
 there are none, 1 when there are, and 2 on bad usage or a file it cannot
 read (missing, not a regular file). Any other arguments get the usage line
 and exit 2; the binary never mounts or reboots outside PID 1. The one other
-command is `init firewall`, below.
+command is `init firewall`, below. The test image's init, built with
+`--features test-image`, also has `init probe exit <0-255>` and `init probe
+deaf` (`probe.rs`), the programs of the test image's services: one exits at
+once with that status, the other blocks every signal and waits for
+`SIGKILL`. A production build answers `probe` with the usage line.
 
 ```bash
 cargo run --release -- check ../images/qemu-x86_64/init.toml   # once the image has one
@@ -298,6 +302,7 @@ cargo run -- firewall print ../images/qemu-x86_64/init.toml core   # once the im
 | `boot_plan` | The order of the boot steps and what a failure stops, over a `BootOps` trait. |
 | `runtime` | The nodes step 5 makes on `/run`, their owners and modes; `runtime/linux.rs` makes them and opens the request FIFO for the loop. |
 | `request` | What a read of the request FIFO asks for. Pure. |
+| `probe` | `init probe`, in the test image's init only (the `test-image` feature): what each probe is, parsed purely, and running it. |
 | `data` | Which partition is the data partition, the wait for it and what a failure is, over a `DataOps` trait; `data/linux.rs` reads sysfs and mounts. |
 | `event_loop` | The loop, over an `Os` trait so it runs against a fake in tests. |
 | `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table and the config's mounts, the record encoder, the sink state and the records ring. Pure. |

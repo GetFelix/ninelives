@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the qemu production image on a Linux host, the way CI does.
+# Build a qemu image on a Linux host, the way CI does.
 # Nothing built here is signed or published (docs/components/image.md).
 #
 #   NL_ARCH=x86_64|aarch64 tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR]
@@ -23,8 +23,9 @@
 # directory sees another path, as the rebuild wants. On Ubuntu 24.04 the host
 # also needs kernel.apparmor_restrict_unprivileged_userns=0.
 #
-# Passed through when set: NL_FAKETIME_DAYS, NL_BUILD_UID, TZ, USER, LOGNAME,
-# HOME. NL_CPUS=0 pins the container to that CPU list (docker --cpuset-cpus).
+# Passed through when set: NL_VARIANT (production or test; the test variant
+# needs the test image's init), NL_FAKETIME_DAYS, NL_BUILD_UID, TZ, USER,
+# LOGNAME, HOME. NL_CPUS=0 pins the container to that CPU list (docker --cpuset-cpus).
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 engine=$(command -v docker || command -v podman) || { echo "needs docker or podman" >&2; exit 1; }
@@ -51,7 +52,7 @@ case $engine in
   *) proc_opt=systempaths=unconfined ;;
 esac
 env_args=(-e COMMIT="$commit" -e SOURCE_DATE_EPOCH="$epoch" -e NL_ARCH="${NL_ARCH:-x86_64}")
-for v in NL_FAKETIME_DAYS NL_BUILD_UID TZ USER LOGNAME HOME; do
+for v in NL_VARIANT NL_FAKETIME_DAYS NL_BUILD_UID TZ USER LOGNAME HOME; do
   [[ -z ${!v:-} ]] || env_args+=(-e "$v=${!v}")
 done
 cpu_args=()

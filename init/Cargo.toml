@@ -11,6 +11,12 @@ publish = false
 name = "init"
 path = "src/main.rs"
 
+# The test image's init (docs/components/image.md, "Variants"): adds
+# `init probe`, the test services' program. Production builds leave it off,
+# and the image check holds each variant's init to that.
+[features]
+test-image = []
+
 # The config parser, for `init check` (and, later in #48, the read at boot). Only the
 # parser: no serde derive, so no proc-macro crates are built.
 [dependencies]

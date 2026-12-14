@@ -586,9 +586,18 @@ Variants: one config builds `production`, `development` (adds a serial console
 shell as an unprivileged service, S1) and `test` (adds the init design's
 inspector and fault hooks). Each has its own name in the file name and in
 `os-release` (`VARIANT_ID`), so S22's "production refuses a development
-image" has something to read. Only `production` is published. *Not built
-yet:* the slice builds `production` only
-([#98](https://github.com/GetFelix/ninelives/issues/98)).
+image" has something to read. Only `production` is published. *Built so
+far:* `production`, and `test` for x86_64 (`NL_VARIANT=test`). The test
+image's init is the same source built with the `test-image` feature, which
+adds `init probe`, a program its test services run; `images/test/` holds
+those services (appended to `images/init.toml`, which may only gain
+`[[service]]` tables), their users and the allow-all seccomp program they
+name. The image check runs the image's own init with `init probe exit 0`:
+it must exit 0 in the test image and give the usage line in any other, so
+a production image cannot ship the test build. The `image-test` job builds
+it and `boot-test` boots it (`boot_image.py --services`). *Not built yet:*
+`development`, the test image's inspector and fault hooks, and an aarch64
+test image ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility
 

@@ -7,6 +7,10 @@
 #                                      the toolchain archives and the crates
 #   init-build.sh build --work DIR     no network needed: build with --locked
 #                                      --offline, leaving DIR/out/init
+#   init-build.sh build --work DIR --test-image
+#                                      the same with the test-image feature,
+#                                      the test image's init (`init probe`),
+#                                      leaving DIR/out/init-test
 #
 # NL_ARCH picks the architecture (x86_64 if unset). The rebuild job runs
 # `build` with libfaketime loaded and RUSTC set to a rustc that drops it, as in
@@ -21,6 +25,14 @@ cmd=${1:-}
 [[ $cmd == prepare || $cmd == build ]] || { echo "usage: init-build.sh prepare|build --work DIR" >&2; exit 2; }
 [[ ${2:-} == --work && -n ${3:-} ]] || { echo "usage: init-build.sh $cmd --work DIR" >&2; exit 2; }
 work=$3
+features=() out_name=init
+case ${4:-} in
+  "") ;;
+  --test-image)
+    [[ $cmd == build ]] || { echo "usage: --test-image is for build" >&2; exit 2; }
+    features=(--features test-image) out_name=init-test ;;
+  *) echo "usage: init-build.sh $cmd --work DIR [--test-image]" >&2; exit 2 ;;
+esac
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 store=$work/store
@@ -50,11 +62,11 @@ case $cmd in
       || { echo "init-build: RUSTC=$RUSTC is not the pinned $version" >&2; exit 1; }
     export RUSTFLAGS="--remap-path-prefix=$repo=/build --remap-path-prefix=$store/vendor=/vendor --remap-path-prefix=$work/rust=/rust"
     cd "$repo/init"
-    cargo build --release --locked --offline \
+    cargo build --release --locked --offline "${features[@]}" \
       --config 'source.crates-io.replace-with="pinned-crates"' \
       --config "source.pinned-crates.directory=\"$store/vendor\""
     mkdir -p "$work/out"
-    cp target/release/init "$work/out/init"
-    sha256sum "$work/out/init"
+    cp target/release/init "$work/out/$out_name"
+    sha256sum "$work/out/$out_name"
     ;;
 esac

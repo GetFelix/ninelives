@@ -224,5 +224,50 @@ class InRelease(unittest.TestCase):
         self.assertEqual(found, fprs)
 
 
+
+class Variants(unittest.TestCase):
+    def test_production_is_the_images_own_files(self):
+        self.assertEqual(ic.variant_init_config("production"), (ic.IMAGES / "init.toml").read_bytes())
+        self.assertEqual(ic.variant_users("production"), ic.load_toml(ic.IMAGES / "users.toml"))
+        self.assertEqual(ic.variant_files("production"), {})
+
+    def test_the_test_variant_adds_its_services_users_and_program(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        base = ic.load_toml(ic.IMAGES / "init.toml")
+        self.assertEqual(config["machine"], base["machine"])
+        self.assertEqual(config["mount"], base["mount"])
+        names = [s["name"] for s in config["service"]]
+        self.assertEqual(names, ["probe-crash", "probe-deaf"])
+        users = ic.variant_users("test")
+        by_uid = {u["uid"]: u["name"] for u in users["user"]}
+        groups = {g["gid"] for g in users["group"]}
+        for s in config["service"]:
+            self.assertEqual(by_uid.get(s["uid"]), s["name"])
+            self.assertIn(s["gid"], groups)
+            self.assertEqual(s["seccomp"], ic.TEST_SECCOMP)
+            self.assertEqual(s["exec"][:2], ["/usr/lib/ninelives/init", "probe"])
+        self.assertEqual(ic.variant_files("test"), {ic.TEST_SECCOMP: ic.ALLOW_ALL})
+        # BPF_RET | BPF_K, SECCOMP_RET_ALLOW: one whole instruction.
+        self.assertEqual(len(ic.ALLOW_ALL), 8)
+        self.assertEqual(int.from_bytes(ic.ALLOW_ALL[:2], "little"), 0x06)
+        self.assertEqual(int.from_bytes(ic.ALLOW_ALL[4:], "little"), 0x7FFF0000)
+
+    def test_the_test_config_may_hold_only_services(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "test").mkdir()
+            (d / "init.toml").write_text("version = 1\n")
+            (d / "test" / "init.toml").write_text("[[service]]\nname = \"a\"\n")
+            self.assertEqual(ic.variant_init_config("test", d), b"version = 1\n\n[[service]]\nname = \"a\"\n")
+            (d / "test" / "init.toml").write_text("[machine]\nhostname = \"x\"\n")
+            with self.assertRaises(ValueError):
+                ic.variant_init_config("test", d)
+
+    def test_an_unknown_variant_is_refused(self):
+        for f in (ic.variant_init_config, ic.variant_users, ic.variant_files):
+            with self.assertRaises(ValueError):
+                f("development")
+
+
 if __name__ == "__main__":
     unittest.main()

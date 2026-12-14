@@ -396,6 +396,30 @@ mod faults {
     }
 
     #[test]
+    fn each_bad_start_decodes_and_only_the_launchers_checks_refuse_it() {
+        use crate::fault::{BAD_START_NAME, BadStart};
+        for start in BadStart::ALL {
+            let bytes = encode_start_unchecked(1, &[start.value()]);
+            let command = decode_command(&bytes).unwrap();
+            assert!(check_scope(&command, false).is_ok());
+            let want = if start == BadStart::Binary {
+                Bad::Value
+            } else {
+                Bad::Names
+            };
+            assert_eq!(check_start(&command, &[BAD_START_NAME], None), Err(want));
+        }
+    }
+
+    #[test]
+    fn the_unchecked_start_matches_the_checked_one_for_a_good_value() {
+        assert_eq!(
+            encode_start_unchecked(3, &[(b"NAME", b"value")]),
+            encode_start(3, &[("NAME", "value")]).unwrap()
+        );
+    }
+
+    #[test]
     fn up_is_not_faults() {
         assert_eq!(
             decode_up(&encode_faults(&every(Err(1)))),

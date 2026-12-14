@@ -21,7 +21,17 @@
 //! `up` (`launch`). PID 1 records each as above, with the step
 //! [`LAUNCHER`] and the service's name; it reads the message only in this
 //! build, so a production launcher never sends one.
+//!
+//! The third checks the launcher's own checks on `start`: PID 1 forks a
+//! throwaway launcher for a copy of the first service that lists one
+//! `join_env` name, [`BAD_START_NAME`], and sends it a `start` it must
+//! refuse ([`BadStart`]); one launcher per start, since a refusal ends it.
+//! The launcher must exit without a reply, so nothing is cloned. Each
+//! start is one record (`step` [`BAD_START`], `action` the start, `result`
+//! `refused` with the launcher's exit `code`, or `allowed` if it
+//! answered, or `error` with the errno if the test itself could not run).
 
+use crate::config::Service;
 use crate::record::{MachineState, Record};
 
 /// The step of the attempts made right after the drop.
@@ -104,6 +114,83 @@ impl LauncherAttempt {
             LauncherAttempt::Prlimit => "prlimit64 pid 1",
             LauncherAttempt::Affinity => "sched_setaffinity pid 1",
         }
+    }
+}
+
+/// The step of each bad `start`.
+pub(crate) const BAD_START: &str = "fault hook: bad start";
+/// The one `join_env` name the throwaway launchers' service lists.
+pub(crate) const BAD_START_NAME: &str = "NL_FAULT_VALUE";
+
+/// A `start` a launcher must refuse (init.md, "Launchers"): its names are
+/// not the service's `join_env` list, or a value is one no join writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BadStart {
+    /// A name the service does not list.
+    Unlisted,
+    /// `LD_PRELOAD`, which would load a library into the service.
+    Preload,
+    /// The listed name with a value that is not printable ASCII.
+    Binary,
+}
+
+impl BadStart {
+    pub(crate) const ALL: [BadStart; 3] = [BadStart::Unlisted, BadStart::Preload, BadStart::Binary];
+
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            BadStart::Unlisted => "unlisted name",
+            BadStart::Preload => "LD_PRELOAD",
+            BadStart::Binary => "binary value",
+        }
+    }
+
+    /// The start's one name and value, as bytes: PID 1's own encoder
+    /// refuses a value like the last.
+    pub(crate) fn value(self) -> (&'static [u8], &'static [u8]) {
+        match self {
+            BadStart::Unlisted => (b"NL_FAULT_OTHER", b"1"),
+            BadStart::Preload => (b"LD_PRELOAD", b"/tmp/fault.so"),
+            BadStart::Binary => (BAD_START_NAME.as_bytes(), b"a\x01\x7fb"),
+        }
+    }
+}
+
+/// The copy of `service` the throwaway launchers serve: the same in every
+/// way but its one `join_env` name.
+pub(crate) fn bad_start_service(service: &Service) -> Service {
+    Service {
+        join_env: vec![BAD_START_NAME.to_owned()],
+        ..service.clone()
+    }
+}
+
+/// What a throwaway launcher did with a bad `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// It exited without a reply, with this exit code if it had one.
+    Refused(Option<i32>),
+    /// It replied, so it took the start.
+    Allowed,
+    /// The test could not run: no launcher, or no send, with the errno.
+    Error(i32),
+}
+
+/// The record of one bad `start` to `service`'s throwaway launcher.
+pub(crate) fn bad_start_record(service: &'static str, start: BadStart, answer: Answer) -> Record {
+    let (result, code, error) = match answer {
+        Answer::Refused(code) => ("refused", code, None),
+        Answer::Allowed => ("allowed", None, None),
+        Answer::Error(errno) => ("error", None, Some(errno)),
+    };
+    Record {
+        service: Some(service),
+        step: Some(BAD_START),
+        action: Some(start.action()),
+        result: Some(result),
+        code,
+        error,
+        ..Record::new(MachineState::Booting)
     }
 }
 

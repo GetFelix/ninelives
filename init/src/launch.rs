@@ -392,6 +392,22 @@ pub(crate) fn decode_faults(bytes: &[u8]) -> Result<Vec<crate::fault::Fault>, Ba
     Ok(out)
 }
 
+/// A `start` with no scope and none of PID 1's checks on its values, for
+/// the test image's bad starts (`fault::BadStart`).
+#[cfg(feature = "test-image")]
+pub(crate) fn encode_start_unchecked(generation: u64, values: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let mut out = header(START, generation);
+    out.push(u8::try_from(values.len()).unwrap_or(u8::MAX));
+    for (name, value) in values {
+        out.push(u8::try_from(name.len()).unwrap_or(u8::MAX));
+        out.extend_from_slice(name);
+        out.extend_from_slice(&u16::try_from(value.len()).unwrap_or(u16::MAX).to_le_bytes());
+        out.extend_from_slice(value);
+    }
+    out.push(scope_code(None));
+    out
+}
+
 /// Splits off the type byte and the generation.
 fn split_header(bytes: &[u8]) -> Result<(u8, u64, &[u8]), Bad> {
     if bytes.is_empty() {

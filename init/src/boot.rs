@@ -352,6 +352,11 @@ impl BootOps for Linux {
                 self.console
                     .write(&crate::fault::launcher_record(service.name.as_str(), fault));
             }
+            // The first service's launcher also stands in for the bad
+            // starts' throwaway ones.
+            if self.launchers.is_empty() && launcher.is_ok() {
+                self.bad_starts(service, data);
+            }
             launcher
         };
         let result = launcher.as_ref().map(|_| ()).map_err(|f| *f);
@@ -361,6 +366,65 @@ impl BootOps for Linux {
 
     fn record(&mut self, record: &Record) {
         self.console.write(record);
+    }
+}
+
+#[cfg(feature = "test-image")]
+impl Linux {
+    /// The test image's bad starts (`fault`): each to its own throwaway
+    /// launcher for a copy of `service`, recorded under its name.
+    fn bad_starts(&mut self, service: &'static Service, data: &'static str) {
+        let copy: &'static Service = Box::leak(Box::new(crate::fault::bad_start_service(service)));
+        for start in crate::fault::BadStart::ALL {
+            if let Some(w) = &mut self.watchdog {
+                w.pet(&mut self.console, MachineState::Booting);
+            }
+            let answer = bad_start(copy, data, start);
+            self.console.write(&crate::fault::bad_start_record(
+                service.name.as_str(),
+                start,
+                answer,
+            ));
+        }
+    }
+}
+
+/// Forks a launcher for `service`, sends it `start` and waits up to
+/// `LAUNCHER_BOUND` for its answer, then reaps it. Its end of file with no
+/// reply is the refusal; any reply is a start it took, and it is killed.
+#[cfg(feature = "test-image")]
+fn bad_start(
+    service: &'static Service,
+    data: &'static str,
+    start: crate::fault::BadStart,
+) -> crate::fault::Answer {
+    use crate::fault::Answer;
+    use rustix::net::{SendFlags, send};
+    use rustix::process::{WaitOptions, waitpid};
+
+    // Its own fault hook's report is the first service's again: dropped.
+    let mut faults = Vec::new();
+    let launcher = match fork_launcher(service, data, &mut faults) {
+        Ok(launcher) => launcher,
+        Err(f) => return Answer::Error(f.errno),
+    };
+    let message = launch::encode_start_unchecked(1, &[start.value()]);
+    let answer = match send(&launcher.socket, &message, SendFlags::empty()) {
+        Err(e) => Answer::Error(e.raw_os_error()),
+        // `datagram`'s end of file.
+        Ok(_) => match datagram(&launcher.socket) {
+            Err(f) if f.errno == Errno::PIPE.raw_os_error() => Answer::Refused(None),
+            Ok(_) => Answer::Allowed,
+            Err(f) => Answer::Error(f.errno),
+        },
+    };
+    if answer != Answer::Refused(None) {
+        let _ = kill_process(launcher.pid, Signal::KILL);
+    }
+    let status = waitpid(Some(launcher.pid), WaitOptions::empty());
+    match (answer, status) {
+        (Answer::Refused(_), Ok(Some((_, status)))) => Answer::Refused(status.exit_status()),
+        (answer, _) => answer,
     }
 }
 

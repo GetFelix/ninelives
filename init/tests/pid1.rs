@@ -1150,6 +1150,14 @@ fn service_in(line: &str, name: &str, state: &str) -> bool {
 /// restarted after `min(1 s × 2^(n-1), 30 s)` with ±25% jitter, counted from
 /// its exit (I5), and one waiting out a backoff when the stop comes is not
 /// started again (I7). The host's `false` exits at once, every time.
+///
+/// The first instance runs `false` on every kernel. A later one runs it only
+/// on a kernel with 8e3599202166, the fix init.md names under "Every restart
+/// writes `run/cgroup.kill`": without it the kernel kills each later
+/// `CLONE_INTO_CGROUP` child at birth, so the launcher reads end of file
+/// before the child's setup and the start ends as `setup`, errno 0. The
+/// image's kernel has the fix; a CI runner's may not, so either ending
+/// counts here, and the backoff and the stop are checked the same way.
 #[test]
 fn a_crashed_service_restarts_with_backoff_and_not_after_the_stop() {
     if !root_available() {
@@ -1161,7 +1169,16 @@ fn a_crashed_service_restarts_with_backoff_and_not_after_the_stop() {
     let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
     for (n, (low, high)) in [(750, 1250), (1500, 2500)].into_iter().enumerate() {
         let exited = init.expect(|l| service_in(l, "time", "exited"));
-        assert!(exited.contains(r#""code":1"#), "restart {n}: {exited}");
+        let killed_at_birth = n > 0
+            && exited.contains(r#""step":"setup""#)
+            && exited.contains(r#""error":"errno 0""#);
+        if killed_at_birth {
+            eprintln!("this kernel kills a killed group's later children: {exited}");
+        }
+        assert!(
+            exited.contains(r#""code":1"#) || killed_at_birth,
+            "restart {n}: {exited}"
+        );
         let backoff = init.expect(|l| service_in(l, "time", "backoff"));
         let delay = number(&backoff, "delay_ms");
         assert!(

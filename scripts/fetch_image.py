@@ -137,10 +137,12 @@ def fetch_component(c: dict, arch: str, out: pathlib.Path, verifier: tuple[pathl
         cosign, root = verifier
         sdir = out / "components" / "signatures" / c["name"]
         sums, bundle = sdir / "SHA256SUMS", sdir / "SHA256SUMS.sigstore.json"
-        # Always fresh: nothing left in a reused --out is trusted without the check.
+        # A kept store's copies are used as they are (#102), offline, and
+        # checked below exactly as a download is: nothing left in a reused
+        # --out is trusted without the check.
         for url, path in ((sig["checksums"], sums), (sig["bundle"], bundle)):
-            path.unlink(missing_ok=True)
-            ic.download(url, path)
+            if not path.exists():
+                ic.download(url, path)
         try:
             signed = sums.read_bytes()
             sv.verify_bundle(cosign, root, bundle, sums, sig["identity"], sig["issuer"])

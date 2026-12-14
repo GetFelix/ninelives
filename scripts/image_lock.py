@@ -2,7 +2,9 @@
 """Generate or check images/debian.lock (docs/components/image.md, "Inputs").
 
   image_lock.py generate   resolve the package sets against the pinned snapshot
-                           and rewrite the lock of NL_ARCH
+                           and rewrite the lock of NL_ARCH; with --mirror DIR it
+                           reads the InRelease files and indexes a verified
+                           store already holds, and keeps what it downloads there
   image_lock.py check      check every architecture's lock: its shape and its
                            consistency with images/tools.toml and
                            images/packages.toml, offline
@@ -55,8 +57,13 @@ def suite_url(snapshot: str, archive: str, suite: str, path: str) -> str:
     return f"{ARCHIVE_URL}/{archive}/{snapshot}/dists/{suite}/{path}"
 
 
-def load_universe(snapshot: str, arch: str, release: str, work: pathlib.Path):
-    """name -> stanza (highest version across the release's suites), and each suite's InRelease hash."""
+def load_universe(snapshot: str, arch: str, release: str, work: pathlib.Path, mirror: pathlib.Path | None = None):
+    """name -> stanza (highest version across the release's suites), and each suite's InRelease hash.
+
+    With a mirror (the verified store's, laid out as fetch_image.py lays it
+    out), an InRelease or index already there is read instead of downloaded,
+    and one that is missing is downloaded into it. Either way it is checked
+    the same: gpgv for the InRelease, its signed hash for the index."""
     keys = ic.IMAGES / "keys" / "debian"
     fprs, errors = ic.load_fingerprints(keys / "fingerprints")
     if errors:
@@ -64,14 +71,17 @@ def load_universe(snapshot: str, arch: str, release: str, work: pathlib.Path):
     universe: dict[str, dict] = {}
     inrelease = {}
     for archive, suite in suites_for(release):
-        path = work / archive / suite / "InRelease"
-        ic.download(suite_url(snapshot, archive, suite, "InRelease"), path)
+        base = (mirror / "archive" / archive / snapshot / "dists" / suite) if mirror else (work / archive / suite)
+        path = base / "InRelease"
+        if mirror is None or not path.exists():
+            ic.download(suite_url(snapshot, archive, suite, "InRelease"), path)
         text = ic.verify_inrelease(path, keys, fprs)
         inrelease[(archive, suite)] = ic.sha256_file(path)
         rel = f"main/binary-{arch}/Packages.xz"
         want, size = ic.release_hashes(text)[rel]
-        pkgs = work / archive / suite / "Packages.xz"
-        ic.download(suite_url(snapshot, archive, suite, rel), pkgs)
+        pkgs = (base / rel) if mirror else (base / "Packages.xz")
+        if mirror is None or not pkgs.exists():
+            ic.download(suite_url(snapshot, archive, suite, rel), pkgs)
         if ic.sha256_file(pkgs) != want:
             raise SystemExit(f"{archive}/{suite}: {rel} does not match InRelease")
         for name, st in ic.parse_packages(lzma.decompress(pkgs.read_bytes()).decode("utf-8")).items():
@@ -168,7 +178,7 @@ def set_packages(tools: dict, which: str, target: str) -> list[str]:
     return ic.arch_section(tools[which], target)["packages"]
 
 
-def generate(output: pathlib.Path | None = None) -> None:
+def generate(output: pathlib.Path | None = None, mirror: pathlib.Path | None = None) -> None:
     target = ic.target_arch()
     output = output or ic.lock_path(target)
     pins = load_pins()
@@ -180,7 +190,7 @@ def generate(output: pathlib.Path | None = None) -> None:
         work = pathlib.Path(d)
         for which, roots, essential in (("root", keep, True), *((w, set_packages(tools, w, target), False) for w in SETS[1:])):
             release = tools[which]["release"]
-            universe, inrelease = load_universe(snapshot, arch, release, work / which)
+            universe, inrelease = load_universe(snapshot, arch, release, work / which, mirror)
             names = closure(universe, ["base-files", *roots] if essential else roots, essential)
             sets[which] = {"release": release, "inrelease": inrelease, "packages": entries(universe, names)}
     output.write_text(render(snapshot, arch, sets), encoding="utf-8")
@@ -259,9 +269,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["generate", "check", "tools", "boot", "compare", "keyring", "boot-pin"])
     parser.add_argument("target", nargs="?", type=pathlib.Path, help="generate: the file to write; keyring: the keyring file; boot-pin: the key")
+    parser.add_argument("--mirror", type=pathlib.Path, default=None,
+                        help="generate: read InRelease and indexes from this verified store mirror where present, and keep what is downloaded there")
     args = parser.parse_args()
     if args.command == "generate":
-        generate(args.target)
+        generate(args.target, args.mirror)
         return 0
     if args.command in ("tools", "boot", "compare"):
         lock = ic.load_toml(ic.lock_path())

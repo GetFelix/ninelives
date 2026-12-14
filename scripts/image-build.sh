@@ -109,12 +109,16 @@ if [[ ${NL_IMAGE_PHASE:-fetch} == fetch ]]; then
     installed_list > "$bootstrap_base"
     # python3, gpgv, xz-utils and ca-certificates, each .deb checked against
     # debian.lock before dpkg unpacks it. No apt resolution, no keyring.
-    "$repo/scripts/bootstrap.sh" "$lock"
+    # The .debs are kept in the store, so a kept store (#102) needs no download.
+    NL_BOOTSTRAP_DIR=$store/bootstrap "$repo/scripts/bootstrap.sh" "$lock"
   fi
 
   python3 -I "$repo/scripts/image_lock.py" check
   # The lock must be what resolution gives for the pins, so a hand edit cannot add a package.
-  python3 -I "$repo/scripts/image_lock.py" generate "$work/debian.lock.regenerated"
+  # Through the store's mirror, so a store kept from an earlier build (#102)
+  # answers this without the network; anything read there is verified as a
+  # download would be.
+  python3 -I "$repo/scripts/image_lock.py" generate "$work/debian.lock.regenerated" --mirror "$store/mirror"
   diff -u "$lock" "$work/debian.lock.regenerated"
   python3 -I "$repo/scripts/fetch_image.py" --out "$store"
 

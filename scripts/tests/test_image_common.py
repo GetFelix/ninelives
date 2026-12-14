@@ -269,5 +269,60 @@ class Variants(unittest.TestCase):
                 f("development")
 
 
+
+
+class LockMirror(unittest.TestCase):
+    """image_lock.generate --mirror (#102): a kept store answers without the network."""
+
+    def run_universe(self, mirror, present):
+        import hashlib
+        import lzma
+        from unittest import mock
+        index = lzma.compress(b"Package: a\nVersion: 1\n")
+        digest = hashlib.sha256(index).hexdigest()
+        snap, rel = "20261118T000000Z", "main/binary-amd64/Packages.xz"
+        got = []
+
+        def download(url, dest):
+            got.append(url)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(index if url.endswith("Packages.xz") else b"signed")
+        with tempfile.TemporaryDirectory() as d:
+            work = pathlib.Path(d) / "work"
+            m = pathlib.Path(d) / "mirror" if mirror else None
+            for archive, suite in image_lock.suites_for("trixie")[:present]:
+                base = m / "archive" / archive / snap / "dists" / suite
+                (base / rel).parent.mkdir(parents=True)
+                (base / "InRelease").write_bytes(b"signed")
+                (base / rel).write_bytes(index)
+            with mock.patch.object(ic, "download", download), \
+                    mock.patch.object(ic, "load_fingerprints", return_value=({}, [])), \
+                    mock.patch.object(ic, "verify_inrelease", return_value="text") as verify, \
+                    mock.patch.object(ic, "release_hashes", return_value={rel: (digest, len(index))}):
+                universe, inrelease = image_lock.load_universe(snap, "amd64", "trixie", work, m)
+                kept = sorted(str(q.relative_to(m)) for q in m.rglob("*") if q.is_file()) if m else []
+            return got, verify.call_count, universe, len(inrelease), kept
+
+    def test_without_a_mirror_every_file_is_downloaded(self):
+        got, verified, universe, n, _ = self.run_universe(False, 0)
+        self.assertEqual(len(got), 6)
+        self.assertEqual((verified, n, list(universe)), (3, 3, ["a"]))
+
+    def test_a_mirror_answers_what_it_holds_and_keeps_the_rest(self):
+        got, verified, universe, n, kept = self.run_universe(True, 2)
+        # Only the security suite was missing: its InRelease and index.
+        self.assertEqual(len(got), 2)
+        self.assertTrue(all("debian-security" in u for u in got))
+        self.assertEqual(len(kept), 6)
+        # What the mirror held is verified as a download would be.
+        self.assertEqual((verified, n, list(universe)), (3, 3, ["a"]))
+
+    def test_an_index_that_does_not_match_its_inrelease_fails(self):
+        from unittest import mock
+        with mock.patch.object(ic, "sha256_file", return_value="0" * 64):
+            with self.assertRaises(SystemExit):
+                self.run_universe(True, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

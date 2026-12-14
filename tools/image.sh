@@ -3,6 +3,7 @@
 # Nothing built here is signed or published (docs/components/image.md).
 #
 #   NL_ARCH=x86_64|aarch64 tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR]
+#       [--store DIR] [--offline] [--fetch-only]
 #
 # The build is native: NL_ARCH (x86_64 if unset) must be the host's own
 # architecture, and the kernel and init must be of it too. DIR for --kernel
@@ -26,20 +27,31 @@
 # Passed through when set: NL_VARIANT (production or test; the test variant
 # needs the test image's init), NL_FAKETIME_DAYS, NL_BUILD_UID, TZ, USER,
 # LOGNAME, HOME. NL_CPUS=0 pins the container to that CPU list (docker --cpuset-cpus).
+#
+# The verified store (#102): a build leaves it in WORK/store, and CI keeps it
+# as the image-store-qemu-ARCH artifact. --store DIR copies such a store in
+# before the fetch phase, which then reads what it holds instead of
+# downloading it, checking every file against its pin as it would a download.
+# --offline runs the fetch phase with no network, so a store that lacks
+# anything fails instead of downloading it; the engine must already have the
+# base image. --fetch-only stops after the fetch phase.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 engine=$(command -v docker || command -v podman) || { echo "needs docker or podman" >&2; exit 1; }
-kernel="" init="" out="" work=""
+kernel="" init="" out="" work="" store="" offline=0 fetch_only=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --kernel) kernel=$(cd "$2" && pwd); shift 2 ;;
     --init) init=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2 ;;
     --out) mkdir -p "$2"; out=$(cd "$2" && pwd); shift 2 ;;
     --work) mkdir -p "$2"; work=$(cd "$2" && pwd); shift 2 ;;
+    --store) store=$(cd "$2" && pwd); shift 2 ;;
+    --offline) offline=1; shift ;;
+    --fetch-only) fetch_only=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR]" >&2; exit 2; }
+[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--offline] [--fetch-only]" >&2; exit 2; }
 if [[ -z $work ]]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/ninelives-work.XXXXXX")
 fi
@@ -71,12 +83,24 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if [[ -n $store ]]; then
+  [[ $store != "$work/store" ]] || { echo "--store is the work directory's own store" >&2; exit 2; }
+  mkdir -p "$work/store"
+  cp -R "$store/." "$work/store/"
+fi
+net_args=()
+[[ $offline == 0 ]] || net_args=(--network none)
+
 # Phase one: fetch, verify, install the tools, prepare the user.
-cid=$("$engine" create "${cpu_args[@]}" "${env_args[@]}" "${mounts[@]}" "$image" "${args[@]}")
+cid=$("$engine" create "${cpu_args[@]}" "${net_args[@]}" "${env_args[@]}" "${mounts[@]}" "$image" "${args[@]}")
 "$engine" start -a "$cid"
 "$engine" commit "$cid" "$tag" >/dev/null
 "$engine" rm -f "$cid" >/dev/null
 cid=""
+if [[ $fetch_only == 1 ]]; then
+  echo "fetch phase done; the verified store is $work/store"
+  exit 0
+fi
 
 # Phase two: the build, as the user, in its own user and network namespaces.
 rc=0

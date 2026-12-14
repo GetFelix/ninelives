@@ -359,7 +359,10 @@ and reads only the kernel, the read-only root and directory entries on
    credentials; without it the join's files would get group `nl-join` and
    only the join could read them. The group write bit is for the renewal
    helper, which runs at the service's uid; Landlock keeps the service
-   itself from writing there. Each
+   itself from writing there. A config with no join still gets these
+   directories, owned by root and without the group write bit (2750), since
+   nothing writes there and a root-owned directory its group could write
+   would break I19. Each
    directory gets its project id, with inheritance, and its project a hard
    quota in bytes and in inodes (one per 16 KiB, the partition's ratio, so
    empty files cannot use up the inodes); project 0, which holds `$DATA`

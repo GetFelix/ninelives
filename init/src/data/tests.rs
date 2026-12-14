@@ -338,7 +338,13 @@ fn without_a_join_its_directories_are_roots() {
     let all = owners(dirs(&c));
     assert!(all.contains(&d("join", 0, 900, 0o2750)));
     assert!(all.contains(&d("trust", 0, 0, 0o755)));
-    assert!(all.contains(&d("credentials/felixd", 0, 1105, 0o2770)));
+    assert!(all.contains(&d("credentials/felixd", 0, 1105, 0o2750)));
+    assert!(
+        all.iter()
+            .filter(|(_, uid, _, _)| *uid == 0)
+            .all(|(_, _, _, mode)| mode & 0o022 == 0),
+        "a root-owned directory its group or others can write: {all:?}"
+    );
 }
 
 #[test]

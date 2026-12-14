@@ -276,14 +276,17 @@ CHECKS = {
               (64, "it could not read /proc or finish its walk")],
 }
 CRASH_CODE = 3
+# The init times a backoff or a stop from the instant it handles the event,
+# but stamps each record when it writes it, a few milliseconds later on a
+# slow serial console (4 ms on aarch64 TCG, 5 ms on x86_64, in CI). Checks
+# that measure between records allow this much of that lag; a start or a
+# kill that came early because of a bug would be hundreds of milliseconds or
+# seconds early, not a few.
+RECORD_LAG_MS = 100
 # The first two restarts wait 1 s and 2 s, each with ±25% jitter (init/src/service.rs).
 RESTARTS = [(750, 1250), (1500, 2500)]
-# probe-deaf's stop_timeout_s is 5 s; the rest is slack for TCG. The init
-# counts the 5 s from the instant it decides to stop, but stamps the
-# `stopping` record when it writes it, a few milliseconds later (4995 ms on
-# x86_64 in CI), so the low end allows 100 ms of that lag. A kill that came
-# early because of a bug would be seconds early, not milliseconds.
-DEADLINE_MS = (4900, 15000)
+# probe-deaf's stop_timeout_s is 5 s, less the record lag; the rest is slack for TCG.
+DEADLINE_MS = (5000 - RECORD_LAG_MS, 15000)
 SIGKILL = 9
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
@@ -326,8 +329,9 @@ def services_errors(log: str) -> list[str]:
         if not low <= delay <= high:
             errors.append(f"{CRASH}: restart {n + 1} waits {delay} ms, not {low} to {high}")
         waited = crash[started].get("mono_ms", 0) - crash[exited].get("mono_ms", 0)
-        # Both times are whole milliseconds, so allow one for the rounding.
-        if waited + 1 < delay:
+        # The exit's record can be stamped after the instant the backoff
+        # counts from (RECORD_LAG_MS).
+        if waited + RECORD_LAG_MS < delay:
             errors.append(f"{CRASH}: restart {n + 1} started {waited} ms after the exit, before its {delay} ms")
         at = started
     if "stopped" not in states:

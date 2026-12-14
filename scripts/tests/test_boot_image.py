@@ -365,6 +365,12 @@ class ServicesVerdicts(unittest.TestCase):
         log = SERVICES.replace(svc("probe-crash", "starting", 4121), svc("probe-crash", "starting", 3500))
         self.assertTrue(any("restart 1 started 480 ms" in e for e in bi.verdict(log, "services")))
 
+    def test_a_restart_a_record_lag_early_passes(self):
+        # CI, aarch64: the exit stamped 4 ms after the instant the backoff counts from.
+        log = SERVICES.replace(svc("probe-crash", "starting", 4121), svc("probe-crash", "starting", 4116))
+        self.assertNotEqual(log, SERVICES)
+        self.assertFalse([e for e in bi.verdict(log, "services") if "restart 1" in e])
+
     def test_a_crash_that_is_not_its_exit_code_fails(self):
         log = SERVICES.replace(svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "exited", 3020, signal=11))
         self.assertTrue(any("exit 1" in e for e in bi.verdict(log, "services")))

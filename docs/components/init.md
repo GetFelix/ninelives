@@ -572,6 +572,7 @@ only `start` has a variable part, the values:
 | launcher | `setup_failed(generation, step, errno)` | The child exited before `execve`, or `execve` failed. |
 | launcher | `up` | Sent once, first, at boot: the drop worked and the kernel confirmed it. |
 | launcher | `up_failed(step, errno)` | Sent instead of `up`: the step it stopped at, which PID 1 records. The launcher exits. |
+| launcher | `faults(errno per attempt)` | Test build only, just before `up`: what each of the launcher's fault hook attempts got (Test plan). |
 
 The launcher does not trust `start`. It was forked with the parsed config,
 so it holds its service's `join_env` list itself, refuses a `start` whose
@@ -580,7 +581,7 @@ names differ from it or come in another order, and checks each value again
 is not greater than the last one it accepted, so an old `start` cannot be
 sent again. PID 1 refuses any reply that is not exactly one of the three
 layouts, an unknown step, and an errno outside 0 to 4095; at boot it takes
-only `up` or `up_failed`, at generation 0. A step travels as a number, and
+only `up` or `up_failed`, at generation 0 (the test build also takes `faults` just before them). A step travels as a number, and
 PID 1 records its own name for it, never text the launcher sent. `init check`
 refuses a `join_env` list whose `start`, with every value at 1 KiB, would
 not fit in one 8 KiB datagram. A compromised PID 1 can then pick only values the join could have
@@ -2010,7 +2011,7 @@ not contain. Fault tests run on the schedule in
 | Every process's `/proc/<pid>/status` (Uid, Gid with all four ids, Groups, CapPrm, CapEff, CapInh, CapAmb, NoNewPrivs, and `Seccomp: 2`, which shows only that a filter is loaded) and `/proc/<pid>/cgroup` match the config and the capability tables, PID 1 and launchers included | qemu. *Built so far:* PID 1's own read-back in its `drop root` record, checked by every boot, and the test image's `probe-creds` service reading its own after `execve` (`init probe creds`, `boot-test`); the inspector for every process is not built | I3, I17, S6, S24 |
 | `/proc/<pid>/status` has no securebits field, so a test-build fault hook makes PID 1 and every launcher call `prctl(PR_GET_SECUREBITS)` and write the result to the console, and each test service does the same: all show `NOROOT`, `NO_SETUID_FIXUP` and both locks; `kernel.yama.ptrace_scope` reads 3 | qemu (test image). *Built so far:* PID 1's `drop root` record, `probe-creds`, which also finds `/proc/1` invisible and `setuid(0)` refused, and the inspector, which reads `ptrace_scope` 3 | I17, S24 |
 | The inspector dumps `/proc/<launcher>/fd` for every launcher: only its socket, its service's pipe write ends, `/dev/null`, its `run/` directory and its `oom_score_adj` | qemu | I20 |
-| A test-build fault hook makes each launcher, between starts, call what its filter denies (`ptrace`, `mount`, `setuid`, `socket` outside its service's families, `prlimit64` and `sched_setaffinity` on another pid): each fails; each test service does the same against its own filter | qemu (test image) | I20, I3 |
+| A test-build fault hook makes each launcher, between starts, call what its filter denies (`ptrace`, `mount`, `setuid`, `socket` outside its service's families, `prlimit64` and `sched_setaffinity` on another pid): each fails; each test service does the same against its own filter | qemu (test image). *Built so far:* each launcher, from its own sandbox before it reports `up` (the state it serves every start from), tries `ptrace(PTRACE_SEIZE)`, `prlimit64` and `sched_setaffinity` on PID 1, a bind `mount`, `setresuid(0, 0, 0)` and an `AF_PACKET` raw socket, and sends what each got in a `faults` message that only the test build's PID 1 reads; `boot_image.py --services` fails unless every test service's launcher had all six refused with `EPERM`. The test services' filters allow every call, so this shows the drop holding on its own; the filters' part waits for services with real filters | I20, I3 |
 | The inspector reads `/proc/<pid>/oom_score_adj`: -1000 for every launcher, the configured value for every service; a test service writing -1000 to its own is refused | qemu. *Built so far:* the inspector's launcher check, every live child of PID 1 outside a service's `run/` leaf at -1000 (services are PID 1's children too, through `CLONE_PARENT`) | I20, OOM score |
 | A test service calls `prlimit64` with its launcher's pid and `RLIMIT_CPU` 0, `setpriority` with `PRIO_USER` and `PRIO_PGRP`, `ioprio_set` with `IOPRIO_WHO_USER`, and each `sched_set*` call on its launcher: all refused, the launcher is still alive and starts the next instance; `sched_setaffinity` with pid 0 from a second thread succeeds, and `pthread_setaffinity_np` is refused | qemu | I22 |
 | A service that exits right after `execve`, started 1000 times: every exit is attributed to it, none to orphans, and it never stays `starting` | qemu | I21 |

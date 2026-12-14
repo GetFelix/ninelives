@@ -356,3 +356,50 @@ fn pid1_refuses_a_bad_up() {
     // And the start replies are not first messages.
     assert_eq!(decode_reply(&encode_up(Up::Up)), Err(Bad::UnknownType));
 }
+
+#[cfg(feature = "test-image")]
+mod faults {
+    use super::super::*;
+    use crate::fault::LauncherAttempt;
+
+    fn every(got: Result<(), i32>) -> Vec<crate::fault::Fault> {
+        LauncherAttempt::ALL.into_iter().map(|a| (a, got)).collect()
+    }
+
+    #[test]
+    fn faults_round_trip_refused_and_allowed() {
+        let mut faults = every(Err(1));
+        faults[3] = (LauncherAttempt::Socket, Ok(()));
+        let bytes = encode_faults(&faults);
+        assert_eq!(bytes.len(), FAULTS_LEN);
+        assert_eq!(decode_faults(&bytes), Ok(faults));
+    }
+
+    #[test]
+    fn pid1_refuses_a_bad_faults_message() {
+        let good = encode_faults(&every(Err(1)));
+        assert_eq!(decode_faults(&good[..good.len() - 1]), Err(Bad::Length));
+        let mut padded = good.clone();
+        padded.push(0);
+        assert_eq!(decode_faults(&padded), Err(Bad::Length));
+        let mut swapped = good.clone();
+        swapped[HEADER] = 1;
+        assert_eq!(decode_faults(&swapped), Err(Bad::UnknownStep));
+        let mut generation = good.clone();
+        generation[1] = 1;
+        assert_eq!(decode_faults(&generation), Err(Bad::Generation));
+        let huge = encode_faults(&every(Err(MAX_ERRNO + 1)));
+        assert_eq!(decode_faults(&huge), Err(Bad::Errno));
+        let negative = encode_faults(&every(Err(-1)));
+        assert_eq!(decode_faults(&negative), Err(Bad::Errno));
+        assert_eq!(decode_faults(&encode_up(Up::Up)), Err(Bad::UnknownType));
+    }
+
+    #[test]
+    fn up_is_not_faults() {
+        assert_eq!(
+            decode_up(&encode_faults(&every(Err(1)))),
+            Err(Bad::UnknownType)
+        );
+    }
+}

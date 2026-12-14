@@ -303,6 +303,12 @@ SIGKILL = 9
 # filter with its EKEYREJECTED (I17).
 FAULT_HOOKS = {"fault hook: after drop": "EPERM", "fault hook: after seccomp": "EKEYREJECTED"}
 FAULT_ACTIONS = ("setresuid 0", "setresuid service", "mount")
+# Each launcher's fault hook: from its own sandbox it tries what its filter
+# and its drop deny, and PID 1 records what each got. The test services'
+# filters allow every call, so the drop alone refuses each, with EPERM (I20).
+LAUNCHER_FAULT = "fault hook: launcher"
+LAUNCHER_ACTIONS = ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1",
+                    "sched_setaffinity pid 1")
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
 # The development image's shell (images/development/init.toml): its prompt,
@@ -420,8 +426,9 @@ def services_errors(log: str) -> list[str]:
 
 
 def fault_hook_errors(recs: list[dict]) -> list[str]:
-    """Why the fault hook's records do not show every call refused, at each
-    stage, with that stage's errno; empty if they do."""
+    """Why the fault hooks' records do not show every call refused, at each
+    of PID 1's stages with that stage's errno and from each test service's
+    launcher with EPERM; empty if they do."""
     errors = []
     for step, errno in FAULT_HOOKS.items():
         got = {r.get("action"): r for r in recs if r.get("step") == step}
@@ -431,6 +438,14 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
                 errors.append(f"{step}: no {action!r} record")
             elif r.get("result") != "refused" or r.get("error") != errno:
                 errors.append(f"{step}: {action!r} got {r.get('result')} {r.get('error')}, not refused with {errno}")
+    for name in (CRASH, DEAF, *CHECKS):
+        got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_FAULT and r.get("service") == name}
+        for action in LAUNCHER_ACTIONS:
+            r = got.get(action)
+            if r is None:
+                errors.append(f"{name}'s launcher: no {action!r} record")
+            elif r.get("result") != "refused" or r.get("error") != "EPERM":
+                errors.append(f"{name}'s launcher: {action!r} got {r.get('result')} {r.get('error')}, not refused with EPERM")
     return errors
 
 

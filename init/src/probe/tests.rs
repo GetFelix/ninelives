@@ -29,6 +29,20 @@ fn deaf_takes_no_argument() {
 }
 
 #[test]
+fn fs_takes_no_argument() {
+    assert_eq!(parse(&args(&["fs"])), Some(Probe::Fs));
+    assert_eq!(parse(&args(&["fs", "/"])), None);
+}
+
+#[test]
+fn fs_failures_are_distinct_bits() {
+    use super::{FS_DATA_EXEC, FS_DATA_LOADER, FS_NO_COPY, FS_ROOT_WRITABLE};
+    let all = [FS_ROOT_WRITABLE, FS_DATA_EXEC, FS_DATA_LOADER, FS_NO_COPY];
+    assert_eq!(all.iter().fold(0, |a, b| a | b), 15);
+    assert!(all.iter().all(|b| b.count_ones() == 1));
+}
+
+#[test]
 fn anything_else_is_a_usage_error() {
     assert_eq!(parse(&args(&[])), None);
     assert_eq!(parse(&args(&["crash"])), None);

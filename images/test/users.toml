@@ -24,3 +24,15 @@ requirement = "test image: the probe-deaf service (#48)"
 [[group]]
 name = "probe-deaf"
 gid = 1902
+
+[[user]]
+name = "probe-fs"
+uid = 1903
+gid = 1903
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-fs service (S3)"
+
+[[group]]
+name = "probe-fs"
+gid = 1903

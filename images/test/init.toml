@@ -2,9 +2,10 @@
 # only (docs/components/image.md, "Variants"). Each runs `init probe`, which
 # only the test image's init has (init/src/probe.rs), so the qemu tests can
 # watch the init restart a service and stop one at its deadline (#48,
-# init.md "Test plan"). Only [[service]] tables belong here: the image build
-# refuses anything else. The seccomp program allows every call; these
-# services test the init's restart and stop, not a filter.
+# init.md "Test plan") and check S3 from inside a service. Only [[service]]
+# tables belong here: the image build refuses anything else. The seccomp
+# program allows every call; these services test the init and the mounts,
+# not a filter.
 
 # Exits 3 at once, every time: the init restarts it after about 1 s, then
 # 2 s, then 4 s (I5, I7).
@@ -33,5 +34,25 @@ uid = 1902
 gid = 1902
 seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Checks S3 from inside a service and exits 0 when it holds: making a file
+# on the root fails with EROFS, and a copy of libc in its state directory on
+# the data partition neither runs nor loads through ld.so (image.md, "Test
+# plan"). Landlock allows each of those, so the mounts alone refuse them.
+[[service]]
+name = "probe-fs"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "fs"]
+uid = 1903
+gid = 1903
+state_dir = "probe-fs"
+quota = "16M"
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/var/lib/ninelives/probe-fs"], execute = ["/usr", "/var/lib/ninelives/probe-fs"], write = ["/usr/lib/ninelives", "/var/lib/ninelives/probe-fs"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

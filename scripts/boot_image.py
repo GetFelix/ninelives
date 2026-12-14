@@ -252,7 +252,7 @@ def powerdown_errors(log: str) -> list[str]:
 
 
 # The test image's probe services (images/test/init.toml).
-CRASH, DEAF, FS, CREDS = "probe-crash", "probe-deaf", "probe-fs", "probe-creds"
+CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect"
 # The probes that check and exit, and a bit of their exit code for each part
 # that did not hold (init/src/probe.rs).
 CHECKS = {
@@ -267,6 +267,13 @@ CHECKS = {
             (16, "/proc/1 is visible"),
             (32, "setuid(0) was not refused"),
             (64, "it could not read /proc/self/status")],
+    INSPECT: [(1, "a root-owned file on a writable mount is writable by its group or others"),
+              (2, "a child of PID 1 stayed a zombie for 100 ms"),
+              (4, "a launcher's oom_score_adj is not -1000"),
+              (8, "/proc/sys is not mounted read-only"),
+              (16, "ptrace_scope is not 3"),
+              (32, "no child of PID 1 was visible to it"),
+              (64, "it could not read /proc or finish its walk")],
 }
 CRASH_CODE = 3
 # The first two restarts wait 1 s and 2 s, each with ±25% jitter (init/src/service.rs).

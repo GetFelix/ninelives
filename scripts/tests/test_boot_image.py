@@ -291,12 +291,14 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 
 # The test image's probes before the press: probe-crash exits, waits 1 s,
 # starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs;
-# probe-fs and probe-creds run their checks and exit 0.
+# probe-fs, probe-creds and nl-inspect run their checks and exit 0.
 SERVICES_BEFORE = [
     svc("probe-crash", "starting", 3000), svc("probe-deaf", "starting", 3000),
     svc("probe-fs", "starting", 3000), svc("probe-fs", "running", 3010), svc("probe-fs", "exited", 3200, code=0),
     svc("probe-creds", "starting", 3000), svc("probe-creds", "running", 3010),
     svc("probe-creds", "exited", 3100, code=0),
+    svc("nl-inspect", "starting", 3000), svc("nl-inspect", "running", 3010),
+    svc("nl-inspect", "exited", 5400, code=0),
     svc("probe-crash", "running", 3010), svc("probe-deaf", "running", 3010),
     svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "backoff", 3020, delay_ms=1100),
     svc("probe-crash", "starting", 4121), svc("probe-crash", "running", 4130),
@@ -325,6 +327,16 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-deaf" not in l)])))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-fs" not in l)])))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-creds" not in l)])))
+        self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "nl-inspect" not in l)])))
+
+    def test_services_fail_when_the_inspector_finds_a_problem(self):
+        log = SERVICES.replace(svc("nl-inspect", "exited", 5400, code=0), svc("nl-inspect", "exited", 5400, code=3))
+        self.assertNotEqual(log, SERVICES)
+        errors = [e for e in bi.verdict(log, "services") if "nl-inspect" in e]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("root-owned file on a writable mount", errors[0])
+        self.assertIn("stayed a zombie", errors[0])
+        self.assertNotIn("oom_score_adj", errors[0])
 
     def test_services_fail_when_probe_fs_finds_s3_broken(self):
         log = SERVICES.replace(svc("probe-fs", "exited", 3200, code=0), svc("probe-fs", "exited", 3200, code=6))

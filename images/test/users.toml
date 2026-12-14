@@ -1,5 +1,6 @@
 # The test image's service users, added to images/users.toml in the test
-# image only, each with its own group (images/test/init.toml).
+# image only, each with its own group (images/test/init.toml) but the
+# inspector, whose group is nl-inspect from images/users.toml.
 
 [[user]]
 name = "probe-crash"
@@ -48,3 +49,11 @@ requirement = "test image: the probe-creds service (#68)"
 [[group]]
 name = "probe-creds"
 gid = 1904
+
+[[user]]
+name = "nl-inspect"
+uid = 1905
+gid = 902
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the inspector service, in nl-inspect (#98)"

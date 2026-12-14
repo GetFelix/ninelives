@@ -608,11 +608,11 @@ image's init is the same source built with the `test-image` feature, which
 adds `init probe`, a program its test services run; `images/test/` holds
 those services (appended to `images/init.toml`, which may only gain
 `[[service]]` tables), their users and the allow-all seccomp program they
-name. The image check runs the image's own init with `init probe exit 0`:
+name, and the inspector `nl-inspect`, the one service in the `nl-inspect` group, which checks I2, I19 and the launchers' OOM score from `/proc` (init.md, "Test plan"). The image check runs the image's own init with `init probe exit 0`:
 it must exit 0 in the test image and give the usage line in any other, so
 a production image cannot ship the test build. The `image-test` job builds
 it and `boot-test` boots it (`boot_image.py --services`). *Not built yet:*
-`development`, the test image's inspector and fault hooks, and an aarch64
+`development`, the test image's fault hooks, and an aarch64
 test image ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility

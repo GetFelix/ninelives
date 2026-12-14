@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use super::{Probe, parse, status_problems};
+use super::{Probe, lingering, mounts, parse, root_writable, stat_state_ppid, status_problems};
 
 fn args(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
@@ -131,4 +131,100 @@ fn anything_else_is_a_usage_error() {
     assert_eq!(parse(&args(&[])), None);
     assert_eq!(parse(&args(&["crash"])), None);
     assert_eq!(parse(&args(&["Deaf"])), None);
+}
+
+#[test]
+fn inspect_takes_no_argument() {
+    assert_eq!(parse(&args(&["inspect"])), Some(Probe::Inspect));
+    assert_eq!(parse(&args(&["inspect", "/"])), None);
+}
+
+#[test]
+fn inspect_failures_are_distinct_bits() {
+    use super::{
+        INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PTRACE,
+        INSPECT_ROOT_WRITABLE, INSPECT_UNREADABLE, INSPECT_ZOMBIE,
+    };
+    let all = [
+        INSPECT_ROOT_WRITABLE,
+        INSPECT_ZOMBIE,
+        INSPECT_LAUNCHER_OOM,
+        INSPECT_PROC_SYS,
+        INSPECT_PTRACE,
+        INSPECT_NO_LAUNCHERS,
+        INSPECT_UNREADABLE,
+    ];
+    assert_eq!(all.iter().fold(0, |a, b| a | b), 127);
+    assert!(all.iter().all(|b| b.count_ones() == 1));
+}
+
+#[test]
+fn stat_fields_come_after_the_last_parenthesis() {
+    assert_eq!(stat_state_ppid("42 (init) S 1 42 42 0"), Some(('S', 1)));
+    assert_eq!(stat_state_ppid("43 (a) Z (b) R 7 1"), Some(('R', 7)));
+    assert_eq!(stat_state_ppid("44 (x) Z 1"), Some(('Z', 1)));
+    assert_eq!(stat_state_ppid("45 (x)"), None);
+    assert_eq!(stat_state_ppid("no parenthesis S 1"), None);
+    assert_eq!(stat_state_ppid("46 (x) S notapid"), None);
+}
+
+const MOUNTINFO: &str = "\
+22 1 254:0 / / ro,relatime shared:1 - erofs /dev/dm-0 ro
+23 22 0:21 / /proc rw,nosuid,nodev,noexec shared:2 - proc proc rw,hidepid=invisible,gid=902
+24 23 0:21 /sys /proc/sys ro,nosuid,nodev,noexec shared:3 - proc proc rw
+25 22 0:22 / /sys rw,nosuid shared:4 - sysfs sysfs rw
+26 25 0:23 / /sys/fs/cgroup rw shared:5 - cgroup2 cgroup2 rw
+27 22 0:5 / /dev rw,nosuid shared:6 - devtmpfs devtmpfs rw
+28 22 0:24 / /run rw,nosuid,nodev,noexec shared:7 - tmpfs tmpfs rw
+29 22 254:1 / /var/lib/ninelives rw,nosuid,nodev,noexec shared:8 - ext4 /dev/vda3 rw
+30 22 0:25 / /a\\040b rw shared:9 - tmpfs tmpfs rw
+31 22 0:26 / /processes rw shared:10 - tmpfs tmpfs rw
+";
+
+#[test]
+fn writable_mounts_leave_out_proc_sys_and_dev() {
+    let (writable, proc_sys_ro) = mounts(MOUNTINFO);
+    assert_eq!(
+        writable,
+        ["/a b", "/processes", "/run", "/var/lib/ninelives"]
+    );
+    assert!(proc_sys_ro);
+}
+
+#[test]
+fn proc_sys_read_write_or_missing_is_caught() {
+    let rw = MOUNTINFO.replace("/proc/sys ro,", "/proc/sys rw,");
+    assert!(!mounts(&rw).1);
+    let missing: String = MOUNTINFO
+        .lines()
+        .filter(|l| !l.contains("/proc/sys"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(!mounts(&missing).1);
+}
+
+#[test]
+fn a_zombie_counts_only_once_it_lasts() {
+    let samples = vec![
+        (0, vec![5]),
+        (10, vec![5, 6]),
+        (60, vec![6]),
+        (99, vec![5]),
+        (115, vec![6]),
+        (200, vec![]),
+    ];
+    assert_eq!(lingering(&samples), vec![6]);
+    assert!(lingering(&[]).is_empty());
+    assert!(lingering(&[(0, vec![9]), (150, vec![])]).is_empty());
+}
+
+#[test]
+fn root_owned_writable_means_group_or_others() {
+    assert!(root_writable(0, 0o664, false));
+    assert!(root_writable(0, 0o1777, false));
+    assert!(root_writable(0, 0o646, false));
+    assert!(!root_writable(0, 0o644, false));
+    assert!(!root_writable(0, 0o755, false));
+    assert!(!root_writable(0, 0o777, true));
+    assert!(!root_writable(1000, 0o666, false));
 }

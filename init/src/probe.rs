@@ -4,8 +4,9 @@
 //! (init.md, "Test plan"): one that exits at once with a given code, one
 //! that never takes `SIGTERM`, one that checks from inside a service that
 //! the root is read-only and the data partition runs nothing (S3), and one
-//! that checks what a service is left with after its `execve` (#68). A
-//! production init has no `probe` and
+//! that checks what a service is left with after its `execve` (#68), and
+//! the inspector, which looks at the whole machine from the `nl-inspect`
+//! group (init.md, "Test plan"; #98). A production init has no `probe` and
 //! answers it with the usage line, as it does any other unknown command;
 //! the image check holds each variant to that.
 //!
@@ -35,6 +36,14 @@ pub(crate) enum Probe {
     /// Exits 0 when all hold, otherwise with a bit for each part that does
     /// not ([`CREDS_IDS`] to [`CREDS_UNREADABLE`]).
     Creds { uid: u32, gid: u32 },
+    /// The inspector, run as the one service in `nl-inspect`, which sees
+    /// every process: no root-owned file is writable on a writable mount
+    /// outside `/proc`, `/sys` and `/dev` (I19); no exited child of PID 1
+    /// stays unreaped for 100 ms (I2); every launcher's `oom_score_adj` is
+    /// -1000; `/proc/sys` is mounted read-only (I19); `ptrace_scope` is 3.
+    /// Exits 0 when all hold, otherwise with a bit for each part that does
+    /// not ([`INSPECT_ROOT_WRITABLE`] to [`INSPECT_UNREADABLE`]).
+    Inspect,
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -62,8 +71,29 @@ pub(crate) const CREDS_SETUID: i32 = 32;
 /// `init probe creds`: `/proc/self/status` could not be read.
 pub(crate) const CREDS_UNREADABLE: i32 = 64;
 
-pub(crate) const USAGE: &str =
-    "init probe exit <0-255> | init probe deaf | init probe fs | init probe creds <uid> <gid>";
+/// `init probe inspect`: a root-owned file on a writable mount is writable
+/// by its group or others.
+pub(crate) const INSPECT_ROOT_WRITABLE: i32 = 1;
+/// `init probe inspect`: a child of PID 1 stayed a zombie for 100 ms or more.
+pub(crate) const INSPECT_ZOMBIE: i32 = 2;
+/// `init probe inspect`: a launcher's `oom_score_adj` is not -1000.
+pub(crate) const INSPECT_LAUNCHER_OOM: i32 = 4;
+/// `init probe inspect`: `/proc/sys` is not a read-only mount.
+pub(crate) const INSPECT_PROC_SYS: i32 = 8;
+/// `init probe inspect`: `kernel.yama.ptrace_scope` is not 3.
+pub(crate) const INSPECT_PTRACE: i32 = 16;
+/// `init probe inspect`: no launcher was seen among PID 1's children, so
+/// the launcher checks saw nothing; `/proc` hides them from this service.
+pub(crate) const INSPECT_NO_LAUNCHERS: i32 = 32;
+/// `init probe inspect`: `/proc/self/mountinfo` or `/proc` could not be read.
+pub(crate) const INSPECT_UNREADABLE: i32 = 64;
+
+/// How long a zombie child of PID 1 may last: I2 says PID 1 reaps in the
+/// same loop iteration, so anything this old is a missed `SIGCHLD`.
+pub(crate) const ZOMBIE_MS: u64 = 100;
+
+pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
+     init probe creds <uid> <gid> | init probe inspect";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -79,6 +109,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         }
         [what] if what == "deaf" => Some(Probe::Deaf),
         [what] if what == "fs" => Some(Probe::Fs),
+        [what] if what == "inspect" => Some(Probe::Inspect),
         [what, uid, gid] if what == "creds" => Some(Probe::Creds {
             uid: id(uid)?,
             gid: id(gid)?,
@@ -128,6 +159,103 @@ pub(crate) fn status_problems(status: &str, uid: u32, gid: u32) -> i32 {
     code
 }
 
+/// One `/proc/<pid>/stat` line as its state letter and parent pid. The
+/// command name is in parentheses and may hold anything, so the fields are
+/// read after the last `)`.
+pub(crate) fn stat_state_ppid(stat: &str) -> Option<(char, u32)> {
+    let rest = stat.get(stat.rfind(')')?.checked_add(1)?..)?;
+    let mut f = rest.split_whitespace();
+    let state = f.next()?.chars().next()?;
+    Some((state, f.next()?.parse().ok()?))
+}
+
+/// What `/proc/self/mountinfo` says: the writable mounts outside `/proc`,
+/// `/sys` and `/dev`, sorted, and whether `/proc/sys` is mounted read-only.
+pub(crate) fn mounts(mountinfo: &str) -> (Vec<String>, bool) {
+    let mut writable = Vec::new();
+    let mut proc_sys_ro = false;
+    for line in mountinfo.lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        let (Some(point), Some(options)) = (f.get(4), f.get(5)) else {
+            continue;
+        };
+        let point = unescape(point);
+        let ro = options.split(',').any(|o| o == "ro");
+        if point == "/proc/sys" {
+            proc_sys_ro = ro;
+        }
+        let special = ["/proc", "/sys", "/dev"]
+            .iter()
+            .any(|d| point == *d || point.starts_with(&format!("{d}/")));
+        if !ro && !special && !writable.contains(&point) {
+            writable.push(point);
+        }
+    }
+    writable.sort();
+    (writable, proc_sys_ro)
+}
+
+/// mountinfo writes a space, tab, newline and backslash in a path as `\\ooo`.
+fn unescape(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.as_bytes().iter();
+    while let Some(&c) = bytes.next() {
+        let octal = bytes.as_slice().get(..3).and_then(|d| {
+            if !d.iter().all(|b| (b'0'..=b'7').contains(b)) {
+                return None;
+            }
+            u8::from_str_radix(std::str::from_utf8(d).ok()?, 8).ok()
+        });
+        match (c, octal) {
+            (b'\\', Some(v)) => {
+                out.push(v);
+                bytes.nth(2);
+            }
+            _ => out.push(c),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The pids that were zombies in samples at least [`ZOMBIE_MS`] apart.
+/// Each sample is a time in milliseconds and the zombie children of PID 1
+/// seen then.
+pub(crate) fn lingering(samples: &[(u64, Vec<u32>)]) -> Vec<u32> {
+    let mut seen: std::collections::BTreeMap<u32, (u64, u64)> = std::collections::BTreeMap::new();
+    for (t, pids) in samples {
+        for pid in pids {
+            let e = seen.entry(*pid).or_insert((*t, *t));
+            e.0 = e.0.min(*t);
+            e.1 = e.1.max(*t);
+        }
+    }
+    seen.into_iter()
+        .filter(|(_, (first, last))| last.saturating_sub(*first) >= ZOMBIE_MS)
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// A file a service could write though root owns it. The owner's own bit
+/// does not count: after the drop no process is uid 0. A sticky directory,
+/// as `/tmp`'s root is (mode 1777), does not count either: any uid may add
+/// an entry there, which is what it is for, but none can remove or rename
+/// another uid's, and nothing root-owned is left to rely on it.
+pub(crate) fn root_writable(uid: u32, mode: u32, symlink: bool, dir: bool) -> bool {
+    let sticky_dir = dir && mode & 0o1000 != 0;
+    uid == 0 && !symlink && !sticky_dir && mode & 0o022 != 0
+}
+
+/// Whether `/proc/<pid>/cgroup` puts the process in a service's `run/`
+/// leaf. The launchers clone their services with `CLONE_PARENT`, so a
+/// service's main process is a child of PID 1 too, at its own
+/// `oom_score_adj`; the launchers themselves stay in `launcher/`.
+pub(crate) fn in_run_leaf(cgroup: &str) -> bool {
+    cgroup
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .is_some_and(|path| path.trim_end().rsplit('/').next() == Some("run"))
+}
+
 /// Runs the probe and returns the exit status, or never returns for
 /// `deaf` unless blocking the signals fails (status 1).
 #[cfg(all(target_os = "linux", not(test)))]
@@ -150,6 +278,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         }
         Probe::Fs => fs(),
         Probe::Creds { uid, gid } => creds(uid, gid),
+        Probe::Inspect => inspect::run(),
     }
 }
 
@@ -257,5 +386,7 @@ fn fs() -> i32 {
     code
 }
 
+#[cfg(all(target_os = "linux", not(test)))]
+mod inspect;
 #[cfg(test)]
 mod tests;

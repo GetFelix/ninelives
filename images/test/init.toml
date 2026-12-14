@@ -2,8 +2,8 @@
 # only (docs/components/image.md, "Variants"). Each runs `init probe`, which
 # only the test image's init has (init/src/probe.rs), so the qemu tests can
 # watch the init restart a service and stop one at its deadline (#48,
-# init.md "Test plan") and check S3 and the no-root rule (#68) from inside
-# a service. Only [[service]]
+# init.md "Test plan"), check S3 and the no-root rule (#68) from inside
+# a service, and look at the whole machine from nl-inspect (#98). Only [[service]]
 # tables belong here: the image build refuses anything else. The seccomp
 # program allows every call; these services test the init and the mounts,
 # not a filter.
@@ -73,5 +73,27 @@ uid = 1904
 gid = 1904
 seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# The inspector (init.md, "Test plan"; #98): the one service in nl-inspect
+# (gid 902), the group /proc lets see every process, with no ambient
+# capabilities, as init check requires. It exits 0 when no root-owned file
+# on a writable mount outside /proc, /sys and /dev is writable by its group
+# or others, the sticky /tmp aside (I19), no child of PID 1 stays a zombie
+# for 100 ms (I2), every launcher's oom_score_adj is -1000, /proc/sys is
+# read-only and
+# ptrace_scope is 3 (init/src/probe.rs). It reads, and writes nothing.
+[[service]]
+name = "nl-inspect"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 120
+exec = ["/usr/lib/ninelives/init", "probe", "inspect"]
+uid = 1905
+gid = 902
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

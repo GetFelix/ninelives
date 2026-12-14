@@ -233,15 +233,13 @@ pub(crate) fn project_id(path: &str) -> u32 {
 
 /// Every directory step 5 makes or fixes, each parent before its children.
 /// The join is the config's `first_boot` service, `nl-join`; a config with
-/// none still gets the join's directories, owned by root, so the layout
-/// never depends on the config and nothing but root could write there.
+/// none still gets the join's directories, owned by root and with no group
+/// write bit, so the layout never depends on the config and nothing but root
+/// could write there.
 pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
     let init = (config.machine.init_uid, config.machine.init_gid);
-    let join = config
-        .services
-        .iter()
-        .find(|s| s.first_boot)
-        .map_or((0, 0), |s| (s.uid, s.gid));
+    let first_boot = config.services.iter().find(|s| s.first_boot);
+    let join = first_boot.map_or((0, 0), |s| (s.uid, s.gid));
     let dir = |path: &str, (uid, gid): (u32, u32), mode, quota| Dir {
         path: path.to_owned(),
         uid,
@@ -279,12 +277,14 @@ pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
     }
     // setgid again, so each service can read the credentials the join and
     // its renewal helper write for it; the helper runs at the service's
-    // uid, hence the group write bit.
+    // uid, hence the group write bit. Without a join nothing writes there,
+    // and a root-owned directory its group could write would break I19.
+    let credentials_mode = if first_boot.is_some() { 0o2770 } else { 0o2750 };
     for s in &config.services {
         dirs.push(dir(
             &format!("credentials/{}", s.name),
             (join.0, s.gid),
-            0o2770,
+            credentials_mode,
             SERVICE_CREDENTIALS_QUOTA,
         ));
     }

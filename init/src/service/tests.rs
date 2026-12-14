@@ -214,6 +214,11 @@ fn a_once_service_that_fails_is_retried_within_its_run_timeout() {
             Action::Report(Report::Exited(End::RunTimeout))
         ]
     );
+    // The timed-out process is reaped as well, with its own status.
+    assert_eq!(
+        s.handle(secs(62), Event::Exited(Exit::Signal(9))),
+        [Action::Report(Report::Exited(End::Exit(Exit::Signal(9))))]
+    );
     assert_eq!(
         s.handle(secs(62), Event::Emptied { random: MID }),
         [Action::Report(Report::Backoff(Duration::from_secs(2)))]
@@ -433,10 +438,80 @@ fn stop_sends_sigterm_then_kills_at_the_deadline() {
     );
     assert!(!s.is_down());
     assert_eq!(
+        s.handle(secs(130), Event::Exited(Exit::Signal(9))),
+        [Action::Report(Report::Exited(End::Exit(Exit::Signal(9))))]
+    );
+    assert_eq!(
         s.handle(secs(130), Event::Emptied { random: MID }),
         [Action::Report(Report::Stopped)]
     );
     assert!(s.is_down());
+}
+
+#[test]
+fn a_group_that_empties_before_the_killed_process_is_reaped_waits_for_its_exit() {
+    let mut s = running();
+    s.handle(secs(100), Event::Stop);
+    s.handle(secs(130), Event::Tick);
+    // `populated 0` first: the exit is still to be recorded.
+    assert!(
+        s.handle(secs(130), Event::Emptied { random: MID })
+            .is_empty()
+    );
+    assert!(!s.is_down());
+    assert_eq!(
+        s.handle(ms(130_002), Event::Exited(Exit::Signal(9))),
+        [
+            Action::Report(Report::Exited(End::Exit(Exit::Signal(9)))),
+            Action::Report(Report::Stopped)
+        ]
+    );
+    assert!(s.is_down());
+}
+
+#[test]
+fn a_restart_after_a_run_timeout_waits_for_the_exit_too() {
+    let mut s = Service::new(Kind::Once, 5, Some(60));
+    s.start(T0);
+    s.handle(T0, Event::Ready);
+    s.handle(secs(60), Event::Tick);
+    assert!(
+        s.handle(secs(60), Event::Emptied { random: MID })
+            .is_empty()
+    );
+    assert_eq!(
+        s.handle(secs(60), Event::Exited(Exit::Signal(9))),
+        [
+            Action::Report(Report::Exited(End::Exit(Exit::Signal(9)))),
+            Action::Report(Report::Backoff(Duration::from_secs(1)))
+        ]
+    );
+}
+
+#[test]
+fn an_exit_that_never_comes_after_the_group_emptied_holds_nothing_up() {
+    let mut s = running();
+    s.handle(secs(100), Event::Kill);
+    s.handle(secs(100), Event::Emptied { random: MID });
+    assert_eq!(s.next_deadline(), Some(secs(105)));
+    assert!(s.handle(ms(104_999), Event::Tick).is_empty());
+    // The group is empty, so nothing is stuck: the stop just goes on.
+    assert_eq!(
+        s.handle(secs(105), Event::Tick),
+        [Action::Report(Report::Stopped)]
+    );
+    assert!(s.is_down());
+}
+
+#[test]
+fn a_killed_start_has_no_exit_to_wait_for() {
+    let mut s = long(5);
+    s.start(T0);
+    s.handle(secs(1), Event::Kill);
+    assert_eq!(
+        s.handle(secs(1), Event::Emptied { random: MID }),
+        [Action::Report(Report::Stopped)]
+    );
 }
 
 #[test]
@@ -535,6 +610,7 @@ fn a_kill_at_a_latest_time_skips_the_deadline() {
         s.handle(secs(110), Event::Kill),
         [Action::Kill, Action::Report(Report::KilledAtDeadline)]
     );
+    s.handle(secs(110), Event::Exited(Exit::Signal(9)));
     assert_eq!(
         s.handle(secs(110), Event::Emptied { random: MID }),
         [Action::Report(Report::Stopped)]

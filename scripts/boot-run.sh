@@ -11,6 +11,7 @@
 #   boot-run.sh all --work DIR --image FILE.raw --out DIR
 #   boot-run.sh services --work DIR --image FILE.raw --out DIR
 #   boot-run.sh shell --work DIR --image FILE.raw --out DIR
+#   boot-run.sh console --work DIR --image FILE.raw --out DIR
 #
 # prepare needs the network. run writes serial-<case>.log and boot-<case>.txt
 # into --out and exits non-zero
@@ -21,7 +22,10 @@
 # (images/test/): prepare, then one power-down boot that watches its probe
 # services (boot_image.py --services). shell is for the development image
 # (images/development/): prepare, then one boot that powers off from its
-# shell through the init's request FIFO (boot_image.py --shell).
+# shell through the init's request FIFO (boot_image.py --shell). console
+# boots an image with its serial console on this terminal, for a person to
+# use the development image's shell (boot_image.py --console), and checks
+# nothing; the console is also kept as serial-console.log in --out.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -45,7 +49,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell --work DIR ..." >&2; exit 2; }
+[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell|console --work DIR ..." >&2; exit 2; }
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 store=$work/store
@@ -171,5 +175,16 @@ case $cmd in
     prepare
     run_case shell shell
     ;;
-  *) echo "usage: boot-run.sh prepare|run|all|services|shell --work DIR ..." >&2; exit 2 ;;
+  console)
+    [[ -f $image && -n $out ]] || { echo "console needs --image and --out" >&2; exit 2; }
+    prepare
+    mkdir -p "$out"
+    trap 'chmod -R a+rX "$out"' EXIT
+    # No tee: qemu needs the terminal itself.
+    python3 -I "$repo/scripts/boot_image.py" --image "$image" \
+      --arch "$NL_ARCH" --qemu "$(boot_pin qemu)" \
+      --ovmf-code "$(boot_pin firmware_code)" --ovmf-vars "$(boot_pin firmware_vars)" \
+      --log "$out/serial-console.log" --console
+    ;;
+  *) echo "usage: boot-run.sh prepare|run|all|services|shell|console --work DIR ..." >&2; exit 2 ;;
 esac

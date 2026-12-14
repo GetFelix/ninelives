@@ -2,13 +2,15 @@
 # Boot a built qemu image on a Linux host, the way CI's boot job does:
 # the clean boot, then one byte flipped in the root and one in the hash tree.
 #
-#   NL_ARCH=x86_64|aarch64 tools/boot.sh --image FILE.raw --out DIR [--services | --shell]
+#   NL_ARCH=x86_64|aarch64 tools/boot.sh --image FILE.raw --out DIR [--services | --shell | --console]
 #
 # FILE.raw is the image job's output. With --services, FILE.raw is the test
 # image (NL_VARIANT=test) and the one boot is the test image's: its probe
 # services, then the power button (scripts/boot_image.py --services). With
 # --shell, FILE.raw is the development image (NL_VARIANT=development) and the
-# one boot powers off from its shell (scripts/boot_image.py --shell). DIR gets one serial log per boot. Needs
+# one boot powers off from its shell (scripts/boot_image.py --shell). With
+# --console, the image boots with its serial console on this terminal and
+# nothing is checked: on the development image, that is its shell. DIR gets one serial log per boot. Needs
 # docker or podman and network: python3 and gpgv come from the lock's bootstrap
 # set (scripts/bootstrap.sh), qemu and the UEFI firmware from its boot set,
 # inside the pinned container (images/tools.toml), not from this host. KVM is used if /dev/kvm exists, otherwise qemu emulates and
@@ -23,13 +25,19 @@ while [[ $# -gt 0 ]]; do
     --out) mkdir -p "$2"; out=$(cd "$2" && pwd); shift 2 ;;
     --services) cmd=services; shift ;;
     --shell) cmd=shell; shift ;;
+    --console) cmd=console; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -f $image && -n $out ]] || { echo "usage: tools/boot.sh --image FILE.raw --out DIR [--services | --shell]" >&2; exit 2; }
+[[ -f $image && -n $out ]] || { echo "usage: tools/boot.sh --image FILE.raw --out DIR [--services | --shell | --console]" >&2; exit 2; }
 container=$(sed -n 's/^image = "\(.*\)"/\1/p' "$repo/images/tools.toml")
-devices=()
-[[ -e /dev/kvm ]] && devices=(--device /dev/kvm)
-exec "$engine" run --rm "${devices[@]}" -e NL_ARCH="${NL_ARCH:-x86_64}" \
+opts=()
+[[ -e /dev/kvm ]] && opts=(--device /dev/kvm)
+# The console boot needs this terminal inside the container.
+if [[ $cmd == console ]]; then
+  [[ -t 0 && -t 1 ]] || { echo "--console needs a terminal" >&2; exit 2; }
+  opts+=(-it)
+fi
+exec "$engine" run --rm "${opts[@]}" -e NL_ARCH="${NL_ARCH:-x86_64}" \
   -v "$repo":/src:ro -v "$image":/in/image.raw:ro -v "$out":/out \
   "$container" /src/scripts/boot-run.sh "$cmd" --work /tmp/work --image /in/image.raw --out /out

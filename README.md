@@ -131,6 +131,12 @@ accelerator is `kvm` or `tcg` (there is no macOS hypervisor option), so on a
 Mac a boot is emulated (`tcg`) and slow, but it works: the x86_64 image boots
 to `"machine":"up"` under qemu on an Apple silicon Mac.
 
+To use a machine rather than test it, boot the development image (CI's
+`image-development` and `image-development-aarch64` artifacts) with
+`tools/boot.sh --console --image FILE.raw --out DIR`: its serial console is
+your terminal, with an unprivileged shell on it, and
+`printf p > /run/ninelives/init/request` powers it off (`printf r` reboots).
+
 How work moves from decision to design to code, and the standards code is
 held to, are in [CONTRIBUTING.md](CONTRIBUTING.md).
 

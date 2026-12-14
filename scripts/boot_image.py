@@ -2,7 +2,7 @@
 """Boot a built image in qemu with UEFI and read the verdict off the serial console.
 
   boot_image.py --image X.raw --ovmf-code F --ovmf-vars F --log serial.log
-                [--corrupt root|hash | --powerdown | --services | --shell | --splash OUT.png]
+                [--corrupt root|hash | --powerdown | --services | --shell | --console | --splash OUT.png]
                 [--accel auto|kvm|tcg]
                 [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
@@ -29,7 +29,9 @@ the no-root rule after its own execve (#68). With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
-#98). With --splash (x86_64) the machine gets a VGA display, still with
+#98). With --console the image boots with its serial console on this
+terminal, for a person to use the development image's shell; nothing is
+checked, and the run ends when the machine powers off or qemu is killed. With --splash (x86_64) the machine gets a VGA display, still with
 -display none; after the ready line a QMP screendump is written to OUT.png and
 must be boot/splash.bmp, centred, on black, pixel for pixel (docs/components/
 image.md, "Boot test"). Every boot that reaches the init must also show the
@@ -490,7 +492,7 @@ def pick_accel(requested: str, kvm_ok: bool) -> str:
 
 def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path, vars_: pathlib.Path,
                  log: pathlib.Path, snapshot: bool, arch: str = "x86_64", qmp: pathlib.Path | None = None,
-                 display: bool = False, serial: pathlib.Path | None = None) -> list[str]:
+                 display: bool = False, serial: pathlib.Path | None = None, stdio: bool = False) -> list[str]:
     machine, cpu_kvm, cpu_tcg = MACHINES[arch]
     # QMP only for the power-down and splash cases, on a socket in the run's own directory.
     control = ["-qmp", f"unix:{qmp},server=on,wait=off"] if qmp else []
@@ -503,8 +505,12 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
     video = ["-device", "VGA,romfile="] if display else []
     # With `serial`, the console is also a socket the test can type into;
     # the log still gets everything the guest writes.
+    # With `stdio`, it is this terminal, and Ctrl-C goes to the guest, not to qemu.
+    if serial and stdio:
+        raise ValueError("the console is a socket or this terminal, not both")
     console = (["-chardev", f"socket,id=ser0,path={serial},server=on,wait=off,logfile={log}", "-serial", "chardev:ser0"]
-               if serial else ["-serial", f"file:{log}"])
+               if serial else ["-chardev", f"stdio,id=ser0,signal=off,logfile={log}", "-serial", "chardev:ser0"]
+               if stdio else ["-serial", f"file:{log}"])
     return [
         qemu, "-machine", f"{machine},accel={accel}", "-cpu", cpu_kvm if accel == "kvm" else cpu_tcg,
         "-smp", "2", "-m", "1024", "-nodefaults", "-display", "none", "-monitor", "none",
@@ -747,6 +753,21 @@ def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float
         time.sleep(0.5)
 
 
+def console(args: argparse.Namespace, accel: str) -> int:
+    """Boot with the serial console on this terminal; qemu's exit status."""
+    if not sys.stdin.isatty():
+        raise SystemExit("--console needs a terminal (docker run -it)")
+    with tempfile.TemporaryDirectory() as d:
+        vars_copy = pathlib.Path(d) / "vars.fd"
+        shutil.copyfile(args.ovmf_vars, vars_copy)
+        cmd = qemu_command(args.qemu or QEMU[args.arch], accel, args.image, args.ovmf_code, vars_copy, args.log,
+                           snapshot=True, arch=args.arch, stdio=True)
+        print("+", " ".join(cmd), flush=True)
+        print("The serial console follows. In the development image, `printf p > /run/ninelives/init/request` "
+              "powers the machine off.", flush=True)
+        return subprocess.run(cmd).returncode
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--image", type=pathlib.Path, required=True)
@@ -760,6 +781,8 @@ def main() -> int:
                       help="the test image: watch its probe services, press the power button, expect a forced power-off")
     mode.add_argument("--shell", action="store_true",
                       help="the development image: at its shell's prompt, ask the init for a power-off through the request FIFO")
+    mode.add_argument("--console", action="store_true",
+                      help="boot with the serial console on this terminal, to use the development image's shell; checks nothing")
     mode.add_argument("--splash", type=pathlib.Path, metavar="OUT.png",
                       help="x86_64: boot with a display, then screendump it to OUT.png and compare it with boot/splash.bmp")
     ap.add_argument("--accel", choices=["auto", "kvm", "tcg"], default="auto")
@@ -777,6 +800,8 @@ def main() -> int:
         raise SystemExit("--splash is x86_64 only: aarch64's virt machine has no VGA")
     args.log.parent.mkdir(parents=True, exist_ok=True)
     args.log.write_bytes(b"")
+    if args.console:
+        return console(args, accel)
     with tempfile.TemporaryDirectory() as d:
         work = pathlib.Path(d)
         vars_copy = work / "vars.fd"

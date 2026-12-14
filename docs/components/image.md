@@ -155,6 +155,16 @@ otherwise (900 s). The `.raw` is the virtio disk.
   kernel release and the architecture booted, so a banner that could not read
   `os-release` fails ([init design](init.md#console-banner)). The job's limit
   is 80 minutes for the five boots.
+- **Shell** (development image). `boot-development` and
+  `boot-development-aarch64` boot the development image with the serial
+  console on a socket as well as the log. Once the shell's prompt
+  (`nl-shell$ `) is on the console, the test types
+  `printf p > /run/ninelives/init/request` at it. The init must record a stop
+  from `"step":"request fifo"` with `poweroff`, reach its final `reboot`
+  record with `poweroff`, and qemu must exit within 90 s.
+
+`tools/boot.sh --console` boots an image with its serial console on the
+terminal and checks nothing; on the development image that is its shell.
 
 The serial logs and the verdicts are uploaded as `boot-serial-logs` on every
 outcome. The job's Summary step also prints, in the job log and the run

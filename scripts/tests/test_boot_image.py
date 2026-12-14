@@ -337,6 +337,27 @@ class ShellVerdicts(unittest.TestCase):
         log = SHELL_LOG.replace(ASKED, rec("stopping", step="request fifo", result="lost", error=5) + "\n" + ASKED)
         self.assertTrue(any("init state" in e for e in bi.verdict(log, "shell")))
 
+    def test_the_console_on_this_terminal_keeps_ctrl_c_for_the_guest(self):
+        args = ("qemu", "tcg", pathlib.Path("i.raw"), pathlib.Path("c"), pathlib.Path("v"), pathlib.Path("/w/s.log"), True)
+        cmd = bi.qemu_command(*args, stdio=True)
+        self.assertEqual(cmd[cmd.index("-chardev") + 1], "stdio,id=ser0,signal=off,logfile=/w/s.log")
+        self.assertEqual(cmd[cmd.index("-serial") + 1], "chardev:ser0")
+        with self.assertRaises(ValueError):
+            bi.qemu_command(*args, stdio=True, serial=pathlib.Path("/w/serial.sock"))
+
+    def test_the_console_mode_needs_a_terminal(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            for n in ("i.raw", "c.fd", "v.fd"):
+                (d / n).write_bytes(b"x")
+            argv = ["boot_image.py", "--image", str(d / "i.raw"), "--ovmf-code", str(d / "c.fd"), "--ovmf-vars", str(d / "v.fd"),
+                    "--log", str(d / "s.log"), "--accel", "tcg", "--console"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(sys.stdin, "isatty", return_value=False), \
+                    mock.patch.object(bi.subprocess, "run") as run, self.assertRaises(SystemExit) as e:
+                bi.main()
+            run.assert_not_called()
+            self.assertIn("needs a terminal", str(e.exception))
+
     def test_the_serial_socket_is_only_on_the_shell_command(self):
         args = ("qemu", "tcg", pathlib.Path("i.raw"), pathlib.Path("c"), pathlib.Path("v"), pathlib.Path("/w/s.log"), True)
         self.assertNotIn("-chardev", bi.qemu_command(*args))

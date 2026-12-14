@@ -289,10 +289,23 @@ def check_origins(entries, origins: dict):
     return out
 
 
+# Strings in every libfaketime build: its soname, and the name of a setting
+# it reads from the environment. Either in an ELF file means a copy, renamed
+# or not (#113).
+FAKETIME_MARKS = (b"libfaketime.so", b"FAKETIME_NO_CACHE")
+
+
 def check_faketime(entries):
-    """The rebuild's clock library is a build tool, not part of the root."""
-    return [f"faketime: {e.path} is in the sealed root" for e in entries
-            if posixpath.basename(e.path).startswith("libfaketime") or "ninelives-faketime" in e.path]
+    """The rebuild's clock library is a build tool, not part of the root:
+    not by its name or directory, and not as an ELF file that carries its
+    soname or settings under another name."""
+    out = []
+    for e in entries:
+        if posixpath.basename(e.path).startswith("libfaketime") or "ninelives-faketime" in e.path:
+            out.append(f"faketime: {e.path} is in the sealed root")
+        elif e.kind == "file" and e.content()[:4] == b"\x7fELF" and any(m in e.content() for m in FAKETIME_MARKS):
+            out.append(f"faketime: {e.path} is libfaketime under another name")
+    return out
 
 
 # A kernel module by name, compressed or not, and the directories kmod and the

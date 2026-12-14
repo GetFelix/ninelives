@@ -30,7 +30,23 @@ confidence-threshold = 0.93
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+# felixd-runtime names felixd-core by path inside felixd's own workspace;
+# neither is published.
+allow-wildcard-paths = true
+# Older copies that felixd's dependencies pull in beside newer ones. Each is a
+# build of a crate fx already trusts, not new code to review.
+skip = [
+    # sha2, under felixd-core, beside quinn's rand at 0.3.
+    { crate = "cpufeatures@0.2.17", reason = "sha2 0.10 under felixd-core" },
+    # gimli under cranelift, beside cranelift's own 0.17.
+    { crate = "hashbrown@0.16.1", reason = "gimli under wasmtime's cranelift" },
+    # wasmtime 50 reads components with 0.261; felixd-core reads custom
+    # sections with 0.262.
+    { crate = "wasmparser@0.261.0", reason = "wasmtime 50's own wasmparser" },
+]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# felixd-core and felixd-runtime, which are not published to crates.io.
+allow-git = ["https://github.com/GetFelix/felixd"]

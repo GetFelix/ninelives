@@ -1,4 +1,5 @@
-//! Printing a walk, as text for people or JSON for programs.
+//! Printing a walk or a rebuilt state, as text for people or JSON for
+//! programs.
 //!
 //! Every byte that came from the log is escaped (I2): records are written by
 //! workloads that may be hostile, and a record must not drive the reader's
@@ -8,6 +9,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
+use crate::at::Replayed;
 use crate::walk::{Bytes, Claim, End, Hop, Meta, SpecFrom, Step, StepResult, Via, Walk, What};
 
 /// Payload bytes shown in text. JSON shows all the walk kept.
@@ -322,6 +324,79 @@ fn step_json(step: &Step) -> Value {
     })
 }
 
+/// State bytes shown, in text and JSON.
+pub(crate) const STATE_BYTES: usize = 1 << 20;
+
+/// The state, escaped and cut to [`STATE_BYTES`], and how many bytes more.
+fn state_shown(state: &str) -> (String, usize) {
+    let bytes = state.as_bytes();
+    let shown = bytes
+        .get(..STATE_BYTES.min(bytes.len()))
+        .unwrap_or_default();
+    (escape(shown), bytes.len().saturating_sub(shown.len()))
+}
+
+/// A rebuilt state as text.
+pub(crate) fn at_text(r: &Replayed) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "workload {}", r.id);
+    let last = r.end.checked_sub(1).map_or_else(
+        || "before any input".to_owned(),
+        |o| format!("after input {o}"),
+    );
+    let when = r
+        .last_time
+        .map_or_else(String::new, |t| format!(", appended {}", time(t)));
+    let _ = writeln!(out, "state {last} of {}{when}", r.feed);
+    let _ = writeln!(out, "from {}, {} inputs run", r.start, r.steps);
+    for (from, module) in &r.modules {
+        let _ = writeln!(
+            out,
+            "module {} from input {from}",
+            escape(module.as_bytes())
+        );
+    }
+    let (state, more) = state_shown(&r.state);
+    if more == 0 {
+        let _ = writeln!(out, "state:\n{state}");
+    } else {
+        let _ = writeln!(
+            out,
+            "state, first {STATE_BYTES} bytes of {}:\n{state}",
+            r.state.len()
+        );
+    }
+    out
+}
+
+/// A rebuilt state as one JSON object.
+pub(crate) fn at_json(r: &Replayed) -> String {
+    let (state, more) = state_shown(&r.state);
+    let modules: Vec<Value> = r
+        .modules
+        .iter()
+        .map(|(from, module)| json!({ "from": from, "module": escape(module.as_bytes()) }))
+        .collect();
+    json!({
+        "workload": r.id,
+        "feed": r.feed,
+        "end": r.end,
+        "last_appended": r.last_time.map(time),
+        "start": r.start.to_string(),
+        "snapshot_of": r.start.snapshot().map(|h| h.input_offset),
+        "inputs_run": r.steps,
+        "modules": modules,
+        "state": { "shown": state, "len": r.state.len(), "cut": more > 0 },
+        "complete": true,
+    })
+    .to_string()
+}
+
+/// Why `fx at` stopped, as one JSON object.
+pub(crate) fn at_stopped_json(why: &str) -> String {
+    json!({ "stopped": escape(why.as_bytes()), "complete": false }).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,5 +463,43 @@ mod tests {
         assert_eq!(time(1_700_000_000_000_000), "2023-11-14T22:13:20.000000Z");
         assert_eq!(time(951_782_400_000_001), "2000-02-29T00:00:00.000001Z");
         assert!(time(u64::MAX).starts_with("586524-"));
+    }
+
+    #[test]
+    fn i2_a_workloads_state_is_escaped_and_cut() {
+        use felixd_core::replay::{Initial, Start};
+        let replayed = |state: String| Replayed {
+            id: "stats".into(),
+            feed: "in".into(),
+            end: 42,
+            last_time: Some(1_792_850_520_000_000),
+            start: Start::Initial(Initial::NoSnapshot),
+            steps: 42,
+            modules: vec![(0, "ab".repeat(32))],
+            state,
+        };
+        let hostile = replayed("\u{1b}]52;c;x\u{7}\u{1b}[2Jok\u{202e}".into());
+        let text = at_text(&hostile);
+        assert!(
+            text.bytes()
+                .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b)),
+            "{text}"
+        );
+        assert!(text.contains("state after input 41 of in, appended 2026-10-24T14:02:00.000000Z"));
+        assert!(text.contains("from the initial state, 42 inputs run"));
+        let json: Value = serde_json::from_str(&at_json(&hostile)).unwrap();
+        assert!(json["state"]["shown"].as_str().unwrap().is_ascii());
+        assert_eq!(json["complete"], true);
+        assert_eq!(json["snapshot_of"], Value::Null);
+
+        let large = replayed("x".repeat(STATE_BYTES + 10));
+        assert!(at_text(&large).contains(&format!("first {STATE_BYTES} bytes of")));
+        let json: Value = serde_json::from_str(&at_json(&large)).unwrap();
+        assert_eq!(json["state"]["cut"], true);
+        assert_eq!(json["state"]["shown"].as_str().unwrap().len(), STATE_BYTES);
+
+        let stopped: Value = serde_json::from_str(&at_stopped_json("no \u{1b}[31m")).unwrap();
+        assert_eq!(stopped["complete"], false);
+        assert!(stopped["stopped"].as_str().unwrap().is_ascii());
     }
 }

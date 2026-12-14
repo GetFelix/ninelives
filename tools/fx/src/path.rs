@@ -7,6 +7,8 @@
 
 use std::fmt;
 
+use crate::at::Target;
+
 /// The longest stream name fx accepts, as Felix's own limit.
 const MAX_STREAM_LEN: usize = 255;
 
@@ -98,6 +100,146 @@ pub(crate) fn parse_at(text: &str) -> Result<At, BadPath> {
     })
 }
 
+/// Parses the workload path `fx at` takes, `/proc/<id>`, to the id.
+pub(crate) fn parse_workload(path: &str) -> Result<String, BadPath> {
+    let Some(id) = path.strip_prefix("/proc/") else {
+        return Err(BadPath(
+            "fx at rebuilds a workload's state, so give /proc/<id>",
+        ));
+    };
+    if !valid_id(id) {
+        return Err(BadPath(
+            "a workload id is 1 to 64 characters of a-z, 0-9 and '-'",
+        ));
+    }
+    Ok(id.to_owned())
+}
+
+/// Parses where `fx at` stops: a decimal input offset, or an RFC 3339 time
+/// such as `2026-10-24T14:02:00Z` or `2026-10-24T07:02:00.5-07:00`.
+pub(crate) fn parse_position(text: &str) -> Result<Target, BadPath> {
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return text
+            .parse::<u64>()
+            .map(Target::Offset)
+            .map_err(|_| BadPath("the offset is too large"));
+    }
+    rfc3339_micros(text).map(Target::Time).ok_or(BadPath(
+        "give an input offset, such as 41, or a time in RFC 3339, such as 2026-10-24T14:02:00Z",
+    ))
+}
+
+/// Microseconds since the Unix epoch for an RFC 3339 time, if `text` is one
+/// at or after 1970. Fractions below a microsecond are dropped. Index sums
+/// stay below the text's length plus 10; values are checked where they grow.
+#[allow(clippy::arithmetic_side_effects)]
+fn rfc3339_micros(text: &str) -> Option<u64> {
+    let b = text.as_bytes();
+    let num = |from: usize, len: usize| -> Option<u64> {
+        let digits = b.get(from..from.checked_add(len)?)?;
+        if !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(digits).ok()?.parse().ok()
+    };
+    let sep = |at: usize, c: u8| b.get(at) == Some(&c);
+    if !(sep(4, b'-') && sep(7, b'-') && sep(10, b'T') && sep(13, b':') && sep(16, b':')) {
+        return None;
+    }
+    let (year, month, day) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (hour, minute, second) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let mut at = 19;
+    let mut micros = 0u64;
+    if sep(at, b'.') {
+        let digits = b
+            .get(at.checked_add(1)?..)?
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        if digits == 0 || digits > 9 {
+            return None;
+        }
+        for i in 0..6 {
+            let digit = if i < digits { num(at + 1 + i, 1)? } else { 0 };
+            micros = micros.checked_mul(10)?.checked_add(digit)?;
+        }
+        at = at.checked_add(1)?.checked_add(digits)?;
+    }
+    let offset_secs: i64 = match b.get(at..)? {
+        b"Z" => 0,
+        [sign @ (b'+' | b'-'), ..] if b.len() == at + 6 && sep(at + 3, b':') => {
+            let (h, m) = (num(at + 1, 2)?, num(at + 4, 2)?);
+            if h > 23 || m > 59 {
+                return None;
+            }
+            let secs = i64::try_from(h.checked_mul(3600)?.checked_add(m.checked_mul(60)?)?).ok()?;
+            if *sign == b'+' {
+                secs
+            } else {
+                secs.checked_neg()?
+            }
+        }
+        _ => return None,
+    };
+    let days = days_from_civil(year, month, day)?;
+    let local = days
+        .checked_mul(86_400)?
+        .checked_add(hour.checked_mul(3600)?)?
+        .checked_add(minute.checked_mul(60)?)?
+        .checked_add(second)?;
+    let utc = i64::try_from(local).ok()?.checked_sub(offset_secs)?;
+    u64::try_from(utc)
+        .ok()?
+        .checked_mul(1_000_000)?
+        .checked_add(micros)
+}
+
+fn days_in(year: u64, month: u64) -> u64 {
+    match month {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days from 1970-01-01 to a date on or after it (Hinnant's algorithm), for
+/// a month of 1 to 12.
+#[allow(clippy::arithmetic_side_effects)]
+fn days_from_civil(year: u64, month: u64, day: u64) -> Option<u64> {
+    let y = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
+    let era = y / 400;
+    let yoe = y.checked_sub(era.checked_mul(400)?)?;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153u64.checked_mul(mp)?.checked_add(2)? / 5)
+        .checked_add(day)?
+        .checked_sub(1)?;
+    let doe = yoe
+        .checked_mul(365)?
+        .checked_add(yoe / 4)?
+        .checked_sub(yoe / 100)?
+        .checked_add(doy)?;
+    era.checked_mul(146_097)?
+        .checked_add(doe)?
+        .checked_sub(719_468)
+}
+
 /// Parses a path to the one stream it names.
 pub(crate) fn parse_path(path: &str) -> Result<StreamRef, BadPath> {
     if let Some(id) = path.strip_prefix("/proc/") {
@@ -181,6 +323,7 @@ pub(crate) fn output_of(stream: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::at::Target;
 
     #[test]
     fn i8_proc_maps_to_the_output_stream_felixd_names() {
@@ -248,5 +391,67 @@ mod tests {
         assert_eq!(output_of("wl..out"), None);
         assert_eq!(output_of("wl.stats.merge"), None);
         assert_eq!(StreamRef::named("sys.wl.x.out").output_of(), None);
+    }
+
+    #[test]
+    fn fx_at_takes_a_workload_and_an_offset_or_time() {
+        assert_eq!(parse_workload("/proc/stats").unwrap(), "stats");
+        for bad in ["/stream/in", "/proc/", "/proc/Stats", "/proc/a@1", "stats"] {
+            assert!(parse_workload(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_position("41").unwrap(), Target::Offset(41));
+        assert_eq!(parse_position("0").unwrap(), Target::Offset(0));
+        assert!(parse_position("18446744073709551616").is_err());
+        let secs = |s: u64| Target::Time(s * 1_000_000);
+        assert_eq!(parse_position("1970-01-01T00:00:00Z").unwrap(), secs(0));
+        assert_eq!(
+            parse_position("2026-10-24T14:02:00Z").unwrap(),
+            secs(1_792_850_520)
+        );
+        assert_eq!(
+            parse_position("2026-10-24T07:02:00-07:00").unwrap(),
+            secs(1_792_850_520)
+        );
+        assert_eq!(
+            parse_position("2026-10-24T15:32:00+01:30").unwrap(),
+            secs(1_792_850_520)
+        );
+        assert_eq!(
+            parse_position("2024-02-29T23:59:59Z").unwrap(),
+            secs(1_709_251_199)
+        );
+        assert_eq!(
+            parse_position("9999-12-31T23:59:59Z").unwrap(),
+            secs(253_402_300_799)
+        );
+        assert_eq!(
+            parse_position("1970-01-01T00:00:00.5Z").unwrap(),
+            Target::Time(500_000)
+        );
+        // Below a microsecond is dropped.
+        assert_eq!(
+            parse_position("1970-01-01T00:00:01.123456789Z").unwrap(),
+            Target::Time(1_123_456)
+        );
+        for bad in [
+            "",
+            "41x",
+            "-1",
+            "2026-10-24 14:02:00Z",
+            "2026-10-24T14:02:00",
+            "2026-10-24T14:02Z",
+            "2026-10-24T24:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "1969-12-31T23:59:59Z",
+            "1970-01-01T00:00:00+00:01",
+            "2026-10-24T14:02:00+0700",
+            "2026-10-24T14:02:00.Z",
+            "2026-10-24T14:02:00.1234567890Z",
+            "2026-10-24T14:02:00Zjunk",
+            "２026-10-24T14:02:00Z",
+        ] {
+            assert!(parse_position(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -71,6 +71,18 @@ pub(crate) trait Log {
 
     /// A value from a cache in the workload namespace.
     async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError>;
+
+    /// The offset the stream's next record will have, asked with a read past
+    /// its end, never with a write.
+    async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError>;
+
+    /// The first offset on the stream appended at or after `micros`, in
+    /// microseconds since the Unix epoch, or `None` when none is that recent.
+    async fn offset_for_time(
+        &self,
+        stream: &StreamRef,
+        micros: u64,
+    ) -> Result<Option<u64>, ReadError>;
 }
 
 /// Bytes from the log, cut to [`KEEP_BYTES`], with their full length.
@@ -612,6 +624,8 @@ pub(crate) mod tests {
         pub(crate) streams: HashMap<String, Vec<Rec>>,
         pub(crate) floors: HashMap<String, u64>,
         pub(crate) cache: HashMap<String, Vec<u8>>,
+        /// Other caches than `workloads`, by cache and key.
+        pub(crate) caches: HashMap<(String, String), Vec<u8>>,
         pub(crate) reads: std::cell::Cell<u64>,
     }
 
@@ -658,8 +672,31 @@ pub(crate) mod tests {
         }
 
         async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
-            assert_eq!(cache, "workloads");
-            Ok(self.cache.get(key).cloned())
+            if cache == "workloads" {
+                return Ok(self.cache.get(key).cloned());
+            }
+            Ok(self
+                .caches
+                .get(&(cache.to_owned(), key.to_owned()))
+                .cloned())
+        }
+
+        async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
+            let records = self.streams.get(&stream.name).ok_or(ReadError::NoStream)?;
+            Ok(records.iter().map(|r| r.offset + 1).max().unwrap_or(0))
+        }
+
+        async fn offset_for_time(
+            &self,
+            stream: &StreamRef,
+            micros: u64,
+        ) -> Result<Option<u64>, ReadError> {
+            let records = self.streams.get(&stream.name).ok_or(ReadError::NoStream)?;
+            Ok(records
+                .iter()
+                .filter(|r| r.timestamp_micros >= micros)
+                .map(|r| r.offset)
+                .min())
         }
     }
 

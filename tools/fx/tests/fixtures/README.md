@@ -23,3 +23,24 @@ been yanked, so it builds only from its own lockfile.
 After a bump, rename the file for the new version, check felixd's
 `docs/records.md` for format changes, update `src/records.rs` and its
 `FELIXD`, and keep the old file only if fx still reads that version's records.
+
+## Components
+
+`components/` holds the components `fx at` is tested with (`src/at/tests.rs`),
+built from felixd's own example workloads by felixd-testkit: `counter`,
+`counter` with its `changed` feature (an upgrade that counts by two from ten
+on), and `window`. `components/SHA256SUMS` lists them. They run only in
+tests, under felixd-runtime's sandbox.
+
+`fx_components.rs` is the program that built them, as a felixd-runtime
+example, since felixd-testkit is its dev-dependency. It needs the
+`wasm32-unknown-unknown` target:
+
+```sh
+cd felixd                       # at the release fx links
+rustup target add wasm32-unknown-unknown
+cp ../ninelives/tools/fx/tests/fixtures/fx_components.rs crates/runtime/examples/
+cargo run --locked -q -p felixd-runtime --example fx_components -- \
+  ../ninelives/tools/fx/tests/fixtures/components
+cd ../ninelives/tools/fx/tests/fixtures/components && sha256sum *.wasm > SHA256SUMS
+```

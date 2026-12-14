@@ -1,12 +1,13 @@
 # fx
 
-The `fx` command: asks a NineLives cluster's log why a record exists. It is a
+The `fx` command: asks a NineLives cluster's log why a record exists, and
+what a workload's state was after an input. It is a
 client a person runs on their own computer, with their own Felix credentials
 ([decision 0011](../../docs/decisions/0011-fx-is-a-client.md)); it is never
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
-This is the first slice: `fx why`. `fx at` and `fx run` are not built.
+`fx why` and `fx at` are built. `fx run` is not.
 
 ## What it does
 
@@ -22,6 +23,19 @@ consumed, and on upstream through each workload until a record no workload
 wrote. Each record is shown with its append time and the publisher Felix
 recorded. `--json` prints the same as one JSON object.
 
+```sh
+fx at 41 /proc/stats inspect
+fx at 2026-10-24T14:02:00Z /proc/stats inspect
+```
+
+rebuilds workload `stats`'s state after input 41, or after every input
+appended before that time, the way `felixd replay --to` does: from the
+nearest snapshot Felix holds (or the initial state with `--from-start`), it
+runs the workload's module, with any upgrades, over the recorded inputs on
+this computer and prints what the workload's `inspect` returns. The replay
+is felixd's own code: fx links felixd-core and felixd-runtime. `--max-inputs`
+caps the inputs it will run (1,000,000 unless set).
+
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
 defaults that reach a network: the brokers, server name, tenant, token file
@@ -29,8 +43,9 @@ and CA file are required.
 
 ## What it promises
 
-- It never writes to Felix (I1): `src/felix.rs` calls only `read` and
-  `cache_get`, and a test fails if it names anything else.
+- It never writes to Felix (I1): `src/felix.rs` calls only `read`,
+  `cache_get` and `offset_for_time`, and a test fails if it names anything
+  else. A stream's tail is read by asking for a record past its end.
 - Everything printed from the log is escaped to printable ASCII (I2).
 - A walk is bounded: 64 hops, 65,536 records searched for a claim, no
   record visited twice (I3).
@@ -42,9 +57,16 @@ and CA file are required.
   ([tests/fixtures](tests/fixtures/)), and a test fails if
   `images/components.toml` pins another felixd (I9).
 
+- `fx at` gives the state `felixd replay --to` gives (I10), tested on
+  components built from felixd's example workloads
+  ([tests/fixtures/components](tests/fixtures/components/)).
+- `fx at` runs a module only after checking it against its hash, under the
+  limits in its spec, with no imports, and runs no more inputs than
+  `--max-inputs` (I11).
+
 Exit status: 0 when the walk reached a source record or a record felixd wrote
-itself, 1 when it stopped early (the reason is printed), 2 for a usage,
-settings or connection error.
+itself, or the state was rebuilt; 1 when either stopped early (the reason is
+printed); 2 for a usage, settings or connection error.
 
 ## Building and testing
 

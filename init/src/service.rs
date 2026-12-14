@@ -189,6 +189,13 @@ enum State {
         since: Duration,
         then: Then,
         stuck: bool,
+        /// A main process that was killed alive and is not reaped yet: its
+        /// exit is still to be recorded.
+        owed: bool,
+        /// `populated 0` came while the exit was still owed, with its
+        /// random value for the restart. A killed process leaves its group
+        /// before it can be reaped, so the two can come in either order.
+        emptied: Option<u32>,
     },
     /// A `once` service that exited 0.
     Done,
@@ -322,11 +329,9 @@ impl Service {
     fn end(&mut self, now: Duration, end: End, then: Then, actions: &mut Vec<Action>) {
         actions.push(Action::Kill);
         actions.push(Action::Report(Report::Exited(end)));
-        self.state = State::Draining {
-            since: now,
-            then,
-            stuck: false,
-        };
+        // A run timeout kills a main process that is still alive.
+        let owed = end == End::RunTimeout;
+        self.state = draining(now, then, owed);
     }
 
     fn fail(&mut self, why: Why, actions: &mut Vec<Action>) {
@@ -354,28 +359,79 @@ impl Service {
             State::Starting { .. } => self.end(now, End::Exit(exit), Then::Restart, actions),
             State::Stopping { .. } => self.end(now, End::Exit(exit), Then::Stop, actions),
             // The main process of an instance that was already killed.
-            State::Draining { .. } => actions.push(Action::Report(Report::Exited(End::Exit(exit)))),
+            State::Draining {
+                since,
+                then,
+                stuck,
+                owed,
+                emptied,
+            } => {
+                actions.push(Action::Report(Report::Exited(End::Exit(exit))));
+                if owed {
+                    match emptied {
+                        Some(random) => self.drained(now, since, then, random, actions),
+                        None => {
+                            self.state = State::Draining {
+                                since,
+                                then,
+                                stuck,
+                                owed: false,
+                                emptied: None,
+                            };
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
 
     fn on_emptied(&mut self, now: Duration, random: u32, actions: &mut Vec<Action>) {
         match self.state {
-            State::Draining { since, then, .. } => match then {
-                Then::Done => self.state = State::Done,
-                Then::Fail(why) => self.fail(why, actions),
-                Then::Stop => {
-                    actions.push(Action::Report(Report::Stopped));
-                    self.state = State::Stopped;
-                }
-                Then::Restart => self.restart(now, since, random, actions),
-            },
+            // The group is empty but the killed main process is not reaped
+            // yet: its exit comes next, and is recorded before the end.
+            State::Draining {
+                since,
+                then,
+                stuck,
+                owed: true,
+                ..
+            } => {
+                self.state = State::Draining {
+                    since,
+                    then,
+                    stuck,
+                    owed: true,
+                    emptied: Some(random),
+                };
+            }
+            State::Draining { since, then, .. } => self.drained(now, since, then, random, actions),
             // A start that ended without `ready` or `setup_failed`.
             State::Starting { .. } => {
                 actions.push(Action::Report(Report::Exited(End::Vanished)));
                 self.restart(now, now, random, actions);
             }
             _ => {}
+        }
+    }
+
+    /// The instance's group is empty and its exit recorded: what follows.
+    fn drained(
+        &mut self,
+        now: Duration,
+        since: Duration,
+        then: Then,
+        random: u32,
+        actions: &mut Vec<Action>,
+    ) {
+        match then {
+            Then::Done => self.state = State::Done,
+            Then::Fail(why) => self.fail(why, actions),
+            Then::Stop => {
+                actions.push(Action::Report(Report::Stopped));
+                self.state = State::Stopped;
+            }
+            Then::Restart => self.restart(now, since, random, actions),
         }
     }
 
@@ -431,11 +487,7 @@ impl Service {
             State::Starting { .. } => {
                 actions.push(Action::Kill);
                 actions.push(Action::Report(Report::Stopping));
-                self.state = State::Draining {
-                    since: now,
-                    then: Then::Stop,
-                    stuck: false,
-                };
+                self.state = draining(now, Then::Stop, false);
             }
             State::Running { .. } => {
                 actions.push(Action::Term);
@@ -448,11 +500,15 @@ impl Service {
                 since,
                 then: Then::Restart,
                 stuck,
+                owed,
+                emptied,
             } => {
                 self.state = State::Draining {
                     since,
                     then: Then::Stop,
                     stuck,
+                    owed,
+                    emptied,
                 };
             }
             State::Draining { .. }
@@ -478,11 +534,15 @@ impl Service {
                 since,
                 then: Then::Restart,
                 stuck,
+                owed,
+                emptied,
             } => {
                 self.state = State::Draining {
                     since,
                     then: Then::Stop,
                     stuck,
+                    owed,
+                    emptied,
                 };
             }
             _ => {}
@@ -494,13 +554,12 @@ impl Service {
         self.stopping = true;
         match self.state {
             State::Starting { .. } | State::Running { .. } | State::Stopping { .. } => {
+                // A started instance's main process is alive; a start's is
+                // not known yet.
+                let owed = !matches!(self.state, State::Starting { .. });
                 actions.push(Action::Kill);
                 actions.push(Action::Report(Report::KilledAtDeadline));
-                self.state = State::Draining {
-                    since: now,
-                    then: Then::Stop,
-                    stuck: false,
-                };
+                self.state = draining(now, Then::Stop, owed);
             }
             _ => self.on_stop(now, actions),
         }
@@ -524,16 +583,24 @@ impl Service {
             State::Stopping { deadline } if now >= deadline => {
                 actions.push(Action::Kill);
                 actions.push(Action::Report(Report::KilledAtDeadline));
-                self.state = State::Draining {
-                    since: now,
-                    then: Then::Stop,
-                    stuck: false,
-                };
+                self.state = draining(now, Then::Stop, true);
+            }
+            // The group emptied but the exit never came, which the loop's
+            // reaping rules out: go on without it rather than wait forever.
+            State::Draining {
+                since,
+                then,
+                emptied: Some(random),
+                ..
+            } if now >= since.saturating_add(KILL_WAIT) => {
+                self.drained(now, since, then, random, actions);
             }
             State::Draining {
                 since,
                 then,
                 stuck: false,
+                owed,
+                emptied: None,
             } if now >= since.saturating_add(KILL_WAIT) => {
                 // Reported once; the restart keeps waiting for the cgroup.
                 actions.push(Action::Report(Report::Stuck));
@@ -541,10 +608,24 @@ impl Service {
                     since,
                     then,
                     stuck: true,
+                    owed,
+                    emptied: None,
                 };
             }
             _ => {}
         }
+    }
+}
+
+/// An instance that is draining from `since`, whose main process's exit is
+/// still `owed` when it was killed alive.
+fn draining(since: Duration, then: Then, owed: bool) -> State {
+    State::Draining {
+        since,
+        then,
+        stuck: false,
+        owed,
+        emptied: None,
     }
 }
 

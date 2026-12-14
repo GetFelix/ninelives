@@ -882,6 +882,14 @@ after it ends the attempt, and an attempt still unresolved after 10 s is
 killed through `cgroup.kill` and retried with backoff, so a silent launcher
 cannot hang a service in `starting`.
 
+A killed process leaves its `run` group before it can be reaped, so
+`populated 0` can come before PID 1 hears its exit. When the main process
+was alive at the kill (a deadline, a kill at a latest time, a run timeout),
+the service waits for both, so its `exited` record always comes before
+`stopped` or the restart. A group that is empty with no exit 5 s after the
+kill goes on without one; with the loop reaping every child, that is not
+expected.
+
 **A launcher that dies cannot be replaced**: re-forking it at the service's
 uid would need `CAP_SETUID`. PID 1 sees it from `SIGCHLD` and the socket's
 end of file. During an ordered shutdown that is expected and recorded as

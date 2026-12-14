@@ -62,7 +62,8 @@ build the source or provenance outputs
 The same pipeline builds the aarch64 qemu image from the same pins, with jobs
 named `*-aarch64` (`image-aarch64`, `image-rebuild-aarch64`,
 `image-compare-aarch64`, `boot-aarch64`, `init-binary-aarch64`,
-`init-rebuild-aarch64`, `kernel-rebuild-aarch64`), so the x86_64 check names
+`init-rebuild-aarch64`, `kernel-rebuild-aarch64`, `image-test-aarch64`,
+`boot-test-aarch64`), so the x86_64 check names
 stay what they were. `NL_ARCH` (`x86_64` unless set) picks the architecture in
 every script; builds are native, so it is also the architecture of the machine
 that runs them.
@@ -603,7 +604,7 @@ shell as an unprivileged service, S1) and `test` (adds the init design's
 inspector and fault hooks). Each has its own name in the file name and in
 `os-release` (`VARIANT_ID`), so S22's "production refuses a development
 image" has something to read. Only `production` is published. *Built so
-far:* `production`, and `test` for x86_64 (`NL_VARIANT=test`). The test
+far:* `production`, and `test` for both architectures (`NL_VARIANT=test`). The test
 image's init is the same source built with the `test-image` feature, which
 adds `init probe`, a program its test services run; `images/test/` holds
 those services (appended to `images/init.toml`, which may only gain
@@ -611,9 +612,10 @@ those services (appended to `images/init.toml`, which may only gain
 name. The image check runs the image's own init with `init probe exit 0`:
 it must exit 0 in the test image and give the usage line in any other, so
 a production image cannot ship the test build. The `image-test` job builds
-it and `boot-test` boots it (`boot_image.py --services`). *Not built yet:*
-`development`, the test image's inspector and fault hooks, and an aarch64
-test image ([#98](https://github.com/GetFelix/ninelives/issues/98)).
+it and `boot-test` boots it (`boot_image.py --services`), and
+`image-test-aarch64` and `boot-test-aarch64` do the same for aarch64. *Not built yet:*
+`development` and the test image's inspector and fault hooks
+([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility
 

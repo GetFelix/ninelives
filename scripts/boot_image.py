@@ -253,8 +253,12 @@ CRASH, DEAF = "probe-crash", "probe-deaf"
 CRASH_CODE = 3
 # The first two restarts wait 1 s and 2 s, each with ±25% jitter (init/src/service.rs).
 RESTARTS = [(750, 1250), (1500, 2500)]
-# probe-deaf's stop_timeout_s is 5 s; the rest is slack for TCG.
-DEADLINE_MS = (4999, 15000)
+# probe-deaf's stop_timeout_s is 5 s; the rest is slack for TCG. The init
+# counts the 5 s from the instant it decides to stop, but stamps the
+# `stopping` record when it writes it, a few milliseconds later (4995 ms on
+# x86_64 in CI), so the low end allows 100 ms of that lag. A kill that came
+# early because of a bug would be seconds early, not milliseconds.
+DEADLINE_MS = (4900, 15000)
 SIGKILL = 9
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120

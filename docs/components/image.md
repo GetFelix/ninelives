@@ -63,7 +63,7 @@ The same pipeline builds the aarch64 qemu image from the same pins, with jobs
 named `*-aarch64` (`image-aarch64`, `image-rebuild-aarch64`,
 `image-compare-aarch64`, `boot-aarch64`, `init-binary-aarch64`,
 `init-rebuild-aarch64`, `kernel-rebuild-aarch64`, `image-test-aarch64`,
-`boot-test-aarch64`), so the x86_64 check names
+`boot-test-aarch64`, `image-development-aarch64`, `boot-development-aarch64`), so the x86_64 check names
 stay what they were. `NL_ARCH` (`x86_64` unless set) picks the architecture in
 every script; builds are native, so it is also the architecture of the machine
 that runs them.
@@ -605,7 +605,7 @@ inspector and fault hooks). Each has its own name in the file name and in
 `os-release` (`VARIANT_ID`), so S22's "production refuses a development
 image" has something to read. Only `production` is published. *Built so
 far:* `production`, `test` for both architectures (`NL_VARIANT=test`) and
-`development` for x86_64 (`NL_VARIANT=development`). The test
+`development` for both (`NL_VARIANT=development`). The test
 image's init is the same source built with the `test-image` feature, which
 adds `init probe`, a program its test services run; `images/test/` holds
 those services (appended to `images/init.toml`, which may only gain
@@ -632,8 +632,9 @@ through only in a development image, and `image_common` refuses the mark,
 and a `console` service, in any other. The `image-development` job builds
 it and `boot-development` boots it (`boot_image.py --shell`): once the
 prompt is on the serial console the test types the power-off request at it,
-and the init must take it as an ordered stop and power the machine off.
-*Not built yet:* the development image for aarch64 and the other fault hooks
+and the init must take it as an ordered stop and power the machine off;
+`image-development-aarch64` and `boot-development-aarch64` do the same for
+aarch64. *Not built yet:* the other fault hooks
 ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility

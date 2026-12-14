@@ -709,9 +709,16 @@ mod with_services {
         m.handle(secs(1), Event::Signal(SIGUSR2));
         let actions = m.handle(secs(31), Event::Tick);
         assert!(actions.contains(&Action::Service(1, service::Action::Kill)));
+        // The group can empty before the killed process is reaped: the
+        // service waits for its exit before the next phase is stopped.
         let actions = m.handle(
             secs(31),
             Event::Service(1, service::Event::Emptied { random: 0 }),
+        );
+        assert!(!actions.contains(&Action::Service(0, service::Action::Term)));
+        let actions = m.handle(
+            secs(31),
+            Event::Service(1, service::Event::Exited(Exit::Signal(9))),
         );
         assert!(actions.contains(&Action::Service(0, service::Action::Term)));
         let actions = gone(&mut m, secs(32), 0);

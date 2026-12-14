@@ -252,7 +252,7 @@ python3 -I "$repo/scripts/image_stage.py" --root "$root" --store "$store" --init
 name=ninelives-dev-${COMMIT:0:12}-$variant-$NL_ARCH
 kernel_version=$(toml "$repo/kernel/VERSION" version)
 python3 -I "$repo/scripts/image_assemble.py" --root "$root" --kernel "$kernel_dir/$(toml "$repo/images/qemu-$NL_ARCH/target.toml" kernel_file)" --kernel-version "$kernel_version" \
-  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --out "$out" --name "$name"
+  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --out "$out" --name "$name" --variant "$variant"
 
 python3 -I "$repo/scripts/image_inventory.py" --meta "$meta" --store "$store" --kernel-dir "$kernel_dir" \
   --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --init "$init_bin" --output "$out/$name.inventory.json"

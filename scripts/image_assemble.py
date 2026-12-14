@@ -9,7 +9,8 @@
                   its data partition an empty ext4 filesystem from mke2fs
 
   image_assemble.py --root DIR --kernel FILE --kernel-version V --commit SHA \
-      --source-date-epoch N [--target images/qemu-ARCH/target.toml] --out DIR --name NAME
+      --source-date-epoch N [--target images/qemu-ARCH/target.toml] --out DIR --name NAME \
+      [--variant production|test]
 
 The target is the one of NL_ARCH (x86_64 if unset) unless --target names another.
 """
@@ -120,6 +121,7 @@ def main() -> int:
     ap.add_argument("--target", type=pathlib.Path, default=None)
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--name", required=True)
+    ap.add_argument("--variant", default="production", choices=ic.VARIANTS)
     args = ap.parse_args()
 
     target = ic.load_toml(args.target or ic.target_path())
@@ -152,7 +154,7 @@ def main() -> int:
     (work / "cmdline").write_text(line, encoding="ascii")
     (work / "os-release").write_text(
         'NAME="NineLives"\nID=ninelives\nPRETTY_NAME="NineLives"\n'
-        f'VARIANT_ID=production\nBUILD_ID={args.commit[:12]}\n', encoding="utf-8")
+        f'VARIANT_ID={args.variant}\nBUILD_ID={args.commit[:12]}\n', encoding="utf-8")
     (work / "sbat").write_text(SBAT, encoding="ascii")
     splash, splash_bytes, splash_meta = ic.read_splash()
     problems = ic.splash_problems(splash_bytes, splash_meta)

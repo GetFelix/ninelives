@@ -20,7 +20,10 @@
 //! socket) and reports what each got to PID 1 in a `faults` message before
 //! `up` (`launch`). PID 1 records each as above, with the step
 //! [`LAUNCHER`] and the service's name; it reads the message only in this
-//! build, so a production launcher never sends one.
+//! build, so a production launcher never sends one. The same message
+//! carries the launcher's read-back after its drop, which PID 1 records
+//! as [`LAUNCHER_DROP`], since `/proc` shows no securebits (init.md, Test
+//! plan, S24).
 //!
 //! The third checks the launcher's own checks on `start`: PID 1 forks a
 //! throwaway launcher for a copy of the first service that lists one
@@ -32,6 +35,7 @@
 //! answered, or `error` with the errno if the test itself could not run).
 
 use crate::config::Service;
+use crate::privilege::State;
 use crate::record::{MachineState, Record};
 
 /// The step of the attempts made right after the drop.
@@ -196,6 +200,38 @@ pub(crate) fn bad_start_record(service: &'static str, start: BadStart, answer: A
 
 /// What one launcher attempt got: `Err(errno)` is a refusal.
 pub(crate) type Fault = (LauncherAttempt, Result<(), i32>);
+
+/// A launcher's `faults` message: its attempts, and what the kernel
+/// reported for it after its drop, which `/proc` cannot show in full (no
+/// securebits).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub(crate) attempts: Vec<Fault>,
+    pub(crate) dropped: State,
+}
+
+/// The step of each launcher's drop record.
+pub(crate) const LAUNCHER_DROP: &str = "launcher drop";
+
+/// `service`'s launcher's records: its drop, as PID 1's own `drop root`
+/// record shows PID 1's, then each attempt.
+pub(crate) fn launcher_records(service: &'static str, report: Report) -> Vec<Record> {
+    let drop = Record {
+        service: Some(service),
+        step: Some(LAUNCHER_DROP),
+        result: Some("ok"),
+        privilege: Some(report.dropped),
+        ..Record::new(MachineState::Booting)
+    };
+    std::iter::once(drop)
+        .chain(
+            report
+                .attempts
+                .into_iter()
+                .map(|f| launcher_record(service, f)),
+        )
+        .collect()
+}
 
 /// The record of one attempt by `service`'s launcher.
 pub(crate) fn launcher_record(service: &'static str, (attempt, got): Fault) -> Record {

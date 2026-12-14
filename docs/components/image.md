@@ -634,7 +634,10 @@ from its own sandbox, before it reports `up`, it tries `ptrace` and
 `prlimit64` and `sched_setaffinity` on PID 1, a bind `mount`,
 `setresuid(0, 0, 0)` and a raw packet socket, and PID 1 records what each
 got; `boot_image.py --services` fails unless every test service's launcher
-had all six refused with `EPERM`. The third checks a launcher's own checks
+had all six refused with `EPERM`. The same message carries the launcher's
+read-back after its drop, which PID 1 records as `launcher drop`: the
+check wants the service's ids, no groups, every capability set empty, the
+launcher's securebits, `no_new_privs` and not dumpable. The third checks a launcher's own checks
 on `start`: PID 1 sends a throwaway launcher a `start` with an unlisted
 name, with `LD_PRELOAD`, and with a value that is not printable ASCII, and
 `boot_image.py --services` fails unless each launcher exits 1 without

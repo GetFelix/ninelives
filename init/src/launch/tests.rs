@@ -361,23 +361,48 @@ fn pid1_refuses_a_bad_up() {
 mod faults {
     use super::super::*;
     use crate::fault::LauncherAttempt;
+    use crate::privilege::State;
 
     fn every(got: Result<(), i32>) -> Vec<crate::fault::Fault> {
         LauncherAttempt::ALL.into_iter().map(|a| (a, got)).collect()
+    }
+
+    fn dropped() -> State {
+        State {
+            uid: [1901, 1902, 1903],
+            gid: [1904, 1905, 1906],
+            groups: 2,
+            permitted: 1,
+            effective: 2,
+            inheritable: 3,
+            ambient: 4,
+            bounding: u64::MAX,
+            securebits: 0b1111,
+            no_new_privs: true,
+            dumpable: false,
+            fsuid: 1907,
+            fsgid: 1908,
+        }
+    }
+
+    fn encode(got: Result<(), i32>) -> Vec<u8> {
+        encode_faults(&every(got), &dropped())
     }
 
     #[test]
     fn faults_round_trip_refused_and_allowed() {
         let mut faults = every(Err(1));
         faults[3] = (LauncherAttempt::Socket, Ok(()));
-        let bytes = encode_faults(&faults);
+        let bytes = encode_faults(&faults, &dropped());
         assert_eq!(bytes.len(), FAULTS_LEN);
-        assert_eq!(decode_faults(&bytes), Ok(faults));
+        let report = decode_faults(&bytes).unwrap();
+        assert_eq!(report.attempts, faults);
+        assert_eq!(report.dropped, dropped());
     }
 
     #[test]
     fn pid1_refuses_a_bad_faults_message() {
-        let good = encode_faults(&every(Err(1)));
+        let good = encode(Err(1));
         assert_eq!(decode_faults(&good[..good.len() - 1]), Err(Bad::Length));
         let mut padded = good.clone();
         padded.push(0);
@@ -388,11 +413,18 @@ mod faults {
         let mut generation = good.clone();
         generation[1] = 1;
         assert_eq!(decode_faults(&generation), Err(Bad::Generation));
-        let huge = encode_faults(&every(Err(MAX_ERRNO + 1)));
+        let huge = encode(Err(MAX_ERRNO + 1));
         assert_eq!(decode_faults(&huge), Err(Bad::Errno));
-        let negative = encode_faults(&every(Err(-1)));
+        let negative = encode(Err(-1));
         assert_eq!(decode_faults(&negative), Err(Bad::Errno));
         assert_eq!(decode_faults(&encode_up(Up::Up)), Err(Bad::UnknownType));
+        // no_new_privs, then dumpable: each 0 or 1.
+        let flags = FAULTS_LEN - 2 * 4 - 2;
+        for at in [flags, flags + 1] {
+            let mut flag = good.clone();
+            flag[at] = 2;
+            assert_eq!(decode_faults(&flag), Err(Bad::Value));
+        }
     }
 
     #[test]
@@ -421,9 +453,6 @@ mod faults {
 
     #[test]
     fn up_is_not_faults() {
-        assert_eq!(
-            decode_up(&encode_faults(&every(Err(1)))),
-            Err(Bad::UnknownType)
-        );
+        assert_eq!(decode_up(&encode(Err(1))), Err(Bad::UnknownType));
     }
 }

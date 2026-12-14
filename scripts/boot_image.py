@@ -309,6 +309,30 @@ FAULT_ACTIONS = ("setresuid 0", "setresuid service", "mount")
 LAUNCHER_FAULT = "fault hook: launcher"
 LAUNCHER_ACTIONS = ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1",
                     "sched_setaffinity pid 1")
+# Each test service's launcher reports its drop's read-back (init/src/fault.rs),
+# which must show the service's ids and nothing more: no groups, every
+# capability set empty, the launcher's securebits (NOROOT and NO_SETUID_FIXUP,
+# each locked; init/src/launcher.rs), no_new_privs, not dumpable (S24). The
+# ids are images/test/init.toml's; a unit test keeps the two the same.
+LAUNCHER_DROP = "launcher drop"
+LAUNCHER_SECUREBITS = 0b1111
+TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1904, 1904), INSPECT: (1905, 902)}
+
+
+def launcher_drop_expected(uid: int, gid: int) -> dict:
+    return {
+        "uid": [uid] * 3,
+        "gid": [gid] * 3,
+        "groups": 0,
+        **{key: "0" * 16 for key in ("cap_prm", "cap_eff", "cap_inh", "cap_amb", "cap_bnd")},
+        "securebits": LAUNCHER_SECUREBITS,
+        "no_new_privs": 1,
+        "dumpable": 0,
+        "fsuid": uid,
+        "fsgid": gid,
+    }
+
+
 # The bad starts (init/src/fault.rs): PID 1 sends each to a throwaway launcher
 # for the first service, which must exit 1 without a reply (init.md, "Launchers").
 BAD_START = "fault hook: bad start"
@@ -432,7 +456,8 @@ def services_errors(log: str) -> list[str]:
 def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
-    launcher with EPERM, and every bad start refused; empty if they do."""
+    launcher with EPERM, every launcher's drop read-back unprivileged, and
+    every bad start refused; empty if they do."""
     errors = []
     for step, errno in FAULT_HOOKS.items():
         got = {r.get("action"): r for r in recs if r.get("step") == step}
@@ -450,6 +475,14 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
                 errors.append(f"{name}'s launcher: no {action!r} record")
             elif r.get("result") != "refused" or r.get("error") != "EPERM":
                 errors.append(f"{name}'s launcher: {action!r} got {r.get('result')} {r.get('error')}, not refused with EPERM")
+    for name, (uid, gid) in TEST_IDS.items():
+        drops = [r for r in recs if r.get("step") == LAUNCHER_DROP and r.get("service") == name]
+        if not drops:
+            errors.append(f"{name}'s launcher: no {LAUNCHER_DROP!r} record")
+            continue
+        for key, want in launcher_drop_expected(uid, gid).items():
+            if drops[-1].get(key) != want:
+                errors.append(f"{name}'s launcher: after its drop, {key} is {drops[-1].get(key)!r}, not {want!r}")
     got = {r.get("action"): r for r in recs if r.get("step") == BAD_START}
     for action in BAD_STARTS:
         r = got.get(action)

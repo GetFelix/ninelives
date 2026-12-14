@@ -104,3 +104,33 @@ fn bad_start_records_say_how_the_launcher_answered() {
     let r = bad_start_record("probe-crash", BadStart::Unlisted, Answer::Error(32));
     assert_eq!((r.result, r.error), (Some("error"), Some(32)));
 }
+
+#[test]
+fn a_launchers_report_records_its_drop_then_each_attempt() {
+    let dropped = crate::privilege::State {
+        uid: [1901; 3],
+        gid: [1901; 3],
+        groups: 0,
+        permitted: 0,
+        effective: 0,
+        inheritable: 0,
+        ambient: 0,
+        bounding: 0,
+        securebits: 0b1111,
+        no_new_privs: true,
+        dumpable: false,
+        fsuid: 1901,
+        fsgid: 1901,
+    };
+    let attempts: Vec<_> = LauncherAttempt::ALL
+        .into_iter()
+        .map(|a| (a, Err(1)))
+        .collect();
+    let records = launcher_records("probe-crash", Report { attempts, dropped });
+    assert_eq!(records.len(), 1 + LauncherAttempt::ALL.len());
+    let first = &records[0];
+    assert_eq!(first.step, Some(LAUNCHER_DROP));
+    assert_eq!(first.service, Some("probe-crash"));
+    assert_eq!(first.privilege, Some(dropped));
+    assert!(records[1..].iter().all(|r| r.step == Some(LAUNCHER)));
+}

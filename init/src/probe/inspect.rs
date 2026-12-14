@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PTRACE,
-    INSPECT_ROOT_WRITABLE, INSPECT_UNREADABLE, INSPECT_ZOMBIE, lingering, mounts, root_writable,
-    stat_state_ppid,
+    INSPECT_ROOT_WRITABLE, INSPECT_UNREADABLE, INSPECT_ZOMBIE, in_run_leaf, lingering, mounts,
+    root_writable, stat_state_ppid,
 };
 
 /// How long the zombie watch runs, and how often it looks: well over
@@ -52,8 +52,8 @@ pub(super) fn run() -> i32 {
     code | children()
 }
 
-/// Watches PID 1's children: none stays a zombie, and every live one, a
-/// launcher, has `oom_score_adj` -1000.
+/// Watches PID 1's children: none stays a zombie, and every live one
+/// outside a service's `run/` leaf, a launcher, has `oom_score_adj` -1000.
 #[allow(clippy::print_stdout)]
 fn children() -> i32 {
     let mut code = 0;
@@ -64,8 +64,15 @@ fn children() -> i32 {
         match children_of_pid1() {
             Ok(kids) => {
                 let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                samples.push((ms, kids.iter().filter(|k| k.1).map(|k| k.0).collect()));
-                launchers.extend(kids.iter().filter(|k| !k.1).map(|k| k.0));
+                samples.push((
+                    ms,
+                    kids.iter().filter(|k| k.zombie).map(|k| k.pid).collect(),
+                ));
+                launchers.extend(
+                    kids.iter()
+                        .filter(|k| !k.zombie && !k.service)
+                        .map(|k| k.pid),
+                );
             }
             Err(e) => {
                 println!("init probe inspect: reading /proc: {e}");
@@ -80,7 +87,7 @@ fn children() -> i32 {
         code |= INSPECT_ZOMBIE;
     }
     if launchers.is_empty() {
-        println!("init probe inspect: no child of PID 1 is visible");
+        println!("init probe inspect: no launcher is visible among PID 1's children");
         code |= INSPECT_NO_LAUNCHERS;
     }
     for pid in &launchers {
@@ -102,8 +109,16 @@ fn children() -> i32 {
     code
 }
 
-/// Every child of PID 1 now, with whether it is a zombie.
-fn children_of_pid1() -> std::io::Result<Vec<(u32, bool)>> {
+/// One child of PID 1.
+struct Kid {
+    pid: u32,
+    zombie: bool,
+    /// In a service's `run/` leaf: a service's main process, not a launcher.
+    service: bool,
+}
+
+/// Every child of PID 1 now.
+fn children_of_pid1() -> std::io::Result<Vec<Kid>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir("/proc")? {
         let entry = entry?;
@@ -119,7 +134,15 @@ fn children_of_pid1() -> std::io::Result<Vec<(u32, bool)>> {
             continue;
         };
         if let Some((state, 1)) = stat_state_ppid(&stat) {
-            out.push((pid, state == 'Z'));
+            // A zombie's cgroup file is empty, and one that exited since
+            // the stat read is gone: neither is taken for a service.
+            let service = std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                .is_ok_and(|c| in_run_leaf(&c));
+            out.push(Kid {
+                pid,
+                zombie: state == 'Z',
+                service,
+            });
         }
     }
     Ok(out)
@@ -127,8 +150,9 @@ fn children_of_pid1() -> std::io::Result<Vec<(u32, bool)>> {
 
 /// Walks one writable mount without leaving it or following links, and
 /// returns [`INSPECT_ROOT_WRITABLE`] for any root-owned path its group or
-/// others can write. A directory this service cannot read belongs to
-/// another service's uid and is skipped, and counted.
+/// others can write, a sticky directory aside ([`root_writable`]). A
+/// directory this service cannot read belongs to another service's uid and
+/// is skipped, and counted.
 #[allow(clippy::print_stdout)]
 fn walk(mount: &Path) -> i32 {
     let dev = match std::fs::symlink_metadata(mount) {
@@ -157,7 +181,12 @@ fn walk(mount: &Path) -> i32 {
         if md.dev() != dev {
             continue;
         }
-        if root_writable(md.uid(), md.mode() & 0o7777, md.file_type().is_symlink()) {
+        if root_writable(
+            md.uid(),
+            md.mode() & 0o7777,
+            md.file_type().is_symlink(),
+            md.is_dir(),
+        ) {
             if bad < SHOW {
                 println!(
                     "init probe inspect: root-owned and writable: {} mode {:o}",

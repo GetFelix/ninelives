@@ -1055,7 +1055,10 @@ load code into the kernel, or read raw disks (`/dev` block nodes are root
 **No root-owned file is writable after boot.** Outside `/proc`, `/sys` and
 `/dev`, every root-owned file and directory is on the read-only root or was
 created by the init before the drop with no write permission for any other
-uid. The inspector test walks every writable mount and fails on a
+uid. The one exception is a sticky directory such as `/tmp`'s root (mode
+1777): every uid may add entries there, which is what it is for, but none
+can remove or rename another uid's, and nothing root-owned relies on it.
+The inspector test walks every writable mount and fails on any other
 root-owned file writable by anyone, and the image build fails on any setuid
 or setgid file or file capability (S24).
 
@@ -1982,7 +1985,7 @@ not contain. Fault tests run on the schedule in
 | `/proc/<pid>/status` has no securebits field, so a test-build fault hook makes PID 1 and every launcher call `prctl(PR_GET_SECUREBITS)` and write the result to the console, and each test service does the same: all show `NOROOT`, `NO_SETUID_FIXUP` and both locks; `kernel.yama.ptrace_scope` reads 3 | qemu (test image). *Built so far:* PID 1's `drop root` record, `probe-creds`, which also finds `/proc/1` invisible and `setuid(0)` refused, and the inspector, which reads `ptrace_scope` 3 | I17, S24 |
 | The inspector dumps `/proc/<launcher>/fd` for every launcher: only its socket, its service's pipe write ends, `/dev/null`, its `run/` directory and its `oom_score_adj` | qemu | I20 |
 | A test-build fault hook makes each launcher, between starts, call what its filter denies (`ptrace`, `mount`, `setuid`, `socket` outside its service's families, `prlimit64` and `sched_setaffinity` on another pid): each fails; each test service does the same against its own filter | qemu (test image) | I20, I3 |
-| The inspector reads `/proc/<pid>/oom_score_adj`: -1000 for every launcher, the configured value for every service; a test service writing -1000 to its own is refused | qemu. *Built so far:* the inspector's launcher check, every live child of PID 1 at -1000 | I20, OOM score |
+| The inspector reads `/proc/<pid>/oom_score_adj`: -1000 for every launcher, the configured value for every service; a test service writing -1000 to its own is refused | qemu. *Built so far:* the inspector's launcher check, every live child of PID 1 outside a service's `run/` leaf at -1000 (services are PID 1's children too, through `CLONE_PARENT`) | I20, OOM score |
 | A test service calls `prlimit64` with its launcher's pid and `RLIMIT_CPU` 0, `setpriority` with `PRIO_USER` and `PRIO_PGRP`, `ioprio_set` with `IOPRIO_WHO_USER`, and each `sched_set*` call on its launcher: all refused, the launcher is still alive and starts the next instance; `sched_setaffinity` with pid 0 from a second thread succeeds, and `pthread_setaffinity_np` is refused | qemu | I22 |
 | A service that exits right after `execve`, started 1000 times: every exit is attributed to it, none to orphans, and it never stays `starting` | qemu | I21 |
 | A test-image launcher sends a wrong generation, another service's pidfd, a pidfd of an unrelated process, extra fds, a truncated message, or nothing at all: each is ignored or times out, and state follows the kernel | qemu (test image) | I12 (launcher messages), I21 |
@@ -2025,7 +2028,7 @@ not contain. Fault tests run on the schedule in
 | Every transition in the unit traces yields a record or a drop count per sink; console order matches | unit, qemu | I16 |
 | Image build scan for setuid, setgid and `security.capability` files, seeded with one to see it fail | CI | S24 |
 | Each drop step, PID 1's and a launcher's, made to fail (fault hook): no service starts under that failure; PID 1's failure is reported and powers off, a launcher's leaves its service `failed`, or reboots, within the I23 limit, for Felix, felixd and renewal helpers | fault (test image) | I18 |
-| `/proc/self/mountinfo` shows `/proc/sys` read-only; a test-image probe with `CAP_SYS_ADMIN` and `CAP_NET_ADMIN` writes every sysctl and gets `EROFS`; the inspector walks every writable mount for root-owned writable files | qemu (test image). *Built so far:* the inspector reads `/proc/sys` read-only in its own mountinfo and walks every writable mount outside `/proc`, `/sys` and `/dev`, without following links or crossing mounts, failing on a root-owned path its group or others can write; a directory owned by another service's uid it cannot read is skipped and counted. The sysctl-writing probe is not built | I19 |
+| `/proc/self/mountinfo` shows `/proc/sys` read-only; a test-image probe with `CAP_SYS_ADMIN` and `CAP_NET_ADMIN` writes every sysctl and gets `EROFS`; the inspector walks every writable mount for root-owned writable files | qemu (test image). *Built so far:* the inspector reads `/proc/sys` read-only in its own mountinfo and walks every writable mount outside `/proc`, `/sys` and `/dev`, without following links or crossing mounts, failing on a root-owned path its group or others can write, a sticky directory such as `/tmp`'s root aside; a directory owned by another service's uid it cannot read is skipped and counted. The sysctl-writing probe is not built | I19 |
 | Services send every signal to PID 1, their launcher and each other, try `ptrace` on each, and write the request FIFO and cgroup files: all refused | qemu | escalation |
 | A test-image service with `CAP_KILL` sends every signal but the four to PID 1, `SIGABRT` and `SIGSEGV` included; nothing changes | qemu (test image) | signal table |
 | A fault hook panics the init: the message is on the console and the VM reboots within 15 s | fault (test image) | panic row |

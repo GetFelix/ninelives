@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 
-use super::{Probe, lingering, mounts, parse, root_writable, stat_state_ppid, status_problems};
+use super::{
+    Probe, in_run_leaf, lingering, mounts, parse, root_writable, stat_state_ppid, status_problems,
+};
 
 fn args(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
@@ -220,11 +222,33 @@ fn a_zombie_counts_only_once_it_lasts() {
 
 #[test]
 fn root_owned_writable_means_group_or_others() {
-    assert!(root_writable(0, 0o664, false));
-    assert!(root_writable(0, 0o1777, false));
-    assert!(root_writable(0, 0o646, false));
-    assert!(!root_writable(0, 0o644, false));
-    assert!(!root_writable(0, 0o755, false));
-    assert!(!root_writable(0, 0o777, true));
-    assert!(!root_writable(1000, 0o666, false));
+    assert!(root_writable(0, 0o664, false, false));
+    assert!(root_writable(0, 0o646, false, false));
+    assert!(root_writable(0, 0o775, false, true));
+    assert!(!root_writable(0, 0o644, false, false));
+    assert!(!root_writable(0, 0o755, false, true));
+    assert!(!root_writable(0, 0o777, true, false));
+    assert!(!root_writable(1000, 0o666, false, false));
+}
+
+#[test]
+fn a_sticky_directory_is_not_root_writable_but_a_sticky_file_is() {
+    // `/tmp`'s root: any uid adds entries, none removes another's.
+    assert!(!root_writable(0, 0o1777, false, true));
+    assert!(!root_writable(0, 0o1770, false, true));
+    // The sticky bit means nothing on a file.
+    assert!(root_writable(0, 0o1666, false, false));
+}
+
+#[test]
+fn a_service_is_told_from_a_launcher_by_its_cgroup_leaf() {
+    assert!(in_run_leaf("0::/ninelives/probe-deaf/run\n"));
+    assert!(in_run_leaf("0::/run\n"));
+    assert!(!in_run_leaf("0::/ninelives/probe-deaf/launcher\n"));
+    // A service named `run` still has its leaves under its own name.
+    assert!(!in_run_leaf("0::/ninelives/run/launcher\n"));
+    assert!(!in_run_leaf("0::/ninelives/probe-run\n"));
+    // A zombie's file is empty; a v1 line is not the unified hierarchy.
+    assert!(!in_run_leaf(""));
+    assert!(!in_run_leaf("1:name=systemd:/a/run\n"));
 }

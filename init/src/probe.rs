@@ -82,8 +82,8 @@ pub(crate) const INSPECT_LAUNCHER_OOM: i32 = 4;
 pub(crate) const INSPECT_PROC_SYS: i32 = 8;
 /// `init probe inspect`: `kernel.yama.ptrace_scope` is not 3.
 pub(crate) const INSPECT_PTRACE: i32 = 16;
-/// `init probe inspect`: no child of PID 1 was seen, so the launcher
-/// checks saw nothing; `/proc` hides them from this service.
+/// `init probe inspect`: no launcher was seen among PID 1's children, so
+/// the launcher checks saw nothing; `/proc` hides them from this service.
 pub(crate) const INSPECT_NO_LAUNCHERS: i32 = 32;
 /// `init probe inspect`: `/proc/self/mountinfo` or `/proc` could not be read.
 pub(crate) const INSPECT_UNREADABLE: i32 = 64;
@@ -236,9 +236,24 @@ pub(crate) fn lingering(samples: &[(u64, Vec<u32>)]) -> Vec<u32> {
 }
 
 /// A file a service could write though root owns it. The owner's own bit
-/// does not count: after the drop no process is uid 0.
-pub(crate) fn root_writable(uid: u32, mode: u32, symlink: bool) -> bool {
-    uid == 0 && !symlink && mode & 0o022 != 0
+/// does not count: after the drop no process is uid 0. A sticky directory,
+/// as `/tmp`'s root is (mode 1777), does not count either: any uid may add
+/// an entry there, which is what it is for, but none can remove or rename
+/// another uid's, and nothing root-owned is left to rely on it.
+pub(crate) fn root_writable(uid: u32, mode: u32, symlink: bool, dir: bool) -> bool {
+    let sticky_dir = dir && mode & 0o1000 != 0;
+    uid == 0 && !symlink && !sticky_dir && mode & 0o022 != 0
+}
+
+/// Whether `/proc/<pid>/cgroup` puts the process in a service's `run/`
+/// leaf. The launchers clone their services with `CLONE_PARENT`, so a
+/// service's main process is a child of PID 1 too, at its own
+/// `oom_score_adj`; the launchers themselves stay in `launcher/`.
+pub(crate) fn in_run_leaf(cgroup: &str) -> bool {
+    cgroup
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .is_some_and(|path| path.trim_end().rsplit('/').next() == Some("run"))
 }
 
 /// Runs the probe and returns the exit status, or never returns for

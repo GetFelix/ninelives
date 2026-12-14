@@ -80,8 +80,9 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 # (gid 902), the group /proc lets see every process, with no ambient
 # capabilities, as init check requires. It exits 0 when no root-owned file
 # on a writable mount outside /proc, /sys and /dev is writable by its group
-# or others (I19), no child of PID 1 stays a zombie for 100 ms (I2), every
-# launcher's oom_score_adj is -1000, /proc/sys is read-only and
+# or others, the sticky /tmp aside (I19), no child of PID 1 stays a zombie
+# for 100 ms (I2), every launcher's oom_score_adj is -1000, /proc/sys is
+# read-only and
 # ptrace_scope is 3 (init/src/probe.rs). It reads, and writes nothing.
 [[service]]
 name = "nl-inspect"

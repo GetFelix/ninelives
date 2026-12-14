@@ -89,6 +89,23 @@ pub(crate) fn run(socket: OwnedFd, output: OwnedFd, service: &Service, data: &st
     };
     // On fds 1 and 2 now, or the launcher is about to exit.
     drop(output);
+    // The test image's fault hook: from its own sandbox, as it serves every
+    // start, it tries what its filter and its drop deny, and reports what
+    // each got before `up` (I20).
+    #[cfg(feature = "test-image")]
+    if up == Up::Up {
+        let faults = launch::encode_faults(&crate::fault::run_launcher());
+        if sendmsg(
+            &socket,
+            &[IoSlice::new(&faults)],
+            &mut SendAncillaryBuffer::default(),
+            SendFlags::empty(),
+        )
+        .is_err()
+        {
+            sys::exit_now(1);
+        }
+    }
     let message = launch::encode_up(up);
     let sent = sendmsg(
         &socket,

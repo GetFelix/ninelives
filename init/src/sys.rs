@@ -2,7 +2,8 @@
 //! signal calls, the watchdog's timeout, the id calls rustix does not wrap (`getresuid`,
 //! `getresgid`, `setfsuid`, `setfsgid`), the Landlock and seccomp calls, the interface
 //! flags rustix does not wrap either, the launchers' `fork`, `close_range`
-//! and `_exit`, and a start's `clone3`, signal reset, `dup3` and `execve`. Each item is a safe wrapper, and nothing
+//! and `_exit`, a start's `clone3`, signal reset, `dup3` and `execve`, and
+//! the test image's `ptrace`, which rustix does not wrap. Each item is a safe wrapper, and nothing
 //! outside this module calls libc.
 //!
 //! [0005]: ../../docs/decisions/0005-rust-and-unsafe.md
@@ -402,6 +403,28 @@ const _: () = {
 const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
 /// `LANDLOCK_RULE_PATH_BENEATH`.
 const LANDLOCK_RULE_PATH_BENEATH: libc::c_int = 1;
+
+/// `ptrace(PTRACE_SEIZE, pid, 0, 0)`, which only the test image's launcher
+/// fault hook makes, on PID 1, to see it refused (`fault`). Seize, not
+/// attach: if it is ever allowed, PID 1 is not stopped by it.
+#[cfg(feature = "test-image")]
+pub(crate) fn ptrace_seize(pid: i32) -> io::Result<()> {
+    // SAFETY: with a null address and no options the kernel reads and
+    // writes none of this process's memory.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_ptrace,
+            libc::c_long::from(libc::PTRACE_SEIZE),
+            libc::c_long::from(pid),
+            0usize,
+            0usize,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 
 /// The kernel's Landlock ABI version; `EOPNOTSUPP` if Landlock is built in
 /// but disabled, `ENOSYS` if it is not built.

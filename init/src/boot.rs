@@ -342,7 +342,18 @@ impl BootOps for Linux {
         }
         // One entry per service, so the loop finds each by the config's
         // order.
+        #[cfg(not(feature = "test-image"))]
         let launcher = fork_launcher(service, data);
+        #[cfg(feature = "test-image")]
+        let launcher = {
+            let mut faults = Vec::new();
+            let launcher = fork_launcher(service, data, &mut faults);
+            for fault in faults {
+                self.console
+                    .write(&crate::fault::launcher_record(service.name.as_str(), fault));
+            }
+            launcher
+        };
         let result = launcher.as_ref().map(|_| ()).map_err(|f| *f);
         self.launchers.push(launcher.ok());
         result
@@ -353,7 +364,11 @@ impl BootOps for Linux {
     }
 }
 
-fn fork_launcher(service: &'static Service, data: &'static str) -> Result<Launcher, Failure> {
+fn fork_launcher(
+    service: &'static Service,
+    data: &'static str,
+    #[cfg(feature = "test-image")] faults: &mut Vec<crate::fault::Fault>,
+) -> Result<Launcher, Failure> {
     let (ours, theirs) = socketpair(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
@@ -384,7 +399,14 @@ fn fork_launcher(service: &'static Service, data: &'static str) -> Result<Launch
     drop(theirs);
     drop(output_theirs);
     let pid = Pid::from_raw(pid);
-    match (first_message(&ours), pid) {
+    match (
+        first_message(
+            &ours,
+            #[cfg(feature = "test-image")]
+            faults,
+        ),
+        pid,
+    ) {
         (Ok(()), Some(pid)) => Ok(Launcher {
             pid,
             socket: ours,
@@ -413,8 +435,35 @@ const LAUNCHER_BOUND: Timespec = Timespec {
 };
 
 /// `up`, or why not. PID 1 takes nothing from the launcher but the layout
-/// `launch::decode_up` accepts.
-fn first_message(socket: &OwnedFd) -> Result<(), Failure> {
+/// `launch::decode_up` accepts, and in the test image the `faults` before
+/// it, which it keeps in `faults`.
+fn first_message(
+    socket: &OwnedFd,
+    #[cfg(feature = "test-image")] faults: &mut Vec<crate::fault::Fault>,
+) -> Result<(), Failure> {
+    let (buf, got) = datagram(socket)?;
+    #[cfg(feature = "test-image")]
+    let (buf, got) = match buf.get(..got).map(launch::decode_faults) {
+        Some(Ok(attempts)) => {
+            *faults = attempts;
+            datagram(socket)?
+        }
+        _ => (buf, got),
+    };
+    let bad = Failure {
+        step: "launcher: bad reply",
+        errno: Errno::PROTO.raw_os_error(),
+    };
+    match launch::decode_up(buf.get(..got).ok_or(bad)?) {
+        Ok(Up::Up) => Ok(()),
+        Ok(Up::Failed { step, errno }) => Err(Failure { step, errno }),
+        Err(_) => Err(bad),
+    }
+}
+
+/// One datagram from a launcher within `LAUNCHER_BOUND`, and its length:
+/// none, an end of file or one too long for the buffer is a failure.
+fn datagram(socket: &OwnedFd) -> Result<([u8; 64], usize), Failure> {
     let silent = |errno: Errno| Failure {
         step: "launcher: no reply",
         errno: errno.raw_os_error(),
@@ -425,24 +474,19 @@ fn first_message(socket: &OwnedFd) -> Result<(), Failure> {
         Ok(_) => {}
         Err(e) => return Err(silent(e)),
     }
-    let mut buf = [0u8; 32];
+    let mut buf = [0u8; 64];
     let (got, len) = recv(socket, &mut buf, RecvFlags::TRUNC).map_err(silent)?;
     if len == 0 {
         // It exited without a word.
         return Err(silent(Errno::PIPE));
     }
-    let bad = Failure {
-        step: "launcher: bad reply",
-        errno: Errno::PROTO.raw_os_error(),
-    };
     if len > got {
-        return Err(bad);
+        return Err(Failure {
+            step: "launcher: bad reply",
+            errno: Errno::PROTO.raw_os_error(),
+        });
     }
-    match launch::decode_up(buf.get(..got).ok_or(bad)?) {
-        Ok(Up::Up) => Ok(()),
-        Ok(Up::Failed { step, errno }) => Err(Failure { step, errno }),
-        Err(_) => Err(bad),
-    }
+    Ok((buf, got))
 }
 
 /// Each `/dev/input/eventN` that is a power button (`power::is_power_button`:

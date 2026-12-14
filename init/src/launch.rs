@@ -15,9 +15,11 @@
 //! | `started` | none: the child's `execve` succeeded |
 //! | `up` | none; generation 0 |
 //! | `up_failed` | step (`u8`, an index into `launcher::FAILURES`), errno (`i32`); generation 0 |
+//! | `faults` | test image only: per `fault::LauncherAttempt::ALL`, in order, its index (`u8`) and errno (`i32`, 0 if the call went through); generation 0 |
 //!
 //! A launcher sends `up` or `up_failed` once, as its first message, before
-//! it waits for `start`. After `go` it answers once more, `started` or
+//! it waits for `start`; the test image's launcher sends `faults` just
+//! before `up`, and only its PID 1 reads one. After `go` it answers once more, `started` or
 //! `setup_failed`, so PID 1 knows how the `execve` went before it acts on
 //! the child's exit.
 //!
@@ -46,12 +48,17 @@ const SETUP_FAILED: u8 = 4;
 const UP: u8 = 5;
 const UP_FAILED: u8 = 6;
 const STARTED: u8 = 7;
+#[cfg(feature = "test-image")]
+const FAULTS: u8 = 8;
 
 /// The type byte and the generation.
 const HEADER: usize = 9;
 const SETUP_FAILED_LEN: usize = HEADER + 1 + 4;
 
 const UP_FAILED_LEN: usize = HEADER + 1 + 4;
+
+#[cfg(feature = "test-image")]
+const FAULTS_LEN: usize = HEADER + crate::fault::LauncherAttempt::ALL.len() * (1 + 4);
 
 /// The largest errno the kernel returns (`MAX_ERRNO`).
 const MAX_ERRNO: i32 = 4095;
@@ -338,6 +345,51 @@ pub(crate) fn decode_up(bytes: &[u8]) -> Result<Up, Bad> {
         }
         _ => Err(Bad::Length),
     }
+}
+
+/// The test image's `faults`: what each launcher attempt got.
+#[cfg(feature = "test-image")]
+pub(crate) fn encode_faults(faults: &[crate::fault::Fault]) -> Vec<u8> {
+    let mut out = header(FAULTS, 0);
+    for (attempt, got) in faults {
+        let code = crate::fault::LauncherAttempt::ALL
+            .iter()
+            .position(|a| a == attempt)
+            .and_then(|i| u8::try_from(i).ok())
+            .unwrap_or(u8::MAX);
+        out.push(code);
+        out.extend_from_slice(&got.err().unwrap_or(0).to_le_bytes());
+    }
+    out
+}
+
+/// `faults`, as the test image's PID 1 reads it: every attempt, in order,
+/// each with an errno the kernel could return, or 0.
+#[cfg(feature = "test-image")]
+pub(crate) fn decode_faults(bytes: &[u8]) -> Result<Vec<crate::fault::Fault>, Bad> {
+    let (kind, generation, mut body) = split_header(bytes)?;
+    if kind != FAULTS {
+        return Err(Bad::UnknownType);
+    }
+    if generation != 0 {
+        return Err(Bad::Generation);
+    }
+    if bytes.len() != FAULTS_LEN {
+        return Err(Bad::Length);
+    }
+    let mut out = Vec::with_capacity(crate::fault::LauncherAttempt::ALL.len());
+    for (i, attempt) in crate::fault::LauncherAttempt::ALL.into_iter().enumerate() {
+        let (&code, errno) = take(&mut body, 5)?.split_first().ok_or(Bad::Length)?;
+        if usize::from(code) != i {
+            return Err(Bad::UnknownStep);
+        }
+        let errno = i32::from_le_bytes(errno.try_into().map_err(|_| Bad::Length)?);
+        if !(0..=MAX_ERRNO).contains(&errno) {
+            return Err(Bad::Errno);
+        }
+        out.push((attempt, if errno == 0 { Ok(()) } else { Err(errno) }));
+    }
+    Ok(out)
 }
 
 /// Splits off the type byte and the generation.

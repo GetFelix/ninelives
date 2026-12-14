@@ -629,7 +629,12 @@ test build's first fault hook is PID 1's own (I17): after the drop and again
 after its seccomp filter loads, it tries `setresuid(0, 0, 0)`, `setresuid` to
 the first service's uid and a bind `mount`, and records each refusal;
 `boot_image.py --services` fails unless all six are refused with the
-expected errors and the boot goes on. The development image is the
+expected errors and the boot goes on. The second is each launcher's (I20):
+from its own sandbox, before it reports `up`, it tries `ptrace` and
+`prlimit64` and `sched_setaffinity` on PID 1, a bind `mount`,
+`setresuid(0, 0, 0)` and a raw packet socket, and PID 1 records what each
+got; `boot_image.py --services` fails unless every test service's launcher
+had all six refused with `EPERM`. The development image is the
 production build and init with `images/development/` appended the same way:
 one service, `nl-shell`, runs `dash -i` as the init's one `console` service
 (init.md, "The config") at its own uid, in group `nl-stop` so it can write

@@ -400,7 +400,13 @@ FAULT_HOOK = [
     for step, errno in (("fault hook: after drop", "EPERM"), ("fault hook: after seccomp", "EKEYREJECTED"))
     for action in ("setresuid 0", "setresuid service", "mount")
 ]
-SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+# Each test service's launcher's fault hook (I20).
+LAUNCHER_FAULT = [
+    rec("booting", service=name, step="fault hook: launcher", action=action, result="refused", error="EPERM")
+    for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect")
+    for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
+]
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_FAULT, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
                       POWERED_OFF, "[   12.0] reboot: Power down"])
 
 
@@ -474,6 +480,18 @@ class ServicesVerdicts(unittest.TestCase):
         log = SERVICES.replace(FAULT_HOOK[4] + "\n", "")
         self.assertNotEqual(log, SERVICES)
         self.assertTrue(any("after seccomp: no 'setresuid service' record" in e for e in bi.verdict(log, "services")))
+
+    def test_a_launcher_call_that_went_through_fails(self):
+        allowed = rec("booting", service="probe-fs", step="fault hook: launcher", action="socket packet", result="allowed")
+        log = SERVICES.replace(LAUNCHER_FAULT[15], allowed)
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("probe-fs's launcher: 'socket packet' got allowed" in e for e in bi.verdict(log, "services")))
+
+    def test_a_missing_launcher_record_fails(self):
+        log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("nl-inspect's launcher: no 'sched_setaffinity pid 1' record" in e
+                            for e in bi.verdict(log, "services")))
 
     def test_a_crash_that_is_not_its_exit_code_fails(self):
         log = SERVICES.replace(svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "exited", 3020, signal=11))
@@ -751,7 +769,7 @@ class Run(unittest.TestCase):
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
         after = [*SERVICES_AFTER, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down", "exit"]
-        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, READY, *SERVICES_BEFORE,
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_FAULT, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)
 

@@ -46,7 +46,8 @@ def build(d: pathlib.Path, files: dict[str, bytes], sums: dict[str, bytes] | Non
 def outputs(**changed: bytes) -> dict[str, bytes]:
     """A full set of outputs; changed maps a suffix (dots as underscores) to other bytes."""
     names = {"raw": "x.raw", "erofs": "x.root.erofs", "verity": "x.root.verity", "roothash": "x.roothash", "efi": "x.efi",
-             "inventory": "x.inventory.json", "files": "x.files.json", "origins": "x.origins.json"}
+             "inventory": "x.inventory.json", "files": "x.files.json", "origins": "x.origins.json",
+             "spdx": "x.spdx.json"}
     out = {n: n.encode() for n in names.values()}
     for k, v in changed.items():
         out[names[k]] = v

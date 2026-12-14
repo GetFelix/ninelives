@@ -29,7 +29,7 @@ import image_common as ic  # noqa: E402
 SUM_LINE = re.compile(r"([0-9a-f]{64})  (\S[^/]*)")
 DIFFOSCOPE_TIMEOUT = 1500
 # What every build writes (docs/components/image.md, "What the first slice builds").
-REQUIRED = (".raw", ".root.erofs", ".root.verity", ".roothash", ".efi", ".inventory.json", ".files.json", ".origins.json")
+REQUIRED = (".raw", ".root.erofs", ".root.verity", ".roothash", ".efi", ".inventory.json", ".files.json", ".origins.json", ".spdx.json")
 
 
 def kernel_files() -> tuple[str, ...]:

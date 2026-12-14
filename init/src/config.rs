@@ -1344,8 +1344,10 @@ fn check_ids(c: &Config, p: &mut Problems) {
         if s.uid == c.machine.init_uid || s.gid == c.machine.init_gid {
             p.add(&at, "uid and gid must not be the init's");
         }
-        // A service in `nl-stop` could stop the machine (I17).
-        if s.gid == STOP_GID {
+        // A service in `nl-stop` could stop the machine (I17). Only the
+        // development image's console shell may: a person at the console,
+        // who could pull the power anyway.
+        if s.gid == STOP_GID && !s.console {
             p.add(
                 &at,
                 format!("gid {STOP_GID} is nl-stop's, the request FIFO's group"),

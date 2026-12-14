@@ -1,0 +1,8 @@
+# The development image's executables beyond images/executables.toml.
+# `shell = true` lets the shell past the ban on shells, in this image only.
+
+[[executable]]
+path = "/usr/bin/dash"
+origin = "dash (images/development/packages.toml)"
+requirement = "S24"
+shell = true

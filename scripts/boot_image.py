@@ -2,7 +2,7 @@
 """Boot a built image in qemu with UEFI and read the verdict off the serial console.
 
   boot_image.py --image X.raw --ovmf-code F --ovmf-vars F --log serial.log
-                [--corrupt root|hash | --powerdown | --services | --splash OUT.png]
+                [--corrupt root|hash | --powerdown | --services | --shell | --splash OUT.png]
                 [--accel auto|kvm|tcg]
                 [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
@@ -25,7 +25,11 @@ killed at its 5 s deadline, and the shutdown must still power off, recorded
 as forced (init.md, "Test plan", #48); probe-fs must exit 0, its check from
 inside a service that the root is read-only and the data partition runs
 nothing (image.md, "Test plan", S3), and so must probe-creds, its check of
-the no-root rule after its own execve (#68). With --splash (x86_64) the machine gets a VGA display, still with
+the no-root rule after its own execve (#68). With --shell, for the development
+image (images/development/), the serial console is a socket as well as the log:
+once the shell's prompt is on the console, the test types a power-off request
+into the request FIFO, and the init must take it as a stop and power off (S24,
+#98). With --splash (x86_64) the machine gets a VGA display, still with
 -display none; after the ready line a QMP screendump is written to OUT.png and
 must be boot/splash.bmp, centred, on black, pixel for pixel (docs/components/
 image.md, "Boot test"). Every boot that reaches the init must also show the
@@ -98,6 +102,9 @@ VERITY_PANIC = re.compile(r"^(\[[^\]]*\]\s*)?Kernel panic - not syncing: dm-veri
 
 
 def lines(log: str) -> list[str]:
+    # A record the init writes while the development shell's prompt waits
+    # on the console starts after the prompt, not on a line of its own.
+    log = log.replace(SHELL_PROMPT + "ninelives-init {", SHELL_PROMPT + "\nninelives-init {")
     return [l.rstrip("\r") for l in log.split("\n")]
 
 
@@ -296,6 +303,36 @@ FAULT_HOOKS = {"fault hook: after drop": "EPERM", "fault hook: after seccomp": "
 FAULT_ACTIONS = ("setresuid 0", "setresuid service", "mount")
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
+# The development image's shell (images/development/init.toml): its prompt,
+# and what the test types at it, a power-off request through the FIFO only
+# nl-stop and the init can write.
+SHELL = "nl-shell"
+SHELL_PROMPT = "nl-shell$ "
+SHELL_COMMAND = b"printf p > /run/ninelives/init/request\n"
+
+
+def shell_errors(log: str) -> list[str]:
+    """Why the console does not show the development shell running and a
+    power-off asked of the init through its request FIFO; empty if it does."""
+    recs = init_records(log)
+    errors = []
+    if "running" not in [r["state"] for r in service_records(recs, SHELL)]:
+        errors.append(f"{SHELL} never reported running")
+    if SHELL_PROMPT not in log:
+        errors.append(f"no {SHELL_PROMPT.strip()!r} prompt on the console")
+    asked = [r for r in recs if r.get("step") == "request fifo" and r.get("machine") == "stopping" and "action" in r]
+    if not asked:
+        errors.append("no stop record from the request FIFO after the shell's request")
+    elif asked[0].get("action") != "poweroff":
+        errors.append(f"the request FIFO asked for {asked[0].get('action')!r}, not poweroff")
+    final = [r for r in recs if r.get("step") == "reboot"]
+    if not final:
+        errors.append("no final reboot record: the shutdown did not reach reboot(2)")
+    elif final[-1].get("action") != "poweroff":
+        errors.append(f"the shutdown ended in {final[-1].get('action')!r}, not poweroff")
+    if not any(POWER_DOWN.search(l) for l in lines(log)):
+        errors.append("the kernel never printed 'reboot: Power down'")
+    return errors
 
 
 def service_records(recs: list[dict], name: str) -> list[dict]:
@@ -399,14 +436,15 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
     """Why the boot did not meet the expectation; empty if it did.
 
     expect is "ready", "verity", "powerdown", "services" (a power-down boot of
-    the test image, with its probes) or "splash" (a ready boot; the
-    screendump is judged by splash_errors).
+    the test image, with its probes), "shell" (the development image, powered
+    off from its shell) or "splash" (a ready boot; the screendump is judged by
+    splash_errors).
     """
     if expect == "splash":
         expect = "ready"
     bad, ready = failures(log), ready_line(log)
-    if expect in ("powerdown", "services"):
-        # Stopping records are what the button asks for; one with an error,
+    if expect in ("powerdown", "services", "shell"):
+        # Stopping records are what the button or the request asks for; one with an error,
         # any other state after up, and every other failure, still fails.
         bad = [(kind, l) for kind, l in bad if not (kind == "init state" and record_state(l) == "stopping" and '"error"' not in l)]
         errors = []
@@ -416,7 +454,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
         if ready is not None:
             errors += banner_errors(log, arch)
             errors += drop_errors(log)
-            errors += powerdown_errors(log)
+            errors += shell_errors(log) if expect == "shell" else powerdown_errors(log)
             if expect == "services":
                 errors += services_errors(log)
         return errors
@@ -452,7 +490,7 @@ def pick_accel(requested: str, kvm_ok: bool) -> str:
 
 def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path, vars_: pathlib.Path,
                  log: pathlib.Path, snapshot: bool, arch: str = "x86_64", qmp: pathlib.Path | None = None,
-                 display: bool = False) -> list[str]:
+                 display: bool = False, serial: pathlib.Path | None = None) -> list[str]:
     machine, cpu_kvm, cpu_tcg = MACHINES[arch]
     # QMP only for the power-down and splash cases, on a socket in the run's own directory.
     control = ["-qmp", f"unix:{qmp},server=on,wait=off"] if qmp else []
@@ -463,12 +501,16 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
     # not use and the boot set does not ship. Still -display none: QMP's
     # screendump reads the framebuffer without a window.
     video = ["-device", "VGA,romfile="] if display else []
+    # With `serial`, the console is also a socket the test can type into;
+    # the log still gets everything the guest writes.
+    console = (["-chardev", f"socket,id=ser0,path={serial},server=on,wait=off,logfile={log}", "-serial", "chardev:ser0"]
+               if serial else ["-serial", f"file:{log}"])
     return [
         qemu, "-machine", f"{machine},accel={accel}", "-cpu", cpu_kvm if accel == "kvm" else cpu_tcg,
         "-smp", "2", "-m", "1024", "-nodefaults", "-display", "none", "-monitor", "none",
         # A reboot ends the run: a panic's reboot is the signal, and a loop is not wanted.
         "-no-reboot",
-        "-serial", f"file:{log}",
+        *console,
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,unit=1,file={vars_}",
         "-drive", f"file={image},if=none,id=disk0,format=raw" + (",snapshot=on" if snapshot else ""),
@@ -610,10 +652,43 @@ def read_log(path: pathlib.Path) -> str:
         return ""
 
 
+def type_at(sock: pathlib.Path, data: bytes, timeout: float = QMP_TIMEOUT) -> str | None:
+    """Send `data` to the serial console's socket; None, or why it failed."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(str(sock))
+            s.sendall(data)
+            # Long enough for qemu to pass the line on before the hang-up.
+            time.sleep(1)
+    except OSError as e:
+        return str(e)
+    return None
+
+
 def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float,
-          qmp: pathlib.Path | None = None, shot: pathlib.Path | None = None) -> tuple[str, float]:
+          qmp: pathlib.Path | None = None, shot: pathlib.Path | None = None,
+          serial: pathlib.Path | None = None) -> tuple[str, float]:
     """Poll the serial log until the boot has its answer or the time is up; returns (why it stopped, seconds)."""
     start = time.monotonic()
+    if expect == "shell":
+        why, secs = watch(proc, log, "ready", timeout)
+        if why != "ready":
+            return why, secs
+        settle = time.monotonic() + SERVICES_WAIT
+        while SHELL_PROMPT not in read_log(log):
+            if proc.poll() is not None:
+                return "qemu exited", time.monotonic() - start
+            if time.monotonic() > settle:
+                return "no prompt", time.monotonic() - start
+            time.sleep(0.2)
+        if serial is None or (err := type_at(serial, SHELL_COMMAND)):
+            return f"request not typed ({err if serial else 'no serial socket'})", time.monotonic() - start
+        try:
+            proc.wait(POWERDOWN_WAIT)
+            return "powered off", time.monotonic() - start
+        except subprocess.TimeoutExpired:
+            return "no power off", time.monotonic() - start
     if expect == "splash":
         why, secs = watch(proc, log, "ready", timeout)
         if why != "ready":
@@ -683,6 +758,8 @@ def main() -> int:
     mode.add_argument("--powerdown", action="store_true", help="after the ready line, press the power button and expect a power-off")
     mode.add_argument("--services", action="store_true",
                       help="the test image: watch its probe services, press the power button, expect a forced power-off")
+    mode.add_argument("--shell", action="store_true",
+                      help="the development image: at its shell's prompt, ask the init for a power-off through the request FIFO")
     mode.add_argument("--splash", type=pathlib.Path, metavar="OUT.png",
                       help="x86_64: boot with a display, then screendump it to OUT.png and compare it with boot/splash.bmp")
     ap.add_argument("--accel", choices=["auto", "kvm", "tcg"], default="auto")
@@ -695,7 +772,7 @@ def main() -> int:
     accel = pick_accel(args.accel, kvm_ok)
     timeout = args.timeout or TIMEOUTS[args.arch][accel]
     expect = ("verity" if args.corrupt else "powerdown" if args.powerdown else "services" if args.services
-              else "splash" if args.splash else "ready")
+              else "shell" if args.shell else "splash" if args.splash else "ready")
     if args.splash and args.arch != "x86_64":
         raise SystemExit("--splash is x86_64 only: aarch64's virt machine has no VGA")
     args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -711,13 +788,14 @@ def main() -> int:
             print(note)
         qmp = work / "qmp.sock" if args.powerdown or args.services or args.splash else None
         shot = work / "screen.ppm" if args.splash else None
+        serial = work / "serial.sock" if args.shell else None
         cmd = qemu_command(args.qemu or QEMU[args.arch], accel, image, args.ovmf_code, vars_copy, args.log,
-                           snapshot=not args.corrupt, arch=args.arch, qmp=qmp, display=bool(args.splash))
+                           snapshot=not args.corrupt, arch=args.arch, qmp=qmp, display=bool(args.splash), serial=serial)
         print("+", " ".join(cmd), flush=True)
         with (work / "qemu.stderr").open("wb") as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
             try:
-                why, secs = watch(proc, args.log, expect, timeout, qmp, shot)
+                why, secs = watch(proc, args.log, expect, timeout, qmp, shot, serial)
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -750,6 +828,9 @@ def main() -> int:
     if expect == "services" and why == "services not settled":
         errors.append(f"{CRASH} was not waiting after two restarts with {DEAF} running and {FS} and {CREDS} exited "
                       f"within {SERVICES_WAIT}s of the ready line")
+    if expect == "shell" and why != "powered off":
+        errors.append({"no prompt": f"no {SHELL_PROMPT.strip()!r} prompt within {SERVICES_WAIT}s of the ready line",
+                       "no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of the request"}.get(why, f"no power-off (stopped: {why})"))
     if expect in ("powerdown", "services") and why not in ("powered off", "services not settled"):
         errors.append({"no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of system_powerdown"}.get(why, f"no power-off (stopped: {why})"))
     if stderr:

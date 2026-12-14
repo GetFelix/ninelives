@@ -118,6 +118,16 @@ class Checks(unittest.TestCase):
         e = with_(clean(), ci.Entry("/usr/bin/dash", "file", 0o555, content=elf()))
         self.assertTrue(any("shell or interpreter" in o for o in ci.check_executables(e, EXECS + [{"path": "/usr/bin/dash"}])))
 
+    def test_the_development_shell_passes_only_where_marked(self):
+        e = with_(clean(), ci.Entry("/usr/bin/dash", "file", 0o555, content=elf()))
+        allow = EXECS + [{"path": "/usr/bin/dash", "shell": True}]
+        self.assertEqual(ci.check_executables(e, allow, frozenset({"/usr/bin/dash"})), [])
+        # Another shell is still refused beside it.
+        e = with_(e, ci.Entry("/usr/bin/bash", "file", 0o555, content=elf()))
+        out = ci.check_executables(e, allow + [{"path": "/usr/bin/bash"}], frozenset({"/usr/bin/dash"}))
+        self.assertTrue(any("shell or interpreter: /usr/bin/bash" in o for o in out))
+        self.assertFalse(any("/usr/bin/dash" in o for o in out))
+
     def test_shell_in_allowlist_is_refused(self):
         self.assertTrue(any("shell or interpreter" in o for o in ci.check_executables(clean(), EXECS + [{"path": "/usr/bin/bash"}])))
 
@@ -168,6 +178,13 @@ class Checks(unittest.TestCase):
         stage = self.stage_for(["libc6"], {"libc6"})
         out = ci.check_packages(stage, [{"name": "libc6"}, {"name": "base-files"}], {"dash": "shell"}, self.lock_for(["libc6"]))
         self.assertTrue(any("base-files" in o for o in out) and any("dash" in o for o in out))
+
+    def test_a_kept_shell_package_needs_the_development_mark(self):
+        stage = self.stage_for(["libc6", "dash"], {"libc6", "dash"})
+        keep = [{"name": "libc6"}, {"name": "dash"}]
+        lock = self.lock_for(["libc6", "dash"])
+        self.assertTrue(any("shell or interpreter" in o for o in ci.check_packages(stage, keep, {"dash": "shell"}, lock)))
+        self.assertEqual(ci.check_packages(stage, keep, {}, lock, frozenset({"dash"})), [])
 
     def test_lock_mismatch(self):
         stage = self.stage_for(["libc6"], {"libc6"})

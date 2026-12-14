@@ -10,6 +10,7 @@
 #   boot-run.sh run --work DIR --image FILE.raw --out DIR [--corrupt root|hash | --powerdown]
 #   boot-run.sh all --work DIR --image FILE.raw --out DIR
 #   boot-run.sh services --work DIR --image FILE.raw --out DIR
+#   boot-run.sh shell --work DIR --image FILE.raw --out DIR
 #
 # prepare needs the network. run writes serial-<case>.log and boot-<case>.txt
 # into --out and exits non-zero
@@ -18,7 +19,9 @@
 # display that takes a screendump of the boot splash (splash-screendump.png in
 # --out), and reports every outcome. services is for the test image
 # (images/test/): prepare, then one power-down boot that watches its probe
-# services (boot_image.py --services).
+# services (boot_image.py --services). shell is for the development image
+# (images/development/): prepare, then one boot that powers off from its
+# shell through the init's request FIFO (boot_image.py --shell).
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -42,7 +45,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services --work DIR ..." >&2; exit 2; }
+[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell --work DIR ..." >&2; exit 2; }
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 store=$work/store
@@ -113,12 +116,13 @@ SRC
   return 0
 }
 
-run_case() { # run_case NAME [root|hash|powerdown|services|splash]
+run_case() { # run_case NAME [root|hash|powerdown|services|shell|splash]
   local name=$1 args=()
   case ${2:-} in
     "") ;;
     powerdown) args=(--powerdown) ;;
     services) args=(--services) ;;
+    shell) args=(--shell) ;;
     splash) args=(--splash "$out/splash-screendump.png") ;;
     root|hash) args=(--corrupt "$2") ;;
     *) echo "run_case: unknown case $2" >&2; return 2 ;;
@@ -162,5 +166,10 @@ case $cmd in
     prepare
     run_case services services
     ;;
-  *) echo "usage: boot-run.sh prepare|run|all|services --work DIR ..." >&2; exit 2 ;;
+  shell)
+    [[ -f $image && -n $out ]] || { echo "shell needs --image and --out" >&2; exit 2; }
+    prepare
+    run_case shell shell
+    ;;
+  *) echo "usage: boot-run.sh prepare|run|all|services|shell --work DIR ..." >&2; exit 2 ;;
 esac

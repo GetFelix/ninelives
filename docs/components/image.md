@@ -604,7 +604,8 @@ shell as an unprivileged service, S1) and `test` (adds the init design's
 inspector and fault hooks). Each has its own name in the file name and in
 `os-release` (`VARIANT_ID`), so S22's "production refuses a development
 image" has something to read. Only `production` is published. *Built so
-far:* `production`, and `test` for both architectures (`NL_VARIANT=test`). The test
+far:* `production`, `test` for both architectures (`NL_VARIANT=test`) and
+`development` for x86_64 (`NL_VARIANT=development`). The test
 image's init is the same source built with the `test-image` feature, which
 adds `init probe`, a program its test services run; `images/test/` holds
 those services (appended to `images/init.toml`, which may only gain
@@ -618,10 +619,21 @@ test build's first fault hook is PID 1's own (I17): after the drop and again
 after its seccomp filter loads, it tries `setresuid(0, 0, 0)`, `setresuid` to
 the first service's uid and a bind `mount`, and records each refusal;
 `boot_image.py --services` fails unless all six are refused with the
-expected errors and the boot goes on. The init already takes the
-development image's serial shell as its one `console` service (init.md,
-"The config"), and every image built so far refuses one. *Not built yet:*
-`development` and the other fault hooks
+expected errors and the boot goes on. The development image is the
+production build and init with `images/development/` appended the same way:
+one service, `nl-shell`, runs `dash -i` as the init's one `console` service
+(init.md, "The config") at its own uid, in group `nl-stop` so it can write
+the init's request FIFO (`printf p` powers off, `printf r` reboots), with no
+capabilities, an allow-all seccomp program, and Landlock that lets it read
+the root, run what is under `/usr` and write only `/tmp` and the FIFO. Its
+`packages.toml` and `executables.toml` keep `dash`, which the other variants
+remove, and mark it `shell = true`: the image check lets a marked shell
+through only in a development image, and `image_common` refuses the mark,
+and a `console` service, in any other. The `image-development` job builds
+it and `boot-development` boots it (`boot_image.py --shell`): once the
+prompt is on the serial console the test types the power-off request at it,
+and the init must take it as an ordered stop and power the machine off.
+*Not built yet:* the development image for aarch64 and the other fault hooks
 ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility
@@ -838,7 +850,7 @@ Each check fails the build on any violation. Each allowlist lives in
 | No root-owned writable files | Every inode is owned by 0:0 and has no write bit for anyone. Nothing on a read-only root needs one, and a write bit would matter the day something remounted it. Mount points (`/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `data_mount`) are 0555; their run-time mode comes from the mount. | S3, S24 |
 | No world-writable files | Implied by the previous rule, checked on its own so the failure names it. | S3 |
 | No special files or stray links | No device nodes, FIFOs or sockets (devtmpfs provides `/dev`). A symlink may point outside the root only if it is listed, with the reason (`/etc/resolv.conf` to `/run/resolv/resolv.conf`); a link from the root into writable storage lets a writer redirect a path the root vouches for. | S3 |
-| Only allowed users and groups | `/etc/passwd` and `/etc/group` hold exactly the entries in `images/users.toml`, with fixed numbers that match every `uid` and `gid` in the init's config (`init check` compares them). uid 0 has one entry, `root`, which exists only to name the owner of the files. `init` (900) is the user PID 1 drops to; the init's constants must match it, and a test checks that. The group `nl-stop` (901) owns the init's request FIFO and has no members; the init's `STOP_GID` must match it, and a test checks that too. The group `nl-inspect` (902) is the one `/proc` lets see every process; it has no members in production, the init's `INSPECT_GID` must match it, and a test checks that as well. No entry has a password, a shell other than `/usr/sbin/nologin`, or a home directory that exists. `/etc/shadow` and `/etc/gshadow` hold only locked entries. | S6, S24 |
+| Only allowed users and groups | `/etc/passwd` and `/etc/group` hold exactly the entries in `images/users.toml`, with fixed numbers that match every `uid` and `gid` in the init's config (`init check` compares them). uid 0 has one entry, `root`, which exists only to name the owner of the files. `init` (900) is the user PID 1 drops to; the init's constants must match it, and a test checks that. The group `nl-stop` (901) owns the init's request FIFO and has no members but the development image's console shell; the init's `STOP_GID` must match it, and a test checks that too, and `init check` refuses gid 901 for any service but the `console` one. The group `nl-inspect` (902) is the one `/proc` lets see every process; it has no members in production, the init's `INSPECT_GID` must match it, and a test checks that as well. No entry has a password, a shell other than `/usr/sbin/nologin`, or a home directory that exists. `/etc/shadow` and `/etc/gshadow` hold only locked entries. | S6, S24 |
 | No shells or interpreters | Every regular file with an execute bit, every ELF file and every shared library is in `images/executables.toml`, with its package or component. A file starting with `#!` is never allowed. The production list holds no shell or interpreter: no `sh`, `bash`, `dash`, `busybox`, `perl`, `python`, `awk`, `lua`, `tclsh` or the like, and a second check refuses those names whatever list they are added to. The development variant's list adds one shell, named, for the serial console. The dynamic loader is listed: it cannot load code from the `noexec` data partition, because the kernel refuses executable mappings of files there. | S1 |
 | No kernel modules | No file under `/lib/modules` or `/usr/lib/modules`, and no file named `*.ko`, `*.ko.xz`, `*.ko.zst` or `*.ko.gz`, anywhere. The kernel has no module support (0007) and every driver is built in, so a module is never needed, not even one of the pinned kernel's own. Checked by name because a compressed module is neither ELF nor executable, so the executables check would not see it. ([#49](https://github.com/GetFelix/ninelives/issues/49)) | S2, 0001 |
 | ELF hygiene | No ELF has an executable stack or a segment that is both writable and executable. | S2 |

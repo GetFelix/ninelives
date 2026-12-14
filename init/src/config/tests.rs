@@ -1327,3 +1327,27 @@ fn the_console_service_is_one_plain_long_running_service() {
         "console",
     );
 }
+
+#[test]
+fn only_the_console_service_may_be_in_nl_stop() {
+    let stop = SHELL.replace("gid = 1950", "gid = 901");
+    load(format!("{VALID}{stop}").as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    refused(
+        &format!("{VALID}{}", stop.replace("console = true\n", "")),
+        "gid 901 is nl-stop's",
+    );
+}
+
+/// The development image's own config, as the image build appends it.
+#[test]
+fn the_development_shell_loads() {
+    let base = include_str!("../../../images/init.toml");
+    let shell = include_str!("../../../images/development/init.toml");
+    let config = load(format!("{base}\n{shell}").as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let s = config
+        .services
+        .iter()
+        .find(|s| s.console)
+        .expect("a console service");
+    assert_eq!((s.name.as_str(), s.gid), ("nl-shell", STOP_GID));
+}

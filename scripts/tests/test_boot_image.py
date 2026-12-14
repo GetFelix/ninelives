@@ -235,7 +235,16 @@ class Flip(unittest.TestCase):
 FAKE = """#!/usr/bin/env python3
 import json, socket, sys, time
 args = sys.argv[1:]
-log = args[args.index("-serial") + 1][len("file:"):]
+console = None
+if "-chardev" in args:
+    # The development image's console: a socket to type into, and its log.
+    opts = dict(o.split("=", 1) for o in args[args.index("-chardev") + 1].split(",")[1:] if "=" in o)
+    log = opts["logfile"]
+    console = socket.socket(socket.AF_UNIX)
+    console.bind(opts["path"])
+    console.listen(1)
+else:
+    log = args[args.index("-serial") + 1][len("file:"):]
 script = open(__file__ + ".script").read().split("\\n")
 server = None
 if "-qmp" in args:
@@ -280,9 +289,60 @@ with open(log, "w") as f:
             await_powerdown()
         elif l == "await screendump":
             await_screendump()
+        elif l.startswith("prompt "):
+            f.write(l[len("prompt "):]); f.flush()
+        elif l == "await typed":
+            # The tty echoes what was typed.
+            conn, _ = console.accept()
+            f.write(conn.makefile("rb").readline().decode().replace("\\n", "\\r\\n")); f.flush()
         else:
             f.write(l + "\\r\\n"); f.flush()
 """
+
+
+SHELL_RUNNING = rec("up", service="nl-shell", state="running")
+ASKED = rec("stopping", step="request fifo", action="poweroff")
+SHELL_BOOT = [*HEALTHY.split("\n"), DROP, READY, rec("up", service="nl-shell", state="starting"), SHELL_RUNNING]
+SHELL_LOG = "\n".join([*SHELL_BOOT, "nl-shell$ printf p > /run/ninelives/init/request", ASKED, SYNCED, POWERED_OFF,
+                       "[   12.0] reboot: Power down"])
+
+
+class ShellVerdicts(unittest.TestCase):
+    def test_a_power_off_asked_from_the_shell_passes(self):
+        self.assertEqual(bi.verdict(SHELL_LOG, "shell"), [])
+
+    def test_a_record_after_the_waiting_prompt_is_still_a_record(self):
+        log = SHELL_LOG.replace(SHELL_RUNNING, rec("up", service="nl-shell", state="starting")
+                                + "\nnl-shell$ " + SHELL_RUNNING)
+        self.assertEqual(bi.verdict(log, "shell"), [])
+        self.assertEqual(bi.lines("nl-shell$ " + READY)[1], READY)
+
+    def test_the_shell_must_have_run_and_prompted(self):
+        errors = bi.verdict(SHELL_LOG.replace(SHELL_RUNNING + "\n", "").replace("nl-shell$ ", ""), "shell")
+        self.assertTrue(any("never reported running" in e for e in errors), errors)
+        self.assertTrue(any("prompt" in e for e in errors), errors)
+
+    def test_the_stop_must_come_from_the_request_fifo_and_ask_for_power_off(self):
+        errors = bi.verdict(SHELL_LOG.replace(ASKED, PRESSED), "shell")
+        self.assertTrue(any("no stop record from the request FIFO" in e for e in errors), errors)
+        errors = bi.verdict(SHELL_LOG.replace(ASKED, rec("stopping", step="request fifo", action="reboot")), "shell")
+        self.assertTrue(any("asked for 'reboot'" in e for e in errors), errors)
+
+    def test_the_shutdown_must_end_in_power_off(self):
+        errors = bi.verdict(SHELL_LOG.replace(POWERED_OFF + "\n", "").replace("[   12.0] reboot: Power down", ""), "shell")
+        self.assertTrue(any("no final reboot record" in e for e in errors), errors)
+        self.assertTrue(any("Power down" in e for e in errors), errors)
+
+    def test_a_lost_fifo_while_stopping_fails(self):
+        log = SHELL_LOG.replace(ASKED, rec("stopping", step="request fifo", result="lost", error=5) + "\n" + ASKED)
+        self.assertTrue(any("init state" in e for e in bi.verdict(log, "shell")))
+
+    def test_the_serial_socket_is_only_on_the_shell_command(self):
+        args = ("qemu", "tcg", pathlib.Path("i.raw"), pathlib.Path("c"), pathlib.Path("v"), pathlib.Path("/w/s.log"), True)
+        self.assertNotIn("-chardev", bi.qemu_command(*args))
+        cmd = bi.qemu_command(*args, serial=pathlib.Path("/w/serial.sock"))
+        self.assertEqual(cmd[cmd.index("-chardev") + 1], "socket,id=ser0,path=/w/serial.sock,server=on,wait=off,logfile=/w/s.log")
+        self.assertEqual(cmd[cmd.index("-serial") + 1], "chardev:ser0")
 
 
 def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> str:
@@ -680,6 +740,24 @@ class Run(unittest.TestCase):
                                          "--services")
         self.assertEqual(code, 1)
         self.assertIn("was not waiting after two restarts", out)
+
+    def test_shell_passes_when_the_typed_request_powers_the_vm_off(self):
+        after = [ASKED, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down", "exit"]
+        code, out, log = self.run_boot([*SHELL_BOOT, "prompt nl-shell$ ", "await typed", *after], "--shell")
+        self.assertEqual(code, 0, out)
+        self.assertIn("nl-shell$ printf p > /run/ninelives/init/request\n", log)
+
+    def test_shell_fails_without_a_prompt(self):
+        with mock.patch.object(bi, "SERVICES_WAIT", 1):
+            code, out, _ = self.run_boot([*SHELL_BOOT, "sleep 30"], "--shell")
+        self.assertEqual(code, 1)
+        self.assertIn("prompt within", out)
+
+    def test_shell_fails_if_the_request_does_not_power_off(self):
+        with mock.patch.object(bi, "POWERDOWN_WAIT", 1):
+            code, out, _ = self.run_boot([*SHELL_BOOT, "prompt nl-shell$ ", "await typed", "sleep 30"], "--shell")
+        self.assertEqual(code, 1)
+        self.assertIn("did not power off within 1s of the request", out)
 
     def test_powerdown_and_corrupt_cannot_be_combined(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

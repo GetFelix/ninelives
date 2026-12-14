@@ -1,0 +1,8 @@
+# The development image's packages beyond images/packages.toml. dash is the
+# one shell any image may keep (`shell = true`; image.md, "Checks"), and
+# only here.
+
+[[package]]
+name = "dash"
+reason = "the serial console shell (S24, #98)"
+shell = true

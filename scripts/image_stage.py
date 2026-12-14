@@ -22,7 +22,7 @@ stage.json records every installed package with its licenses, read from the
 copyright file in its verified .deb, for the inventory and the SBOM.
 
   image_stage.py --root DIR --store DIR --init FILE --commit SHA \
-      --source-date-epoch N --meta DIR [--variant production|test]
+      --source-date-epoch N --meta DIR [--variant production|test|development]
 """
 import argparse
 import json
@@ -216,7 +216,7 @@ def main() -> int:
     arch = ic.target_arch()
     target = ic.load_toml(ic.target_path(arch))
     lock = ic.load_toml(ic.lock_path(arch))
-    keep_cfg = ic.load_toml(ic.IMAGES / "packages.toml")["package"]
+    keep_cfg = ic.variant_packages(args.variant)
     keep = {p["name"] for p in keep_cfg}
     locked = {p["name"]: p for p in lock["root"]["package"]}
     snapshot = lock["snapshot"]
@@ -226,7 +226,7 @@ def main() -> int:
     for name, version in installed.items():
         if name not in locked or locked[name]["version"] != version:
             raise SystemExit(f"installed {name} {version} is not what debian.lock pins")
-    removals = ic.load_removals(ic.ROOT / "rootfs" / "removals.toml")
+    removals = ic.variant_removals(args.variant, ic.load_removals(ic.ROOT / "rootfs" / "removals.toml"))
     errors = ic.package_set_errors(set(installed), keep, removals)
     if errors:
         raise SystemExit("\n".join(errors))

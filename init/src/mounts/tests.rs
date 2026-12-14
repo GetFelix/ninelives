@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::privilege::INSPECT_GID;
 
 fn find(target: &str) -> (usize, &'static Mount) {
     EARLY
@@ -39,11 +40,14 @@ fn only_dev_allows_device_nodes() {
     }
 }
 
-/// Options that init.md gives and this slice leaves for later.
-const DEFERRED: &[(&str, &str)] = &[
-    // #48: the group's number comes from the config.
-    ("/proc", "gid=nl-inspect"),
-];
+/// init.md names `/proc`'s group; the mount gives its number.
+fn numbered(option: &str) -> String {
+    if option == "gid=nl-inspect" {
+        format!("gid={INSPECT_GID}")
+    } else {
+        option.to_owned()
+    }
+}
 
 fn ours(m: &Mount) -> BTreeSet<String> {
     let mut set: BTreeSet<String> = m
@@ -105,11 +109,7 @@ fn every_mount_matches_init_md() {
     for (target, fstype, options) in expected {
         let (_, m) = find(&target);
         assert_eq!(m.fstype, fstype, "{target}");
-        let want: BTreeSet<String> = options
-            .split(',')
-            .filter(|o| !DEFERRED.contains(&(target.as_str(), *o)))
-            .map(str::to_owned)
-            .collect();
+        let want: BTreeSet<String> = options.split(',').map(numbered).collect();
         assert_eq!(ours(m), want, "{target}");
     }
 }

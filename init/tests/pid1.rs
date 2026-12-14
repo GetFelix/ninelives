@@ -632,7 +632,7 @@ fn mounts_match_init_md_and_proc_sys_is_read_only() {
             "/proc",
             "proc",
             &["nosuid", "nodev", "noexec"][..],
-            &["hidepid=invisible"][..],
+            &["hidepid=invisible", "gid=902"][..],
         ),
         ("/sys", "sysfs", &["nosuid", "nodev", "noexec"], &[]),
         ("/dev", "devtmpfs", &["nosuid", "noexec"], &[]),
@@ -886,6 +886,10 @@ fn the_cgroup_tree_is_written_and_the_init_moves_into_it() {
         return;
     }
     let mut init = Pid1::spawn_with(Some(&config_with_a_service()), &["/dev", "/sys", "/proc"]);
+    // The host's disk and cgroup root are not the namespace's to change.
+    init.expect(|l| {
+        l.contains(r#""step":"iocost""#) && l.contains(r#""result":"not the machine's init""#)
+    });
     init.expect(|l| l.contains(BOOTED));
     let g = "/sys/fs/cgroup/ninelives/system/one";
     let out = init.nsenter(&format!(
@@ -1074,6 +1078,25 @@ fn the_time_service_runs_and_is_stopped_at_shutdown() {
     assert_eq!(status["CapEff"], "0000000002000000", "{status:?}");
     assert_eq!(status["NoNewPrivs"], "1", "{status:?}");
 
+    // The state snapshot follows the records: written by PID 1's uid,
+    // readable by all, with the time service running.
+    let snapshot = || {
+        let out = init.nsenter(
+            "stat -c '%u %a' /run/ninelives/init/state.json && \
+             cat /run/ninelives/init/state.json",
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(
+        eventually(|| snapshot().contains(r#""time":"running""#)),
+        "{}",
+        snapshot()
+    );
+    let seen = snapshot();
+    assert!(seen.starts_with("900 644\n{\"v\":1,"), "{seen}");
+    assert!(seen.contains(r#""machine":""#), "{seen}");
+    assert!(seen.contains(r#""longest_iteration_us":"#), "{seen}");
+
     init.signal("USR2");
     init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"stopped""#));
     // Final step 1 killed every group, the time launcher's included, as
@@ -1109,6 +1132,18 @@ fn a_service_that_floods_its_output_cannot_stall_the_init() {
             && l.contains(r#""step":"output""#)
             && l.contains(r#""result":"held output full""#)
     });
+    // I14: with the pipe still full, no iteration of the loop has taken
+    // 100 ms, as the state snapshot reports it.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let out = init.nsenter("cat /run/ninelives/init/state.json");
+    let snapshot = String::from_utf8_lossy(&out.stdout).into_owned();
+    let longest: u64 = snapshot
+        .split(r#""longest_iteration_us":"#)
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no longest iteration in {snapshot:?}"));
+    assert!(longest < 100_000, "{snapshot}");
     init.signal("USR2");
     init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"stopped""#));
     assert!(powered_off(init.wait()));

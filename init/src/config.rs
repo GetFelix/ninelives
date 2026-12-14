@@ -13,7 +13,7 @@ use std::net::IpAddr;
 
 use toml::{Table, Value};
 
-use crate::privilege::{INIT_GID, INIT_UID, STOP_GID};
+use crate::privilege::{INIT_GID, INIT_UID, INSPECT_GID, STOP_GID};
 use crate::watchdog;
 
 /// The config is a few kilobytes; anything near this is not one. The cap
@@ -79,6 +79,8 @@ const UNSAFE_ENV: [&str; 13] = [
 /// The highest uid or gid a service may have. 65534 is `nobody`, and
 /// 4294967295 is -1 to `setresuid`, which means "leave unchanged".
 const MAX_ID: u32 = 65_533;
+/// The test image's inspector, the one service that may be in `nl-inspect`.
+const INSPECTOR: &str = "nl-inspect";
 
 /// Resource limits a service may set (`setrlimit` names, lower case).
 const RLIMITS: [&str; 6] = ["nofile", "nproc", "memlock", "core", "stack", "fsize"];
@@ -1280,6 +1282,17 @@ fn check_ids(c: &Config, p: &mut Problems) {
             p.add(
                 &at,
                 format!("gid {STOP_GID} is nl-stop's, the request FIFO's group"),
+            );
+        }
+        // A service in `nl-inspect` sees every process in `/proc`. Only the
+        // test image's inspector may be, and with no capabilities.
+        if s.gid == INSPECT_GID && (s.name != INSPECTOR || !s.ambient.is_empty()) {
+            p.add(
+                &at,
+                format!(
+                    "gid {INSPECT_GID} is nl-inspect's, which sees every process; \
+                     only a service named {INSPECTOR} with no ambient capabilities may have it"
+                ),
             );
         }
         if s.renews.is_some() {

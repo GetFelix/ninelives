@@ -31,6 +31,10 @@ struct FakeOs {
     sync_errno: Option<i32>,
     /// What `kill_groups` reports as failed.
     kill_failures: Vec<(&'static str, i32)>,
+    /// How long each record takes, so an iteration takes time.
+    record_cost: Duration,
+    /// Each iteration's length, as the loop reported it.
+    iterations: Vec<Duration>,
 }
 
 impl FakeOs {
@@ -46,6 +50,8 @@ impl FakeOs {
             reboot_errno: 1,
             sync_errno: None,
             kill_failures: Vec::new(),
+            record_cost: Duration::ZERO,
+            iterations: Vec::new(),
         }
     }
 }
@@ -69,6 +75,7 @@ impl Os for FakeOs {
 
     fn record(&mut self, record: &Record) {
         self.calls.push(Call::Record(*record));
+        self.now += self.record_cost;
     }
 
     fn kill_groups(&mut self) -> Vec<(&'static str, i32)> {
@@ -94,6 +101,10 @@ impl Os for FakeOs {
     fn read_role(&mut self) -> Result<(), &'static str> {
         self.calls.push(Call::ReadRole);
         Ok(())
+    }
+
+    fn iteration_done(&mut self, took: Duration) {
+        self.iterations.push(took);
     }
 }
 
@@ -233,4 +244,28 @@ fn the_groups_are_killed_before_the_shutdown_record_and_the_sync() {
         Call::Record(r) if r.step == Some("shutdown")
     ));
     assert_eq!(os.calls[kill + 3], Call::StartSync);
+}
+
+/// I14: each iteration reports how long its work took, from the wakeup to
+/// its last action, and the wait is not part of it.
+#[test]
+fn each_iteration_reports_its_own_length() {
+    let mut os = FakeOs::new(vec![(5000, vec![]), (5000, vec![Event::Signal(SIGUSR2)])]);
+    let mut machine = boot(&mut os);
+    os.calls.clear();
+    os.record_cost = Duration::from_millis(3);
+    run_script(&mut os, &mut machine);
+    let records: Vec<_> = os
+        .calls
+        .iter()
+        .filter(|c| matches!(c, Call::Record(_)))
+        .collect();
+    assert_eq!(os.iterations.len(), 2);
+    assert_eq!(os.iterations[0], Duration::ZERO);
+    // The stop's records, at 3 ms each, and none of the 5 s wait.
+    assert!(!records.is_empty());
+    assert_eq!(
+        os.iterations[1],
+        Duration::from_millis(3) * u32::try_from(records.len()).unwrap()
+    );
 }

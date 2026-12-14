@@ -56,7 +56,7 @@ pub(crate) fn open_watchdog(timeout_s: u32) -> Result<(Option<Watchdog>, Opened)
 
 /// Whether PID 2 is `kthreadd` (`super::is_kthreadd`). Its stat line is
 /// short; the first read is enough for the fields checked.
-fn machine_init() -> bool {
+pub(crate) fn machine_init() -> bool {
     let Ok(fd) = open(
         "/proc/2/stat",
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,

@@ -28,9 +28,11 @@ use crate::privilege::{self, linux::Raised};
 use crate::record::journal::{self, Batch};
 use crate::record::{Header, MachineState, Record, encode_json, previous};
 use crate::request;
+use crate::runtime;
 use crate::select::{JoinEnv, RoleFile};
 use crate::service;
 use crate::signals::{self, SIGINFO_SIZE};
+use crate::state::{self, Snapshot};
 use crate::watchdog::linux::Watchdog;
 use crate::{power, sys};
 
@@ -67,6 +69,23 @@ pub(crate) struct LinuxOs {
     worker: Option<Worker>,
     /// The machine's state in its latest record, for the host's own.
     machine: MachineState,
+    /// `/run/ninelives/init/state.json`: what it says, and where it goes.
+    snapshot: Snapshot,
+    state_dir: StateDir,
+}
+
+/// The init's directory on `/run`, opened at the first iteration, which
+/// comes after step 5 made it.
+enum StateDir {
+    Unopened,
+    Open {
+        fd: OwnedFd,
+        /// A write failed, and was recorded; later failures are not, so a
+        /// full `/run` does not fill the console too.
+        failed: bool,
+    },
+    /// This boot has none, or it could not be opened: no snapshot.
+    Off,
 }
 
 /// The thread that runs the calls that can block in the kernel (init.md,
@@ -173,6 +192,8 @@ impl LinuxOs {
             config,
             worker,
             machine: MachineState::Booting,
+            snapshot: Snapshot::new(MachineState::Booting),
+            state_dir: StateDir::Unopened,
         };
         // First of the worker's jobs, so the previous boot's records are
         // read before this boot's are appended.
@@ -820,6 +841,7 @@ impl Os for LinuxOs {
 
     fn record(&mut self, record: &Record) {
         self.machine = record.machine;
+        self.snapshot.record(record);
         self.console.write(record);
     }
 
@@ -895,5 +917,52 @@ impl Os for LinuxOs {
     fn read_role(&mut self) -> Result<(), &'static str> {
         self.hand(Job::Role)
             .map_err(|_| "no thread to read the role")
+    }
+
+    fn iteration_done(&mut self, took: Duration) {
+        self.snapshot.iteration(took);
+        if matches!(self.state_dir, StateDir::Unopened) {
+            self.state_dir = match runtime::linux::open_init_dir() {
+                Ok(fd) => StateDir::Open { fd, failed: false },
+                // No directory this boot: nothing to report, and nothing
+                // wrong with that.
+                Err(Errno::NOENT) => StateDir::Off,
+                Err(e) => {
+                    self.state_failed(e);
+                    StateDir::Off
+                }
+            };
+        }
+        let StateDir::Open { fd, failed } = &mut self.state_dir else {
+            return;
+        };
+        let Some(bytes) = self.snapshot.take(
+            self.console.boot_id(),
+            clock::monotonic(),
+            clock::realtime(),
+        ) else {
+            return;
+        };
+        if let Err(e) = runtime::linux::write_state(fd, &bytes) {
+            // Tried again at the next iteration, which a later change or
+            // the next pet of the watchdog brings.
+            self.snapshot.unwritten();
+            if !*failed {
+                *failed = true;
+                self.state_failed(e);
+            }
+        }
+    }
+}
+
+impl LinuxOs {
+    /// Records a snapshot that could not be written, on the console only:
+    /// the record would change the snapshot it is about.
+    fn state_failed(&mut self, e: Errno) {
+        self.console.write(&Record {
+            step: Some(state::STEP),
+            error: Some(e.raw_os_error()),
+            ..Record::new(self.machine)
+        });
     }
 }

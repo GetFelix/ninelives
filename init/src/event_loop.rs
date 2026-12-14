@@ -38,6 +38,10 @@ pub(crate) trait Os {
     /// worker thread, which reports `Event::Env` and then `Event::Role`. An error means it cannot be read at all, and
     /// says why.
     fn read_role(&mut self) -> Result<(), &'static str>;
+    /// One iteration's work, from the wakeup to the last action, took this
+    /// long. It goes into the state snapshot, which is written here when
+    /// it changed (init.md, "State reports"; I14).
+    fn iteration_done(&mut self, took: Duration);
 }
 
 /// PID 1's loop. It has no way out but `reboot(2)` (I1).
@@ -63,6 +67,8 @@ pub(crate) fn step(os: &mut impl Os, machine: &mut Machine, events: &mut Vec<Eve
         let actions = machine.handle(now, event);
         execute_all(os, machine, now, actions);
     }
+    let took = os.now().saturating_sub(now);
+    os.iteration_done(took);
 }
 
 fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: Vec<Action>) {

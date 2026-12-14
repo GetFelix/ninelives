@@ -12,8 +12,7 @@ on:
     paths: ["site/**", "docs/**", ".github/workflows/site.yml"]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: site-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
@@ -25,9 +24,13 @@ env:
 
 jobs:
   build:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Zola
         run: |

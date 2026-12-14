@@ -510,11 +510,31 @@ const _: () = {
 
 /// `SECCOMP_SET_MODE_FILTER`.
 const SECCOMP_SET_MODE_FILTER: libc::c_uint = 1;
+/// `SECCOMP_FILTER_FLAG_TSYNC`.
+const SECCOMP_FILTER_FLAG_TSYNC: libc::c_uint = 1;
 
 /// Adds `program` to the calling thread's seccomp filters. Needs
 /// `no_new_privs`; the kernel checks the program and refuses one it cannot
 /// run (`EINVAL`).
 pub(crate) fn seccomp_filter(program: &[Insn]) -> io::Result<()> {
+    match seccomp(program, 0)? {
+        0 => Ok(()),
+        _ => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+    }
+}
+
+/// Adds `program` to every thread of the process at once. A thread the
+/// kernel could not move to it makes the call return that thread's id,
+/// and nothing changes; that is `ESRCH` here.
+pub(crate) fn seccomp_filter_all_threads(program: &[Insn]) -> Result<(), i32> {
+    match seccomp(program, SECCOMP_FILTER_FLAG_TSYNC) {
+        Ok(0) => Ok(()),
+        Ok(_) => Err(libc::ESRCH),
+        Err(e) => Err(e.raw_os_error().unwrap_or(libc::EINVAL)),
+    }
+}
+
+fn seccomp(program: &[Insn], flags: libc::c_uint) -> io::Result<libc::c_long> {
     let len = libc::c_ushort::try_from(program.len())
         .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     let fprog = SockFprog {
@@ -528,14 +548,14 @@ pub(crate) fn seccomp_filter(program: &[Insn]) -> io::Result<()> {
         libc::syscall(
             libc::SYS_seccomp,
             SECCOMP_SET_MODE_FILTER,
-            0u32,
+            flags,
             &raw const fprog,
         )
     };
-    if rc != 0 {
+    if rc < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
+    Ok(rc)
 }
 
 /// `struct clone_args` up to `cgroup` (`CLONE_ARGS_SIZE_VER2`).

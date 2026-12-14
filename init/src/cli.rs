@@ -2,8 +2,8 @@
 //! and the image build run on every image's config (init.md, "The
 //! config"), and `init firewall`, which prints the packet filter a config
 //! makes or, as the firewall service in phase 0, loads it (firewall.md).
-//! Anything else is refused, so the binary never mounts or reboots anything
-//! outside PID 1.
+//! The test image's init also has `init probe` (`probe.rs`). Anything else
+//! is refused, so the binary never mounts or reboots anything outside PID 1.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -57,10 +57,32 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             }
             load(&ruleset)
         }
+        #[cfg(feature = "test-image")]
+        [cmd, rest @ ..] if cmd == "probe" => probe(rest),
         _ => {
             eprintln!("{USAGE}");
             2
         }
+    }
+}
+
+/// `init probe`, in the test image's init only (`probe.rs`).
+#[cfg(feature = "test-image")]
+#[allow(clippy::print_stderr)]
+fn probe(args: &[OsString]) -> i32 {
+    let Some(probe) = crate::probe::parse(args) else {
+        eprintln!("{}", crate::probe::USAGE);
+        return 2;
+    };
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        crate::probe::run(probe)
+    }
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    {
+        let _ = probe;
+        eprintln!("init probe: runs only on Linux");
+        2
     }
 }
 

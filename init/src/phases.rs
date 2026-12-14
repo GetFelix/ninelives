@@ -32,6 +32,8 @@ pub(crate) struct Spec {
     pub(crate) roles: &'static [config::Role],
     /// It takes values from `$DATA/join/env`.
     pub(crate) join_env: bool,
+    /// A lost launcher reboots the machine, within I23's limit.
+    pub(crate) reboot_on_loss: bool,
 }
 
 impl Spec {
@@ -192,6 +194,12 @@ impl Phases {
     /// The name of the service at this index of the specs.
     pub(crate) fn name(&self, index: usize) -> &'static str {
         self.specs.get(index).map_or("?", |s| s.name)
+    }
+
+    /// Whether the service at `index` reboots the machine when its
+    /// launcher is lost (I23).
+    pub(crate) fn reboots_on_loss(&self, index: usize) -> bool {
+        self.specs.get(index).is_some_and(|s| s.reboot_on_loss)
     }
 
     /// When the loop must wake up even if nothing happens.

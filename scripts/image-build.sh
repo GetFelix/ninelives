@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the qemu production image for NL_ARCH, x86_64 or aarch64 (docs/components/image.md).
+# Build the qemu image for NL_ARCH, x86_64 or aarch64 (docs/components/image.md).
 #
 # tools/image.sh runs it twice in the pinned bootstrap container
 # (images/tools.toml), CI through the same script. The fetch phase's own tools
@@ -17,6 +17,9 @@
 #
 # DIR for --kernel is the kernel-qemu-ARCH artifact (bzImage or Image, .config).
 # NL_ARCH picks the architecture (x86_64 if unset); the machine running this must be of it.
+# NL_VARIANT picks the variant, production (if unset) or test (image.md,
+# "Variants"); the test variant needs the test image's init
+# (init-build.sh build --test-image).
 # COMMIT and SOURCE_DATE_EPOCH come from the environment (the container has no git).
 # NL_FAKETIME_DAYS=N runs the build phase N days ahead of the real clock.
 # NL_BUILD_UID=N is the unprivileged user's id (default 1000).
@@ -30,6 +33,8 @@ export PYTHONDONTWRITEBYTECODE=1
 # shellcheck source=scripts/arch.sh
 . "$repo/scripts/arch.sh"
 kernel_dir="" init_bin="" out="" work=/work
+variant=${NL_VARIANT:-production}
+[[ $variant == production || $variant == test ]] || { echo "NL_VARIANT must be production or test, not $variant" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
   case $1 in
     --kernel) kernel_dir=$2; shift 2 ;;
@@ -104,12 +109,16 @@ if [[ ${NL_IMAGE_PHASE:-fetch} == fetch ]]; then
     installed_list > "$bootstrap_base"
     # python3, gpgv, xz-utils and ca-certificates, each .deb checked against
     # debian.lock before dpkg unpacks it. No apt resolution, no keyring.
-    "$repo/scripts/bootstrap.sh" "$lock"
+    # The .debs are kept in the store, so a kept store (#102) needs no download.
+    NL_BOOTSTRAP_DIR=$store/bootstrap "$repo/scripts/bootstrap.sh" "$lock"
   fi
 
   python3 -I "$repo/scripts/image_lock.py" check
   # The lock must be what resolution gives for the pins, so a hand edit cannot add a package.
-  python3 -I "$repo/scripts/image_lock.py" generate "$work/debian.lock.regenerated"
+  # Through the store's mirror, so a store kept from an earlier build (#102)
+  # answers this without the network; anything read there is verified as a
+  # download would be.
+  python3 -I "$repo/scripts/image_lock.py" generate "$work/debian.lock.regenerated" --mirror "$store/mirror"
   diff -u "$lock" "$work/debian.lock.regenerated"
   python3 -I "$repo/scripts/fetch_image.py" --out "$store"
 
@@ -242,17 +251,17 @@ PYTHONPATH=$mkosi_dir python3 -B -m mkosi \
 root=$work/mkosi-out/ninelives
 
 python3 -I "$repo/scripts/image_stage.py" --root "$root" --store "$store" --init "$init_bin" \
-  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --meta "$meta"
+  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --meta "$meta" --variant "$variant"
 
-name=ninelives-dev-${COMMIT:0:12}-production-$NL_ARCH
+name=ninelives-dev-${COMMIT:0:12}-$variant-$NL_ARCH
 kernel_version=$(toml "$repo/kernel/VERSION" version)
 python3 -I "$repo/scripts/image_assemble.py" --root "$root" --kernel "$kernel_dir/$(toml "$repo/images/qemu-$NL_ARCH/target.toml" kernel_file)" --kernel-version "$kernel_version" \
-  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --out "$out" --name "$name"
+  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --out "$out" --name "$name" --variant "$variant"
 
 python3 -I "$repo/scripts/image_inventory.py" --meta "$meta" --store "$store" --kernel-dir "$kernel_dir" \
   --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --init "$init_bin" --output "$out/$name.inventory.json"
 cp "$meta/origins.json" "$out/$name.origins.json"
-if ! python3 -I "$repo/scripts/check_image.py" --image "$out/$name.raw" --meta "$meta" --commit "$COMMIT" --kernel "$kernel_dir" --source-date-epoch "$SOURCE_DATE_EPOCH"; then
+if ! python3 -I "$repo/scripts/check_image.py" --image "$out/$name.raw" --meta "$meta" --commit "$COMMIT" --kernel "$kernel_dir" --source-date-epoch "$SOURCE_DATE_EPOCH" --variant "$variant"; then
   # A starting point for images/executables.toml, to review by hand.
   python3 -I "$repo/scripts/check_image.py" --image "$out/$name.raw" --meta "$meta" --commit "$COMMIT" --kernel "$kernel_dir" --source-date-epoch "$SOURCE_DATE_EPOCH" \
     --propose-executables > "$out/executables.proposed.toml" || true

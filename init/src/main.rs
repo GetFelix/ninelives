@@ -25,10 +25,13 @@ mod link;
 mod machine;
 mod mounts;
 mod output;
+mod own_filter;
 mod phase0;
 mod phases;
 mod power;
 mod privilege;
+#[cfg(feature = "test-image")]
+mod probe;
 mod record;
 mod request;
 mod runtime;
@@ -77,8 +80,28 @@ fn entry() -> ! {
     )
     .with_watchdog(booted.watchdog)
     .with_kernel_log(booted.kernel_log);
+    // The drop's step 6, once the worker thread runs, so one load covers
+    // it too: from here on PID 1 makes only the calls its loop needs. A
+    // failed load powers off, as any failed step of the drop does.
+    let outcome = match own_filter::linux::load() {
+        Ok(()) => {
+            event_loop::Os::record(
+                &mut os,
+                &record::Record {
+                    step: Some(own_filter::STEP),
+                    result: Some("loaded"),
+                    ..record::Record::new(record::MachineState::Booting)
+                },
+            );
+            booted.outcome
+        }
+        Err(errno) => machine::BootOutcome::PowerOff(machine::Failure {
+            step: own_filter::STEP,
+            errno,
+        }),
+    };
     let now = event_loop::Os::now(&os);
-    let (mut machine, first) = machine::Machine::with_services(booted.outcome, phases, now);
+    let (mut machine, first) = machine::Machine::with_services(outcome, phases, now);
     event_loop::run(&mut os, &mut machine, first)
 }
 

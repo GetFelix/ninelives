@@ -38,6 +38,11 @@ def clean():
 EXECS = [{"path": "/usr/bin/tool", "needed": ["libc.so.6"]}, {"path": "/usr/lib/*.so.*"}]
 
 
+class Ran:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
 def with_(entries, *extra, drop=()):
     return [e for e in entries if e.path not in drop] + list(extra)
 
@@ -205,6 +210,14 @@ class Checks(unittest.TestCase):
         e = with_(clean(), ci.Entry("/usr/lib/ninelives-faketime", "dir", 0o555),
                   ci.Entry("/usr/lib/ninelives-faketime/libfaketime.so.1", "file", 0o444, content=b"x"))
         self.assertEqual(len(ci.check_faketime(e)), 2)
+        # A renamed copy is caught by what it holds; a text file naming it is not a copy.
+        for mark in ci.FAKETIME_MARKS:
+            e = with_(clean(), ci.Entry("/usr/lib/x86_64-linux-gnu/libz.so.9", "file", 0o444,
+                                        content=b"\x7fELF\x02\x01\x01" + b"\0" * 9 + mark + b".1\0"))
+            self.assertEqual(len(ci.check_faketime(e)), 1, mark)
+            self.assertIn("under another name", ci.check_faketime(e)[0])
+        e = with_(clean(), ci.Entry("/usr/share/doc/x/README", "file", 0o444, content=b"see libfaketime.so.1"))
+        self.assertEqual(ci.check_faketime(e), [])
 
     def test_kernel_module_in_the_root(self):
         self.assertEqual(ci.check_modules(clean()), [])
@@ -218,6 +231,68 @@ class Checks(unittest.TestCase):
                   ci.Entry("/usr/share/doc/a.kor", "file", 0o444, content=b"x"),
                   ci.Entry("/usr/lib/libko.so", "file", 0o444, content=b"x"))
         self.assertEqual(ci.check_modules(e), [])
+
+    def test_init_check_runs_the_images_init_on_the_images_config(self):
+        image = with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"the image's init"),
+                      ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"[machine]\n"))
+        seen = []
+
+        def run(argv, **kw):
+            if argv[1] == "probe":
+                seen.append(tuple(argv[1:]))
+                return Ran(2, "", "init: runs only as PID 1\n")
+            seen.append((pathlib.Path(argv[0]).read_bytes(), argv[1], pathlib.Path(argv[2]).read_bytes()))
+            return Ran(0, "init check: ok\n", "")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ci.check_init_config(image, pathlib.Path(d), run), [])
+        self.assertEqual(seen, [(b"the image's init", "check", b"[machine]\n"), ("probe", "exit", "0")])
+
+    def test_only_the_test_images_init_has_the_probe(self):
+        image = with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"x"),
+                      ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"x"))
+
+        def check(probe_exit, **kw):
+            # A fresh directory each time: the copied init is left read-only.
+            with tempfile.TemporaryDirectory() as d:
+                run = lambda argv, **k: Ran(probe_exit if argv[1] == "probe" else 0, "", "")  # noqa: E731
+                return ci.check_init_config(image, pathlib.Path(d), run, **kw)
+        self.assertEqual(check(2), [])
+        self.assertEqual(check(0, variant="test"), [])
+        out = check(0)
+        self.assertEqual(len(out), 1)
+        self.assertIn("a production image's init exits 2", out[0])
+        out = check(2, variant="test")
+        self.assertIn("a test image's init exits 0", out[0])
+
+    def test_init_check_failure_is_a_violation_with_what_it_said(self):
+        image = with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"x"),
+                      ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"x"))
+        with tempfile.TemporaryDirectory() as d:
+            out = ci.check_init_config(image, pathlib.Path(d), lambda *a, **k: Ran(1, "", "services[0].uid: not in users\n"))
+        self.assertEqual(len(out), 1)
+        self.assertIn("exit 1", out[0])
+        self.assertIn("services[0].uid: not in users", out[0])
+
+    def test_init_check_needs_both_files_in_the_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = ci.check_init_config(clean(), pathlib.Path(d), lambda *a, **k: self.fail("ran"))
+        self.assertEqual(len(out), 2)
+        image = with_(clean(), ci.Entry(ci.INIT, "symlink", 0o777, link="/tmp/x"),
+                      ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"x"))
+        with tempfile.TemporaryDirectory() as d:
+            out = ci.check_init_config(image, pathlib.Path(d), lambda *a, **k: self.fail("ran"))
+        self.assertEqual(out, [f"init check: {ci.INIT} is not a file in the sealed root"])
+
+    def test_init_check_that_cannot_run_is_a_violation(self):
+        image = with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"x"),
+                      ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"x"))
+
+        def run(*a, **k):
+            raise OSError(8, "Exec format error")
+        with tempfile.TemporaryDirectory() as d:
+            out = ci.check_init_config(image, pathlib.Path(d), run)
+        self.assertEqual(len(out), 1)
+        self.assertIn("did not run", out[0])
 
     def test_planted_secret(self):
         e = with_(clean(), ci.Entry("/etc/key", "file", 0o444, content=b"-----BEGIN OPENSSH PRIVATE KEY-----\nabc"))

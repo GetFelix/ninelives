@@ -236,6 +236,9 @@ pub(crate) struct Service {
     pub(crate) listen: Vec<Port>,
     /// Whether it may reach `machine.metadata`.
     pub(crate) metadata: bool,
+    /// `on_launcher_loss = "reboot"`: a lost launcher reboots the machine,
+    /// within I23's limit, instead of leaving the service `failed`.
+    pub(crate) reboot_on_loss: bool,
 }
 
 impl Service {
@@ -497,7 +500,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 24] = [
+const SERVICE_KEYS: [&str; 25] = [
     "name",
     "roles",
     "phase",
@@ -522,6 +525,7 @@ const SERVICE_KEYS: [&str; 24] = [
     "connect",
     "listen",
     "metadata",
+    "on_launcher_loss",
 ];
 
 fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
@@ -575,6 +579,17 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let connect = parse_ports(&f, "connect", p);
     let listen = parse_ports(&f, "listen", p);
     let metadata = f.boolean("metadata", p).unwrap_or(false);
+    let reboot_on_loss = match f.string("on_launcher_loss", false, p).as_deref() {
+        Some("reboot") => true,
+        Some("fail") | None => false,
+        Some(other) => {
+            p.add(
+                &f.at("on_launcher_loss"),
+                format!("`{other}` is not reboot or fail"),
+            );
+            false
+        }
+    };
 
     Some(Service {
         name: name?,
@@ -601,6 +616,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         connect: connect?,
         listen: listen?,
         metadata,
+        reboot_on_loss,
     })
 }
 
@@ -1111,6 +1127,22 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if s.first_boot && s.kind != Kind::Once {
         p.add(at, "`first_boot` is only for a `once` service");
     }
+    // I23: only Felix, felixd and their renewal helpers, which are
+    // long-running, hold no capability and start after the join (below).
+    // A time or network service that could reboot the machine would let a
+    // process that kills its launcher take every node down.
+    if s.reboot_on_loss && s.kind != Kind::LongRunning {
+        p.add(
+            at,
+            "`on_launcher_loss = \"reboot\"` is only for a long-running service",
+        );
+    }
+    if s.reboot_on_loss && !s.ambient.is_empty() {
+        p.add(
+            at,
+            "`on_launcher_loss = \"reboot\"` is refused on a service with capabilities",
+        );
+    }
 }
 
 /// init.md, "The config", on `env` and `join_env`: names only, disjoint, no
@@ -1367,6 +1399,8 @@ fn needs_join(s: &Service) -> Option<&'static str> {
         Some("takes values from the join (`join_env`)")
     } else if s.renews.is_some() {
         Some("renews a certificate the join writes")
+    } else if s.reboot_on_loss {
+        Some("reboots the machine when its launcher is lost")
     } else {
         None
     }

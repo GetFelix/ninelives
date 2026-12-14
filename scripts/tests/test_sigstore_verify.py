@@ -126,6 +126,16 @@ class Bundle(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "unknown signature kind"):
             self.fetch(ARTIFACT_SHA, kind="Sigstore")
 
+    def test_fetch_component_reuses_a_kept_store_and_still_checks_it(self):
+        self.fetch(ARTIFACT_SHA)
+        self.downloads.clear()
+        self.fetch(ARTIFACT_SHA)
+        self.assertEqual(self.downloads, [ARTIFACT])
+        sums = self.dir / "out" / "components" / "signatures" / "felixd" / "SHA256SUMS"
+        sums.write_text(sums.read_text().replace(ARTIFACT_SHA, "0" * 64))
+        with self.assertRaisesRegex(SystemExit, "does not verify"):
+            self.fetch(ARTIFACT_SHA)
+
     def fetch(self, pinned, name=ARTIFACT, kind="sigstore"):
         base = "https://github.com/GetFelix/felixd/releases/download/v0.1.0/"
         c = {
@@ -135,7 +145,10 @@ class Bundle(unittest.TestCase):
             "artifacts": {"x86_64": {"url": base + name, "sha256": pinned}},
         }
 
+        self.downloads = getattr(self, "downloads", [])
+
         def download(url, dest, attempts=5):
+            self.downloads.append(url.rsplit("/", 1)[1])
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes((FIXTURES / url.rsplit("/", 1)[1]).read_bytes() if url.endswith(("SUMS", ".json")) else b"x")
 

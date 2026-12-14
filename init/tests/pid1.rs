@@ -795,6 +795,30 @@ fn pid1_drops_root_and_keeps_two_capabilities() {
     assert!(drop.contains(r#""securebits":207"#), "{drop}");
     assert!(drop.contains(r#""dumpable":0"#), "{drop}");
 
+    // Step 6: every thread of PID 1, the loop's and the worker's, is held
+    // to its one filter, loaded once the worker ran.
+    assert!(
+        init.seen
+            .iter()
+            .any(|l| l.contains(r#""step":"drop: seccomp","result":"loaded""#)),
+        "{:?}",
+        init.seen
+    );
+    let out = sudo(&[
+        "sh",
+        "-c",
+        &format!("grep -h '^Seccomp' /proc/{}/task/*/status", init.pid),
+    ]);
+    let lines = String::from_utf8_lossy(&out.stdout).into_owned();
+    let modes = lines.lines().filter(|l| l.starts_with("Seccomp:")).count();
+    assert!(modes >= 2, "{lines}");
+    assert!(
+        lines
+            .lines()
+            .all(|l| l == "Seccomp:\t2" || l == "Seccomp_filters:\t1"),
+        "{lines}"
+    );
+
     // The drop leaves a PID 1 that can still reboot: reboot(2) needs the
     // capability it raises for the call.
     init.signal("USR2");
@@ -942,15 +966,18 @@ const TIME_SERVICE: &str = "\n\
     cgroup = { cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
     memory_max = \"64M\", io_weight = 100, pids_max = 16 }\n";
 
-/// The pids in a service's `launcher/` group: its launcher, while it runs.
-fn launcher_of(name: &str) -> Vec<u32> {
+/// The pids in a service's `launcher/` group under this init's own root:
+/// its launcher, while it runs. Other tests run inits with services of
+/// the same name at the same time, so the path is matched from the test's
+/// group, as the host's cgroup namespace shows it.
+fn launcher_of(init: &Pid1, name: &str) -> Vec<u32> {
+    let root = init.cgroup.rsplit('/').next().unwrap_or_default();
+    let path = format!("/{root}/ninelives/system/{name}/launcher");
     processes()
         .into_keys()
         .filter(|pid| {
-            std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|c| {
-                c.trim_end()
-                    .ends_with(&format!("/ninelives/system/{name}/launcher"))
-            })
+            std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                .is_ok_and(|c| c.trim_end().ends_with(&path))
         })
         .collect()
 }
@@ -995,12 +1022,12 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
     }
 
     assert!(
-        eventually(|| launcher_of("one").is_empty()),
+        eventually(|| launcher_of(&init, "one").is_empty()),
         "one's launcher stayed"
     );
     // After its start: it holds the same fds again once `started` is sent.
     init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"running""#));
-    let launchers = launcher_of("time");
+    let launchers = launcher_of(&init, "time");
     assert_eq!(launchers.len(), 1, "{launchers:?}");
     for pid in launchers {
         let status = status(pid);
@@ -1160,6 +1187,125 @@ fn a_service_that_floods_its_output_cannot_stall_the_init() {
         "{:?}",
         init.seen
     );
+}
+
+/// A whole-number field of a record, such as `mono_ms` or `delay_ms`.
+fn number(line: &str, key: &str) -> u64 {
+    let rest = line
+        .split_once(&format!(r#""{key}":"#))
+        .unwrap_or_else(|| panic!("no {key} in {line}"))
+        .1;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().unwrap_or_else(|_| panic!("{key} in {line}"))
+}
+
+/// Whether `line` is `name`'s record in `state`.
+fn service_in(line: &str, name: &str, state: &str) -> bool {
+    line.contains(&format!(r#""service":"{name}""#))
+        && line.contains(&format!(r#""state":"{state}""#))
+}
+
+/// #48, "Restart with backoff": a long-running service that exits is
+/// restarted after `min(1 s × 2^(n-1), 30 s)` with ±25% jitter, counted from
+/// its exit (I5), and one waiting out a backoff when the stop comes is not
+/// started again (I7). The host's `false` exits at once, every time.
+///
+/// The first instance runs `false` on every kernel. A later one runs it only
+/// on a kernel with 8e3599202166, the fix init.md names under "Every restart
+/// writes `run/cgroup.kill`": without it the kernel kills each later
+/// `CLONE_INTO_CGROUP` child at birth, so the launcher reads end of file
+/// before the child's setup and the start ends as `setup`, errno 0. The
+/// image's kernel has the fix; a CI runner's may not, so either ending
+/// counts here, and the backoff and the stop are checked the same way.
+#[test]
+fn a_crashed_service_restarts_with_backoff_and_not_after_the_stop() {
+    if !root_available() {
+        return;
+    }
+    let crash = TIME_SERVICE.replace(r#""/usr/bin/sleep", "1000""#, r#""/usr/bin/false""#);
+    assert_ne!(crash, TIME_SERVICE);
+    let config = format!("{}{crash}", image_config());
+    let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    for (n, (low, high)) in [(750, 1250), (1500, 2500)].into_iter().enumerate() {
+        let exited = init.expect(|l| service_in(l, "time", "exited"));
+        let killed_at_birth = n > 0
+            && exited.contains(r#""step":"setup""#)
+            && exited.contains(r#""error":"errno 0""#);
+        if killed_at_birth {
+            eprintln!("this kernel kills a killed group's later children: {exited}");
+        }
+        assert!(
+            exited.contains(r#""code":1"#) || killed_at_birth,
+            "restart {n}: {exited}"
+        );
+        let backoff = init.expect(|l| service_in(l, "time", "backoff"));
+        let delay = number(&backoff, "delay_ms");
+        assert!(
+            (low..=high).contains(&delay),
+            "restart {n}: {delay} ms outside {low} to {high}: {backoff}"
+        );
+        let started = init.expect(|l| service_in(l, "time", "starting"));
+        // Both times are whole milliseconds, so allow one for the rounding.
+        let waited = number(&started, "mono_ms").saturating_sub(number(&exited, "mono_ms"));
+        assert!(
+            waited.saturating_add(1) >= delay,
+            "restart {n}: started {waited} ms after the exit, wanted {delay}"
+        );
+    }
+    // The third exit waits about 4 s, the stop comes inside that wait.
+    init.expect(|l| service_in(l, "time", "backoff"));
+    init.signal("USR2");
+    init.expect(|l| service_in(l, "time", "stopped"));
+    init.expect(|l| l.contains(r#""step":"shutdown""#) && l.contains(r#""result":"clean""#));
+    assert!(powered_off(init.wait()));
+    let stopped = init
+        .seen
+        .iter()
+        .position(|l| service_in(l, "time", "stopped"))
+        .unwrap();
+    assert!(
+        !init.seen[stopped..]
+            .iter()
+            .any(|l| service_in(l, "time", "starting")),
+        "started after the stop:\n{}",
+        init.seen.join("\n")
+    );
+}
+
+/// #48, "Ordered shutdown": a service that ignores `SIGTERM` gets its
+/// `stop_timeout_s`, 5 s here, is then killed with its whole group, and the
+/// shutdown still ends in a power-off, recorded as forced. `trap '' TERM`
+/// ignores the signal and `exec` keeps it ignored in `sleep`, the service's
+/// main process.
+#[test]
+fn a_service_that_ignores_sigterm_is_killed_at_its_deadline() {
+    if !root_available() {
+        return;
+    }
+    let deaf = TIME_SERVICE.replace(
+        r#""/usr/bin/sleep", "1000""#,
+        r#""/usr/bin/sh", "-c", "trap '' TERM; exec /usr/bin/sleep 1000""#,
+    );
+    assert_ne!(deaf, TIME_SERVICE);
+    let config = format!("{}{deaf}", image_config());
+    let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    init.expect(|l| service_in(l, "time", "running"));
+    // The trap is set before `exec`, and the shell runs both at once; give
+    // it the moment that takes before the stop.
+    thread::sleep(Duration::from_millis(500));
+    init.signal("USR2");
+    let stopping = init.expect(|l| service_in(l, "time", "stopping"));
+    let killed = init.expect(|l| service_in(l, "time", "killed-at-deadline"));
+    let after = number(&killed, "mono_ms").saturating_sub(number(&stopping, "mono_ms"));
+    assert!(
+        (4999..8000).contains(&after),
+        "killed {after} ms after SIGTERM, wanted 5000 or a little more"
+    );
+    let exited = init.expect(|l| service_in(l, "time", "exited"));
+    assert!(exited.contains(r#""signal":"#), "{exited}");
+    init.expect(|l| service_in(l, "time", "stopped"));
+    init.expect(|l| l.contains(r#""step":"shutdown""#) && l.contains(r#""result":"forced""#));
+    assert!(powered_off(init.wait()));
 }
 
 /// A phase 0 service, as the firewall is, that runs `exec`.

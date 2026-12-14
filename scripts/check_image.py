@@ -7,11 +7,15 @@ read them, never taken from the staging directory they were made from. Each
 check returns every violation it finds, so one run shows the whole list.
 
   check_image.py --image X.raw --meta DIR --out DIR [--propose-executables]
+                 [--variant production|test]
 
 --meta holds origins.json and stage.json from image_stage.py. Writes
 X.files.json next to the other outputs. Needs no privilege: the root is read
 from the erofs format (erofs_read.py), and veritysetup verify works on files.
-Needs the build tools (veritysetup, fsck.erofs, mcopy).
+Needs the build tools (veritysetup, fsck.erofs, mcopy), and runs the image's
+own init, which must be for this machine's architecture, for `init check`
+and `init probe`. --variant (production by default) picks the users, the
+os-release line and the probe answer the image is held to.
 """
 import argparse
 import json
@@ -285,10 +289,23 @@ def check_origins(entries, origins: dict):
     return out
 
 
+# Strings in every libfaketime build: its soname, and the name of a setting
+# it reads from the environment. Either in an ELF file means a copy, renamed
+# or not (#113).
+FAKETIME_MARKS = (b"libfaketime.so", b"FAKETIME_NO_CACHE")
+
+
 def check_faketime(entries):
-    """The rebuild's clock library is a build tool, not part of the root."""
-    return [f"faketime: {e.path} is in the sealed root" for e in entries
-            if posixpath.basename(e.path).startswith("libfaketime") or "ninelives-faketime" in e.path]
+    """The rebuild's clock library is a build tool, not part of the root:
+    not by its name or directory, and not as an ELF file that carries its
+    soname or settings under another name."""
+    out = []
+    for e in entries:
+        if posixpath.basename(e.path).startswith("libfaketime") or "ninelives-faketime" in e.path:
+            out.append(f"faketime: {e.path} is in the sealed root")
+        elif e.kind == "file" and e.content()[:4] == b"\x7fELF" and any(m in e.content() for m in FAKETIME_MARKS):
+            out.append(f"faketime: {e.path} is libfaketime under another name")
+    return out
 
 
 # A kernel module by name, compressed or not, and the directories kmod and the
@@ -304,6 +321,44 @@ def check_modules(entries):
     executable and ELF checks would not see it."""
     return [f"kernel module: {e.path} is in the sealed root" for e in entries
             if e.kind != "dir" and (MODULE_NAME.search(e.path) or e.path.startswith(MODULE_DIRS))]
+
+
+INIT = "/usr/lib/ninelives/init"
+INIT_CONFIG = "/usr/lib/ninelives/init.toml"
+
+
+def check_init_config(entries, work: pathlib.Path, run=subprocess.run, variant: str = "production"):
+    """The init's half of the checks table (#97): the image's own init runs
+    `init check` on the image's own init.toml, both read from the sealed
+    root, so the config that boots is the one checked by the binary that
+    reads it. Run as anything but PID 1 the binary only parses the file.
+
+    Then `init probe exit 0`: only the test image's init has the probe
+    (init/src/probe.rs), so it must exit 0 in the test image and give the
+    usage line, exit 2, in any other."""
+    by_path = {e.path: e for e in entries}
+    missing = [p for p in (INIT, INIT_CONFIG) if p not in by_path or by_path[p].kind != "file"]
+    if missing:
+        return [f"init check: {p} is not a file in the sealed root" for p in missing]
+    binary, config = work / "init", work / "init.toml"
+    binary.write_bytes(by_path[INIT].content())
+    binary.chmod(0o500)
+    config.write_bytes(by_path[INIT_CONFIG].content())
+    try:
+        r = run([str(binary), "check", str(config)], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [f"init check: the image's init did not run: {e}"]
+    if r.returncode != 0:
+        said = " ".join((r.stdout + r.stderr).split())
+        return [f"init check: the image's init refuses its own init.toml (exit {r.returncode}): {said}"]
+    want = 0 if variant == "test" else 2
+    try:
+        r = run([str(binary), "probe", "exit", "0"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [f"init probe: the image's init did not run: {e}"]
+    if r.returncode != want:
+        return [f"init probe: `init probe exit 0` exits {r.returncode}; a {variant} image's init exits {want}"]
+    return []
 
 
 def check_secrets(entries):
@@ -548,6 +603,7 @@ def main() -> int:
     ap.add_argument("--kernel", type=pathlib.Path, required=True, help="the kernel artifact directory")
     ap.add_argument("--source-date-epoch", type=int, required=True)
     ap.add_argument("--propose-executables", action="store_true")
+    ap.add_argument("--variant", default="production", choices=ic.VARIANTS)
     args = ap.parse_args()
 
     base = str(args.image)[:-len(".raw")]
@@ -557,7 +613,7 @@ def main() -> int:
     stage = json.loads((args.meta / "stage.json").read_text())
     lock = ic.load_toml(ic.lock_path(arch))
     keep = ic.load_toml(ic.IMAGES / "packages.toml")["package"]
-    users = ic.load_toml(ic.IMAGES / "users.toml")
+    users = ic.variant_users(args.variant)
     removals = ic.load_removals(ic.ROOT / "rootfs" / "removals.toml")
     execs = ic.for_arch(ic.load_for_target(ic.IMAGES / "executables.toml", target).get("executable", []), arch) if (ic.IMAGES / "executables.toml").exists() else []
     links = {l["path"]: l["target"] for l in (ic.load_toml(ic.IMAGES / "symlinks.toml").get("symlink", [])
@@ -617,8 +673,8 @@ def main() -> int:
         if v.returncode != 0:
             errors.append(f"verity: veritysetup verify failed: {v.stdout.strip()} {v.stderr.strip()}")
         os_rel = sections.get(".osrel", b"").decode("utf-8", "replace")
-        if "VARIANT_ID=production" not in os_rel:
-            errors.append("UKI: os-release does not say VARIANT_ID=production")
+        if f"VARIANT_ID={args.variant}\n" not in os_rel:
+            errors.append(f"UKI: os-release does not say VARIANT_ID={args.variant}")
 
         fsck = subprocess.run(["fsck.erofs", str(erofs)], capture_output=True, text=True)
         if fsck.returncode != 0:
@@ -637,6 +693,9 @@ def main() -> int:
         errors += check_executables(entries, execs) + check_elf(entries) + check_needed(entries, execs) + check_needed_resolve(entries)
         errors += check_packages(stage, keep, removals, lock) + check_origins(entries, origins) + check_faketime(entries) + check_secrets(entries)
         errors += check_modules(entries)
+        initdir = d / "init"
+        initdir.mkdir()
+        errors += check_init_config(entries, initdir, variant=args.variant)
         files = [{"path": e.path, "type": e.kind, "mode": e.mode, "uid": e.uid, "gid": e.gid, "size": e.size,
                   **({"sha256": e.sha256()} if e.kind == "file" else {}), **({"link": e.link} if e.link else {})}
                  for e in entries]

@@ -21,7 +21,16 @@ host, the kernel and the init must all be aarch64.
 
 Nothing built this way is signed or published. The `boot` job boots the image
 in qemu; `tools/boot.sh --image <the .raw> --out <dir>` does the same on a
-Linux host. Its qemu and UEFI firmware are the `boot` set in the architecture's
+Linux host.
+
+`image-test` builds the x86_64 `test` variant the same way, with
+`NL_VARIANT=test` and the test image's init (`scripts/init-build.sh build
+--work <dir> --test-image`, the `test-image` feature, which adds `init
+probe`). [`test/`](test/) holds what it adds: services appended to
+`init.toml`, their users, and the seccomp program they name. `boot-test`
+boots it with `tools/boot.sh --services`, which checks that the init
+restarts a crashing service with backoff and kills one that ignores
+`SIGTERM` at its deadline. It is never published. Its qemu and UEFI firmware are the `boot` set in the architecture's
 lock (`debian.lock`, `debian-aarch64.lock`).
 
 ## Pins

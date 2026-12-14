@@ -5,8 +5,7 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -14,6 +13,8 @@ concurrency:
 
 jobs:
   lint:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -31,15 +32,24 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$tarball" actionlint
       - name: actionlint
         run: ./actionlint -color
+      - name: Workflow policy
+        # Pinned Actions, no pull_request_target, empty top-level permissions,
+        # checkout without kept credentials, hashed downloads (S21, #65).
+        run: python3 -I scripts/check_workflows.py
       - name: shellcheck
         run: git ls-files -z '*.sh' | xargs -0 --no-run-if-empty shellcheck
 
   python:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # The pull request's merge commit and the target branch commit it
+          # was made on, for the pin check.
+          fetch-depth: 2
       - name: Scripts compile
         run: python3 -m compileall -q scripts site/scripts
       - name: Pinned cosign
@@ -83,8 +93,15 @@ jobs:
         run: python3 -I scripts/image_lock.py check
       - name: Rust toolchain pins
         run: python3 -I scripts/init_toolchain.py check
+      - name: A moved pin stands alone (I12)
+        if: github.event_name == 'pull_request'
+        # HEAD is the merge commit; its first parent is the target branch as
+        # the pull request was merged onto it, so the diff is the PR's own.
+        run: python3 -I scripts/check_pins.py HEAD^1 HEAD
 
   init:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -112,6 +129,13 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
+      # The test image's init (the test-image feature, image.md "Variants"):
+      # the same code plus `init probe`. Its unit tests and the probe's own;
+      # the root tests above cover the rest, which the feature does not touch.
+      - name: clippy, test image's init
+        run: cargo clippy --locked --all-targets --features test-image -- -D warnings
+      - name: test, test image's init
+        run: cargo test --locked --features test-image --bin init --test probe --test check
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -167,6 +191,8 @@ jobs:
   # The kernel and image jobs take several minutes, so a pull request runs
   # them only when it touches what they check. Pushes to main always run them.
   kernel-changes:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     outputs:
       run: ${{ steps.diff.outputs.run }}
@@ -192,6 +218,8 @@ jobs:
           echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
 
   kernel:
+    permissions:
+      contents: read
     needs: kernel-changes
     if: needs.kernel-changes.outputs.run == 'true'
     strategy:
@@ -305,6 +333,8 @@ jobs:
   # bootstrap container with the Rust toolchain archives pinned by SHA-256 in
   # images/tools.toml and the crates of Cargo.lock, offline (scripts/init-build.sh).
   init-binary:
+    permissions:
+      contents: read
     needs: kernel-changes
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
@@ -327,11 +357,20 @@ jobs:
         run: scripts/init-build.sh prepare --work /__w/_temp/init
       - name: Build
         run: scripts/init-build.sh build --work /__w/_temp/init
+      # After the production init is copied out, so nothing of it changes:
+      # the same pins with the test-image feature, for the test image only.
+      - name: Build the test image's init
+        run: scripts/init-build.sh build --work /__w/_temp/init --test-image
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: init-x86_64
           path: /__w/_temp/init/out/init
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: init-test-x86_64
+          path: /__w/_temp/init/out/init-test
           if-no-files-found: error
 
   # Build B of the kernel (image.md, "Reproducibility"): the x86_64 kernel again
@@ -342,6 +381,8 @@ jobs:
   # feeds image-rebuild, so a kernel runner that is compromised cannot reach
   # both builds of the image.
   kernel-rebuild:
+    permissions:
+      contents: read
     needs: kernel-changes
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
@@ -413,6 +454,8 @@ jobs:
   # toolchain and crates are fetched first, at the real time). libfaketime comes
   # from images/debian.lock, not the runner's apt.
   init-rebuild:
+    permissions:
+      contents: read
     needs: kernel-changes
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
@@ -464,6 +507,8 @@ jobs:
   # verify every input, build offline, check what boots (image.md). Takes the
   # kernel and init of this run, never an artifact from another one.
   image:
+    permissions:
+      contents: read
     needs: [kernel-changes, kernel, init-binary]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
@@ -503,10 +548,23 @@ jobs:
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      # The verified store (#102): the fetch phase again, in a fresh work
+      # directory seeded only from this build's store, with no network. A store
+      # that lacks an input fails here, not in a rebuild after the sources moved.
+      - name: Fixture, the verified store is enough for the fetch phase offline
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+        run: |
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
+            --out "$RUNNER_TEMP/store-check/out" --work "$RUNNER_TEMP/store-check/work" \
+            --store "$RUNNER_TEMP/image/work/store" --offline --fetch-only
+          sudo rm -rf "$RUNNER_TEMP/store-check"
       # The same pinned checker and exceptions as the kernel job, on the
       # .config of the kernel artifact this image was built from (the UKI's
-      # kernel is checked against that artifact's bzImage). The init half of
-      # the checks table waits on the init's config (#48).
+      # kernel is checked against that artifact's bzImage). The init half,
+      # `init check` on the sealed root's init.toml, runs in the build's
+      # check_image.py (#97).
       - name: Kernel config of the image, kernel-hardening-checker
         run: python3 -I scripts/image_hardening.py --kernel "$RUNNER_TEMP"/image/kernel --store "$RUNNER_TEMP"/image/work/store --work "$RUNNER_TEMP"/image/hardening
       - name: Sizes against the budget
@@ -536,6 +594,16 @@ jobs:
           name: image-qemu-x86_64
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: error
+      # The store the image was built from, kept for builds of main, the ones
+      # that are released (decision 0006; image.md, "Two phases"). Its files
+      # are compressed already.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && github.event_name == 'push'
+        with:
+          name: image-store-qemu-x86_64
+          path: ${{ runner.temp }}/image/work/store/
+          if-no-files-found: error
+          compression-level: 0
       # A failed build never uploads under the name a good one has.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
@@ -543,6 +611,17 @@ jobs:
           name: image-qemu-x86_64-FAILED-checks
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: ignore
+      # The sizes alone, for the size report of this and later pull requests
+      # (#103). Only a good build has them.
+      - name: Measure the outputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/sizes"
+          python3 -I scripts/image_sizes.py measure "$RUNNER_TEMP/image/out" --commit "$GITHUB_SHA" > "$RUNNER_TEMP/sizes/sizes.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-sizes-qemu-x86_64
+          path: ${{ runner.temp }}/sizes/sizes.json
+          if-no-files-found: error
 
   # Build B of the image (image.md, "Reproducibility"): the same commit and
   # pins as the image job, on another runner with no cache of any kind. It
@@ -554,6 +633,8 @@ jobs:
   # build's (NL_BUILD_UID) as well as its name. The umask and locale are not
   # varied: the scripts pin both, and the caller's values are the runner's.
   image-rebuild:
+    permissions:
+      contents: read
     needs: [kernel-changes, kernel-rebuild, init-rebuild]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
@@ -616,6 +697,8 @@ jobs:
   # re-running it: a retry would hide the nondeterminism it found, so a
   # mismatch is fixed in a commit.
   image-compare:
+    permissions:
+      contents: read
     needs: [kernel-changes, kernel, init-binary, image, kernel-rebuild, init-rebuild, image-rebuild]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
@@ -702,6 +785,8 @@ jobs:
   # job does not run. The container is started by tools/boot.sh, not by the
   # job, so it gets only /dev/kvm (when the runner has it) and not privileges.
   boot:
+    permissions:
+      contents: read
     needs: [kernel-changes, image]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
@@ -754,6 +839,99 @@ jobs:
           path: ${{ runner.temp }}/boot/out/splash-screendump.png
           if-no-files-found: warn
 
+  # The test image (image.md, "Variants"; #98): the production image's build
+  # with the test image's init and images/test/'s services, users and seccomp
+  # program, held to the same checks. It is never published, so it has no
+  # rebuild; it exists to be booted by boot-test. x86_64 only for now.
+  image-test:
+    permissions:
+      contents: read
+    needs: [kernel-changes, kernel, init-binary]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-x86_64
+          path: ${{ runner.temp }}/image/kernel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: init-test-x86_64
+          path: ${{ runner.temp }}/image/init
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and check the test image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+          NL_VARIANT: test
+        run: |
+          chmod +x "$RUNNER_TEMP/image/init/init-test"
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+      - name: Hand the build's files to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: image-test-qemu-x86_64
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: image-test-qemu-x86_64-FAILED-checks
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: ignore
+
+  # The test image in qemu (init.md, "Test plan"; #48): its probe services
+  # restart with backoff and stop on the power button, the one that ignores
+  # SIGTERM is killed at its deadline, and the machine still powers off.
+  boot-test:
+    permissions:
+      contents: read
+    needs: [kernel-changes, image-test]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    # One boot, at most 15 min under TCG, and the power-down after it.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-test-qemu-x86_64
+          path: ${{ runner.temp }}/boot/image
+      - name: Boot the test image and watch its services
+        run: |
+          tools/boot.sh --services --out "$RUNNER_TEMP/boot/out" \
+            --image "$(ls "$RUNNER_TEMP"/boot/image/*-test-x86_64.raw)"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Test image boot'
+            echo '```'
+            grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt || true
+            echo '```'
+            echo '### Probe service records'
+            echo '```'
+            tr -d '\r' < "$RUNNER_TEMP/boot/out/serial-services.log" | grep -E '"service":"probe-|"step":"shutdown"' || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boot-test-serial-logs
+          path: ${{ runner.temp }}/boot/out/
+          if-no-files-found: warn
+
   # The aarch64 image, built and booted the way the x86_64 one is. Image and
   # init builds run natively on GitHub's arm64 runners, in the same pinned
   # container, so the root's maintainer scripts run on the machine they are
@@ -764,6 +942,8 @@ jobs:
   # keep theirs.
 
   init-binary-aarch64:
+    permissions:
+      contents: read
     needs: kernel-changes
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
@@ -796,6 +976,8 @@ jobs:
           if-no-files-found: error
 
   kernel-rebuild-aarch64:
+    permissions:
+      contents: read
     needs: kernel-changes
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
@@ -863,6 +1045,8 @@ jobs:
           if-no-files-found: error
 
   init-rebuild-aarch64:
+    permissions:
+      contents: read
     needs: kernel-changes
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
@@ -912,6 +1096,8 @@ jobs:
           if-no-files-found: error
 
   image-aarch64:
+    permissions:
+      contents: read
     needs: [kernel-changes, kernel, init-binary-aarch64]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
@@ -952,10 +1138,23 @@ jobs:
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      # The verified store (#102): the fetch phase again, in a fresh work
+      # directory seeded only from this build's store, with no network. A store
+      # that lacks an input fails here, not in a rebuild after the sources moved.
+      - name: Fixture, the verified store is enough for the fetch phase offline
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+        run: |
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
+            --out "$RUNNER_TEMP/store-check/out" --work "$RUNNER_TEMP/store-check/work" \
+            --store "$RUNNER_TEMP/image/work/store" --offline --fetch-only
+          sudo rm -rf "$RUNNER_TEMP/store-check"
       # The same pinned checker and exceptions as the kernel job, on the
       # .config of the kernel artifact this image was built from (the UKI's
-      # kernel is checked against that artifact's kernel image). The init half of
-      # the checks table waits on the init's config (#48).
+      # kernel is checked against that artifact's kernel image). The init
+      # half, `init check` on the sealed root's init.toml, runs in the
+      # build's check_image.py (#97).
       - name: Kernel config of the image, kernel-hardening-checker
         run: python3 -I scripts/image_hardening.py --arch aarch64 --kernel "$RUNNER_TEMP"/image/kernel --store "$RUNNER_TEMP"/image/work/store --work "$RUNNER_TEMP"/image/hardening
       - name: Sizes against the budget
@@ -985,6 +1184,16 @@ jobs:
           name: image-qemu-aarch64
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: error
+      # The store the image was built from, kept for builds of main, the ones
+      # that are released (decision 0006; image.md, "Two phases"). Its files
+      # are compressed already.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && github.event_name == 'push'
+        with:
+          name: image-store-qemu-aarch64
+          path: ${{ runner.temp }}/image/work/store/
+          if-no-files-found: error
+          compression-level: 0
       # A failed build never uploads under the name a good one has.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
@@ -992,8 +1201,21 @@ jobs:
           name: image-qemu-aarch64-FAILED-checks
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: ignore
+      # The sizes alone, for the size report of this and later pull requests
+      # (#103). Only a good build has them.
+      - name: Measure the outputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/sizes"
+          python3 -I scripts/image_sizes.py measure "$RUNNER_TEMP/image/out" --commit "$GITHUB_SHA" > "$RUNNER_TEMP/sizes/sizes.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-sizes-qemu-aarch64
+          path: ${{ runner.temp }}/sizes/sizes.json
+          if-no-files-found: error
 
   image-rebuild-aarch64:
+    permissions:
+      contents: read
     needs: [kernel-changes, kernel-rebuild-aarch64, init-rebuild-aarch64]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
@@ -1053,6 +1275,8 @@ jobs:
           if-no-files-found: ignore
 
   image-compare-aarch64:
+    permissions:
+      contents: read
     needs: [kernel-changes, kernel, init-binary-aarch64, image-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-rebuild-aarch64]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
@@ -1134,6 +1358,8 @@ jobs:
           if-no-files-found: warn
 
   boot-aarch64:
+    permissions:
+      contents: read
     needs: [kernel-changes, image-aarch64]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
@@ -1177,10 +1403,64 @@ jobs:
 
   # The one check main requires, so a job added later is covered without
   # changing the ruleset. A job skipped by its own condition counts as passed.
+  # Every pull request reports each output's size against the target
+  # branch's latest build (image.md, "Checks": size budget; #103). A report,
+  # not a gate: images/budget.toml is the limit, which check_image.py enforces.
+  # The only job with actions: read, to find that build's size record. It
+  # builds nothing, and reads the record as numbers only.
+  sizes:
+    needs: [image, image-aarch64]
+    if: always() && github.event_name == 'pull_request' && (needs.image.result == 'success' || needs.image-aarch64.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: image-sizes-qemu-*
+          path: ${{ runner.temp }}/head
+      # The newest push run on the target branch that has a size record, per
+      # architecture. Nothing found is a line in the report, not a failure.
+      - name: The target branch's latest size records
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          base=$RUNNER_TEMP/base
+          mkdir -p "$base"
+          if ! runs=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f branch="$BASE_REF" -f event=push -F per_page=20 --jq '.workflow_runs[].id'); then
+            echo "::warning::could not list the target branch's runs"
+            exit 0
+          fi
+          for arch in x86_64 aarch64; do
+            for id in $runs; do
+              art=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?name=image-sizes-qemu-$arch" \
+                --jq '[.artifacts[] | select(.expired | not)][0].id // empty') || continue
+              [[ -n "$art" ]] || continue
+              if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$art/zip" > "$base/$arch.zip" \
+                && unzip -p "$base/$arch.zip" sizes.json > "$base/$arch.json"; then
+                break
+              fi
+              rm -f "$base/$arch.json"
+            done
+          done
+      - name: Size change against the target branch
+        run: |
+          for arch in x86_64 aarch64; do
+            head=$RUNNER_TEMP/head/image-sizes-qemu-$arch/sizes.json
+            [[ -f "$head" ]] || continue
+            python3 -I scripts/image_sizes.py report --arch "$arch" --head "$head" --base "$RUNNER_TEMP/base/$arch.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, fx, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64]
+    needs: [lint, python, init, fx, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64]
     runs-on: ubuntu-latest
     steps:
       - run: |

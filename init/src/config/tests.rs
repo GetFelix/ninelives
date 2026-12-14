@@ -83,6 +83,7 @@ roles = ["core", "storage", "worker"]
 phase = 3
 kind = "long-running"
 renews = "felixd"
+on_launcher_loss = "reboot"
 exec = ["/usr/lib/ninelives/nl-renew", "felixd"]
 uid = 1105
 gid = 1105
@@ -101,6 +102,7 @@ exec = ["/usr/lib/felix/felix-controlplane"]
 uid = 1101
 gid = 1101
 state_dir = "felix-controlplane"
+on_launcher_loss = "reboot"
 seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"
 landlock.write = ["/var/lib/ninelives/felix-controlplane"]
 listen = ["tcp/8443"]
@@ -117,6 +119,7 @@ exec = ["/usr/lib/felix/felix-broker"]
 uid = 1102
 gid = 1102
 state_dir = "felix-broker"
+on_launcher_loss = "reboot"
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
 landlock.write = ["/var/lib/ninelives/felix-broker"]
 listen = ["tcp/7000", "udp/7000"]
@@ -135,6 +138,7 @@ exec = ["/usr/lib/felixd/felixd", "agent"]
 uid = 1105
 gid = 1105
 state_dir = "felixd"
+on_launcher_loss = "reboot"
 env = { FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/token", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem" }
 join_env = ["FELIX_BROKERS", "FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME", "FELIXD_NODE_ID"]
 seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
@@ -936,6 +940,59 @@ fn join_env_and_renewal_helpers_start_after_the_join() {
             "roles = [\"core\", \"storage\", \"worker\"]\nphase = 2",
         ),
         "takes values from the join",
+    );
+}
+
+#[test]
+fn only_services_like_felix_reboot_on_a_lost_launcher() {
+    // I23: no `once` service, none with a capability, none before the join.
+    refused(
+        &with(
+            "first_boot = true\n",
+            "first_boot = true\non_launcher_loss = \"reboot\"\n",
+        ),
+        "is only for a long-running service",
+    );
+    let time = "state_dir = \"time\"\n";
+    let text = with(time, &format!("{time}on_launcher_loss = \"reboot\"\n"));
+    refused(
+        &text,
+        "`on_launcher_loss = \"reboot\"` is refused on a service with capabilities",
+    );
+    refused(
+        &text,
+        "reboots the machine when its launcher is lost, so its phase must be after the join's",
+    );
+    refused(
+        &with(
+            "state_dir = \"felixd\"\non_launcher_loss = \"reboot\"",
+            "state_dir = \"felixd\"\non_launcher_loss = \"restart\"",
+        ),
+        "`restart` is not reboot or fail",
+    );
+    // `fail` is the default, and may be written out.
+    let text = with(
+        "state_dir = \"felixd\"\non_launcher_loss = \"reboot\"",
+        "state_dir = \"felixd\"\non_launcher_loss = \"fail\"",
+    );
+    let config = load(text.as_bytes()).expect("loads");
+    let felixd = config.services.iter().find(|s| s.name == "felixd");
+    assert_eq!(felixd.map(|s| s.reboot_on_loss), Some(false));
+    let config = load(VALID.as_bytes()).expect("loads");
+    let rebooting: Vec<&str> = config
+        .services
+        .iter()
+        .filter(|s| s.reboot_on_loss)
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(
+        rebooting,
+        [
+            "renew-felixd",
+            "felix-controlplane",
+            "felix-broker",
+            "felixd"
+        ]
     );
 }
 

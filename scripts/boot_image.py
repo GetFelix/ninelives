@@ -2,7 +2,8 @@
 """Boot a built image in qemu with UEFI and read the verdict off the serial console.
 
   boot_image.py --image X.raw --ovmf-code F --ovmf-vars F --log serial.log
-                [--corrupt root|hash | --powerdown | --splash OUT.png] [--accel auto|kvm|tcg]
+                [--corrupt root|hash | --powerdown | --services | --splash OUT.png]
+                [--accel auto|kvm|tcg]
                 [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
 --arch picks the machine: q35 for x86_64, virt for aarch64. The firmware files
@@ -16,7 +17,12 @@ boot must end in a dm-verity failure and a reboot, never the ready line
 (docs/components/image.md, "Tests"). With --powerdown the boot must reach the
 ready line, then qemu's system_powerdown (the platform's power button) must end
 in the init's ordered shutdown and a power-off (docs/components/init.md, "Test
-plan"). With --splash (x86_64) the machine gets a VGA display, still with
+plan"). With --services, for the test image (images/test/), the boot must
+reach the ready line, the probe-crash service must be restarted after about
+1 s and then 2 s, and once the power button is pressed during its next wait
+it must not start again; probe-deaf, which never takes SIGTERM, must be
+killed at its 5 s deadline, and the shutdown must still power off, recorded
+as forced (init.md, "Test plan", #48). With --splash (x86_64) the machine gets a VGA display, still with
 -display none; after the ready line a QMP screendump is written to OUT.png and
 must be boot/splash.bmp, centred, on black, pixel for pixel (docs/components/
 image.md, "Boot test"). Every boot that reaches the init must also show the
@@ -242,16 +248,96 @@ def powerdown_errors(log: str) -> list[str]:
     return errors
 
 
+# The test image's probe services (images/test/init.toml).
+CRASH, DEAF = "probe-crash", "probe-deaf"
+CRASH_CODE = 3
+# The first two restarts wait 1 s and 2 s, each with ±25% jitter (init/src/service.rs).
+RESTARTS = [(750, 1250), (1500, 2500)]
+# probe-deaf's stop_timeout_s is 5 s; the rest is slack for TCG.
+DEADLINE_MS = (4999, 15000)
+SIGKILL = 9
+# Seconds after the ready line for both probes to be where the test presses the button.
+SERVICES_WAIT = 120
+
+
+def service_records(recs: list[dict], name: str) -> list[dict]:
+    return [r for r in recs if r.get("service") == name and "state" in r]
+
+
+def services_settled(log: str) -> bool:
+    """probe-crash has been restarted twice and is waiting again, and
+    probe-deaf is running: the moment the test presses the power button."""
+    recs = init_records(log)
+    crash = [r["state"] for r in service_records(recs, CRASH)]
+    deaf = [r["state"] for r in service_records(recs, DEAF)]
+    return crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf
+
+
+def services_errors(log: str) -> list[str]:
+    """Why the probes' records do not show a restart with backoff, no start
+    after the stop, and a kill at the deadline; empty if they do."""
+    recs = init_records(log)
+    errors = []
+    crash = service_records(recs, CRASH)
+    states = [r["state"] for r in crash]
+    at = 0
+    for n, (low, high) in enumerate(RESTARTS):
+        try:
+            exited = next(i for i in range(at, len(crash)) if states[i] == "exited")
+            backoff = next(i for i in range(exited, len(crash)) if states[i] == "backoff")
+            started = next(i for i in range(backoff, len(crash)) if states[i] == "starting")
+        except StopIteration:
+            errors.append(f"{CRASH}: restart {n + 1} not seen (states: {', '.join(states) or 'none'})")
+            break
+        if crash[exited].get("code") != CRASH_CODE:
+            errors.append(f"{CRASH}: exit {n + 1} is {crash[exited]}, not code {CRASH_CODE}")
+        delay = crash[backoff].get("delay_ms", -1)
+        if not low <= delay <= high:
+            errors.append(f"{CRASH}: restart {n + 1} waits {delay} ms, not {low} to {high}")
+        waited = crash[started].get("mono_ms", 0) - crash[exited].get("mono_ms", 0)
+        # Both times are whole milliseconds, so allow one for the rounding.
+        if waited + 1 < delay:
+            errors.append(f"{CRASH}: restart {n + 1} started {waited} ms after the exit, before its {delay} ms")
+        at = started
+    if "stopped" not in states:
+        errors.append(f"{CRASH}: never stopped")
+    elif "starting" in states[states.index("stopped"):]:
+        errors.append(f"{CRASH}: started again after it stopped")
+
+    deaf = service_records(recs, DEAF)
+    by_state = {}
+    for r in deaf:
+        by_state.setdefault(r["state"], r)
+    for state in ("running", "stopping", "killed-at-deadline", "exited", "stopped"):
+        if state not in by_state:
+            errors.append(f"{DEAF}: no {state} record (states: {', '.join(r['state'] for r in deaf) or 'none'})")
+    if "stopping" in by_state and "killed-at-deadline" in by_state:
+        after = by_state["killed-at-deadline"].get("mono_ms", 0) - by_state["stopping"].get("mono_ms", 0)
+        low, high = DEADLINE_MS
+        if not low <= after <= high:
+            errors.append(f"{DEAF}: killed {after} ms after the stop, not {low} to {high}")
+    if "exited" in by_state and by_state["exited"].get("signal") != SIGKILL:
+        errors.append(f"{DEAF}: ended as {by_state['exited']}, not by SIGKILL")
+
+    shutdown = [r for r in recs if r.get("step") == "shutdown" and "result" in r]
+    if not shutdown:
+        errors.append("no shutdown record")
+    elif shutdown[-1]["result"] != "forced":
+        errors.append(f"the shutdown is recorded {shutdown[-1]['result']!r}, not 'forced' ({DEAF} was killed)")
+    return errors
+
+
 def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
     """Why the boot did not meet the expectation; empty if it did.
 
-    expect is "ready", "verity", "powerdown" or "splash" (a ready boot; the
+    expect is "ready", "verity", "powerdown", "services" (a power-down boot of
+    the test image, with its probes) or "splash" (a ready boot; the
     screendump is judged by splash_errors).
     """
     if expect == "splash":
         expect = "ready"
     bad, ready = failures(log), ready_line(log)
-    if expect == "powerdown":
+    if expect in ("powerdown", "services"):
         # Stopping records are what the button asks for; one with an error,
         # any other state after up, and every other failure, still fails.
         bad = [(kind, l) for kind, l in bad if not (kind == "init state" and record_state(l) == "stopping" and '"error"' not in l)]
@@ -263,6 +349,8 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
             errors += banner_errors(log, arch)
             errors += drop_errors(log)
             errors += powerdown_errors(log)
+            if expect == "services":
+                errors += services_errors(log)
         return errors
     if expect == "ready":
         errors = []
@@ -465,10 +553,18 @@ def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float
         if qmp is None or shot is None or (err := qmp_screendump(qmp, shot)):
             return f"screendump not taken ({err if qmp and shot else 'no QMP socket'})", time.monotonic() - start
         return "screendump taken", time.monotonic() - start
-    if expect == "powerdown":
+    if expect in ("powerdown", "services"):
         why, secs = watch(proc, log, "ready", timeout)
         if why != "ready":
             return why, secs
+        if expect == "services":
+            settle = time.monotonic() + SERVICES_WAIT
+            while not services_settled(read_log(log)):
+                if proc.poll() is not None:
+                    return "qemu exited", time.monotonic() - start
+                if time.monotonic() > settle:
+                    return "services not settled", time.monotonic() - start
+                time.sleep(0.2)
         if qmp is None or (err := qmp_powerdown(qmp)):
             return f"powerdown not sent ({err if qmp else 'no QMP socket'})", time.monotonic() - start
         try:
@@ -517,6 +613,8 @@ def main() -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--corrupt", choices=sorted(FLIP), help="flip one byte in the root or the hash tree of a copy first")
     mode.add_argument("--powerdown", action="store_true", help="after the ready line, press the power button and expect a power-off")
+    mode.add_argument("--services", action="store_true",
+                      help="the test image: watch its probe services, press the power button, expect a forced power-off")
     mode.add_argument("--splash", type=pathlib.Path, metavar="OUT.png",
                       help="x86_64: boot with a display, then screendump it to OUT.png and compare it with boot/splash.bmp")
     ap.add_argument("--accel", choices=["auto", "kvm", "tcg"], default="auto")
@@ -528,7 +626,8 @@ def main() -> int:
     kvm_ok = os.access("/dev/kvm", os.R_OK | os.W_OK)
     accel = pick_accel(args.accel, kvm_ok)
     timeout = args.timeout or TIMEOUTS[args.arch][accel]
-    expect = "verity" if args.corrupt else "powerdown" if args.powerdown else "splash" if args.splash else "ready"
+    expect = ("verity" if args.corrupt else "powerdown" if args.powerdown else "services" if args.services
+              else "splash" if args.splash else "ready")
     if args.splash and args.arch != "x86_64":
         raise SystemExit("--splash is x86_64 only: aarch64's virt machine has no VGA")
     args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -542,7 +641,7 @@ def main() -> int:
             image = work / "corrupt.raw"
             note = corrupt_copy(args.image, image, args.corrupt)
             print(note)
-        qmp = work / "qmp.sock" if args.powerdown or args.splash else None
+        qmp = work / "qmp.sock" if args.powerdown or args.services or args.splash else None
         shot = work / "screen.ppm" if args.splash else None
         cmd = qemu_command(args.qemu or QEMU[args.arch], accel, image, args.ovmf_code, vars_copy, args.log,
                            snapshot=not args.corrupt, arch=args.arch, qmp=qmp, display=bool(args.splash))
@@ -580,7 +679,9 @@ def main() -> int:
         errors.append(f"the VM did not reset after the panic (stopped: {why})")
     if expect == "splash" and why != "screendump taken" and why not in ("timeout", "exited after ready", "qemu exited"):
         errors.append(f"no screendump (stopped: {why})")
-    if expect == "powerdown" and why != "powered off":
+    if expect == "services" and why == "services not settled":
+        errors.append(f"{CRASH} was not waiting after two restarts with {DEAF} running within {SERVICES_WAIT}s of the ready line")
+    if expect in ("powerdown", "services") and why not in ("powered off", "services not settled"):
         errors.append({"no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of system_powerdown"}.get(why, f"no power-off (stopped: {why})"))
     if stderr:
         print("qemu stderr:\n" + stderr)

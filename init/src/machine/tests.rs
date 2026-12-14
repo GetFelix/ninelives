@@ -57,7 +57,7 @@ fn a_clean_boot_reaps_then_reports_up() {
         vec![Action::Reap, Action::Record(Record::new(MachineState::Up))]
     );
     assert_eq!(machine.state(), MachineState::Up);
-    assert_eq!(machine.next_deadline(), None);
+    assert_eq!(machine.next_deadline(), Some(T0 + UPTIME_EVERY));
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn a_boot_without_the_data_partition_is_degraded_with_the_reason() {
         ]
     );
     assert_eq!(machine.state(), MachineState::Degraded);
-    assert_eq!(machine.next_deadline(), None);
+    assert_eq!(machine.next_deadline(), Some(T0 + UPTIME_EVERY));
 }
 
 #[test]
@@ -498,12 +498,22 @@ mod with_services {
             run_timeout_s: None,
             roles: &crate::config::ALL_ROLES,
             join_env: false,
+            reboot_on_loss: false,
         }
     }
 
     /// Two phases, one service each; both running.
     fn running() -> Machine {
-        let phases = Phases::new(vec![spec(0, 5), spec(1, 30)], 0);
+        running_with(false)
+    }
+
+    /// The same, with felixd rebooting the machine on a lost launcher.
+    fn running_with(reboot_on_loss: bool) -> Machine {
+        let felixd = Spec {
+            reboot_on_loss,
+            ..spec(1, 30)
+        };
+        let phases = Phases::new(vec![spec(0, 5), felixd], 0);
         let (mut m, actions) = Machine::with_services(BootOutcome::Up, phases, T0);
         assert!(actions.contains(&Action::Service(0, service::Action::Start)));
         let actions = m.handle(T0, Event::Service(0, service::Event::Ready));
@@ -540,6 +550,7 @@ mod with_services {
                 run_timeout_s: Some(300),
                 roles: &crate::config::ALL_ROLES,
                 join_env: false,
+                reboot_on_loss: false,
             },
             Spec {
                 name: "felix-controlplane",
@@ -549,6 +560,7 @@ mod with_services {
                 run_timeout_s: None,
                 roles: &[crate::config::Role::Core],
                 join_env,
+                reboot_on_loss: false,
             },
         ];
         let phases = Phases::new(specs, 0).with_role(phases::Role::AfterJoin(0));
@@ -792,6 +804,181 @@ mod with_services {
             ]
         );
     }
+
+    /// I23's machine trace: felixd loses its launcher while it runs, and
+    /// later needs a start. Returns the actions of that start.
+    fn felixd_needs_a_start(m: &mut Machine, ledger: Option<Ledger>) -> Vec<Action> {
+        if let Some(l) = ledger {
+            assert!(m.handle(T0, Event::Ledger(l)).is_empty());
+        }
+        let lost = m.handle(secs(1), Event::Service(1, service::Event::LauncherLost));
+        assert!(
+            !lost.contains(&Action::SyncRecords),
+            "a lost launcher alone"
+        );
+        assert!(reboots(&lost).is_empty());
+        let mut actions = gone(m, secs(2), 1);
+        // The restart after its backoff, which has no launcher to go to.
+        actions.extend(m.handle(secs(60), Event::Tick));
+        actions
+    }
+
+    fn ledger(recent: [Option<Duration>; 2], reach: Duration, complete: bool) -> Ledger {
+        Ledger {
+            count: 9,
+            recent,
+            reach,
+            complete,
+        }
+    }
+
+    fn loss_records(actions: &[Action]) -> Vec<Record> {
+        records(actions)
+            .into_iter()
+            .filter(|r| r.step == Some(ledger::STEP))
+            .collect()
+    }
+
+    #[test]
+    fn i23_within_the_limit_a_lost_launcher_reboots_after_its_record_is_synced() {
+        let mut m = running_with(true);
+        let actions = felixd_needs_a_start(&mut m, Some(ledger([None; 2], Duration::ZERO, true)));
+        assert_eq!(
+            loss_records(&actions),
+            [Record {
+                service: Some("felixd"),
+                action: Some("reboot"),
+                step: Some(ledger::STEP),
+                ..Record::new(MachineState::Degraded)
+            }]
+        );
+        // The sync comes after the record, and nothing stops before it.
+        let record = actions
+            .iter()
+            .position(|a| matches!(a, Action::Record(r) if r.step == Some(ledger::STEP)));
+        let sync = actions.iter().position(|a| *a == Action::SyncRecords);
+        assert!(record < sync && sync.is_some());
+        assert_eq!(m.state(), MachineState::Degraded);
+        assert!(!actions.contains(&Action::Service(0, service::Action::Term)));
+
+        let actions = m.handle(secs(61), Event::RecordsSynced(Ok(())));
+        assert_eq!(
+            records(&actions)[0],
+            Record {
+                service: Some("felixd"),
+                action: Some("reboot"),
+                step: Some("launcher lost"),
+                ..Record::new(MachineState::Stopping)
+            }
+        );
+        // An ordered shutdown, then reboot(2).
+        let mut actions = m.handle(
+            secs(62),
+            Event::Service(0, service::Event::Exited(Exit::Code(0))),
+        );
+        actions.extend(m.handle(
+            secs(62),
+            Event::Service(0, service::Event::Emptied { random: 0 }),
+        ));
+        assert!(actions.contains(&Action::StartSync));
+        assert_eq!(
+            reboots(&m.handle(secs(63), Event::SyncDone)),
+            [StopKind::Reboot]
+        );
+    }
+
+    #[test]
+    fn i23_two_reboots_in_the_last_day_leave_the_service_failed() {
+        let mut m = running_with(true);
+        let recent = [
+            Some(Duration::from_secs(3600)),
+            Some(Duration::from_secs(20 * 3600)),
+        ];
+        let actions = felixd_needs_a_start(&mut m, Some(ledger(recent, Duration::ZERO, true)));
+        assert_eq!(
+            loss_records(&actions),
+            [Record {
+                service: Some("felixd"),
+                step: Some(ledger::STEP),
+                result: Some("limit reached"),
+                ..Record::new(MachineState::Degraded)
+            }]
+        );
+        assert!(!actions.contains(&Action::SyncRecords));
+        assert_eq!(m.state(), MachineState::Degraded);
+    }
+
+    #[test]
+    fn i23_records_that_cannot_show_the_count_give_no_reboot() {
+        for l in [
+            None,
+            Some(ledger([None; 2], Duration::from_secs(3600), false)),
+        ] {
+            let mut m = running_with(true);
+            let actions = felixd_needs_a_start(&mut m, l);
+            assert_eq!(loss_records(&actions)[0].result, Some("count unknown"));
+            assert!(!actions.contains(&Action::SyncRecords));
+        }
+    }
+
+    #[test]
+    fn i23_a_record_that_could_not_be_synced_gives_no_reboot() {
+        let mut m = running_with(true);
+        felixd_needs_a_start(&mut m, Some(ledger([None; 2], Duration::ZERO, true)));
+        let actions = m.handle(secs(61), Event::RecordsSynced(Err(5)));
+        assert_eq!(
+            records(&actions),
+            [Record {
+                service: Some("felixd"),
+                step: Some(ledger::STEP),
+                result: Some("record not written"),
+                error: Some(5),
+                ..Record::new(MachineState::Degraded)
+            }]
+        );
+        assert_eq!(m.state(), MachineState::Degraded);
+        // A later sync result changes nothing.
+        assert!(m.handle(secs(62), Event::RecordsSynced(Ok(()))).is_empty());
+    }
+
+    #[test]
+    fn i23_a_service_without_the_setting_stays_failed() {
+        let mut m = running_with(false);
+        let actions = felixd_needs_a_start(&mut m, Some(ledger([None; 2], Duration::ZERO, true)));
+        assert!(loss_records(&actions).is_empty());
+        assert!(!actions.contains(&Action::SyncRecords));
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Record(r) if r.state == Some("failed")
+        )));
+    }
+
+    #[test]
+    fn i23_a_stop_while_the_record_syncs_goes_on_as_asked() {
+        let mut m = running_with(true);
+        felixd_needs_a_start(&mut m, Some(ledger([None; 2], Duration::ZERO, true)));
+        m.handle(secs(61), Event::Request(StopKind::PowerOff));
+        let actions = m.handle(secs(61), Event::RecordsSynced(Ok(())));
+        assert!(records(&actions).is_empty());
+    }
+}
+
+#[test]
+fn an_uptime_record_goes_out_every_hour() {
+    let mut m = up();
+    assert!(
+        m.handle(T0 + UPTIME_EVERY - Duration::from_millis(1), Event::Tick)
+            .is_empty()
+    );
+    let actions = m.handle(T0 + UPTIME_EVERY, Event::Tick);
+    assert_eq!(
+        actions,
+        [Action::Record(Record {
+            step: Some("uptime"),
+            ..Record::new(MachineState::Up)
+        })]
+    );
+    assert_eq!(m.next_deadline(), Some(T0 + 2 * UPTIME_EVERY));
 }
 
 #[test]

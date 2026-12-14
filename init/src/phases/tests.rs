@@ -22,6 +22,7 @@ fn long(phase: u8, stop_timeout_s: u32) -> Spec {
         run_timeout_s: None,
         roles: &ALL_ROLES,
         join_env: false,
+        reboot_on_loss: false,
     }
 }
 
@@ -34,6 +35,7 @@ fn once(phase: u8) -> Spec {
         run_timeout_s: Some(300),
         roles: &ALL_ROLES,
         join_env: false,
+        reboot_on_loss: false,
     }
 }
 

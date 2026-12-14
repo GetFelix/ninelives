@@ -469,8 +469,24 @@ missed pin shows up.
 
 CI keeps the verified store as an artifact (0006), so a later rebuild does not
 depend on snapshot.debian.org, kernel.org or GitHub releases staying up.
-*Not built yet:* the job fetches everything on every run and keeps no store
-([#102](https://github.com/GetFelix/ninelives/issues/102)).
+Decided ([#102](https://github.com/GetFelix/ninelives/issues/102)): the store
+is everything the fetch phase leaves in `WORK/store`: the Debian mirror with
+its signed `InRelease` files and indexes, the bootstrap step's `.deb`s, mkosi,
+kernel-hardening-checker and the components with their signatures. The image
+jobs upload it as `image-store-qemu-ARCH` on pushes to main, the builds that
+are released; a pull request's store is not kept, since nothing is released
+from it. `tools/image.sh --store DIR` seeds a build's work directory with a
+kept store, and the fetch phase then reads what the store holds instead of
+downloading it: `fetch_image.py`, the bootstrap step and the lock's
+regeneration (`image_lock.py generate --mirror`) each check every file against
+its pin, its signed index or gpgv exactly as they check a download, so a kept
+store is trusted no more than the network. `--offline` runs the fetch phase
+with no network, and each image job checks with it that its own store is
+enough: the fetch phase again, in a fresh work directory seeded only from the
+store, offline (`--fetch-only`). Build B of the reproducibility check still
+fetches everything itself, so it keeps testing the fetch. *Not kept yet:* the
+pinned base container (the engine must still have it) and the kernel's
+source, which the kernel job fetches.
 
 #### Bootstrap
 
@@ -586,9 +602,18 @@ Variants: one config builds `production`, `development` (adds a serial console
 shell as an unprivileged service, S1) and `test` (adds the init design's
 inspector and fault hooks). Each has its own name in the file name and in
 `os-release` (`VARIANT_ID`), so S22's "production refuses a development
-image" has something to read. Only `production` is published. *Not built
-yet:* the slice builds `production` only
-([#98](https://github.com/GetFelix/ninelives/issues/98)).
+image" has something to read. Only `production` is published. *Built so
+far:* `production`, and `test` for x86_64 (`NL_VARIANT=test`). The test
+image's init is the same source built with the `test-image` feature, which
+adds `init probe`, a program its test services run; `images/test/` holds
+those services (appended to `images/init.toml`, which may only gain
+`[[service]]` tables), their users and the allow-all seccomp program they
+name. The image check runs the image's own init with `init probe exit 0`:
+it must exit 0 in the test image and give the usage line in any other, so
+a production image cannot ship the test build. The `image-test` job builds
+it and `boot-test` boots it (`boot_image.py --services`). *Not built yet:*
+`development`, the test image's inspector and fault hooks, and an aarch64
+test image ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility
 
@@ -670,7 +695,13 @@ the install, compares its clock with the real one and fails the build unless
 it is the asked-for number of days ahead (0 in the first build).
 `image_stage.py` deletes the library directory before anything else and stops
 if a `libfaketime` is left anywhere; `check_image.py` fails a sealed root that
-holds one, on top of I3's origin check. SOURCE_DATE_EPOCH and the commit time, not the clock, give every
+holds one, on top of I3's origin check: by its name or directory, or as an
+ELF file that carries its soname or its `FAKETIME_NO_CACHE` setting, so a
+renamed copy is caught too. Decided (#113): the maintainer scripts get no
+probe of their own. dpkg starts them in the root with the environment apt
+gave it, which is the one mkosi gives every command, so they see what
+`probe-clock.chroot` sees; a probe package would be one more package
+installed and taken out of the root in every build, only to repeat that. SOURCE_DATE_EPOCH and the commit time, not the clock, give every
 timestamp, so an output that depended on the clock would differ.
 
 The build runs as an unprivileged user, so the second build varies that user's
@@ -814,9 +845,9 @@ Each check fails the build on any violation. Each allowlist lives in
 | erofs structure | `fsck.erofs` passes on the root image, and `scripts/erofs_read.py` can read every inode. | S13 |
 | Verity | `veritysetup verify` passes for the root against its hash tree and the root hash in the UKI. | S13 |
 | Kernel config | kernel-hardening-checker passes with the listed exceptions, and `CONFIG_MODULES` is off (0007). The image job fetches the tarball pinned in `images/tools.toml` with the build inputs and runs it on the `.config` of the kernel artifact the image was built from, with the kernel job's policy and exceptions (`scripts/image_hardening.py`). The artifact's `bzImage` is what the UKI holds, and its `.config` hash is in the inventory. | S2 |
-| Init config | `init check` passes on the image's `init.toml`. *Built so far:* the init job's tests run it on `images/init.toml`, the file the build installs, and "Every file has an origin" holds the image's copy to that file's hash. The image job does not yet run the check on the sealed root itself ([#48](https://github.com/GetFelix/ninelives/issues/48)). | init design |
+| Init config | `init check` passes on the image's `init.toml`. The image's own init, `/usr/lib/ninelives/init` read from the sealed root, runs `init check` on the sealed root's `/usr/lib/ninelives/init.toml`, so the config that boots is checked by the binary that reads it ([#97](https://github.com/GetFelix/ninelives/issues/97)). Run as anything but PID 1 the binary only parses the file. The init job's tests also run it on `images/init.toml`, and "Every file has an origin" holds the image's copy to that file's hash. | init design |
 | Actions hygiene | The workflow checks in [Actions hygiene](#actions-hygiene). | S21 |
-| Size budget | Each output is within `images/budget.toml`: the root partition, the UKI, the ESP's contents and the raw image. The budget is set from the first M0 build with a margin, the build warns at 90%, and raising it is a reviewed change that says why. Every pull request reports the size change (*not built yet:* the job summary shows the sizes and the check fails over budget, but nothing compares with the target branch, [#103](https://github.com/GetFelix/ninelives/issues/103)). | S1 |
+| Size budget | Each output is within `images/budget.toml`: the root partition, the UKI, the ESP's contents and the raw image. The budget is set from the first M0 build with a margin, the build warns at 90%, and raising it is a reviewed change that says why. Every pull request reports the size change: each image job records the size of every output it names in `SHA256SUMS`, and the `sizes` job writes a table to the job summary comparing them with the newest build of the target branch that has a record (`scripts/image_sizes.py`, [#103](https://github.com/GetFelix/ninelives/issues/103)). The report never fails a pull request; the budget does. | S1 |
 
 The other half of [#49](https://github.com/GetFelix/ninelives/issues/49),
 keeping the image on standard system calls, needs no list of its own.
@@ -828,11 +859,10 @@ as an API change: its pull request names each call added, which program
 makes it and why. The trace that records the calls is the kernel design's
 five-minute run under every real profile, built with the profiles in M1.
 
-The first slice runs every check above except two. `init check` is tracked in
-[#97](https://github.com/GetFelix/ninelives/issues/97), and Actions hygiene in
+The first slice runs every check above except Actions hygiene, which is
 [#65](https://github.com/GetFelix/ninelives/issues/65). The pull request check
-that a pin change touches nothing else (I12) is
-[#101](https://github.com/GetFelix/ninelives/issues/101). The size budget in
+that a pin change touches nothing else (I12) is `scripts/check_pins.py` in the
+python job ([#101](https://github.com/GetFelix/ninelives/issues/101)). The size budget in
 `images/budget.toml` was set from the first build plus 20%. The UKI and ESP
 limits were raised by the splash's 691,254 bytes plus 20% when the splash was
 added. The ESP check also
@@ -974,6 +1004,16 @@ So CI checks every workflow, and fails on:
   tag;
 - a `curl | bash`, or any download without a SHA-256 (S21, #65).
 
+`scripts/check_workflows.py` does this in the `lint` job. A publishing or
+signing job is one with `id-token`, `attestations` or `packages` write, and
+it may also not restore a cache. The Pages deployment is the one exception:
+its only step is `actions/deploy-pages` and its only permissions are
+`pages` and `id-token` write, a token good only for the Pages site. The
+check reads workflows with its own small YAML reader, so CI needs nothing
+outside Python's standard library, and a workflow it cannot read fails.
+That `v*` tags are protected is the ruleset's part, not a workflow's.
+*Not built yet:* the scheduled job that checks the ruleset itself.
+
 ### Outputs
 
 Per architecture and variant, named
@@ -996,14 +1036,27 @@ The release workflow fails if any of the S12 outputs is missing.
 
 ### How a bump flows through review
 
-The component bump job is [`.github/workflows/bump.yml`](../../.github/workflows/bump.yml) with [`scripts/bump_component.py`](../../scripts/bump_component.py) (#52). It is started by hand with a component and a version, or by a `repository_dispatch` of type `component-release` from an upstream release workflow, and opens a draft pull request on `bump/<name>-<version>`. A pull request opened with the workflow's own token does not start CI, so until the `NL_BUMP_TOKEN` secret is set, someone pushes to the branch or closes and reopens the pull request to run it. *Not built yet:* the rebuild from the tag (S23, [#67](https://github.com/GetFelix/ninelives/issues/67)), the snapshot and kernel bump jobs and CI's diff comments ([#57](https://github.com/GetFelix/ninelives/issues/57)). Today those bumps are a hand-edited pin file, `scripts/image_lock.py generate` for the lock, and the pin-only check is [#101](https://github.com/GetFelix/ninelives/issues/101).
+The component bump job is [`.github/workflows/bump.yml`](../../.github/workflows/bump.yml) with [`scripts/bump_component.py`](../../scripts/bump_component.py) (#52). It is started by hand with a component and a version, or by a `repository_dispatch` of type `component-release` from an upstream release workflow, and opens a draft pull request on `bump/<name>-<version>`. A pull request opened with the workflow's own token does not start CI, so until the `NL_BUMP_TOKEN` secret is set, someone pushes to the branch or closes and reopens the pull request to run it. *Not built yet:* the rebuild from the tag (S23, [#67](https://github.com/GetFelix/ninelives/issues/67)), the snapshot and kernel bump jobs and CI's diff comments ([#57](https://github.com/GetFelix/ninelives/issues/57)). Today those bumps are a hand-edited pin file and `scripts/image_lock.py generate` for the lock, and `scripts/check_pins.py` holds them to the rule below ([#101](https://github.com/GetFelix/ninelives/issues/101)).
 
 Every pin moves the same way: a pull request that changes only pin files
-(`images/components.toml`, `images/debian.lock`, `images/tools.toml`,
-`kernel/version.toml`, `kernel/keys/`, `images/keys/`) and the pages that
-describe what they pin, such as felixd's contract. A pull request that
-changes a pin and anything else fails a check, so a pin change is never one
-line in a large diff.
+(`images/components.toml`, `images/debian.lock`, `images/debian-aarch64.lock`,
+`images/tools.toml`, `init/rust-toolchain.toml`, `kernel/VERSION`,
+`kernel/keys/`, `images/keys/`) and the pages that describe what they pin,
+such as felixd's contract. A pull request that moves a pin and changes
+anything else fails `scripts/check_pins.py`, so a pin change is never one line
+in a large diff. What the check counts:
+
+- **A moved pin** is a changed value in a pin file (a version, URL, hash,
+  digest, snapshot or release), an entry renamed or replaced by another in a
+  hand-written pin file, or any change to a key directory that already exists.
+- **Not a move:** a new entry, tool or key directory, which is reviewed with
+  the code that uses it; a package name added to or dropped from a list of
+  roots in `tools.toml`, since the snapshot pins what they resolve to; a
+  package the generated lock gains or drops; comments and formatting.
+- **What may come with a move:** other pin files, Markdown pages anywhere,
+  and for `kernel/VERSION` the rest of `kernel/` but `keys/`, because a
+  kernel bump regenerates `resolved/` and may need a policy or fragment
+  change (`kernel/README.md`, "Bumping the version").
 
 1. **Opened by a job.** The bump job (#52) opens a component bump when Felix
    or felixd releases. Before opening it, the job verifies the new release's
@@ -1140,10 +1193,10 @@ first published image.
 | In qemu: a write to the root fails with `EROFS`; a binary copied to the data partition does not run; `ld.so` on it fails | *Not built yet,* [#98](https://github.com/GetFelix/ninelives/issues/98). CI (test variant) | S3 |
 | Flip one byte in a copy's root partition, in a block a boot reads, and boot: the kernel panics on that read and the VM reboots; the same for the hash tree | The `boot` job does both ([Boot test](#boot-test)); each must show a dm-verity error and a panic, then a reboot. CI | dm-verity |
 | From M3, the same with two slots: the machine falls back to the other slot and does not loop | CI, from M3 (#8) | slot fallback |
-| A workflow policy check on fixtures: an Action pinned by tag, a `pull_request_target` trigger, missing top-level `permissions: {}`, a checkout without `persist-credentials: false`, a signing job reachable from a branch, a release job that restores a cache, an unhashed download: each fails | *Not built yet,* [#65](https://github.com/GetFelix/ninelives/issues/65). CI, every pull request (#65) | I10, I14, S21 |
+| A workflow policy check on fixtures: an Action pinned by tag, a `pull_request_target` trigger, missing top-level `permissions: {}`, a checkout without `persist-credentials: false`, a signing job reachable from a branch, a release job that restores a cache, an unhashed download: each fails | `scripts/tests/test_check_workflows.py`, one fixture per rule, and the `lint` job runs `check_workflows.py` on the repository's own workflows. CI, every pull request (#65) | I10, I14, S21 |
 | The signer refuses a token from a different workflow SHA, from a branch, and for a tag whose commit is not on `main` | Signer test, from M3 | I10 |
 | A fixture ESP with an extra file fails the ESP check; in OVMF with Secure Boot on, an unsigned addon in `.extra.d/` is not loaded and PCR 12 stays at its initial value | CI, from M3 (#9) | I8, stub requirement |
-| A pull request that changes a pin file and another file fails the pin check | *Not built yet,* [#101](https://github.com/GetFelix/ninelives/issues/101). CI fixture | I12 |
+| A pull request that moves a pin and changes another file fails the pin check; a new pin, a lock that gains a package, and a kernel bump with its resolved configs pass | unit (`scripts/tests/test_check_pins.py`) | I12 |
 | Release dry run on a test tag: every S12 output present, the signed UKI's digest equals the unsigned one's | *Not built yet,* first published image. Release workflow | I11, I13 |
 | With secure boot on and only NineLives keys enrolled (OVMF): a modified UKI, a modified root, a stock signed shim and a UKI whose hash is in `dbx` do not boot | CI, from M3 (#9) | S13 |
 | With swtpm: an older signed image boots after the minimum version rose and cannot unseal the data key or the cluster key; the updater refuses to install it | CI, from M3 (#8, #60) | I15, S13 |

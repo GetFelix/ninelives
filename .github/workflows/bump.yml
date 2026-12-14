@@ -23,8 +23,7 @@ on:
   repository_dispatch:
     types: [component-release]
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: bump-${{ github.event.inputs.component || github.event.client_payload.component }}

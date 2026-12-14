@@ -56,6 +56,9 @@ pub(crate) struct Record {
     /// How long a service waits before its next start.
     pub(crate) delay: Option<Duration>,
     pub(crate) orphans_reaped: Option<u64>,
+    /// This boot's place in the count of boots (I23), on its `previous
+    /// shutdown` record.
+    pub(crate) boot_count: Option<u64>,
     /// What the kernel reported after the privilege drop.
     pub(crate) privilege: Option<State>,
 }
@@ -74,6 +77,7 @@ impl Record {
             code: None,
             delay: None,
             orphans_reaped: None,
+            boot_count: None,
             privilege: None,
         }
     }
@@ -288,6 +292,10 @@ pub(crate) fn encode_json(out: &mut impl Out, header: &Header<'_>, record: &Reco
         out.put(b",\"orphans_reaped\":");
         put_u64(out, n);
     }
+    if let Some(n) = record.boot_count {
+        out.put(b",\"boot_count\":");
+        put_u64(out, n);
+    }
     if let Some(p) = &record.privilege {
         put_privilege(out, p);
     }
@@ -493,6 +501,7 @@ pub(crate) fn errno_name(errno: i32) -> Option<&'static str> {
 }
 
 pub(crate) mod journal;
+pub(crate) mod ledger;
 pub(crate) mod previous;
 
 #[cfg(test)]

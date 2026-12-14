@@ -94,6 +94,28 @@ fn the_images_config_passes() {
     );
 }
 
+/// The test image's config, images/test/init.toml's services after the
+/// image's own (scripts/image_common.py, `variant_init_config`), passes too.
+#[test]
+fn the_test_images_config_passes() {
+    let dir = tempdir("the_test_images_config_passes");
+    let base = include_str!("../../images/init.toml");
+    let test = include_str!("../../images/test/init.toml");
+    let path = write(
+        &dir,
+        "test.toml",
+        &format!("{}\n\n{test}", base.trim_end_matches('\n')),
+    );
+    let out = Command::new(INIT).arg("check").arg(&path).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 2 services"));
+}
+
 #[test]
 fn an_invalid_config_fails_and_names_each_problem() {
     let dir = tempdir("an_invalid_config_fails_and_names_each_problem");

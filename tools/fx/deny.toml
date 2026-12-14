@@ -1,0 +1,36 @@
+# cargo deny for fx, as for the init. fx runs on people's own computers, so
+# the macOS targets are checked too.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# The init's list, and the permissive licenses felix-client's TLS and QUIC
+# stack adds: ISC and BSD-3-Clause (aws-lc, rustls-webpki, subtle, encoding_rs),
+# MIT-0 (aws-lc), Zlib (foldhash) and Unicode-3.0 (unicode-ident).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-3-Clause",
+    "MIT-0",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

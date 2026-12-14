@@ -26,6 +26,7 @@ use crate::machine::{Event, StopKind};
 use crate::output::{self, Chunk, Held, files::Files};
 use crate::privilege::{self, linux::Raised};
 use crate::record::journal::{self, Batch};
+use crate::record::ledger::Ledger;
 use crate::record::{Header, MachineState, Record, encode_json, previous};
 use crate::request;
 use crate::runtime;
@@ -111,9 +112,12 @@ enum Job {
         boot: Option<String>,
     },
     Role,
-    /// Read how the previous boot ended, before this boot's records are
-    /// appended.
+    /// Read how the previous boot ended, and the earlier boots'
+    /// launcher-loss reboots, before this boot's records are appended.
     Previous,
+    /// `fsync` the records file and its directory, after the records
+    /// handed over before it.
+    SyncRecords,
     Records(Batch),
     Output {
         service: &'static str,
@@ -127,7 +131,7 @@ impl Job {
         match self {
             Job::Records(batch) => batch.bytes.len(),
             Job::Output { chunk, .. } => chunk.bytes.len(),
-            Job::Sync { .. } | Job::Role | Job::Previous => 0,
+            Job::Sync { .. } | Job::Role | Job::Previous | Job::SyncRecords => 0,
         }
     }
 }
@@ -140,7 +144,11 @@ enum Done {
     Previous {
         shutdown: &'static str,
         errno: Option<i32>,
+        ledger: Option<Ledger>,
     },
+    /// The records file and its directory were synced, or this errno says
+    /// why not.
+    RecordsSynced(Result<(), i32>),
     /// A batch of records could not be written. `first` the first time
     /// since the last write that worked, so the failure is recorded once.
     RecordsLost { count: u64, errno: i32, first: bool },
@@ -258,17 +266,20 @@ impl LinuxOs {
 
     /// Hands the records waiting in the console's journal to the worker,
     /// as many as fit in `room`. Without the data partition they wait in
-    /// the ring. A batch the worker cannot take is counted as lost.
-    fn hand_records(&mut self, room: usize) {
+    /// the ring. A batch the worker cannot take is counted as lost, and
+    /// false says so.
+    fn hand_records(&mut self, room: usize) -> bool {
         if self.data.is_none() {
-            return;
+            return false;
         }
         if let Some(batch) = self.console.take_records(room) {
             let count = batch.count;
             if self.hand(Job::Records(batch)).is_err() {
                 self.console.records_lost(count);
+                return false;
             }
         }
+        true
     }
 
     /// Hands each service's held output to the worker while it has room.
@@ -499,25 +510,54 @@ impl Worker {
                             Done::Sync { syncfs }
                         }
                         Job::Previous => {
-                            let read = records_dir(&mut records, data.as_deref())
-                                .and_then(|f| f.tail(journal::FILE, previous::TAIL));
+                            // Both files whole: the count of reboots walks
+                            // back through every boot they hold (I23).
+                            let read = records_dir(&mut records, data.as_deref()).and_then(|f| {
+                                Ok((
+                                    f.tail(journal::OLDER, journal::READ_MAX)?,
+                                    f.tail(journal::FILE, journal::READ_MAX)?,
+                                ))
+                            });
                             match read {
-                                Ok(Some((tail, whole))) => {
-                                    newline = tail.last().is_some_and(|&b| b != b'\n');
+                                Ok((older, newer)) => {
+                                    let ledger =
+                                        Ledger::read(read_whole(&older), read_whole(&newer));
+                                    let shutdown = match &newer {
+                                        Some((bytes, whole)) => {
+                                            newline = bytes.last().is_some_and(|&b| b != b'\n');
+                                            let tail = usize::try_from(previous::TAIL)
+                                                .unwrap_or(usize::MAX);
+                                            let start = bytes.len().saturating_sub(tail);
+                                            previous::previous_shutdown(
+                                                bytes.get(start..).unwrap_or_default(),
+                                                *whole && start == 0,
+                                            )
+                                        }
+                                        None => "none",
+                                    };
                                     Done::Previous {
-                                        shutdown: previous::previous_shutdown(&tail, whole),
+                                        shutdown,
                                         errno: None,
+                                        ledger: Some(ledger),
                                     }
                                 }
-                                Ok(None) => Done::Previous {
-                                    shutdown: "none",
-                                    errno: None,
-                                },
                                 Err(e) => Done::Previous {
                                     shutdown: "unknown",
                                     errno: Some(e.raw_os_error()),
+                                    ledger: None,
                                 },
                             }
+                        }
+                        Job::SyncRecords => {
+                            // A batch that failed since the last write that
+                            // worked may hold the record this sync is for.
+                            let synced = if records_failing {
+                                Err(Errno::IO)
+                            } else {
+                                records_dir(&mut records, data.as_deref())
+                                    .and_then(|f| f.sync_durable(journal::FILE))
+                            };
+                            Done::RecordsSynced(synced.map_err(Errno::raw_os_error))
                         }
                         Job::Records(batch) => {
                             let result = records_dir(&mut records, data.as_deref())
@@ -604,6 +644,12 @@ fn records_dir<'a>(
         *slot = Some(Files::open(data, "init", journal::FILE_MAX)?);
     }
     slot.as_mut().ok_or(Errno::NODEV)
+}
+
+/// A records file as read, or nothing for one that does not exist.
+fn read_whole(file: &Option<(Vec<u8>, bool)>) -> (&[u8], bool) {
+    file.as_ref()
+        .map_or((&[][..], true), |(bytes, whole)| (bytes.as_slice(), *whole))
 }
 
 /// Appends lines to the records file, after a newline if the previous
@@ -720,13 +766,25 @@ impl Os for LinuxOs {
                             events.extend(syncfs.map(Event::SyncfsFailed));
                             events.push(Event::SyncDone);
                         }
-                        Done::Previous { shutdown, errno } => {
+                        Done::Previous {
+                            shutdown,
+                            errno,
+                            ledger,
+                        } => {
+                            // This boot's count goes out ahead of anything
+                            // the machine does with the ledger, so a reboot
+                            // it allows is never in a boot without one.
                             self.console.write(&Record {
                                 step: Some("previous shutdown"),
                                 result: Some(shutdown),
                                 error: errno,
+                                boot_count: ledger.map(|l| l.count),
                                 ..Record::new(self.machine)
                             });
+                            events.extend(ledger.map(Event::Ledger));
+                        }
+                        Done::RecordsSynced(synced) => {
+                            events.push(Event::RecordsSynced(synced));
                         }
                         Done::RecordsLost {
                             count,
@@ -917,6 +975,17 @@ impl Os for LinuxOs {
     fn read_role(&mut self) -> Result<(), &'static str> {
         self.hand(Job::Role)
             .map_err(|_| "no thread to read the role")
+    }
+
+    fn sync_records(&mut self) -> Result<(), i32> {
+        if self.data.is_none() {
+            return Err(Errno::NODEV.raw_os_error());
+        }
+        // Every record so far, the launcher-loss one included.
+        if !self.hand_records(usize::MAX) {
+            return Err(Errno::AGAIN.raw_os_error());
+        }
+        self.hand(Job::SyncRecords)
     }
 
     fn iteration_done(&mut self, took: Duration) {

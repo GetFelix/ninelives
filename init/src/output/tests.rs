@@ -182,12 +182,33 @@ fn records_append_to_their_file_and_rotate_at_their_own_bound() {
     files.append(journal::FILE, b"three\n").unwrap();
     let read = |name: &str| std::fs::read(scratch.0.join("init").join(name)).ok();
     assert_eq!(read(journal::FILE).unwrap(), b"three\n");
-    assert_eq!(read("records.jsonl.1").unwrap(), b"one\ntwo\n");
+    assert_eq!(read(journal::OLDER).unwrap(), b"one\ntwo\n");
     let mode = std::fs::metadata(scratch.0.join("init").join(journal::FILE)).unwrap();
     assert_eq!(
         std::os::unix::fs::PermissionsExt::mode(&mode.permissions()) & 0o777,
         0o600
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_durable_sync_needs_a_file_written_to() {
+    use crate::record::journal;
+    let scratch = Scratch::new("durable");
+    let mut files = files::Files::open(&scratch.fd(), "init", journal::FILE_MAX).unwrap();
+    // Nothing appended, so nothing of a record can be on the disk.
+    assert_eq!(
+        files.sync_durable(journal::FILE),
+        Err(rustix::io::Errno::BADF)
+    );
+    files.append(journal::FILE, b"one\n").unwrap();
+    assert_eq!(files.sync_durable(journal::FILE), Ok(()));
+}
+
+#[test]
+fn the_launcher_loss_count_reads_both_records_files_whole() {
+    use crate::record::journal;
+    const { assert!(journal::READ_MAX >= journal::FILE_MAX + PENDING_MAX as u64) };
 }
 
 #[test]

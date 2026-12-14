@@ -17,7 +17,7 @@
 pub(crate) const TAIL: u64 = 64 << 10;
 
 /// Every line the encoder writes starts with this, then the boot id.
-const START: &[u8] = b"{\"v\":1,\"boot\":";
+pub(super) const START: &[u8] = b"{\"v\":1,\"boot\":";
 
 /// `tail` is the end of `records.jsonl`; `whole` says it starts at the
 /// file's first byte, so its first line is not cut.
@@ -58,7 +58,7 @@ pub(crate) fn previous_shutdown(tail: &[u8], whole: bool) -> &'static str {
 /// in the encoder's form: printable ASCII, one object. Inside a string the
 /// encoder escapes every `"`, so a field such as `"step":"shutdown"` can
 /// only match where the encoder put it.
-fn boot(line: &[u8]) -> Option<&[u8]> {
+pub(super) fn boot(line: &[u8]) -> Option<&[u8]> {
     if !line.iter().all(|b| (0x20..=0x7e).contains(b)) || !line.ends_with(b"}") {
         return None;
     }
@@ -73,7 +73,7 @@ fn boot(line: &[u8]) -> Option<&[u8]> {
     rest.get(..len)
 }
 
-fn contains(line: &[u8], field: &[u8]) -> bool {
+pub(super) fn contains(line: &[u8], field: &[u8]) -> bool {
     line.windows(field.len()).any(|w| w == field)
 }
 

@@ -140,6 +140,15 @@ impl Files {
         }
     }
 
+    /// `fsync` on the file `name` and then on the directory, so a rename
+    /// from a rotation is on the device too. An error if the file is not
+    /// open: nothing was appended to it since it last failed.
+    pub(crate) fn sync_durable(&self, name: &str) -> Result<(), Errno> {
+        let open = self.open.get(name).ok_or(Errno::BADF)?;
+        fsync(&open.fd)?;
+        fsync(&self.dir)
+    }
+
     /// The file, made if missing, never through a link. Only the init can
     /// read it: a service's output may hold what other services must not
     /// see, and the records are the init's.

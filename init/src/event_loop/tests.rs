@@ -4,10 +4,11 @@
 use std::collections::VecDeque;
 
 use super::*;
-use crate::machine::{BootOutcome, REBOOT_RETRY, SYNC_BOUND};
+use crate::machine::{BootOutcome, REBOOT_RETRY, SYNC_BOUND, UPTIME_EVERY};
 use crate::record::MachineState;
 use crate::signals::{SIGCHLD, SIGUSR2};
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
     Wait(Option<Duration>),
@@ -18,6 +19,7 @@ enum Call {
     Reboot(StopKind),
     Service(usize, service::Action),
     ReadRole,
+    SyncRecords,
 }
 
 /// Plays back one batch of events per `wait`, advancing the clock by the
@@ -103,6 +105,11 @@ impl Os for FakeOs {
         Ok(())
     }
 
+    fn sync_records(&mut self) -> Result<(), i32> {
+        self.calls.push(Call::SyncRecords);
+        Ok(())
+    }
+
     fn iteration_done(&mut self, took: Duration) {
         self.iterations.push(took);
     }
@@ -130,9 +137,11 @@ fn i2_sigchld_is_reaped_in_the_same_iteration() {
     os.calls.clear();
     os.children = 3;
     run_script(&mut os, &mut machine);
-    assert_eq!(os.calls[0], Call::Wait(None));
+    // Nothing to wake for but the hourly uptime record.
+    let uptime = Call::Wait(Some(os.now + UPTIME_EVERY));
+    assert_eq!(os.calls[0], uptime);
     assert_eq!(os.calls[1], Call::Reap);
-    assert_eq!(os.calls[2], Call::Wait(None));
+    assert_eq!(os.calls[2], uptime);
 }
 
 #[test]

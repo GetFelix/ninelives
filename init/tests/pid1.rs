@@ -795,6 +795,30 @@ fn pid1_drops_root_and_keeps_two_capabilities() {
     assert!(drop.contains(r#""securebits":207"#), "{drop}");
     assert!(drop.contains(r#""dumpable":0"#), "{drop}");
 
+    // Step 6: every thread of PID 1, the loop's and the worker's, is held
+    // to its one filter, loaded once the worker ran.
+    assert!(
+        init.seen
+            .iter()
+            .any(|l| l.contains(r#""step":"drop: seccomp","result":"loaded""#)),
+        "{:?}",
+        init.seen
+    );
+    let out = sudo(&[
+        "sh",
+        "-c",
+        &format!("grep -h '^Seccomp' /proc/{}/task/*/status", init.pid),
+    ]);
+    let lines = String::from_utf8_lossy(&out.stdout).into_owned();
+    let modes = lines.lines().filter(|l| l.starts_with("Seccomp:")).count();
+    assert!(modes >= 2, "{lines}");
+    assert!(
+        lines
+            .lines()
+            .all(|l| l == "Seccomp:\t2" || l == "Seccomp_filters:\t1"),
+        "{lines}"
+    );
+
     // The drop leaves a PID 1 that can still reboot: reboot(2) needs the
     // capability it raises for the call.
     init.signal("USR2");
@@ -942,15 +966,18 @@ const TIME_SERVICE: &str = "\n\
     cgroup = { cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
     memory_max = \"64M\", io_weight = 100, pids_max = 16 }\n";
 
-/// The pids in a service's `launcher/` group: its launcher, while it runs.
-fn launcher_of(name: &str) -> Vec<u32> {
+/// The pids in a service's `launcher/` group under this init's own root:
+/// its launcher, while it runs. Other tests run inits with services of
+/// the same name at the same time, so the path is matched from the test's
+/// group, as the host's cgroup namespace shows it.
+fn launcher_of(init: &Pid1, name: &str) -> Vec<u32> {
+    let root = init.cgroup.rsplit('/').next().unwrap_or_default();
+    let path = format!("/{root}/ninelives/system/{name}/launcher");
     processes()
         .into_keys()
         .filter(|pid| {
-            std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|c| {
-                c.trim_end()
-                    .ends_with(&format!("/ninelives/system/{name}/launcher"))
-            })
+            std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                .is_ok_and(|c| c.trim_end().ends_with(&path))
         })
         .collect()
 }
@@ -995,12 +1022,12 @@ fn each_launcher_drops_to_its_services_ids_in_its_group() {
     }
 
     assert!(
-        eventually(|| launcher_of("one").is_empty()),
+        eventually(|| launcher_of(&init, "one").is_empty()),
         "one's launcher stayed"
     );
     // After its start: it holds the same fds again once `started` is sent.
     init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"running""#));
-    let launchers = launcher_of("time");
+    let launchers = launcher_of(&init, "time");
     assert_eq!(launchers.len(), 1, "{launchers:?}");
     for pid in launchers {
         let status = status(pid);

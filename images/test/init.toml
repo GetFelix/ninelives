@@ -2,7 +2,8 @@
 # only (docs/components/image.md, "Variants"). Each runs `init probe`, which
 # only the test image's init has (init/src/probe.rs), so the qemu tests can
 # watch the init restart a service and stop one at its deadline (#48,
-# init.md "Test plan") and check S3 from inside a service. Only [[service]]
+# init.md "Test plan") and check S3 and the no-root rule (#68) from inside
+# a service. Only [[service]]
 # tables belong here: the image build refuses anything else. The seccomp
 # program allows every call; these services test the init and the mounts,
 # not a filter.
@@ -54,5 +55,23 @@ state_dir = "probe-fs"
 quota = "16M"
 seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/var/lib/ninelives/probe-fs"], execute = ["/usr", "/var/lib/ninelives/probe-fs"], write = ["/usr/lib/ninelives", "/var/lib/ninelives/probe-fs"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Checks the no-root rule (#68) after its own execve and exits 0 when it
+# holds: uid and gid 1904 throughout, no groups, every capability set
+# empty, no_new_privs and a seccomp filter, the launcher's securebits, PID 1
+# invisible in /proc, setuid(0) refused (init/src/probe.rs).
+[[service]]
+name = "probe-creds"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "creds", "1904", "1904"]
+uid = 1904
+gid = 1904
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

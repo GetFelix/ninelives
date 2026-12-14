@@ -210,7 +210,7 @@ const COPY: &str = "./probe-libc.so.6";
 #[allow(clippy::print_stdout)]
 fn fs() -> i32 {
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     let mut code = 0;
     match std::fs::OpenOptions::new()
         .write(true)
@@ -231,7 +231,11 @@ fn fs() -> i32 {
         println!("init probe fs: copying {LIBC} to the state directory: {e}");
         return code | FS_NO_COPY;
     }
-    match Command::new(COPY).stdout(Stdio::null()).status() {
+    // Both children inherit the service's fds and open nothing before their
+    // execve: the service's Landlock rules leave out `/dev/null`, so
+    // `Stdio::null()` would fail with an EACCES of its own, one that the
+    // check below would take for the data partition's.
+    match Command::new(COPY).status() {
         Err(e) if e.raw_os_error() == Some(libc::EACCES) => {
             println!("init probe fs: running the copy fails with EACCES");
         }
@@ -240,11 +244,7 @@ fn fs() -> i32 {
             code |= FS_DATA_EXEC;
         }
     }
-    match Command::new(LOADER)
-        .arg(COPY)
-        .stdout(Stdio::null())
-        .status()
-    {
+    match Command::new(LOADER).arg(COPY).status() {
         Ok(s) if !s.success() => println!("init probe fs: the loader cannot run the copy: {s}"),
         other => {
             println!("init probe fs: the loader on the copy: {other:?}");

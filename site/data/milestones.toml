@@ -5,7 +5,7 @@
 [project]
 stage = "Early build"
 summary = "An image builds and boots in qemu on x86_64 and aarch64, with our own init as PID 1. The init can start services, but the image lists none yet."
-updated = "2026-12-13"
+updated = "2026-12-14"
 
 [[milestones]]
 id = "M0"
@@ -19,7 +19,12 @@ issues = [
   { n = 3, title = "Kernel: pin a version and write the config fragments", done = true },
   { n = 46, title = "init: design document", done = true },
   { n = 47, title = "init: first slice that boots", done = true },
-  { n = 2, title = "CI: build the image and boot it in qemu on every PR" },
+  { n = 2, title = "CI: build the image and boot it in qemu on every PR", done = true },
+  { n = 102, title = "Keep the verified store as a CI artifact" },
+  { n = 100, title = "Debian source packages and SBOM outputs" },
+  { n = 98, title = "Development and test image variants" },
+  { n = 65, title = "Pin the pipeline's inputs and protect main" },
+  { n = 68, title = "No root after early boot" },
 ]
 
 [[milestones]]
@@ -34,7 +39,7 @@ issues = [
   { n = 5, title = "First-boot join" },
   { n = 6, title = "Ship Felix and felixd in the image" },
   { n = 48, title = "init: services, cgroups, restart and ordered shutdown" },
-  { n = 16, title = "Design: how a machine proves its identity on first join" },
+  { n = 16, title = "Design: how a machine proves its identity on first join", done = true },
   { n = 49, title = "CI: check that the image stays on standard system calls" },
   { n = 50, title = "Fault injection on a schedule" },
   { n = 51, title = "Test against felixd's main branch nightly" },

@@ -239,6 +239,9 @@ pub(crate) struct Service {
     /// `on_launcher_loss = "reboot"`: a lost launcher reboots the machine,
     /// within I23's limit, instead of leaving the service `failed`.
     pub(crate) reboot_on_loss: bool,
+    /// Whether its stdio is the kernel console instead of an output pipe:
+    /// only the development image's serial shell (image.md, "Variants").
+    pub(crate) console: bool,
 }
 
 impl Service {
@@ -500,7 +503,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 25] = [
+const SERVICE_KEYS: [&str; 26] = [
     "name",
     "roles",
     "phase",
@@ -526,6 +529,7 @@ const SERVICE_KEYS: [&str; 25] = [
     "listen",
     "metadata",
     "on_launcher_loss",
+    "console",
 ];
 
 fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
@@ -579,6 +583,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let connect = parse_ports(&f, "connect", p);
     let listen = parse_ports(&f, "listen", p);
     let metadata = f.boolean("metadata", p).unwrap_or(false);
+    let console = f.boolean("console", p).unwrap_or(false);
     let reboot_on_loss = match f.string("on_launcher_loss", false, p).as_deref() {
         Some("reboot") => true,
         Some("fail") | None => false,
@@ -617,6 +622,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         listen: listen?,
         metadata,
         reboot_on_loss,
+        console,
     })
 }
 
@@ -845,6 +851,9 @@ fn check(c: &Config, p: &mut Problems) {
             );
         }
         check_service(c, s, p);
+    }
+    if c.services.iter().filter(|s| s.console).count() > 1 {
+        p.add("services", "more than one `console` service");
     }
     check_ids(c, p);
     check_projects(c, p);
@@ -1141,6 +1150,32 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
         p.add(
             at,
             "`on_launcher_loss = \"reboot\"` is refused on a service with capabilities",
+        );
+    }
+    if s.console {
+        check_console(s, at, p);
+    }
+}
+
+/// The console service is a person's shell on the serial console, so it
+/// gets none of what makes a service matter to the machine: no
+/// capability, no value from writable state, no reboot on its launcher's
+/// loss, and it is neither the join nor in phase 0. It is long-running,
+/// so a shell that exits is started again.
+fn check_console(s: &Service, at: &str, p: &mut Problems) {
+    if s.kind != Kind::LongRunning {
+        p.add(at, "`console` is only for a long-running service");
+    }
+    if s.phase == 0 || s.first_boot {
+        p.add(at, "`console` is refused on phase 0 and the join");
+    }
+    if !s.ambient.is_empty() || !s.join_env.is_empty() {
+        p.add(at, "`console` is refused with `ambient` or `join_env`");
+    }
+    if s.reboot_on_loss {
+        p.add(
+            at,
+            "`console` is refused with `on_launcher_loss = \"reboot\"`",
         );
     }
 }

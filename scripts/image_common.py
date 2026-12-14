@@ -62,6 +62,12 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES) -> bytes:
         if keys - {"service"}:
             raise ValueError(f"images/test/init.toml may hold only [[service]] tables, not {sorted(keys - {'service'})}")
         config = config.rstrip(b"\n") + b"\n\n" + extra
+    consoles = [s.get("name") for s in tomllib.loads(config.decode("utf-8")).get("service", [])
+                if s.get("console", False) is not False]
+    if consoles:
+        # The serial shell's service (init.md, "The config"): no image built
+        # yet may have one; the development variant will (#98).
+        raise ValueError(f"a {variant} image may have no `console` service, not {consoles}")
     return config
 
 

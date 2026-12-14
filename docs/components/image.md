@@ -998,6 +998,16 @@ So CI checks every workflow, and fails on:
   tag;
 - a `curl | bash`, or any download without a SHA-256 (S21, #65).
 
+`scripts/check_workflows.py` does this in the `lint` job. A publishing or
+signing job is one with `id-token`, `attestations` or `packages` write, and
+it may also not restore a cache. The Pages deployment is the one exception:
+its only step is `actions/deploy-pages` and its only permissions are
+`pages` and `id-token` write, a token good only for the Pages site. The
+check reads workflows with its own small YAML reader, so CI needs nothing
+outside Python's standard library, and a workflow it cannot read fails.
+That `v*` tags are protected is the ruleset's part, not a workflow's.
+*Not built yet:* the scheduled job that checks the ruleset itself.
+
 ### Outputs
 
 Per architecture and variant, named
@@ -1177,7 +1187,7 @@ first published image.
 | In qemu: a write to the root fails with `EROFS`; a binary copied to the data partition does not run; `ld.so` on it fails | *Not built yet,* [#98](https://github.com/GetFelix/ninelives/issues/98). CI (test variant) | S3 |
 | Flip one byte in a copy's root partition, in a block a boot reads, and boot: the kernel panics on that read and the VM reboots; the same for the hash tree | The `boot` job does both ([Boot test](#boot-test)); each must show a dm-verity error and a panic, then a reboot. CI | dm-verity |
 | From M3, the same with two slots: the machine falls back to the other slot and does not loop | CI, from M3 (#8) | slot fallback |
-| A workflow policy check on fixtures: an Action pinned by tag, a `pull_request_target` trigger, missing top-level `permissions: {}`, a checkout without `persist-credentials: false`, a signing job reachable from a branch, a release job that restores a cache, an unhashed download: each fails | *Not built yet,* [#65](https://github.com/GetFelix/ninelives/issues/65). CI, every pull request (#65) | I10, I14, S21 |
+| A workflow policy check on fixtures: an Action pinned by tag, a `pull_request_target` trigger, missing top-level `permissions: {}`, a checkout without `persist-credentials: false`, a signing job reachable from a branch, a release job that restores a cache, an unhashed download: each fails | `scripts/tests/test_check_workflows.py`, one fixture per rule, and the `lint` job runs `check_workflows.py` on the repository's own workflows. CI, every pull request (#65) | I10, I14, S21 |
 | The signer refuses a token from a different workflow SHA, from a branch, and for a tag whose commit is not on `main` | Signer test, from M3 | I10 |
 | A fixture ESP with an extra file fails the ESP check; in OVMF with Secure Boot on, an unsigned addon in `.extra.d/` is not loaded and PCR 12 stays at its initial value | CI, from M3 (#9) | I8, stub requirement |
 | A pull request that moves a pin and changes another file fails the pin check; a new pin, a lock that gains a package, and a kernel bump with its resolved configs pass | unit (`scripts/tests/test_check_pins.py`) | I12 |

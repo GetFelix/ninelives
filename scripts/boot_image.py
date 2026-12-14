@@ -309,6 +309,10 @@ FAULT_ACTIONS = ("setresuid 0", "setresuid service", "mount")
 LAUNCHER_FAULT = "fault hook: launcher"
 LAUNCHER_ACTIONS = ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1",
                     "sched_setaffinity pid 1")
+# The bad starts (init/src/fault.rs): PID 1 sends each to a throwaway launcher
+# for the first service, which must exit 1 without a reply (init.md, "Launchers").
+BAD_START = "fault hook: bad start"
+BAD_STARTS = ("unlisted name", "LD_PRELOAD", "binary value")
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
 # The development image's shell (images/development/init.toml): its prompt,
@@ -428,7 +432,7 @@ def services_errors(log: str) -> list[str]:
 def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
-    launcher with EPERM; empty if they do."""
+    launcher with EPERM, and every bad start refused; empty if they do."""
     errors = []
     for step, errno in FAULT_HOOKS.items():
         got = {r.get("action"): r for r in recs if r.get("step") == step}
@@ -446,6 +450,14 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
                 errors.append(f"{name}'s launcher: no {action!r} record")
             elif r.get("result") != "refused" or r.get("error") != "EPERM":
                 errors.append(f"{name}'s launcher: {action!r} got {r.get('result')} {r.get('error')}, not refused with EPERM")
+    got = {r.get("action"): r for r in recs if r.get("step") == BAD_START}
+    for action in BAD_STARTS:
+        r = got.get(action)
+        if r is None:
+            errors.append(f"{BAD_START}: no {action!r} record")
+        elif r.get("result") != "refused" or r.get("code") != 1:
+            errors.append(f"{BAD_START}: {action!r} got {r.get('result')} "
+                          f"(code {r.get('code')}, error {r.get('error')}), not refused with exit 1")
     return errors
 
 

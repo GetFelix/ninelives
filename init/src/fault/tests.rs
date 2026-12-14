@@ -61,3 +61,46 @@ fn a_launcher_attempt_is_recorded_under_its_service() {
     assert_eq!(r.result, Some("refused"));
     assert_eq!(r.error, Some(1));
 }
+
+#[test]
+fn each_bad_start_breaks_one_launcher_check() {
+    for start in BadStart::ALL {
+        let (name, value) = start.value();
+        let listed = name == BAD_START_NAME.as_bytes();
+        let printable = value.iter().all(|b| (0x20..=0x7e).contains(b));
+        // Exactly one of the two checks fails.
+        assert!(listed != printable, "{start:?}");
+    }
+    assert_eq!(BadStart::Preload.value().0, b"LD_PRELOAD");
+}
+
+#[test]
+fn the_throwaway_service_lists_only_the_fault_name() {
+    let config = crate::config::load(crate::config::tests::VALID.as_bytes()).unwrap();
+    let s = config.services.iter().find(|s| s.name == "felixd").unwrap();
+    assert!(!s.join_env.is_empty());
+    let copy = bad_start_service(s);
+    assert_eq!(copy.join_env, [BAD_START_NAME]);
+    assert_eq!(
+        Service {
+            join_env: s.join_env.clone(),
+            ..copy
+        },
+        *s
+    );
+}
+
+#[test]
+fn bad_start_records_say_how_the_launcher_answered() {
+    let r = bad_start_record("probe-crash", BadStart::Preload, Answer::Refused(Some(1)));
+    assert_eq!(r.step, Some(BAD_START));
+    assert_eq!(r.action, Some("LD_PRELOAD"));
+    assert_eq!(
+        (r.result, r.code, r.error),
+        (Some("refused"), Some(1), None)
+    );
+    let r = bad_start_record("probe-crash", BadStart::Binary, Answer::Allowed);
+    assert_eq!(r.result, Some("allowed"));
+    let r = bad_start_record("probe-crash", BadStart::Unlisted, Answer::Error(32));
+    assert_eq!((r.result, r.error), (Some("error"), Some(32)));
+}

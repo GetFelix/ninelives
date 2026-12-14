@@ -406,7 +406,12 @@ LAUNCHER_FAULT = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
-SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_FAULT, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+# The bad starts, each refused by its throwaway launcher.
+BAD_STARTS = [
+    rec("booting", service="probe-crash", step="fault hook: bad start", action=action, result="refused", code=1)
+    for action in ("unlisted name", "LD_PRELOAD", "binary value")
+]
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
                       POWERED_OFF, "[   12.0] reboot: Power down"])
 
 
@@ -492,6 +497,23 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertNotEqual(log, SERVICES)
         self.assertTrue(any("nl-inspect's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
+
+    def test_a_bad_start_the_launcher_took_fails(self):
+        allowed = rec("booting", service="probe-crash", step="fault hook: bad start", action="LD_PRELOAD", result="allowed")
+        log = SERVICES.replace(BAD_STARTS[1], allowed)
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("'LD_PRELOAD' got allowed" in e for e in bi.verdict(log, "services")))
+
+    def test_a_launcher_that_died_on_a_bad_start_fails(self):
+        # Killed by a signal, not its own refusal: no exit code.
+        died = rec("booting", service="probe-crash", step="fault hook: bad start", action="binary value", result="refused")
+        log = SERVICES.replace(BAD_STARTS[2], died)
+        self.assertTrue(any("'binary value' got refused (code None" in e for e in bi.verdict(log, "services")))
+
+    def test_a_missing_bad_start_record_fails(self):
+        log = SERVICES.replace(BAD_STARTS[0] + "\n", "")
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("no 'unlisted name' record" in e for e in bi.verdict(log, "services")))
 
     def test_a_crash_that_is_not_its_exit_code_fails(self):
         log = SERVICES.replace(svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "exited", 3020, signal=11))
@@ -769,7 +791,7 @@ class Run(unittest.TestCase):
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
         after = [*SERVICES_AFTER, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down", "exit"]
-        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_FAULT, READY, *SERVICES_BEFORE,
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)
 

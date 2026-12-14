@@ -695,7 +695,13 @@ the install, compares its clock with the real one and fails the build unless
 it is the asked-for number of days ahead (0 in the first build).
 `image_stage.py` deletes the library directory before anything else and stops
 if a `libfaketime` is left anywhere; `check_image.py` fails a sealed root that
-holds one, on top of I3's origin check. SOURCE_DATE_EPOCH and the commit time, not the clock, give every
+holds one, on top of I3's origin check: by its name or directory, or as an
+ELF file that carries its soname or its `FAKETIME_NO_CACHE` setting, so a
+renamed copy is caught too. Decided (#113): the maintainer scripts get no
+probe of their own. dpkg starts them in the root with the environment apt
+gave it, which is the one mkosi gives every command, so they see what
+`probe-clock.chroot` sees; a probe package would be one more package
+installed and taken out of the root in every build, only to repeat that. SOURCE_DATE_EPOCH and the commit time, not the clock, give every
 timestamp, so an output that depended on the clock would differ.
 
 The build runs as an unprivileged user, so the second build varies that user's

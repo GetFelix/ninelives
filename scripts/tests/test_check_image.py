@@ -210,6 +210,14 @@ class Checks(unittest.TestCase):
         e = with_(clean(), ci.Entry("/usr/lib/ninelives-faketime", "dir", 0o555),
                   ci.Entry("/usr/lib/ninelives-faketime/libfaketime.so.1", "file", 0o444, content=b"x"))
         self.assertEqual(len(ci.check_faketime(e)), 2)
+        # A renamed copy is caught by what it holds; a text file naming it is not a copy.
+        for mark in ci.FAKETIME_MARKS:
+            e = with_(clean(), ci.Entry("/usr/lib/x86_64-linux-gnu/libz.so.9", "file", 0o444,
+                                        content=b"\x7fELF\x02\x01\x01" + b"\0" * 9 + mark + b".1\0"))
+            self.assertEqual(len(ci.check_faketime(e)), 1, mark)
+            self.assertIn("under another name", ci.check_faketime(e)[0])
+        e = with_(clean(), ci.Entry("/usr/share/doc/x/README", "file", 0o444, content=b"see libfaketime.so.1"))
+        self.assertEqual(ci.check_faketime(e), [])
 
     def test_kernel_module_in_the_root(self):
         self.assertEqual(ci.check_modules(clean()), [])

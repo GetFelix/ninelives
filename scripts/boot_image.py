@@ -22,7 +22,10 @@ reach the ready line, the probe-crash service must be restarted after about
 1 s and then 2 s, and once the power button is pressed during its next wait
 it must not start again; probe-deaf, which never takes SIGTERM, must be
 killed at its 5 s deadline, and the shutdown must still power off, recorded
-as forced (init.md, "Test plan", #48). With --splash (x86_64) the machine gets a VGA display, still with
+as forced (init.md, "Test plan", #48); probe-fs must exit 0, its check from
+inside a service that the root is read-only and the data partition runs
+nothing (image.md, "Test plan", S3), and so must probe-creds, its check of
+the no-root rule after its own execve (#68). With --splash (x86_64) the machine gets a VGA display, still with
 -display none; after the ready line a QMP screendump is written to OUT.png and
 must be boot/splash.bmp, centred, on black, pixel for pixel (docs/components/
 image.md, "Boot test"). Every boot that reaches the init must also show the
@@ -249,7 +252,22 @@ def powerdown_errors(log: str) -> list[str]:
 
 
 # The test image's probe services (images/test/init.toml).
-CRASH, DEAF = "probe-crash", "probe-deaf"
+CRASH, DEAF, FS, CREDS = "probe-crash", "probe-deaf", "probe-fs", "probe-creds"
+# The probes that check and exit, and a bit of their exit code for each part
+# that did not hold (init/src/probe.rs).
+CHECKS = {
+    FS: [(1, "a file could be made on the root, or not with EROFS"),
+         (2, "a program copied to the data partition ran, or not with EACCES"),
+         (4, "ld.so ran a program copied to the data partition"),
+         (8, "it could not copy a program to the data partition")],
+    CREDS: [(1, "an id is not its own, or it has groups"),
+            (2, "a capability set is not empty"),
+            (4, "no_new_privs is off or it has no seccomp filter"),
+            (8, "the securebits are not the launcher's"),
+            (16, "/proc/1 is visible"),
+            (32, "setuid(0) was not refused"),
+            (64, "it could not read /proc/self/status")],
+}
 CRASH_CODE = 3
 # The first two restarts wait 1 s and 2 s, each with ±25% jitter (init/src/service.rs).
 RESTARTS = [(750, 1250), (1500, 2500)]
@@ -269,12 +287,14 @@ def service_records(recs: list[dict], name: str) -> list[dict]:
 
 
 def services_settled(log: str) -> bool:
-    """probe-crash has been restarted twice and is waiting again, and
-    probe-deaf is running: the moment the test presses the power button."""
+    """probe-crash has been restarted twice and is waiting again,
+    probe-deaf is running and each checking probe has exited: the moment
+    the test presses the power button."""
     recs = init_records(log)
     crash = [r["state"] for r in service_records(recs, CRASH)]
     deaf = [r["state"] for r in service_records(recs, DEAF)]
-    return crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf
+    checked = all(any(r["state"] == "exited" for r in service_records(recs, name)) for name in CHECKS)
+    return crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf and checked
 
 
 def services_errors(log: str) -> list[str]:
@@ -322,6 +342,16 @@ def services_errors(log: str) -> list[str]:
             errors.append(f"{DEAF}: killed {after} ms after the stop, not {low} to {high}")
     if "exited" in by_state and by_state["exited"].get("signal") != SIGKILL:
         errors.append(f"{DEAF}: ended as {by_state['exited']}, not by SIGKILL")
+
+    for name, bits in CHECKS.items():
+        exits = [r for r in service_records(recs, name) if r["state"] == "exited"]
+        if not exits:
+            states = ", ".join(r["state"] for r in service_records(recs, name)) or "none"
+            errors.append(f"{name}: never exited (states: {states})")
+        elif exits[0].get("code") != 0:
+            code = exits[0].get("code")
+            why = [text for bit, text in bits if isinstance(code, int) and code & bit]
+            errors.append(f"{name}: exited {exits[0]}, not code 0: {'; '.join(why) or 'not its own exit'}")
 
     shutdown = [r for r in recs if r.get("step") == "shutdown" and "result" in r]
     if not shutdown:
@@ -684,7 +714,8 @@ def main() -> int:
     if expect == "splash" and why != "screendump taken" and why not in ("timeout", "exited after ready", "qemu exited"):
         errors.append(f"no screendump (stopped: {why})")
     if expect == "services" and why == "services not settled":
-        errors.append(f"{CRASH} was not waiting after two restarts with {DEAF} running within {SERVICES_WAIT}s of the ready line")
+        errors.append(f"{CRASH} was not waiting after two restarts with {DEAF} running and {FS} and {CREDS} exited "
+                      f"within {SERVICES_WAIT}s of the ready line")
     if expect in ("powerdown", "services") and why not in ("powered off", "services not settled"):
         errors.append({"no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of system_powerdown"}.get(why, f"no power-off (stopped: {why})"))
     if stderr:

@@ -290,9 +290,13 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 
 
 # The test image's probes before the press: probe-crash exits, waits 1 s,
-# starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs.
+# starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs;
+# probe-fs and probe-creds run their checks and exit 0.
 SERVICES_BEFORE = [
     svc("probe-crash", "starting", 3000), svc("probe-deaf", "starting", 3000),
+    svc("probe-fs", "starting", 3000), svc("probe-fs", "running", 3010), svc("probe-fs", "exited", 3200, code=0),
+    svc("probe-creds", "starting", 3000), svc("probe-creds", "running", 3010),
+    svc("probe-creds", "exited", 3100, code=0),
     svc("probe-crash", "running", 3010), svc("probe-deaf", "running", 3010),
     svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "backoff", 3020, delay_ms=1100),
     svc("probe-crash", "starting", 4121), svc("probe-crash", "running", 4130),
@@ -319,6 +323,29 @@ class ServicesVerdicts(unittest.TestCase):
     def test_not_settled_before_the_third_wait_or_without_the_deaf_probe(self):
         self.assertFalse(bi.services_settled("\n".join([READY, *SERVICES_BEFORE[:-1]])))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-deaf" not in l)])))
+        self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-fs" not in l)])))
+        self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-creds" not in l)])))
+
+    def test_services_fail_when_probe_fs_finds_s3_broken(self):
+        log = SERVICES.replace(svc("probe-fs", "exited", 3200, code=0), svc("probe-fs", "exited", 3200, code=6))
+        self.assertNotEqual(log, SERVICES)
+        errors = [e for e in bi.verdict(log, "services") if "probe-fs" in e]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("not with EACCES", errors[0])
+        self.assertIn("ld.so ran", errors[0])
+        self.assertNotIn("EROFS", errors[0])
+
+    def test_services_fail_when_probe_creds_finds_root_left(self):
+        log = SERVICES.replace(svc("probe-creds", "exited", 3100, code=0), svc("probe-creds", "exited", 3100, code=48))
+        self.assertNotEqual(log, SERVICES)
+        errors = [e for e in bi.verdict(log, "services") if "probe-creds" in e]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("/proc/1 is visible; setuid(0) was not refused", errors[0])
+
+    def test_services_fail_when_probe_fs_never_exits(self):
+        log = SERVICES.replace(svc("probe-fs", "exited", 3200, code=0) + "\n", "")
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("probe-fs: never exited" in e for e in bi.verdict(log, "services")))
 
     def test_a_restart_outside_its_backoff_fails(self):
         log = SERVICES.replace('"delay_ms":2200', '"delay_ms":4000')

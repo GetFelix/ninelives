@@ -30,7 +30,10 @@ probe`). [`test/`](test/) holds what it adds: services appended to
 `init.toml`, their users, and the seccomp program they name. `boot-test`
 and `boot-test-aarch64` boot it with `tools/boot.sh --services`, which checks that the init
 restarts a crashing service with backoff and kills one that ignores
-`SIGTERM` at its deadline. It is never published. Its qemu and UEFI firmware are the `boot` set in the architecture's
+`SIGTERM` at its deadline, and that a service cannot make a file on the
+root or run a program from the data partition (S3), and that a service
+holds no root ids, capabilities or way back to uid 0 after its `execve`
+(#68). It is never published. Its qemu and UEFI firmware are the `boot` set in the architecture's
 lock (`debian.lock`, `debian-aarch64.lock`).
 
 ## Pins

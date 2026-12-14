@@ -32,8 +32,9 @@ use crate::sys;
 
 /// The files a launcher opens before its drop, for its starts. It also
 /// holds `/dev/null` as its fd 0 and its service's output pipe as fds 1 and
-/// 2, which every child inherits as its stdio, so nothing else it opens can
-/// take those numbers.
+/// 2, or the kernel console as all three for the `console` service, which
+/// every child inherits as its stdio, so nothing else it opens can take
+/// those numbers.
 struct Files {
     /// The service's `run/` group, for `CLONE_INTO_CGROUP`.
     run: OwnedFd,
@@ -226,13 +227,30 @@ impl Linux<'_> {
         // fds 0 to 2 are free after `close_fds`, and the socket and the
         // pipe are above them, so this open takes exactly 0. None of the
         // three is close-on-exec, and each is kept for the launcher's life.
-        let null = open("/dev/null", OFlags::RDWR | OFlags::NOFOLLOW, Mode::empty())?;
-        if null.as_raw_fd() != 0 {
+        // The console service (the development image's serial shell)
+        // gets the kernel console as all three instead, opened here while
+        // the launcher is still root; `O_NOCTTY`, so the launcher itself
+        // never takes it as a controlling terminal. Its output pipe stays
+        // held above 2, unused.
+        let (stdin, out) = if self.service.console {
+            ("/dev/console", None)
+        } else {
+            ("/dev/null", Some(self.output))
+        };
+        let zero = open(
+            stdin,
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NOCTTY,
+            Mode::empty(),
+        )?;
+        if zero.as_raw_fd() != 0 {
             return Err(Errno::BADF);
         }
-        let _ = null.into_raw_fd();
+        let _ = zero.into_raw_fd();
         let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
-        let output = i32::try_from(self.output).map_err(|_| Errno::BADF)?;
+        let output = match out {
+            Some(fd) => i32::try_from(fd).map_err(|_| Errno::BADF)?,
+            None => 0,
+        };
         sys::dup3(output, 1).map_err(io)?;
         sys::dup3(output, 2).map_err(io)?;
         let run = open(

@@ -313,6 +313,19 @@ class Variants(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ic.variant_init_config("test", d)
 
+    def test_a_console_service_is_refused_in_every_variant(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "test").mkdir()
+            (d / "init.toml").write_text('version = 1\n')
+            (d / "test" / "init.toml").write_text('[[service]]\nname = "sh"\nconsole = true\n')
+            self.assertEqual(ic.variant_init_config("production", d), b"version = 1\n")
+            with self.assertRaisesRegex(ValueError, "no `console` service"):
+                ic.variant_init_config("test", d)
+            (d / "init.toml").write_text('version = 1\n[[service]]\nname = "sh"\nconsole = true\n')
+            with self.assertRaisesRegex(ValueError, "no `console` service"):
+                ic.variant_init_config("production", d)
+
     def test_an_unknown_variant_is_refused(self):
         for f in (ic.variant_init_config, ic.variant_users, ic.variant_files):
             with self.assertRaises(ValueError):

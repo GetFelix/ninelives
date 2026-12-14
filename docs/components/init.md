@@ -256,6 +256,17 @@ What each part is for:
   it only on a long-running service with no `ambient`, in a phase after the
   join's, so the time, network and firewall services and the join can never
   reboot a machine. The default, `fail`, leaves the service `failed`.
+- `console = true` gives the service the kernel console as stdin, stdout
+  and stderr instead of `/dev/null` and an output pipe. It exists for the
+  development image's serial shell (image.md, "Variants"; S24): the
+  launcher opens `/dev/console` with `O_NOCTTY` before its drop, and the
+  child takes it as its controlling terminal after `setsid`, so the shell
+  gets Ctrl-C and job control. Its output never reaches `$DATA/init`.
+  `init check` allows at most one, only long-running, never in phase 0 or
+  on the join, and never with `ambient`, `join_env` or
+  `on_launcher_loss = "reboot"`: a person's shell holds no capability, no
+  value from writable state, and cannot reboot the machine by exiting. The
+  image build refuses it in production and test images.
 - `quota` is an ext4 project quota on the state directory, so one service
   filling the disk cannot starve Felix or the init's records.
 - `kind = "once"` is for the firewall (phase 0) and the join: each must
@@ -625,7 +636,8 @@ and exits 127 before `execve`. PID 1 only sends one after giving up on the
 attempt, and a launcher that refused the retry would be lost for good. Any
 other message out of turn, such as `go` for another generation, ends the
 launcher. The launcher holds `/dev/null` as fds 0 to 2 so that every child
-inherits them and nothing else it opens can take those numbers.
+inherits them and nothing else it opens can take those numbers. The one
+`console` service's launcher holds the kernel console there instead (below).
 
 Decided in the fourth slice of step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
 PID 1's side of a start. After `go` the launcher answers once more,
@@ -1151,7 +1163,9 @@ child is in the service's `run` cgroup from its first instruction, then:
    skipping this would make the service deaf to `SIGTERM`.
 2. `setsid`.
 3. stdin from `/dev/null`, stdout and stderr to pipes whose read ends PID 1
-   holds (passed to the launcher once, at fork), then
+   holds (passed to the launcher once, at fork); for the `console` service,
+   the kernel console as all three, taken as its controlling terminal
+   (`TIOCSCTTY`); then
    `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)`. That marks every other fd
    close-on-exec instead of closing it, so the Landlock fd and the error
    pipe survive until `execve`.

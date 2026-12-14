@@ -1231,3 +1231,99 @@ fn metadata_addresses_are_unicast_and_listed_once() {
         "is not an IPv4 or IPv6 address",
     );
 }
+
+/// The development image's serial shell, as images/development/init.toml
+/// will have it: valid on its own after `VALID`.
+const SHELL: &str = r#"
+[[service]]
+name = "nl-shell"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "long-running"
+exec = ["/usr/bin/dash", "-i"]
+uid = 1950
+gid = 1950
+console = true
+seccomp = "/usr/lib/ninelives/seccomp/dev-shell.bpf"
+landlock.read = ["/"]
+landlock.execute = ["/usr"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 64 }
+"#;
+
+#[test]
+fn one_console_service_loads() {
+    let config = load(format!("{VALID}{SHELL}").as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let consoles: Vec<&str> = config
+        .services
+        .iter()
+        .filter(|s| s.console)
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(consoles, ["nl-shell"]);
+    // No service in VALID has one: it is off unless written.
+    let config = load(VALID.as_bytes()).expect("loads");
+    assert!(config.services.iter().all(|s| !s.console));
+}
+
+#[test]
+fn the_console_service_is_one_plain_long_running_service() {
+    let second = SHELL
+        .replace("\"nl-shell\"", "\"nl-shell-2\"")
+        .replace("1950", "1951");
+    refused(
+        &format!("{VALID}{SHELL}{second}"),
+        "more than one `console` service",
+    );
+    refused(
+        &format!(
+            "{VALID}{}",
+            SHELL.replace(
+                "kind = \"long-running\"",
+                "kind = \"once\"\nrun_timeout_s = 30"
+            )
+        ),
+        "`console` is only for a long-running service",
+    );
+    refused(
+        &format!(
+            "{VALID}{}",
+            SHELL.replace(
+                "console = true",
+                "console = true\nambient = [\"CAP_SYS_TIME\"]"
+            )
+        ),
+        "`console` is refused with `ambient` or `join_env`",
+    );
+    refused(
+        &format!(
+            "{VALID}{}",
+            SHELL.replace(
+                "console = true",
+                "console = true\njoin_env = [\"FELIX_BROKERS\"]"
+            )
+        ),
+        "`console` is refused with `ambient` or `join_env`",
+    );
+    refused(
+        &format!(
+            "{VALID}{}",
+            SHELL.replace(
+                "console = true",
+                "console = true\non_launcher_loss = \"reboot\""
+            )
+        ),
+        "`console` is refused with `on_launcher_loss = \"reboot\"`",
+    );
+    refused(
+        &format!("{VALID}{}", SHELL.replace("phase = 9", "phase = 0")),
+        "`console` is refused on phase 0 and the join",
+    );
+    refused(
+        &format!(
+            "{VALID}{}",
+            SHELL.replace("console = true", "console = \"yes\"")
+        ),
+        "console",
+    );
+}

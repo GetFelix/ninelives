@@ -618,8 +618,11 @@ test build's first fault hook is PID 1's own (I17): after the drop and again
 after its seccomp filter loads, it tries `setresuid(0, 0, 0)`, `setresuid` to
 the first service's uid and a bind `mount`, and records each refusal;
 `boot_image.py --services` fails unless all six are refused with the
-expected errors and the boot goes on. *Not built yet:* `development` and the
-other fault hooks ([#98](https://github.com/GetFelix/ninelives/issues/98)).
+expected errors and the boot goes on. The init already takes the
+development image's serial shell as its one `console` service (init.md,
+"The config"), and every image built so far refuses one. *Not built yet:*
+`development` and the other fault hooks
+([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility
 

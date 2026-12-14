@@ -13,7 +13,7 @@ use rustix::net::{
     SendFlags, recvmsg, sendmsg,
 };
 use rustix::pipe::{PipeFlags, pipe_with};
-use rustix::process::{Resource, Rlimit, chdir, getrlimit, setrlimit, setsid};
+use rustix::process::{Resource, Rlimit, chdir, getrlimit, ioctl_tiocsctty, setrlimit, setsid};
 use rustix::thread::{CapabilitySet, configure_capability_in_ambient_set};
 
 use super::{
@@ -253,6 +253,7 @@ fn start(
                 go: &go_child,
                 sandbox: launcher.sandbox,
                 capabilities: launcher.capabilities,
+                console: launcher.service.console,
             })
         }
         Ok(Cloned::Parent(pidfd)) => pidfd,
@@ -298,6 +299,8 @@ struct Child<'a> {
     go: &'a OwnedFd,
     sandbox: &'a Built,
     capabilities: u64,
+    /// Its stdio is the kernel console (the `console` service).
+    console: bool,
 }
 
 /// The child's whole life. Never returns: it must not run the launcher's
@@ -345,8 +348,18 @@ impl Child<'_> {
             Step::Setsid => setsid().map(drop),
             // The launcher's fds, without close-on-exec: 0 is /dev/null, 1
             // and 2 the service's output pipe. stderr is made stdout's
-            // copy, so both reach PID 1 through the one pipe.
-            Step::Stdio => sys::dup3(1, 2).map_err(io),
+            // copy, so both reach PID 1 through the one pipe. For the
+            // console service all three are the console, which the child,
+            // a new session's leader since `Setsid`, takes as its
+            // controlling terminal, so the shell gets Ctrl-C and job
+            // control.
+            Step::Stdio => {
+                sys::dup3(1, 2).map_err(io)?;
+                if self.console {
+                    ioctl_tiocsctty(std::io::stdin().as_fd())?;
+                }
+                Ok(())
+            }
             // Close-on-exec, not closed: the ruleset, the program and the
             // error pipe are still needed until `execve`.
             Step::CloseRange => sys::cloexec_from(3).map_err(io),

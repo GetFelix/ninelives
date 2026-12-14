@@ -18,6 +18,9 @@ install (docs/components/image.md, "Building the root", steps 2 to 5):
   5. write origins.json, which says where every path in the root came from;
      check_image.py holds the finished image to it
 
+stage.json records every installed package with its licenses, read from the
+copyright file in its verified .deb, for the inventory and the SBOM.
+
   image_stage.py --root DIR --store DIR --init FILE --commit SHA \
       --source-date-epoch N --meta DIR [--variant production|test]
 """
@@ -239,7 +242,9 @@ def main() -> int:
             origins.setdefault(m.path, {**m.as_dict(), "origin": "deb", "package": name})
 
     # Everything installed, recorded before anything is removed.
-    inventory = [{**{k: locked[n][k] for k in ("name", "version", "sha256", "source", "architecture")}, "kept": n in keep}
+    licenses = package_licenses(store, snapshot, locked, set(installed))
+    inventory = [{**{k: locked[n][k] for k in ("name", "version", "sha256", "source", "architecture")}, "kept": n in keep,
+                  "licenses": licenses[n]}
                  for n in sorted(installed)]
     removed = remove_packages(root, keep)
     prune_files(root, ic.for_arch(ic.load_for_target(ic.ROOT / "rootfs" / "prune.toml", target).get("prune", []), arch))
@@ -269,7 +274,8 @@ def main() -> int:
             raise SystemExit(f"{archive.name} is not the pinned file")
         for dest, digest in safe_unpack(archive, install[c["name"]], root).items():
             origins[dest] = {"type": "file", "mode": INSTALL_MODE, "sha256": digest, "origin": "component", "package": c["name"]}
-        comp_inv.append({"name": c["name"], "version": c["version"], "sha256": art["sha256"]})
+        comp_inv.append({"name": c["name"], "version": c["version"], "sha256": art["sha256"], "license": c["license"],
+                         "source": c["source"]})
 
     init_data = args.init.read_bytes()
     write_file(root, "/usr/lib/ninelives/init", init_data, INSTALL_MODE)
@@ -329,6 +335,28 @@ def main() -> int:
     }, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"staged: kept {len(keep)} packages, removed {len(removed)}, {len(origins)} origins")
     return 0
+
+
+def package_licenses(store: pathlib.Path, snapshot: str, locked: dict[str, dict], installed: set[str]) -> dict[str, list[str]]:
+    """Each installed package's licenses, from the copyright file in its verified .deb.
+
+    A package whose doc directory links to another installed package's (the
+    way Debian's library packages share their source package's) takes that
+    package's licenses. [] means no machine-readable copyright file: unknown.
+    """
+    def read(name: str) -> tuple[str | None, str | None]:
+        deb = deb_path(store, snapshot, locked[name])
+        if ic.sha256_file(deb) != locked[name]["sha256"]:
+            raise SystemExit(f"{deb.name} is not the locked file")
+        return ic.deb_copyright(deb, name)
+
+    out = {}
+    for name in sorted(installed):
+        text, link = read(name)
+        if text is None and link and link != name and link in installed:
+            text, _ = read(link)
+        out[name] = ic.dep5_licenses(text) if text else []
+    return out
 
 
 def deb_path(store: pathlib.Path, snapshot: str, p: dict) -> pathlib.Path:

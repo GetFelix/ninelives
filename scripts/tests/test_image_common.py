@@ -87,6 +87,56 @@ class Debs(unittest.TestCase):
                 ic.deb_members(p)
 
 
+DEP5 = """Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: x
+
+Files: *
+Copyright: 2020 Someone
+License: GPL-2+
+ The text of the license
+ .
+ continues here.
+
+# A comment line is not a field.
+Files: lib/*
+Copyright: 2021 Someone else
+License: Expat or Apache-2.0
+
+License: Expat
+ A stand-alone license paragraph names no files.
+"""
+
+
+class Copyright(unittest.TestCase):
+    def deb(self, d: str, members) -> pathlib.Path:
+        p = pathlib.Path(d) / "x.deb"
+        p.write_bytes(make_deb(members))
+        return p
+
+    def test_reads_the_packages_own_copyright_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self.deb(d, [("./usr/share/doc/x/", "dir", None), ("./usr/share/doc/x/copyright", "file", DEP5.encode())])
+            self.assertEqual(ic.deb_copyright(p, "x"), (DEP5, None))
+
+    def test_a_linked_doc_dir_names_its_target(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self.deb(d, [("./usr/share/doc/libx1", "link", "x-base")])
+            self.assertEqual(ic.deb_copyright(p, "libx1"), (None, "x-base"))
+
+    def test_no_copyright_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self.deb(d, [("./usr/share/doc/y/copyright", "file", b"not x's")])
+            self.assertEqual(ic.deb_copyright(p, "x"), (None, None))
+
+    def test_dep5_licenses_come_from_files_paragraphs(self):
+        self.assertEqual(ic.dep5_licenses(DEP5), ["Expat or Apache-2.0", "GPL-2+"])
+
+    def test_a_file_not_in_the_machine_readable_format_is_unknown(self):
+        self.assertEqual(ic.dep5_licenses("This package was debianized by someone.\nLicense: GPL\n"), [])
+        self.assertEqual(ic.dep5_licenses(" starts with a continuation\n"), [])
+        self.assertEqual(ic.dep5_licenses(""), [])
+
+
 def elf(flags_stack=6, load_flags=5, needed=("libc.so.6",)) -> bytes:
     """A tiny ELF64 with PT_LOAD, PT_DYNAMIC and PT_GNU_STACK."""
     strtab = b"\0" + b"".join(n.encode() + b"\0" for n in needed)

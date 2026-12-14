@@ -373,6 +373,48 @@ def read_ar(data: bytes) -> dict[str, bytes]:
     return out
 
 
+def deb_copyright(path: pathlib.Path, name: str) -> tuple[str | None, str | None]:
+    """A .deb's usr/share/doc/NAME/copyright as text, or where that directory links.
+
+    Returns (text, None) when the package has its own copyright file, (None,
+    target) when its doc directory is a symlink (many library packages share
+    their source package's), and (None, None) when it has neither. The image
+    keeps no documentation (rootfs/mkosi.conf, WithDocs=no), so the license
+    record comes from the verified .deb, not the root.
+    """
+    import io
+    import tarfile
+
+    data = read_ar(path.read_bytes()).get("data.tar.xz")
+    if data is None:
+        raise ValueError(f"{path.name}: no data.tar.xz member")
+    doc, copyright_ = f"/usr/share/doc/{name}", f"/usr/share/doc/{name}/copyright"
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as tar:
+        for m in tar:
+            p = posixpath.normpath("/" + m.name)
+            if p == doc and m.issym():
+                return None, posixpath.basename(posixpath.normpath(m.linkname))
+            if p == copyright_ and m.isreg():
+                return tar.extractfile(m).read().decode("utf-8", "replace"), None
+    return None, None
+
+
+def dep5_licenses(text: str) -> list[str]:
+    """The License expressions of a machine-readable Debian copyright file's Files paragraphs.
+
+    A file that is not in the machine-readable format gives [], so its
+    licenses are recorded as unknown rather than guessed.
+    """
+    try:
+        paras = parse_deb822("\n".join(ln for ln in text.replace("\r", "").split("\n") if not ln.startswith("#")))
+    except ValueError:
+        return []
+    if not paras or "copyright-format" not in paras[0].get("Format", ""):
+        return []
+    out = {p["License"].split("\n")[0].strip() for p in paras if "Files" in p and p.get("License", "").strip()}
+    return sorted(out)
+
+
 def deb_members(path: pathlib.Path) -> list[Member]:
     """Every path in a .deb's data archive with its type and SHA-256.
 

@@ -200,5 +200,37 @@ class FetchPins(unittest.TestCase):
             ic.download("file:///etc/passwd", pathlib.Path(tempfile.mkdtemp()) / "x")
 
 
+class Licenses(unittest.TestCase):
+    """Licenses come from each locked .deb's copyright file, following a linked doc dir."""
+
+    def setUp(self):
+        from test_image_common import DEP5, make_deb
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        debs = {
+            "x-base": make_deb([("./usr/share/doc/x-base/copyright", "file", DEP5.encode())]),
+            "libx1": make_deb([("./usr/share/doc/libx1", "link", "x-base")]),
+            "old": make_deb([("./usr/share/doc/old/copyright", "file", b"Old style copyright.\n")]),
+            "orphan": make_deb([("./usr/share/doc/orphan", "link", "not-installed")]),
+        }
+        self.locked = {}
+        for name, data in debs.items():
+            p = {"name": name, "archive": "debian", "filename": f"pool/{name}.deb", "sha256": hashlib.sha256(data).hexdigest()}
+            path = st.deb_path(self.tmp, "S", p)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            self.locked[name] = p
+
+    def test_own_linked_unknown(self):
+        got = st.package_licenses(self.tmp, "S", self.locked, set(self.locked))
+        self.assertEqual(got, {"x-base": ["Expat or Apache-2.0", "GPL-2+"], "libx1": ["Expat or Apache-2.0", "GPL-2+"],
+                               "old": [], "orphan": []})
+
+    def test_a_changed_deb_is_refused(self):
+        self.locked["old"]["sha256"] = "0" * 64
+        with self.assertRaises(SystemExit):
+            st.package_licenses(self.tmp, "S", self.locked, set(self.locked))
+
+
 if __name__ == "__main__":
     unittest.main()

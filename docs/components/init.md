@@ -2006,10 +2006,11 @@ not contain. Fault tests run on the schedule in
 | A service exits leaving a daemon; the daemon is killed and the next instance starts after `populated 0` | qemu | I4 |
 | A test service tries to move itself into `<service>/`, `launcher/` and another service's group | qemu | cgroup ownership |
 | Backoff schedule, jitter bounds and the 60 s reset | unit | I5 |
+| A long-running service that exits at once is restarted after 1 s and then 2 s, each ±25% and counted from its exit; one waiting out its backoff when the stop comes is not started again, and the shutdown is `clean` | root test | I5, I7, #48 |
 | Phase order with a `once` service that fails twice | unit, qemu | I6 |
 | A service crashes during shutdown and is not restarted | unit, qemu | I7 |
 | Shutdown order and `SIGTERM` times against the config, with and without a budget; a felixd that ignores `SIGTERM` does not delay the broker's `SIGTERM` past `latest()` | unit, qemu | I8 |
-| A service that ignores `SIGTERM` is killed no earlier than its deadline, and power-off lands within 265 s, or within B | qemu, fault | I9, #48 |
+| A service that ignores `SIGTERM` is killed no earlier than its deadline, and power-off lands within 265 s, or within B; the root test checks the deadline, the kill and a `forced` shutdown | root test, qemu, fault | I9, #48 |
 | Power-off with the data disk throttled to zero: `reboot(2)` after the bounds, next boot `forced` | fault | I10 |
 | Event traces with services exiting, being killed and going `stuck` in every order: the `syncfs` action comes only after every service cgroup is empty or `stuck`, and `reboot` only after `syncfs` or a passed bound | unit | I10 ordering |
 | A writeback error injected on the data disk (dm-flakey) before shutdown: `syncfs` reports it, no `synced` record, next boot `forced` | fault | I10, errseq |

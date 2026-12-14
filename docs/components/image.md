@@ -613,9 +613,13 @@ name, and the inspector `nl-inspect`, the one service in the `nl-inspect` group,
 it must exit 0 in the test image and give the usage line in any other, so
 a production image cannot ship the test build. The `image-test` job builds
 it and `boot-test` boots it (`boot_image.py --services`), and
-`image-test-aarch64` and `boot-test-aarch64` do the same for aarch64. *Not built yet:*
-`development` and the test image's fault hooks
-([#98](https://github.com/GetFelix/ninelives/issues/98)).
+`image-test-aarch64` and `boot-test-aarch64` do the same for aarch64. The
+test build's first fault hook is PID 1's own (I17): after the drop and again
+after its seccomp filter loads, it tries `setresuid(0, 0, 0)`, `setresuid` to
+the first service's uid and a bind `mount`, and records each refusal;
+`boot_image.py --services` fails unless all six are refused with the
+expected errors and the boot goes on. *Not built yet:* `development` and the
+other fault hooks ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility
 

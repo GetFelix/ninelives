@@ -17,6 +17,8 @@ mod cli;
 mod config;
 mod data;
 mod event_loop;
+#[cfg(feature = "test-image")]
+mod fault;
 mod firewall;
 mod iocost;
 mod launch;
@@ -93,6 +95,17 @@ fn entry() -> ! {
                     ..record::Record::new(record::MachineState::Booting)
                 },
             );
+            // The same attempts again, now refused by the filter too.
+            #[cfg(feature = "test-image")]
+            {
+                let uid = booted
+                    .config
+                    .and_then(|c| c.services.first())
+                    .map(|s| s.uid);
+                for r in fault::run(fault::AFTER_FILTER, uid) {
+                    event_loop::Os::record(&mut os, &r);
+                }
+            }
             booted.outcome
         }
         Err(errno) => machine::BootOutcome::PowerOff(machine::Failure {

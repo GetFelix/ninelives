@@ -111,6 +111,18 @@ pub(crate) fn run() -> Booted {
             privilege: Some(*state),
             ..Record::new(MachineState::Booting)
         });
+        // The test image's fault hook: with the drop done, PID 1 cannot
+        // become root or a service, or mount (I17).
+        #[cfg(feature = "test-image")]
+        {
+            let uid = planned
+                .config
+                .and_then(|c| c.services.first())
+                .map(|s| s.uid);
+            for r in crate::fault::run(crate::fault::AFTER_DROP, uid) {
+                ops.console.write(&r);
+            }
+        }
     }
 
     let signals = match mask {

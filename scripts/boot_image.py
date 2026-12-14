@@ -288,6 +288,12 @@ RESTARTS = [(750, 1250), (1500, 2500)]
 # probe-deaf's stop_timeout_s is 5 s, less the record lag; the rest is slack for TCG.
 DEADLINE_MS = (5000 - RECORD_LAG_MS, 15000)
 SIGKILL = 9
+# The test init's fault hook (init/src/fault.rs): after the drop, and again
+# once PID 1's own filter is loaded, PID 1 tries each call and records what
+# it got. Each must be refused, by the drop alone with EPERM and then by the
+# filter with its EKEYREJECTED (I17).
+FAULT_HOOKS = {"fault hook: after drop": "EPERM", "fault hook: after seccomp": "EKEYREJECTED"}
+FAULT_ACTIONS = ("setresuid 0", "setresuid service", "mount")
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
 
@@ -364,11 +370,28 @@ def services_errors(log: str) -> list[str]:
             why = [text for bit, text in bits if isinstance(code, int) and code & bit]
             errors.append(f"{name}: exited {exits[0]}, not code 0: {'; '.join(why) or 'not its own exit'}")
 
+    errors += fault_hook_errors(recs)
+
     shutdown = [r for r in recs if r.get("step") == "shutdown" and "result" in r]
     if not shutdown:
         errors.append("no shutdown record")
     elif shutdown[-1]["result"] != "forced":
         errors.append(f"the shutdown is recorded {shutdown[-1]['result']!r}, not 'forced' ({DEAF} was killed)")
+    return errors
+
+
+def fault_hook_errors(recs: list[dict]) -> list[str]:
+    """Why the fault hook's records do not show every call refused, at each
+    stage, with that stage's errno; empty if they do."""
+    errors = []
+    for step, errno in FAULT_HOOKS.items():
+        got = {r.get("action"): r for r in recs if r.get("step") == step}
+        for action in FAULT_ACTIONS:
+            r = got.get(action)
+            if r is None:
+                errors.append(f"{step}: no {action!r} record")
+            elif r.get("result") != "refused" or r.get("error") != errno:
+                errors.append(f"{step}: {action!r} got {r.get('result')} {r.get('error')}, not refused with {errno}")
     return errors
 
 

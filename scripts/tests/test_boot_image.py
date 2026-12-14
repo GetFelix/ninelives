@@ -313,7 +313,13 @@ SERVICES_AFTER = [
     svc("probe-deaf", "exited", 12010, "stopping", signal=9), svc("probe-deaf", "stopped", 12020, "stopping"),
     rec("stopping", step="shutdown", result="forced"),
 ]
-SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+# The test init's fault hook, after the drop and after PID 1's filter (I17).
+FAULT_HOOK = [
+    rec("booting", step=step, action=action, result="refused", error=errno)
+    for step, errno in (("fault hook: after drop", "EPERM"), ("fault hook: after seccomp", "EKEYREJECTED"))
+    for action in ("setresuid 0", "setresuid service", "mount")
+]
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
                       POWERED_OFF, "[   12.0] reboot: Power down"])
 
 
@@ -370,6 +376,23 @@ class ServicesVerdicts(unittest.TestCase):
         log = SERVICES.replace(svc("probe-crash", "starting", 4121), svc("probe-crash", "starting", 4116))
         self.assertNotEqual(log, SERVICES)
         self.assertFalse([e for e in bi.verdict(log, "services") if "restart 1" in e])
+
+    def test_a_fault_hook_call_that_went_through_fails(self):
+        allowed = rec("booting", step="fault hook: after drop", action="mount", result="allowed")
+        log = SERVICES.replace(FAULT_HOOK[2], allowed)
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("after drop: 'mount' got allowed" in e for e in bi.verdict(log, "services")))
+
+    def test_a_fault_hook_refusal_with_the_wrong_errno_fails(self):
+        # The filter refused it, not the drop: the drop alone did not hold.
+        wrong = rec("booting", step="fault hook: after drop", action="setresuid 0", result="refused", error="EKEYREJECTED")
+        log = SERVICES.replace(FAULT_HOOK[0], wrong)
+        self.assertTrue(any("not refused with EPERM" in e for e in bi.verdict(log, "services")))
+
+    def test_a_missing_fault_hook_record_fails(self):
+        log = SERVICES.replace(FAULT_HOOK[4] + "\n", "")
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("after seccomp: no 'setresuid service' record" in e for e in bi.verdict(log, "services")))
 
     def test_a_crash_that_is_not_its_exit_code_fails(self):
         log = SERVICES.replace(svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "exited", 3020, signal=11))
@@ -647,7 +670,7 @@ class Run(unittest.TestCase):
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
         after = [*SERVICES_AFTER, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down", "exit"]
-        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, READY, *SERVICES_BEFORE,
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)
 

@@ -29,8 +29,16 @@ pub(crate) struct Node {
 /// the directory, owned by root, so nothing but root could write there.
 pub(crate) const NETWORK: &str = "network";
 
+/// The init's directory beneath `/run`.
+pub(crate) const INIT_DIR: &str = "ninelives/init";
+
 /// The request FIFO's path beneath `/run`.
 pub(crate) const REQUEST: &str = "ninelives/init/request";
+
+/// The state snapshot's name in `INIT_DIR` (init.md, "State reports"), and
+/// the name it is written under before the rename puts it there.
+pub(crate) const STATE: &str = "state.json";
+pub(crate) const STATE_NEW: &str = "state.json.new";
 
 /// Every node, each parent before its children. The FIFO's group is
 /// `nl-stop`, which has no members in production; PID 1 gives it the group
@@ -52,7 +60,7 @@ pub(crate) fn nodes(config: &Config) -> Vec<Node> {
             mode: 0o755,
         },
         Node {
-            path: "ninelives/init",
+            path: INIT_DIR,
             kind: Kind::Dir,
             uid: init.0,
             gid: init.1,

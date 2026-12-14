@@ -309,7 +309,7 @@ and reads only the kernel, the read-only root and directory entries on
 
    | Target | Type | Options | Why |
    |---|---|---|---|
-   | `/proc` | proc | `nosuid,nodev,noexec,hidepid=invisible,gid=nl-inspect` | Services cannot see each other's processes. The `nl-inspect` group has no members in production; the test image adds an inspector to it. |
+   | `/proc` | proc | `nosuid,nodev,noexec,hidepid=invisible,gid=nl-inspect` | Services cannot see each other's processes. The `nl-inspect` group (902, fixed in `images/users.toml` and the init, since `/proc` is mounted before the config is read) has no members in production; the test image adds an inspector to it. `init check` refuses gid 902 for any service but one named `nl-inspect` with no ambient capabilities. |
    | `/sys` | sysfs | `nosuid,nodev,noexec` | |
    | `/dev` | devtmpfs | `nosuid,noexec` | `CONFIG_DEVTMPFS_MOUNT` is off, so PID 1 mounts it. |
    | `/sys/fs/cgroup` | cgroup2 | `nosuid,nodev,noexec,nsdelegate,memory_recursiveprot` | |
@@ -818,6 +818,20 @@ record and `reboot(2)`; with no line in the file the next boot reads this
 one as `forced`. Records and output handed to the worker after the sync
 are written by opening the files again, and are not synced. Without
 `$DATA` the job is `sync()` alone.
+
+Decided with step 6 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+iocost. Before the first cgroup step the init finds the one disk the root
+is on, as step 4 does (under the dm-verity device's slaves), reads its
+device number from `/sys/class/block/<disk>/dev` and writes
+`<major>:<minor> enable=1` to `io.cost.qos` at the cgroup root. Only the
+controller is turned on; the kernel keeps its own cost model and QoS
+defaults for the device, which nothing here has measured better. The
+record is `"step":"iocost"` with `enabled` or the errno; a root on two
+disks or none is `ENODEV`. A failure is `degraded`, as the step says, and
+the tree is still written. PID 1 of a PID namespace, as the root tests
+run the init, sees a cgroup root that is not the machine's and a disk
+that is the host's, so it leaves both alone and records `not the
+machine's init`, told apart by `/proc/2/stat` as for the watchdog.
 
 Decided with final step 1 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
 the kill of every service group. Once every phase has stopped, PID 1
@@ -1366,6 +1380,22 @@ Records are JSON lines, one per state change, each with a format version,
 | `/dev/console`, prefixed `ninelives-init ` | from the first instruction | The only channel before `/run` and `$DATA` exist, and what CI reads on the serial port. The `up` record is the ready line the CI `boot` job waits for. |
 | `/run/ninelives/init/state.json` | after `/run` is mounted | A snapshot of current state, replaced with write-and-rename, readable by the diagnostics service (S11). Includes the longest main loop iteration so far. |
 | `$DATA/init/records.jsonl` | after `$DATA` is mounted | The history that survives a reboot (S11). Two files of 4 MiB, rotated. Records from before the mount wait in a 1024-record ring. |
+
+Decided with `state.json` ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the snapshot is one JSON object, `{"v":1,"boot":…,"mono_ms":…,"wall_ms":…,"machine":…,"longest_iteration_us":…,"services":{"<name>":"<state>",…}}`,
+with each service in the order its first record named it. The loop writes
+it at the end of an iteration in which the machine's state, a service's
+state, or the longest iteration by a whole millisecond changed, so a quiet
+machine never rewrites it. An iteration is measured from the wakeup to the
+last action, without the wait, and without the write of the snapshot
+itself. The file is written as `state.json.new`, mode 0644, beneath an fd
+of `/run/ninelives/init` with no links, `..` or mount crossings, then
+renamed over `state.json`. `/run` is a tmpfs, so the write never waits for
+a disk (I14). The directory is opened at the first iteration of the loop;
+where step 5 made none, as in an emergency before it, there is no snapshot
+and nothing is recorded. A failed write is recorded once on the console as
+`state file` with its errno, and retried at the next iteration; the record
+does not change the snapshot, since it is about the snapshot.
 
 Each service's stdout and stderr go to `$DATA/init/output/<service>`, two
 files of 16 MiB each, rotated, written by the init. Before `$DATA` is

@@ -5,6 +5,7 @@
 use crate::cgroups;
 use crate::config::{self, Config, Machine, Service};
 use crate::data;
+use crate::iocost;
 use crate::machine::{Failure, REQUEST_STEP, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::record::{MachineState, Record};
@@ -37,6 +38,9 @@ pub(crate) trait BootOps {
     /// Raises the hard `RLIMIT_NOFILE` to at least `max`, never lowering it
     /// or the soft limit.
     fn raise_nofile(&mut self, max: u64) -> Result<(), i32>;
+    /// Enables iocost on the root's disk (`iocost::linux::enable`), unless
+    /// this is PID 1 of a namespace.
+    fn enable_iocost(&mut self) -> Result<iocost::Enabled, i32>;
     /// Opens `/dev/watchdog`, if there is one, sets its timeout to
     /// `timeout_s`, and keeps it to pet.
     fn open_watchdog(&mut self, timeout_s: u32) -> Result<watchdog::Opened, i32>;
@@ -71,7 +75,7 @@ pub(crate) struct Planned {
     pub(crate) config: Option<&'static Config>,
     /// The failure that makes the machine `emergency`, if any.
     pub(crate) emergency: Option<Failure>,
-    /// Step 4's failure, which makes it `degraded`, if any.
+    /// The first failure that makes it `degraded` (steps 4 to 6), if any.
     pub(crate) degraded: Option<Failure>,
 }
 
@@ -179,6 +183,24 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     // its limits, and PID 1 could not tell its processes from the others'.
     // Every service in the config gets its group, whatever the role, since
     // on a first boot the role is not known until the join has run.
+    // Before the limits: iocost on the root's disk, without which the
+    // `io.weight` below does nothing. Only the weights are lost when it
+    // fails, so that is `degraded`; an earlier reason stays the reason.
+    if emergency.is_none() && config.is_some() {
+        let enabled = ops.enable_iocost();
+        ops.record(&Record {
+            step: Some(iocost::STEP),
+            result: enabled.ok().map(iocost::Enabled::result),
+            error: enabled.err(),
+            ..Record::new(MachineState::Booting)
+        });
+        if let Err(errno) = enabled {
+            degraded.get_or_insert(Failure {
+                step: iocost::STEP,
+                errno,
+            });
+        }
+    }
     if emergency.is_none()
         && let Some(c) = config
     {
@@ -193,8 +215,6 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             }
         }
     }
-    // TODO(#48): iocost on the root's disk, before the limits, which needs
-    // the disk the data partition step finds; a failure there is `degraded`.
 
     // Step 7, with the config: the host name and loopback, before anything
     // that could use either. Nothing after the drop can change them.

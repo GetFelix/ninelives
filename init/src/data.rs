@@ -102,7 +102,7 @@ pub(crate) fn mount(ops: &mut impl DataOps, machine: &Machine) -> Result<(), Fai
 }
 
 /// The one disk every entry names, if there is exactly one.
-fn one_disk(disks: &[String]) -> Option<String> {
+pub(crate) fn one_disk(disks: &[String]) -> Option<String> {
     let first = disks.first()?;
     disks.iter().all(|d| d == first).then(|| first.clone())
 }

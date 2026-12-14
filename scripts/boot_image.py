@@ -22,7 +22,9 @@ reach the ready line, the probe-crash service must be restarted after about
 1 s and then 2 s, and once the power button is pressed during its next wait
 it must not start again; probe-deaf, which never takes SIGTERM, must be
 killed at its 5 s deadline, and the shutdown must still power off, recorded
-as forced (init.md, "Test plan", #48). With --splash (x86_64) the machine gets a VGA display, still with
+as forced (init.md, "Test plan", #48); probe-fs must exit 0, its check from
+inside a service that the root is read-only and the data partition runs
+nothing (image.md, "Test plan", S3). With --splash (x86_64) the machine gets a VGA display, still with
 -display none; after the ready line a QMP screendump is written to OUT.png and
 must be boot/splash.bmp, centred, on black, pixel for pixel (docs/components/
 image.md, "Boot test"). Every boot that reaches the init must also show the
@@ -249,7 +251,12 @@ def powerdown_errors(log: str) -> list[str]:
 
 
 # The test image's probe services (images/test/init.toml).
-CRASH, DEAF = "probe-crash", "probe-deaf"
+CRASH, DEAF, FS = "probe-crash", "probe-deaf", "probe-fs"
+# probe-fs's exit code: a bit for each part of S3 that did not hold (init/src/probe.rs).
+FS_BITS = [(1, "a file could be made on the root, or not with EROFS"),
+           (2, "a program copied to the data partition ran, or not with EACCES"),
+           (4, "ld.so ran a program copied to the data partition"),
+           (8, "it could not copy a program to the data partition")]
 CRASH_CODE = 3
 # The first two restarts wait 1 s and 2 s, each with ±25% jitter (init/src/service.rs).
 RESTARTS = [(750, 1250), (1500, 2500)]
@@ -265,12 +272,14 @@ def service_records(recs: list[dict], name: str) -> list[dict]:
 
 
 def services_settled(log: str) -> bool:
-    """probe-crash has been restarted twice and is waiting again, and
-    probe-deaf is running: the moment the test presses the power button."""
+    """probe-crash has been restarted twice and is waiting again,
+    probe-deaf is running and probe-fs has exited: the moment the test
+    presses the power button."""
     recs = init_records(log)
     crash = [r["state"] for r in service_records(recs, CRASH)]
     deaf = [r["state"] for r in service_records(recs, DEAF)]
-    return crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf
+    fs = [r["state"] for r in service_records(recs, FS)]
+    return crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf and "exited" in fs
 
 
 def services_errors(log: str) -> list[str]:
@@ -318,6 +327,14 @@ def services_errors(log: str) -> list[str]:
             errors.append(f"{DEAF}: killed {after} ms after the stop, not {low} to {high}")
     if "exited" in by_state and by_state["exited"].get("signal") != SIGKILL:
         errors.append(f"{DEAF}: ended as {by_state['exited']}, not by SIGKILL")
+
+    fs = [r for r in service_records(recs, FS) if r["state"] == "exited"]
+    if not fs:
+        errors.append(f"{FS}: never exited (states: {', '.join(r['state'] for r in service_records(recs, FS)) or 'none'})")
+    elif fs[0].get("code") != 0:
+        code = fs[0].get("code")
+        why = [text for bit, text in FS_BITS if isinstance(code, int) and code & bit]
+        errors.append(f"{FS}: exited {fs[0]}, not code 0: {'; '.join(why) or 'not its own exit'}")
 
     shutdown = [r for r in recs if r.get("step") == "shutdown" and "result" in r]
     if not shutdown:
@@ -680,7 +697,8 @@ def main() -> int:
     if expect == "splash" and why != "screendump taken" and why not in ("timeout", "exited after ready", "qemu exited"):
         errors.append(f"no screendump (stopped: {why})")
     if expect == "services" and why == "services not settled":
-        errors.append(f"{CRASH} was not waiting after two restarts with {DEAF} running within {SERVICES_WAIT}s of the ready line")
+        errors.append(f"{CRASH} was not waiting after two restarts with {DEAF} running and {FS} exited "
+                      f"within {SERVICES_WAIT}s of the ready line")
     if expect in ("powerdown", "services") and why not in ("powered off", "services not settled"):
         errors.append({"no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of system_powerdown"}.get(why, f"no power-off (stopped: {why})"))
     if stderr:

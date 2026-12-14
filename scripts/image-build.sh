@@ -268,5 +268,8 @@ if ! python3 -I "$repo/scripts/check_image.py" --image "$out/$name.raw" --meta "
   exit 1
 fi
 
+python3 -I "$repo/scripts/image_sbom.py" --inventory "$out/$name.inventory.json" --image "$out/$name.raw" --name "$name" \
+  --output "$out/$name.spdx.json"
+
 (cd "$out" && sha256sum -- "$name".* > SHA256SUMS)
 echo "image: $out/$name.raw"

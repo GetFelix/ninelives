@@ -113,7 +113,7 @@ fn the_test_images_config_passes() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 3 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 4 services"));
 }
 
 #[test]

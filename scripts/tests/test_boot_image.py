@@ -373,9 +373,16 @@ class ServicesVerdicts(unittest.TestCase):
         log = SERVICES.replace(PRESSED, "\n".join([PRESSED, SERVICES_AFTER[0], svc("probe-crash", "starting", 7100, "stopping")]), 1)
         self.assertTrue(any("started again after it stopped" in e for e in bi.verdict(log, "services")))
 
+    def test_a_kill_a_few_ms_before_the_stopping_records_time_plus_5_s_passes(self):
+        # The stopping record is stamped after the instant the deadline counts from.
+        log = SERVICES.replace('"mono_ms":12001', '"mono_ms":11995')
+        self.assertEqual(bi.verdict(log, "services"), [])
+
     def test_a_kill_too_early_or_never_fails(self):
         log = SERVICES.replace('"mono_ms":12001', '"mono_ms":8000')
         self.assertTrue(any("killed 1000 ms after the stop" in e for e in bi.verdict(log, "services")))
+        log = SERVICES.replace('"mono_ms":12001', '"mono_ms":11899')
+        self.assertTrue(any("killed 4899 ms after the stop" in e for e in bi.verdict(log, "services")))
         log = SERVICES.replace(SERVICES_AFTER[2] + "\n", "")
         self.assertTrue(any("no killed-at-deadline record" in e for e in bi.verdict(log, "services")))
 

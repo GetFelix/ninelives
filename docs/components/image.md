@@ -469,8 +469,24 @@ missed pin shows up.
 
 CI keeps the verified store as an artifact (0006), so a later rebuild does not
 depend on snapshot.debian.org, kernel.org or GitHub releases staying up.
-*Not built yet:* the job fetches everything on every run and keeps no store
-([#102](https://github.com/GetFelix/ninelives/issues/102)).
+Decided ([#102](https://github.com/GetFelix/ninelives/issues/102)): the store
+is everything the fetch phase leaves in `WORK/store`: the Debian mirror with
+its signed `InRelease` files and indexes, the bootstrap step's `.deb`s, mkosi,
+kernel-hardening-checker and the components with their signatures. The image
+jobs upload it as `image-store-qemu-ARCH` on pushes to main, the builds that
+are released; a pull request's store is not kept, since nothing is released
+from it. `tools/image.sh --store DIR` seeds a build's work directory with a
+kept store, and the fetch phase then reads what the store holds instead of
+downloading it: `fetch_image.py`, the bootstrap step and the lock's
+regeneration (`image_lock.py generate --mirror`) each check every file against
+its pin, its signed index or gpgv exactly as they check a download, so a kept
+store is trusted no more than the network. `--offline` runs the fetch phase
+with no network, and each image job checks with it that its own store is
+enough: the fetch phase again, in a fresh work directory seeded only from the
+store, offline (`--fetch-only`). Build B of the reproducibility check still
+fetches everything itself, so it keeps testing the fetch. *Not kept yet:* the
+pinned base container (the engine must still have it) and the kernel's
+source, which the kernel job fetches.
 
 #### Bootstrap
 

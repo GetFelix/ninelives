@@ -489,6 +489,18 @@ jobs:
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      # The verified store (#102): the fetch phase again, in a fresh work
+      # directory seeded only from this build's store, with no network. A store
+      # that lacks an input fails here, not in a rebuild after the sources moved.
+      - name: Fixture, the verified store is enough for the fetch phase offline
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+        run: |
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
+            --out "$RUNNER_TEMP/store-check/out" --work "$RUNNER_TEMP/store-check/work" \
+            --store "$RUNNER_TEMP/image/work/store" --offline --fetch-only
+          sudo rm -rf "$RUNNER_TEMP/store-check"
       # The same pinned checker and exceptions as the kernel job, on the
       # .config of the kernel artifact this image was built from (the UKI's
       # kernel is checked against that artifact's bzImage). The init half,
@@ -523,6 +535,16 @@ jobs:
           name: image-qemu-x86_64
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: error
+      # The store the image was built from, kept for builds of main, the ones
+      # that are released (decision 0006; image.md, "Two phases"). Its files
+      # are compressed already.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && github.event_name == 'push'
+        with:
+          name: image-store-qemu-x86_64
+          path: ${{ runner.temp }}/image/work/store/
+          if-no-files-found: error
+          compression-level: 0
       # A failed build never uploads under the name a good one has.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
@@ -1039,6 +1061,18 @@ jobs:
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      # The verified store (#102): the fetch phase again, in a fresh work
+      # directory seeded only from this build's store, with no network. A store
+      # that lacks an input fails here, not in a rebuild after the sources moved.
+      - name: Fixture, the verified store is enough for the fetch phase offline
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+        run: |
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
+            --out "$RUNNER_TEMP/store-check/out" --work "$RUNNER_TEMP/store-check/work" \
+            --store "$RUNNER_TEMP/image/work/store" --offline --fetch-only
+          sudo rm -rf "$RUNNER_TEMP/store-check"
       # The same pinned checker and exceptions as the kernel job, on the
       # .config of the kernel artifact this image was built from (the UKI's
       # kernel is checked against that artifact's kernel image). The init
@@ -1073,6 +1107,16 @@ jobs:
           name: image-qemu-aarch64
           path: ${{ runner.temp }}/image/out/
           if-no-files-found: error
+      # The store the image was built from, kept for builds of main, the ones
+      # that are released (decision 0006; image.md, "Two phases"). Its files
+      # are compressed already.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && github.event_name == 'push'
+        with:
+          name: image-store-qemu-aarch64
+          path: ${{ runner.temp }}/image/work/store/
+          if-no-files-found: error
+          compression-level: 0
       # A failed build never uploads under the name a good one has.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()

@@ -3,22 +3,22 @@
 # Mark an issue done = true when it closes. Keep this in step with the GitHub milestones.
 
 [project]
-stage = "Design stage"
-summary = "Nothing boots yet. The choices for the first three milestones are made, and the first one is next."
-updated = "2026-11-18"
+stage = "Early build"
+summary = "An image builds and boots in qemu on x86_64 and aarch64, with our own init as PID 1. The init can start services, but the image lists none yet."
+updated = "2026-12-13"
 
 [[milestones]]
 id = "M0"
 number = 1
 title = "Boots in a VM"
-status = "next"
+status = "active"
 proves = "The image can be built the same way every time, and CI can boot it. Every later test stands on this."
 ends = "An image boots in qemu on x86_64 and aarch64, and CI boots it on every pull request."
 issues = [
   { n = 1, title = "Build a qemu image with mkosi" },
-  { n = 3, title = "Kernel: pin a version and write the config fragments" },
-  { n = 46, title = "init: design document" },
-  { n = 47, title = "init: first slice that boots" },
+  { n = 3, title = "Kernel: pin a version and write the config fragments", done = true },
+  { n = 46, title = "init: design document", done = true },
+  { n = 47, title = "init: first slice that boots", done = true },
   { n = 2, title = "CI: build the image and boot it in qemu on every PR" },
 ]
 
@@ -26,7 +26,7 @@ issues = [
 id = "M1"
 number = 2
 title = "Joins a cluster"
-status = "planned"
+status = "active"
 proves = "A machine becomes a cluster member by itself, with Felix and felixd running from the image and no setup by hand."
 ends = "Felix and felixd start on the image, and a machine joins a cluster on first boot."
 issues = [
@@ -38,7 +38,7 @@ issues = [
   { n = 49, title = "CI: check that the image stays on standard system calls" },
   { n = 50, title = "Fault injection on a schedule" },
   { n = 51, title = "Test against felixd's main branch nightly" },
-  { n = 52, title = "Bump images/components.toml when felixd or Felix releases" },
+  { n = 52, title = "Bump images/components.toml when felixd or Felix releases", done = true },
 ]
 
 [[milestones]]

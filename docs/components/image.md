@@ -51,10 +51,10 @@ the fetch phase and the offline build described below, the root as erofs with
 dm-verity, the UKI with its command line, the GPT disk, and every check in
 [Checks](#checks) except the two it names there. The outputs are the `.raw`,
 `.root.erofs`, `.root.verity`, `.roothash`, `.efi`, `.inventory.json`,
-`.files.json` and `SHA256SUMS`, plus `.origins.json`. The `boot` job then
+`.files.json`, `.spdx.json` and `SHA256SUMS`, plus `.origins.json`. The `boot` job then
 boots the `.raw` (see [Boot test](#boot-test)). The `image-rebuild` and
 `image-compare` jobs build it a second time and compare ([Reproducibility](#reproducibility)). The slice does not
-build the SBOM, source or provenance outputs
+build the source or provenance outputs
 ([#100](https://github.com/GetFelix/ninelives/issues/100)).
 
 ### aarch64
@@ -62,7 +62,8 @@ build the SBOM, source or provenance outputs
 The same pipeline builds the aarch64 qemu image from the same pins, with jobs
 named `*-aarch64` (`image-aarch64`, `image-rebuild-aarch64`,
 `image-compare-aarch64`, `boot-aarch64`, `init-binary-aarch64`,
-`init-rebuild-aarch64`, `kernel-rebuild-aarch64`), so the x86_64 check names
+`init-rebuild-aarch64`, `kernel-rebuild-aarch64`, `image-test-aarch64`,
+`boot-test-aarch64`), so the x86_64 check names
 stay what they were. `NL_ARCH` (`x86_64` unless set) picks the architecture in
 every script; builds are native, so it is also the architecture of the machine
 that runs them.
@@ -603,7 +604,7 @@ shell as an unprivileged service, S1) and `test` (adds the init design's
 inspector and fault hooks). Each has its own name in the file name and in
 `os-release` (`VARIANT_ID`), so S22's "production refuses a development
 image" has something to read. Only `production` is published. *Built so
-far:* `production`, and `test` for x86_64 (`NL_VARIANT=test`). The test
+far:* `production`, and `test` for both architectures (`NL_VARIANT=test`). The test
 image's init is the same source built with the `test-image` feature, which
 adds `init probe`, a program its test services run; `images/test/` holds
 those services (appended to `images/init.toml`, which may only gain
@@ -611,13 +612,14 @@ those services (appended to `images/init.toml`, which may only gain
 name, and the inspector `nl-inspect`, the one service in the `nl-inspect` group, which checks I2, I19 and the launchers' OOM score from `/proc` (init.md, "Test plan"). The image check runs the image's own init with `init probe exit 0`:
 it must exit 0 in the test image and give the usage line in any other, so
 a production image cannot ship the test build. The `image-test` job builds
-it and `boot-test` boots it (`boot_image.py --services`). *Not built yet:*
-`development`, the test image's fault hooks, and an aarch64
-test image ([#98](https://github.com/GetFelix/ninelives/issues/98)).
+it and `boot-test` boots it (`boot_image.py --services`), and
+`image-test-aarch64` and `boot-test-aarch64` do the same for aarch64. *Not built yet:*
+`development` and the test image's fault hooks
+([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility
 
-*Built so far:* `SOURCE_DATE_EPOCH` from the commit, fixed UUID and verity seeds, a salt derived from the commit, a check that every file's time is `SOURCE_DATE_EPOCH`, and the two-build comparison below: the `image-rebuild` and `image-compare` jobs, part of `CI ok`. *Not built yet:* the independent rebuild on other hardware (first published image); the SBOM and provenance in the comparison ([#100](https://github.com/GetFelix/ninelives/issues/100)).
+*Built so far:* `SOURCE_DATE_EPOCH` from the commit, fixed UUID and verity seeds, a salt derived from the commit, a check that every file's time is `SOURCE_DATE_EPOCH`, and the two-build comparison below: the `image-rebuild` and `image-compare` jobs, part of `CI ok`. *Not built yet:* the independent rebuild on other hardware (first published image); the provenance ([#100](https://github.com/GetFelix/ninelives/issues/100)).
 
 S5 asks for the same bytes from the same commit, on a clean runner, with a
 different build path and time.
@@ -674,8 +676,8 @@ image, kernel and init of both, checks that the two image uploads and the two
 init uploads have different artifact IDs so that a build is never compared with
 itself, and requires identical `SHA256SUMS` plus identical kernel image (`bzImage`, aarch64 `Image`),
 `System.map`, `.config` and init binary. Both `SHA256SUMS` must name each of the
-eight outputs (`.raw`, `.root.erofs`, `.root.verity`, `.roothash`, `.efi`,
-`.inventory.json`, `.files.json`, `.origins.json`), so two empty files cannot
+nine outputs (`.raw`, `.root.erofs`, `.root.verity`, `.roothash`, `.efi`,
+`.inventory.json`, `.files.json`, `.origins.json`, `.spdx.json`), so two empty files cannot
 match.
 
 The clock is moved with libfaketime, the `faketime` set of
@@ -1025,9 +1027,9 @@ Per architecture and variant, named
 | `.root.erofs`, `.root.verity`, `.roothash` | The root, its hash tree and root hash, for the M3 updater to write into a slot | M0 (used from M3) |
 | `.efi` | The unsigned UKI per architecture; after a release, also `.signed.efi` and the signed expected PCR 11 values | M0; signed from M3 |
 | Cloud formats | Converted from `.raw` with pinned tools: qemu needs none, then per cloud as M5 adds them (#13) | M5 |
-| `.inventory.json` | Every package (name, version, architecture, source package, `.deb` SHA-256, license), every component from `components.toml`, the kernel (version, tarball SHA-256, config SHA-256), mkosi and the toolchain | M0 (*the slice has no license field yet,* [#100](https://github.com/GetFelix/ninelives/issues/100)) |
+| `.inventory.json` | Every package (name, version, architecture, source package, `.deb` SHA-256, licenses), every component from `components.toml` (with its license and source), the kernel (version, tarball URL and SHA-256, config SHA-256), mkosi and the toolchain. A package's licenses are the License fields of the machine-readable copyright file in its verified `.deb`, or of the package its doc directory links to; `[]` means it has no such file, so its licenses are unknown rather than guessed | M0 |
 | `.files.json` | Every path in the root with type, mode, owner, size and SHA-256, sorted. Pull requests diff it. | M0 |
-| `.spdx.json` | SPDX SBOM built from the inventory, deterministic (its namespace is derived from the image's digest) | First published image (S12) |
+| `.spdx.json` | SPDX 2.3 SBOM built by `scripts/image_sbom.py` from the inventory and the `.raw`, deterministic: created at `SOURCE_DATE_EPOCH`, its namespace derived from the `.raw`'s SHA-256. It lists what the image holds (kept packages with a Debian purl, components, kernel, init) and the image `CONTAINS` each. A package's `licenseDeclared` is the SPDX form of its Debian license names only when every one has an SPDX identifier, otherwise `NOASSERTION`; `licenseComments` keeps the Debian names either way | M0 |
 | Provenance | A SLSA build provenance attestation over every output's digest, a GitHub artifact attestation from the signing workflow | First published image (S12) |
 | Source | The kernel tarball and config, every Debian source package, and the tagged source of Felix and felixd | First published image (S12) |
 | `SHA256SUMS` | Over everything above but the provenance | M0 |

@@ -804,7 +804,8 @@ jobs:
   # The test image (image.md, "Variants"; #98): the production image's build
   # with the test image's init and images/test/'s services, users and seccomp
   # program, held to the same checks. It is never published, so it has no
-  # rebuild; it exists to be booted by boot-test. x86_64 only for now.
+  # rebuild; it exists to be booted by boot-test. image-test-aarch64 is its
+  # aarch64 twin.
   image-test:
     permissions:
       contents: read
@@ -930,11 +931,20 @@ jobs:
         run: scripts/init-build.sh prepare --work /__w/_temp/init
       - name: Build
         run: scripts/init-build.sh build --work /__w/_temp/init
+      # After the production init is copied out, as on x86_64: the test
+      # image's init, for image-test-aarch64 only.
+      - name: Build the test image's init
+        run: scripts/init-build.sh build --work /__w/_temp/init --test-image
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: init-aarch64
           path: /__w/_temp/init/out/init
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: init-test-aarch64
+          path: /__w/_temp/init/out/init-test
           if-no-files-found: error
 
   kernel-rebuild-aarch64:
@@ -1363,6 +1373,102 @@ jobs:
           path: ${{ runner.temp }}/boot/out/
           if-no-files-found: warn
 
+  # The test image for aarch64 (#98), built the way image-test builds the
+  # x86_64 one, on the arm64 runner with the aarch64 lock.
+  image-test-aarch64:
+    needs: [kernel-changes, kernel, init-binary-aarch64]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      NL_ARCH: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-aarch64
+          path: ${{ runner.temp }}/image/kernel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: init-test-aarch64
+          path: ${{ runner.temp }}/image/init
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and check the test image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+          NL_VARIANT: test
+        run: |
+          chmod +x "$RUNNER_TEMP/image/init/init-test"
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+      - name: Hand the build's files to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: image-test-qemu-aarch64
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: image-test-qemu-aarch64-FAILED-checks
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: ignore
+
+  # The aarch64 test image in qemu: the same service checks as boot-test.
+  boot-test-aarch64:
+    needs: [kernel-changes, image-test-aarch64]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    # As boot-aarch64: TCG on aarch64 is the slowest case.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      NL_ARCH: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-test-qemu-aarch64
+          path: ${{ runner.temp }}/boot/image
+      - name: Accelerator
+        run: |
+          if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
+      - name: Boot the test image and watch its services
+        run: |
+          tools/boot.sh --services --out "$RUNNER_TEMP/boot/out" \
+            --image "$(ls "$RUNNER_TEMP"/boot/image/*-test-aarch64.raw)"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Test image boot, aarch64'
+            echo '```'
+            grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt || true
+            echo '```'
+            echo '### Probe service records'
+            echo '```'
+            tr -d '\r' < "$RUNNER_TEMP/boot/out/serial-services.log" | grep -E '"service":"probe-|"step":"shutdown"' || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boot-test-serial-logs-aarch64
+          path: ${{ runner.temp }}/boot/out/
+          if-no-files-found: warn
+
   # The one check main requires, so a job added later is covered without
   # changing the ruleset. A job skipped by its own condition counts as passed.
   # Every pull request reports each output's size against the target
@@ -1422,7 +1528,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64]
+    needs: [lint, python, init, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64]
     runs-on: ubuntu-latest
     steps:
       - run: |

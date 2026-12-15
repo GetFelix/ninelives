@@ -4,9 +4,10 @@
 ([#5](https://github.com/GetFelix/ninelives/issues/5)). The design is
 [docs/components/join.md](../docs/components/join.md).
 
-So far it has the config partition's reader and its encoder. There is no
-binary yet; the exchange with the issuer, the key generation, the writes and
-the zeroing come in later slices.
+So far it has the config partition's reader and encoder, reading and zeroing
+the partition through fd 3, and the clock rules. There is no binary yet; the
+exchange with the issuer, the key generation and the writes come in later
+slices.
 
 ## What it does
 
@@ -35,6 +36,21 @@ Encoded bytes hold the secret and are zeroed when dropped.
 The token secret is held in a type that is not `Clone`, prints as
 `TokenSecret(..)` and is zeroed when dropped. The caller zeroes its own copy
 of the partition's bytes once `parse` returns.
+
+## The partition and the clock
+
+`sys::ConfigFd::take` takes fd 3 once, and only if it is a block device open
+read-write; with no fd 3 the join fails closed. `partition::read` reads it
+with `pread` alone (the join's seccomp filter allows no `ioctl`, so no size
+query): exactly 1 MiB, then end of file, so a device of any other size, a
+whole disk included, is refused. `partition::wipe` writes zeros in 64 KiB
+pieces, `fdatasync`s, and reads the partition back to check every byte is
+zero. Short transfers and `EINTR` are carried on.
+
+`clock::ready` holds the join until `adjtimex` (read-only) reports the clock
+synchronized and it reads no earlier than the image's build time; each wait
+is a retry (exit 75) with nothing sent. `clock::cross_check` fails for good
+when the issuer's time is more than 60 seconds from the local clock.
 
 ## Checks
 

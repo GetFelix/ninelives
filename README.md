@@ -71,7 +71,7 @@ look at one machine as a failure domain in
 | `kernel/` | The pinned Linux version and the config fragments we change |
 | `init/` | Our init (PID 1), in Rust: mounts, the data partition, cgroups, the packet filter, one sandboxed launcher per service, restart and ordered shutdown. See [init/README.md](init/README.md) |
 | `rootfs/` | The image definition: read-only root, data partition, A/B partitions (proposed) |
-| `join/` | `nl-join`, the first-boot join, in Rust. So far only the reader of the join config partition. See [join/README.md](join/README.md) |
+| `join/` | `nl-join`, the first-boot join, in Rust. So far the join config partition, the clock rules and the run's steps around the exchange with the issuer. See [join/README.md](join/README.md) |
 | `system/` | Programs that run on the log: scheduler, name service, `fx` shell |
 | `tools/` | Image build and qemu boot wrappers (`image.sh`, `boot.sh`); later the `fx` CLI and flashing |
 | `images/` | Build targets (qemu x86_64 and aarch64, later clouds and Raspberry Pi) and `components.toml`, the pinned Felix and felixd releases |

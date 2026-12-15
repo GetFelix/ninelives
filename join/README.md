@@ -5,9 +5,10 @@
 [docs/components/join.md](../docs/components/join.md).
 
 So far it has the config partition's reader and encoder, reading and zeroing
-the partition through fd 3, and the clock rules. There is no binary yet; the
-exchange with the issuer, the key generation and the writes come in later
-slices.
+the partition through fd 3, the clock rules, and the run's files under
+`$DATA` with the steps before and after the exchange. There is no binary
+yet; the exchange with the issuer, the key generation and the credential
+writes come in later slices.
 
 ## What it does
 
@@ -52,6 +53,37 @@ synchronized and it reads no earlier than the image's build time; each wait
 is a retry (exit 75) with nothing sent. `clock::cross_check` fails for good
 when the issuer's time is more than 60 seconds from the local clock.
 
+## Its files and the order of a run
+
+`state` holds join.md's "Files the join writes" around the exchange:
+
+- `start` is steps 1 to 3. `join/failed` stops the run with exit 78,
+  writing nothing and contacting nothing (J11). A saved answer
+  (`join/pending/issued`) resumes at step 9 without reading the config,
+  which may already be zero. With no saved answer, any file in a
+  credential directory or `trust/`, or a `join/env`, is not the join's and
+  fails the run for good; otherwise it starts fresh, noting whether saved
+  keys are there for step 7.
+- `finish` is steps 10 to 12: `syncfs`, remove the saved keys, zero the
+  partition, `syncfs`, then write `join/role` last (J7, J10). Removing the
+  saved answer after that is best effort, since it holds no secret and the
+  init never starts the join again once the role is there.
+- `stop` ends a run that did not succeed: 75 to retry, or 78 after writing
+  `join/failed`, one fixed line with no config, issuer or disk content in
+  it. Filesystem errors are sorted by `classify`: a full disk, a quota, an
+  I/O error or an interrupted call is retried; a link where the join
+  writes, a missing directory or no permission means the disk is not as the
+  init left it, and is permanent.
+
+`data::DataDir` is `$DATA` on a machine. It resolves every path beneath the
+`$DATA` descriptor with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS)`, so a link or a mount on the way
+is refused, never followed, and takes only lowercase names that cannot be a
+temporary file's. A write goes to a fixed temporary name, is `fsync`ed,
+renamed into place and the directory `fsync`ed, with its mode set exactly
+whatever the umask; a link or FIFO at the temporary name is refused, and a
+torn one from a power cut is overwritten.
+
 ## Checks
 
 As in CI, from this directory:
@@ -66,4 +98,7 @@ cargo deny --locked check
 and from the repository root, `python3 scripts/check_unsafe.py join`. The
 tests include random damage to a good config, which must be refused, never
 misread; every single-byte change to a config, which must be refused; and
-random configs, which must read back as written and encode the same again.
+random configs, which must read back as written and encode the same again;
+and a crash after every single change while finishing, after which the next
+run must resume and finish, with the role never on disk before the keys are
+gone and the partition is zero.

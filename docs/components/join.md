@@ -7,9 +7,10 @@ tokens afterwards. This page covers
 [#64](https://github.com/GetFelix/ninelives/issues/64) (S20),
 [#73](https://github.com/GetFelix/ninelives/issues/73) (nothing makes node
 credentials from a join token) and
-[#63](https://github.com/GetFelix/ninelives/issues/63) (S19). Only the
-reader of the config partition is built, in [`join/`](https://github.com/GetFelix/ninelives/tree/main/join);
-the rest is not built yet.
+[#63](https://github.com/GetFelix/ninelives/issues/63) (S19). The config
+partition's reader, its zeroing, the clock rules and the steps of a run
+before and after the exchange are built, in [`join/`](https://github.com/GetFelix/ninelives/tree/main/join);
+the exchange, the keys and the credential writes are not built yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
 which CAs exist, where their keys live, what the issuer is, the token's

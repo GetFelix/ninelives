@@ -23,7 +23,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The partition's size: 2048 sectors of 512 bytes.
 pub const PARTITION_SIZE: usize = 1 << 20;
@@ -149,6 +149,12 @@ impl fmt::Debug for JoinConfig {
 pub struct TokenSecret([u8; 32]);
 
 impl TokenSecret {
+    /// Takes the secret's bytes. The caller zeroes its own copy.
+    #[must_use]
+    pub fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     /// The secret's bytes.
     #[must_use]
     pub fn expose(&self) -> &[u8; 32] {
@@ -489,6 +495,130 @@ fn parse_name(content: &[u8]) -> Option<String> {
         .next()
         .is_some_and(|label| !label.bytes().all(|b| b.is_ascii_digit()));
     (labels_ok && last_not_numeric).then(|| text.to_owned())
+}
+
+/// The four root fingerprints a config pins: SHA-256 of each root's
+/// SubjectPublicKeyInfo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Roots {
+    /// The issuer root.
+    pub issuer: [u8; 32],
+    /// The cluster CA.
+    pub cluster: [u8; 32],
+    /// The internal CA.
+    pub internal: [u8; 32],
+    /// The Raft CA.
+    pub raft: [u8; 32],
+}
+
+impl JoinConfig {
+    /// A config from its fields, held to every rule [`parse`] holds a
+    /// partition to. This is how the operator's provisioning tool, and the
+    /// tests, make one to [`encode`].
+    ///
+    /// # Errors
+    ///
+    /// The error [`parse`] would give for the encoded config: no address or
+    /// more than four, an address that is not usable or repeats, or a name
+    /// that is not lowercase LDH labels.
+    pub fn new(
+        token_id: [u8; 16],
+        token_secret: TokenSecret,
+        issuer_addresses: Vec<SocketAddr>,
+        issuer_name: String,
+        roots: Roots,
+    ) -> Result<Box<Self>, ConfigError> {
+        let candidate = Self {
+            token_id,
+            token_secret,
+            issuer_addresses,
+            issuer_name,
+            issuer_root: roots.issuer,
+            cluster_root: roots.cluster,
+            internal_root: roots.internal,
+            raft_root: roots.raft,
+        };
+        // One set of rules: encode without checks, then read it back.
+        let bytes = encode_unchecked(&candidate)?;
+        match parse(&bytes)? {
+            // The text form of an address drops an IPv6 flow label; refuse
+            // one rather than hand back a different address than was given.
+            Source::Config(config) => match candidate
+                .issuer_addresses
+                .iter()
+                .zip(config.issuer_addresses())
+                .position(|(given, read)| given != read)
+            {
+                Some(index) => Err(ConfigError::BadAddress(index)),
+                None => Ok(config),
+            },
+            // A config always has records, so it is never all zeros.
+            Source::Empty => Err(ConfigError::BadBodyLength(0)),
+        }
+    }
+
+    /// The four root fingerprints.
+    #[must_use]
+    pub fn roots(&self) -> Roots {
+        Roots {
+            issuer: self.issuer_root,
+            cluster: self.cluster_root,
+            internal: self.internal_root,
+            raft: self.raft_root,
+        }
+    }
+}
+
+/// The whole 1 MiB partition for a config, the one encoding [`parse`]
+/// accepts for it. The result holds the token secret and is zeroed when
+/// dropped.
+///
+/// # Errors
+///
+/// None for a config from [`parse`] or [`JoinConfig::new`], which both
+/// checked that it encodes; the error is kept rather than an empty partition
+/// that would read as "nothing written".
+pub fn encode(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
+    encode_unchecked(config)
+}
+
+fn encode_unchecked(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
+    let mut body = Zeroizing::new(Vec::with_capacity(1024));
+    let mut record = |tag: u16, content: &[u8]| -> Result<(), ConfigError> {
+        let length = u16::try_from(content.len()).map_err(|_| ConfigError::WrongLength {
+            tag,
+            length: content.len(),
+        })?;
+        body.extend_from_slice(&tag.to_be_bytes());
+        body.extend_from_slice(&length.to_be_bytes());
+        body.extend_from_slice(content);
+        Ok(())
+    };
+    record(TAG_TOKEN_ID, &config.token_id)?;
+    record(TAG_TOKEN_SECRET, config.token_secret.expose())?;
+    for address in &config.issuer_addresses {
+        record(TAG_ISSUER_ADDRESS, address.to_string().as_bytes())?;
+    }
+    record(TAG_ISSUER_NAME, config.issuer_name.as_bytes())?;
+    record(TAG_ISSUER_ROOT, &config.issuer_root)?;
+    record(TAG_CLUSTER_ROOT, &config.cluster_root)?;
+    record(TAG_INTERNAL_ROOT, &config.internal_root)?;
+    record(TAG_RAFT_ROOT, &config.raft_root)?;
+
+    let length = u32::try_from(body.len()).map_err(|_| ConfigError::BadBodyLength(u32::MAX))?;
+    if body.len() > MAX_BODY {
+        return Err(ConfigError::BadBodyLength(length));
+    }
+    let mut out = Zeroizing::new(Vec::with_capacity(PARTITION_SIZE));
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&VERSION.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(&body);
+    let digest = Sha256::digest(out.as_slice());
+    out.extend_from_slice(digest.as_slice());
+    out.resize(PARTITION_SIZE, 0);
+    Ok(out)
 }
 
 #[cfg(test)]

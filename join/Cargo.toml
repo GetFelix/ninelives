@@ -7,7 +7,7 @@ license = "MIT"
 description = "nl-join: a NineLives machine's first-boot join (docs/components/join.md)"
 publish = false
 
-# Only the config partition's reader so far (#5). The binary, the exchange
+# Only the config partition's reader and encoder so far (#5). The binary, the exchange
 # with the issuer and the writes come in later slices.
 [lib]
 path = "src/lib.rs"
@@ -16,7 +16,7 @@ path = "src/lib.rs"
 # The config's digest (join.md, "The config partition"). RustCrypto, no std needed.
 sha2 = { version = "0.11.3", default-features = false }
 # The token secret is zeroed once it is dropped (join.md, "The token").
-zeroize = { version = "1.9.2", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

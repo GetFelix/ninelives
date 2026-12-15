@@ -4,7 +4,7 @@
 ([#5](https://github.com/GetFelix/ninelives/issues/5)). The design is
 [docs/components/join.md](../docs/components/join.md).
 
-This is the first slice: the reader of the config partition. There is no
+So far it has the config partition's reader and its encoder. There is no
 binary yet; the exchange with the issuer, the key generation, the writes and
 the zeroing come in later slices.
 
@@ -27,6 +27,11 @@ Anything else is an error, and every error is permanent: the join never
 falls back to another source. Errors carry no config bytes, so they can be
 logged as they are.
 
+`config::encode` writes the one encoding `parse` accepts for a config, as
+the operator's provisioning tool will, and `JoinConfig::new` holds a config
+built from its fields to the same rules by encoding it and reading it back.
+Encoded bytes hold the secret and are zeroed when dropped.
+
 The token secret is held in a type that is not `Clone`, prints as
 `TokenSecret(..)` and is zeroed when dropped. The caller zeroes its own copy
 of the partition's bytes once `parse` returns.
@@ -44,4 +49,5 @@ cargo deny --locked check
 
 and from the repository root, `python3 scripts/check_unsafe.py join`. The
 tests include random damage to a good config, which must be refused, never
-misread.
+misread; every single-byte change to a config, which must be refused; and
+random configs, which must read back as written and encode the same again.

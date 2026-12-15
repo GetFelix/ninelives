@@ -548,6 +548,10 @@ Decided, for the join's side of these messages:
 - Issued is saved as `join/pending/issued` only after it passes every
   step 8 check. A message has one encoding, so the file is the frame the
   issuer sent.
+- The issuer root the connection was pinned to is saved as
+  `join/pending/issuer-root` just before. Issued carries the other three
+  roots but not this one, and step 9 installs all four (J5) on a run that
+  may resume after the config is zeroed and without asking the issuer again.
 
 **Message layout.** Decided: the first record of every frame, tag 1, is
 one byte naming the message; the others are that message's fields, each at
@@ -834,6 +838,7 @@ All under `$DATA`, through directories the init made
 |---|---|---|---|
 | `join/pending/` | 0700, `nl-join` | The join's own crash-recovery state | Created first, removed last |
 | `join/pending/keys` | 0600 | The private keys | Before the Proof is sent; removed once the keys are installed |
+| `join/pending/issuer-root` | 0600 | The issuer root the connection was pinned to, DER. Issued does not carry it, and step 9 installs it | Right after the checks pass, before `issued` |
 | `join/pending/issued` | 0600 | The issuer's Issued answer, verbatim | Right after the checks pass |
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |
 | `credentials/<service>/*.key`, `*.pem` | 0640, group service (setgid directory) | As in the table above | After `issued` is saved |
@@ -862,7 +867,9 @@ place, and its directory `fsync`ed. Before `role`, the join calls `syncfs` on
 7. If `join/pending/keys` exists and covers exactly the kinds asked for,
    load it; if it exists and does not, permanent failure; otherwise generate
    the keys and save them. Then send the Proof.
-8. Check the answer and save it as `join/pending/issued`.
+8. Check the answer, save the pinned issuer root as
+   `join/pending/issuer-root`, then save the answer as
+   `join/pending/issued`.
 9. Write every credential file, the four root files in `trust/`, and `env`.
    Keys come from `join/pending/keys`; if that is already gone, each
    installed key must match its certificate, or the run fails permanently.

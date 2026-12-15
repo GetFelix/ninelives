@@ -22,6 +22,10 @@ pub const FAILED: &str = "join/failed";
 pub const PENDING: &str = "join/pending";
 /// `join/pending/keys`: the private keys, until they are installed.
 pub const KEYS: &str = "join/pending/keys";
+/// `join/pending/issuer-root`: the issuer root the connection was pinned
+/// to, DER. The answer does not carry it, and step 9 installs it as
+/// `trust/issuer.pem`, so it is saved before `issued`.
+pub const ISSUER_ROOT: &str = "join/pending/issuer-root";
 /// `join/pending/issued`: the issuer's answer, verbatim.
 pub const ISSUED: &str = "join/pending/issued";
 /// `join/env`: `NAME=value` lines from the answer.

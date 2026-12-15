@@ -119,7 +119,8 @@ and one for each way a fake or broken one could present itself.
 the issuer's checks: Hello and its time, the Join with the token, the
 Challenge and its time, the keys for the kinds it names (only a role's
 kinds), the Proof, then the answer. Issued must pass every step 8 check and
-is saved as `join/pending/issued` before it returns. AwaitingApproval, only
+is saved as `join/pending/issued` before it returns, just after the pinned
+issuer root, which step 9 installs and the answer does not carry. AwaitingApproval, only
 for a core join, returns the join's own fingerprint for the console, after
 checking the issuer's against it. Refused(`retry`) returns its delay; the
 other refusals and any message out of turn are permanent. The tests script

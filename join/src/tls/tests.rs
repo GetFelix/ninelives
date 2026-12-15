@@ -190,6 +190,7 @@ fn a_good_issuer_is_reached_and_the_exporter_matches() {
     let (result, server) = attempt(&issuer, issuer.chain(), issuer.leaf.pkcs8());
     let mut session = result.unwrap();
     let exporter = session.exporter().unwrap();
+    assert_eq!(session.issuer_root().unwrap(), issuer.root_der);
     assert_eq!(bytes(&session.receive().unwrap()), bytes(&hello()));
     let reply = Message::AwaitingApproval {
         fingerprint: [7; 32],

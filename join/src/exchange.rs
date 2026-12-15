@@ -5,8 +5,10 @@
 //! Hello, then Join, then the Challenge; the keys for the kinds it asks for
 //! (step 7); the Proof; then the answer. An Issued answer must pass every
 //! check in [`crate::answer`] and is saved, verbatim, as
-//! `join/pending/issued` before this returns: that is the point after which
-//! a crash resumes at step 9 without the issuer. AwaitingApproval and
+//! `join/pending/issued` before this returns, after the issuer root the
+//! connection was pinned to (`join/pending/issuer-root`, which the answer
+//! does not carry): that is the point after which a crash resumes at step 9
+//! without the issuer. AwaitingApproval and
 //! Refused(`retry`) end the run for a retry; the other refusals, and every
 //! message out of turn, end it for good.
 
@@ -16,7 +18,7 @@ use crate::answer::{self, Expected, kinds_for};
 use crate::clock;
 use crate::config::{JoinConfig, TokenSecret};
 use crate::keys::{self, KeySet};
-use crate::state::{Data, ISSUED, MODE_PENDING, Reason, Role, Stop, classify};
+use crate::state::{Data, ISSUED, ISSUER_ROOT, MODE_PENDING, Reason, Role, Stop, classify};
 use crate::tls::{EXPORTER_LEN, Session};
 use crate::wire::{Kind, Message, ProofEntry, Refusal};
 
@@ -28,6 +30,13 @@ pub trait Channel {
     ///
     /// As the connection's.
     fn exporter(&self) -> Result<[u8; EXPORTER_LEN], Stop>;
+
+    /// The issuer root the connection was checked against, DER.
+    ///
+    /// # Errors
+    ///
+    /// As the connection's.
+    fn issuer_root(&self) -> Result<Vec<u8>, Stop>;
 
     /// Sends one message.
     ///
@@ -47,6 +56,10 @@ pub trait Channel {
 impl<S: std::io::Read + std::io::Write> Channel for Session<S> {
     fn exporter(&self) -> Result<[u8; EXPORTER_LEN], Stop> {
         Session::exporter(self)
+    }
+
+    fn issuer_root(&self) -> Result<Vec<u8>, Stop> {
+        Session::issuer_root(self)
     }
 
     fn send(&mut self, message: &Message) -> Result<(), Stop> {
@@ -155,8 +168,13 @@ pub fn exchange(
                     now: (local.now)(),
                 },
             )?;
-            // Step 8: saved verbatim. A message has one encoding, so this is
-            // the frame the issuer sent.
+            // Step 8. The root first: a run that finds `issued` must find it
+            // too, since step 9 installs it and the issuer is not asked again.
+            let root = channel.issuer_root()?;
+            data.write(ISSUER_ROOT, &root, MODE_PENDING)
+                .map_err(|e| classify(&e))?;
+            // Saved verbatim. A message has one encoding, so this is the
+            // frame the issuer sent.
             let frame = Message::Issued(issued).encode().map_err(|_| protocol())?;
             data.write(ISSUED, &frame, MODE_PENDING)
                 .map_err(|e| classify(&e))?;

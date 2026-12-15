@@ -16,7 +16,7 @@ use super::*;
 use crate::answer::{Ca, ca_for, ekus_for};
 use crate::config::Roots;
 use crate::keys::SPKI_PREFIX;
-use crate::state::KEYS;
+use crate::state::{ISSUER_ROOT, KEYS};
 use crate::testcert::{self, NOW, Signer, Spec};
 use crate::wire::{Issued, IssuedCert};
 
@@ -24,6 +24,7 @@ const TOKEN_ID: [u8; 16] = [3; 16];
 const SECRET: [u8; 32] = [4; 32];
 const EXPORTER: [u8; EXPORTER_LEN] = [5; EXPORTER_LEN];
 const NONCE: [u8; 32] = [6; 32];
+const ISSUER_ROOT_DER: &[u8] = b"the issuer root";
 const JOIN_ENV: &[&str] = &["FELIXD_NODE_ID", "FELIX_BROKERS"];
 
 /// `$DATA` in memory.
@@ -203,6 +204,10 @@ impl Channel for Issuer {
         Ok(EXPORTER)
     }
 
+    fn issuer_root(&self) -> Result<Vec<u8>, Stop> {
+        Ok(ISSUER_ROOT_DER.to_vec())
+    }
+
     fn send(&mut self, message: &Message) -> Result<(), Stop> {
         if let Message::Proof { entries } = message {
             self.proof.clone_from(entries);
@@ -297,8 +302,10 @@ fn a_worker_join_ends_with_the_answer_saved() {
             .unwrap();
     }
 
-    // The answer is saved as the issuer sent it; the keys stay for step 9.
+    // The answer is saved as the issuer sent it, with the root the
+    // connection was pinned to; the keys stay for step 9.
     assert_eq!(disk.file(ISSUED), Some(issuer.given.clone()));
+    assert_eq!(disk.file(ISSUER_ROOT), Some(ISSUER_ROOT_DER.to_vec()));
     let keys = KeySet::decode(&disk.file(KEYS).unwrap()).unwrap();
     assert_eq!(keys.keys()[0].spki(), issuer.proof[0].spki);
 }
@@ -540,6 +547,7 @@ fn an_answer_that_fails_its_checks_is_not_saved() {
         Err(Stop::Permanent(Reason::Values))
     );
     assert_eq!(disk.file(ISSUED), None);
+    assert_eq!(disk.file(ISSUER_ROOT), None);
 
     // Roots the config does not pin.
     let disk = Disk::default();

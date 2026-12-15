@@ -258,11 +258,12 @@ class Checks(unittest.TestCase):
             if argv[1] == "probe":
                 seen.append(tuple(argv[1:]))
                 return Ran(2, "", "init: runs only as PID 1\n")
-            seen.append((pathlib.Path(argv[0]).read_bytes(), argv[1], pathlib.Path(argv[2]).read_bytes()))
+            seen.append((pathlib.Path(argv[0]).read_bytes(), argv[1], *(pathlib.Path(a).read_bytes() for a in argv[2:])))
             return Ran(0, "init check: ok\n", "")
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(ci.check_init_config(image, pathlib.Path(d), run), [])
-        self.assertEqual(seen, [(b"the image's init", "check", b"[machine]\n"), ("probe", "exit", "0")])
+        self.assertEqual(seen, [(b"the image's init", "check", b"[machine]\n", PASSWD.encode(), GROUP.encode()),
+                                ("probe", "exit", "0")])
 
     def test_only_the_test_images_init_has_the_probe(self):
         image = with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"x"),
@@ -290,10 +291,15 @@ class Checks(unittest.TestCase):
         self.assertIn("exit 1", out[0])
         self.assertIn("services[0].uid: not in users", out[0])
 
-    def test_init_check_needs_both_files_in_the_root(self):
+    def test_init_check_needs_its_files_in_the_root(self):
         with tempfile.TemporaryDirectory() as d:
             out = ci.check_init_config(clean(), pathlib.Path(d), lambda *a, **k: self.fail("ran"))
         self.assertEqual(len(out), 2)
+        image = with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"x"),
+                      ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"x"), drop=["/etc/group"])
+        with tempfile.TemporaryDirectory() as d:
+            out = ci.check_init_config(image, pathlib.Path(d), lambda *a, **k: self.fail("ran"))
+        self.assertEqual(out, [f"init check: {ci.GROUP} is not a file in the sealed root"])
         image = with_(clean(), ci.Entry(ci.INIT, "symlink", 0o777, link="/tmp/x"),
                       ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"x"))
         with tempfile.TemporaryDirectory() as d:

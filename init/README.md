@@ -276,9 +276,20 @@ What it checks, beyond the shape (unknown keys at every level, types, a
   has `metadata = true`, and only with `machine.metadata` addresses, which
   are unicast ([firewall.md](../docs/components/firewall.md#the-config)).
 
-Not yet: comparing the uids and gids with `images/users.toml`
-([image.md](../docs/components/image.md), "Checks"), and the image job
-running the check, which waits for the image to ship an `init.toml`.
+With the image's `/etc/passwd` and `/etc/group` after the config, `init
+check <init.toml> <passwd> <group>` also compares the config with them
+(`accounts.rs`), as the image build does on the sealed root
+([image.md](../docs/components/image.md), "Checks"):
+
+- `root` is 0:0, `init` is `init_uid`:`init_gid`, and the groups `root`,
+  `init`, `nl-stop` (901) and `nl-inspect` (902) have those numbers.
+- Each service runs as the user named for it (a renewal helper as its
+  service's) with the config's uid and gid, and its gid is the group named
+  for it, or `nl-stop` or `nl-inspect`.
+- No other user or group is in either file.
+- Each line is in the form the build writes: seven fields in `passwd`,
+  four in `group` with no members, plain names, decimal numbers, no name or
+  number twice.
 
 ## `init firewall`
 

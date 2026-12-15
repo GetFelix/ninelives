@@ -330,6 +330,8 @@ def check_modules(entries):
 
 INIT = "/usr/lib/ninelives/init"
 INIT_CONFIG = "/usr/lib/ninelives/init.toml"
+PASSWD = "/etc/passwd"
+GROUP = "/etc/group"
 
 
 def check_init_config(entries, work: pathlib.Path, run=subprocess.run, variant: str = "production"):
@@ -337,20 +339,26 @@ def check_init_config(entries, work: pathlib.Path, run=subprocess.run, variant: 
     `init check` on the image's own init.toml, both read from the sealed
     root, so the config that boots is the one checked by the binary that
     reads it. Run as anything but PID 1 the binary only parses the file.
+    The root's /etc/passwd and /etc/group go with it, so the init compares
+    every service's uid and gid with the accounts the image names, and
+    refuses an account no service runs as (image.md, "Only allowed users
+    and groups").
 
     Then `init probe exit 0`: only the test image's init has the probe
     (init/src/probe.rs), so it must exit 0 in the test image and give the
     usage line, exit 2, in any other."""
     by_path = {e.path: e for e in entries}
-    missing = [p for p in (INIT, INIT_CONFIG) if p not in by_path or by_path[p].kind != "file"]
+    missing = [p for p in (INIT, INIT_CONFIG, PASSWD, GROUP) if p not in by_path or by_path[p].kind != "file"]
     if missing:
         return [f"init check: {p} is not a file in the sealed root" for p in missing]
-    binary, config = work / "init", work / "init.toml"
+    binary, config, passwd, group = work / "init", work / "init.toml", work / "passwd", work / "group"
     binary.write_bytes(by_path[INIT].content())
     binary.chmod(0o500)
     config.write_bytes(by_path[INIT_CONFIG].content())
+    passwd.write_bytes(by_path[PASSWD].content())
+    group.write_bytes(by_path[GROUP].content())
     try:
-        r = run([str(binary), "check", str(config)], capture_output=True, text=True, timeout=60)
+        r = run([str(binary), "check", str(config), str(passwd), str(group)], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         return [f"init check: the image's init did not run: {e}"]
     if r.returncode != 0:

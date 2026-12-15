@@ -278,6 +278,26 @@ What each part is for:
 CI runs `init check` (the same binary, not as PID 1) against every image's
 config, so a malformed config fails the build rather than a boot.
 
+The image build also hands it the sealed root's `/etc/passwd` and
+`/etc/group` (`init check <init.toml> <passwd> <group>`), and it compares
+the config with them ([image.md](image.md#checks), "Only allowed users and
+groups"). `root` is 0:0 and `init` is `init_uid`:`init_gid`; the groups
+`root`, `init`, `nl-stop` (901) and `nl-inspect` (902) have those numbers.
+Each service runs as the user named for it, a renewal helper as its
+service's, with the config's uid and gid, and its gid is the group named for
+it or one of the two fixed groups. An account that no service runs as is
+refused, so the image names exactly the users its config needs. The files
+must be in the form the build writes: seven fields in `passwd`, four in
+`group` with no members (the init sets no supplementary groups), plain
+names, decimal numbers, and no name or number twice.
+
+Decided: the comparison reads the sealed root's files, not
+`images/users.toml`, because the image checks run on what boots, and the
+build's own check already holds those files to `users.toml` byte for byte.
+A user named for its service makes `ps` and the records name the same
+thing; the renewal helper shares its service's uid (it writes that
+service's credentials), so it shares the account too.
+
 Beyond the rules above, `init check` holds the config to these limits: at
 most 64 KiB; phases 0 to 9; every `once` service has a `run_timeout_s` and
 no long-running one does; at most one `first_boot` service, which runs on
@@ -2087,6 +2107,7 @@ not contain. Fault tests run on the schedule in
 | `$DATA/join/env` planted with `LD_PRELOAD`, `GLIBC_TUNABLES`, a symlink, a FIFO, an oversized file and binary bytes; with the FIFO the main loop keeps running (watchdog petted, stop requests handled) | qemu | I12, I14, hostile inputs |
 | `init check` rejects overlapping `env` and `join_env`, `LD_*`, and uid 0 or a shared uid | unit | I12 |
 | `init check` rejects a join `exec` whose `--data` is not `data_mount`, or whose `--join-env` misses, adds, repeats or reorders a name any service lists in `join_env` | unit | I12 |
+| `init check` with the image's `passwd` and `group` rejects a service without its user or with other numbers, a gid that is another group's, an account no service runs as, a group with members, and lines in any other form; every image's own files pass | unit | S6, S24 |
 | A symlink planted inside a state directory pointing at `/run/ninelives`; nothing outside changes | qemu | hostile inputs |
 | Known test credentials planted; console, records, output and `/run` searched | qemu | I13, S8 |
 | A service writes 1 GB to stdout while the console is throttled; `state.json` reports the longest iteration under 100 ms, and sinks returning `EAGAIN` never block the fake loop | qemu, unit | I14 |

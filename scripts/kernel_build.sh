@@ -2,15 +2,32 @@
 # Resolve the kernel config and build the kernel for one architecture
 # (docs/components/kernel.md). Runs on Linux in CI, never on a Mac.
 #
-#   kernel_build.sh resolve <x86_64|aarch64> <workdir>   verify the tarball, unpack, resolve .config
+#   kernel_build.sh resolve <x86_64|aarch64> <workdir> [--source DIR] [--offline]
+#                                                        verify the tarball, unpack, resolve .config
 #   kernel_build.sh build   <x86_64|aarch64> <workdir>   build the kernel image from that .config
 #
-# The tree lands in <workdir>/src, the build output in <workdir>/out.
+# The tree lands in <workdir>/src, the build output in <workdir>/out. The
+# tarball and its signature are fetched into <workdir>/download, which is what
+# CI keeps as the kernel-source artifact (#102). --source DIR seeds the
+# download directory from such a kept source and --offline forbids any
+# download; either way fetch_kernel.py checks the files against the pin and the
+# signature exactly as it checks a download.
 set -euo pipefail
 
 cmd=${1:?command}
 arch=${2:?arch}
 work=$(realpath -m "${3:?workdir}")
+shift 3
+fetch_args=()
+while (($#)); do
+  case $1 in
+    --source) [[ $cmd == resolve && -n ${2:-} ]] || { echo "--source DIR is for resolve" >&2; exit 2; }
+      fetch_args+=(--source "$(realpath -e "$2")"); shift 2 ;;
+    --offline) [[ $cmd == resolve ]] || { echo "--offline is for resolve" >&2; exit 2; }
+      fetch_args+=(--offline); shift ;;
+    *) echo "unknown argument $1" >&2; exit 2 ;;
+  esac
+done
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 target=qemu
 
@@ -65,7 +82,7 @@ out=$work/out
 case $cmd in
   resolve)
     # fetch_kernel.py checks the hash, then the signature, before anything is unpacked.
-    tarball=$(python3 -I "$repo/scripts/fetch_kernel.py" --out "$work/download")
+    tarball=$(python3 -I "$repo/scripts/fetch_kernel.py" --out "$work/download" "${fetch_args[@]}")
     rm -rf "$work/src" "$out"
     mkdir -p "$work/src" "$out"
     tar -xJf "$tarball" -C "$work/src" --no-same-owner

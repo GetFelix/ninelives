@@ -54,7 +54,7 @@ fn partition(body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn encode(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
+fn encode_records(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
     partition(&body(records))
 }
 
@@ -82,12 +82,12 @@ fn reseal(bytes: &mut [u8]) {
 fn with(tag_index: usize, content: &[u8]) -> Vec<u8> {
     let mut r = records();
     r[tag_index].1 = content.to_vec();
-    encode(&r)
+    encode_records(&r)
 }
 
 #[test]
 fn reads_a_good_config() {
-    let c = config(&encode(&records()));
+    let c = config(&encode_records(&records()));
     assert_eq!(c.token_id(), &[0x11; 16]);
     assert_eq!(c.token_secret().expose(), &[0x22; 32]);
     assert_eq!(
@@ -106,7 +106,7 @@ fn reads_a_good_config() {
 
 #[test]
 fn debug_never_shows_the_secret() {
-    let shown = format!("{:?}", config(&encode(&records())));
+    let shown = format!("{:?}", config(&encode_records(&records())));
     assert!(shown.contains("TokenSecret(..)"), "{shown}");
     assert!(!shown.contains("2222"), "{shown}");
     assert!(!shown.contains("34, 34"), "{shown}");
@@ -123,7 +123,7 @@ fn all_zeros_is_empty() {
 
 #[test]
 fn size_must_be_exactly_one_mebibyte() {
-    let good = encode(&records());
+    let good = encode_records(&records());
     assert_eq!(
         error(&good[..PARTITION_SIZE - 1]),
         ConfigError::WrongSize(PARTITION_SIZE - 1)
@@ -138,7 +138,7 @@ fn size_must_be_exactly_one_mebibyte() {
 
 #[test]
 fn header_fields_are_strict() {
-    let good = encode(&records());
+    let good = encode_records(&records());
 
     let mut b = good.clone();
     b[7] = b'2';
@@ -165,7 +165,7 @@ fn header_fields_are_strict() {
 
 #[test]
 fn body_length_is_bounded() {
-    let mut b = encode(&records());
+    let mut b = encode_records(&records());
     b[12..16].copy_from_slice(&0u32.to_be_bytes());
     assert_eq!(error(&b), ConfigError::BadBodyLength(0));
     b[12..16].copy_from_slice(&4097u32.to_be_bytes());
@@ -180,13 +180,13 @@ fn longest_name_parses() {
     let label = "a".repeat(63);
     r[4].1 = format!("{label}.{label}.{label}.{}", "b".repeat(61)).into_bytes();
     assert_eq!(r[4].1.len(), 253);
-    let c = config(&encode(&r));
+    let c = config(&encode_records(&r));
     assert_eq!(c.issuer_name().len(), 253);
 }
 
 #[test]
 fn digest_covers_header_and_body() {
-    let good = encode(&records());
+    let good = encode_records(&records());
     let n = body(&records()).len();
     // Any one byte flipped in 0..16+n, or in the digest itself.
     for i in (0..16 + n + 32).step_by(7) {
@@ -205,7 +205,7 @@ fn digest_covers_header_and_body() {
 
 #[test]
 fn padding_must_be_zero() {
-    let good = encode(&records());
+    let good = encode_records(&records());
     let n = body(&records()).len();
     for i in [48 + n, 48 + n + 1, PARTITION_SIZE / 2, PARTITION_SIZE - 1] {
         let mut b = good.clone();
@@ -218,10 +218,10 @@ fn padding_must_be_zero() {
 fn a_shorter_config_over_a_longer_one_is_refused() {
     // The leftover tail of an older, longer config is padding that is not
     // zero: the second token it may hold is never read.
-    let mut old = encode(&records());
+    let mut old = encode_records(&records());
     let mut r = records();
     r.remove(3);
-    let new = encode(&r);
+    let new = encode_records(&r);
     let new_end = 48 + body(&r).len();
     old[..new_end].copy_from_slice(&new[..new_end]);
     assert_eq!(error(&old), ConfigError::PaddingNotZero);
@@ -247,30 +247,30 @@ fn unknown_tags_are_refused() {
         let mut r = records();
         r.push((tag, vec![0; 4]));
         assert_eq!(
-            error(&encode(&r)),
+            error(&encode_records(&r)),
             ConfigError::UnknownTag(tag),
             "tag {tag}"
         );
     }
     let mut r = records();
     r.insert(0, (0, Vec::new()));
-    assert_eq!(error(&encode(&r)), ConfigError::UnknownTag(0));
+    assert_eq!(error(&encode_records(&r)), ConfigError::UnknownTag(0));
 }
 
 #[test]
 fn tags_must_increase() {
     let mut r = records();
     r.swap(0, 1);
-    assert_eq!(error(&encode(&r)), ConfigError::OutOfOrder(1));
+    assert_eq!(error(&encode_records(&r)), ConfigError::OutOfOrder(1));
     let mut r = records();
     let last = r.pop().unwrap();
     r.insert(5, last);
-    assert_eq!(error(&encode(&r)), ConfigError::OutOfOrder(5));
+    assert_eq!(error(&encode_records(&r)), ConfigError::OutOfOrder(5));
     // An address after the name, though another came before it.
     let mut r = records();
     let address = r.remove(3);
     r.insert(4, address);
-    assert_eq!(error(&encode(&r)), ConfigError::OutOfOrder(3));
+    assert_eq!(error(&encode_records(&r)), ConfigError::OutOfOrder(3));
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn only_the_address_repeats() {
         let again = r[position].clone();
         r.insert(position + 1, again);
         assert_eq!(
-            error(&encode(&r)),
+            error(&encode_records(&r)),
             ConfigError::Duplicate(tag),
             "tag index {index}"
         );
@@ -295,7 +295,11 @@ fn only_the_address_repeats() {
 fn every_tag_is_required() {
     for &tag in &ALL_TAGS {
         let r: Vec<_> = records().into_iter().filter(|(t, _)| *t != tag).collect();
-        assert_eq!(error(&encode(&r)), ConfigError::Missing(tag), "tag {tag}");
+        assert_eq!(
+            error(&encode_records(&r)),
+            ConfigError::Missing(tag),
+            "tag {tag}"
+        );
     }
 }
 
@@ -324,22 +328,22 @@ fn fixed_lengths_are_exact() {
 fn one_to_four_addresses() {
     let mut r = records();
     r.remove(3);
-    assert_eq!(config(&encode(&r)).issuer_addresses().len(), 1);
+    assert_eq!(config(&encode_records(&r)).issuer_addresses().len(), 1);
 
     let mut r = records();
     r.insert(4, (3, b"192.0.2.11:7443".to_vec()));
     r.insert(5, (3, b"192.0.2.12:7443".to_vec()));
-    assert_eq!(config(&encode(&r)).issuer_addresses().len(), 4);
+    assert_eq!(config(&encode_records(&r)).issuer_addresses().len(), 4);
 
     r.insert(6, (3, b"192.0.2.13:7443".to_vec()));
-    assert_eq!(error(&encode(&r)), ConfigError::TooManyAddresses);
+    assert_eq!(error(&encode_records(&r)), ConfigError::TooManyAddresses);
 }
 
 #[test]
 fn duplicate_addresses_are_refused() {
     let mut r = records();
     r.insert(3, (3, b"192.0.2.10:7443".to_vec()));
-    assert_eq!(error(&encode(&r)), ConfigError::DuplicateAddress(1));
+    assert_eq!(error(&encode_records(&r)), ConfigError::DuplicateAddress(1));
 }
 
 #[test]
@@ -477,7 +481,7 @@ fn names_are_lowercase_ldh() {
 /// that differs from the original: either the original, or an error.
 #[test]
 fn damage_is_refused_not_misread() {
-    let good = encode(&records());
+    let good = encode_records(&records());
     let n = body(&records()).len();
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut next = || {
@@ -522,4 +526,208 @@ fn a_dropped_secret_is_zeroed() {
 fn errors_name_no_config_bytes() {
     let shown = ConfigError::WrongLength { tag: 2, length: 31 }.to_string();
     assert_eq!(shown, "record tag 2 has length 31");
+}
+
+/// A small deterministic generator, so a failure names its seed.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn bytes<const N: usize>(&mut self) -> [u8; N] {
+        let mut out = [0; N];
+        for b in &mut out {
+            *b = self.next().to_le_bytes()[0];
+        }
+        out
+    }
+
+    fn address(&mut self) -> SocketAddr {
+        let port = u16::try_from(1 + self.below(65535)).unwrap();
+        if self.below(2) == 0 {
+            // 1.0.0.0 to 223.255.255.255, below multicast, never unspecified.
+            let first = u8::try_from(1 + self.below(223)).unwrap();
+            let [_, b, c, d] = self.bytes::<4>();
+            SocketAddr::from((Ipv4Addr::new(first, b, c, d), port))
+        } else {
+            let mut segments = [0u16; 8];
+            segments[0] = 0x2001;
+            for s in &mut segments[1..] {
+                // Mostly zeros, so RFC 5952's compression is exercised.
+                *s = if self.below(3) == 0 {
+                    0
+                } else {
+                    u16::try_from(self.below(65536)).unwrap()
+                };
+            }
+            SocketAddr::from((Ipv6Addr::from(segments), port))
+        }
+    }
+
+    fn name(&mut self) -> String {
+        const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789-";
+        let labels = 1 + self.below(4);
+        let mut parts = Vec::new();
+        for _ in 0..labels {
+            let length = usize::try_from(1 + self.below(20)).unwrap();
+            let mut label: Vec<u8> = (0..length)
+                .map(|_| CHARS[usize::try_from(self.below(37)).unwrap()])
+                .collect();
+            // No hyphen at either end, and a letter last so no label is all digits.
+            label[0] = b'a' + u8::try_from(self.below(26)).unwrap();
+            *label.last_mut().unwrap() = b'z';
+            parts.push(String::from_utf8(label).unwrap());
+        }
+        parts.join(".")
+    }
+
+    fn config(&mut self) -> Box<JoinConfig> {
+        let count = 1 + self.below(4);
+        let mut addresses = Vec::new();
+        while addresses.len() < usize::try_from(count).unwrap() {
+            let a = self.address();
+            if !addresses.contains(&a) {
+                addresses.push(a);
+            }
+        }
+        let roots = Roots {
+            issuer: self.bytes(),
+            cluster: self.bytes(),
+            internal: self.bytes(),
+            raft: self.bytes(),
+        };
+        JoinConfig::new(
+            self.bytes(),
+            TokenSecret::new(self.bytes()),
+            addresses,
+            self.name(),
+            roots,
+        )
+        .unwrap()
+    }
+}
+
+fn same(a: &JoinConfig, b: &JoinConfig) -> bool {
+    a.token_id() == b.token_id()
+        && a.token_secret().expose() == b.token_secret().expose()
+        && a.issuer_addresses() == b.issuer_addresses()
+        && a.issuer_name() == b.issuer_name()
+        && a.roots() == b.roots()
+}
+
+#[test]
+fn encoding_matches_the_hand_written_layout() {
+    let c = config(&encode_records(&records()));
+    assert_eq!(
+        encode(&c).unwrap().as_slice(),
+        encode_records(&records()).as_slice()
+    );
+}
+
+#[test]
+fn the_encoding_round_trips() {
+    let mut rng = Rng(0x0123_4567_89ab_cdef);
+    for _ in 0..300 {
+        let c = rng.config();
+        let bytes = encode(&c).unwrap();
+        assert_eq!(bytes.len(), PARTITION_SIZE);
+        let back = config(&bytes);
+        assert!(same(&c, &back), "{c:?} read back as {back:?}");
+        // One encoding per config.
+        assert_eq!(encode(&back).unwrap().as_slice(), bytes.as_slice());
+    }
+}
+
+#[test]
+fn every_single_byte_change_is_refused() {
+    let mut rng = Rng(0xfeed_f00d_dead_beef);
+    let c = rng.config();
+    let good = encode(&c).unwrap();
+    let end = 48 + usize::try_from(u32::from_be_bytes(good[12..16].try_into().unwrap())).unwrap();
+    for i in 0..end {
+        for change in [0x01u8, 0x80, 0xff] {
+            let mut b = good.to_vec();
+            b[i] ^= change;
+            assert!(parse(&b).is_err(), "byte {i} ^ {change:#04x} was accepted");
+        }
+    }
+}
+
+#[test]
+fn new_holds_the_parser_rules() {
+    let roots = || Roots {
+        issuer: [5; 32],
+        cluster: [6; 32],
+        internal: [7; 32],
+        raft: [8; 32],
+    };
+    let address: SocketAddr = "192.0.2.10:7443".parse().unwrap();
+    let make = |addresses: Vec<SocketAddr>, name: &str| {
+        JoinConfig::new(
+            [1; 16],
+            TokenSecret::new([2; 32]),
+            addresses,
+            name.to_owned(),
+            roots(),
+        )
+    };
+    assert!(make(vec![address], "issuer.example").is_ok());
+    assert_eq!(
+        make(Vec::new(), "issuer.example").unwrap_err(),
+        ConfigError::Missing(3)
+    );
+    assert_eq!(
+        make(vec![address; 2], "issuer.example").unwrap_err(),
+        ConfigError::DuplicateAddress(1)
+    );
+    let five: Vec<SocketAddr> = (1..=5)
+        .map(|p| SocketAddr::from(([192, 0, 2, 10], p)))
+        .collect();
+    assert_eq!(
+        make(five, "issuer.example").unwrap_err(),
+        ConfigError::TooManyAddresses
+    );
+    assert_eq!(
+        make(vec!["0.0.0.0:443".parse().unwrap()], "i.example").unwrap_err(),
+        ConfigError::BadAddress(0)
+    );
+    assert_eq!(
+        make(vec!["192.0.2.1:0".parse().unwrap()], "i.example").unwrap_err(),
+        ConfigError::BadAddress(0)
+    );
+    let zoned = SocketAddr::V6(SocketAddrV6::new("fe80::1".parse().unwrap(), 443, 0, 2));
+    assert_eq!(
+        make(vec![zoned], "i.example").unwrap_err(),
+        ConfigError::BadAddress(0)
+    );
+    let flow = SocketAddr::V6(SocketAddrV6::new("2001:db8::1".parse().unwrap(), 443, 7, 0));
+    assert_eq!(
+        make(vec![flow], "i.example").unwrap_err(),
+        ConfigError::BadAddress(0)
+    );
+    assert_eq!(
+        make(vec![address], "Issuer.example").unwrap_err(),
+        ConfigError::BadName
+    );
+    assert_eq!(
+        make(vec![address], "").unwrap_err(),
+        ConfigError::WrongLength { tag: 4, length: 0 }
+    );
+    let long = "a".repeat(70_000);
+    assert_eq!(
+        make(vec![address], &long).unwrap_err(),
+        ConfigError::WrongLength {
+            tag: 4,
+            length: 70_000
+        }
+    );
 }

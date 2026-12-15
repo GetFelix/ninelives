@@ -6,10 +6,10 @@
 
 So far it has the config partition's reader and encoder, reading and zeroing
 the partition through fd 3, the clock rules, and the run's files under
-`$DATA` with the steps before and after the exchange, and the exchange's
-frames and first messages. There is no binary yet; the connection to the
-issuer, Proof and Issued, the key generation and the credential writes come
-in later slices.
+`$DATA` with the steps before and after the exchange, the exchange's frames
+and every message, the machine's keys, and step 8's checks on the issuer's
+answer. There is no binary yet; the TLS connection to the issuer and the
+credential writes come in later slices.
 
 ## What it does
 
@@ -61,7 +61,7 @@ reader and the messages both use it, so there is one parser for both.
 `wire::read_frame` reads one frame: a 4-byte length of 1 to 64 KiB, then
 exactly that many bytes, never past it, with short reads and `EINTR`
 carried on. `wire::Message` encodes and decodes Hello, Join, Challenge,
-Proof, AwaitingApproval and Refused, in the layout join.md's "Message layout"
+Proof, Issued, AwaitingApproval and Refused, in the layout join.md's "Message layout"
 gives. Every message has one spelling: a frame that decodes must encode back
 to the same bytes, which the tests check against every single-byte change
 and truncation of each message, and random bodies. A Join's frame holds the
@@ -80,6 +80,22 @@ output, the nonce, the token id, the kind and the public key, each of a
 fixed length. `KeySet::fingerprint` is what AwaitingApproval carries and the
 console shows. Private keys are zeroed when dropped and never appear in
 `Debug` output.
+
+## Checking the issuer's answer
+
+`answer::check` is step 8, before anything is written, held to every point
+of join.md's "What the join checks in the answer". Any failure stops the
+join for good, with its own line: the issuer's clock, the node id, role or
+env values, the roots, or the certificates. The roots must match the
+config's pins and be self-signed P-256 CAs valid now. Each leaf must hold
+the key the join made for its kind, carry exactly that kind's EKUs, live at
+most 24 hours and 5 minutes, and chain through exactly one intermediate to
+the root 0008 names for its kind. The chain is checked with
+`rustls-webpki`, the verifier `rustls` uses, on `ring` and ECDSA P-256 with
+SHA-256 only. `der` is the small, strict reader that pulls out the fields
+webpki leaves to the caller: the public key, the EKUs, the validity and
+whether a certificate is a CA. The tests build their certificates by hand
+(`testcert`) and try one bad answer for each check.
 
 ## Its files and the order of a run
 

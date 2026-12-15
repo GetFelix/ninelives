@@ -1,0 +1,272 @@
+//! Step 8: the checks on the issuer's Issued answer before anything is
+//! written (join.md, "What the join checks in the answer"). Every failure is
+//! permanent: an issuer that answers wrongly is not retried.
+//!
+//! - The issuer's time is within a minute of the local clock.
+//! - The node id, role and env values are well formed, the role is one the
+//!   image knows and needs exactly the kinds that were proven, every env
+//!   name is one the image's `join_env` lists, and `FELIXD_NODE_ID` is the
+//!   node id.
+//! - Each root's SubjectPublicKeyInfo hashes to the fingerprint the config
+//!   pins, and the root is a P-256 CA that signed itself and is valid now.
+//! - Each leaf holds the public key the join made for its kind, has exactly
+//!   that kind's extended key usages, lives at most 24 hours and 5 minutes,
+//!   and chains, valid now, through its intermediate to the root that kind
+//!   needs. rustls-webpki checks the chain, with ECDSA P-256 and SHA-256 as
+//!   the only signature algorithm, since every CA key is P-256 (0008).
+
+use std::time::Duration;
+
+use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
+use rustls_pki_types::{CertificateDer, SignatureVerificationAlgorithm, UnixTime};
+use sha2::{Digest, Sha256};
+use webpki::{EndEntityCert, KeyUsage, VerifiedPath};
+
+use crate::clock;
+use crate::config::Roots;
+use crate::der::{self, Cert, ECDSA_WITH_SHA256, EKU_CLIENT, EKU_SERVER};
+use crate::keys::{KeySet, SPKI_LEN, SPKI_PREFIX};
+use crate::state::{Reason, Role, Stop};
+use crate::wire::{self, Issued, Kind};
+
+/// The longest a machine certificate may live: 24 hours, and the issuer's
+/// 5 minutes of back-dating (0008).
+pub const MAX_LEAF_LIFETIME: u64 = 24 * 3600 + 5 * 60;
+/// The most `join/env` may hold, as the init reads it.
+pub const ENV_FILE_MAX: usize = 4096;
+/// The env name that must equal the node id.
+pub const NODE_ID_ENV: &str = "FELIXD_NODE_ID";
+
+static ALGS: &[&dyn SignatureVerificationAlgorithm] = &[webpki::ring::ECDSA_P256_SHA256];
+
+/// What the answer is checked against.
+#[derive(Debug)]
+pub struct Expected<'a> {
+    /// The root fingerprints the config pins.
+    pub roots: &'a Roots,
+    /// The keys the Proof proved.
+    pub keys: &'a KeySet,
+    /// Every name the image's services list in `join_env`.
+    pub join_env: &'a [&'a str],
+    /// The local clock, since the epoch.
+    pub now: Duration,
+}
+
+/// The kinds a role needs (join.md, "Certificates per role").
+#[must_use]
+pub fn kinds_for(role: Role) -> &'static [Kind] {
+    match role {
+        Role::Core => &Kind::ALL,
+        Role::Storage => &[
+            Kind::FelixdClient,
+            Kind::BrokerTls,
+            Kind::BrokerInternal,
+            Kind::BrokerControlPlaneClient,
+        ],
+        Role::Worker => &[Kind::FelixdClient],
+    }
+}
+
+/// The extended key usages a kind's leaf has, no more and no fewer.
+#[must_use]
+pub fn ekus_for(kind: Kind) -> &'static [&'static [u8]] {
+    match kind {
+        Kind::FelixdClient | Kind::BrokerControlPlaneClient => &[EKU_CLIENT],
+        Kind::BrokerTls | Kind::ControlPlaneApi => &[EKU_SERVER],
+        Kind::BrokerInternal | Kind::ControlPlaneRaft => &[EKU_SERVER, EKU_CLIENT],
+    }
+}
+
+/// Which of the three roots a kind chains to (0008).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ca {
+    /// The cluster CA.
+    Cluster,
+    /// The internal CA.
+    Internal,
+    /// The Raft CA.
+    Raft,
+}
+
+/// The CA a kind's leaf chains to.
+#[must_use]
+pub fn ca_for(kind: Kind) -> Ca {
+    match kind {
+        Kind::BrokerInternal => Ca::Internal,
+        Kind::ControlPlaneRaft => Ca::Raft,
+        _ => Ca::Cluster,
+    }
+}
+
+/// Runs every check, in the order the module lists them.
+///
+/// # Errors
+///
+/// [`Stop::Permanent`] with [`Reason::IssuerClock`], [`Reason::Values`],
+/// [`Reason::Roots`] or [`Reason::Certificates`]; never a retry.
+pub fn check(issued: &Issued, expected: &Expected<'_>) -> Result<(), Stop> {
+    let fail = |r| Stop::Permanent(r);
+    clock::cross_check(expected.now, issued.time).map_err(|_| fail(Reason::IssuerClock))?;
+    check_values(issued, expected).map_err(|()| fail(Reason::Values))?;
+
+    let cluster = check_root(&issued.cluster_root, &expected.roots.cluster, expected.now)?;
+    let internal = check_root(
+        &issued.internal_root,
+        &expected.roots.internal,
+        expected.now,
+    )?;
+    let raft = check_root(&issued.raft_root, &expected.roots.raft, expected.now)?;
+
+    let kinds: Vec<Kind> = issued.certs.iter().map(|c| c.kind).collect();
+    if kinds != expected.keys.kinds() {
+        return Err(fail(Reason::Certificates));
+    }
+    let now = UnixTime::since_unix_epoch(expected.now);
+    for (cert, key) in issued.certs.iter().zip(expected.keys.keys()) {
+        let anchor = match ca_for(cert.kind) {
+            Ca::Cluster => &cluster,
+            Ca::Internal => &internal,
+            Ca::Raft => &raft,
+        };
+        check_leaf(cert, &key.spki(), anchor, now).map_err(|()| fail(Reason::Certificates))?;
+    }
+    Ok(())
+}
+
+fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<(), ()> {
+    if !wire::valid_node_id(&issued.node_id) {
+        return Err(());
+    }
+    if kinds_for(issued.role) != expected.keys.kinds() {
+        return Err(());
+    }
+    let mut size = 0usize;
+    let mut node_id = None;
+    for (name, value) in &issued.env {
+        if !wire::valid_env_name(name)
+            || !wire::valid_env_value(value)
+            || !expected.join_env.contains(&name.as_str())
+            || name.starts_with("LD_")
+            || name == "GLIBC_TUNABLES"
+        {
+            return Err(());
+        }
+        if name == NODE_ID_ENV {
+            node_id = Some(value);
+        }
+        // NAME=value and a newline.
+        size = size
+            .checked_add(name.len())
+            .and_then(|s| s.checked_add(value.len()))
+            .and_then(|s| s.checked_add(2))
+            .ok_or(())?;
+    }
+    if issued
+        .env
+        .windows(2)
+        .any(|w| matches!(w, [a, b] if a.0 >= b.0))
+    {
+        return Err(());
+    }
+    if size > ENV_FILE_MAX || node_id != Some(&issued.node_id) {
+        return Err(());
+    }
+    Ok(())
+}
+
+/// A root that passed: its DER, kept for webpki to anchor on.
+struct Anchor<'a> {
+    der: CertificateDer<'a>,
+}
+
+fn check_root<'a>(der_bytes: &'a [u8], pin: &[u8; 32], now: Duration) -> Result<Anchor<'a>, Stop> {
+    let fail = Stop::Permanent(Reason::Roots);
+    let cert = der::parse(der_bytes).map_err(|_| fail)?;
+    let fingerprint: [u8; 32] = Sha256::digest(cert.spki).into();
+    // Not secret: the fingerprints are in the config and the roots are public.
+    if &fingerprint != pin {
+        return Err(fail);
+    }
+    if !self_signed_p256_ca(&cert) || !valid_at(&cert, now) {
+        return Err(fail);
+    }
+    let der = CertificateDer::from(der_bytes);
+    // webpki must read it too, or the chain checks would fail later anyway.
+    webpki::anchor_from_trusted_cert(&der).map_err(|_| fail)?;
+    Ok(Anchor { der })
+}
+
+fn self_signed_p256_ca(cert: &Cert<'_>) -> bool {
+    let Some(point) = p256_point(cert.spki) else {
+        return false;
+    };
+    cert.ca == Some(true)
+        && cert.issuer == cert.subject
+        && cert.signature_alg == ECDSA_WITH_SHA256
+        && UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
+            .verify(cert.tbs, cert.signature)
+            .is_ok()
+}
+
+fn p256_point(spki: &[u8]) -> Option<&[u8]> {
+    if spki.len() != SPKI_LEN {
+        return None;
+    }
+    spki.strip_prefix(&SPKI_PREFIX)
+}
+
+fn valid_at(cert: &Cert<'_>, now: Duration) -> bool {
+    let now = now.as_secs();
+    cert.not_before <= now && now <= cert.not_after
+}
+
+fn check_leaf(
+    cert: &wire::IssuedCert,
+    spki: &[u8; SPKI_LEN],
+    anchor: &Anchor<'_>,
+    now: UnixTime,
+) -> Result<(), ()> {
+    let leaf = der::parse(&cert.leaf).map_err(|_| ())?;
+    if leaf.spki != spki.as_slice() || leaf.ca == Some(true) {
+        return Err(());
+    }
+    if leaf.ekus.as_deref() != Some(ekus_for(cert.kind)) {
+        return Err(());
+    }
+    let lifetime = leaf.not_after.checked_sub(leaf.not_before).ok_or(())?;
+    if lifetime > MAX_LEAF_LIFETIME {
+        return Err(());
+    }
+    let anchors = [webpki::anchor_from_trusted_cert(&anchor.der).map_err(|_| ())?];
+    let leaf_der = CertificateDer::from(cert.leaf.as_slice());
+    let ee = EndEntityCert::try_from(&leaf_der).map_err(|_| ())?;
+    let intermediates = [CertificateDer::from(cert.intermediate.as_slice())];
+    let through_intermediate = |path: &VerifiedPath<'_>| {
+        if path.intermediate_certificates().count() == 1 {
+            Ok(())
+        } else {
+            Err(webpki::Error::UnknownIssuer)
+        }
+    };
+    // Our own check above already holds the leaf to exactly its kind's
+    // EKUs. webpki applies the usage to every certificate on the path, so
+    // `required` would refuse CAs that carry no EKU at all: required if
+    // present is what rustls itself passes, and still refuses an
+    // intermediate restricted to other purposes.
+    for &eku in ekus_for(cert.kind) {
+        ee.verify_for_usage(
+            ALGS,
+            &anchors,
+            &intermediates,
+            now,
+            KeyUsage::required_if_present(eku),
+            None,
+            Some(&through_intermediate),
+        )
+        .map_err(|_| ())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -349,6 +349,10 @@ fn every_reason_is_one_short_line() {
         Reason::PartitionSize,
         Reason::SavedKeys,
         Reason::Protocol,
+        Reason::IssuerClock,
+        Reason::Roots,
+        Reason::Certificates,
+        Reason::Values,
     ] {
         let l = r.line();
         assert!(!l.is_empty() && l.len() < 120);

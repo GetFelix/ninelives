@@ -1,0 +1,56 @@
+[package]
+name = "ninelives-join"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "nl-join: a NineLives machine's first-boot join (docs/components/join.md)"
+publish = false
+
+# Only the config partition's reader so far (#5). The binary, the exchange
+# with the issuer and the writes come in later slices.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# The config's digest (join.md, "The config partition"). RustCrypto, no std needed.
+sha2 = { version = "0.11.3", default-features = false }
+# The token secret is zeroed once it is dropped (join.md, "The token").
+zeroize = { version = "1.9.2", default-features = false }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+# As the init's. The config partition is, on a machine taken from its owner,
+# the attacker's (X7), so no indexing, unwrapping or unchecked arithmetic.
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+overflow-checks = true

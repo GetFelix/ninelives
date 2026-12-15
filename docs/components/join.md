@@ -7,8 +7,9 @@ tokens afterwards. This page covers
 [#64](https://github.com/GetFelix/ninelives/issues/64) (S20),
 [#73](https://github.com/GetFelix/ninelives/issues/73) (nothing makes node
 credentials from a join token) and
-[#63](https://github.com/GetFelix/ninelives/issues/63) (S19). Nothing here is
-built yet.
+[#63](https://github.com/GetFelix/ninelives/issues/63) (S19). Only the
+reader of the config partition is built, in [`join/`](https://github.com/GetFelix/ninelives/tree/main/join);
+the rest is not built yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
 which CAs exist, where their keys live, what the issuer is, the token's
@@ -154,6 +155,14 @@ There is no "ignore unknown": a new field is a new version.
 | 6 | cluster root | 32 | 1 | as above, cluster CA |
 | 7 | internal root | 32 | 1 | as above, internal CA |
 | 8 | Raft root | 32 | 1 | as above, Raft CA |
+
+Two rules go past the table, so that one value has one spelling. An issuer
+address is written the one way the join writes it back: no leading zeros,
+IPv6 as RFC 5952 writes it, no zone, and it must be one a connection can go
+to (not port 0, not an unspecified, multicast or broadcast address); two
+records naming the same address are refused. The issuer name has no trailing
+dot, and its last label is not all digits, so it cannot read as an IPv4
+address when the join checks the issuer's certificate against it.
 
 The fingerprint is of the public key, not the certificate, as kubeadm's
 `discovery-token-ca-cert-hash` is: it pins the key that signs, and nothing

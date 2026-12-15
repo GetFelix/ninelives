@@ -1410,6 +1410,9 @@ fn check_join_and_roles(c: &Config, p: &mut Problems) {
             "the join runs on every role",
         );
     }
+    if let Some(j) = join {
+        check_join_args(c, j, p);
+    }
     for s in &c.services {
         let Some(why) = needs_join(s) else { continue };
         let at = format!("service {}", s.name);
@@ -1424,6 +1427,33 @@ fn check_join_and_roles(c: &Config, p: &mut Problems) {
             ),
             Some(_) => {}
         }
+    }
+}
+
+/// The join's arguments (join.md, "Decided, for the binary"): `--data` is
+/// the data partition's mount, and `--join-env` lists every name any
+/// service takes from the join, once each, in byte order, or is left out
+/// when no service takes any. The join trusts
+/// that list to decide which env names the issuer's answer may carry, so it
+/// must be exactly the services' own.
+fn check_join_args(c: &Config, j: &Service, p: &mut Problems) {
+    let mut names: Vec<&str> = c
+        .services
+        .iter()
+        .flat_map(|s| s.join_env.iter().map(String::as_str))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut want = vec!["--data".to_owned(), c.machine.data_mount.clone()];
+    if !names.is_empty() {
+        want.push("--join-env".to_owned());
+        want.push(names.join(","));
+    }
+    if j.exec.get(1..) != Some(&want[..]) {
+        p.add(
+            &format!("service {}", j.name),
+            format!("the join's `exec` must end with `{}`", want.join(" ")),
+        );
     }
 }
 

@@ -298,7 +298,11 @@ rule is at, under or above `/proc`; `firewall` is `once` in phase 0 and
 `time` and `network` are in phase 1, so a capability is held only where
 "What each service keeps" puts it; a renewal helper and its service are
 long-running; anything that needs the join (role-gated services,
-`join_env`, renewal helpers) starts in a later phase than the join; and
+`join_env`, renewal helpers) starts in a later phase than the join; the
+join's `exec` ends with exactly `--data <data_mount>` and, when any
+service lists `join_env`, `--join-env` with every such name once, in byte
+order, joined by commas, the names the join lets the issuer set
+([join design](join.md#files-the-join-writes)); and
 ports, `listen`, `metadata` and `machine.metadata` follow the rules in
 [firewall.md](firewall.md#the-config).
 Service names `init`, `system`, `felix`, `launcher` and `run` are reserved.
@@ -2047,6 +2051,7 @@ not contain. Fault tests run on the schedule in
 | A test service dumps its environment and `/proc/self/fd` | qemu | I11 |
 | `$DATA/join/env` planted with `LD_PRELOAD`, `GLIBC_TUNABLES`, a symlink, a FIFO, an oversized file and binary bytes; with the FIFO the main loop keeps running (watchdog petted, stop requests handled) | qemu | I12, I14, hostile inputs |
 | `init check` rejects overlapping `env` and `join_env`, `LD_*`, and uid 0 or a shared uid | unit | I12 |
+| `init check` rejects a join `exec` whose `--data` is not `data_mount`, or whose `--join-env` misses, adds, repeats or reorders a name any service lists in `join_env` | unit | I12 |
 | A symlink planted inside a state directory pointing at `/run/ninelives`; nothing outside changes | qemu | hostile inputs |
 | Known test credentials planted; console, records, output and `/run` searched | qemu | I13, S8 |
 | A service writes 1 GB to stdout while the console is throttled; `state.json` reports the longest iteration under 100 ms, and sinks returning `EAGAIN` never block the fake loop | qemu, unit | I14 |

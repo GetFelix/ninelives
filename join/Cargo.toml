@@ -13,7 +13,7 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
-# The program the init runs once, on first boot: nl-join --data PATH --join-env NAME[,NAME...].
+# The program the init runs once, on first boot: nl-join --data PATH [--join-env NAME[,NAME...]].
 [[bin]]
 name = "nl-join"
 path = "src/main.rs"

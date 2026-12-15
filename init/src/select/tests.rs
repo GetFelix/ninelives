@@ -296,6 +296,11 @@ fn a_config_with_no_join_env_needs_no_file() {
                     "join_env = [\"FELIX_BROKERS\", \"FELIX_AUTH_TENANT\", \"FELIX_CONTROLPLANE_URL\", \"FELIX_SERVER_NAME\", \"FELIXD_NODE_ID\"]\n",
                     "",
                 )
+                // With no names, the join takes no `--join-env`.
+                .replace(
+                    ", \"--join-env\", \"FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BROKERS,FELIX_CONTROLPLANE_URL,FELIX_SERVER_NAME\"",
+                    "",
+                )
                 .as_bytes(),
         )
         .expect("loads without join_env"),

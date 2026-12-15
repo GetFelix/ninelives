@@ -113,7 +113,7 @@ fn the_test_images_config_passes() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 5 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 6 services"));
 }
 
 /// `/etc/passwd` and `/etc/group` as `scripts/image_stage.py` writes them

@@ -161,6 +161,37 @@ fn inspect_failures_are_distinct_bits() {
 }
 
 #[test]
+fn orphans_takes_a_count_from_1_to_the_most() {
+    assert_eq!(
+        parse(&args(&["orphans", "1000"])),
+        Some(Probe::Orphans(1000))
+    );
+    assert_eq!(parse(&args(&["orphans", "1"])), Some(Probe::Orphans(1)));
+    assert_eq!(
+        parse(&args(&["orphans", "100000"])),
+        Some(Probe::Orphans(super::ORPHANS_MAX))
+    );
+    for bad in ["0", "100001", "", "+5", "-1", "1 0", "ten", "99999999999"] {
+        assert_eq!(parse(&args(&["orphans", bad])), None, "{bad:?}");
+    }
+    assert_eq!(parse(&args(&["orphans"])), None);
+    assert_eq!(parse(&args(&["orphans", "5", "5"])), None);
+}
+
+#[test]
+fn orphans_failures_are_distinct_bits() {
+    use super::{ORPHANS_FORK, ORPHANS_LEFT, ORPHANS_UNREADABLE, ORPHANS_ZOMBIE};
+    let all = [
+        ORPHANS_FORK,
+        ORPHANS_ZOMBIE,
+        ORPHANS_LEFT,
+        ORPHANS_UNREADABLE,
+    ];
+    assert_eq!(all.iter().fold(0, |a, b| a | b), 15);
+    assert!(all.iter().all(|b| b.count_ones() == 1));
+}
+
+#[test]
 fn stat_fields_come_after_the_last_parenthesis() {
     assert_eq!(stat_state_ppid("42 (init) S 1 42 42 0"), Some(('S', 1)));
     assert_eq!(stat_state_ppid("43 (a) Z (b) R 7 1"), Some(('R', 7)));

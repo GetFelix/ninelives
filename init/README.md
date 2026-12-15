@@ -227,10 +227,14 @@ there are none, 1 when there are, and 2 on bad usage or a file it cannot
 read (missing, not a regular file). Any other arguments get the usage line
 and exit 2; the binary never mounts or reboots outside PID 1. The one other
 command is `init firewall`, below. The test image's init, built with
-`--features test-image`, also has `init probe exit <0-255>` and `init probe
-deaf` (`probe.rs`), the programs of the test image's services: one exits at
-once with that status, the other blocks every signal and waits for
-`SIGKILL`. A production build answers `probe` with the usage line.
+`--features test-image`, also has `init probe` (`probe.rs`), the programs
+of the test image's services: `exit <0-255>` exits at once with that
+status, `deaf` blocks every signal and waits for `SIGKILL`, `fs` and
+`creds <uid> <gid>` check S3 and the no-root rule from inside a service,
+`inspect` looks at the whole machine from `nl-inspect`, and
+`orphans <count>` leaves PID 1 that many orphans and checks that none stays
+a zombie for 100 ms (I2). A production build answers `probe` with the usage
+line.
 
 ```bash
 cargo run --release -- check ../images/qemu-x86_64/init.toml   # once the image has one

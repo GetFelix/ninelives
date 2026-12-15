@@ -1099,7 +1099,7 @@ After the revocation above:
 | [init design](init.md) | Trust roots in `$DATA/trust/`, read-only to every service and helper, as 0008 step 5 says; `FELIX_CA_FILE` points there | Updated in this change |
 | Time client config | chrony runs with `rtcsync`, so it clears `STA_UNSYNC` ([Time](#time)) | For #59 |
 | [topology.md](../topology.md), S7's port list | Core machines are internal-only: the core role has no broker client port, and a cluster that serves clients has storage machines. The cluster size table changes | With the formation design |
-| Image config check | Fails if `FELIX_CONTROLPLANE_LEGACY_UNSCOPED_GROUPS` is set; added to S10's never-set list | Requirement updated in this change; check not built |
+| Image config check | Fails if `FELIX_CONTROLPLANE_LEGACY_UNSCOPED_GROUPS` is set; added to S10's never-set list | Requirement updated in this change; built in `init check`, which refuses every never-set setting ([init design](init.md#the-config)) |
 | [init design](init.md) | Exit 78 from the join means `failed`, no restart | Updated in this change |
 | [init design](init.md) | The join's fingerprint line for a core join reaches the console, which the operator compares before approving. The join has an output pipe, not the console, so it writes `join/fingerprint` and the init shows that file's exact form ([The fingerprint on the console](init.md#the-fingerprint-on-the-console)) | Built |
 | `init check` | The `first_boot` service's `exec` passes `--data` equal to `data_mount` and `--join-env` equal to the union of every service's `join_env` | Built |

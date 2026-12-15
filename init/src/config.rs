@@ -1094,6 +1094,7 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     }
 
     check_env(s, at, p);
+    felix::check(s, at, p);
     check_ambient(s, at, p);
     check_landlock(s, at, p);
 
@@ -1539,6 +1540,8 @@ fn valid_env_name(s: &str) -> bool {
         .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
         && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
+
+mod felix;
 
 #[cfg(test)]
 pub(crate) mod tests;

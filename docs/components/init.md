@@ -324,8 +324,26 @@ service lists `join_env`, `--join-env` with every such name once, in byte
 order, joined by commas, the names the join lets the issuer set
 ([join design](join.md#files-the-join-writes)); and
 ports, `listen`, `metadata` and `machine.metadata` follow the rules in
-[firewall.md](firewall.md#the-config).
+[firewall.md](firewall.md#the-config); and the Felix settings S10 lists
+([requirements](../requirements.md#s10-settings)) hold in every service's
+`env`: none of the never-set settings appears at any value, in `env` or
+`join_env`; a listener's certificate (`FELIX_INTERNAL_TLS_CERT`,
+`FELIX_RAFT_TLS_CERT`, `FELIX_BOOTSTRAP_TLS_CERT`,
+`FELIX_CONTROLPLANE_TLS_CERT`) comes with its client CA; a control-plane
+client CA comes with `FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_SUBJECT =
+"true"`, and that setting is never anything else; the two metrics binds are
+a loopback address and a port other than 0; and none of these settings is
+in `join_env`, whose values are writable state.
 Service names `init`, `system`, `felix`, `launcher` and `run` are reserved.
+
+Decided with the S10 settings check ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the check reads `env` and `join_env` on every service, not only on the
+ones that run Felix, so a setting cannot reach Felix through a service
+named something else, and PID 1 runs it too, so a config with one starts
+no service. It rules on what is set. A Felix listener the config gives no
+TLS settings at all is not caught yet, because which listeners a Felix
+program opens depends on the program and its version: that check comes
+with the Felix services in the image, and until then the image runs none.
 
 Decided: `init.toml` is capped at 64 KiB. PID 1 parses it before anything
 else is up, so its input is bounded like every other early parser in the
@@ -2127,6 +2145,7 @@ not contain. Fault tests run on the schedule in
 | A test service dumps its environment and `/proc/self/fd` | qemu | I11 |
 | `$DATA/join/env` planted with `LD_PRELOAD`, `GLIBC_TUNABLES`, a symlink, a FIFO, an oversized file and binary bytes; with the FIFO the main loop keeps running (watchdog petted, stop requests handled) | qemu | I12, I14, hostile inputs |
 | `init check` rejects overlapping `env` and `join_env`, `LD_*`, and uid 0 or a shared uid | unit | I12 |
+| `init check` rejects each never-set Felix setting in `env` or `join_env`, a listener certificate without its client CA, a control-plane client CA without the subject binding, a metrics bind off loopback, and any of these settings in `join_env`; S10's own settings pass | unit | S10 |
 | `init check` rejects a join `exec` whose `--data` is not `data_mount`, or whose `--join-env` misses, adds, repeats or reorders a name any service lists in `join_env` | unit | I12 |
 | `init check` with the image's `passwd` and `group` rejects a service without its user or with other numbers, a gid that is another group's, an account no service runs as, a group with members, and lines in any other form; every image's own files pass | unit | S6, S24 |
 | A symlink planted inside a state directory pointing at `/run/ninelives`; nothing outside changes | qemu | hostile inputs |

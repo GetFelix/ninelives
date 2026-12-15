@@ -253,6 +253,10 @@ What it checks, beyond the shape (unknown keys at every level, types, a
 - `env` and `join_env` are disjoint, hold variable names only, never `LD_*`
   or another variable glibc drops for setuid programs, and `join_env` is refused on a service that holds a
   capability.
+- No service sets one of S10's never-set Felix settings; a Felix listener's
+  certificate comes with its client CA, the control plane's client CA with
+  the subject binding set to `true`, metrics bind to loopback, and none of
+  these comes from `join_env` (`config/felix.rs`).
 - Only `firewall` (`once`, phase 0), `time` and `network` (phase 1) hold
   capabilities, and only those init.md's "What each service keeps" gives
   them. Service names `init`, `system`, `felix`, `launcher` and `run` are

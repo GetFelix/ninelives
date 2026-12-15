@@ -499,6 +499,7 @@ mod with_services {
             roles: &crate::config::ALL_ROLES,
             join_env: false,
             reboot_on_loss: false,
+            first_boot: false,
         }
     }
 
@@ -551,6 +552,7 @@ mod with_services {
                 roles: &crate::config::ALL_ROLES,
                 join_env: false,
                 reboot_on_loss: false,
+                first_boot: true,
             },
             Spec {
                 name: "felix-controlplane",
@@ -561,6 +563,7 @@ mod with_services {
                 roles: &[crate::config::Role::Core],
                 join_env,
                 reboot_on_loss: false,
+                first_boot: false,
             },
         ];
         let phases = Phases::new(specs, 0).with_role(phases::Role::AfterJoin(0));
@@ -570,6 +573,145 @@ mod with_services {
         assert!(actions.contains(&Action::ReadRole));
         assert!(!actions.contains(&Action::Service(1, service::Action::Start)));
         m
+    }
+
+    /// The join, at index 0, exits with `code` and the machine hears it.
+    fn join_exits(m: &mut Machine, code: i32) -> Vec<Action> {
+        m.handle(
+            secs(1),
+            Event::Service(0, service::Event::Exited(Exit::Code(code))),
+        )
+    }
+
+    #[test]
+    fn a_join_that_exits_75_has_its_fingerprint_read() {
+        let mut m = Machine::with_services(
+            BootOutcome::Up,
+            Phases::new(
+                vec![Spec {
+                    name: "join",
+                    phase: 0,
+                    kind: Kind::Once,
+                    stop_timeout_s: 5,
+                    run_timeout_s: Some(300),
+                    roles: &crate::config::ALL_ROLES,
+                    join_env: false,
+                    reboot_on_loss: false,
+                    first_boot: true,
+                }],
+                0,
+            )
+            .with_role(phases::Role::AfterJoin(0)),
+            T0,
+        )
+        .0;
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        let actions = join_exits(&mut m, 75);
+        assert!(actions.contains(&Action::ReadFingerprint("join")));
+        // Its record comes first, so the line follows the exit.
+        let read = actions
+            .iter()
+            .position(|a| *a == Action::ReadFingerprint("join"))
+            .unwrap();
+        assert!(actions[..read].iter().any(|a| matches!(
+            a,
+            Action::Record(r) if r.service == Some("join") && r.code == Some(75)
+        )));
+    }
+
+    #[test]
+    fn only_the_join_s_75_reads_a_fingerprint() {
+        // Another exit of the join.
+        let mut m = Machine::with_services(
+            BootOutcome::Up,
+            Phases::new(
+                vec![Spec {
+                    first_boot: true,
+                    kind: Kind::Once,
+                    ..spec(0, 5)
+                }],
+                0,
+            ),
+            T0,
+        )
+        .0;
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        let actions = join_exits(&mut m, 78);
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, Action::ReadFingerprint(_)))
+        );
+        // A 75 from a service that is not the join.
+        let mut m = Machine::with_services(
+            BootOutcome::Up,
+            Phases::new(
+                vec![Spec {
+                    kind: Kind::Once,
+                    ..spec(0, 5)
+                }],
+                0,
+            ),
+            T0,
+        )
+        .0;
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        let actions = join_exits(&mut m, 75);
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, Action::ReadFingerprint(_)))
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_read_is_recorded_for_the_console() {
+        let mut m = first_boot();
+        let fingerprint =
+            crate::approval::parse(b"0a1b 2c3d 4e5f 6789 abcd ef01 2345 6789\n").unwrap();
+        let shown = m.handle(
+            secs(1),
+            Event::Fingerprint {
+                service: "join",
+                read: Ok(Some(fingerprint)),
+            },
+        );
+        assert_eq!(
+            records(&shown),
+            [Record {
+                service: Some("join"),
+                step: Some("approval"),
+                fingerprint: Some(fingerprint),
+                ..Record::new(MachineState::Up)
+            }]
+        );
+        // No file: nothing to show.
+        let none = m.handle(
+            secs(1),
+            Event::Fingerprint {
+                service: "join",
+                read: Ok(None),
+            },
+        );
+        assert!(none.is_empty());
+        // A malformed file is recorded, never shown, and degrades nothing.
+        let bad = m.handle(
+            secs(1),
+            Event::Fingerprint {
+                service: "join",
+                read: Err("fingerprint malformed"),
+            },
+        );
+        assert_eq!(
+            records(&bad),
+            [Record {
+                service: Some("join"),
+                step: Some("approval"),
+                result: Some("fingerprint malformed"),
+                ..Record::new(MachineState::Up)
+            }]
+        );
+        assert_eq!(m.state(), MachineState::Up);
     }
 
     #[test]

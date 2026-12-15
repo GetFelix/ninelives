@@ -292,8 +292,18 @@ CRASH_CODE = 3
 # kill that came early because of a bug would be hundreds of milliseconds or
 # seconds early, not a few.
 RECORD_LAG_MS = 100
-# The first two restarts wait 1 s and 2 s, each with ±25% jitter (init/src/service.rs).
-RESTARTS = [(750, 1250), (1500, 2500)]
+# The n-th consecutive restart waits 1 s doubled n - 1 times, with ±25%
+# jitter (init/src/service.rs); the ranges for n and n + 1 do not overlap.
+def restart_range(n: int) -> tuple[int, int]:
+    return 750 << (n - 1), 1250 << (n - 1)
+
+
+# The test checks the first two restarts it sees.
+RESTARTS = [restart_range(1), restart_range(2)]
+# The console drops records it cannot keep up with and says so on the next
+# one it writes (init.md, "State reports"). At most this many of probe-crash's
+# first restarts may be lost that way before the first one shown.
+MAX_DROPPED_RESTARTS = 2
 # probe-deaf's stop_timeout_s is 5 s, less the record lag; the rest is slack for TCG.
 DEADLINE_MS = (5000 - RECORD_LAG_MS, 15000)
 SIGKILL = 9
@@ -386,6 +396,22 @@ def services_settled(log: str) -> bool:
     return crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf and checked
 
 
+def dropped_restarts(recs: list[dict]) -> int:
+    """How many of probe-crash's restarts the console dropped before the
+    first one it shows. Only a record at or before that first backoff that
+    says records were dropped allows any: then the first delay shown says
+    which restart it is. Otherwise the first restart shown is the first."""
+    first = next((i for i, r in enumerate(recs) if r.get("service") == CRASH and r.get("state") == "backoff"), None)
+    if first is None or not any(r.get("dropped", 0) > 0 for r in recs[: first + 1]):
+        return 0
+    delay = recs[first].get("delay_ms", -1)
+    for skipped in range(MAX_DROPPED_RESTARTS + 1):
+        low, high = restart_range(skipped + 1)
+        if low <= delay <= high:
+            return skipped
+    return 0
+
+
 def services_errors(log: str) -> list[str]:
     """Why the probes' records do not show a restart with backoff, no start
     after the stop, and a kill at the deadline; empty if they do."""
@@ -394,24 +420,26 @@ def services_errors(log: str) -> list[str]:
     crash = service_records(recs, CRASH)
     states = [r["state"] for r in crash]
     at = 0
-    for n, (low, high) in enumerate(RESTARTS):
+    skipped = dropped_restarts(recs)
+    for n in range(len(RESTARTS)):
+        low, high = restart_range(n + 1 + skipped)
         try:
             exited = next(i for i in range(at, len(crash)) if states[i] == "exited")
             backoff = next(i for i in range(exited, len(crash)) if states[i] == "backoff")
             started = next(i for i in range(backoff, len(crash)) if states[i] == "starting")
         except StopIteration:
-            errors.append(f"{CRASH}: restart {n + 1} not seen (states: {', '.join(states) or 'none'})")
+            errors.append(f"{CRASH}: restart {n + 1 + skipped} not seen (states: {', '.join(states) or 'none'})")
             break
         if crash[exited].get("code") != CRASH_CODE:
-            errors.append(f"{CRASH}: exit {n + 1} is {crash[exited]}, not code {CRASH_CODE}")
+            errors.append(f"{CRASH}: exit {n + 1 + skipped} is {crash[exited]}, not code {CRASH_CODE}")
         delay = crash[backoff].get("delay_ms", -1)
         if not low <= delay <= high:
-            errors.append(f"{CRASH}: restart {n + 1} waits {delay} ms, not {low} to {high}")
+            errors.append(f"{CRASH}: restart {n + 1 + skipped} waits {delay} ms, not {low} to {high}")
         waited = crash[started].get("mono_ms", 0) - crash[exited].get("mono_ms", 0)
         # The exit's record can be stamped after the instant the backoff
         # counts from (RECORD_LAG_MS).
         if waited + RECORD_LAG_MS < delay:
-            errors.append(f"{CRASH}: restart {n + 1} started {waited} ms after the exit, before its {delay} ms")
+            errors.append(f"{CRASH}: restart {n + 1 + skipped} started {waited} ms after the exit, before its {delay} ms")
         at = started
     if "stopped" not in states:
         errors.append(f"{CRASH}: never stopped")

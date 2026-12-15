@@ -301,6 +301,22 @@ fn service_fields_follow_the_machine() {
          \"service\":\"felix-broker\",\"state\":\"exited\",\"signal\":9,\"code\":-3,\
          \"delay_ms\":1500}\n"
     );
+    // A core join's fingerprint comes after the boot count, before the
+    // drop's fields.
+    let fingerprint = crate::approval::parse(b"0a1b 2c3d 4e5f 6789 abcd ef01 2345 6789\n").unwrap();
+    let record = Record {
+        service: Some("join"),
+        step: Some("approval"),
+        fingerprint: Some(fingerprint),
+        ..Record::new(MachineState::Up)
+    };
+    assert_eq!(
+        line(&header(0), &record),
+        "ninelives-init {\"v\":1,\"boot\":\"0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10\",\
+         \"mono_ms\":1234,\"wall_ms\":1763500000000,\"machine\":\"up\",\
+         \"service\":\"join\",\"step\":\"approval\",\
+         \"fingerprint\":\"0a1b 2c3d 4e5f 6789 abcd ef01 2345 6789\"}\n"
+    );
     // A name from the config is escaped like any other string.
     let record = Record {
         service: Some("a\"\u{1b}"),

@@ -1512,7 +1512,9 @@ read from the `/dev/kmsg` fd opened in boot step 8, is kept the same way in
 `$DATA/init/output/kernel`, since no process can read it after the drop.
 Service output never
 goes to the console, because a busy service would drown the console that
-shows why a boot failed.
+shows why a boot failed. The one line the init shows for a service is a
+core join's key fingerprint, read from a file, not from its output
+([below](#the-fingerprint-on-the-console)).
 
 The console is opened non-blocking. When the console, the disk or a pipe
 cannot keep up, the init drops what does not fit and counts it per sink, and
@@ -1530,7 +1532,7 @@ ASCII only (any other byte is escaped). Its fields come in a fixed order:
 `v` (the format version, 1), `boot` (the kernel's boot id, `null` until
 `/proc` is mounted), `mono_ms`, `wall_ms`, `machine`, then whichever of
 `service`, `state`, `signal`, `action`, `step`, `result`, `error`, `code`,
-`delay_ms`, `orphans_reaped`, `boot_count` and `dropped` apply. A service's record names
+`delay_ms`, `orphans_reaped`, `boot_count`, `fingerprint` and `dropped` apply. A service's record names
 the service as `init.toml` does and gives its state; an exit carries `code`
 or `signal`, a setup failure its `step` and `error`, a backoff `delay_ms`,
 and an end with neither a `result` (`exited before ready`,
@@ -1549,6 +1551,37 @@ ninelives-init {"v":1,"boot":"0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10","mono_ms":12
 
 None of this needs Felix, which is how state is reported before Felix is
 up. Publishing records to Felix is M4.
+
+#### The fingerprint on the console
+
+In production a core join waits for an operator, who approves it at the
+issuer only if the key fingerprint there matches the one on the machine's
+console ([join design](join.md#the-exchange-with-the-issuer), "Core joins
+wait for an operator"). The join's output goes to its file like any
+service's, so while it waits the join also writes that one line to
+`$DATA/join/fingerprint`, and the init shows it:
+
+- After each run of the join that exits 75, while the machine is up, the
+  worker thread reads `$DATA/join/fingerprint` as it reads `join/role`:
+  beneath the `$DATA` fd, no links, non-blocking, a regular file, at most
+  64 bytes.
+- The file is shown only if it is exactly eight groups of four lowercase
+  hex digits, one space apart, with at most a trailing newline. It is shown
+  as a record for the join with the step `approval` and a `fingerprint`
+  field, on the console and in the records file.
+- Anything else is recorded with the step `approval` and a `result`
+  (`fingerprint malformed`, `fingerprint not a regular file`,
+  `fingerprint unreadable`), and nothing from the file is shown. No file
+  means the run was retried for another reason, and nothing is recorded.
+- Nothing else follows from it: the machine is not `degraded`, and the
+  join is retried as its config says.
+
+Decided: the init reads a fixed-form file instead of passing the join's
+output to the console. The join is as hostile as any service (T71), and
+this way the most it can put on the console is a wrong fingerprint. It
+already holds this machine's keys, so that gains it nothing. Every retry
+shows the line again, so an operator who opens the console late still
+finds it.
 
 ### Implementation constraints
 
@@ -1766,6 +1799,7 @@ makes no network connection.
 | Power button input devices | The kernel, from the platform | Fixed-size events, only `KEY_POWER` press. |
 | `/run/ninelives/init/request` | The init and `nl-stop` (empty in production; the development image's console shell) | Opened once at boot, read-write so it never hangs up, non-blocking, beneath `/run` with no links; at most 4 reads of 64 bytes a wakeup; only `r` and `p` count, the rest is ignored, and one wakeup's requests count once, power off winning. |
 | `$DATA/join/env`, `$DATA/join/role` | The join, on first boot only | Read after the drop on the worker thread, through group `init` from the setgid directory: `O_NONBLOCK \| O_NOFOLLOW` beneath the `$DATA` fd, then `fstat`, which must show a regular file of at most 4 KiB, so a planted FIFO cannot block the open. Allowlisted, see the failure table. An unknown role starts no role service. |
+| `$DATA/join/fingerprint` | The join, while a core join waits for an operator | Read after each run of the join that exits 75, the same way as `join/role`, at most 64 bytes. Shown only in its exact form ([The fingerprint on the console](#the-fingerprint-on-the-console)); anything else is recorded as malformed and never shown. |
 | `$DATA/init/records.jsonl` (previous boot) | Only the init | Read after the drop, to report `previous_shutdown`; a line that does not parse counts as missing. |
 | Directory entries on `$DATA` | Earlier boots' services, inside their own directories only | Opened before the drop beneath root-owned parents with `RESOLVE_NO_SYMLINKS \| RESOLVE_BENEATH \| RESOLVE_NO_XDEV`. |
 
@@ -2026,6 +2060,7 @@ not contain. Fault tests run on the schedule in
 | A test service clears project inheritance on its state directory and tries to change its project id: both ioctls refused; a test-image service without those filter rules moves a file into project 0 and hits project 0's quota | qemu (test image) | quota escape |
 | First-boot traces: the renewal helpers and Felix services start only after the join exits 0 and the role is read; with the role file missing, oversized, a FIFO or naming an unknown role, none starts, the machine is `degraded` and no reboot is issued; `init check` rejects a role-gated service in phase 1 or 2 | unit | I24 |
 | A first boot in qemu: `renew-felixd` is running after the join, and on the second boot it starts without the join | qemu | I24 |
+| The join exits 75: `$DATA/join/fingerprint` is read and shown as an `approval` record with its `fingerprint`; a malformed file is recorded and not shown, no file records nothing, and the join's other exits and another service's 75 read nothing. *Built:* unit tests of the form check, the record, the machine and the loop; the file read is the one `join/role` uses | unit | join.md J16 |
 | After the join: `$DATA/join/env` has group init, and each credential file has its service's group and mode 0640; a second boot does not start the join | qemu | setgid directories, first boot only |
 | felixd connects with its client certificate. Gated on [felixd#275](https://github.com/GetFelix/felixd/issues/275); until then the test checks the files are in place | qemu | mTLS handoff |
 | A test program under the felixd renewal helper's profile replaces a file in felixd's credential directory; under felixd's profile the same write is refused, and neither can write `$DATA/trust` | qemu (test image) | renewal, Landlock |

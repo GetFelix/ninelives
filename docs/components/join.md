@@ -856,10 +856,11 @@ All under `$DATA`, through directories the init made
 | `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
 | `join/env` | 0640, group init | `NAME=value` lines from the answer | After the credentials |
 | `join/role` | 0640, group init | The role name | Last |
+| `join/fingerprint` | 0640, group init | A core join's key fingerprint as the console shows it, one line, which the init puts on the console | While a core join waits for an operator; removed after `role` |
 
 `join/` is setgid with group init ([init design](init.md#boot-as-root)), so
-the pending files are 0600: the init can read `env` and `role` but not the
-keys. Every file is written to a temporary name, `fsync`ed, renamed into
+the pending files are 0600: the init can read `env`, `role` and
+`fingerprint` but not the keys. Every file is written to a temporary name, `fsync`ed, renamed into
 place, and its directory `fsync`ed. Before `role`, the join calls `syncfs` on
 `$DATA` so everything else is on the device first; the init treats a present
 `role` as a completed join ([init design](init.md#programs-it-starts)).
@@ -941,8 +942,10 @@ Decided, for the binary:
   console (`console = true` is refused on the join), so that line reaches
   `$DATA/init/output/nl-join`, not the console that step 2 of
   [Core joins wait for an operator](#the-exchange-with-the-issuer) reads.
-  Showing it on the console is an init change, listed under
-  [Changes this design needs elsewhere](#changes-this-design-needs-elsewhere).
+  So the join also writes the fingerprint to `join/fingerprint`, and the
+  init reads that file after each run that exits 75 and shows it on the
+  console ([init design](init.md#the-fingerprint-on-the-console)).
+  A failed write is said in the output, and the run still exits 75.
 
 A crash at any step leaves a state that step 1, 2 or 7 resumes from. A crash
 between writing `role` and removing `join/pending/` leaves only the saved
@@ -1098,7 +1101,7 @@ After the revocation above:
 | [topology.md](../topology.md), S7's port list | Core machines are internal-only: the core role has no broker client port, and a cluster that serves clients has storage machines. The cluster size table changes | With the formation design |
 | Image config check | Fails if `FELIX_CONTROLPLANE_LEGACY_UNSCOPED_GROUPS` is set; added to S10's never-set list | Requirement updated in this change; check not built |
 | [init design](init.md) | Exit 78 from the join means `failed`, no restart | Updated in this change |
-| [init design](init.md) | The join's output reaches the console: at least its fingerprint line for a core join, which the operator compares before approving. The join has an output pipe, not the console | Not built; needed before a production core join |
+| [init design](init.md) | The join's fingerprint line for a core join reaches the console, which the operator compares before approving. The join has an output pipe, not the console, so it writes `join/fingerprint` and the init shows that file's exact form ([The fingerprint on the console](init.md#the-fingerprint-on-the-console)) | Built |
 | `init check` | The `first_boot` service's `exec` passes `--data` equal to `data_mount` and `--join-env` equal to the union of every service's `join_env` | Built |
 | [image design](image.md) | The config partition is written once more on the machine: zeroed by the join after a successful join | Updated in this change |
 | [image design](image.md) | The packet filter allows the join's uid TCP to the issuer port and, on cloud images, the metadata address, and nothing else | For the packet filter's ruleset (S18, [#62](https://github.com/GetFelix/ninelives/issues/62)) |

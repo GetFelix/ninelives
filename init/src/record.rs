@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use crate::approval::Fingerprint;
 use crate::privilege::State;
 
 /// Starts every line the init writes to the console.
@@ -59,6 +60,8 @@ pub(crate) struct Record {
     /// This boot's place in the count of boots (I23), on its `previous
     /// shutdown` record.
     pub(crate) boot_count: Option<u64>,
+    /// A core join's key fingerprint, for the operator who approves it.
+    pub(crate) fingerprint: Option<Fingerprint>,
     /// What the kernel reported after the privilege drop.
     pub(crate) privilege: Option<State>,
 }
@@ -78,6 +81,7 @@ impl Record {
             delay: None,
             orphans_reaped: None,
             boot_count: None,
+            fingerprint: None,
             privilege: None,
         }
     }
@@ -295,6 +299,10 @@ pub(crate) fn encode_json(out: &mut impl Out, header: &Header<'_>, record: &Reco
     if let Some(n) = record.boot_count {
         out.put(b",\"boot_count\":");
         put_u64(out, n);
+    }
+    if let Some(f) = &record.fingerprint {
+        out.put(b",\"fingerprint\":");
+        put_str(out, f.as_bytes());
     }
     if let Some(p) = &record.privilege {
         put_privilege(out, p);

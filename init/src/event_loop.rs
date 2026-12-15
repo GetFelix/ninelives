@@ -38,6 +38,10 @@ pub(crate) trait Os {
     /// worker thread, which reports `Event::Env` and then `Event::Role`. An error means it cannot be read at all, and
     /// says why.
     fn read_role(&mut self) -> Result<(), &'static str>;
+    /// Hands the read of `$DATA/join/fingerprint` to the worker thread,
+    /// which reports `Event::Fingerprint` for `service`. An error means it
+    /// cannot be read at all, and says why.
+    fn read_fingerprint(&mut self, service: &'static str) -> Result<(), &'static str>;
     /// Hands every record so far to the worker thread, then a sync of the
     /// records file and its directory, which reports `RecordsSynced`. An
     /// error means the records cannot reach the disk, and says why.
@@ -122,6 +126,14 @@ fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: 
                 queue.extend(machine.handle(now, Event::Env(Err(why))));
                 Event::Role(Err(why))
             }),
+            Action::ReadFingerprint(service) => {
+                os.read_fingerprint(service)
+                    .err()
+                    .map(|why| Event::Fingerprint {
+                        service,
+                        read: Err(why),
+                    })
+            }
         };
         if let Some(event) = follow_up {
             queue.extend(machine.handle(now, event));

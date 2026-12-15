@@ -175,6 +175,10 @@ refused token followed by a run that contacts nothing.
 - Output is one line per event on stderr, starting `nl-join: `. It never
   holds a config byte, the token or anything the issuer sent, apart from
   the clock's seconds and, for a core join, the join's own fingerprint.
+- That output goes to a file, never the console, so a core join that waits
+  for an operator also writes its fingerprint line to `join/fingerprint`.
+  The init shows it on the console after each run that exits 75, and only
+  in that exact form (init.md, "The fingerprint on the console").
 
 ## Its files and the order of a run
 
@@ -189,8 +193,9 @@ refused token followed by a run that contacts nothing.
   keys are there for step 7.
 - `finish` is steps 10 to 12: `syncfs`, remove the saved keys, zero the
   partition, `syncfs`, then write `join/role` last (J7, J10). Removing the
-  saved answer after that is best effort, since it holds no secret and the
-  init never starts the join again once the role is there.
+  saved answer and `join/fingerprint` after that is best effort, since
+  neither holds a secret and the init never starts the join again once the
+  role is there.
 - `stop` ends a run that did not succeed: 75 to retry, or 78 after writing
   `join/failed`, one fixed line with no config, issuer or disk content in
   it. Filesystem errors are sorted by `classify`: a full disk, a quota, an

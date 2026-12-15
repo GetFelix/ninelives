@@ -549,6 +549,31 @@ class ServicesVerdicts(unittest.TestCase):
         log = SERVICES.replace(svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "exited", 3020, signal=11))
         self.assertTrue(any("exit 1" in e for e in bi.verdict(log, "services")))
 
+    @staticmethod
+    def first_restart_lost(dropped: bool) -> str:
+        """The console lost probe-crash's first exit and backoff: the first
+        restart it shows is the second, and a fourth follows the third."""
+        log = SERVICES
+        for gone in (svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "backoff", 3020, delay_ms=1100)):
+            log = log.replace(gone + "\n", "")
+        if dropped:
+            log = log.replace(svc("probe-deaf", "running", 3010), svc("probe-deaf", "running", 3010, dropped=2))
+        fourth = [svc("probe-crash", "starting", 10461), svc("probe-crash", "running", 10470),
+                  svc("probe-crash", "exited", 10480, code=3), svc("probe-crash", "backoff", 10480, delay_ms=8200)]
+        last = svc("probe-crash", "backoff", 6360, delay_ms=4100)
+        return log.replace(last, "\n".join([last, *fourth]), 1)
+
+    def test_restarts_the_console_dropped_are_counted_from_the_first_delay(self):
+        self.assertEqual(bi.verdict(self.first_restart_lost(dropped=True), "services"), [])
+
+    def test_without_a_drop_the_first_restart_shown_is_the_first(self):
+        errors = bi.verdict(self.first_restart_lost(dropped=False), "services")
+        self.assertTrue(any("restart 1 waits 2200 ms, not 750 to 1250" in e for e in errors), errors)
+
+    def test_a_drop_does_not_excuse_a_delay_out_of_every_range(self):
+        log = self.first_restart_lost(dropped=True).replace('"delay_ms":2200', '"delay_ms":1400')
+        self.assertTrue(any("restart 1 waits 1400 ms" in e for e in bi.verdict(log, "services")))
+
     def test_a_start_after_the_stop_fails(self):
         log = SERVICES.replace(PRESSED, "\n".join([PRESSED, SERVICES_AFTER[0], svc("probe-crash", "starting", 7100, "stopping")]), 1)
         self.assertTrue(any("started again after it stopped" in e for e in bi.verdict(log, "services")))

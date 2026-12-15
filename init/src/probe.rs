@@ -44,6 +44,15 @@ pub(crate) enum Probe {
     /// Exits 0 when all hold, otherwise with a bit for each part that does
     /// not ([`INSPECT_ROOT_WRITABLE`] to [`INSPECT_UNREADABLE`]).
     Inspect,
+    /// Leave this many orphans to PID 1, one at a time: fork a child that
+    /// forks a grandchild and exits at once, so the grandchild, which also
+    /// exits at once, is reparented to PID 1 and becomes its zombie. While
+    /// and after it does, watch its own uid's processes in `/proc`, which
+    /// is all `hidepid` lets it see: none whose parent is PID 1 stays a
+    /// zombie for [`ZOMBIE_MS`] (I2). Exits 0 when every orphan was made
+    /// and reaped in time, otherwise with a bit for each part that did not
+    /// ([`ORPHANS_FORK`] to [`ORPHANS_UNREADABLE`]).
+    Orphans(u32),
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -88,12 +97,24 @@ pub(crate) const INSPECT_NO_LAUNCHERS: i32 = 32;
 /// `init probe inspect`: `/proc/self/mountinfo` or `/proc` could not be read.
 pub(crate) const INSPECT_UNREADABLE: i32 = 64;
 
+/// `init probe orphans`: an orphan could not be made: a fork kept failing,
+/// or a child did not exit 0 after its own fork.
+pub(crate) const ORPHANS_FORK: i32 = 1;
+/// `init probe orphans`: an orphan stayed PID 1's zombie for 100 ms or more.
+pub(crate) const ORPHANS_ZOMBIE: i32 = 2;
+/// `init probe orphans`: orphans were still there when the watch ended.
+pub(crate) const ORPHANS_LEFT: i32 = 4;
+/// `init probe orphans`: `/proc` could not be read.
+pub(crate) const ORPHANS_UNREADABLE: i32 = 8;
+/// The most orphans one run makes.
+pub(crate) const ORPHANS_MAX: u32 = 100_000;
+
 /// How long a zombie child of PID 1 may last: I2 says PID 1 reaps in the
 /// same loop iteration, so anything this old is a missed `SIGCHLD`.
 pub(crate) const ZOMBIE_MS: u64 = 100;
 
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
-     init probe creds <uid> <gid> | init probe inspect";
+     init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000>";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -110,6 +131,17 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what] if what == "deaf" => Some(Probe::Deaf),
         [what] if what == "fs" => Some(Probe::Fs),
         [what] if what == "inspect" => Some(Probe::Inspect),
+        [what, count] if what == "orphans" => {
+            let count = count.to_str()?;
+            if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            count
+                .parse()
+                .ok()
+                .filter(|n| (1..=ORPHANS_MAX).contains(n))
+                .map(Probe::Orphans)
+        }
         [what, uid, gid] if what == "creds" => Some(Probe::Creds {
             uid: id(uid)?,
             gid: id(gid)?,
@@ -279,6 +311,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Fs => fs(),
         Probe::Creds { uid, gid } => creds(uid, gid),
         Probe::Inspect => inspect::run(),
+        Probe::Orphans(count) => orphans::run(count),
     }
 }
 
@@ -388,5 +421,7 @@ fn fs() -> i32 {
 
 #[cfg(all(target_os = "linux", not(test)))]
 mod inspect;
+#[cfg(all(target_os = "linux", not(test)))]
+mod orphans;
 #[cfg(test)]
 mod tests;

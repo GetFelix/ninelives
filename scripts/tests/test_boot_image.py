@@ -372,7 +372,7 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 
 # The test image's probes before the press: probe-crash exits, waits 1 s,
 # starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs;
-# probe-fs, probe-creds and nl-inspect run their checks and exit 0.
+# probe-fs, probe-creds, nl-inspect and probe-orphans run their checks and exit 0.
 SERVICES_BEFORE = [
     svc("probe-crash", "starting", 3000), svc("probe-deaf", "starting", 3000),
     svc("probe-fs", "starting", 3000), svc("probe-fs", "running", 3010), svc("probe-fs", "exited", 3200, code=0),
@@ -380,6 +380,8 @@ SERVICES_BEFORE = [
     svc("probe-creds", "exited", 3100, code=0),
     svc("nl-inspect", "starting", 3000), svc("nl-inspect", "running", 3010),
     svc("nl-inspect", "exited", 5400, code=0),
+    svc("probe-orphans", "starting", 3000), svc("probe-orphans", "running", 3010),
+    svc("probe-orphans", "exited", 3900, code=0),
     svc("probe-crash", "running", 3010), svc("probe-deaf", "running", 3010),
     svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "backoff", 3020, delay_ms=1100),
     svc("probe-crash", "starting", 4121), svc("probe-crash", "running", 4130),
@@ -403,22 +405,25 @@ FAULT_HOOK = [
 # Each test service's launcher's fault hook (I20).
 LAUNCHER_FAULT = [
     rec("booting", service=name, step="fault hook: launcher", action=action, result="refused", error="EPERM")
-    for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect")
+    for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
 # Each test service's launcher's drop read-back (S24).
 LAUNCHER_DROPS = [
     rec("booting", service=name, step="launcher drop", result="ok", **bi.launcher_drop_expected(uid, gid))
     for name, (uid, gid) in (("probe-crash", (1901, 1901)), ("probe-deaf", (1902, 1902)), ("probe-fs", (1903, 1903)),
-                             ("probe-creds", (1904, 1904)), ("nl-inspect", (1905, 902)))
+                             ("probe-creds", (1904, 1904)), ("nl-inspect", (1905, 902)),
+                             ("probe-orphans", (1906, 1906)))
 ]
 # The bad starts, each refused by its throwaway launcher.
 BAD_STARTS = [
     rec("booting", service="probe-crash", step="fault hook: bad start", action=action, result="refused", code=1)
     for action in ("unlisted name", "LD_PRELOAD", "binary value")
 ]
+# The final record counts probe-orphans' thousand orphans and a few more.
+SERVICES_OFF = rec("stopping", step="reboot", action="poweroff", orphans_reaped=1003)
 SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
-                      POWERED_OFF, "[   12.0] reboot: Power down"])
+                      SERVICES_OFF, "[   12.0] reboot: Power down"])
 
 
 class ServicesVerdicts(unittest.TestCase):
@@ -432,6 +437,21 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-fs" not in l)])))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-creds" not in l)])))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "nl-inspect" not in l)])))
+        self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-orphans" not in l)])))
+
+    def test_services_fail_when_an_orphan_stays_a_zombie(self):
+        log = SERVICES.replace(svc("probe-orphans", "exited", 3900, code=0), svc("probe-orphans", "exited", 3900, code=2))
+        self.assertNotEqual(log, SERVICES)
+        errors = [e for e in bi.verdict(log, "services") if "probe-orphans" in e]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("stayed PID 1's zombie for 100 ms", errors[0])
+
+    def test_services_fail_when_the_final_record_counts_too_few_orphans(self):
+        for reaped in (999, None):
+            fields = {} if reaped is None else {"orphans_reaped": reaped}
+            log = SERVICES.replace(SERVICES_OFF, rec("stopping", step="reboot", action="poweroff", **fields))
+            self.assertNotEqual(log, SERVICES)
+            self.assertTrue(any(f"counts {reaped} orphans reaped" in e for e in bi.verdict(log, "services")), reaped)
 
     def test_services_fail_when_the_inspector_finds_a_problem(self):
         log = SERVICES.replace(svc("nl-inspect", "exited", 5400, code=0), svc("nl-inspect", "exited", 5400, code=3))
@@ -501,7 +521,7 @@ class ServicesVerdicts(unittest.TestCase):
     def test_a_missing_launcher_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")
         self.assertNotEqual(log, SERVICES)
-        self.assertTrue(any("nl-inspect's launcher: no 'sched_setaffinity pid 1' record" in e
+        self.assertTrue(any("probe-orphans's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
 
     def test_a_launcher_with_a_capability_left_fails(self):
@@ -596,7 +616,7 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertTrue(any("not 'forced'" in e for e in bi.verdict(log, "services")))
 
     def test_the_power_button_checks_still_apply(self):
-        log = SERVICES.replace(POWERED_OFF + "\n", "")
+        log = SERVICES.replace(SERVICES_OFF + "\n", "")
         self.assertTrue(any("no final reboot record" in e for e in bi.verdict(log, "services")))
 
 
@@ -845,7 +865,7 @@ class Run(unittest.TestCase):
         self.assertIn("no answer within", out)
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
-        after = [*SERVICES_AFTER, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down", "exit"]
+        after = [*SERVICES_AFTER, SYNCED, SERVICES_OFF, "[   12.0] reboot: Power down", "exit"]
         code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)

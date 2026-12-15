@@ -25,7 +25,9 @@ killed at its 5 s deadline, and the shutdown must still power off, recorded
 as forced (init.md, "Test plan", #48); probe-fs must exit 0, its check from
 inside a service that the root is read-only and the data partition runs
 nothing (image.md, "Test plan", S3), and so must probe-creds, its check of
-the no-root rule after its own execve (#68). With --shell, for the development
+the no-root rule after its own execve (#68), and so must probe-orphans, which
+leaves PID 1 a thousand orphans and finds none left a zombie for 100 ms (I2);
+the final reboot record must count at least that many orphans reaped. With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
@@ -262,6 +264,9 @@ def powerdown_errors(log: str) -> list[str]:
 
 # The test image's probe services (images/test/init.toml).
 CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect"
+ORPHANS = "probe-orphans"
+# How many orphans probe-orphans leaves PID 1 (images/test/init.toml).
+ORPHAN_COUNT = 1000
 # The probes that check and exit, and a bit of their exit code for each part
 # that did not hold (init/src/probe.rs).
 CHECKS = {
@@ -283,6 +288,10 @@ CHECKS = {
               (16, "ptrace_scope is not 3"),
               (32, "no child of PID 1 was visible to it"),
               (64, "it could not read /proc or finish its walk")],
+    ORPHANS: [(1, "an orphan could not be made"),
+              (2, "an orphan stayed PID 1's zombie for 100 ms"),
+              (4, "orphans were left when its watch ended"),
+              (8, "it could not read /proc")],
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -326,7 +335,8 @@ LAUNCHER_ACTIONS = ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "pr
 # ids are images/test/init.toml's; a unit test keeps the two the same.
 LAUNCHER_DROP = "launcher drop"
 LAUNCHER_SECUREBITS = 0b1111
-TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1904, 1904), INSPECT: (1905, 902)}
+TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1904, 1904), INSPECT: (1905, 902),
+            ORPHANS: (1906, 1906)}
 
 
 def launcher_drop_expected(uid: int, gid: int) -> dict:
@@ -470,6 +480,11 @@ def services_errors(log: str) -> list[str]:
             code = exits[0].get("code")
             why = [text for bit, text in bits if isinstance(code, int) and code & bit]
             errors.append(f"{name}: exited {exits[0]}, not code 0: {'; '.join(why) or 'not its own exit'}")
+
+    final = [r for r in recs if r.get("step") == "reboot"]
+    reaped = final[-1].get("orphans_reaped") if final else None
+    if final and not (isinstance(reaped, int) and reaped >= ORPHAN_COUNT):
+        errors.append(f"the final record counts {reaped} orphans reaped, not at least {ORPHANS}'s {ORPHAN_COUNT}")
 
     errors += fault_hook_errors(recs)
 

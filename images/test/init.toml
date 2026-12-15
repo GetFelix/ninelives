@@ -97,3 +97,23 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Leaves PID 1 a thousand orphans, one at a time: each is forked by a child
+# that exits at once, so the kernel reparents it to PID 1, and it exits at
+# once too. It watches its own uid's children of PID 1 in /proc, all that
+# hidepid shows it, and exits 0 when every orphan was made and none stayed
+# a zombie for 100 ms (I2, init.md "Test plan"). pids_max bounds how many
+# unreaped zombies it can pile up before its forks wait for PID 1.
+[[service]]
+name = "probe-orphans"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 90
+exec = ["/usr/lib/ninelives/init", "probe", "orphans", "1000"]
+uid = 1906
+gid = 1906
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 64 }

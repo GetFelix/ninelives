@@ -244,8 +244,8 @@ pub(crate) enum Forked {
 
 /// `fork(2)`. Only while the process has one thread: the child is a copy of
 /// the calling thread alone, so a lock another thread held would stay held
-/// in it for good. Boot step 9, the one caller, runs before the worker
-/// thread starts.
+/// in it for good. Boot step 9 runs before the worker thread starts, and
+/// the test image's `init probe orphans` has only its one thread.
 pub(crate) fn fork() -> io::Result<Forked> {
     // SAFETY: fork touches no memory of ours. The child runs only code that
     // the caller's single thread could have run, and glibc's fork resets its

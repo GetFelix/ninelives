@@ -15,7 +15,7 @@
 //! | `started` | none: the child's `execve` succeeded |
 //! | `up` | none; generation 0 |
 //! | `up_failed` | step (`u8`, an index into `launcher::FAILURES`), errno (`i32`); generation 0 |
-//! | `faults` | test image only: per `fault::LauncherAttempt::ALL`, in order, its index (`u8`) and errno (`i32`, 0 if the call went through); generation 0 |
+//! | `faults` | test image only: per `fault::LauncherAttempt::ALL`, in order, its index (`u8`) and errno (`i32`, 0 if the call went through); then the launcher's read-back after its drop: uids and gids (3 `u32` each), groups (`u32`), the permitted, effective, inheritable, ambient and bounding sets (`u64` each), securebits (`u32`), no_new_privs and dumpable (`u8`, 0 or 1), fsuid and fsgid (`u32`); generation 0 |
 //!
 //! A launcher sends `up` or `up_failed` once, as its first message, before
 //! it waits for `start`; the test image's launcher sends `faults` just
@@ -34,6 +34,8 @@
 use crate::config::Role;
 use crate::firewall::Scope;
 use crate::launcher;
+#[cfg(feature = "test-image")]
+use crate::privilege::State;
 
 /// The largest datagram either side sends or accepts.
 pub(crate) const MAX_DATAGRAM: usize = 8 * 1024;
@@ -58,7 +60,11 @@ const SETUP_FAILED_LEN: usize = HEADER + 1 + 4;
 const UP_FAILED_LEN: usize = HEADER + 1 + 4;
 
 #[cfg(feature = "test-image")]
-const FAULTS_LEN: usize = HEADER + crate::fault::LauncherAttempt::ALL.len() * (1 + 4);
+const FAULTS_LEN: usize = HEADER + crate::fault::LauncherAttempt::ALL.len() * (1 + 4) + STATE_LEN;
+
+/// A drop's read-back in `faults`.
+#[cfg(feature = "test-image")]
+const STATE_LEN: usize = 6 * 4 + 4 + 5 * 8 + 4 + 2 + 2 * 4;
 
 /// The largest errno the kernel returns (`MAX_ERRNO`).
 const MAX_ERRNO: i32 = 4095;
@@ -347,9 +353,10 @@ pub(crate) fn decode_up(bytes: &[u8]) -> Result<Up, Bad> {
     }
 }
 
-/// The test image's `faults`: what each launcher attempt got.
+/// The test image's `faults`: what each launcher attempt got, and its
+/// drop's read-back.
 #[cfg(feature = "test-image")]
-pub(crate) fn encode_faults(faults: &[crate::fault::Fault]) -> Vec<u8> {
+pub(crate) fn encode_faults(faults: &[crate::fault::Fault], dropped: &State) -> Vec<u8> {
     let mut out = header(FAULTS, 0);
     for (attempt, got) in faults {
         let code = crate::fault::LauncherAttempt::ALL
@@ -360,13 +367,36 @@ pub(crate) fn encode_faults(faults: &[crate::fault::Fault]) -> Vec<u8> {
         out.push(code);
         out.extend_from_slice(&got.err().unwrap_or(0).to_le_bytes());
     }
+    for id in dropped.uid.iter().chain(&dropped.gid) {
+        out.extend_from_slice(&id.to_le_bytes());
+    }
+    out.extend_from_slice(
+        &u32::try_from(dropped.groups)
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
+    for set in [
+        dropped.permitted,
+        dropped.effective,
+        dropped.inheritable,
+        dropped.ambient,
+        dropped.bounding,
+    ] {
+        out.extend_from_slice(&set.to_le_bytes());
+    }
+    out.extend_from_slice(&dropped.securebits.to_le_bytes());
+    out.push(u8::from(dropped.no_new_privs));
+    out.push(u8::from(dropped.dumpable));
+    out.extend_from_slice(&dropped.fsuid.to_le_bytes());
+    out.extend_from_slice(&dropped.fsgid.to_le_bytes());
     out
 }
 
 /// `faults`, as the test image's PID 1 reads it: every attempt, in order,
-/// each with an errno the kernel could return, or 0.
+/// each with an errno the kernel could return, or 0, then a read-back
+/// whose flags are 0 or 1.
 #[cfg(feature = "test-image")]
-pub(crate) fn decode_faults(bytes: &[u8]) -> Result<Vec<crate::fault::Fault>, Bad> {
+pub(crate) fn decode_faults(bytes: &[u8]) -> Result<crate::fault::Report, Bad> {
     let (kind, generation, mut body) = split_header(bytes)?;
     if kind != FAULTS {
         return Err(Bad::UnknownType);
@@ -377,7 +407,7 @@ pub(crate) fn decode_faults(bytes: &[u8]) -> Result<Vec<crate::fault::Fault>, Ba
     if bytes.len() != FAULTS_LEN {
         return Err(Bad::Length);
     }
-    let mut out = Vec::with_capacity(crate::fault::LauncherAttempt::ALL.len());
+    let mut attempts = Vec::with_capacity(crate::fault::LauncherAttempt::ALL.len());
     for (i, attempt) in crate::fault::LauncherAttempt::ALL.into_iter().enumerate() {
         let (&code, errno) = take(&mut body, 5)?.split_first().ok_or(Bad::Length)?;
         if usize::from(code) != i {
@@ -387,9 +417,52 @@ pub(crate) fn decode_faults(bytes: &[u8]) -> Result<Vec<crate::fault::Fault>, Ba
         if !(0..=MAX_ERRNO).contains(&errno) {
             return Err(Bad::Errno);
         }
-        out.push((attempt, if errno == 0 { Ok(()) } else { Err(errno) }));
+        attempts.push((attempt, if errno == 0 { Ok(()) } else { Err(errno) }));
     }
-    Ok(out)
+    let mut u32s = |n: usize| -> Result<Vec<u32>, Bad> {
+        (0..n)
+            .map(|_| {
+                let b = take(&mut body, 4)?;
+                Ok(u32::from_le_bytes(b.try_into().map_err(|_| Bad::Length)?))
+            })
+            .collect()
+    };
+    let ids = u32s(7)?;
+    let mut sets = [0u64; 5];
+    for set in &mut sets {
+        *set = u64::from_le_bytes(take(&mut body, 8)?.try_into().map_err(|_| Bad::Length)?);
+    }
+    let securebits = u32::from_le_bytes(take(&mut body, 4)?.try_into().map_err(|_| Bad::Length)?);
+    let flag = |b: u8| match b {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Bad::Value),
+    };
+    let &[no_new_privs, dumpable] = take(&mut body, 2)? else {
+        return Err(Bad::Length);
+    };
+    let fsuid = u32::from_le_bytes(take(&mut body, 4)?.try_into().map_err(|_| Bad::Length)?);
+    let fsgid = u32::from_le_bytes(take(&mut body, 4)?.try_into().map_err(|_| Bad::Length)?);
+    let id = |i: usize| ids.get(i).copied().ok_or(Bad::Length);
+    let [permitted, effective, inheritable, ambient, bounding] = sets;
+    Ok(crate::fault::Report {
+        attempts,
+        dropped: State {
+            uid: [id(0)?, id(1)?, id(2)?],
+            gid: [id(3)?, id(4)?, id(5)?],
+            groups: usize::try_from(id(6)?).map_err(|_| Bad::Length)?,
+            permitted,
+            effective,
+            inheritable,
+            ambient,
+            bounding,
+            securebits,
+            no_new_privs: flag(no_new_privs)?,
+            dumpable: flag(dumpable)?,
+            fsuid,
+            fsgid,
+        },
+    })
 }
 
 /// A `start` with no scope and none of PID 1's checks on its values, for

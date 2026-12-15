@@ -83,7 +83,10 @@ pub(crate) fn run(socket: OwnedFd, output: OwnedFd, service: &Service, data: &st
         files: None,
         sandbox: None,
     };
-    let up = match start(&mut ops, service) {
+    let started = start(&mut ops, service);
+    #[cfg(feature = "test-image")]
+    let dropped = started.as_ref().ok().copied();
+    let up = match started {
         Ok(_) => Up::Up,
         Err(Failure { step, errno }) => Up::Failed { step, errno },
     };
@@ -91,10 +94,10 @@ pub(crate) fn run(socket: OwnedFd, output: OwnedFd, service: &Service, data: &st
     drop(output);
     // The test image's fault hook: from its own sandbox, as it serves every
     // start, it tries what its filter and its drop deny, and reports what
-    // each got before `up` (I20).
+    // each got, with its drop's read-back, before `up` (I20, S24).
     #[cfg(feature = "test-image")]
-    if up == Up::Up {
-        let faults = launch::encode_faults(&crate::fault::run_launcher());
+    if let Some(dropped) = dropped {
+        let faults = launch::encode_faults(&crate::fault::run_launcher(), &dropped);
         if sendmsg(
             &socket,
             &[IoSlice::new(&faults)],

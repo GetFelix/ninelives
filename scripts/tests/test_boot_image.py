@@ -406,12 +406,18 @@ LAUNCHER_FAULT = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
+# Each test service's launcher's drop read-back (S24).
+LAUNCHER_DROPS = [
+    rec("booting", service=name, step="launcher drop", result="ok", **bi.launcher_drop_expected(uid, gid))
+    for name, (uid, gid) in (("probe-crash", (1901, 1901)), ("probe-deaf", (1902, 1902)), ("probe-fs", (1903, 1903)),
+                             ("probe-creds", (1904, 1904)), ("nl-inspect", (1905, 902)))
+]
 # The bad starts, each refused by its throwaway launcher.
 BAD_STARTS = [
     rec("booting", service="probe-crash", step="fault hook: bad start", action=action, result="refused", code=1)
     for action in ("unlisted name", "LD_PRELOAD", "binary value")
 ]
-SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
                       POWERED_OFF, "[   12.0] reboot: Power down"])
 
 
@@ -497,6 +503,30 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertNotEqual(log, SERVICES)
         self.assertTrue(any("nl-inspect's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
+
+    def test_a_launcher_with_a_capability_left_fails(self):
+        kept = LAUNCHER_DROPS[3].replace('"cap_bnd":"0000000000000000"', '"cap_bnd":"0000000000000020"')
+        log = SERVICES.replace(LAUNCHER_DROPS[3], kept)
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("probe-creds's launcher: after its drop, cap_bnd is '0000000000000020'" in e
+                            for e in bi.verdict(log, "services")))
+
+    def test_a_launcher_without_its_securebits_fails(self):
+        unlocked = LAUNCHER_DROPS[0].replace('"securebits":15', '"securebits":5')
+        log = SERVICES.replace(LAUNCHER_DROPS[0], unlocked)
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("probe-crash's launcher: after its drop, securebits is 5" in e
+                            for e in bi.verdict(log, "services")))
+
+    def test_a_missing_launcher_drop_record_fails(self):
+        log = SERVICES.replace(LAUNCHER_DROPS[4] + "\n", "")
+        self.assertTrue(any("nl-inspect's launcher: no 'launcher drop' record" in e for e in bi.verdict(log, "services")))
+
+    def test_the_launcher_ids_are_the_test_images(self):
+        import tomllib
+        config = tomllib.loads((pathlib.Path(__file__).resolve().parents[2] / "images/test/init.toml").read_text())
+        ids = {s["name"]: (s["uid"], s["gid"]) for s in config["service"]}
+        self.assertEqual(ids, bi.TEST_IDS)
 
     def test_a_bad_start_the_launcher_took_fails(self):
         allowed = rec("booting", service="probe-crash", step="fault hook: bad start", action="LD_PRELOAD", result="allowed")
@@ -791,7 +821,7 @@ class Run(unittest.TestCase):
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
         after = [*SERVICES_AFTER, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down", "exit"]
-        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)
 

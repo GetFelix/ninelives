@@ -346,11 +346,13 @@ impl BootOps for Linux {
         let launcher = fork_launcher(service, data);
         #[cfg(feature = "test-image")]
         let launcher = {
-            let mut faults = Vec::new();
-            let launcher = fork_launcher(service, data, &mut faults);
-            for fault in faults {
-                self.console
-                    .write(&crate::fault::launcher_record(service.name.as_str(), fault));
+            let mut report = None;
+            let launcher = fork_launcher(service, data, &mut report);
+            for record in report
+                .map(|r| crate::fault::launcher_records(service.name.as_str(), r))
+                .unwrap_or_default()
+            {
+                self.console.write(&record);
             }
             // The first service's launcher also stands in for the bad
             // starts' throwaway ones.
@@ -403,8 +405,8 @@ fn bad_start(
     use rustix::process::{WaitOptions, waitpid};
 
     // Its own fault hook's report is the first service's again: dropped.
-    let mut faults = Vec::new();
-    let launcher = match fork_launcher(service, data, &mut faults) {
+    let mut report = None;
+    let launcher = match fork_launcher(service, data, &mut report) {
         Ok(launcher) => launcher,
         Err(f) => return Answer::Error(f.errno),
     };
@@ -431,7 +433,7 @@ fn bad_start(
 fn fork_launcher(
     service: &'static Service,
     data: &'static str,
-    #[cfg(feature = "test-image")] faults: &mut Vec<crate::fault::Fault>,
+    #[cfg(feature = "test-image")] report: &mut Option<crate::fault::Report>,
 ) -> Result<Launcher, Failure> {
     let (ours, theirs) = socketpair(
         AddressFamily::UNIX,
@@ -467,7 +469,7 @@ fn fork_launcher(
         first_message(
             &ours,
             #[cfg(feature = "test-image")]
-            faults,
+            report,
         ),
         pid,
     ) {
@@ -500,16 +502,16 @@ const LAUNCHER_BOUND: Timespec = Timespec {
 
 /// `up`, or why not. PID 1 takes nothing from the launcher but the layout
 /// `launch::decode_up` accepts, and in the test image the `faults` before
-/// it, which it keeps in `faults`.
+/// it, which it keeps in `report`.
 fn first_message(
     socket: &OwnedFd,
-    #[cfg(feature = "test-image")] faults: &mut Vec<crate::fault::Fault>,
+    #[cfg(feature = "test-image")] report: &mut Option<crate::fault::Report>,
 ) -> Result<(), Failure> {
     let (buf, got) = datagram(socket)?;
     #[cfg(feature = "test-image")]
     let (buf, got) = match buf.get(..got).map(launch::decode_faults) {
-        Some(Ok(attempts)) => {
-            *faults = attempts;
+        Some(Ok(faults)) => {
+            *report = Some(faults);
             datagram(socket)?
         }
         _ => (buf, got),
@@ -527,7 +529,7 @@ fn first_message(
 
 /// One datagram from a launcher within `LAUNCHER_BOUND`, and its length:
 /// none, an end of file or one too long for the buffer is a failure.
-fn datagram(socket: &OwnedFd) -> Result<([u8; 64], usize), Failure> {
+fn datagram(socket: &OwnedFd) -> Result<([u8; 128], usize), Failure> {
     let silent = |errno: Errno| Failure {
         step: "launcher: no reply",
         errno: errno.raw_os_error(),
@@ -538,7 +540,7 @@ fn datagram(socket: &OwnedFd) -> Result<([u8; 64], usize), Failure> {
         Ok(_) => {}
         Err(e) => return Err(silent(e)),
     }
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; 128];
     let (got, len) = recv(socket, &mut buf, RecvFlags::TRUNC).map_err(silent)?;
     if len == 0 {
         // It exited without a word.
@@ -689,7 +691,7 @@ fn read_boot_id() -> Option<String> {
         Mode::empty(),
     )
     .ok()?;
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; 128];
     let n = read(&fd, &mut buf).ok()?;
     record::parse_boot_id(buf.get(..n)?).map(str::to_owned)
 }

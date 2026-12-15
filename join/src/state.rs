@@ -194,6 +194,12 @@ pub enum Reason {
     Filesystem,
     /// The config partition is not the 1 MiB the init checked.
     PartitionSize,
+    /// Saved keys that are not a keys file, or cover other kinds than the
+    /// issuer asks for (step 7).
+    SavedKeys,
+    /// The issuer broke the protocol: a message that does not read, or one
+    /// out of turn.
+    Protocol,
 }
 
 impl Reason {
@@ -207,6 +213,8 @@ impl Reason {
             Reason::UnexpectedEntry => "an entry under the data partition is not the join's",
             Reason::Filesystem => "the data partition refused a write the join needs",
             Reason::PartitionSize => "the config partition is not 1 MiB",
+            Reason::SavedKeys => "the saved keys do not match what the issuer asks for",
+            Reason::Protocol => "the issuer's answer broke the protocol",
         }
     }
 }

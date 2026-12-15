@@ -61,11 +61,25 @@ reader and the messages both use it, so there is one parser for both.
 `wire::read_frame` reads one frame: a 4-byte length of 1 to 64 KiB, then
 exactly that many bytes, never past it, with short reads and `EINTR`
 carried on. `wire::Message` encodes and decodes Hello, Join, Challenge,
-AwaitingApproval and Refused, in the layout join.md's "Message layout"
+Proof, AwaitingApproval and Refused, in the layout join.md's "Message layout"
 gives. Every message has one spelling: a frame that decodes must encode back
 to the same bytes, which the tests check against every single-byte change
 and truncation of each message, and random bodies. A Join's frame holds the
 secret and is zeroed when dropped.
+
+## The machine's keys
+
+`keys` makes one ECDSA P-256 key per kind the Challenge asks for, with
+`ring`, from `getrandom(2)` with flags 0 and no `/dev/urandom` fallback.
+`prepare` is step 7: saved keys are used only if they are exactly the kinds
+asked for, otherwise the run fails for good, since a second key set under
+the same token is refused anyway. New keys are written to
+`join/pending/keys`, mode 0600 in a 0700 directory, before the Proof can be
+sent. `KeySet::sign` signs one kind's proof over the label, the TLS exporter
+output, the nonce, the token id, the kind and the public key, each of a
+fixed length. `KeySet::fingerprint` is what AwaitingApproval carries and the
+console shows. Private keys are zeroed when dropped and never appear in
+`Debug` output.
 
 ## Its files and the order of a run
 

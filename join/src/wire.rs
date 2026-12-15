@@ -8,9 +8,8 @@
 //! is authenticated before any frame is read, but it is still another
 //! machine, so a frame is read as hostile: a wrong one is refused whole.
 //!
-//! So far: Hello, Join, Challenge, AwaitingApproval and Refused. Proof and
-//! Issued carry keys and certificates, and come with the slice that makes
-//! and checks them.
+//! So far: every message but Issued, which carries certificates and comes
+//! with the slice that checks them.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -19,6 +18,7 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use crate::config::TokenSecret;
+use crate::keys::{SIGNATURE_LEN, SPKI_LEN, SPKI_PREFIX};
 use crate::records::{self, RecordError};
 
 /// The protocol version in Hello and Join.
@@ -106,6 +106,20 @@ pub enum Refusal {
     BadRequest,
 }
 
+/// One kind's proof in a Proof message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProofEntry {
+    /// The kind.
+    pub kind: Kind,
+    /// Its public key, a P-256 SubjectPublicKeyInfo.
+    pub spki: [u8; SPKI_LEN],
+    /// Its signature over [`crate::keys::proof_message`], `r || s`.
+    pub signature: [u8; SIGNATURE_LEN],
+}
+
+/// The bytes of one [`ProofEntry`] on the wire.
+const ENTRY_LEN: usize = 1 + SPKI_LEN + SIGNATURE_LEN;
+
 /// A message, either way. Not comparable: a Join holds the secret, which is
 /// never compared outside constant time.
 #[derive(Debug)]
@@ -130,6 +144,11 @@ pub enum Message {
         time: Duration,
         /// The kinds the token's role needs, in wire order, none twice.
         kinds: Vec<Kind>,
+    },
+    /// Machine to issuer: a public key and its proof for each kind.
+    Proof {
+        /// One per kind the Challenge asked for, in kind order.
+        entries: Vec<ProofEntry>,
     },
     /// Issuer to machine: a core join held for an operator.
     AwaitingApproval {
@@ -178,7 +197,7 @@ pub enum MessageError {
     NoType,
     /// A type this protocol does not define.
     UnknownType(u8),
-    /// Proof or Issued, which this join cannot read yet.
+    /// Issued, which this join cannot read yet.
     NotBuilt(u8),
     /// A tag the message's type does not define.
     UnexpectedTag {
@@ -208,6 +227,8 @@ pub enum MessageError {
     BadDelay(u32),
     /// A delay on a refusal that is not `retry`.
     DelayWithoutRetry,
+    /// A public key that is not a P-256 SubjectPublicKeyInfo.
+    BadKey,
     /// A delay this side cannot encode.
     Unencodable,
 }
@@ -233,6 +254,7 @@ impl fmt::Display for MessageError {
             Self::BadCode(c) => write!(f, "unknown refusal code {c}"),
             Self::BadDelay(d) => write!(f, "retry delay {d}s, not 1..={MAX_RETRY_DELAY}"),
             Self::DelayWithoutRetry => f.write_str("a delay on a refusal that is not retry"),
+            Self::BadKey => f.write_str("a public key that is not P-256"),
             Self::Unencodable => f.write_str("a value that cannot be encoded"),
         }
     }
@@ -300,6 +322,7 @@ impl Message {
             Message::Hello { .. } => TYPE_HELLO,
             Message::Join { .. } => TYPE_JOIN,
             Message::Challenge { .. } => TYPE_CHALLENGE,
+            Message::Proof { .. } => TYPE_PROOF,
             Message::AwaitingApproval { .. } => TYPE_AWAITING_APPROVAL,
             Message::Refused(_) => TYPE_REFUSED,
         }
@@ -336,6 +359,23 @@ impl Message {
                 records::push(&mut body, 2, nonce)?;
                 records::push(&mut body, 3, &time_bytes(*time)?)?;
                 records::push(&mut body, 4, &wire)?;
+            }
+            Message::Proof { entries } => {
+                let wire: Vec<u8> = entries.iter().map(|e| e.kind.wire()).collect();
+                if wire.is_empty() {
+                    return Err(MessageError::Unencodable);
+                }
+                check_kinds(&wire)?;
+                let mut content = Vec::with_capacity(entries.len().saturating_mul(ENTRY_LEN));
+                for e in entries {
+                    if !e.spki.starts_with(&SPKI_PREFIX) {
+                        return Err(MessageError::BadKey);
+                    }
+                    content.push(e.kind.wire());
+                    content.extend_from_slice(&e.spki);
+                    content.extend_from_slice(&e.signature);
+                }
+                records::push(&mut body, 2, &content)?;
             }
             Message::AwaitingApproval { fingerprint } => {
                 records::push(&mut body, 2, fingerprint)?;
@@ -388,9 +428,9 @@ impl Message {
         let allowed: &[u16] = match ty {
             TYPE_HELLO => &[2, 3],
             TYPE_JOIN | TYPE_CHALLENGE => &[2, 3, 4],
-            TYPE_AWAITING_APPROVAL => &[2],
+            TYPE_PROOF | TYPE_AWAITING_APPROVAL => &[2],
             TYPE_REFUSED => &[2, 3],
-            TYPE_PROOF | TYPE_ISSUED => return Err(MessageError::NotBuilt(ty)),
+            TYPE_ISSUED => return Err(MessageError::NotBuilt(ty)),
             _ => return Err(MessageError::UnknownType(ty)),
         };
         if let Some(r) = records.iter().skip(1).find(|r| !allowed.contains(&r.tag)) {
@@ -440,6 +480,7 @@ impl Message {
                     .collect::<Result<_, _>>()?;
                 Ok(Message::Challenge { nonce, time, kinds })
             }
+            TYPE_PROOF => decode_proof(get(2)?),
             TYPE_AWAITING_APPROVAL => Ok(Message::AwaitingApproval {
                 fingerprint: exact::<32>(2, get(2)?)?,
             }),
@@ -468,6 +509,36 @@ impl Message {
             }
         }
     }
+}
+
+fn decode_proof(content: &[u8]) -> Result<Message, MessageError> {
+    let (chunks, rest) = content.as_chunks::<ENTRY_LEN>();
+    if !rest.is_empty() || !(1..=Kind::ALL.len()).contains(&chunks.len()) {
+        return Err(MessageError::WrongLength {
+            tag: 2,
+            length: content.len(),
+        });
+    }
+    let mut entries = Vec::with_capacity(chunks.len());
+    let mut kinds = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let (&kind, rest) = chunk.split_first().ok_or(MessageError::BadKey)?;
+        let (spki, signature) = rest
+            .split_at_checked(SPKI_LEN)
+            .ok_or(MessageError::BadKey)?;
+        let spki: [u8; SPKI_LEN] = spki.try_into().map_err(|_| MessageError::BadKey)?;
+        if !spki.starts_with(&SPKI_PREFIX) {
+            return Err(MessageError::BadKey);
+        }
+        kinds.push(kind);
+        entries.push(ProofEntry {
+            kind: Kind::from_wire(kind).ok_or(MessageError::BadKind(kind))?,
+            spki,
+            signature: signature.try_into().map_err(|_| MessageError::BadKey)?,
+        });
+    }
+    check_kinds(&kinds)?;
+    Ok(Message::Proof { entries })
 }
 
 fn exact<const N: usize>(tag: u16, content: &[u8]) -> Result<[u8; N], MessageError> {

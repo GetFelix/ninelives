@@ -8,9 +8,9 @@ So far it has the config partition's reader and encoder, reading and zeroing
 the partition through fd 3, the clock rules, and the run's files under
 `$DATA` with the steps before and after the exchange, the exchange's frames
 and every message, the machine's keys, step 8's checks on the issuer's
-answer, the TLS connection to the issuer, and the order of the exchange's
-messages. There is no binary yet; the credential writes come in a later
-slice.
+answer, the TLS connection to the issuer, the order of the exchange's
+messages, and the credential writes. There is no binary yet; it comes in
+the next slice.
 
 ## What it does
 
@@ -128,6 +128,20 @@ an issuer through `Channel` and keep `$DATA` in memory: a join for each
 role, each refusal at each point, each message out of turn, both clock
 checks, the approval flow across two runs, and answers that fail their
 checks.
+
+## The credential writes
+
+`install::load` reads what step 8 saved (the answer, the pinned issuer
+root and, until step 10 removes them, the keys), and `install::install` is
+step 9: each kind's key and certificate chain into its service's directory
+under `credentials/` (`felixd`, `broker`, `control-plane`), the four roots
+into `trust/`, then `join/env`. Every check comes before the first write:
+the certificates are the role's kinds, each leaf holds its kind's key
+(the saved one, or once those are gone, the one already installed), and the
+env lines are well formed. `pem` writes the strict RFC 7468 form and reads
+back only that form. The tests keep `$DATA` in memory: each role's files
+and modes, a second run giving the same files, a run resumed after the keys
+are removed, and saved state that is wrong in each way.
 
 ## Its files and the order of a run
 

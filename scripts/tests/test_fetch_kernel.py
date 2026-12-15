@@ -151,6 +151,65 @@ class Status(unittest.TestCase):
         self.assertEqual(fk.valid_signers("[GNUPG:] BADSIG 38DB Greg\n")[1], ["[GNUPG:] BADSIG 38DB Greg"])
 
 
+class KeptSource(unittest.TestCase):
+    """--source and --offline: a kept kernel-source artifact (#102)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = pathlib.Path(self.tmp.name)
+        self.source, self.out = root / "source", root / "out"
+        self.source.mkdir()
+        self.out.mkdir()
+
+    def run_fetch(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(SCRIPTS / "fetch_kernel.py"), *args],
+                              capture_output=True, text=True)
+
+    def test_seed_copies_the_named_files_only(self):
+        (self.source / "a.tar.xz").write_bytes(b"a")
+        (self.source / "other").write_bytes(b"x")
+        self.assertEqual(fk.seed(self.source, self.out, ["a.tar.xz", "a.tar.sign"]), [])
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["a.tar.xz"])
+        self.assertEqual((self.out / "a.tar.xz").read_bytes(), b"a")
+
+    def test_seed_keeps_what_out_has(self):
+        (self.source / "a.tar.xz").write_bytes(b"kept")
+        (self.out / "a.tar.xz").write_bytes(b"already")
+        self.assertEqual(fk.seed(self.source, self.out, ["a.tar.xz"]), [])
+        self.assertEqual((self.out / "a.tar.xz").read_bytes(), b"already")
+
+    def test_seed_refuses_a_link_or_a_directory(self):
+        (self.source / "target").write_bytes(b"t")
+        (self.source / "a.tar.xz").symlink_to(self.source / "target")
+        (self.source / "a.tar.sign").mkdir()
+        (self.source / "b.tar.xz").symlink_to(self.source / "missing")
+        errors = fk.seed(self.source, self.out, ["a.tar.xz", "a.tar.sign", "b.tar.xz"])
+        self.assertEqual(len(errors), 3)
+        self.assertTrue(all(e.endswith("not a regular file") for e in errors))
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_offline_with_nothing_kept_fails_without_downloading(self):
+        r = self.run_fetch("--out", str(self.out), "--source", str(self.source), "--offline")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("and --offline", r.stderr)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_a_kept_file_is_still_checked_against_the_pin(self):
+        pin = fk.load_pin(fk.KERNEL / "VERSION")[0]
+        for url in (pin["url"], pin["signature"]):
+            (self.source / url.rsplit("/", 1)[1]).write_bytes(b"not the release")
+        r = self.run_fetch("--out", str(self.out), "--source", str(self.source), "--offline")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not the pinned", r.stderr)
+
+    def test_source_and_offline_need_out_and_no_bump(self):
+        for args in (["--check", "--offline"], ["--check", "--source", str(self.source)],
+                     ["--out", str(self.out), "--bump", "6.18.99", "--offline"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_fetch(*args).returncode, 2)
+
+
 @unittest.skipUnless(all(shutil.which(t) for t in ("gpg", "gpgv", "xz")), "needs gpg, gpgv and xz")
 class Verify(unittest.TestCase):
     def setUp(self):

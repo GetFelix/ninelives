@@ -14,6 +14,11 @@ verified again, never trusted.
                                              kernel/ in DIR: no downgrade, and the
                                              keys never change with the pin
   fetch_kernel.py --out DIR                  download into DIR (reusing files there) and verify
+  fetch_kernel.py --out DIR --source KEPT    copy the tarball and signature from KEPT (the
+                                             kernel-source artifact) into DIR first; they are
+                                             verified exactly as a download would be
+  fetch_kernel.py --out DIR --offline        never download: a file missing from DIR (after
+                                             --source) is an error
   fetch_kernel.py --out DIR --bump 6.18.65   verify a new release's signature, then
                                              rewrite kernel/VERSION with its hash
 """
@@ -24,6 +29,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import shutil
 import tempfile
 import tomllib
 import urllib.request
@@ -147,9 +153,30 @@ def sha256(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-def download(url: str, dest: pathlib.Path) -> None:
+def seed(source: pathlib.Path, out: pathlib.Path, names: list[str]) -> list[str]:
+    """Copy each named file from a kept source into out, unless out has it.
+
+    Only the pinned file names, only regular files: the copy is checked against
+    the pin and the signature afterwards like any download, so this trusts it no
+    more than the network. A name missing from source is left for the download.
+    """
+    errors = []
+    for name in names:
+        src, dest = source / name, out / name
+        if dest.exists() or not (src.exists() or src.is_symlink()):
+            continue
+        if src.is_symlink() or not src.is_file():
+            errors.append(f"{src}: not a regular file")
+            continue
+        shutil.copyfile(src, dest)
+    return errors
+
+
+def download(url: str, dest: pathlib.Path, offline: bool = False) -> None:
     if dest.exists():
         return
+    if offline:
+        raise FileNotFoundError(f"{dest.name}: not in {dest.parent} and --offline")
     part = dest.with_name(dest.name + ".part")
     with urllib.request.urlopen(url, timeout=60) as r, part.open("wb") as f:
         while chunk := r.read(1 << 20):
@@ -192,9 +219,15 @@ def main() -> int:
     group.add_argument("--out", type=pathlib.Path, help="directory to download into")
     parser.add_argument("--bump", metavar="VERSION", help="with --out: pin this release instead")
     parser.add_argument("--base", type=pathlib.Path, help="with --check: the target branch's kernel/ directory")
+    parser.add_argument("--source", type=pathlib.Path, help="with --out: a kept source to copy from first")
+    parser.add_argument("--offline", action="store_true", help="with --out: never download")
     args = parser.parse_args()
     if args.bump and not args.out:
         parser.error("--bump needs --out")
+    if (args.source or args.offline) and (not args.out or args.bump):
+        parser.error("--source and --offline need --out and no --bump")
+    if args.source and not args.source.is_dir():
+        parser.error(f"--source {args.source}: not a directory")
     if args.base and not args.check:
         parser.error("--base needs --check")
 
@@ -235,9 +268,16 @@ def main() -> int:
         args.out.mkdir(parents=True, exist_ok=True)
         tarball = args.out / pin["url"].rsplit("/", 1)[1]
         sig = args.out / pin["signature"].rsplit("/", 1)[1]
-        download(pin["url"], tarball)
-        download(pin["signature"], sig)
-        errors = verify(pin, tarball, sig, KERNEL / "keys", fprs)
+        if args.source:
+            errors = seed(args.source, args.out, [tarball.name, sig.name])
+        try:
+            if not errors:
+                download(pin["url"], tarball, args.offline)
+                download(pin["signature"], sig, args.offline)
+        except FileNotFoundError as e:
+            errors = [str(e)]
+        if not errors:
+            errors = verify(pin, tarball, sig, KERNEL / "keys", fprs)
         if not errors:
             print(tarball)
     for e in errors:

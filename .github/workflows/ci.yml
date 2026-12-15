@@ -275,6 +275,23 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           scripts/kernel_build.sh resolve "${{ matrix.arch }}" "$WORK"
           cp "$WORK/out/.config" "$WORK/qemu-${{ matrix.arch }}.config"
+      # The kernel's source (#102): what the fetch left in WORK/download, the
+      # tarball and its signature. The check takes it again, offline, in a
+      # fresh directory seeded only from it, so a kept source is known to be
+      # enough. Kept for builds of main, the ones that are released (image.md,
+      # "Two phases"); both architectures fetch the same tarball, so the
+      # x86_64 job keeps it. The tarball is compressed already.
+      - name: Fixture, the kernel source is enough offline
+        run: |
+          python3 -I scripts/fetch_kernel.py --out "$WORK/source-check" --source "$WORK/download" --offline
+          rm -rf "$WORK/source-check"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && github.event_name == 'push' && matrix.arch == 'x86_64'
+        with:
+          name: kernel-source
+          path: /__w/_temp/kernel/download/
+          if-no-files-found: error
+          compression-level: 0
       - name: Upload the resolved config
         if: always() && steps.resolve.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

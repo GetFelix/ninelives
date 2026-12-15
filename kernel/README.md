@@ -50,7 +50,14 @@ snapshot.debian.org timestamp:
 1. `scripts/fetch_kernel.py` downloads the tarball, checks its SHA-256
    against `VERSION`, then checks the `.tar.sign` signature over the
    decompressed tarball with `gpgv` against `keys/`. Either failing stops
-   the job before anything is unpacked.
+   the job before anything is unpacked. The tarball and signature are
+   checked again, offline, from a fresh directory seeded only with them,
+   and on a push to `main` the x86_64 job keeps them as the `kernel-source`
+   artifact ([#102](https://github.com/GetFelix/ninelives/issues/102)), so
+   a later build does not depend on kernel.org.
+   `scripts/kernel_build.sh resolve ARCH WORK --source DIR --offline` builds
+   from such a kept source; its files are checked against `VERSION` and
+   the signature exactly as a download is.
 2. `scripts/kernel_build.sh resolve` runs `merge_config.sh -n` (upstream
    `allnoconfig` with the fragments forced on top) and `olddefconfig`,
    with `LLVM=1`.

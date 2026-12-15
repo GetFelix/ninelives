@@ -495,9 +495,13 @@ store is trusted no more than the network. `--offline` runs the fetch phase
 with no network, and each image job checks with it that its own store is
 enough: the fetch phase again, in a fresh work directory seeded only from the
 store, offline (`--fetch-only`). Build B of the reproducibility check still
-fetches everything itself, so it keeps testing the fetch. *Not kept yet:* the
-pinned base container (the engine must still have it) and the kernel's
-source, which the kernel job fetches.
+fetches everything itself, so it keeps testing the fetch. The kernel job keeps
+the kernel's source the same way: the tarball and signature its fetch
+verified, as `kernel-source` on pushes to main, checked offline from a fresh
+directory on every run, and taken by `scripts/kernel_build.sh resolve --source
+DIR --offline` ([kernel/README.md](../../kernel/README.md)). *Not kept yet:*
+the pinned base container (the engine must still have it) and the kernel
+job's toolchain packages, which it installs from snapshot.debian.org.
 
 #### Bootstrap
 

@@ -10,9 +10,10 @@ credentials from a join token) and
 [#63](https://github.com/GetFelix/ninelives/issues/63) (S19). The config
 partition's reader, its zeroing, the clock rules, the steps of a run
 before and after the exchange, the frames and messages of the exchange,
-and the machine's keys, and the checks on the Issued answer are built, in
-[`join/`](https://github.com/GetFelix/ninelives/tree/main/join); the TLS
-connection and the credential writes are not built yet.
+the machine's keys, the checks on the Issued answer and the TLS connection
+to the issuer are built, in
+[`join/`](https://github.com/GetFelix/ninelives/tree/main/join); the order
+of the exchange's messages and the credential writes are not built yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
 which CAs exist, where their keys live, what the issuer is, the token's
@@ -473,6 +474,31 @@ current time, which is why the clock comes first
 issuer root is its own root and only issuers hold a leaf under it, so a
 compromised worker or core machine, which hold leaves under the other roots,
 cannot pose as the issuer (0008).
+
+Decided, for the connection itself:
+
+- The chain is exactly two certificates, the leaf then the root, and the
+  leaf is signed by the root directly. Only ECDSA P-256 with SHA-256 is
+  accepted, for the handshake signature and on the certificates, as 0008
+  makes every key P-256.
+- Each address gets 10 seconds to accept the TCP connection before the
+  next is tried. The first that accepts is the one used: a failed handshake
+  there ends the run, which is retried and starts again from the first
+  address, so a run makes one connection, as above.
+- Each read or write may block for 60 seconds; the run's 300 seconds bound
+  the whole exchange.
+- Every failure up to a finished handshake, the issuer's certificates
+  included, is a retry (exit 75), as the failure modes table has it. A frame
+  or message that does not read is the issuer breaking the protocol, which
+  is permanent.
+- Key exchange is classical (X25519 or P-256 through ring), with no
+  post-quantum group. Nothing on this connection stays secret for long: the
+  token secret is single-use and dead within the hour, the answer holds
+  public certificates and the cluster's addresses, and the private keys
+  never cross it. A recording decrypted years later yields nothing usable,
+  and the issuer's authentication is checked live, which a future quantum
+  computer cannot go back and forge. A post-quantum group would need
+  aws-lc-rs, a second crypto library with a C build.
 
 **Messages.** Each message is one frame: a 4-byte length of at most 64 KiB,
 then records in the config body's encoding, so one small parser serves both.

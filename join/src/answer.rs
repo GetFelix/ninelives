@@ -196,7 +196,7 @@ fn check_root<'a>(der_bytes: &'a [u8], pin: &[u8; 32], now: Duration) -> Result<
     Ok(Anchor { der })
 }
 
-fn self_signed_p256_ca(cert: &Cert<'_>) -> bool {
+pub(crate) fn self_signed_p256_ca(cert: &Cert<'_>) -> bool {
     let Some(point) = p256_point(cert.spki) else {
         return false;
     };
@@ -215,7 +215,7 @@ fn p256_point(spki: &[u8]) -> Option<&[u8]> {
     spki.strip_prefix(&SPKI_PREFIX)
 }
 
-fn valid_at(cert: &Cert<'_>, now: Duration) -> bool {
+pub(crate) fn valid_at(cert: &Cert<'_>, now: Duration) -> bool {
     let now = now.as_secs();
     cert.not_before <= now && now <= cert.not_after
 }

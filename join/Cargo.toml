@@ -7,8 +7,8 @@ license = "MIT"
 description = "nl-join: a NineLives machine's first-boot join (docs/components/join.md)"
 publish = false
 
-# The config partition, its reading and zeroing, and the clock rules so far (#5). The binary, the exchange
-# with the issuer and the writes come in later slices.
+# The config partition, its reading and zeroing, the clock rules and the run's files under $DATA so far
+# (#5). The binary, the exchange with the issuer and the credential writes come in later slices.
 [lib]
 path = "src/lib.rs"
 

@@ -287,7 +287,8 @@ class Variants(unittest.TestCase):
         self.assertEqual(config["machine"], base["machine"])
         self.assertEqual(config["mount"], base["mount"])
         names = [s["name"] for s in config["service"]]
-        self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans"])
+        self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
+                                 "probe-sysctl"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}

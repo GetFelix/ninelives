@@ -117,3 +117,26 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 64 }
+
+# Holds CAP_NET_ADMIN, the most any service holds over sysctls, and opens
+# every file under /proc/sys for writing without writing a byte: each open
+# must fail, and every network sysctl its owner may write, which
+# CAP_NET_ADMIN opens to it, must fail with EROFS, the read-only mount's
+# refusal (I19, init.md "Test plan"). Landlock gives it no write rule, but
+# the kernel asks the mount before Landlock, so only the mount can give
+# EROFS. Only a test-image init lets a service of this name and this exec
+# hold a capability (init/src/config.rs).
+[[service]]
+name = "probe-sysctl"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "sysctl"]
+uid = 1907
+gid = 1907
+ambient = ["CAP_NET_ADMIN"]
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

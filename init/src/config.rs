@@ -81,6 +81,14 @@ const UNSAFE_ENV: [&str; 13] = [
 const MAX_ID: u32 = 65_533;
 /// The test image's inspector, the one service that may be in `nl-inspect`.
 const INSPECTOR: &str = "nl-inspect";
+/// The test image's sysctl probe, the one service outside [`CAPABILITIES`]
+/// that may hold a capability, and only in a test-image init: it holds
+/// `CAP_NET_ADMIN` to show `/proc/sys` refuses even that (I19).
+#[cfg(feature = "test-image")]
+const SYSCTL_PROBE: (&str, [&str; 3]) = (
+    "probe-sysctl",
+    ["/usr/lib/ninelives/init", "probe", "sysctl"],
+);
 
 /// Resource limits a service may set (`setrlimit` names, lower case).
 const RLIMITS: [&str; 6] = ["nofile", "nproc", "memlock", "core", "stack", "fsize"];
@@ -1222,6 +1230,17 @@ fn check_env(s: &Service, at: &str, p: &mut Problems) {
 
 fn check_ambient(s: &Service, at: &str, p: &mut Problems) {
     if s.ambient.is_empty() {
+        return;
+    }
+    // Exactly the test image's sysctl probe: its name, this init's own
+    // `probe sysctl` and nothing else, `CAP_NET_ADMIN` alone, run once. A
+    // production init is built without the feature and refuses it.
+    #[cfg(feature = "test-image")]
+    if s.name == SYSCTL_PROBE.0
+        && s.exec == SYSCTL_PROBE.1
+        && s.ambient == ["CAP_NET_ADMIN"]
+        && s.kind == Kind::Once
+    {
         return;
     }
     let entry = CAPABILITIES.iter().find(|(name, _, _)| *name == s.name);

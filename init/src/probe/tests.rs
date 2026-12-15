@@ -1,7 +1,9 @@
 use std::ffi::OsString;
 
 use super::{
-    Probe, in_run_leaf, lingering, mounts, parse, root_writable, stat_state_ppid, status_problems,
+    NET_ADMIN, Opened, Probe, SYSCTL_CAPABILITY, SYSCTL_NET_NOT_EROFS, SYSCTL_NO_NET,
+    SYSCTL_OPENED, SYSCTL_OTHER_ERROR, SYSCTL_UNREADABLE, effective, in_run_leaf, lingering,
+    mounts, parse, root_writable, stat_state_ppid, status_problems, sysctl_problem,
 };
 
 fn args(words: &[&str]) -> Vec<OsString> {
@@ -282,4 +284,65 @@ fn a_service_is_told_from_a_launcher_by_its_cgroup_leaf() {
     // A zombie's file is empty; a v1 line is not the unified hierarchy.
     assert!(!in_run_leaf(""));
     assert!(!in_run_leaf("1:name=systemd:/a/run\n"));
+}
+
+#[test]
+fn sysctl_takes_no_argument() {
+    assert_eq!(parse(&args(&["sysctl"])), Some(Probe::Sysctl));
+    assert_eq!(parse(&args(&["sysctl", "net"])), None);
+}
+
+#[test]
+fn sysctl_failures_are_distinct_bits() {
+    let bits = [
+        SYSCTL_OPENED,
+        SYSCTL_NET_NOT_EROFS,
+        SYSCTL_OTHER_ERROR,
+        SYSCTL_NO_NET,
+        SYSCTL_CAPABILITY,
+        SYSCTL_UNREADABLE,
+    ];
+    let all = bits.iter().fold(0, |acc, b| {
+        assert_eq!(acc & b, 0, "{b} overlaps");
+        assert_eq!(b.count_ones(), 1);
+        acc | b
+    });
+    assert!(all < 128, "exit status room");
+}
+
+#[test]
+fn any_sysctl_that_opens_for_writing_is_a_problem() {
+    for net in [false, true] {
+        for owner_write in [false, true] {
+            assert_eq!(sysctl_problem(net, owner_write, Opened::Yes), SYSCTL_OPENED);
+            assert_eq!(sysctl_problem(net, owner_write, Opened::ReadOnly), 0);
+            assert_eq!(
+                sysctl_problem(net, owner_write, Opened::Other(2)),
+                SYSCTL_OTHER_ERROR
+            );
+        }
+    }
+}
+
+/// `CAP_NET_ADMIN` gives the owner's access to a network sysctl, so its
+/// permission check passes and only `EROFS` shows the mount refusing.
+/// Elsewhere the probe is not uid 0, so `EACCES` comes first and is fine.
+#[test]
+fn eacces_counts_only_where_the_permission_check_cannot_pass() {
+    assert_eq!(
+        sysctl_problem(true, true, Opened::Denied),
+        SYSCTL_NET_NOT_EROFS
+    );
+    assert_eq!(sysctl_problem(true, false, Opened::Denied), 0);
+    assert_eq!(sysctl_problem(false, true, Opened::Denied), 0);
+    assert_eq!(sysctl_problem(false, false, Opened::Denied), 0);
+}
+
+#[test]
+fn effective_reads_capeff_as_hex() {
+    let status = "Name:\tinit\nCapPrm:\t0000000000001000\nCapEff:\t0000000000001000\n";
+    assert_eq!(effective(status), Some(NET_ADMIN));
+    assert_eq!(effective("CapEff:\t0000000000000000\n"), Some(0));
+    assert_eq!(effective("CapEff:\tzz\n"), None);
+    assert_eq!(effective("CapPrm:\t0000000000001000\n"), None);
 }

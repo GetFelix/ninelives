@@ -372,7 +372,8 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 
 # The test image's probes before the press: probe-crash exits, waits 1 s,
 # starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs;
-# probe-fs, probe-creds, nl-inspect and probe-orphans run their checks and exit 0.
+# probe-fs, probe-creds, nl-inspect, probe-orphans and probe-sysctl run their
+# checks and exit 0.
 SERVICES_BEFORE = [
     svc("probe-crash", "starting", 3000), svc("probe-deaf", "starting", 3000),
     svc("probe-fs", "starting", 3000), svc("probe-fs", "running", 3010), svc("probe-fs", "exited", 3200, code=0),
@@ -382,6 +383,8 @@ SERVICES_BEFORE = [
     svc("nl-inspect", "exited", 5400, code=0),
     svc("probe-orphans", "starting", 3000), svc("probe-orphans", "running", 3010),
     svc("probe-orphans", "exited", 3900, code=0),
+    svc("probe-sysctl", "starting", 3000), svc("probe-sysctl", "running", 3010),
+    svc("probe-sysctl", "exited", 3300, code=0),
     svc("probe-crash", "running", 3010), svc("probe-deaf", "running", 3010),
     svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "backoff", 3020, delay_ms=1100),
     svc("probe-crash", "starting", 4121), svc("probe-crash", "running", 4130),
@@ -405,15 +408,17 @@ FAULT_HOOK = [
 # Each test service's launcher's fault hook (I20).
 LAUNCHER_FAULT = [
     rec("booting", service=name, step="fault hook: launcher", action=action, result="refused", error="EPERM")
-    for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans")
+    for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
+                 "probe-sysctl")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
 # Each test service's launcher's drop read-back (S24).
 LAUNCHER_DROPS = [
-    rec("booting", service=name, step="launcher drop", result="ok", **bi.launcher_drop_expected(uid, gid))
-    for name, (uid, gid) in (("probe-crash", (1901, 1901)), ("probe-deaf", (1902, 1902)), ("probe-fs", (1903, 1903)),
-                             ("probe-creds", (1904, 1904)), ("nl-inspect", (1905, 902)),
-                             ("probe-orphans", (1906, 1906)))
+    rec("booting", service=name, step="launcher drop", result="ok", **bi.launcher_drop_expected(uid, gid, caps))
+    for name, (uid, gid), caps in (("probe-crash", (1901, 1901), 0), ("probe-deaf", (1902, 1902), 0),
+                                   ("probe-fs", (1903, 1903), 0), ("probe-creds", (1904, 1904), 0),
+                                   ("nl-inspect", (1905, 902), 0), ("probe-orphans", (1906, 1906), 0),
+                                   ("probe-sysctl", (1907, 1907), 1 << 12))
 ]
 # The bad starts, each refused by its throwaway launcher.
 BAD_STARTS = [
@@ -438,6 +443,7 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-creds" not in l)])))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "nl-inspect" not in l)])))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-orphans" not in l)])))
+        self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-sysctl" not in l)])))
 
     def test_services_fail_when_an_orphan_stays_a_zombie(self):
         log = SERVICES.replace(svc("probe-orphans", "exited", 3900, code=0), svc("probe-orphans", "exited", 3900, code=2))
@@ -445,6 +451,14 @@ class ServicesVerdicts(unittest.TestCase):
         errors = [e for e in bi.verdict(log, "services") if "probe-orphans" in e]
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("stayed PID 1's zombie for 100 ms", errors[0])
+
+    def test_services_fail_when_a_network_sysctl_is_refused_without_erofs(self):
+        log = SERVICES.replace(svc("probe-sysctl", "exited", 3300, code=0), svc("probe-sysctl", "exited", 3300, code=10))
+        self.assertNotEqual(log, SERVICES)
+        errors = [e for e in bi.verdict(log, "services") if "probe-sysctl" in e]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("refused, but not with EROFS", errors[0])
+        self.assertIn("no network sysctl its owner may write was found", errors[0])
 
     def test_services_fail_when_the_final_record_counts_too_few_orphans(self):
         for reaped in (999, None):
@@ -521,7 +535,7 @@ class ServicesVerdicts(unittest.TestCase):
     def test_a_missing_launcher_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")
         self.assertNotEqual(log, SERVICES)
-        self.assertTrue(any("probe-orphans's launcher: no 'sched_setaffinity pid 1' record" in e
+        self.assertTrue(any("probe-sysctl's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
 
     def test_a_launcher_with_a_capability_left_fails(self):
@@ -530,6 +544,19 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertNotEqual(log, SERVICES)
         self.assertTrue(any("probe-creds's launcher: after its drop, cap_bnd is '0000000000000020'" in e
                             for e in bi.verdict(log, "services")))
+
+    def test_the_sysctl_probes_launcher_keeps_cap_net_admin_but_not_effective(self):
+        sysctl = LAUNCHER_DROPS[-1]
+        self.assertIn('"cap_bnd":"0000000000001000"', sysctl)
+        self.assertIn('"cap_eff":"0000000000000000"', sysctl)
+        raised = sysctl.replace('"cap_eff":"0000000000000000"', '"cap_eff":"0000000000001000"')
+        log = SERVICES.replace(sysctl, raised)
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("probe-sysctl's launcher: after its drop, cap_eff is '0000000000001000'" in e
+                            for e in bi.verdict(log, "services")))
+        none = sysctl.replace('"cap_bnd":"0000000000001000"', '"cap_bnd":"0000000000000000"')
+        self.assertTrue(any("probe-sysctl's launcher: after its drop, cap_bnd is '0000000000000000'" in e
+                            for e in bi.verdict(SERVICES.replace(sysctl, none), "services")))
 
     def test_a_launcher_without_its_securebits_fails(self):
         unlocked = LAUNCHER_DROPS[0].replace('"securebits":15', '"securebits":5')
@@ -547,6 +574,9 @@ class ServicesVerdicts(unittest.TestCase):
         config = tomllib.loads((pathlib.Path(__file__).resolve().parents[2] / "images/test/init.toml").read_text())
         ids = {s["name"]: (s["uid"], s["gid"]) for s in config["service"]}
         self.assertEqual(ids, bi.TEST_IDS)
+        caps = {s["name"]: s["ambient"] for s in config["service"] if s.get("ambient")}
+        self.assertEqual(caps, {"probe-sysctl": ["CAP_NET_ADMIN"]})
+        self.assertEqual(bi.TEST_CAPS, {"probe-sysctl": bi.CAP_NET_ADMIN})
 
     def test_a_bad_start_the_launcher_took_fails(self):
         allowed = rec("booting", service="probe-crash", step="fault hook: bad start", action="LD_PRELOAD", result="allowed")

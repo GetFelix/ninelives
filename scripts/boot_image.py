@@ -27,7 +27,9 @@ inside a service that the root is read-only and the data partition runs
 nothing (image.md, "Test plan", S3), and so must probe-creds, its check of
 the no-root rule after its own execve (#68), and so must probe-orphans, which
 leaves PID 1 a thousand orphans and finds none left a zombie for 100 ms (I2);
-the final reboot record must count at least that many orphans reaped. With --shell, for the development
+the final reboot record must count at least that many orphans reaped. So must
+probe-sysctl, which holds CAP_NET_ADMIN and finds every sysctl refuses to open
+for writing, the network ones with EROFS (I19). With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
@@ -264,7 +266,7 @@ def powerdown_errors(log: str) -> list[str]:
 
 # The test image's probe services (images/test/init.toml).
 CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect"
-ORPHANS = "probe-orphans"
+ORPHANS, SYSCTL = "probe-orphans", "probe-sysctl"
 # How many orphans probe-orphans leaves PID 1 (images/test/init.toml).
 ORPHAN_COUNT = 1000
 # The probes that check and exit, and a bit of their exit code for each part
@@ -292,6 +294,12 @@ CHECKS = {
               (2, "an orphan stayed PID 1's zombie for 100 ms"),
               (4, "orphans were left when its watch ended"),
               (8, "it could not read /proc")],
+    SYSCTL: [(1, "a sysctl opened for writing"),
+             (2, "a network sysctl its owner may write was refused, but not with EROFS"),
+             (4, "a sysctl's open failed with neither EROFS nor EACCES"),
+             (8, "no network sysctl its owner may write was found"),
+             (16, "its effective set is not CAP_NET_ADMIN alone"),
+             (32, "it could not read /proc/sys or /proc/self/status")],
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -336,15 +344,21 @@ LAUNCHER_ACTIONS = ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "pr
 LAUNCHER_DROP = "launcher drop"
 LAUNCHER_SECUREBITS = 0b1111
 TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1904, 1904), INSPECT: (1905, 902),
-            ORPHANS: (1906, 1906)}
+            ORPHANS: (1906, 1906), SYSCTL: (1907, 1907)}
+# Capabilities a test service holds, as images/test/init.toml's `ambient`:
+# its launcher keeps them permitted, inheritable and bounding, never
+# effective or ambient (init/src/launcher.rs).
+CAP_NET_ADMIN = 1 << 12
+TEST_CAPS = {SYSCTL: CAP_NET_ADMIN}
 
 
-def launcher_drop_expected(uid: int, gid: int) -> dict:
+def launcher_drop_expected(uid: int, gid: int, caps: int = 0) -> dict:
     return {
         "uid": [uid] * 3,
         "gid": [gid] * 3,
         "groups": 0,
-        **{key: "0" * 16 for key in ("cap_prm", "cap_eff", "cap_inh", "cap_amb", "cap_bnd")},
+        **{key: f"{caps:016x}" for key in ("cap_prm", "cap_inh", "cap_bnd")},
+        **{key: "0" * 16 for key in ("cap_eff", "cap_amb")},
         "securebits": LAUNCHER_SECUREBITS,
         "no_new_privs": 1,
         "dumpable": 0,
@@ -523,7 +537,7 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         if not drops:
             errors.append(f"{name}'s launcher: no {LAUNCHER_DROP!r} record")
             continue
-        for key, want in launcher_drop_expected(uid, gid).items():
+        for key, want in launcher_drop_expected(uid, gid, TEST_CAPS.get(name, 0)).items():
             if drops[-1].get(key) != want:
                 errors.append(f"{name}'s launcher: after its drop, {key} is {drops[-1].get(key)!r}, not {want!r}")
     got = {r.get("action"): r for r in recs if r.get("step") == BAD_START}

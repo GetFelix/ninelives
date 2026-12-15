@@ -233,8 +233,10 @@ status, `deaf` blocks every signal and waits for `SIGKILL`, `fs` and
 `creds <uid> <gid>` check S3 and the no-root rule from inside a service,
 `inspect` looks at the whole machine from `nl-inspect`, and
 `orphans <count>` leaves PID 1 that many orphans and checks that none stays
-a zombie for 100 ms (I2). A production build answers `probe` with the usage
-line.
+a zombie for 100 ms (I2), and `sysctl` opens every sysctl for writing with
+`CAP_NET_ADMIN` and checks that `/proc/sys` refuses each (I19). Only a
+test-image `init check` lets the service that runs it hold that capability.
+A production build answers `probe` with the usage line.
 
 ```bash
 cargo run --release -- check ../images/qemu-x86_64/init.toml   # once the image has one

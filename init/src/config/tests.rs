@@ -1407,3 +1407,65 @@ fn the_development_shell_loads() {
         .expect("a console service");
     assert_eq!((s.name.as_str(), s.gid), ("nl-shell", STOP_GID));
 }
+
+/// The test image's sysctl probe, as images/test/init.toml has it.
+const SYSCTL_PROBE_SERVICE: &str = r#"
+[[service]]
+name = "probe-sysctl"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "sysctl"]
+uid = 1907
+gid = 1907
+ambient = ["CAP_NET_ADMIN"]
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+"#;
+
+/// Only a test-image init lets the sysctl probe hold `CAP_NET_ADMIN`.
+#[cfg(not(feature = "test-image"))]
+#[test]
+fn a_production_init_refuses_the_sysctl_probe() {
+    refused(
+        &format!("{VALID}{SYSCTL_PROBE_SERVICE}"),
+        "only the firewall, time and network services may hold capabilities",
+    );
+}
+
+/// A test-image init takes exactly the sysctl probe, and nothing near it:
+/// another program, another capability, another name or a long-running
+/// service still holds capabilities against the usual rule.
+#[cfg(feature = "test-image")]
+#[test]
+fn a_test_image_init_takes_exactly_the_sysctl_probe() {
+    let text = format!("{VALID}{SYSCTL_PROBE_SERVICE}");
+    load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let near = [
+        ("\"probe\", \"sysctl\"]", "\"probe\", \"inspect\"]"),
+        (
+            "ambient = [\"CAP_NET_ADMIN\"]",
+            "ambient = [\"CAP_NET_ADMIN\", \"CAP_NET_RAW\"]",
+        ),
+        (
+            "ambient = [\"CAP_NET_ADMIN\"]",
+            "ambient = [\"CAP_SYS_ADMIN\"]",
+        ),
+        ("name = \"probe-sysctl\"", "name = \"probe-sysctl2\""),
+        (
+            "kind = \"once\"\nrun_timeout_s = 60\n",
+            "kind = \"long-running\"\n",
+        ),
+    ];
+    for (from, to) in near {
+        assert_eq!(SYSCTL_PROBE_SERVICE.matches(from).count(), 1, "{from}");
+        let service = SYSCTL_PROBE_SERVICE.replacen(from, to, 1);
+        refused(
+            &format!("{VALID}{service}"),
+            "only the firewall, time and network services may hold capabilities",
+        );
+    }
+}

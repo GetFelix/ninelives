@@ -69,3 +69,15 @@ requirement = "test image: the probe-orphans service (I2, #48)"
 [[group]]
 name = "probe-orphans"
 gid = 1906
+
+[[user]]
+name = "probe-sysctl"
+uid = 1907
+gid = 1907
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-sysctl service (I19, #48)"
+
+[[group]]
+name = "probe-sysctl"
+gid = 1907

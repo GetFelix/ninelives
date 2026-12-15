@@ -9,10 +9,10 @@ tokens afterwards. This page covers
 credentials from a join token) and
 [#63](https://github.com/GetFelix/ninelives/issues/63) (S19). The config
 partition's reader, its zeroing, the clock rules, the steps of a run
-before and after the exchange, the frames and messages of the exchange up
-to the Proof, and the machine's keys are built, in [`join/`](https://github.com/GetFelix/ninelives/tree/main/join);
-the TLS connection, the Issued answer and the credential writes are not
-built yet.
+before and after the exchange, the frames and messages of the exchange,
+and the machine's keys, and the checks on the Issued answer are built, in
+[`join/`](https://github.com/GetFelix/ninelives/tree/main/join); the TLS
+connection and the credential writes are not built yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
 which CAs exist, where their keys live, what the issuer is, the token's
@@ -517,9 +517,23 @@ epoch in 8 bytes.
 | Join | 2 | version, 2 bytes (`1`) | token id, 16 | token secret, 32 |
 | Challenge | 3 | nonce, 32 | issuer time, 8 | kinds, 1 to 6 bytes, one per kind, strictly increasing |
 | Proof | 4 | 1 to 6 entries of 156 bytes, kinds strictly increasing: kind, 1; public key as a P-256 SubjectPublicKeyInfo, 91; signature `r ‖ s`, 64 | | |
-| Issued | 5 | with the certificate slice | | |
+| Issued | 5 | node id, 1 to 63 bytes | role, 1: `1` core, `2` storage, `3` worker | incarnation id, 16 |
 | AwaitingApproval | 6 | fingerprint, 32 | | |
 | Refused | 7 | code, 1: `1` retry, `2` token_refused, `3` bad_request | delay in seconds, 4 bytes, `1..=3600`, for `retry` only | |
+
+Issued has six more fields. Tag 5 is the issuer's time, 8 bytes. Tags 6,
+7 and 8 are the cluster, internal and Raft roots, each one DER certificate
+of 1 to 4096 bytes. Tag 9, repeated once per certificate, at least once,
+kinds strictly increasing, is the kind, 1 byte; the leaf's length, 2 bytes;
+the leaf; then the intermediate, each one DER certificate of 1 to 4096
+bytes. Tag 10, repeated 0 to 32 times, names strictly increasing, is one
+`NAME=value` for `$DATA/join/env`: a name of 1 to 64 bytes, an uppercase
+letter then uppercase letters, digits and underscores, and a value of 0 to
+1023 printable ASCII bytes. Tags 9 and 10 are the only fields that repeat.
+The node id is one lowercase DNS label: letters, digits and inner hyphens,
+starting with a letter. Role `4` stays free for `core-dev` (J18); until the
+image lists it, an Issued naming it does not read, which is the permanent
+failure that section asks for.
 
 Kinds on the wire, in the order of [Certificates per role](#certificates-per-role):
 `1` felixd client, `2` broker client listener, `3` broker internal, `4`
@@ -645,15 +659,23 @@ and the machine a new incarnation.
 **What the join checks in the answer.** Before writing anything:
 
 - the three roots' fingerprints equal config tags 6 to 8, and each is a
-  self-signed CA certificate;
-- each leaf's public key is the key the join made for that kind, it chains
-  through its intermediate to the root 0008 names for that kind, it has
-  exactly that kind's EKU, it is valid now, and it lives at most 24 hours
-  plus the issuer's 5-minute back-dating;
+  self-signed CA certificate on a P-256 key, signed with ECDSA and SHA-256,
+  and valid now;
+- the certificates are exactly the kinds the Proof proved, and those are
+  exactly the role's kinds;
+- each leaf's public key is the key the join made for that kind, it is not
+  a CA, it chains through exactly one intermediate to the root 0008 names
+  for that kind, it has exactly that kind's EKUs, in wire order, it is
+  valid now, and it lives at most 24 hours plus the issuer's 5-minute
+  back-dating. Only ECDSA P-256 with SHA-256 signatures are accepted on the
+  path. An intermediate may list EKUs; if it does, they must include the
+  leaf's;
 - the node id and role are well formed and the role is one the image knows;
-- every env name is one the image's `join_env` lists name, every value is
-  printable ASCII under 1 KiB ([init design](init.md#the-config)), and
-  `FELIXD_NODE_ID` equals the node id;
+- every env name is one the image's `join_env` lists, never `LD_*` or
+  `GLIBC_TUNABLES` even if listed, every value is printable ASCII under
+  1 KiB, the whole file fits the init's 4096 bytes
+  ([init design](init.md#the-config)), and `FELIXD_NODE_ID` equals the
+  node id;
 - the issuer's time in Issued is within 60 seconds of the local clock,
   as it was in Hello ([Time](#time)).
 

@@ -8,7 +8,7 @@ description = "nl-join: a NineLives machine's first-boot join (docs/components/j
 publish = false
 
 # The config partition, its reading and zeroing, the clock rules, the run's files under $DATA, the
-# exchange's messages and the machine's keys so far (#5). The binary, the TLS connection and the
+# exchange's messages, the machine's keys and the checks on the issuer's answer so far (#5). The binary, the TLS connection and the
 # credential writes come in later slices.
 [lib]
 path = "src/lib.rs"
@@ -19,6 +19,11 @@ sha2 = { version = "0.11.3", default-features = false }
 # The machine's ECDSA P-256 keys and proofs (join.md, J3), and later the TLS provider for rustls, so
 # one crypto library serves both. Its randomness is getrandom(2) through the getrandom crate below.
 ring = { version = "0.17.14", default-features = false }
+# Checks each certificate chain in the issuer's answer (join.md, "What the join checks in the
+# answer"): the verifier rustls uses, on ring, so the TLS connection later adds no second one.
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
+# The certificate and time types webpki takes.
+rustls-pki-types = { version = "1.16.0", default-features = false }
 # The token secret is zeroed once it is dropped (join.md, "The token").
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 

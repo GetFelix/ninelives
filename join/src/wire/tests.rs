@@ -34,7 +34,36 @@ fn samples() -> Vec<Message> {
         Message::Refused(Refusal::Retry(Duration::from_secs(MAX_RETRY_DELAY.into()))),
         Message::Refused(Refusal::TokenRefused),
         Message::Refused(Refusal::BadRequest),
+        Message::Issued(Box::new(issued())),
     ]
+}
+
+fn issued() -> Issued {
+    Issued {
+        node_id: "node-7".to_owned(),
+        role: Role::Storage,
+        incarnation: [0x66; 16],
+        time: Duration::from_millis(1_765_779_202_000),
+        cluster_root: vec![0x30, 1, 2],
+        internal_root: vec![0x30, 3],
+        raft_root: vec![0x30],
+        certs: vec![
+            IssuedCert {
+                kind: Kind::FelixdClient,
+                leaf: vec![0x30, 0xaa],
+                intermediate: vec![0x30, 0xbb, 0xbc],
+            },
+            IssuedCert {
+                kind: Kind::BrokerInternal,
+                leaf: vec![0x30, 0xcc, 0xcd, 0xce],
+                intermediate: vec![0x30],
+            },
+        ],
+        env: vec![
+            ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
+            ("FELIX_BROKERS".to_owned(), "a=b, c".to_owned()),
+        ],
+    }
 }
 
 /// The frame's body, without the length.
@@ -161,10 +190,14 @@ fn the_type_comes_first_and_must_be_known() {
     for ty in [0u8, 8, 255] {
         assert_eq!(err(&records(&[(1, &[ty])])), MessageError::UnknownType(ty));
     }
-    assert_eq!(err(&records(&[(1, &[5])])), MessageError::NotBuilt(5));
+    assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
+    assert_eq!(
+        err(&records(&[(1, &[1]), (11, &[])])),
+        MessageError::Record(RecordError::UnknownTag(11))
+    );
     assert_eq!(
         err(&records(&[(1, &[1]), (5, &[])])),
-        MessageError::Record(RecordError::UnknownTag(5))
+        MessageError::UnexpectedTag { message: 1, tag: 5 }
     );
 }
 
@@ -462,4 +495,189 @@ fn a_proof_for_every_kind_fits_a_frame() {
     let entries: Vec<_> = Kind::ALL.iter().map(|&k| entry(k, 7)).collect();
     let frame = Message::Proof { entries }.encode().unwrap();
     assert!(frame.len() < 1024);
+}
+
+fn issued_body(i: &Issued) -> Vec<u8> {
+    body(&Message::Issued(Box::new(i.clone())))
+}
+
+fn decode_issued_ok(b: &[u8]) -> Issued {
+    match Message::decode(b).unwrap() {
+        Message::Issued(i) => *i,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn issued_matches_the_hand_written_layout() {
+    let i = issued();
+    let mut cert1 = vec![1, 0, 2, 0x30, 0xaa];
+    cert1.extend_from_slice(&[0x30, 0xbb, 0xbc]);
+    let mut cert3 = vec![3, 0, 4, 0x30, 0xcc, 0xcd, 0xce];
+    cert3.push(0x30);
+    let expected = records(&[
+        (1, &[5]),
+        (2, b"node-7"),
+        (3, &[2]),
+        (4, &[0x66; 16]),
+        (5, &1_765_779_202_000u64.to_be_bytes()),
+        (6, &[0x30, 1, 2]),
+        (7, &[0x30, 3]),
+        (8, &[0x30]),
+        (9, &cert1),
+        (9, &cert3),
+        (10, b"FELIXD_NODE_ID=node-7"),
+        (10, b"FELIX_BROKERS=a=b, c"),
+    ]);
+    assert_eq!(issued_body(&i), expected);
+    assert_eq!(decode_issued_ok(&expected), i);
+}
+
+#[test]
+fn issued_roles_are_the_init_s() {
+    for (role, code) in [(Role::Core, 1u8), (Role::Storage, 2), (Role::Worker, 3)] {
+        let mut i = issued();
+        i.role = role;
+        let b = issued_body(&i);
+        assert!(b.windows(5).any(|w| w == [0, 3, 0, 1, code]));
+        assert_eq!(decode_issued_ok(&b).role, role);
+    }
+    let mut b = issued_body(&issued());
+    let at = b.windows(5).position(|w| w == [0, 3, 0, 1, 2]).unwrap();
+    b[at + 4] = 4;
+    assert_eq!(err(&b), MessageError::BadRole(4));
+}
+
+#[test]
+fn node_ids_are_one_lowercase_label() {
+    for good in ["a", "node-7", "0", &"x".repeat(63)] {
+        assert!(valid_node_id(good), "{good}");
+    }
+    for bad in ["", "-a", "a-", "Node", "a.b", "a_b", "a b", &"x".repeat(64)] {
+        assert!(!valid_node_id(bad), "{bad}");
+        let mut i = issued();
+        i.node_id = bad.to_owned();
+        assert_eq!(
+            Message::Issued(Box::new(i)).encode().unwrap_err(),
+            MessageError::BadNodeId
+        );
+    }
+}
+
+#[test]
+fn issued_env_is_named_ordered_and_printable() {
+    for env in [
+        vec![("lower", "x")],
+        vec![("_X", "x")],
+        vec![("9X", "x")],
+        vec![("A-B", "x")],
+        vec![("", "x")],
+        vec![("A", "tab\tnot"), ("A", "x")],
+        vec![("B", "x"), ("A", "x")],
+        vec![("A", "\u{7f}")],
+    ] {
+        let mut i = issued();
+        i.env = env
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(
+            Message::Issued(Box::new(i)).encode().unwrap_err(),
+            MessageError::BadEnv,
+            "{env:?}"
+        );
+    }
+    let mut i = issued();
+    i.env = vec![("A".to_owned(), "x".repeat(MAX_ENV_VALUE + 1))];
+    assert!(Message::Issued(Box::new(i)).encode().is_err());
+    let mut i = issued();
+    i.env = (0..=MAX_ENV)
+        .map(|n| (format!("A{n:03}"), String::new()))
+        .collect();
+    assert!(Message::Issued(Box::new(i)).encode().is_err());
+    // No env at all reads; the answer's checks want FELIXD_NODE_ID.
+    let mut i = issued();
+    i.env.clear();
+    assert_eq!(decode_issued_ok(&issued_body(&i)), i);
+    // A line with no `=`.
+    let mut i = issued();
+    i.env = vec![("FELIXD_NODE_ID".to_owned(), "node-7".to_owned())];
+    let mut b = issued_body(&i);
+    let at = b.windows(1).rposition(|w| w == b"=").unwrap();
+    b[at] = b'_';
+    assert_eq!(err(&b), MessageError::BadEnv);
+}
+
+#[test]
+fn issued_certificates_split_and_are_bounded() {
+    let mut i = issued();
+    i.certs.clear();
+    assert!(Message::Issued(Box::new(i)).encode().is_err());
+    let mut i = issued();
+    i.certs.swap(0, 1);
+    assert_eq!(
+        Message::Issued(Box::new(i)).encode().unwrap_err(),
+        MessageError::KindsOutOfOrder
+    );
+    let mut i = issued();
+    i.certs[0].leaf = vec![0; MAX_CERT + 1];
+    assert_eq!(
+        Message::Issued(Box::new(i)).encode().unwrap_err(),
+        MessageError::BadCert
+    );
+    let mut i = issued();
+    i.certs[0].intermediate.clear();
+    assert!(Message::Issued(Box::new(i)).encode().is_err());
+    let mut i = issued();
+    i.raft_root.clear();
+    assert!(Message::Issued(Box::new(i)).encode().is_err());
+
+    // A leaf length past the record, or leaving no intermediate.
+    for bad in [
+        &[1u8, 0, 9, 0x30][..],
+        &[1, 0, 1, 0x30][..],
+        &[1, 0][..],
+        &[][..],
+    ] {
+        let b = records(&[
+            (1, &[5]),
+            (2, b"n"),
+            (3, &[3]),
+            (4, &[0; 16]),
+            (5, &[0; 8]),
+            (6, &[0x30]),
+            (7, &[0x30]),
+            (8, &[0x30]),
+            (9, bad),
+        ]);
+        assert_eq!(err(&b), MessageError::BadCert, "{bad:?}");
+    }
+}
+
+#[test]
+fn issued_needs_every_single_field_once() {
+    let good = issued_body(&issued());
+    let recs = records::split(&good, 10, &[9, 10]).unwrap();
+    for tag in 2..=9u16 {
+        let kept: Vec<(u16, &[u8])> = recs
+            .iter()
+            .filter(|r| r.tag != tag)
+            .map(|r| (r.tag, r.content))
+            .collect();
+        assert_eq!(err(&records(&kept)), MessageError::Missing(tag), "{tag}");
+    }
+    for tag in 2..=8u16 {
+        let mut doubled: Vec<(u16, &[u8])> = Vec::new();
+        for r in &recs {
+            doubled.push((r.tag, r.content));
+            if r.tag == tag {
+                doubled.push((r.tag, r.content));
+            }
+        }
+        assert_eq!(
+            err(&records(&doubled)),
+            MessageError::Record(RecordError::Duplicate(tag)),
+            "{tag}"
+        );
+    }
 }

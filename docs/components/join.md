@@ -11,9 +11,10 @@ credentials from a join token) and
 partition's reader, its zeroing, the clock rules, the steps of a run
 before and after the exchange, the frames and messages of the exchange,
 the machine's keys, the checks on the Issued answer and the TLS connection
-to the issuer and the order of the exchange's messages are built, in
+to the issuer, the order of the exchange's messages and the credential
+writes are built, in
 [`join/`](https://github.com/GetFelix/ninelives/tree/main/join); the
-credential writes are not built yet.
+binary that runs them in order is not built yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
 which CAs exist, where their keys live, what the issuer is, the token's
@@ -322,6 +323,16 @@ from its registry, never taken from the request.
 Every certificate also carries the node id and the incarnation, in the
 field the issuer's design fixes (0008). Each `.pem` holds the leaf and its
 intermediate, so bundles hold roots only (0008).
+
+Decided: the service directories are `credentials/felixd/`,
+`credentials/broker/` and `credentials/control-plane/`, and the init's
+`[[service]]` names for the broker and the control plane are `broker` and
+`control-plane` when they arrive in the image, so the directory the init
+makes for a service is the one the join writes. Each `.pem` and `.key` is
+PEM in RFC 7468's strict form, 64 characters a line: the certificates as
+`CERTIFICATE` blocks, the key as one `PRIVATE KEY` block holding its PKCS#8
+document, which is what Felix reads. The roots in `trust/` are one
+`CERTIFICATE` block each.
 
 **Trust.** As 0008 step 5 says, the roots go into one trust directory that
 every service can read and none can write: `$DATA/trust/issuer.pem`,
@@ -877,6 +888,27 @@ place, and its directory `fsync`ed. Before `role`, the join calls `syncfs` on
     outlives the join.
 11. Zero the config partition and `fdatasync` it (skipped on a cloud image).
 12. `syncfs`, write `role`, remove `join/pending/`, exit 0.
+
+Decided, for step 9:
+
+- A fresh run and a resumed one take one path: step 9 reads the saved
+  answer, the saved issuer root and, while it is there, the saved keys.
+- The saved answer passed every step 8 check before it was saved, in a
+  directory only the join writes, so it is not checked again in full: its
+  validity times and the issuer's clock would not hold on a later boot, and
+  the config with the root pins may already be zero. What the files depend
+  on is checked again, all before the first write: the certificates are the
+  role's kinds, each leaf holds its kind's key, and each env line is well
+  formed (no newline can reach `join/env`).
+- While `join/pending/keys` is there, each kind's `.key` is written, then
+  its `.pem`. Once it is gone (a crash after step 10), the installed keys
+  are kept, each must hold the key in its certificate, and a missing or
+  different one is permanent ("an installed key does not match its
+  certificate").
+- Then the four roots, then `join/env`. A saved answer, issuer root or keys
+  file that does not read is permanent ("the saved answer from the issuer
+  does not read"). A missing service directory, which the init makes from
+  the image, is a filesystem failure and permanent.
 
 A crash at any step leaves a state that step 1, 2 or 7 resumes from. A crash
 between writing `role` and removing `join/pending/` leaves only the saved

@@ -1,0 +1,228 @@
+//! Step 9 of a run (join.md, "Order of a run"): from the saved answer,
+//! write every credential file, the four roots in `trust/` and `join/env`.
+//!
+//! A fresh run and a resumed one take the same path: [`load`] reads what
+//! step 8 saved under `join/pending/`, and [`install`] writes the files.
+//! Every check comes before the first write, and every file is written
+//! whole by [`Data::write`], so running this again after a crash at any
+//! point gives the same files.
+//!
+//! The saved answer passed every step 8 check before it was saved, in a
+//! directory only the join can write, so it is not checked again in full:
+//! its validity times and the issuer's clock would no longer hold on a
+//! later boot, and the config holding the root pins may already be zero.
+//! What the files depend on is checked again: the kinds are the role's,
+//! each key is the one in its certificate, and the env lines are well
+//! formed.
+
+use crate::answer::kinds_for;
+use crate::der;
+use crate::keys::{self, KEYS_FILE_MAX, KeySet, SPKI_LEN};
+use crate::pem;
+use crate::state::{
+    CREDENTIALS, Data, ENV, ISSUED, ISSUER_ROOT, KEYS, MODE_CREDENTIAL, MODE_SHARED, MODE_TRUST,
+    Reason, Role, Stop, TRUST, classify,
+};
+use crate::wire::{self, Issued, Kind, MAX_FRAME, Message};
+
+/// The most `join/pending/issued` may hold: one frame and its length.
+const ISSUED_MAX: usize = MAX_FRAME + 4;
+/// The most `join/pending/issuer-root` may hold. A P-256 root is well under
+/// 1 KiB.
+const ROOT_MAX: usize = 4096;
+/// The most an installed key file may hold.
+const KEY_FILE_MAX: usize = 4096;
+
+/// Where a kind's files go: the service's directory under `credentials/`,
+/// and the stem of its `.pem` and `.key` (join.md, "Certificates per role").
+#[must_use]
+pub fn place(kind: Kind) -> (&'static str, &'static str) {
+    match kind {
+        Kind::FelixdClient => ("felixd", "client"),
+        Kind::BrokerTls => ("broker", "tls"),
+        Kind::BrokerInternal => ("broker", "internal"),
+        Kind::BrokerControlPlaneClient => ("broker", "cp-client"),
+        Kind::ControlPlaneApi => ("control-plane", "api"),
+        Kind::ControlPlaneRaft => ("control-plane", "raft"),
+    }
+}
+
+/// The path of one of a kind's files; `ext` is `pem` or `key`.
+#[must_use]
+pub fn path(kind: Kind, ext: &str) -> String {
+    let (service, stem) = place(kind);
+    format!("{CREDENTIALS}/{service}/{stem}.{ext}")
+}
+
+/// What step 8 saved.
+#[derive(Debug)]
+pub struct Saved {
+    /// The issuer's answer.
+    pub issued: Box<Issued>,
+    /// The issuer root the connection was pinned to, DER.
+    pub issuer_root: Vec<u8>,
+    /// The keys, or `None` once step 10 removed them, which means every
+    /// key is already installed.
+    pub keys: Option<KeySet>,
+}
+
+/// Reads what step 8 saved.
+///
+/// # Errors
+///
+/// - [`Stop::Permanent`] with [`Reason::SavedAnswer`]: `issued` is not one
+///   frame holding an Issued, or the issuer root is missing or too long.
+/// - [`Stop::Permanent`] with [`Reason::SavedKeys`]: the keys file does
+///   not read.
+/// - Any filesystem error, sorted by [`classify`].
+pub fn load(data: &impl Data) -> Result<Saved, Stop> {
+    let frame = data.read(ISSUED, ISSUED_MAX).map_err(|e| classify(&e))?;
+    let mut rest = frame.as_slice();
+    let body = wire::read_frame(&mut rest).map_err(|_| saved_answer())?;
+    if !rest.is_empty() {
+        return Err(saved_answer());
+    }
+    let Ok(Message::Issued(issued)) = Message::decode(&body) else {
+        return Err(saved_answer());
+    };
+
+    if !data.exists(ISSUER_ROOT).map_err(|e| classify(&e))? {
+        return Err(saved_answer());
+    }
+    let issuer_root = data
+        .read(ISSUER_ROOT, ROOT_MAX)
+        .map_err(|e| classify(&e))?
+        .to_vec();
+
+    let keys = if data.exists(KEYS).map_err(|e| classify(&e))? {
+        let bytes = data.read(KEYS, KEYS_FILE_MAX).map_err(|e| classify(&e))?;
+        Some(KeySet::decode(&bytes).map_err(|_| Stop::Permanent(Reason::SavedKeys))?)
+    } else {
+        None
+    };
+    Ok(Saved {
+        issued,
+        issuer_root,
+        keys,
+    })
+}
+
+/// Step 9: writes each kind's key (while the saved keys are there) and
+/// certificate chain, the four roots, then `join/env`. Gives the role, for
+/// step 12.
+///
+/// # Errors
+///
+/// - [`Stop::Permanent`] with [`Reason::SavedAnswer`]: the certificates are
+///   not the role's kinds, one does not parse, or an env line is not well
+///   formed.
+/// - [`Stop::Permanent`] with [`Reason::SavedKeys`]: the saved keys are not
+///   the ones in the certificates.
+/// - [`Stop::Permanent`] with [`Reason::InstalledKeys`]: the saved keys are
+///   gone and an installed key is missing or not the one in its
+///   certificate.
+/// - Any filesystem error, sorted by [`classify`]: a missing service
+///   directory, which the init makes from the image, is permanent.
+pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
+    let issued = &saved.issued;
+    let kinds: Vec<Kind> = issued.certs.iter().map(|c| c.kind).collect();
+    if kinds != kinds_for(issued.role) {
+        return Err(saved_answer());
+    }
+    if let Some(keys) = &saved.keys
+        && keys.kinds() != kinds
+    {
+        return Err(Stop::Permanent(Reason::SavedKeys));
+    }
+    if issued
+        .env
+        .iter()
+        .any(|(name, value)| !wire::valid_env_name(name) || !wire::valid_env_value(value))
+    {
+        return Err(saved_answer());
+    }
+
+    // Every key is matched to its certificate before anything is written.
+    for cert in &issued.certs {
+        let leaf = der::parse(&cert.leaf).map_err(|_| saved_answer())?;
+        match &saved.keys {
+            Some(keys) => {
+                let key = keys
+                    .keys()
+                    .iter()
+                    .find(|k| k.kind() == cert.kind)
+                    .ok_or(Stop::Permanent(Reason::SavedKeys))?;
+                if key.spki().as_slice() != leaf.spki {
+                    return Err(Stop::Permanent(Reason::SavedKeys));
+                }
+            }
+            None => {
+                if installed_spki(data, cert.kind)?.as_slice() != leaf.spki {
+                    return Err(Stop::Permanent(Reason::InstalledKeys));
+                }
+            }
+        }
+    }
+
+    for cert in &issued.certs {
+        if let Some(keys) = &saved.keys
+            && let Some(key) = keys.keys().iter().find(|k| k.kind() == cert.kind)
+        {
+            // Fixed capacity, so no copy of the key is left in a buffer
+            // that grew.
+            let mut text =
+                zeroize::Zeroizing::new(Vec::with_capacity(pem::capacity(key.pkcs8().len())));
+            pem::push(&mut text, pem::PRIVATE_KEY, key.pkcs8());
+            data.write(&path(cert.kind, "key"), &text, MODE_CREDENTIAL)
+                .map_err(|e| classify(&e))?;
+        }
+        // The leaf, then its intermediate: bundles hold roots only (0008).
+        let mut chain = Vec::new();
+        pem::push(&mut chain, pem::CERTIFICATE, &cert.leaf);
+        pem::push(&mut chain, pem::CERTIFICATE, &cert.intermediate);
+        data.write(&path(cert.kind, "pem"), &chain, MODE_CREDENTIAL)
+            .map_err(|e| classify(&e))?;
+    }
+
+    for (name, root) in [
+        ("issuer", &saved.issuer_root),
+        ("cluster", &issued.cluster_root),
+        ("internal", &issued.internal_root),
+        ("raft", &issued.raft_root),
+    ] {
+        let mut text = Vec::new();
+        pem::push(&mut text, pem::CERTIFICATE, root);
+        data.write(&format!("{TRUST}/{name}.pem"), &text, MODE_TRUST)
+            .map_err(|e| classify(&e))?;
+    }
+
+    let mut env = String::new();
+    for (name, value) in &issued.env {
+        env.push_str(name);
+        env.push('=');
+        env.push_str(value);
+        env.push('\n');
+    }
+    data.write(ENV, env.as_bytes(), MODE_SHARED)
+        .map_err(|e| classify(&e))?;
+    Ok(issued.role)
+}
+
+/// The public key in a key file an earlier run installed.
+fn installed_spki(data: &impl Data, kind: Kind) -> Result<[u8; SPKI_LEN], Stop> {
+    let file = path(kind, "key");
+    if !data.exists(&file).map_err(|e| classify(&e))? {
+        return Err(Stop::Permanent(Reason::InstalledKeys));
+    }
+    let text = data.read(&file, KEY_FILE_MAX).map_err(|e| classify(&e))?;
+    let pkcs8 =
+        pem::decode(pem::PRIVATE_KEY, &text).ok_or(Stop::Permanent(Reason::InstalledKeys))?;
+    keys::spki_of_pkcs8(&pkcs8).map_err(|_| Stop::Permanent(Reason::InstalledKeys))
+}
+
+fn saved_answer() -> Stop {
+    Stop::Permanent(Reason::SavedAnswer)
+}
+
+#[cfg(test)]
+mod tests;

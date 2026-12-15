@@ -34,7 +34,8 @@ pub const SIGNATURE_LEN: usize = 64;
 pub const PROOF_LABEL: &[u8; 17] = b"ninelives-join-v1";
 
 /// The largest saved keys file: six keys of about 140 bytes.
-const KEYS_FILE_MAX: usize = 4096;
+/// The most `join/pending/keys` may hold.
+pub const KEYS_FILE_MAX: usize = 4096;
 const KEYS_VERSION: u16 = 1;
 const TAG_VERSION: u16 = 1;
 const TAG_KEY: u16 = 2;
@@ -64,12 +65,37 @@ impl Key {
     /// Its public key as a SubjectPublicKeyInfo.
     #[must_use]
     pub fn spki(&self) -> [u8; SPKI_LEN] {
-        let mut out = [0u8; SPKI_LEN];
-        let (prefix, point) = out.split_at_mut(SPKI_PREFIX.len());
-        prefix.copy_from_slice(&SPKI_PREFIX);
-        point.copy_from_slice(self.pair.public_key().as_ref());
-        out
+        spki_of_pair(&self.pair)
     }
+
+    /// Its PKCS#8 document, for the key file step 9 writes.
+    pub(crate) fn pkcs8(&self) -> &[u8] {
+        &self.pkcs8
+    }
+}
+
+fn spki_of_pair(pair: &EcdsaKeyPair) -> [u8; SPKI_LEN] {
+    let mut out = [0u8; SPKI_LEN];
+    let (prefix, point) = out.split_at_mut(SPKI_PREFIX.len());
+    prefix.copy_from_slice(&SPKI_PREFIX);
+    point.copy_from_slice(pair.public_key().as_ref());
+    out
+}
+
+/// The public key, as a SubjectPublicKeyInfo, of a P-256 PKCS#8 document:
+/// how step 9 matches a key it installed earlier to its certificate.
+///
+/// # Errors
+///
+/// [`KeyError::BadFile`] if it is not a P-256 PKCS#8 document.
+pub fn spki_of_pkcs8(pkcs8: &[u8]) -> Result<[u8; SPKI_LEN], KeyError> {
+    let pair = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        pkcs8,
+        &SystemRandom::new(),
+    )
+    .map_err(|_| KeyError::BadFile)?;
+    Ok(spki_of_pair(&pair))
 }
 
 /// Why keys could not be made, read or used.

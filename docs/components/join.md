@@ -11,9 +11,9 @@ credentials from a join token) and
 partition's reader, its zeroing, the clock rules, the steps of a run
 before and after the exchange, the frames and messages of the exchange,
 the machine's keys, the checks on the Issued answer and the TLS connection
-to the issuer are built, in
-[`join/`](https://github.com/GetFelix/ninelives/tree/main/join); the order
-of the exchange's messages and the credential writes are not built yet.
+to the issuer and the order of the exchange's messages are built, in
+[`join/`](https://github.com/GetFelix/ninelives/tree/main/join); the
+credential writes are not built yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
 which CAs exist, where their keys live, what the issuer is, the token's
@@ -530,6 +530,24 @@ Unknown tags are refused on both sides.
    the issuer's time. Or **AwaitingApproval**, for a core-role token awaiting
    approval (below), with the key fingerprint. Or **Refused**, with one of
    three codes: `retry` (with a delay), `token_refused`, or `bad_request`.
+
+Decided, for the join's side of these messages:
+
+- The Challenge's time is checked against the local clock too, the same
+  way as Hello's, before any key is made. It costs nothing and catches an
+  issuer whose clock moved between the two.
+- The Challenge must name exactly the kinds of one role (core, storage or
+  worker). Any other set is the issuer breaking the protocol, and no key is
+  made for it.
+- AwaitingApproval is accepted only after a Challenge for the core kinds;
+  for any other role it is the issuer breaking the protocol.
+- A Refused(`retry`) ends the run with its delay, at any of the three
+  points the join waits for the issuer; the join exits 75 once the delay has
+  passed or the run's timeout ends the wait. `token_refused` and
+  `bad_request` are permanent.
+- Issued is saved as `join/pending/issued` only after it passes every
+  step 8 check. A message has one encoding, so the file is the frame the
+  issuer sent.
 
 **Message layout.** Decided: the first record of every frame, tag 1, is
 one byte naming the message; the others are that message's fields, each at

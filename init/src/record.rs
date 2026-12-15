@@ -186,6 +186,16 @@ impl Sink {
         self.reset = self.reset || colour;
     }
 
+    /// Records that left this sink and were lost after all: counted on the
+    /// next record, which starts on a new line in case the last went out in
+    /// part.
+    pub(crate) fn lost(&mut self, count: u64) {
+        if count > 0 {
+            self.dropped = self.dropped.saturating_add(count);
+            self.torn = true;
+        }
+    }
+
     /// Encodes `record` and hands it to `write`, one non-blocking write that
     /// returns how much it wrote, or `None` on an error. A record that does
     /// not go out whole is dropped and counted (I16), and the next one says

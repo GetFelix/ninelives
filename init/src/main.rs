@@ -10,7 +10,9 @@
 #![cfg_attr(all(target_os = "linux", not(test)), no_main)]
 #![cfg_attr(any(test, not(target_os = "linux")), allow(dead_code))]
 
+mod accounts;
 mod approval;
+mod backlog;
 mod banner;
 mod boot_plan;
 mod cgroups;

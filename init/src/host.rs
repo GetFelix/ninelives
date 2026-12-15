@@ -49,6 +49,9 @@ const MAX_SIGNAL_READS: usize = 16;
 const MAX_BUTTON_READS: usize = 4;
 /// `struct input_event` records per button read.
 const BUTTON_RECORDS: usize = 16;
+/// The longest `reboot(2)` waits for records held for the console: about
+/// 11 KiB at 115200 baud, more than a shutdown's last records.
+const CONSOLE_DRAIN: Duration = Duration::from_secs(1);
 
 pub(crate) struct LinuxOs {
     console: Console,
@@ -712,6 +715,7 @@ impl Os for LinuxOs {
     fn wait(&mut self, deadline: Option<Duration>, events: &mut Vec<Event>) {
         // The records the last round made, before the poll can sleep.
         self.hand_records(self.room());
+        self.console.flush();
         // Every round of the loop passes here, so a loop that runs pets
         // the watchdog and one that hangs does not. The poll wakes for the
         // next pet, and while the worker blocks in the shutdown sync the
@@ -760,6 +764,14 @@ impl Os for LinuxOs {
             fds.extend(events);
             fds.extend(output);
         }
+        // Last, so the slots above keep their order: while records wait
+        // for the console, the poll wakes when it has room. Nothing reads
+        // this slot's result; the flush after the poll runs either way.
+        fds.extend(
+            self.console
+                .waiting()
+                .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::OUT)),
+        );
         if poll(&mut fds, timeout.as_ref()).is_err() {
             // Only ENOMEM is possible with signals blocked. Back off so the
             // loop does not spin; the deadline check still runs.
@@ -893,6 +905,7 @@ impl Os for LinuxOs {
             }
         }
         self.hand_output();
+        self.console.flush();
     }
 
     fn reap(&mut self, services: &mut Vec<Event>) -> u64 {
@@ -972,6 +985,9 @@ impl Os for LinuxOs {
             StopKind::Reboot => RebootCommand::Restart,
             StopKind::PowerOff => RebootCommand::PowerOff,
         };
+        // The last records, held while the console was busy, go out first:
+        // nothing runs after this, so the wait costs nothing (I14).
+        self.console.drain(CONSOLE_DRAIN);
         // PID 1 holds CAP_SYS_BOOT permitted only, so raise it for this call.
         match privilege::linux::raised(privilege::CAP_SYS_BOOT, || reboot(cmd)) {
             Err(Raised::Raise(errno)) => errno,

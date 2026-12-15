@@ -257,7 +257,7 @@ impl Service {
 pub(crate) struct Problems(pub(crate) Vec<String>);
 
 impl Problems {
-    fn add(&mut self, at: &str, what: impl AsRef<str>) {
+    pub(crate) fn add(&mut self, at: &str, what: impl AsRef<str>) {
         self.0.push(format!("{at}: {}", what.as_ref()));
     }
 }

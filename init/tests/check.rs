@@ -116,6 +116,129 @@ fn the_test_images_config_passes() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 5 services"));
 }
 
+/// `/etc/passwd` and `/etc/group` as `scripts/image_stage.py` writes them
+/// from `images/users.toml` and, for a variant, its own `users.toml`
+/// after it (`scripts/image_common.py`, `variant_users`).
+fn accounts(variant: Option<&str>) -> (String, String) {
+    let mut passwd = String::new();
+    let mut group = String::new();
+    let mut files = vec![include_str!("../../images/users.toml")];
+    match variant {
+        Some("test") => files.push(include_str!("../../images/test/users.toml")),
+        Some("development") => files.push(include_str!("../../images/development/users.toml")),
+        _ => {}
+    }
+    for text in files {
+        let table: toml::Table = text.parse().unwrap();
+        for u in table
+            .get("user")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let field = |k: &str| show(u.get(k).unwrap());
+            passwd.push_str(&format!(
+                "{0}:x:{1}:{2}:{0}:{3}:{4}\n",
+                field("name"),
+                field("uid"),
+                field("gid"),
+                field("home"),
+                field("shell")
+            ));
+        }
+        for g in table
+            .get("group")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let field = |k: &str| show(g.get(k).unwrap());
+            group.push_str(&format!("{}:x:{}:\n", field("name"), field("gid")));
+        }
+    }
+    (passwd, group)
+}
+
+/// A string or a number from users.toml, as the build writes it.
+fn show(v: &toml::Value) -> String {
+    v.as_str()
+        .map(str::to_string)
+        .or_else(|| v.as_integer().map(|n| n.to_string()))
+        .unwrap()
+}
+
+/// A variant's config, its own services after the image's, as
+/// `variant_init_config` builds it.
+fn variant_config(variant: Option<&str>) -> String {
+    let base = include_str!("../../images/init.toml");
+    let extra = match variant {
+        Some("test") => include_str!("../../images/test/init.toml"),
+        Some("development") => include_str!("../../images/development/init.toml"),
+        _ => return base.to_string(),
+    };
+    format!("{}\n\n{extra}", base.trim_end_matches('\n'))
+}
+
+/// Every image's users and groups match its config, so a service added
+/// without its account, or an account left behind, fails here as well as
+/// in the image build's check of the sealed root.
+#[test]
+fn every_images_users_match_its_config() {
+    let dir = tempdir("every_images_users_match_its_config");
+    for variant in [None, Some("test"), Some("development")] {
+        let (passwd, group) = accounts(variant);
+        let config = write(&dir, "init.toml", &variant_config(variant));
+        let passwd = write(&dir, "passwd", &passwd);
+        let group = write(&dir, "group", &group);
+        let out = Command::new(INIT)
+            .arg("check")
+            .args([&config, &passwd, &group])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{variant:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains(" users"));
+    }
+}
+
+#[test]
+fn users_that_do_not_match_fail_and_unreadable_files_exit_2() {
+    let dir = tempdir("users_that_do_not_match_fail_and_unreadable_files_exit_2");
+    let (passwd, group) = accounts(Some("test"));
+    let config = write(&dir, "init.toml", &variant_config(Some("test")));
+    let passwd = write(
+        &dir,
+        "passwd",
+        &passwd.replacen(":1901:1901:", ":1901:1902:", 1),
+    );
+    let group = write(&dir, "group", &group);
+    let out = Command::new(INIT)
+        .arg("check")
+        .args([&config, &passwd, &group])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(
+            "service probe-crash: runs as 1901:1901, but passwd's probe-crash is 1901:1902"
+        ),
+        "{err}"
+    );
+    assert!(out.stdout.is_empty());
+
+    let out = Command::new(INIT)
+        .arg("check")
+        .args([&config, &dir.join("missing"), &group])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
 #[test]
 fn an_invalid_config_fails_and_names_each_problem() {
     let dir = tempdir("an_invalid_config_fails_and_names_each_problem");
@@ -140,6 +263,7 @@ fn a_missing_file_a_directory_and_bad_usage_exit_2() {
         vec!["check".into(), dir.join("missing.toml").into_os_string()],
         vec!["check".into(), dir.to_path_buf().into_os_string()],
         vec!["check".into()],
+        vec!["check".into(), "a.toml".into(), "passwd".into()],
         vec!["mount".into(), "/".into()],
     ] {
         let out = Command::new(INIT).args(&args).output().unwrap();

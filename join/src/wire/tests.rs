@@ -161,9 +161,7 @@ fn the_type_comes_first_and_must_be_known() {
     for ty in [0u8, 8, 255] {
         assert_eq!(err(&records(&[(1, &[ty])])), MessageError::UnknownType(ty));
     }
-    for ty in [4u8, 5] {
-        assert_eq!(err(&records(&[(1, &[ty])])), MessageError::NotBuilt(ty));
-    }
+    assert_eq!(err(&records(&[(1, &[5])])), MessageError::NotBuilt(5));
     assert_eq!(
         err(&records(&[(1, &[1]), (5, &[])])),
         MessageError::Record(RecordError::UnknownTag(5))
@@ -364,4 +362,104 @@ fn bad_frames_are_refused() {
         }
     }
     assert!(matches!(read_frame(&mut Broken), Err(FrameError::Io(_))));
+}
+
+fn entry(kind: Kind, fill: u8) -> ProofEntry {
+    let mut spki = [fill; SPKI_LEN];
+    spki.get_mut(..SPKI_PREFIX.len())
+        .unwrap()
+        .copy_from_slice(&SPKI_PREFIX);
+    ProofEntry {
+        kind,
+        spki,
+        signature: [fill ^ 0xff; SIGNATURE_LEN],
+    }
+}
+
+fn proof_content(entries: &[ProofEntry]) -> Vec<u8> {
+    let mut c = Vec::new();
+    for e in entries {
+        c.push(e.kind.wire());
+        c.extend_from_slice(&e.spki);
+        c.extend_from_slice(&e.signature);
+    }
+    c
+}
+
+#[test]
+fn a_proof_carries_one_entry_per_kind() {
+    let entries = vec![
+        entry(Kind::BrokerTls, 1),
+        entry(Kind::BrokerInternal, 2),
+        entry(Kind::ControlPlaneRaft, 3),
+    ];
+    let frame = Message::Proof {
+        entries: entries.clone(),
+    }
+    .encode()
+    .unwrap();
+    let body = frame.get(4..).unwrap();
+    assert_eq!(
+        body,
+        records(&[(1, &[4]), (2, &proof_content(&entries))]).as_slice()
+    );
+    let Message::Proof { entries: back } = Message::decode(body).unwrap() else {
+        panic!()
+    };
+    assert_eq!(back, entries);
+}
+
+#[test]
+fn a_proof_with_bad_entries_is_refused_both_ways() {
+    let a = entry(Kind::BrokerTls, 1);
+    let b = entry(Kind::BrokerInternal, 2);
+    for bad in [vec![], vec![b, a], vec![a, a]] {
+        assert!(
+            Message::Proof {
+                entries: bad.clone()
+            }
+            .encode()
+            .is_err()
+        );
+        let body = records(&[(1, &[4]), (2, &proof_content(&bad))]);
+        assert!(Message::decode(&body).is_err());
+    }
+    let mut not_p256 = a;
+    *not_p256.spki.get_mut(20).unwrap() ^= 1;
+    assert_eq!(
+        Message::Proof {
+            entries: vec![not_p256]
+        }
+        .encode()
+        .unwrap_err(),
+        MessageError::BadKey
+    );
+    let body = records(&[(1, &[4]), (2, &proof_content(&[not_p256]))]);
+    assert_eq!(err(&body), MessageError::BadKey);
+    // An unknown kind, a short entry, seven entries.
+    let mut unknown = proof_content(&[a]);
+    *unknown.first_mut().unwrap() = 9;
+    assert_eq!(
+        err(&records(&[(1, &[4]), (2, &unknown)])),
+        MessageError::BadKind(9)
+    );
+    let mut short = proof_content(&[a]);
+    short.pop();
+    assert!(matches!(
+        err(&records(&[(1, &[4]), (2, &short)])),
+        MessageError::WrongLength { tag: 2, .. }
+    ));
+    let seven: Vec<u8> = (0..7).flat_map(|_| proof_content(&[a])).collect();
+    assert!(matches!(
+        err(&records(&[(1, &[4]), (2, &seven)])),
+        MessageError::WrongLength { tag: 2, .. }
+    ));
+    assert_eq!(err(&records(&[(1, &[4])])), MessageError::Missing(2));
+}
+
+#[test]
+fn a_proof_for_every_kind_fits_a_frame() {
+    let entries: Vec<_> = Kind::ALL.iter().map(|&k| entry(k, 7)).collect();
+    let frame = Message::Proof { entries }.encode().unwrap();
+    assert!(frame.len() < 1024);
 }

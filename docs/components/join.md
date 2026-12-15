@@ -9,9 +9,10 @@ tokens afterwards. This page covers
 credentials from a join token) and
 [#63](https://github.com/GetFelix/ninelives/issues/63) (S19). The config
 partition's reader, its zeroing, the clock rules, the steps of a run
-before and after the exchange, and the frames and first messages of the
-exchange are built, in [`join/`](https://github.com/GetFelix/ninelives/tree/main/join);
-the exchange, the keys and the credential writes are not built yet.
+before and after the exchange, the frames and messages of the exchange up
+to the Proof, and the machine's keys are built, in [`join/`](https://github.com/GetFelix/ninelives/tree/main/join);
+the TLS connection, the Issued answer and the credential writes are not
+built yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
 which CAs exist, where their keys live, what the issuer is, the token's
@@ -515,7 +516,7 @@ epoch in 8 bytes.
 | Hello | 1 | version, 2 bytes (`1`) | issuer time, 8 | |
 | Join | 2 | version, 2 bytes (`1`) | token id, 16 | token secret, 32 |
 | Challenge | 3 | nonce, 32 | issuer time, 8 | kinds, 1 to 6 bytes, one per kind, strictly increasing |
-| Proof | 4 | with the key slice | | |
+| Proof | 4 | 1 to 6 entries of 156 bytes, kinds strictly increasing: kind, 1; public key as a P-256 SubjectPublicKeyInfo, 91; signature `r ‖ s`, 64 | | |
 | Issued | 5 | with the certificate slice | | |
 | AwaitingApproval | 6 | fingerprint, 32 | | |
 | Refused | 7 | code, 1: `1` retry, `2` token_refused, `3` bad_request | delay in seconds, 4 bytes, `1..=3600`, for `retry` only | |
@@ -525,6 +526,15 @@ Kinds on the wire, in the order of [Certificates per role](#certificates-per-rol
 broker control-plane client, `5` control-plane API, `6` control-plane Raft.
 Every message has one encoding, so a frame that reads as a message encodes
 back to the same bytes.
+
+A Proof's signature is ECDSA P-256 with SHA-256 over 189 bytes, every part
+of a fixed length: the 17-byte label `ninelives-join-v1`, the 32 bytes of
+exporter output, the 32-byte nonce, the 16-byte token id, the kind byte and
+the 91-byte public key. The fingerprint is SHA-256 over each key's kind
+byte and public key, in kind order. The saved keys file,
+`join/pending/keys`, uses the same records: tag 1 is the file's version,
+2 bytes (`1`), and each tag 2 is one key, its kind byte then its PKCS#8
+document. It is never more than 4 KiB.
 
 **Core joins wait for an operator.** Decided: in production, a core-role
 redemption is not issued until an operator approves it. A stolen core token

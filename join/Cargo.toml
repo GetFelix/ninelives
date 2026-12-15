@@ -8,10 +8,15 @@ description = "nl-join: a NineLives machine's first-boot join (docs/components/j
 publish = false
 
 # The config partition, its reading and zeroing, the clock rules, the run's files under $DATA, the
-# exchange's messages, the machine's keys, the checks on the issuer's answer and the TLS connection
-# so far (#5). The binary and the credential writes come in later slices.
+# exchange with the issuer, the machine's keys, the checks on the answer, the credential writes and
+# the run that ties them together (#5).
 [lib]
 path = "src/lib.rs"
+
+# The program the init runs once, on first boot: nl-join --data PATH --join-env NAME[,NAME...].
+[[bin]]
+name = "nl-join"
+path = "src/main.rs"
 
 [dependencies]
 # The config's digest (join.md, "The config partition"). RustCrypto, no std needed.

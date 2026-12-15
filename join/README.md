@@ -9,8 +9,8 @@ the partition through fd 3, the clock rules, and the run's files under
 `$DATA` with the steps before and after the exchange, the exchange's frames
 and every message, the machine's keys, step 8's checks on the issuer's
 answer, the TLS connection to the issuer, the order of the exchange's
-messages, and the credential writes. There is no binary yet; it comes in
-the next slice.
+messages, the credential writes, and `nl-join`, the binary that runs them
+in order. No image runs it yet.
 
 ## What it does
 
@@ -142,6 +142,38 @@ env lines are well formed. `pem` writes the strict RFC 7468 form and reads
 back only that form. The tests keep `$DATA` in memory: each role's files
 and modes, a second run giving the same files, a run resumed after the keys
 are removed, and saved state that is wrong in each way.
+
+## The binary
+
+`nl-join --data PATH --join-env NAME[,NAME...]` is `src/main.rs`. It takes
+fd 3 before it opens anything else, so no other file can land on that
+number when the init passed none, then opens `$DATA` and calls `run::run`.
+Its arguments come from the image's init config: `--data` is the data
+partition's mount, `--join-env` every name the image's services list in
+`join_env`. A wrong argument exits 78 without writing `join/failed`, since
+`--data` may be what is wrong.
+
+`run::run` is steps 1 to 12 in order on a `Machine` (fd 3, the clock, the
+network, sleeping and the output), so the tests run it whole on a fake
+machine with a scripted issuer: a join for each role, a run resumed from a
+saved answer with the config still there and with it already zero, each
+config failure, a clock not yet trusted, an issuer that cannot be reached,
+a requested retry, a core join held for approval and then joined, and a
+refused token followed by a run that contacts nothing.
+
+- An empty partition fails for good ("the config partition is empty"):
+  cloud metadata comes in M5, and no image reads it until then. A partition
+  that does not parse fails for good, as J9 says; one that is missing, not
+  a block device or not 1 MiB too.
+- A requested retry waits out its delay, or until 270 s into the run if
+  that is sooner, then exits 75. The join's `run_timeout_s` is 300, so the
+  run ends with its own status, not a kill.
+- The image's build time, for the clock check, is `SOURCE_DATE_EPOCH` when
+  the binary is built, never earlier than 2026-12-15. A value that is not a
+  number of seconds stops the build.
+- Output is one line per event on stderr, starting `nl-join: `. It never
+  holds a config byte, the token or anything the issuer sent, apart from
+  the clock's seconds and, for a core join, the join's own fingerprint.
 
 ## Its files and the order of a run
 

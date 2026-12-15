@@ -215,6 +215,15 @@ fn fresh<M: Machine>(
             machine.say(&format!(
                 "waiting for an operator to approve this machine; approve it only if the issuer shows the key fingerprint {fingerprint}"
             ));
+            // For the console: the init reads the file after this run and
+            // shows it there, since this output goes to a file instead.
+            // Without it the line above still says it, so a failed write
+            // is said and the run goes on to its retry.
+            let mut line = fingerprint;
+            line.push('\n');
+            if let Err(e) = data.write(state::FINGERPRINT, line.as_bytes(), state::MODE_SHARED) {
+                machine.say(&format!("join/fingerprint not written: {e}"));
+            }
             Err(Stop::Retry)
         }
     }

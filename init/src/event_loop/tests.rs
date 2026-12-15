@@ -19,6 +19,7 @@ enum Call {
     Reboot(StopKind),
     Service(usize, service::Action),
     ReadRole,
+    ReadFingerprint(&'static str),
     SyncRecords,
 }
 
@@ -37,6 +38,8 @@ struct FakeOs {
     record_cost: Duration,
     /// Each iteration's length, as the loop reported it.
     iterations: Vec<Duration>,
+    /// Why `read_fingerprint` cannot hand the read over, if it cannot.
+    fingerprint_unreadable: Option<&'static str>,
 }
 
 impl FakeOs {
@@ -54,6 +57,7 @@ impl FakeOs {
             kill_failures: Vec::new(),
             record_cost: Duration::ZERO,
             iterations: Vec::new(),
+            fingerprint_unreadable: None,
         }
     }
 }
@@ -103,6 +107,11 @@ impl Os for FakeOs {
     fn read_role(&mut self) -> Result<(), &'static str> {
         self.calls.push(Call::ReadRole);
         Ok(())
+    }
+
+    fn read_fingerprint(&mut self, service: &'static str) -> Result<(), &'static str> {
+        self.calls.push(Call::ReadFingerprint(service));
+        self.fingerprint_unreadable.map_or(Ok(()), Err)
     }
 
     fn sync_records(&mut self) -> Result<(), i32> {
@@ -277,4 +286,32 @@ fn each_iteration_reports_its_own_length() {
         os.iterations[1],
         Duration::from_millis(3) * u32::try_from(records.len()).unwrap()
     );
+}
+
+/// A fingerprint read that cannot be handed to the worker is recorded at
+/// once, in its place, for the operator who waits for the line.
+#[test]
+fn a_fingerprint_that_cannot_be_read_is_recorded() {
+    let mut os = FakeOs::new(Vec::new());
+    let mut machine = boot(&mut os);
+    os.fingerprint_unreadable = Some("no thread to read the fingerprint");
+    let now = os.now();
+    execute_all(
+        &mut os,
+        &mut machine,
+        now,
+        vec![Action::ReadFingerprint("join")],
+    );
+    let read = os
+        .calls
+        .iter()
+        .position(|c| *c == Call::ReadFingerprint("join"))
+        .unwrap();
+    assert!(matches!(
+        &os.calls[read + 1],
+        Call::Record(r) if r.service == Some("join")
+            && r.step == Some("approval")
+            && r.result == Some("no thread to read the fingerprint")
+            && r.fingerprint.is_none()
+    ));
 }

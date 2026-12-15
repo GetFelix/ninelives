@@ -15,6 +15,7 @@ use rustix::io::{Errno, read, write};
 use rustix::process::{WaitOptions, wait};
 use rustix::system::{RebootCommand, reboot};
 
+use crate::approval::Fingerprint;
 use crate::boot_plan;
 use crate::cgroups;
 use crate::clock;
@@ -112,6 +113,10 @@ enum Job {
         boot: Option<String>,
     },
     Role,
+    /// Read the join's fingerprint for the console, for this service.
+    Fingerprint {
+        service: &'static str,
+    },
     /// Read how the previous boot ended, and the earlier boots'
     /// launcher-loss reboots, before this boot's records are appended.
     Previous,
@@ -131,7 +136,11 @@ impl Job {
         match self {
             Job::Records(batch) => batch.bytes.len(),
             Job::Output { chunk, .. } => chunk.bytes.len(),
-            Job::Sync { .. } | Job::Role | Job::Previous | Job::SyncRecords => 0,
+            Job::Sync { .. }
+            | Job::Role
+            | Job::Fingerprint { .. }
+            | Job::Previous
+            | Job::SyncRecords => 0,
         }
     }
 }
@@ -160,6 +169,11 @@ enum Done {
     Join {
         role: Result<Role, &'static str>,
         env: Result<JoinEnv, &'static str>,
+    },
+    /// The join's fingerprint, none, or why it cannot be shown.
+    Fingerprint {
+        service: &'static str,
+        read: Result<Option<Fingerprint>, &'static str>,
     },
 }
 
@@ -617,6 +631,13 @@ impl Worker {
                             };
                             Done::Join { role, env }
                         }
+                        Job::Fingerprint { service } => {
+                            let read = match data.as_deref() {
+                                Some(data) => data::linux::read_fingerprint(data),
+                                None => Err("no data partition"),
+                            };
+                            Done::Fingerprint { service, read }
+                        }
                     };
                     if tx.send(result).is_err() {
                         return;
@@ -819,6 +840,9 @@ impl Os for LinuxOs {
                             events.push(Event::Env(env.map(|_| ())));
                             events.push(Event::Role(role));
                         }
+                        Done::Fingerprint { service, read } => {
+                            events.push(Event::Fingerprint { service, read });
+                        }
                     }
                 }
             }
@@ -975,6 +999,11 @@ impl Os for LinuxOs {
     fn read_role(&mut self) -> Result<(), &'static str> {
         self.hand(Job::Role)
             .map_err(|_| "no thread to read the role")
+    }
+
+    fn read_fingerprint(&mut self, service: &'static str) -> Result<(), &'static str> {
+        self.hand(Job::Fingerprint { service })
+            .map_err(|_| "no thread to read the fingerprint")
     }
 
     fn sync_records(&mut self) -> Result<(), i32> {

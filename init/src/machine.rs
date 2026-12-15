@@ -10,6 +10,7 @@
 
 use std::time::Duration;
 
+use crate::approval::{self, Fingerprint};
 use crate::config;
 use crate::phases::{self, Phases};
 use crate::record::ledger::{self, Ledger, Verdict};
@@ -98,6 +99,12 @@ pub(crate) enum Event {
     /// The worker read `$DATA/join/env` with the role: whether its values
     /// can be used. It comes before `Role`.
     Env(Result<(), &'static str>),
+    /// The worker read `$DATA/join/fingerprint` after the join, `service`,
+    /// exited 75: the fingerprint, none, or why it cannot be shown.
+    Fingerprint {
+        service: &'static str,
+        read: Result<Option<Fingerprint>, &'static str>,
+    },
     /// The worker read the earlier boots' records: what they show of
     /// launcher-loss reboots (I23).
     Ledger(Ledger),
@@ -130,6 +137,9 @@ pub(crate) enum Action {
     /// Hand the read of `$DATA/join/role` to the worker thread, which
     /// reports `Event::Role`.
     ReadRole,
+    /// Hand the read of `$DATA/join/fingerprint` to the worker thread, for
+    /// the join, this service, which reports `Event::Fingerprint`.
+    ReadFingerprint(&'static str),
     /// Hand every record so far to the worker, then `fsync` the records
     /// file and its directory; the worker reports `RecordsSynced`.
     SyncRecords,
@@ -345,6 +355,26 @@ impl Machine {
                     self.services_did(done, now, &mut actions);
                 }
             }
+            Event::Fingerprint { service, read } => {
+                // Shown however the machine stands: it is for the operator
+                // at the console, and changes nothing here.
+                let record = Record {
+                    service: Some(service),
+                    step: Some("approval"),
+                    ..Record::new(self.state())
+                };
+                match read {
+                    Ok(None) => {}
+                    Ok(Some(fingerprint)) => actions.push(Action::Record(Record {
+                        fingerprint: Some(fingerprint),
+                        ..record
+                    })),
+                    Err(why) => actions.push(Action::Record(Record {
+                        result: Some(why),
+                        ..record
+                    })),
+                }
+            }
             Event::Ledger(ledger) => self.ledger = Some(ledger),
             Event::RecordsSynced(synced) => self.on_records_synced(synced, now, &mut actions),
             Event::Tick => self.on_tick(now, &mut actions),
@@ -492,6 +522,14 @@ impl Machine {
                 phases::Action::Service(index, service::Action::Report(report)) => {
                     let name = self.services.name(index);
                     actions.push(Action::Record(service_record(self.state(), name, report)));
+                    // A core join waiting for an operator exits 75 after
+                    // writing its fingerprint for the console.
+                    if matches!(self.phase, Phase::Up)
+                        && report == Report::Exited(End::Exit(Exit::Code(approval::JOIN_RETRY)))
+                        && self.services.is_join(index)
+                    {
+                        actions.push(Action::ReadFingerprint(name));
+                    }
                     if matches!(self.phase, Phase::Stopping { .. })
                         && matches!(report, Report::KilledAtDeadline | Report::Stuck)
                     {

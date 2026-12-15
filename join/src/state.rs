@@ -32,6 +32,11 @@ pub const ISSUED: &str = "join/pending/issued";
 pub const ENV: &str = "join/env";
 /// `join/role`: the role name, written last.
 pub const ROLE: &str = "join/role";
+/// `join/fingerprint`: a core join's key fingerprint as the console shows
+/// it, one line, written while it waits for an operator. The init reads it
+/// after each run that exits 75 and puts it on the console (init.md, "The
+/// fingerprint on the console"). The fingerprint is not secret.
+pub const FINGERPRINT: &str = "join/fingerprint";
 /// `credentials/`: one directory per service, made by the init.
 pub const CREDENTIALS: &str = "credentials";
 /// `trust/`: the four roots.
@@ -43,7 +48,8 @@ pub const MODE_CREDENTIAL: u32 = 0o640;
 /// Mode of the root files in `trust/`.
 pub const MODE_TRUST: u32 = 0o644;
 
-/// Mode of `join/failed`, `join/env` and `join/role` (group init).
+/// Mode of `join/failed`, `join/env`, `join/role` and `join/fingerprint`
+/// (group init).
 pub const MODE_SHARED: u32 = 0o640;
 /// Mode of `join/pending/` (J6).
 pub const MODE_PENDING_DIR: u32 = 0o700;
@@ -477,6 +483,10 @@ pub fn finish(data: &impl Data, config: Option<&impl Device>, role: Role) -> Res
     if data.remove(ISSUED).is_ok() {
         let _ = data.remove_dir(PENDING);
     }
+    // Nothing waits for an operator any more. A crash before this leaves
+    // a line that matches the installed keys, which the init no longer
+    // reads once the role is there.
+    let _ = data.remove(FINGERPRINT);
     Ok(())
 }
 

@@ -17,6 +17,7 @@ use rustix::process::{Gid, Uid};
 use rustix::time::{ClockId, clock_gettime};
 
 use super::{Block, DataOps, Dir, Partition, Stage, UEVENT_MAX, inodes, parse_uevent};
+use crate::approval::{self, Fingerprint};
 use crate::config::{Config, Machine, Role};
 use crate::select::{self, ENV_FILE_MAX, JoinEnv, ROLE_FILE_MAX, RoleFile};
 use crate::sys;
@@ -128,6 +129,18 @@ pub(crate) fn read_env(
         Ok(bytes) => select::parse_env(config, role, bytes.as_deref()),
         Err(JoinRead::NotRegular) => Err("join env not a regular file"),
         Err(JoinRead::Unreadable) => Err("join env unreadable"),
+    }
+}
+
+/// `$DATA/join/fingerprint`, which a core join writes while it waits for
+/// an operator: `None` if there is none, and never shown unless it is in
+/// the exact form the join writes.
+pub(crate) fn read_fingerprint(data: &OwnedFd) -> Result<Option<Fingerprint>, &'static str> {
+    match read_join(data, approval::FILE, approval::FILE_MAX) {
+        Ok(None) => Ok(None),
+        Ok(Some(bytes)) => approval::parse(&bytes).map(Some),
+        Err(JoinRead::NotRegular) => Err("fingerprint not a regular file"),
+        Err(JoinRead::Unreadable) => Err("fingerprint unreadable"),
     }
 }
 

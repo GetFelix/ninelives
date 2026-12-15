@@ -10,7 +10,7 @@ use std::rc::Rc;
 use super::*;
 use crate::config::{PARTITION_SIZE, TokenSecret};
 use crate::keys::{self, KeySet};
-use crate::state::{CREDENTIALS, FAILED, ISSUED, KEYS, ROLE, TRUST};
+use crate::state::{CREDENTIALS, FAILED, FINGERPRINT, ISSUED, KEYS, ROLE, TRUST};
 use crate::testissuer::*;
 use crate::wire::{Message, Refusal};
 
@@ -341,12 +341,18 @@ fn a_core_join_shows_its_own_fingerprint_and_is_retried() {
     let keys = KeySet::decode(&disk.file(KEYS).unwrap()).unwrap();
     let shown = keys::show_fingerprint(&keys.fingerprint());
     assert!(machine.said(&format!("key fingerprint {shown}")));
+    // The same line, for the init to show on the console.
+    assert_eq!(
+        disk.file(FINGERPRINT),
+        Some(format!("{shown}\n").into_bytes())
+    );
     assert!(!partition.zero());
 
     // Approved: the next run proves the same keys and joins.
     let mut machine = Fake::new(Rc::clone(&partition), vec![joins(&cas, Role::Core)]);
     assert_eq!(go(&disk, &mut machine), Exit::Done);
     assert_eq!(disk.file(ROLE), Some(b"core\n".to_vec()));
+    assert_eq!(disk.file(FINGERPRINT), None);
 }
 
 #[test]

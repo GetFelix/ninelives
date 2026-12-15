@@ -34,6 +34,8 @@ pub(crate) struct Spec {
     pub(crate) join_env: bool,
     /// A lost launcher reboots the machine, within I23's limit.
     pub(crate) reboot_on_loss: bool,
+    /// It runs on first boot only: the join.
+    pub(crate) first_boot: bool,
 }
 
 impl Spec {
@@ -200,6 +202,11 @@ impl Phases {
     /// launcher is lost (I23).
     pub(crate) fn reboots_on_loss(&self, index: usize) -> bool {
         self.specs.get(index).is_some_and(|s| s.reboot_on_loss)
+    }
+
+    /// Whether the service at `index` is the join.
+    pub(crate) fn is_join(&self, index: usize) -> bool {
+        self.specs.get(index).is_some_and(|s| s.first_boot)
     }
 
     /// When the loop must wake up even if nothing happens.

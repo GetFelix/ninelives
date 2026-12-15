@@ -203,6 +203,7 @@ fn spec(s: &'static Service) -> Spec {
         roles: &s.roles,
         join_env: !s.join_env.is_empty(),
         reboot_on_loss: s.reboot_on_loss,
+        first_boot: s.first_boot,
     }
 }
 

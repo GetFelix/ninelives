@@ -61,7 +61,8 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 # Checks the no-root rule (#68) after its own execve and exits 0 when it
 # holds: uid and gid 1904 throughout, no groups, every capability set
 # empty, no_new_privs and a seccomp filter, the launcher's securebits, PID 1
-# invisible in /proc, setuid(0) refused (init/src/probe.rs).
+# invisible in /proc, setuid(0) refused, and its own oom_score_adj closed
+# to writing, so it cannot set -1000 (init/src/probe.rs).
 [[service]]
 name = "probe-creds"
 roles = ["core", "storage", "worker"]
@@ -84,8 +85,8 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 # for 100 ms (I2), every launcher's oom_score_adj is -1000, /proc/sys is
 # read-only, ptrace_scope is 3, and every process, PID 1 and the launchers
 # included, has the ids, capabilities, no_new_privs and seccomp filter its
-# cgroup's service should have (init/src/probe.rs). It reads, and writes
-# nothing.
+# cgroup's service should have, and every service process its service's
+# oom_score_adj (init/src/probe.rs). It reads, and writes nothing.
 [[service]]
 name = "nl-inspect"
 roles = ["core", "storage", "worker"]
@@ -97,6 +98,9 @@ uid = 1905
 gid = 902
 seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/"], execute = ["/usr"] }
+# Not the default, so the inspector's check that each service's processes
+# hold their configured oom_score_adj sees one the launcher had to write.
+oom_score_adj = 500
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
 

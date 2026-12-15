@@ -15,22 +15,36 @@ pub(crate) enum Kind {
 }
 
 /// What a process should be: its uid and gid, the capabilities its
-/// service holds (`ambient`, or PID 1's kept ones), and [`Kind`].
+/// service holds (`ambient`, or PID 1's kept ones), its `oom_score_adj`
+/// when the process check reads it, and [`Kind`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Expected {
     pub(crate) uid: u32,
     pub(crate) gid: u32,
     pub(crate) caps: u64,
+    pub(crate) oom: Option<i16>,
     pub(crate) kind: Kind,
 }
 
-/// What `/proc/<pid>/cgroup` says the process should be. `services` is each
-/// service's cgroup group (`cgroups::group`) and expected ids and
-/// capabilities, and `pid1` PID 1's. None when the process is in no group
+/// One service as the inspector expects to find it: its cgroup group
+/// (`cgroups::group`), its uid, gid and `ambient` capabilities
+/// (`launcher::ids`), and its configured `oom_score_adj`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Service {
+    pub(crate) group: String,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    pub(crate) caps: u64,
+    pub(crate) oom: i16,
+}
+
+/// What `/proc/<pid>/cgroup` says the process should be. `services` is
+/// each service as [`Service`] has it, and `pid1` PID 1's ids and kept
+/// capabilities. None when the process is in no group
 /// the init made, which no process but a kernel thread may be.
 pub(crate) fn expected(
     cgroup: &str,
-    services: &[(String, u32, u32, u64)],
+    services: &[Service],
     pid1: (u32, u32, u64),
 ) -> Option<Expected> {
     let path = cgroup
@@ -44,19 +58,21 @@ pub(crate) fn expected(
             uid,
             gid,
             caps,
+            oom: None,
             kind: Kind::Pid1,
         });
     }
-    services.iter().find_map(|(group, uid, gid, caps)| {
-        let kind = match path.strip_prefix(group.as_str())?.strip_prefix('/')? {
-            "launcher" => Kind::Launcher,
-            "run" => Kind::Service,
+    services.iter().find_map(|s| {
+        let (kind, oom) = match path.strip_prefix(s.group.as_str())?.strip_prefix('/')? {
+            "launcher" => (Kind::Launcher, None),
+            "run" => (Kind::Service, Some(s.oom)),
             _ => return None,
         };
         Some(Expected {
-            uid: *uid,
-            gid: *gid,
-            caps: *caps,
+            uid: s.uid,
+            gid: s.gid,
+            caps: s.caps,
+            oom,
             kind,
         })
     })
@@ -127,6 +143,21 @@ pub(crate) fn process_problems(status: &str, e: Expected) -> Vec<String> {
         }
     }
     out
+}
+
+/// What `/proc/<pid>/oom_score_adj` shows that is not what `e` says, or
+/// None when it holds. A service's process must show its service's
+/// `oom_score_adj`: the launcher writes it before each `clone3`, so the
+/// process and all it forks inherit it, and only Landlock keeps a service
+/// from setting its own to -1000 (init.md, "The OOM score"). PID 1, which
+/// the OOM killer never picks, is not checked, and neither is a launcher
+/// here: its score is the service's for the moment around each `clone3`,
+/// and the inspector's watch of PID 1's children checks it at -1000
+/// between starts. `None` for `text` is a file that could not be read.
+pub(crate) fn oom_problem(text: Option<&str>, e: Expected) -> Option<String> {
+    let want = e.oom?;
+    let got = text.and_then(|t| t.trim().parse::<i16>().ok());
+    (got != Some(want)).then(|| format!("oom_score_adj {:?}, not {want}", text.map(str::trim)))
 }
 
 #[cfg(test)]

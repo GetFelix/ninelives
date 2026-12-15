@@ -1,10 +1,20 @@
-use super::{Expected, Kind, expected, process_problems};
+use super::{Expected, Kind, Service, expected, oom_problem, process_problems};
 
-fn services() -> Vec<(String, u32, u32, u64)> {
+fn service(group: &str, id: u32, caps: u64, oom: i16) -> Service {
+    Service {
+        group: group.to_string(),
+        uid: id,
+        gid: id,
+        caps,
+        oom,
+    }
+}
+
+fn services() -> Vec<Service> {
     vec![
-        ("ninelives/system/time".to_string(), 1002, 1002, 1 << 25),
-        ("ninelives/felix/broker".to_string(), 1201, 1201, 0),
-        ("ninelives/felixd".to_string(), 1105, 1105, 0),
+        service("ninelives/system/time", 1002, 1 << 25, -500),
+        service("ninelives/felix/broker", 1201, 0, 300),
+        service("ninelives/felixd", 1105, 0, 0),
     ]
 }
 
@@ -20,6 +30,7 @@ fn a_cgroup_names_what_its_process_should_be() {
             uid: 900,
             gid: 900,
             caps: PID1.2,
+            oom: None,
             kind: Kind::Pid1
         })
     );
@@ -29,12 +40,13 @@ fn a_cgroup_names_what_its_process_should_be() {
             uid: 1002,
             gid: 1002,
             caps: 1 << 25,
+            oom: None,
             kind: Kind::Launcher
         })
     );
     assert_eq!(
-        e("0::/ninelives/felix/broker/run\n").map(|x| (x.uid, x.kind)),
-        Some((1201, Kind::Service))
+        e("0::/ninelives/felix/broker/run\n").map(|x| (x.uid, x.oom, x.kind)),
+        Some((1201, Some(300), Kind::Service))
     );
     assert_eq!(e("0::/ninelives/felixd/run\n").map(|x| x.uid), Some(1105));
     // Outside every leaf the init made, or a group's inner node.
@@ -70,6 +82,7 @@ fn time_as(kind: Kind) -> Expected {
         uid: 1002,
         gid: 1002,
         caps: 1 << 25,
+        oom: (kind == Kind::Service).then_some(-500),
         kind,
     }
 }
@@ -106,6 +119,7 @@ fn each_kind_holds_its_own_capabilities() {
         uid: 900,
         gid: 900,
         caps: PID1.2,
+        oom: None,
         kind: Kind::Pid1,
     };
     let ids = "900\t900\t900\t900";
@@ -144,4 +158,28 @@ fn ids_groups_no_new_privs_and_seccomp_hold_for_every_kind() {
     }
     // Nothing readable is everything wrong.
     assert_eq!(process_problems("", time_as(Kind::Launcher)).len(), 10);
+}
+
+#[test]
+fn a_service_process_holds_its_own_oom_score_and_no_other() {
+    let service = time_as(Kind::Service);
+    assert_eq!(oom_problem(Some("-500\n"), service), None);
+    for bad in ["-1000\n", "0\n", "-499\n", "x\n", "", "-500 1\n"] {
+        let got = oom_problem(Some(bad), service);
+        assert!(
+            got.is_some_and(|p| p.starts_with("oom_score_adj")),
+            "{bad:?}"
+        );
+    }
+    // A file that could not be read is wrong, not passed.
+    assert!(oom_problem(None, service).is_some());
+    // PID 1 and launchers are left to other checks.
+    for kind in [Kind::Pid1, Kind::Launcher] {
+        assert_eq!(
+            oom_problem(Some("-1000\n"), time_as(kind)),
+            None,
+            "{kind:?}"
+        );
+        assert_eq!(oom_problem(None, time_as(kind)), None, "{kind:?}");
+    }
 }

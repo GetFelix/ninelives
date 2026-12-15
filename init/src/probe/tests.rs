@@ -114,8 +114,8 @@ fn each_wrong_field_sets_its_bit() {
 #[test]
 fn creds_failures_are_distinct_bits() {
     use super::{
-        CREDS_CAPABILITIES, CREDS_IDS, CREDS_NO_NEW_PRIVS, CREDS_SECUREBITS, CREDS_SEES_PID1,
-        CREDS_SETUID, CREDS_UNREADABLE,
+        CREDS_CAPABILITIES, CREDS_IDS, CREDS_NO_NEW_PRIVS, CREDS_OOM, CREDS_SECUREBITS,
+        CREDS_SEES_PID1, CREDS_SETUID, CREDS_UNREADABLE,
     };
     let all = [
         CREDS_IDS,
@@ -125,8 +125,9 @@ fn creds_failures_are_distinct_bits() {
         CREDS_SEES_PID1,
         CREDS_SETUID,
         CREDS_UNREADABLE,
+        CREDS_OOM,
     ];
-    assert_eq!(all.iter().fold(0, |a, b| a | b), 127);
+    assert_eq!(all.iter().fold(0, |a, b| a | b), 255);
     assert!(all.iter().all(|b| b.count_ones() == 1));
 }
 
@@ -146,8 +147,8 @@ fn inspect_takes_no_argument() {
 #[test]
 fn inspect_failures_are_distinct_bits() {
     use super::{
-        INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PTRACE,
-        INSPECT_ROOT_WRITABLE, INSPECT_UNREADABLE, INSPECT_ZOMBIE,
+        INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PROCESS,
+        INSPECT_PTRACE, INSPECT_ROOT_WRITABLE, INSPECT_UNREADABLE, INSPECT_ZOMBIE,
     };
     let all = [
         INSPECT_ROOT_WRITABLE,
@@ -157,8 +158,9 @@ fn inspect_failures_are_distinct_bits() {
         INSPECT_PTRACE,
         INSPECT_NO_LAUNCHERS,
         INSPECT_UNREADABLE,
+        INSPECT_PROCESS,
     ];
-    assert_eq!(all.iter().fold(0, |a, b| a | b), 127);
+    assert_eq!(all.iter().fold(0, |a, b| a | b), 255);
     assert!(all.iter().all(|b| b.count_ones() == 1));
 }
 

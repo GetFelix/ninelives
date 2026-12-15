@@ -499,6 +499,13 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("/proc/1 is visible; setuid(0) was not refused", errors[0])
 
+    def test_services_fail_when_probe_creds_could_set_its_own_oom_score(self):
+        log = SERVICES.replace(svc("probe-creds", "exited", 3100, code=0), svc("probe-creds", "exited", 3100, code=128))
+        self.assertNotEqual(log, SERVICES)
+        errors = [e for e in bi.verdict(log, "services") if "probe-creds" in e]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("oom_score_adj was open to writing", errors[0])
+
     def test_services_fail_when_probe_fs_never_exits(self):
         log = SERVICES.replace(svc("probe-fs", "exited", 3200, code=0) + "\n", "")
         self.assertNotEqual(log, SERVICES)

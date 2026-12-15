@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::process::{Kind, expected, process_problems};
+use super::process::{Kind, Service, expected, oom_problem, process_problems};
 use super::{
     INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PROCESS, INSPECT_PTRACE,
     INSPECT_ROOT_WRITABLE, INSPECT_UNREADABLE, INSPECT_ZOMBIE, in_run_leaf, lingering, mounts,
@@ -54,7 +54,8 @@ pub(super) fn run() -> i32 {
 }
 
 /// Checks every process in `/proc` against what its cgroup's service
-/// should be ([`process_problems`]), PID 1 and the launchers included.
+/// should be ([`process_problems`], [`oom_problem`]), PID 1 and the
+/// launchers included.
 /// Kernel threads (pid 2 and its children) are in no group and are left
 /// out; so is a process that exits or becomes a zombie while it is read.
 #[allow(clippy::print_stdout)]
@@ -72,12 +73,13 @@ fn processes() -> i32 {
     let mut services = Vec::new();
     for s in &config.services {
         match crate::launcher::ids(s) {
-            Ok(ids) => services.push((
-                crate::cgroups::group(&s.name),
-                ids.uid,
-                ids.gid,
-                ids.capabilities,
-            )),
+            Ok(ids) => services.push(Service {
+                group: crate::cgroups::group(&s.name),
+                uid: ids.uid,
+                gid: ids.gid,
+                caps: ids.capabilities,
+                oom: s.oom_score_adj,
+            }),
             Err(e) => {
                 println!("init probe inspect: service {}: {e}", s.name);
                 return INSPECT_UNREADABLE;
@@ -126,7 +128,13 @@ fn processes() -> i32 {
         let problems = match expected(&cgroup, &services, pid1) {
             Some(e) => {
                 seen_pid1 |= pid == 1 && e.kind == Kind::Pid1;
-                process_problems(&status, e)
+                let mut problems = process_problems(&status, e);
+                match std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")) {
+                    // Gone since the status read.
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    oom => problems.extend(oom_problem(oom.as_deref().ok(), e)),
+                }
+                problems
             }
             None => vec![format!("in no service's cgroup: {:?}", cgroup.trim())],
         };

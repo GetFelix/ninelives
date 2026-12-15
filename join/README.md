@@ -6,9 +6,10 @@
 
 So far it has the config partition's reader and encoder, reading and zeroing
 the partition through fd 3, the clock rules, and the run's files under
-`$DATA` with the steps before and after the exchange. There is no binary
-yet; the exchange with the issuer, the key generation and the credential
-writes come in later slices.
+`$DATA` with the steps before and after the exchange, and the exchange's
+frames and first messages. There is no binary yet; the connection to the
+issuer, Proof and Issued, the key generation and the credential writes come
+in later slices.
 
 ## What it does
 
@@ -52,6 +53,19 @@ zero. Short transfers and `EINTR` are carried on.
 synchronized and it reads no earlier than the image's build time; each wait
 is a retry (exit 75) with nothing sent. `clock::cross_check` fails for good
 when the issuer's time is more than 60 seconds from the local clock.
+
+## Messages to and from the issuer
+
+`records` splits a body into records and holds their order; the config
+reader and the messages both use it, so there is one parser for both.
+`wire::read_frame` reads one frame: a 4-byte length of 1 to 64 KiB, then
+exactly that many bytes, never past it, with short reads and `EINTR`
+carried on. `wire::Message` encodes and decodes Hello, Join, Challenge,
+AwaitingApproval and Refused, in the layout join.md's "Message layout"
+gives. Every message has one spelling: a frame that decodes must encode back
+to the same bytes, which the tests check against every single-byte change
+and truncation of each message, and random bodies. A Join's frame holds the
+secret and is zeroed when dropped.
 
 ## Its files and the order of a run
 

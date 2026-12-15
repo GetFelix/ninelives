@@ -8,8 +8,9 @@ tokens afterwards. This page covers
 [#73](https://github.com/GetFelix/ninelives/issues/73) (nothing makes node
 credentials from a join token) and
 [#63](https://github.com/GetFelix/ninelives/issues/63) (S19). The config
-partition's reader, its zeroing, the clock rules and the steps of a run
-before and after the exchange are built, in [`join/`](https://github.com/GetFelix/ninelives/tree/main/join);
+partition's reader, its zeroing, the clock rules, the steps of a run
+before and after the exchange, and the frames and first messages of the
+exchange are built, in [`join/`](https://github.com/GetFelix/ninelives/tree/main/join);
 the exchange, the keys and the credential writes are not built yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
@@ -502,6 +503,28 @@ Unknown tags are refused on both sides.
    the issuer's time. Or **AwaitingApproval**, for a core-role token awaiting
    approval (below), with the key fingerprint. Or **Refused**, with one of
    three codes: `retry` (with a delay), `token_refused`, or `bad_request`.
+
+**Message layout.** Decided: the first record of every frame, tag 1, is
+one byte naming the message; the others are that message's fields, each at
+most once, in tag order, with exact lengths. A tag a message does not list
+is refused. Integers are big-endian; a time is milliseconds since the Unix
+epoch in 8 bytes.
+
+| Message | Type | Tag 2 | Tag 3 | Tag 4 |
+|---|---|---|---|---|
+| Hello | 1 | version, 2 bytes (`1`) | issuer time, 8 | |
+| Join | 2 | version, 2 bytes (`1`) | token id, 16 | token secret, 32 |
+| Challenge | 3 | nonce, 32 | issuer time, 8 | kinds, 1 to 6 bytes, one per kind, strictly increasing |
+| Proof | 4 | with the key slice | | |
+| Issued | 5 | with the certificate slice | | |
+| AwaitingApproval | 6 | fingerprint, 32 | | |
+| Refused | 7 | code, 1: `1` retry, `2` token_refused, `3` bad_request | delay in seconds, 4 bytes, `1..=3600`, for `retry` only | |
+
+Kinds on the wire, in the order of [Certificates per role](#certificates-per-role):
+`1` felixd client, `2` broker client listener, `3` broker internal, `4`
+broker control-plane client, `5` control-plane API, `6` control-plane Raft.
+Every message has one encoding, so a frame that reads as a message encodes
+back to the same bytes.
 
 **Core joins wait for an operator.** Decided: in production, a core-role
 redemption is not issued until an operator approves it. A stolen core token

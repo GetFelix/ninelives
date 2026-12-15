@@ -25,6 +25,8 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::records::{self, RecordError};
+
 /// The partition's size: 2048 sectors of 512 bytes.
 pub const PARTITION_SIZE: usize = 1 << 20;
 /// The first eight bytes of a config.
@@ -263,6 +265,17 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+impl From<RecordError> for ConfigError {
+    fn from(e: RecordError) -> Self {
+        match e {
+            RecordError::Truncated | RecordError::TooLong(_) => Self::Truncated,
+            RecordError::UnknownTag(t) => Self::UnknownTag(t),
+            RecordError::OutOfOrder(t) => Self::OutOfOrder(t),
+            RecordError::Duplicate(t) => Self::Duplicate(t),
+        }
+    }
+}
+
 /// Reads the whole partition, as the join gets it from fd 3.
 ///
 /// The bytes hold the token secret. The caller zeroes its buffer once this
@@ -349,33 +362,8 @@ struct Fields {
 
 fn parse_body(body: &[u8]) -> Result<Box<JoinConfig>, ConfigError> {
     let mut fields = Fields::default();
-    let mut previous: u16 = 0;
-    let mut rest = body;
-    while !rest.is_empty() {
-        let (tag, after) = rest
-            .split_first_chunk::<2>()
-            .ok_or(ConfigError::Truncated)?;
-        let (length, after) = after
-            .split_first_chunk::<2>()
-            .ok_or(ConfigError::Truncated)?;
-        let tag = u16::from_be_bytes(*tag);
-        let length = usize::from(u16::from_be_bytes(*length));
-        let (content, after) = after
-            .split_at_checked(length)
-            .ok_or(ConfigError::Truncated)?;
-        rest = after;
-
-        if tag == 0 || tag > LAST_TAG {
-            return Err(ConfigError::UnknownTag(tag));
-        }
-        if tag < previous {
-            return Err(ConfigError::OutOfOrder(tag));
-        }
-        if tag == previous && tag != TAG_ISSUER_ADDRESS {
-            return Err(ConfigError::Duplicate(tag));
-        }
-        previous = tag;
-        read_record(&mut fields, tag, content)?;
+    for record in records::split(body, LAST_TAG, &[TAG_ISSUER_ADDRESS])? {
+        read_record(&mut fields, record.tag, record.content)?;
     }
 
     let missing = ConfigError::Missing;
@@ -585,14 +573,10 @@ pub fn encode(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
 fn encode_unchecked(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
     let mut body = Zeroizing::new(Vec::with_capacity(1024));
     let mut record = |tag: u16, content: &[u8]| -> Result<(), ConfigError> {
-        let length = u16::try_from(content.len()).map_err(|_| ConfigError::WrongLength {
+        records::push(&mut body, tag, content).map_err(|_| ConfigError::WrongLength {
             tag,
             length: content.len(),
-        })?;
-        body.extend_from_slice(&tag.to_be_bytes());
-        body.extend_from_slice(&length.to_be_bytes());
-        body.extend_from_slice(content);
-        Ok(())
+        })
     };
     record(TAG_TOKEN_ID, &config.token_id)?;
     record(TAG_TOKEN_SECRET, config.token_secret.expose())?;

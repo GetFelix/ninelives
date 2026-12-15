@@ -8,8 +8,8 @@
 //! ([`wire`], on the record encoding in [`records`] that the config
 //! shares), the machine's keys and proofs ([`keys`]), and step 8's checks on
 //! the issuer's answer ([`answer`], with [`der`] for the certificate fields
-//! it reads). The connection and the credential writes come in later
-//! slices.
+//! it reads), and the TLS connection to the issuer ([`tls`]). The order of
+//! the exchange and the credential writes come in later slices.
 #![deny(unsafe_code)]
 
 pub mod answer;
@@ -20,6 +20,7 @@ pub mod keys;
 pub mod partition;
 pub mod records;
 pub mod state;
+pub mod tls;
 pub mod wire;
 
 #[cfg(target_os = "linux")]

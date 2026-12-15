@@ -7,9 +7,10 @@
 So far it has the config partition's reader and encoder, reading and zeroing
 the partition through fd 3, the clock rules, and the run's files under
 `$DATA` with the steps before and after the exchange, the exchange's frames
-and every message, the machine's keys, and step 8's checks on the issuer's
-answer. There is no binary yet; the TLS connection to the issuer and the
-credential writes come in later slices.
+and every message, the machine's keys, step 8's checks on the issuer's
+answer, and the TLS connection to the issuer. There is no binary yet; the
+order of the exchange's messages and the credential writes come in later
+slices.
 
 ## What it does
 
@@ -96,6 +97,21 @@ SHA-256 only. `der` is the small, strict reader that pulls out the fields
 webpki leaves to the caller: the public key, the EKUs, the validity and
 whether a certificate is a CA. The tests build their certificates by hand
 (`testcert`) and try one bad answer for each check.
+
+## The connection to the issuer
+
+`tls::connect` opens one TCP connection to the first issuer address that
+accepts, 10 seconds each, and runs the whole TLS 1.3 handshake before it
+returns, so nothing is sent to an issuer that has not passed. rustls on
+`ring`, with no TLS 1.2, no resumption and no early data. The only trust is
+the config's pin: the issuer presents its leaf and its root, the root must
+hash to the pin and be a self-signed P-256 CA valid now, and the leaf must
+be signed by that root directly, name the config's issuer name, serve, and
+be valid now. `Session` gives the exporter output a Proof signs and sends
+and receives one message per frame. Any failure before the handshake ends
+is a retry; a frame that does not read is the issuer breaking the protocol.
+The tests run a real rustls server on loopback with one issuer that passes
+and one for each way a fake or broken one could present itself.
 
 ## Its files and the order of a run
 

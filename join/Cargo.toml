@@ -8,8 +8,8 @@ description = "nl-join: a NineLives machine's first-boot join (docs/components/j
 publish = false
 
 # The config partition, its reading and zeroing, the clock rules, the run's files under $DATA, the
-# exchange's messages, the machine's keys and the checks on the issuer's answer so far (#5). The binary, the TLS connection and the
-# credential writes come in later slices.
+# exchange's messages, the machine's keys, the checks on the issuer's answer and the TLS connection
+# so far (#5). The binary and the credential writes come in later slices.
 [lib]
 path = "src/lib.rs"
 
@@ -22,8 +22,11 @@ ring = { version = "0.17.14", default-features = false }
 # Checks each certificate chain in the issuer's answer (join.md, "What the join checks in the
 # answer"): the verifier rustls uses, on ring, so the TLS connection later adds no second one.
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
-# The certificate and time types webpki takes.
+# The certificate and time types webpki and rustls take.
 rustls-pki-types = { version = "1.16.0", default-features = false }
+# The TLS 1.3 connection to the issuer (join.md, "The exchange with the issuer"), on ring and the
+# webpki above. No aws-lc-rs, no TLS 1.2 and no logging: only what the one connection needs.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
 # The token secret is zeroed once it is dropped (join.md, "The token").
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 

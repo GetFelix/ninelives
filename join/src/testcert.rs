@@ -75,6 +75,7 @@ fn civil(days: u64) -> (u64, u64, u64) {
 /// A key and its name, able to sign certificates.
 pub(crate) struct Signer {
     pair: EcdsaKeyPair,
+    pkcs8: Vec<u8>,
     pub(crate) name: String,
 }
 
@@ -86,8 +87,14 @@ impl Signer {
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref(), &rng).unwrap();
         Self {
             pair,
+            pkcs8: doc.as_ref().to_vec(),
             name: name.to_owned(),
         }
+    }
+
+    /// The private key as PKCS#8, for a test TLS server.
+    pub(crate) fn pkcs8(&self) -> Vec<u8> {
+        self.pkcs8.clone()
     }
 
     pub(crate) fn spki(&self) -> Vec<u8> {
@@ -107,6 +114,8 @@ pub(crate) struct Spec {
     pub(crate) ca: bool,
     pub(crate) ekus: Option<Vec<&'static [u8]>>,
     pub(crate) serial: u8,
+    /// A subjectAltName dNSName, for a TLS server's leaf.
+    pub(crate) dns: Option<String>,
 }
 
 impl Spec {
@@ -119,6 +128,7 @@ impl Spec {
             ca: true,
             ekus: None,
             serial: 1,
+            dns: None,
         }
     }
 
@@ -131,6 +141,7 @@ impl Spec {
             ca: false,
             ekus: Some(ekus.to_vec()),
             serial: 2,
+            dns: None,
         }
     }
 }
@@ -165,6 +176,12 @@ pub(crate) fn sign(spec: &Spec, issuer: &Signer) -> Vec<u8> {
         exts.push(seq(&[
             &der(0x06, &[0x55, 0x1d, 0x25]),
             &der(0x04, &seq(&list)),
+        ]));
+    }
+    if let Some(dns) = &spec.dns {
+        exts.push(seq(&[
+            &der(0x06, &[0x55, 0x1d, 0x11]),
+            &der(0x04, &seq(&[&der(0x82, dns.as_bytes())])),
         ]));
     }
     let exts: Vec<&[u8]> = exts.iter().map(Vec::as_slice).collect();

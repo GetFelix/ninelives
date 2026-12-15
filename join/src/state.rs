@@ -2,8 +2,8 @@
 //! them (docs/components/join.md, "Files the join writes"): steps 1 to 3,
 //! which decide whether to start, resume or stop, and steps 10 to 12, which
 //! finish a join whose credentials are installed. The exchange with the
-//! issuer (steps 4 to 8) and the credential writes (step 9) come in later
-//! slices; they plug in between [`start`] and [`finish`].
+//! issuer (steps 6 to 8, [`crate::exchange`]) and the credential writes
+//! (step 9, [`crate::install`]) plug in between [`start`] and [`finish`].
 //!
 //! Every run ends in one of three exit statuses ([`Exit`]). A permanent
 //! failure writes `join/failed` first, so every later run stops at step 1
@@ -36,6 +36,12 @@ pub const ROLE: &str = "join/role";
 pub const CREDENTIALS: &str = "credentials";
 /// `trust/`: the four roots.
 pub const TRUST: &str = "trust";
+
+/// Mode of the key and certificate files in `credentials/<service>/`
+/// (group service, from the setgid directory).
+pub const MODE_CREDENTIAL: u32 = 0o640;
+/// Mode of the root files in `trust/`.
+pub const MODE_TRUST: u32 = 0o644;
 
 /// Mode of `join/failed`, `join/env` and `join/role` (group init).
 pub const MODE_SHARED: u32 = 0o640;
@@ -221,6 +227,11 @@ pub enum Reason {
     BadRequest,
     /// The issuer's fingerprint of the proven keys is not this machine's.
     Fingerprint,
+    /// The saved answer or the saved issuer root does not read (step 9).
+    SavedAnswer,
+    /// A key installed by an earlier run does not match its certificate, or
+    /// is missing, once the saved keys are gone (step 9).
+    InstalledKeys,
 }
 
 impl Reason {
@@ -250,6 +261,12 @@ impl Reason {
             Reason::BadRequest => "the issuer could not read what the join sent",
             Reason::Fingerprint => {
                 "the issuer's key fingerprint differs from this machine's; do not approve it"
+            }
+            Reason::SavedAnswer => {
+                "the saved answer from the issuer does not read; wipe the machine"
+            }
+            Reason::InstalledKeys => {
+                "an installed key does not match its certificate; wipe the machine"
             }
         }
     }

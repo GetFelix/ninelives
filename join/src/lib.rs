@@ -8,9 +8,10 @@
 //! ([`wire`], on the record encoding in [`records`] that the config
 //! shares), the machine's keys and proofs ([`keys`]), and step 8's checks on
 //! the issuer's answer ([`answer`], with [`der`] for the certificate fields
-//! it reads), the TLS connection to the issuer ([`tls`]), and the order of
-//! the exchange's messages ([`exchange`]). The credential writes come in a
-//! later slice.
+//! it reads), the TLS connection to the issuer ([`tls`]), the order of the
+//! exchange's messages ([`exchange`]), and the credential writes
+//! ([`install`], with [`pem`] for the files' form). The binary that runs
+//! the steps in order comes in a later slice.
 #![deny(unsafe_code)]
 
 pub mod answer;
@@ -18,8 +19,10 @@ pub mod clock;
 pub mod config;
 pub mod der;
 pub mod exchange;
+pub mod install;
 pub mod keys;
 pub mod partition;
+pub mod pem;
 pub mod records;
 pub mod state;
 pub mod tls;

@@ -11,9 +11,9 @@ credentials from a join token) and
 partition's reader, its zeroing, the clock rules, the steps of a run
 before and after the exchange, the frames and messages of the exchange,
 the machine's keys, the checks on the Issued answer and the TLS connection
-to the issuer are built, in
-[`join/`](https://github.com/GetFelix/ninelives/tree/main/join); the order
-of the exchange's messages and the credential writes are not built yet.
+to the issuer and the order of the exchange's messages are built, in
+[`join/`](https://github.com/GetFelix/ninelives/tree/main/join); the
+credential writes are not built yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
 which CAs exist, where their keys live, what the issuer is, the token's
@@ -531,6 +531,28 @@ Unknown tags are refused on both sides.
    approval (below), with the key fingerprint. Or **Refused**, with one of
    three codes: `retry` (with a delay), `token_refused`, or `bad_request`.
 
+Decided, for the join's side of these messages:
+
+- The Challenge's time is checked against the local clock too, the same
+  way as Hello's, before any key is made. It costs nothing and catches an
+  issuer whose clock moved between the two.
+- The Challenge must name exactly the kinds of one role (core, storage or
+  worker). Any other set is the issuer breaking the protocol, and no key is
+  made for it.
+- AwaitingApproval is accepted only after a Challenge for the core kinds;
+  for any other role it is the issuer breaking the protocol.
+- A Refused(`retry`) ends the run with its delay, at any of the three
+  points the join waits for the issuer; the join exits 75 once the delay has
+  passed or the run's timeout ends the wait. `token_refused` and
+  `bad_request` are permanent.
+- Issued is saved as `join/pending/issued` only after it passes every
+  step 8 check. A message has one encoding, so the file is the frame the
+  issuer sent.
+- The issuer root the connection was pinned to is saved as
+  `join/pending/issuer-root` just before. Issued carries the other three
+  roots but not this one, and step 9 installs all four (J5) on a run that
+  may resume after the config is zeroed and without asking the issuer again.
+
 **Message layout.** Decided: the first record of every frame, tag 1, is
 one byte naming the message; the others are that message's fields, each at
 most once, in tag order, with exact lengths. A tag a message does not list
@@ -816,6 +838,7 @@ All under `$DATA`, through directories the init made
 |---|---|---|---|
 | `join/pending/` | 0700, `nl-join` | The join's own crash-recovery state | Created first, removed last |
 | `join/pending/keys` | 0600 | The private keys | Before the Proof is sent; removed once the keys are installed |
+| `join/pending/issuer-root` | 0600 | The issuer root the connection was pinned to, DER. Issued does not carry it, and step 9 installs it | Right after the checks pass, before `issued` |
 | `join/pending/issued` | 0600 | The issuer's Issued answer, verbatim | Right after the checks pass |
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |
 | `credentials/<service>/*.key`, `*.pem` | 0640, group service (setgid directory) | As in the table above | After `issued` is saved |
@@ -844,7 +867,9 @@ place, and its directory `fsync`ed. Before `role`, the join calls `syncfs` on
 7. If `join/pending/keys` exists and covers exactly the kinds asked for,
    load it; if it exists and does not, permanent failure; otherwise generate
    the keys and save them. Then send the Proof.
-8. Check the answer and save it as `join/pending/issued`.
+8. Check the answer, save the pinned issuer root as
+   `join/pending/issuer-root`, then save the answer as
+   `join/pending/issued`.
 9. Write every credential file, the four root files in `trust/`, and `env`.
    Keys come from `join/pending/keys`; if that is already gone, each
    installed key must match its certificate, or the run fails permanently.

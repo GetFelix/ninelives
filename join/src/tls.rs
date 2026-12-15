@@ -286,6 +286,20 @@ impl<S: Read + Write> Session<S> {
             .map_err(|_| Stop::Retry)
     }
 
+    /// The issuer root the handshake checked against the pin, DER: the
+    /// second and last certificate the issuer presented.
+    ///
+    /// # Errors
+    ///
+    /// [`Stop::Retry`] before a finished handshake, which [`connect`] never
+    /// returns.
+    pub fn issuer_root(&self) -> Result<Vec<u8>, Stop> {
+        match self.conn.peer_certificates() {
+            Some([_, root]) => Ok(root.as_ref().to_vec()),
+            _ => Err(Stop::Retry),
+        }
+    }
+
     /// Sends one message as one frame.
     ///
     /// # Errors

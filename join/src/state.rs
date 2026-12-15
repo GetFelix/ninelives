@@ -22,6 +22,10 @@ pub const FAILED: &str = "join/failed";
 pub const PENDING: &str = "join/pending";
 /// `join/pending/keys`: the private keys, until they are installed.
 pub const KEYS: &str = "join/pending/keys";
+/// `join/pending/issuer-root`: the issuer root the connection was pinned
+/// to, DER. The answer does not carry it, and step 9 installs it as
+/// `trust/issuer.pem`, so it is saved before `issued`.
+pub const ISSUER_ROOT: &str = "join/pending/issuer-root";
 /// `join/pending/issued`: the issuer's answer, verbatim.
 pub const ISSUED: &str = "join/pending/issued";
 /// `join/env`: `NAME=value` lines from the answer.
@@ -210,6 +214,13 @@ pub enum Reason {
     Certificates,
     /// The node id, role or env values in the answer failed a check.
     Values,
+    /// The issuer refused the token: unknown, wrong secret, expired, used,
+    /// revoked or blocked.
+    TokenRefused,
+    /// The issuer could not read what the join sent.
+    BadRequest,
+    /// The issuer's fingerprint of the proven keys is not this machine's.
+    Fingerprint,
 }
 
 impl Reason {
@@ -232,6 +243,13 @@ impl Reason {
             Reason::Certificates => "a certificate from the issuer failed the join's checks",
             Reason::Values => {
                 "the node id, role or env values from the issuer failed the join's checks"
+            }
+            Reason::TokenRefused => {
+                "the issuer refused the join token; issue a new token and wipe the machine"
+            }
+            Reason::BadRequest => "the issuer could not read what the join sent",
+            Reason::Fingerprint => {
+                "the issuer's key fingerprint differs from this machine's; do not approve it"
             }
         }
     }

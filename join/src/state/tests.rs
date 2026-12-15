@@ -353,6 +353,9 @@ fn every_reason_is_one_short_line() {
         Reason::Roots,
         Reason::Certificates,
         Reason::Values,
+        Reason::TokenRefused,
+        Reason::BadRequest,
+        Reason::Fingerprint,
     ] {
         let l = r.line();
         assert!(!l.is_empty() && l.len() < 120);

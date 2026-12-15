@@ -8,9 +8,9 @@ So far it has the config partition's reader and encoder, reading and zeroing
 the partition through fd 3, the clock rules, and the run's files under
 `$DATA` with the steps before and after the exchange, the exchange's frames
 and every message, the machine's keys, step 8's checks on the issuer's
-answer, and the TLS connection to the issuer. There is no binary yet; the
-order of the exchange's messages and the credential writes come in later
-slices.
+answer, the TLS connection to the issuer, and the order of the exchange's
+messages. There is no binary yet; the credential writes come in a later
+slice.
 
 ## What it does
 
@@ -112,6 +112,22 @@ and receives one message per frame. Any failure before the handshake ends
 is a retry; a frame that does not read is the issuer breaking the protocol.
 The tests run a real rustls server on loopback with one issuer that passes
 and one for each way a fake or broken one could present itself.
+
+## The exchange
+
+`exchange::exchange` runs steps 6 to 8 on a connection that has passed
+the issuer's checks: Hello and its time, the Join with the token, the
+Challenge and its time, the keys for the kinds it names (only a role's
+kinds), the Proof, then the answer. Issued must pass every step 8 check and
+is saved as `join/pending/issued` before it returns, just after the pinned
+issuer root, which step 9 installs and the answer does not carry. AwaitingApproval, only
+for a core join, returns the join's own fingerprint for the console, after
+checking the issuer's against it. Refused(`retry`) returns its delay; the
+other refusals and any message out of turn are permanent. The tests script
+an issuer through `Channel` and keep `$DATA` in memory: a join for each
+role, each refusal at each point, each message out of turn, both clock
+checks, the approval flow across two runs, and answers that fail their
+checks.
 
 ## Its files and the order of a run
 

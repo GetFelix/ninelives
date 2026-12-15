@@ -499,9 +499,17 @@ fetches everything itself, so it keeps testing the fetch. The kernel job keeps
 the kernel's source the same way: the tarball and signature its fetch
 verified, as `kernel-source` on pushes to main, checked offline from a fresh
 directory on every run, and taken by `scripts/kernel_build.sh resolve --source
-DIR --offline` ([kernel/README.md](../../kernel/README.md)). *Not kept yet:*
-the pinned base container (the engine must still have it) and the kernel
-job's toolchain packages, which it installs from snapshot.debian.org.
+DIR --offline` ([kernel/README.md](../../kernel/README.md)). The pinned base
+container is kept too: `scripts/base_image.py` fetches the index the digest
+pins, takes its one linux entry for the architecture, checks that manifest,
+its config and its layers against the digests and sizes the index and
+manifest name, and writes them as an OCI layout. The production image jobs
+build from that layout (`tools/image.sh --base DIR`, which loads it into the
+engine, so the build never pulls the image from the registry), check it again
+offline in the store fixture, and keep it as `image-base-qemu-ARCH` on pushes
+to main. *Not kept yet:* the kernel job's toolchain packages, which it
+installs from snapshot.debian.org, and the container the kernel and init jobs
+run in, which the runner pulls by the same digest.
 
 #### Bootstrap
 

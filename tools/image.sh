@@ -3,7 +3,7 @@
 # Nothing built here is signed or published (docs/components/image.md).
 #
 #   NL_ARCH=x86_64|aarch64 tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR]
-#       [--store DIR] [--offline] [--fetch-only]
+#       [--store DIR] [--base DIR] [--offline] [--fetch-only]
 #
 # The build is native: NL_ARCH (x86_64 if unset) must be the host's own
 # architecture, and the kernel and init must be of it too. DIR for --kernel
@@ -34,11 +34,18 @@
 # downloading it, checking every file against its pin as it would a download.
 # --offline runs the fetch phase with no network, so a store that lacks
 # anything fails instead of downloading it; the engine must already have the
-# base image. --fetch-only stops after the fetch phase.
+# base image, unless --base gives it. --fetch-only stops after the fetch phase.
+#
+# --base DIR: the pinned base container as an OCI layout, which CI keeps as
+# the image-base-qemu-ARCH artifact. scripts/base_image.py (on the host, so
+# this needs python3 there) fetches what DIR lacks, or with --offline fetches
+# nothing, and checks every blob against the pinned digest; the engine then
+# loads it and both phases run from it, so nothing is pulled from the
+# registry.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 engine=$(command -v docker || command -v podman) || { echo "needs docker or podman" >&2; exit 1; }
-kernel="" init="" out="" work="" store="" offline=0 fetch_only=0
+kernel="" init="" out="" work="" store="" base="" offline=0 fetch_only=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --kernel) kernel=$(cd "$2" && pwd); shift 2 ;;
@@ -46,12 +53,13 @@ while [[ $# -gt 0 ]]; do
     --out) mkdir -p "$2"; out=$(cd "$2" && pwd); shift 2 ;;
     --work) mkdir -p "$2"; work=$(cd "$2" && pwd); shift 2 ;;
     --store) store=$(cd "$2" && pwd); shift 2 ;;
+    --base) mkdir -p "$2"; base=$(cd "$2" && pwd); shift 2 ;;
     --offline) offline=1; shift ;;
     --fetch-only) fetch_only=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--offline] [--fetch-only]" >&2; exit 2; }
+[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--base DIR] [--offline] [--fetch-only]" >&2; exit 2; }
 if [[ -z $work ]]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/ninelives-work.XXXXXX")
 fi
@@ -90,6 +98,20 @@ if [[ -n $store ]]; then
 fi
 net_args=()
 [[ $offline == 0 ]] || net_args=(--network none)
+
+if [[ -n $base ]]; then
+  base_args=(--out "$base" --arch "${NL_ARCH:-x86_64}")
+  [[ $offline == 0 ]] || base_args+=(--offline)
+  ids=$(python3 -I "$repo/scripts/base_image.py" "${base_args[@]}")
+  tar -C "$base" -cf - oci-layout index.json manifest.json blobs | "$engine" load >/dev/null
+  # containerd's image store names the image by its manifest's digest,
+  # docker's classic store and podman by its config's.
+  image=""
+  for id in $ids; do
+    if "$engine" image inspect "${id#sha256:}" >/dev/null 2>&1; then image=${id#sha256:}; break; fi
+  done
+  [[ -n $image ]] || { echo "the engine loaded none of: $ids" >&2; exit 1; }
+fi
 
 # Phase one: fetch, verify, install the tools, prepare the user.
 cid=$("$engine" create "${cpu_args[@]}" "${net_args[@]}" "${env_args[@]}" "${mounts[@]}" "$image" "${args[@]}")

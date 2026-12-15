@@ -194,6 +194,22 @@ pub enum Reason {
     Filesystem,
     /// The config partition is not the 1 MiB the init checked.
     PartitionSize,
+    /// Saved keys that are not a keys file, or cover other kinds than the
+    /// issuer asks for (step 7).
+    SavedKeys,
+    /// The issuer broke the protocol: a message that does not read, or one
+    /// out of turn.
+    Protocol,
+    /// The issuer's time, in Hello or Issued, is more than a minute from
+    /// the local clock.
+    IssuerClock,
+    /// A root in the answer is not the one the config pins, or not a
+    /// self-signed CA.
+    Roots,
+    /// A certificate in the answer failed a check.
+    Certificates,
+    /// The node id, role or env values in the answer failed a check.
+    Values,
 }
 
 impl Reason {
@@ -207,6 +223,16 @@ impl Reason {
             Reason::UnexpectedEntry => "an entry under the data partition is not the join's",
             Reason::Filesystem => "the data partition refused a write the join needs",
             Reason::PartitionSize => "the config partition is not 1 MiB",
+            Reason::SavedKeys => "the saved keys do not match what the issuer asks for",
+            Reason::Protocol => "the issuer's answer broke the protocol",
+            Reason::IssuerClock => {
+                "the issuer's clock and this machine's differ by more than a minute"
+            }
+            Reason::Roots => "the issuer's roots are not the ones the config pins",
+            Reason::Certificates => "a certificate from the issuer failed the join's checks",
+            Reason::Values => {
+                "the node id, role or env values from the issuer failed the join's checks"
+            }
         }
     }
 }

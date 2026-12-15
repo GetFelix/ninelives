@@ -7,14 +7,23 @@ license = "MIT"
 description = "nl-join: a NineLives machine's first-boot join (docs/components/join.md)"
 publish = false
 
-# The config partition, its reading and zeroing, the clock rules and the run's files under $DATA so far
-# (#5). The binary, the exchange with the issuer and the credential writes come in later slices.
+# The config partition, its reading and zeroing, the clock rules, the run's files under $DATA, the
+# exchange's messages, the machine's keys and the checks on the issuer's answer so far (#5). The binary, the TLS connection and the
+# credential writes come in later slices.
 [lib]
 path = "src/lib.rs"
 
 [dependencies]
 # The config's digest (join.md, "The config partition"). RustCrypto, no std needed.
 sha2 = { version = "0.11.3", default-features = false }
+# The machine's ECDSA P-256 keys and proofs (join.md, J3), and later the TLS provider for rustls, so
+# one crypto library serves both. Its randomness is getrandom(2) through the getrandom crate below.
+ring = { version = "0.17.14", default-features = false }
+# Checks each certificate chain in the issuer's answer (join.md, "What the join checks in the
+# answer"): the verifier rustls uses, on ring, so the TLS connection later adds no second one.
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
+# The certificate and time types webpki takes.
+rustls-pki-types = { version = "1.16.0", default-features = false }
 # The token secret is zeroed once it is dropped (join.md, "The token").
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
@@ -23,6 +32,10 @@ zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2.191", default-features = false }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "time"] }
+# Not used directly: ring's source of randomness. The feature turns off its /dev/urandom fallback
+# (taken when getrandom(2) gives ENOSYS or EPERM), so keys only ever come from getrandom(2) with
+# flags 0 (join.md, "Machine keys").
+getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"] }
 
 [lints]
 workspace = true

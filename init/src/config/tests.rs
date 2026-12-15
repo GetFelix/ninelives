@@ -66,7 +66,7 @@ roles = ["core", "storage", "worker"]
 phase = 2
 kind = "once"
 first_boot = true
-exec = ["/usr/lib/ninelives/nl-join"]
+exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-env", "FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BROKERS,FELIX_CONTROLPLANE_URL,FELIX_SERVER_NAME"]
 uid = 1003
 gid = 1003
 connect = ["tcp/443"]
@@ -210,7 +210,7 @@ roles = ["core", "storage", "worker"]
 phase = 2
 kind = "once"
 first_boot = true
-exec = ["/usr/lib/ninelives/nl-join"]
+exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-env", "FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BROKERS,FELIX_CONTROLPLANE_URL,FELIX_SERVER_NAME"]
 uid = 1003
 gid = 1003
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
@@ -497,6 +497,59 @@ fn role_gated_services_start_after_the_join() {
     refused(
         &with("first_boot = true\n", ""),
         "no `first_boot` service runs the join",
+    );
+}
+
+/// The join's `--join-env` decides which names the issuer may set, so it
+/// must be exactly the services' `join_env` names, and `--data` the mount.
+#[test]
+fn the_join_s_arguments_match_the_config() {
+    const NAMES: &str =
+        "FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BROKERS,FELIX_CONTROLPLANE_URL,FELIX_SERVER_NAME";
+    let args = format!("\"--data\", \"/var/lib/ninelives\", \"--join-env\", \"{NAMES}\"");
+    let want = "the join's `exec` must end with";
+    for wrong in [
+        // Another mount, a name missing, an extra name, the wrong order,
+        // a repeated name, no arguments, an extra argument.
+        args.replace("/var/lib/ninelives", "/var/lib/other"),
+        args.replace("FELIXD_NODE_ID,", ""),
+        args.replace("FELIX_SERVER_NAME", "FELIX_SERVER_NAME,PATH_EXTRA"),
+        args.replace(
+            "FELIXD_NODE_ID,FELIX_AUTH_TENANT",
+            "FELIX_AUTH_TENANT,FELIXD_NODE_ID",
+        ),
+        args.replace("FELIXD_NODE_ID,", "FELIXD_NODE_ID,FELIXD_NODE_ID,"),
+        String::new(),
+        format!("{args}, \"--verbose\""),
+    ] {
+        let exec = if wrong.is_empty() {
+            "exec = [\"/usr/lib/ninelives/nl-join\"]".to_owned()
+        } else {
+            format!("exec = [\"/usr/lib/ninelives/nl-join\", {wrong}]")
+        };
+        refused(
+            &with(
+                &format!("exec = [\"/usr/lib/ninelives/nl-join\", {args}]"),
+                &exec,
+            ),
+            want,
+        );
+    }
+    // With no service taking values, `--join-env` is left out.
+    refused(
+        &with(
+            "join_env = [\"FELIX_BROKERS\", \"FELIX_AUTH_TENANT\", \"FELIX_CONTROLPLANE_URL\", \"FELIX_SERVER_NAME\", \"FELIXD_NODE_ID\"]\n",
+            "",
+        ),
+        "must end with `--data /var/lib/ninelives`",
+    );
+    // A name a second service adds joins the list.
+    refused(
+        &with(
+            "landlock.write = [\"/var/lib/ninelives/credentials/felixd\"]",
+            "landlock.write = [\"/var/lib/ninelives/credentials/felixd\"]\njoin_env = [\"FELIX_EXTRA\"]",
+        ),
+        want,
     );
 }
 
@@ -821,7 +874,10 @@ fn exec_and_seccomp_are_absolute() {
         "not an absolute path",
     );
     refused(
-        &with("exec = [\"/usr/lib/ninelives/nl-join\"]", "exec = []"),
+        &with(
+            "exec = [\"/usr/lib/ninelives/nl-join\", \"--data\", \"/var/lib/ninelives\", \"--join-env\", \"FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BROKERS,FELIX_CONTROLPLANE_URL,FELIX_SERVER_NAME\"]",
+            "exec = []",
+        ),
         "`exec` is empty",
     );
     refused(

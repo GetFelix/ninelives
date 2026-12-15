@@ -250,15 +250,15 @@ fn config_error(e: &io::Error) -> Stop {
     }
 }
 
-/// The binary's arguments: `--data PATH --join-env NAME[,NAME...]`, each
+/// The binary's arguments: `--data PATH [--join-env NAME[,NAME...]]`, each
 /// once, in either order. They come from the image's init config, which is
-/// part of the image.
+/// part of the image, and `init check` holds them to it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
     /// `$DATA`, the data partition's mount: an absolute path.
     pub data: PathBuf,
     /// Every name the image's services list in `join_env`: the only env
-    /// names the issuer's answer may carry.
+    /// names the issuer's answer may carry. None without `--join-env`.
     pub join_env: Vec<String>,
 }
 
@@ -280,8 +280,8 @@ impl Args {
     /// # Errors
     ///
     /// An unknown or repeated flag, a missing value, a relative or
-    /// non-UTF-8 path, or a `join_env` list that is empty, too long, repeats
-    /// a name or holds one the init would refuse.
+    /// non-UTF-8 path, no `--data`, or a `join_env` list that is empty, too
+    /// long, repeats a name or holds one the init would refuse.
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, ArgsError> {
         let mut data = None;
         let mut join_env = None;
@@ -305,7 +305,7 @@ impl Args {
         }
         Ok(Self {
             data: data.ok_or(ArgsError("--data is missing"))?,
-            join_env: join_env.ok_or(ArgsError("--join-env is missing"))?,
+            join_env: join_env.unwrap_or_default(),
         })
     }
 }

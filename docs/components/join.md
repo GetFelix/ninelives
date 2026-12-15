@@ -912,14 +912,15 @@ Decided, for step 9:
 
 Decided, for the binary:
 
-- `nl-join --data PATH --join-env NAME[,NAME...]`, both from the image's
+- `nl-join --data PATH [--join-env NAME[,NAME...]]`, both from the image's
   init config: `--data` is the data partition's mount and `--join-env`
   every name the image's services list in `join_env`, the only names the
-  answer's env may hold. A wrong argument exits 78 without writing
-  `join/failed`, since `--data` may be what is wrong. Holding `--data` to
-  the config's `data_mount` and `--join-env` to its services' `join_env`
-  is a check for `init check`, listed under
-  [Changes this design needs elsewhere](#changes-this-design-needs-elsewhere).
+  answer's env may hold, left out when they list none. A wrong argument
+  exits 78 without writing `join/failed`, since `--data` may be what is
+  wrong. `init check` holds the `first_boot` service's `exec` to end with
+  exactly `--data <data_mount>` and, when any service lists `join_env`,
+  `--join-env` with every such name once, in byte order
+  ([init design](init.md#the-config)).
 - fd 3 is taken first, before anything is opened, so no other file can land
   on that number when the init passed none. A resumed run takes it too,
   for step 11. No fd 3, one that is not a block device open read-write, or
@@ -1098,7 +1099,7 @@ After the revocation above:
 | Image config check | Fails if `FELIX_CONTROLPLANE_LEGACY_UNSCOPED_GROUPS` is set; added to S10's never-set list | Requirement updated in this change; check not built |
 | [init design](init.md) | Exit 78 from the join means `failed`, no restart | Updated in this change |
 | [init design](init.md) | The join's output reaches the console: at least its fingerprint line for a core join, which the operator compares before approving. The join has an output pipe, not the console | Not built; needed before a production core join |
-| `init check` | The `first_boot` service's `exec` passes `--data` equal to `data_mount` and `--join-env` equal to the union of every service's `join_env` | Not built; the join refuses a malformed list on its own |
+| `init check` | The `first_boot` service's `exec` passes `--data` equal to `data_mount` and `--join-env` equal to the union of every service's `join_env` | Built |
 | [image design](image.md) | The config partition is written once more on the machine: zeroed by the join after a successful join | Updated in this change |
 | [image design](image.md) | The packet filter allows the join's uid TCP to the issuer port and, on cloud images, the metadata address, and nothing else | For the packet filter's ruleset (S18, [#62](https://github.com/GetFelix/ninelives/issues/62)) |
 | `nl-issuer` design | Every issuer check and message above; re-delivery; assertions for renewal helpers; inline assertion keys exported for formation | Not written |

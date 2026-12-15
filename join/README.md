@@ -145,12 +145,13 @@ are removed, and saved state that is wrong in each way.
 
 ## The binary
 
-`nl-join --data PATH --join-env NAME[,NAME...]` is `src/main.rs`. It takes
+`nl-join --data PATH [--join-env NAME[,NAME...]]` is `src/main.rs`. It takes
 fd 3 before it opens anything else, so no other file can land on that
 number when the init passed none, then opens `$DATA` and calls `run::run`.
 Its arguments come from the image's init config: `--data` is the data
 partition's mount, `--join-env` every name the image's services list in
-`join_env`. A wrong argument exits 78 without writing `join/failed`, since
+`join_env` (left out when they list none), and `init check` holds both to
+the config. A wrong argument exits 78 without writing `join/failed`, since
 `--data` may be what is wrong.
 
 `run::run` is steps 1 to 12 in order on a `Machine` (fd 3, the clock, the

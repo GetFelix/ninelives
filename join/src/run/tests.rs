@@ -402,9 +402,16 @@ fn the_arguments_are_read_strictly() {
     ];
     assert_eq!(args(&flags), Ok(good));
     assert!(args(&[flags[2], flags[3], flags[0], flags[1]]).is_ok());
+    // No service takes values from the join: no list.
+    assert_eq!(
+        args(&["--data", "/d"]),
+        Ok(Args {
+            data: PathBuf::from("/d"),
+            join_env: Vec::new(),
+        })
+    );
     let refused: &[&[&str]] = &[
         &[],
-        &["--data", "/d"],
         &["--join-env", "A"],
         &["--data", "relative", "--join-env", "A"],
         &["--data", "/d", "--join-env", ""],

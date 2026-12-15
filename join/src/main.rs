@@ -1,7 +1,7 @@
 //! `nl-join`: runs the first-boot join once and exits 0, 75 or 78
 //! (docs/components/join.md, "Exit status").
 //!
-//! `nl-join --data PATH --join-env NAME[,NAME...]`, started by the init as
+//! `nl-join --data PATH [--join-env NAME[,NAME...]]`, started by the init as
 //! the image's `first_boot` service with the config partition on fd 3. Its
 //! output, one line per event, goes to stderr.
 #![deny(unsafe_code)]

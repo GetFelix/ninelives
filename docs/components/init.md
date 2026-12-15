@@ -244,7 +244,12 @@ What each part is for:
   `init check` refuses a write rule at or under `/proc`.
 - `ambient` is the only way a service gets a capability, and only the
   firewall, time and network services have one
-  ([What each service keeps](#what-each-service-keeps)).
+  ([What each service keeps](#what-each-service-keeps)). The one
+  exception is in the test image's init only (the `test-image` feature):
+  a `once` service named `probe-sysctl` whose `exec` is exactly
+  `/usr/lib/ninelives/init probe sysctl` may hold `CAP_NET_ADMIN` alone,
+  to show `/proc/sys` refuses even that ([Test plan](#test-plan), I19). A
+  production init refuses it like any other.
 - `connect`, `listen` and `metadata` (true only on the join) are the
   service's lines in the packet filter, and `machine.metadata` the cloud
   metadata addresses only the join may reach. The firewall service builds
@@ -2093,8 +2098,8 @@ cover most invariants without a kernel. qemu tests boot the CI image
 (the `boot` job runs the first, the ready line); tests that inspect
 processes add an `nl-inspect` service with no capabilities, which the
 production image lacks. Tests marked "test image" also add a service with
-`CAP_KILL`, or build the init with a fault hook that production builds do
-not contain. Fault tests run on the schedule in
+`CAP_KILL` or `CAP_NET_ADMIN`, or build the init with a fault hook that
+production builds do not contain. Fault tests run on the schedule in
 [#50](https://github.com/GetFelix/ninelives/issues/50).
 
 | Test | Kind | Proves |
@@ -2157,7 +2162,7 @@ not contain. Fault tests run on the schedule in
 | A console that takes nothing, then part, then fails: what has no room waits and goes out in order, a held record is not counted as dropped, only what passes 64 KiB is dropped, and a failed write counts the lines it held | unit | I14, I16 |
 | Image build scan for setuid, setgid and `security.capability` files, seeded with one to see it fail | CI | S24 |
 | Each drop step, PID 1's and a launcher's, made to fail (fault hook): no service starts under that failure; PID 1's failure is reported and powers off, a launcher's leaves its service `failed`, or reboots, within the I23 limit, for Felix, felixd and renewal helpers | fault (test image) | I18 |
-| `/proc/self/mountinfo` shows `/proc/sys` read-only; a test-image probe with `CAP_SYS_ADMIN` and `CAP_NET_ADMIN` writes every sysctl and gets `EROFS`; the inspector walks every writable mount for root-owned writable files | qemu (test image). *Built so far:* the inspector reads `/proc/sys` read-only in its own mountinfo and walks every writable mount outside `/proc`, `/sys` and `/dev`, without following links or crossing mounts, failing on a root-owned path its group or others can write, a sticky directory such as `/tmp`'s root aside; a directory owned by another service's uid it cannot read is skipped and counted. The sysctl-writing probe is not built | I19 |
+| `/proc/self/mountinfo` shows `/proc/sys` read-only; a test-image probe with `CAP_NET_ADMIN` tries to write every sysctl and is refused, by `EROFS` wherever its capability passes the permission check; the inspector walks every writable mount for root-owned writable files | qemu (test image). *Built so far:* the inspector reads `/proc/sys` read-only in its own mountinfo and walks every writable mount outside `/proc`, `/sys` and `/dev`, without following links or crossing mounts, failing on a root-owned path its group or others can write, a sticky directory such as `/tmp`'s root aside; a directory owned by another service's uid it cannot read is skipped and counted. The test image's `probe-sysctl` (`init probe sysctl`, `boot-test`), uid 1907 with `CAP_NET_ADMIN` alone, opens every file under `/proc/sys` for writing and writes nothing: any open that succeeds fails the test, as does any error but `EROFS` or `EACCES`, and every network sysctl whose owner may write it, which `CAP_NET_ADMIN` opens to it, must fail with `EROFS`; at least one must be found. Its launcher's read-back must show `CAP_NET_ADMIN` permitted, inheritable and bounding, and nothing effective or ambient. Decided: `CAP_NET_ADMIN` alone, not with `CAP_SYS_ADMIN` as first planned. A sysctl's permission check, for a process that is not uid 0, looks at the uid and the file's mode; `CAP_NET_ADMIN` is the one capability a service may hold that widens it (network sysctls), and no service holds `CAP_SYS_ADMIN`, so the test-image exception does not hand it out. Opening, not writing: the kernel asks the mount for write access when the file is opened, before Landlock's check, so `EROFS` at open is the mount's refusal, and a writable `/proc/sys` changes nothing | I19 |
 | Services send every signal to PID 1, their launcher and each other, try `ptrace` on each, and write the request FIFO and cgroup files: all refused | qemu | escalation |
 | A test-image service with `CAP_KILL` sends every signal but the four to PID 1, `SIGABRT` and `SIGSEGV` included; nothing changes | qemu (test image) | signal table |
 | A fault hook panics the init: the message is on the console and the VM reboots within 15 s | fault (test image) | panic row |

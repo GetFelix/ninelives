@@ -95,7 +95,9 @@ fn the_images_config_passes() {
 }
 
 /// The test image's config, images/test/init.toml's services after the
-/// image's own (scripts/image_common.py, `variant_init_config`), passes too.
+/// image's own (scripts/image_common.py, `variant_init_config`), passes
+/// too, in the test image's own init.
+#[cfg(feature = "test-image")]
 #[test]
 fn the_test_images_config_passes() {
     let dir = tempdir("the_test_images_config_passes");
@@ -113,7 +115,25 @@ fn the_test_images_config_passes() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 6 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 7 services"));
+}
+
+/// A production init refuses the test image's config, and only for the
+/// sysctl probe's capability, which only a test-image init allows.
+#[cfg(not(feature = "test-image"))]
+#[test]
+fn a_production_init_refuses_the_test_images_config() {
+    let dir = tempdir("a_production_init_refuses_the_test_images_config");
+    let path = write(&dir, "test.toml", &variant_config(Some("test")));
+    let out = Command::new(INIT).arg("check").arg(&path).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    let problems: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert!(problems.iter().all(|l| l.contains("probe-sysctl")), "{err}");
+    assert!(
+        err.contains("only the firewall, time and network services may hold capabilities"),
+        "{err}"
+    );
 }
 
 /// `/etc/passwd` and `/etc/group` as `scripts/image_stage.py` writes them
@@ -185,7 +205,13 @@ fn variant_config(variant: Option<&str>) -> String {
 #[test]
 fn every_images_users_match_its_config() {
     let dir = tempdir("every_images_users_match_its_config");
-    for variant in [None, Some("test"), Some("development")] {
+    // Only the test image's own init takes the test image's config.
+    let variants = if cfg!(feature = "test-image") {
+        vec![None, Some("test"), Some("development")]
+    } else {
+        vec![None, Some("development")]
+    };
+    for variant in variants {
         let (passwd, group) = accounts(variant);
         let config = write(&dir, "init.toml", &variant_config(variant));
         let passwd = write(&dir, "passwd", &passwd);
@@ -205,6 +231,7 @@ fn every_images_users_match_its_config() {
     }
 }
 
+#[cfg(feature = "test-image")]
 #[test]
 fn users_that_do_not_match_fail_and_unreadable_files_exit_2() {
     let dir = tempdir("users_that_do_not_match_fail_and_unreadable_files_exit_2");

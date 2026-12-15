@@ -4,11 +4,13 @@
 //! (init.md, "Test plan"): one that exits at once with a given code, one
 //! that never takes `SIGTERM`, one that checks from inside a service that
 //! the root is read-only and the data partition runs nothing (S3), and one
-//! that checks what a service is left with after its `execve` (#68), and
-//! the inspector, which looks at the whole machine from the `nl-inspect`
-//! group (init.md, "Test plan"; #98). A production init has no `probe` and
-//! answers it with the usage line, as it does any other unknown command;
-//! the image check holds each variant to that.
+//! that checks what a service is left with after its `execve` (#68), the
+//! inspector, which looks at the whole machine from the `nl-inspect` group
+//! (init.md, "Test plan"; #98), one that leaves PID 1 orphans to reap (I2),
+//! and one that holds `CAP_NET_ADMIN` and tries to open every sysctl for
+//! writing (I19). A production init has no `probe` and answers it with the
+//! usage line, as it does any other unknown command; the image check holds
+//! each variant to that.
 //!
 //! The probe is a service like any other, so it starts with what its
 //! launcher left it and asks for nothing.
@@ -53,6 +55,15 @@ pub(crate) enum Probe {
     /// and reaped in time, otherwise with a bit for each part that did not
     /// ([`ORPHANS_FORK`] to [`ORPHANS_UNREADABLE`]).
     Orphans(u32),
+    /// Check I19's read-only `/proc/sys` from a service that holds
+    /// `CAP_NET_ADMIN`, the most any service holds over sysctls: open every
+    /// file under `/proc/sys` for writing, never write a byte, and expect
+    /// each open to fail. A network sysctl whose owner may write it must
+    /// fail with `EROFS`, because `CAP_NET_ADMIN` gives the owner's access
+    /// and only the mount is left to refuse; any other may fail with
+    /// `EACCES` too. Exits 0 when all hold, otherwise with a bit for each
+    /// part that does not ([`SYSCTL_OPENED`] to [`SYSCTL_UNREADABLE`]).
+    Sysctl,
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -108,13 +119,32 @@ pub(crate) const ORPHANS_LEFT: i32 = 4;
 pub(crate) const ORPHANS_UNREADABLE: i32 = 8;
 /// The most orphans one run makes.
 pub(crate) const ORPHANS_MAX: u32 = 100_000;
+/// `init probe sysctl`: a sysctl opened for writing. It was closed with
+/// nothing written.
+pub(crate) const SYSCTL_OPENED: i32 = 1;
+/// `init probe sysctl`: a network sysctl its owner may write failed with
+/// something other than `EROFS`, so the mount was not what refused it.
+pub(crate) const SYSCTL_NET_NOT_EROFS: i32 = 2;
+/// `init probe sysctl`: an open failed with neither `EROFS` nor `EACCES`.
+pub(crate) const SYSCTL_OTHER_ERROR: i32 = 4;
+/// `init probe sysctl`: no network sysctl its owner may write was found,
+/// so nothing showed the mount refusing.
+pub(crate) const SYSCTL_NO_NET: i32 = 8;
+/// `init probe sysctl`: the effective set is not `CAP_NET_ADMIN` alone.
+pub(crate) const SYSCTL_CAPABILITY: i32 = 16;
+/// `init probe sysctl`: `/proc/sys` or `/proc/self/status` could not be read.
+pub(crate) const SYSCTL_UNREADABLE: i32 = 32;
+
+/// `CAP_NET_ADMIN`'s bit in `/proc/<pid>/status`'s capability sets.
+pub(crate) const NET_ADMIN: u64 = 1 << 12;
 
 /// How long a zombie child of PID 1 may last: I2 says PID 1 reaps in the
 /// same loop iteration, so anything this old is a missed `SIGCHLD`.
 pub(crate) const ZOMBIE_MS: u64 = 100;
 
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
-     init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000>";
+     init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
+     init probe sysctl";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -142,6 +172,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
                 .filter(|n| (1..=ORPHANS_MAX).contains(n))
                 .map(Probe::Orphans)
         }
+        [what] if what == "sysctl" => Some(Probe::Sysctl),
         [what, uid, gid] if what == "creds" => Some(Probe::Creds {
             uid: id(uid)?,
             gid: id(gid)?,
@@ -189,6 +220,43 @@ pub(crate) fn status_problems(status: &str, uid: u32, gid: u32) -> i32 {
         code |= CREDS_NO_NEW_PRIVS;
     }
     code
+}
+
+/// `CapEff` from `/proc/self/status`, or None if it is missing or not hex.
+pub(crate) fn effective(status: &str) -> Option<u64> {
+    let v = status
+        .lines()
+        .find_map(|l| l.strip_prefix("CapEff:"))?
+        .trim();
+    u64::from_str_radix(v, 16).ok()
+}
+
+/// How opening one sysctl for writing ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opened {
+    /// It opened: the mount did not refuse it.
+    Yes,
+    /// `EROFS`: the mount refused it.
+    ReadOnly,
+    /// `EACCES`: its permission check refused it before the mount was asked.
+    Denied,
+    /// Any other errno.
+    Other(i32),
+}
+
+/// The [`SYSCTL_OPENED`], [`SYSCTL_NET_NOT_EROFS`] and
+/// [`SYSCTL_OTHER_ERROR`] bits for one sysctl. `net` is whether it is under
+/// `/proc/sys/net`, and `owner_write` whether its mode lets its owner write
+/// it: holding `CAP_NET_ADMIN`, the probe gets the owner's access to those,
+/// so only `EROFS` shows the mount refusing.
+pub(crate) fn sysctl_problem(net: bool, owner_write: bool, opened: Opened) -> i32 {
+    match opened {
+        Opened::Yes => SYSCTL_OPENED,
+        Opened::ReadOnly => 0,
+        Opened::Denied if net && owner_write => SYSCTL_NET_NOT_EROFS,
+        Opened::Denied => 0,
+        Opened::Other(_) => SYSCTL_OTHER_ERROR,
+    }
 }
 
 /// One `/proc/<pid>/stat` line as its state letter and parent pid. The
@@ -312,6 +380,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Creds { uid, gid } => creds(uid, gid),
         Probe::Inspect => inspect::run(),
         Probe::Orphans(count) => orphans::run(count),
+        Probe::Sysctl => sysctl::run(),
     }
 }
 
@@ -423,5 +492,6 @@ fn fs() -> i32 {
 mod inspect;
 #[cfg(all(target_os = "linux", not(test)))]
 mod orphans;
+mod sysctl;
 #[cfg(test)]
 mod tests;

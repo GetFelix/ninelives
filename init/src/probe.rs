@@ -13,6 +13,8 @@
 //! The probe is a service like any other, so it starts with what its
 //! launcher left it and asks for nothing.
 
+mod process;
+
 /// What the probe was asked to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Probe {
@@ -40,9 +42,12 @@ pub(crate) enum Probe {
     /// every process: no root-owned file is writable on a writable mount
     /// outside `/proc`, `/sys` and `/dev` (I19); no exited child of PID 1
     /// stays unreaped for 100 ms (I2); every launcher's `oom_score_adj` is
-    /// -1000; `/proc/sys` is mounted read-only (I19); `ptrace_scope` is 3.
-    /// Exits 0 when all hold, otherwise with a bit for each part that does
-    /// not ([`INSPECT_ROOT_WRITABLE`] to [`INSPECT_UNREADABLE`]).
+    /// -1000; `/proc/sys` is mounted read-only (I19); `ptrace_scope` is 3;
+    /// and every process, PID 1 and the launchers included, has the ids,
+    /// capabilities, `no_new_privs` and seccomp filter its cgroup's service
+    /// should have (I3, I17, S6, S24; [`process_problems`]). Exits 0 when
+    /// all hold, otherwise with a bit for each part that does not
+    /// ([`INSPECT_ROOT_WRITABLE`] to [`INSPECT_PROCESS`]).
     Inspect,
     /// Leave this many orphans to PID 1, one at a time: fork a child that
     /// forks a grandchild and exits at once, so the grandchild, which also
@@ -96,6 +101,10 @@ pub(crate) const INSPECT_PTRACE: i32 = 16;
 pub(crate) const INSPECT_NO_LAUNCHERS: i32 = 32;
 /// `init probe inspect`: `/proc/self/mountinfo` or `/proc` could not be read.
 pub(crate) const INSPECT_UNREADABLE: i32 = 64;
+/// `init probe inspect`: a process is in no service's cgroup, or its ids,
+/// capabilities, `no_new_privs` or seccomp filter are not what its cgroup's
+/// service should have, or PID 1 was not among those checked.
+pub(crate) const INSPECT_PROCESS: i32 = 128;
 
 /// `init probe orphans`: an orphan could not be made: a fork kept failing,
 /// or a child did not exit 0 after its own fork.

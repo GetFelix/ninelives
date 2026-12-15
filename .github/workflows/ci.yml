@@ -208,7 +208,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # The checkout is the merge commit; its first parent is the base.
             if ! git diff --name-only HEAD^1 HEAD \
-              | grep -qE '^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)'; then
+              | grep -qE '^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)'; then
               run=false
             fi
           fi
@@ -561,13 +561,14 @@ jobs:
         run: |
           chmod +x "$RUNNER_TEMP/image/init/init"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
       # The verified store (#102): the fetch phase again, in a fresh work
       # directory seeded only from this build's store, with no network. A store
       # that lacks an input fails here, not in a rebuild after the sources moved.
+      # The base container comes from the kept layout, checked offline.
       - name: Fixture, the verified store is enough for the fetch phase offline
         env:
           COMMIT: ${{ github.sha }}
@@ -575,7 +576,7 @@ jobs:
         run: |
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --out "$RUNNER_TEMP/store-check/out" --work "$RUNNER_TEMP/store-check/work" \
-            --store "$RUNNER_TEMP/image/work/store" --offline --fetch-only
+            --store "$RUNNER_TEMP/image/work/store" --base "$RUNNER_TEMP/base" --offline --fetch-only
           sudo rm -rf "$RUNNER_TEMP/store-check"
       # The same pinned checker and exceptions as the kernel job, on the
       # .config of the kernel artifact this image was built from (the UKI's
@@ -619,6 +620,15 @@ jobs:
         with:
           name: image-store-qemu-x86_64
           path: ${{ runner.temp }}/image/work/store/
+          if-no-files-found: error
+          compression-level: 0
+      # The base container the build ran in, as the verified OCI layout
+      # scripts/base_image.py wrote (#102): tools/image.sh --base takes it.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && github.event_name == 'push'
+        with:
+          name: image-base-qemu-x86_64
+          path: ${{ runner.temp }}/base/
           if-no-files-found: error
           compression-level: 0
       # A failed build never uploads under the name a good one has.
@@ -1250,13 +1260,14 @@ jobs:
         run: |
           chmod +x "$RUNNER_TEMP/image/init/init"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
       # The verified store (#102): the fetch phase again, in a fresh work
       # directory seeded only from this build's store, with no network. A store
       # that lacks an input fails here, not in a rebuild after the sources moved.
+      # The base container comes from the kept layout, checked offline.
       - name: Fixture, the verified store is enough for the fetch phase offline
         env:
           COMMIT: ${{ github.sha }}
@@ -1264,7 +1275,7 @@ jobs:
         run: |
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --out "$RUNNER_TEMP/store-check/out" --work "$RUNNER_TEMP/store-check/work" \
-            --store "$RUNNER_TEMP/image/work/store" --offline --fetch-only
+            --store "$RUNNER_TEMP/image/work/store" --base "$RUNNER_TEMP/base" --offline --fetch-only
           sudo rm -rf "$RUNNER_TEMP/store-check"
       # The same pinned checker and exceptions as the kernel job, on the
       # .config of the kernel artifact this image was built from (the UKI's
@@ -1308,6 +1319,15 @@ jobs:
         with:
           name: image-store-qemu-aarch64
           path: ${{ runner.temp }}/image/work/store/
+          if-no-files-found: error
+          compression-level: 0
+      # The base container the build ran in, as the verified OCI layout
+      # scripts/base_image.py wrote (#102): tools/image.sh --base takes it.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && github.event_name == 'push'
+        with:
+          name: image-base-qemu-aarch64
+          path: ${{ runner.temp }}/base/
           if-no-files-found: error
           compression-level: 0
       # A failed build never uploads under the name a good one has.

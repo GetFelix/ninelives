@@ -318,6 +318,7 @@ cargo run -- firewall print ../images/qemu-x86_64/init.toml core   # once the im
 | `event_loop` | The loop, over an `Os` trait so it runs against a fake in tests. |
 | `signals`, `power`, `mounts`, `record` | The signal table, which devices are the button and which input events a press, what one wakeup's reads come to, the mount table and the config's mounts, the record encoder, the sink state and the records ring. Pure. |
 | `privilege` | The drop's steps, order and the state the kernel must confirm; `privilege/linux.rs` makes the calls. |
+| `backlog` | What the console has no room for yet, held in order up to 64 KiB, and what is lost when it fails. Pure. |
 | `boot`, `host`, `console`, `clock` | Linux only: the boot system calls, the real `Os`, the console and panic hook. |
 | `select`, `phases`, `service` | Which services run on this boot, the order of phases at boot and shutdown, and each service's own states (pure). |
 | `link` | PID 1's side of one launcher: the generation, what it waits to hear, and the order in which a start's events reach the machine (pure); `host/services.rs` reads the socket, checks the pidfd, sends `go`, reaps and kills. |

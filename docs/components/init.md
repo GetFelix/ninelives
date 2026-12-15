@@ -1489,9 +1489,10 @@ A panic in PID 1 panics the kernel, so the banner cannot panic or block:
 - `os-release` is opened non-blocking, without following links, must be a
   regular file, and at most 4 KiB is read in at most 8 reads. Any error
   leaves the fields `unknown`.
-- The console is non-blocking. The banner goes out in at most four writes,
-  and the rest is dropped if the console is full. If only part of it went
-  out, the next record starts on a new line, after `ESC [ 0 m` when the banner
+- The console is non-blocking. What of the banner the console has no
+  room for waits in the console's backlog with the records
+  ([state reports](#state-reports)), and only what does not fit there is
+  dropped. If only part of it went out, the next record starts on a new line, after `ESC [ 0 m` when the banner
   was in colour, so a cut inside an escape code cannot swallow the record's
   first letter or leave the console coloured.
 
@@ -1541,6 +1542,25 @@ cannot keep up, the init drops what does not fit and counts it per sink, and
 the next record that gets through carries the count. It always keeps
 reading the pipes, because a Felix broker blocked on writing a log line is a
 stalled log.
+
+Decided with the image's users check ([#48](https://github.com/GetFelix/ninelives/issues/48)):
+the console holds what it has no room for. A boot makes records faster
+than a 115200 baud serial console takes them for a moment (the launchers,
+the drop, and in the test image the fault hooks), more than the terminal's
+own buffer holds, and the boot test saw `"dropped":8` hide a service's
+`running` and `exited`. So a record or banner text the terminal returns
+`EAGAIN` for waits, in order, in a 64 KiB backlog, and the main loop sends
+it as the terminal drains: it writes what waits before each poll and after
+each wakeup, and while anything waits the poll also wakes when the console
+has room. A new record goes out only after what waits, so order holds.
+Only a record that does not fit in the backlog is dropped and counted
+(I16). A write that fails for any other reason clears the backlog and
+counts its lines as dropped, so a broken console never holds records or
+the loop. The loop still never waits on the console (I14); the one wait is
+just before `reboot(2)`, when nothing else runs, for at most 1 s (about
+11 KiB at 115200 baud) so the last records reach the console. 64 KiB is
+several seconds of the console at that speed, far more than a boot's burst,
+and is a fixed bound like the other holds.
 
 The init's records and output have their own project quota on `$DATA/init`.
 The filesystem's reserved blocks belong to the init's uid (the `resuid`
@@ -1679,7 +1699,8 @@ finds it.
   `join_env`.
 - **I14.** No main loop iteration waits on the console, a service pipe or the
   data partition; the longest iteration stays under 100 ms. What does not fit
-  is dropped and counted.
+  is dropped and counted. The one wait on the console is at most 1 s just
+  before `reboot(2)`, after the loop's last iteration.
 - **I15.** The init's files on `$DATA` never exceed 8 MiB of records plus
   32 MiB of output per service, and no service writes more than its quota.
 - **I16.** Every state change of the machine or a service produces one
@@ -1754,7 +1775,7 @@ PID 1 exiting panics the kernel, which reboots after 10 s. The rows marked
 | A launcher's drop fails | It exits before its socket is ready | As a lost launcher: a rate-limited reboot for Felix, felixd and renewal helpers, otherwise that service `failed`, machine `degraded` | depends on the service |
 | Data partition missing, duplicated or unmountable | Not found within `data_wait_s`, two matches, `mount` error | `degraded`: firewall, time and network run, nothing else; never formatted; no retry, a reboot retries | yes |
 | Data partition full despite quotas | Write errors | Dropped and counted on the console | yes |
-| Console blocked or absent | `EAGAIN`, open failure | Dropped and counted; `/dev/kmsg`, opened in boot step 8, used if the console cannot be opened | yes |
+| Console blocked or absent | `EAGAIN`, open failure | Held in order in a 64 KiB backlog and sent as the console drains; what does not fit is dropped and counted; `/dev/kmsg`, opened in boot step 8, used if the console cannot be opened | yes |
 | Disk hangs during shutdown | `syncfs` bound passes | Recorded on the console, `reboot(2)` anyway; `previous_shutdown` reads `forced` | yes |
 | No thread can be started to run the sync (the worker is gone and one more spawn fails) | The spawn's error | The sync is not run on the loop's thread, where it could block without bound. A `sync` record with `"result":"not run"` and the error goes out, then `reboot(2)`; `previous_shutdown` reads `forced` | yes |
 | Power cut during shutdown | Next boot reads `previous_shutdown: unknown` | Felix recovers as after any crash | yes (the next boot) |
@@ -2114,6 +2135,7 @@ not contain. Fault tests run on the schedule in
 | A service fills its quota and keeps writing; the init's records and Felix's directory still accept writes | fault | I15, disk full |
 | A service writes 1 GB of output and a fault hook makes the init emit records in a loop: `$DATA/init` never holds more than 8 MiB of records plus 32 MiB of output per service | qemu (test image) | I15 size bound |
 | Every transition in the unit traces yields a record or a drop count per sink; console order matches | unit, qemu | I16 |
+| A console that takes nothing, then part, then fails: what has no room waits and goes out in order, a held record is not counted as dropped, only what passes 64 KiB is dropped, and a failed write counts the lines it held | unit | I14, I16 |
 | Image build scan for setuid, setgid and `security.capability` files, seeded with one to see it fail | CI | S24 |
 | Each drop step, PID 1's and a launcher's, made to fail (fault hook): no service starts under that failure; PID 1's failure is reported and powers off, a launcher's leaves its service `failed`, or reboots, within the I23 limit, for Felix, felixd and renewal helpers | fault (test image) | I18 |
 | `/proc/self/mountinfo` shows `/proc/sys` read-only; a test-image probe with `CAP_SYS_ADMIN` and `CAP_NET_ADMIN` writes every sysctl and gets `EROFS`; the inspector walks every writable mount for root-owned writable files | qemu (test image). *Built so far:* the inspector reads `/proc/sys` read-only in its own mountinfo and walks every writable mount outside `/proc`, `/sys` and `/dev`, without following links or crossing mounts, failing on a root-owned path its group or others can write, a sticky directory such as `/tmp`'s root aside; a directory owned by another service's uid it cannot read is skipped and counted. The sysctl-writing probe is not built | I19 |

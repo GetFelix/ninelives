@@ -5,10 +5,13 @@ use std::fmt::Write as _;
 use std::io::{stderr, stdin, stdout};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::sync::OnceLock;
+use std::time::Duration;
 
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{Mode, OFlags, open};
-use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd, write};
+use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd, write};
 
+use crate::backlog::Backlog;
 use crate::clock;
 use crate::record::journal::{Batch, Journal};
 use crate::record::{self, FixedBuf, Record, Sink};
@@ -20,8 +23,19 @@ static PANIC_CONSOLE: OnceLock<OwnedFd> = OnceLock::new();
 pub(crate) struct Console {
     fd: Option<OwnedFd>,
     sink: Sink,
+    /// Records the terminal had no room for yet, in order.
+    backlog: Backlog,
     /// Every record also waits here for `$DATA/init/records.jsonl`.
     journal: Journal,
+}
+
+/// One non-blocking write: `Some(0)` when the console is full.
+fn write_some(fd: &OwnedFd, bytes: &[u8]) -> Option<usize> {
+    match write(fd, bytes) {
+        Ok(n) => Some(n),
+        Err(Errno::AGAIN) => Some(0),
+        Err(_) => None,
+    }
 }
 
 impl Console {
@@ -31,6 +45,7 @@ impl Console {
         Console {
             fd: None,
             sink: Sink::new(),
+            backlog: Backlog::default(),
             journal: Journal::new(),
         }
     }
@@ -66,6 +81,7 @@ impl Console {
         Console {
             fd,
             sink: Sink::new(),
+            backlog: Backlog::default(),
             journal: self.journal,
         }
     }
@@ -79,38 +95,80 @@ impl Console {
         self.fd.as_ref().is_some_and(rustix::termios::isatty)
     }
 
-    /// Writes text that is not a record (the banner) without blocking: a
-    /// few writes at most, stopping at the first error or zero-length
-    /// write. What does not go out is lost; a record after a partial
-    /// line starts on a new one.
+    /// Writes text that is not a record (the banner) without blocking,
+    /// after what waits. What the console has no room for waits too, if it
+    /// fits; what does not fit is lost, and a record after a partial line
+    /// starts on a new one.
     pub(crate) fn write_raw(&mut self, bytes: &[u8], colour: bool) {
         let Some(fd) = self.fd.as_ref() else {
             return;
         };
-        let mut rest = bytes;
-        for _ in 0..4 {
-            if rest.is_empty() {
-                return;
-            }
-            match write(fd, rest) {
-                Ok(n) if n > 0 => rest = rest.get(n..).unwrap_or(&[]),
-                _ => break,
-            }
-        }
-        if !rest.is_empty() && rest.len() < bytes.len() {
+        let (took, lost) = self.backlog.send(bytes, |b| write_some(fd, b));
+        self.sink.lost(lost);
+        if took.is_some_and(|n| n > 0 && n < bytes.len()) {
             self.sink.mark_torn(colour);
         }
     }
 
-    /// Writes one record without blocking; see [`Sink::emit`]. The record
-    /// also waits for the records file.
+    /// Writes one record without blocking; see [`Sink::emit`]. A record
+    /// the console has no room for waits in the backlog, and only one that
+    /// does not fit there is dropped. The record also waits for the
+    /// records file.
     pub(crate) fn write(&mut self, record: &Record) {
         let fd = self.fd.as_ref();
         let (mono, wall) = (clock::monotonic(), clock::realtime());
+        let backlog = &mut self.backlog;
+        let mut lost = 0;
         self.sink.emit(mono, wall, record, |bytes| {
-            fd.and_then(|fd| write(fd, bytes).ok())
+            let fd = fd?;
+            let (took, l) = backlog.send(bytes, |b| write_some(fd, b));
+            lost = l;
+            took
         });
+        self.sink.lost(lost);
         self.journal.push(mono, wall, record);
+    }
+
+    /// Writes what waits, without blocking. The main loop calls it every
+    /// round.
+    pub(crate) fn flush(&mut self) {
+        let Some(fd) = self.fd.as_ref() else {
+            return;
+        };
+        if let Err(lost) = self.backlog.flush(&mut |b| write_some(fd, b)) {
+            self.sink.lost(lost);
+        }
+    }
+
+    /// The console, while records wait for room on it, so the loop's poll
+    /// wakes when the terminal drains.
+    pub(crate) fn waiting(&self) -> Option<BorrowedFd<'_>> {
+        if self.backlog.is_empty() {
+            return None;
+        }
+        self.fd.as_ref().map(AsFd::as_fd)
+    }
+
+    /// Before `reboot(2)`: waits up to `limit` for what is held to go out,
+    /// so the last records reach the console. The only wait on the
+    /// console, and only when nothing else will run.
+    pub(crate) fn drain(&mut self, limit: Duration) {
+        let end = clock::monotonic().saturating_add(limit);
+        loop {
+            self.flush();
+            let now = clock::monotonic();
+            let Some(fd) = self.waiting() else {
+                return;
+            };
+            if now >= end {
+                return;
+            }
+            let wait = clock::to_timespec(end.saturating_sub(now));
+            let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+            if poll(&mut fds, Some(&wait)).is_err() {
+                return;
+            }
+        }
     }
 
     /// The records waiting for the records file, in at most `room` bytes;

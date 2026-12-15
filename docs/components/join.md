@@ -11,10 +11,10 @@ credentials from a join token) and
 partition's reader, its zeroing, the clock rules, the steps of a run
 before and after the exchange, the frames and messages of the exchange,
 the machine's keys, the checks on the Issued answer and the TLS connection
-to the issuer, the order of the exchange's messages and the credential
-writes are built, in
-[`join/`](https://github.com/GetFelix/ninelives/tree/main/join); the
-binary that runs them in order is not built yet.
+to the issuer, the order of the exchange's messages, the credential
+writes and `nl-join`, the binary that runs them in order, are built, in
+[`join/`](https://github.com/GetFelix/ninelives/tree/main/join). No image
+runs it yet.
 
 [0008](../decisions/0008-ca-keys-and-machine-certificates.md) is binding:
 which CAs exist, where their keys live, what the issuer is, the token's
@@ -910,6 +910,39 @@ Decided, for step 9:
   does not read"). A missing service directory, which the init makes from
   the image, is a filesystem failure and permanent.
 
+Decided, for the binary:
+
+- `nl-join --data PATH --join-env NAME[,NAME...]`, both from the image's
+  init config: `--data` is the data partition's mount and `--join-env`
+  every name the image's services list in `join_env`, the only names the
+  answer's env may hold. A wrong argument exits 78 without writing
+  `join/failed`, since `--data` may be what is wrong. Holding `--data` to
+  the config's `data_mount` and `--join-env` to its services' `join_env`
+  is a check for `init check`, listed under
+  [Changes this design needs elsewhere](#changes-this-design-needs-elsewhere).
+- fd 3 is taken first, before anything is opened, so no other file can land
+  on that number when the init passed none. A resumed run takes it too,
+  for step 11. No fd 3, one that is not a block device open read-write, or
+  a read error that retrying will not fix is permanent ("the config
+  partition is missing or cannot be read").
+- On a non-cloud image an empty partition is permanent ("the config
+  partition is empty"): nothing was written to it, and no image reads cloud
+  metadata before M5. A partition that does not parse is permanent (J9).
+- A Refused(`retry`) waits out its delay, or until 270 s into the run if
+  that is sooner, then exits 75: the join's `run_timeout_s` is 300, so the
+  run ends with its own status rather than a kill.
+- The build time for the clock check is `SOURCE_DATE_EPOCH` when the
+  binary is built, as the image builds set it, and never earlier than
+  2026-12-15. A value that is not a number of seconds stops the build.
+- Output is one line per event on stderr, with no config byte, token or
+  issuer content in it beyond the clock's seconds and, for a core join, the
+  join's own fingerprint. The init gives the join an output pipe, never the
+  console (`console = true` is refused on the join), so that line reaches
+  `$DATA/init/output/nl-join`, not the console that step 2 of
+  [Core joins wait for an operator](#the-exchange-with-the-issuer) reads.
+  Showing it on the console is an init change, listed under
+  [Changes this design needs elsewhere](#changes-this-design-needs-elsewhere).
+
 A crash at any step leaves a state that step 1, 2 or 7 resumes from. A crash
 between writing `role` and removing `join/pending/` leaves only the saved
 answer, which holds certificates and no secret.
@@ -1064,6 +1097,8 @@ After the revocation above:
 | [topology.md](../topology.md), S7's port list | Core machines are internal-only: the core role has no broker client port, and a cluster that serves clients has storage machines. The cluster size table changes | With the formation design |
 | Image config check | Fails if `FELIX_CONTROLPLANE_LEGACY_UNSCOPED_GROUPS` is set; added to S10's never-set list | Requirement updated in this change; check not built |
 | [init design](init.md) | Exit 78 from the join means `failed`, no restart | Updated in this change |
+| [init design](init.md) | The join's output reaches the console: at least its fingerprint line for a core join, which the operator compares before approving. The join has an output pipe, not the console | Not built; needed before a production core join |
+| `init check` | The `first_boot` service's `exec` passes `--data` equal to `data_mount` and `--join-env` equal to the union of every service's `join_env` | Not built; the join refuses a malformed list on its own |
 | [image design](image.md) | The config partition is written once more on the machine: zeroed by the join after a successful join | Updated in this change |
 | [image design](image.md) | The packet filter allows the join's uid TCP to the issuer port and, on cloud images, the metadata address, and nothing else | For the packet filter's ruleset (S18, [#62](https://github.com/GetFelix/ninelives/issues/62)) |
 | `nl-issuer` design | Every issuer check and message above; re-delivery; assertions for renewal helpers; inline assertion keys exported for formation | Not written |

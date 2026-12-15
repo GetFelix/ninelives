@@ -232,6 +232,16 @@ pub enum Reason {
     /// A key installed by an earlier run does not match its certificate, or
     /// is missing, once the saved keys are gone (step 9).
     InstalledKeys,
+    /// The init handed over no config partition, or one that is not a block
+    /// device open read-write, or reading it failed in a way retrying will
+    /// not fix (step 4).
+    ConfigUnreadable,
+    /// The config partition is all zeros on an image that takes no cloud
+    /// metadata: nothing was written to it (step 4).
+    ConfigEmpty,
+    /// The config partition is not empty and is not a join config (step 4,
+    /// J9).
+    ConfigInvalid,
 }
 
 impl Reason {
@@ -267,6 +277,11 @@ impl Reason {
             }
             Reason::InstalledKeys => {
                 "an installed key does not match its certificate; wipe the machine"
+            }
+            Reason::ConfigUnreadable => "the config partition is missing or cannot be read",
+            Reason::ConfigEmpty => "the config partition is empty; write a join config to it",
+            Reason::ConfigInvalid => {
+                "the config partition does not hold a valid join config; write it again"
             }
         }
     }

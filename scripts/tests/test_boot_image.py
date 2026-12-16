@@ -476,6 +476,13 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertIn("stayed a zombie", errors[0])
         self.assertNotIn("oom_score_adj", errors[0])
 
+    def test_services_fail_when_a_process_is_not_as_its_service_should_be(self):
+        log = SERVICES.replace(svc("nl-inspect", "exited", 5400, code=0), svc("nl-inspect", "exited", 5400, code=128))
+        errors = [e for e in bi.verdict(log, "services") if "nl-inspect" in e]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("not its service's", errors[0])
+        self.assertNotIn("root-owned", errors[0])
+
     def test_services_fail_when_probe_fs_finds_s3_broken(self):
         log = SERVICES.replace(svc("probe-fs", "exited", 3200, code=0), svc("probe-fs", "exited", 3200, code=6))
         self.assertNotEqual(log, SERVICES)

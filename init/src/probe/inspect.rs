@@ -7,8 +7,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::process::{Kind, expected, process_problems};
 use super::{
-    INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PTRACE,
+    INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PROCESS, INSPECT_PTRACE,
     INSPECT_ROOT_WRITABLE, INSPECT_UNREADABLE, INSPECT_ZOMBIE, in_run_leaf, lingering, mounts,
     root_writable, stat_state_ppid,
 };
@@ -49,7 +50,102 @@ pub(super) fn run() -> i32 {
             code |= INSPECT_PTRACE;
         }
     }
-    code | children()
+    code | children() | processes()
+}
+
+/// Checks every process in `/proc` against what its cgroup's service
+/// should be ([`process_problems`]), PID 1 and the launchers included.
+/// Kernel threads (pid 2 and its children) are in no group and are left
+/// out; so is a process that exits or becomes a zombie while it is read.
+#[allow(clippy::print_stdout)]
+fn processes() -> i32 {
+    let config = match std::fs::read(crate::boot::CONFIG)
+        .map_err(|e| e.to_string())
+        .and_then(|b| crate::config::load(&b).map_err(|p| format!("{p:?}")))
+    {
+        Ok(c) => c,
+        Err(e) => {
+            println!("init probe inspect: reading {}: {e}", crate::boot::CONFIG);
+            return INSPECT_UNREADABLE;
+        }
+    };
+    let mut services = Vec::new();
+    for s in &config.services {
+        match crate::launcher::ids(s) {
+            Ok(ids) => services.push((
+                crate::cgroups::group(&s.name),
+                ids.uid,
+                ids.gid,
+                ids.capabilities,
+            )),
+            Err(e) => {
+                println!("init probe inspect: service {}: {e}", s.name);
+                return INSPECT_UNREADABLE;
+            }
+        }
+    }
+    let pid1 = (
+        crate::privilege::INIT_UID,
+        crate::privilege::INIT_GID,
+        crate::privilege::KEPT,
+    );
+    let entries = match std::fs::read_dir("/proc") {
+        Ok(entries) => entries,
+        Err(e) => {
+            println!("init probe inspect: reading /proc: {e}");
+            return INSPECT_UNREADABLE;
+        }
+    };
+    let mut pids: Vec<u32> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .collect();
+    pids.sort_unstable();
+    let (mut code, mut checked, mut bad, mut seen_pid1) = (0, 0_usize, 0_usize, false);
+    for pid in pids {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some((state, ppid)) = stat_state_ppid(&stat) else {
+            continue;
+        };
+        if pid == 2 || ppid == 2 || state == 'Z' {
+            continue;
+        }
+        let (Ok(cgroup), Ok(status)) = (
+            std::fs::read_to_string(format!("/proc/{pid}/cgroup")),
+            std::fs::read_to_string(format!("/proc/{pid}/status")),
+        ) else {
+            continue;
+        };
+        // Gone, or a zombie, since the stat read.
+        if cgroup.trim().is_empty() || !status.contains("\nUid:") {
+            continue;
+        }
+        checked = checked.saturating_add(1);
+        let problems = match expected(&cgroup, &services, pid1) {
+            Some(e) => {
+                seen_pid1 |= pid == 1 && e.kind == Kind::Pid1;
+                process_problems(&status, e)
+            }
+            None => vec![format!("in no service's cgroup: {:?}", cgroup.trim())],
+        };
+        if !problems.is_empty() {
+            code |= INSPECT_PROCESS;
+            if bad < SHOW {
+                println!("init probe inspect: pid {pid}: {}", problems.join("; "));
+            }
+            bad = bad.saturating_add(1);
+        }
+    }
+    if !seen_pid1 {
+        println!("init probe inspect: PID 1 was not checked in ninelives/init");
+        code |= INSPECT_PROCESS;
+    }
+    println!(
+        "init probe inspect: {checked} processes checked, {bad} not as their service should be"
+    );
+    code
 }
 
 /// Watches PID 1's children: none stays a zombie, and every live one

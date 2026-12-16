@@ -641,7 +641,7 @@ fn cgroup(step: &cgroups::Step) -> Result<(), Errno> {
 }
 
 /// Where the image puts the config (init.md, "The config").
-const CONFIG: &str = "/usr/lib/ninelives/init.toml";
+pub(crate) const CONFIG: &str = "/usr/lib/ninelives/init.toml";
 
 /// Reads the config without following a link, and only from a regular file
 /// no larger than `config::MAX_BYTES`. The root is read-only and

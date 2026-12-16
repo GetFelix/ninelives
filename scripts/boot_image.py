@@ -289,7 +289,9 @@ CHECKS = {
               (8, "/proc/sys is not mounted read-only"),
               (16, "ptrace_scope is not 3"),
               (32, "no child of PID 1 was visible to it"),
-              (64, "it could not read /proc or finish its walk")],
+              (64, "it could not read /proc, the config or finish its walk"),
+              (128, "a process's ids, capabilities, no_new_privs or seccomp filter are not its service's, "
+                    "or it is in no service's cgroup")],
     ORPHANS: [(1, "an orphan could not be made"),
               (2, "an orphan stayed PID 1's zombie for 100 ms"),
               (4, "orphans were left when its watch ended"),

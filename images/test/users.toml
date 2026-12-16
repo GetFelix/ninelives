@@ -105,3 +105,15 @@ requirement = "test image: the probe-cgroup service (cgroup ownership, #48)"
 [[group]]
 name = "probe-cgroup"
 gid = 1909
+
+[[user]]
+name = "probe-limits"
+uid = 1910
+gid = 1910
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-limits service (I22, quota escape, #48)"
+
+[[group]]
+name = "probe-limits"
+gid = 1910

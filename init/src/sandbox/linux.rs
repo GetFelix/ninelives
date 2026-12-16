@@ -12,11 +12,13 @@ use super::{
     relative, rules,
 };
 use crate::config::Service;
+use crate::service_filter;
 use crate::sys;
 
 /// What a launcher keeps for its starts: the service's ruleset, to apply
-/// to itself and again in each child, its seccomp program, to load last in
-/// each child, and its own filter, made from that program.
+/// to itself and again in each child, its seccomp program behind the rules
+/// every service's filter keeps (`service_filter`), to load last in each
+/// child, and its own filter, made from the program alone.
 pub(crate) struct Built {
     pub(crate) ruleset: OwnedFd,
     pub(crate) program: Vec<Insn>,
@@ -51,6 +53,7 @@ pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
     let program = read_program(&root, &service.seccomp)?;
     let program = instructions(&program).ok_or(Errno::INVAL)?;
     let launcher = launcher_program(&program).ok_or(Errno::TOOBIG)?;
+    let program = service_filter::service_program(&program).ok_or(Errno::TOOBIG)?;
     Ok(Built {
         ruleset,
         program,

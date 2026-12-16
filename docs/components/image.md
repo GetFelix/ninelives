@@ -632,7 +632,8 @@ image's init is the same source built with the `test-image` feature, which
 adds `init probe`, a program its test services run; `images/test/` holds
 those services (appended to `images/init.toml`, which may only gain
 `[[service]]` tables), their users and the allow-all seccomp program they
-name, and the inspector `nl-inspect`, the one service in the `nl-inspect` group, which checks I2, I19 and the launchers' OOM score from `/proc` (init.md, "Test plan"). The image check runs the image's own init with `init probe exit 0`:
+name, behind which each launcher still puts the rules every service's
+filter keeps (init.md, "The config"), and the inspector `nl-inspect`, the one service in the `nl-inspect` group, which checks I2, I19 and the launchers' OOM score from `/proc` (init.md, "Test plan"). The image check runs the image's own init with `init probe exit 0`:
 it must exit 0 in the test image and give the usage line in any other, so
 a production image cannot ship the test build. The `image-test` job builds
 it and `boot-test` boots it (`boot_image.py --services`), and
@@ -658,7 +659,7 @@ production build and init with `images/development/` appended the same way:
 one service, `nl-shell`, runs `dash -i` as the init's one `console` service
 (init.md, "The config") at its own uid, in group `nl-stop` so it can write
 the init's request FIFO (`printf p` powers off, `printf r` reboots), with no
-capabilities, an allow-all seccomp program, and Landlock that lets it read
+capabilities, an allow-all seccomp program behind the same rules, and Landlock that lets it read
 the root, run what is under `/usr` and write only `/tmp` and the FIFO. Its
 `packages.toml` and `executables.toml` keep `dash`, which the other variants
 remove, and mark it `shell = true`: the image check lets a marked shell

@@ -31,8 +31,11 @@ the final reboot record must count at least that many orphans reaped. So must
 probe-sysctl, which holds CAP_NET_ADMIN and finds every sysctl refuses to open
 for writing, the network ones with EROFS (I19), and probe-env, which finds its
 environment exactly its config's env and no fd but /dev/null and its output
-pipe (I11), and probe-cgroup, which can neither leave its run/ cgroup nor
-move its launcher into it (init.md, "cgroups"). With --shell, for the development
+pipe (I11), probe-cgroup, which can neither leave its run/ cgroup nor
+move its launcher into it (init.md, "cgroups"), and probe-limits, whose
+filter refuses prlimit64, priorities and scheduling on its launcher and its
+uid, and any change to its state directory's flags or project id (I22,
+quota escape). With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
@@ -270,6 +273,7 @@ def powerdown_errors(log: str) -> list[str]:
 # The test image's probe services (images/test/init.toml).
 CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect"
 ORPHANS, SYSCTL, ENV, CGROUP = "probe-orphans", "probe-sysctl", "probe-env", "probe-cgroup"
+LIMITS = "probe-limits"
 # How many orphans probe-orphans leaves PID 1 (images/test/init.toml).
 ORPHAN_COUNT = 1000
 # The probes that check and exit, and a bit of their exit code for each part
@@ -317,6 +321,12 @@ CHECKS = {
              (2, "it was not in its run/, or its launcher not in its launcher/"),
              (4, "its launcher/'s cgroup.procs listed no process"),
              (8, "it could not read /proc/self/cgroup")],
+    LIMITS: [(1, "a call on its launcher or its uid was not refused by its filter"),
+             (2, "the same call on itself failed"),
+             (4, "a thread could not set its own affinity, or could set another's by its tid"),
+             (8, "its state directory's flags or project id change was not refused by its filter"),
+             (16, "its launcher/'s cgroup.procs listed no process"),
+             (32, "it could not read its cgroup, state directory, affinity or flags")],
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -368,7 +378,7 @@ LAUNCHER_FD_ACTIONS = ("extra fds", "stdin", "stdout and stderr")
 LAUNCHER_SECUREBITS = 0b1111
 TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1904, 1904), INSPECT: (1905, 902),
             ORPHANS: (1906, 1906), SYSCTL: (1907, 1907), ENV: (1908, 1908),
-            CGROUP: (1909, 1909)}
+            CGROUP: (1909, 1909), LIMITS: (1910, 1910)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).

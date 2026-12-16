@@ -187,3 +187,26 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc", "/sys/fs/cgroup"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Checks the rules every service's filter keeps, which the launcher puts in
+# front of this allow-all program (init/src/service_filter.rs; init.md, I22
+# and "quota escape"): prlimit64, setpriority, ioprio_set and the sched_set*
+# calls on its launcher or its uid are refused and work on itself, another
+# thread's affinity cannot be set by its tid, and its state directory's
+# flags and project id cannot be changed. Each change it asks for would
+# leave things as they are. It finds its launcher as probe-cgroup does.
+[[service]]
+name = "probe-limits"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "limits"]
+uid = 1910
+gid = 1910
+state_dir = "probe-limits"
+quota = "16M"
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc", "/sys/fs/cgroup", "/var/lib/ninelives/probe-limits"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

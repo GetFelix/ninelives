@@ -331,6 +331,12 @@ fn escalate_takes_one_service_name() {
 }
 
 #[test]
+fn links_takes_nothing() {
+    assert_eq!(parse(&args(&["links"])), Some(Probe::Links));
+    assert_eq!(parse(&args(&["links", "x"])), None);
+}
+
+#[test]
 fn limits_takes_nothing() {
     assert_eq!(parse(&args(&["limits"])), Some(Probe::Limits));
     assert_eq!(parse(&args(&["limits", "x"])), None);

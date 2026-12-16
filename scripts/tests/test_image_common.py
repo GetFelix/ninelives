@@ -289,7 +289,7 @@ class Variants(unittest.TestCase):
         names = [s["name"] for s in config["service"]]
         self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
-                                 "probe-escalate"])
+                                 "probe-escalate", "probe-links"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}
@@ -349,6 +349,17 @@ class Variants(unittest.TestCase):
         self.assertNotIn("write", probe["landlock"])
         self.assertNotIn("ambient", probe)
         self.assertIn("/sys/fs/cgroup", probe["landlock"]["read"])
+
+    def test_probe_links_writes_only_its_state_directory(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        probe = {s["name"]: s for s in config["service"]}["probe-links"]
+        self.assertEqual(probe["exec"][2:], ["links"])
+        # The test init plants its link in this directory (init/src/fault.rs).
+        self.assertEqual(probe["state_dir"], "probe-links")
+        own = f"/var/lib/ninelives/{probe['state_dir']}"
+        self.assertEqual(probe["landlock"]["write"], [own])
+        self.assertIn(own, probe["landlock"]["read"])
+        self.assertNotIn("/run", " ".join(probe["landlock"]["read"]))
 
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:

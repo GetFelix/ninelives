@@ -129,3 +129,15 @@ requirement = "test image: the probe-escalate service (signals, ptrace, request 
 [[group]]
 name = "probe-escalate"
 gid = 1911
+
+[[user]]
+name = "probe-links"
+uid = 1912
+gid = 1912
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-links service (a symlink planted in a state directory, #48)"
+
+[[group]]
+name = "probe-links"
+gid = 1912

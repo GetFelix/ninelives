@@ -240,3 +240,27 @@ fn each_fd_record_says_ok_or_wrong() {
     assert_eq!(stdio.action, Some("stdout and stderr"));
     assert_eq!(stdio.result, Some("wrong"));
 }
+
+#[test]
+fn the_planting_record_says_ok_or_the_errno() {
+    let r = plant_record(Ok(()));
+    assert_eq!((r.step, r.result, r.error), (Some(PLANT), Some("ok"), None));
+    let r = plant_record(Err(30));
+    assert_eq!((r.result, r.error), (Some("error"), Some(30)));
+}
+
+#[test]
+fn the_link_is_planted_in_the_test_images_probe_links_state_directory() {
+    let base = include_str!("../../../images/init.toml");
+    let test = include_str!("../../../images/test/init.toml");
+    let config = crate::config::load(format!("{base}\n{test}").as_bytes()).unwrap();
+    let probe = config
+        .services
+        .iter()
+        .find(|s| s.exec.get(2).map(String::as_str) == Some("links"))
+        .unwrap();
+    assert_eq!(probe.state_dir.as_deref(), Some(PLANT_DIR));
+    // Where the link points is the init's runtime directory, under /run.
+    assert_eq!(PLANT_TARGET, format!("/run/{}", "ninelives"));
+    assert!(!PLANT_NAME.contains('/'));
+}

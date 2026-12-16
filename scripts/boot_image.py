@@ -37,7 +37,11 @@ filter refuses prlimit64, priorities and scheduling on its launcher and its
 uid, and any change to its state directory's flags or project id (I22,
 quota escape), and probe-escalate, whose every signal and ptrace to PID 1,
 its launcher, probe-deaf and probe-deaf's launcher is refused, and which cannot open the request
-FIFO or a cgroup file that kills or limits a group for writing. With --shell, for the development
+FIFO or a cgroup file that kills or limits a group for writing, and probe-links,
+which finds that the link the test init plants in its state directory at boot,
+pointing at /run/ninelives, changed nothing outside it, and that it cannot
+open through the link, make a link of its own or move its state directory
+(init.md, hostile symlink); the init's record of the planting must say ok. With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
@@ -275,7 +279,7 @@ def powerdown_errors(log: str) -> list[str]:
 # The test image's probe services (images/test/init.toml).
 CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect"
 ORPHANS, SYSCTL, ENV, CGROUP = "probe-orphans", "probe-sysctl", "probe-env", "probe-cgroup"
-LIMITS, ESCALATE = "probe-limits", "probe-escalate"
+LIMITS, ESCALATE, LINKS = "probe-limits", "probe-escalate", "probe-links"
 # How many orphans probe-orphans leaves PID 1 (images/test/init.toml).
 ORPHAN_COUNT = 1000
 # The probes that check and exit, and a bit of their exit code for each part
@@ -335,6 +339,12 @@ CHECKS = {
                (8, "a cgroup file that kills or limits a group opened for writing"),
                (16, "its launcher, probe-deaf or its launcher could not be found, or was gone afterwards"),
                (32, "it could not read /proc/self/cgroup, or was not in a run/")],
+    LINKS: [(1, "the planted link was missing, not a symlink, or pointed elsewhere"),
+            (2, "/run/ninelives was not root's with mode 0755, or its state directory not its own with mode 0700"),
+            (4, "something opened through the planted link"),
+            (8, "it made a symlink of its own"),
+            (16, "it moved its state directory"),
+            (32, "it could not read its state directory or /run/ninelives")],
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -386,7 +396,8 @@ LAUNCHER_FD_ACTIONS = ("extra fds", "stdin", "stdout and stderr")
 LAUNCHER_SECUREBITS = 0b1111
 TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1904, 1904), INSPECT: (1905, 902),
             ORPHANS: (1906, 1906), SYSCTL: (1907, 1907), ENV: (1908, 1908),
-            CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911)}
+            CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911),
+            LINKS: (1912, 1912)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).
@@ -412,6 +423,9 @@ def launcher_drop_expected(uid: int, gid: int, caps: int = 0) -> dict:
 # The bad starts (init/src/fault.rs): PID 1 sends each to a throwaway launcher
 # for the first service, which must exit 1 without a reply (init.md, "Launchers").
 BAD_START = "fault hook: bad start"
+# The test init's link, planted in probe-links' state directory just before
+# the boot makes it (init/src/fault.rs).
+PLANT = "fault hook: planted link"
 BAD_STARTS = ("unlisted name", "LD_PRELOAD", "binary value")
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
@@ -556,7 +570,8 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
     launcher with EPERM, every launcher's drop read-back unprivileged and
-    its fds its own, and every bad start refused; empty if they do."""
+    its fds its own, every bad start refused, and the link for probe-links
+    planted; empty if they do."""
     errors = []
     for step, errno in FAULT_HOOKS.items():
         got = {r.get("action"): r for r in recs if r.get("step") == step}
@@ -599,6 +614,11 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         elif r.get("result") != "refused" or r.get("code") != 1:
             errors.append(f"{BAD_START}: {action!r} got {r.get('result')} "
                           f"(code {r.get('code')}, error {r.get('error')}), not refused with exit 1")
+    plants = [r for r in recs if r.get("step") == PLANT]
+    if not plants:
+        errors.append(f"{PLANT}: no record")
+    elif plants[-1].get("result") != "ok":
+        errors.append(f"{PLANT}: {plants[-1].get('result')} {plants[-1].get('error')}")
     return errors
 
 

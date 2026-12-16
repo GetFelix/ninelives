@@ -232,3 +232,27 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc", "/sys/fs/cgroup"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Checks that a symlink planted in a state directory changed nothing outside
+# it (init.md, hostile symlink). The test init's fault hook makes this
+# service's state directory at boot step 5, just before the init makes it,
+# root's with mode 0755, with a link named planted pointing at
+# /run/ninelives, as someone with the data disk could. The probe finds its state directory made its own with mode
+# 0700, the link and /run/ninelives as they were, nothing opening through the
+# link, and that it can neither make a symlink of its own nor move its state
+# directory.
+[[service]]
+name = "probe-links"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "links"]
+uid = 1912
+gid = 1912
+state_dir = "probe-links"
+quota = "16M"
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/var/lib/ninelives/probe-links"], execute = ["/usr"], write = ["/var/lib/ninelives/probe-links"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

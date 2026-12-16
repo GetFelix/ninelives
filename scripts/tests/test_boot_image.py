@@ -373,7 +373,8 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 # The test image's probes before the press: probe-crash exits, waits 1 s,
 # starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs;
 # probe-fs, probe-creds, nl-inspect, probe-orphans, probe-sysctl, probe-env,
-# probe-cgroup, probe-limits and probe-escalate run their checks and exit 0.
+# probe-cgroup, probe-limits, probe-escalate and probe-links run their checks
+# and exit 0.
 SERVICES_BEFORE = [
     svc("probe-crash", "starting", 3000), svc("probe-deaf", "starting", 3000),
     svc("probe-fs", "starting", 3000), svc("probe-fs", "running", 3010), svc("probe-fs", "exited", 3200, code=0),
@@ -393,6 +394,8 @@ SERVICES_BEFORE = [
     svc("probe-limits", "exited", 3090, code=0),
     svc("probe-escalate", "starting", 3000), svc("probe-escalate", "running", 3010),
     svc("probe-escalate", "exited", 3095, code=0),
+    svc("probe-links", "starting", 3000), svc("probe-links", "running", 3010),
+    svc("probe-links", "exited", 3060, code=0),
     svc("probe-crash", "running", 3010), svc("probe-deaf", "running", 3010),
     svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "backoff", 3020, delay_ms=1100),
     svc("probe-crash", "starting", 4121), svc("probe-crash", "running", 4130),
@@ -417,7 +420,8 @@ FAULT_HOOK = [
 LAUNCHER_FAULT = [
     rec("booting", service=name, step="fault hook: launcher", action=action, result="refused", error="EPERM")
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
-                 "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate")
+                 "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
+                 "probe-links")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
 # Each test service's launcher's drop read-back (S24).
@@ -428,13 +432,14 @@ LAUNCHER_DROPS = [
                                    ("nl-inspect", (1905, 902), 0), ("probe-orphans", (1906, 1906), 0),
                                    ("probe-sysctl", (1907, 1907), 1 << 12), ("probe-env", (1908, 1908), 0),
                                    ("probe-cgroup", (1909, 1909), 0), ("probe-limits", (1910, 1910), 0),
-                                   ("probe-escalate", (1911, 1911), 0))
+                                   ("probe-escalate", (1911, 1911), 0), ("probe-links", (1912, 1912), 0))
 ]
 # Each test service's launcher's fds (I20).
 LAUNCHER_FDS = [
     rec("booting", service=name, step="launcher fds", action=action, result="ok", **extra)
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
-                 "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate")
+                 "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
+                 "probe-links")
     for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
 ]
 # The bad starts, each refused by its throwaway launcher.
@@ -444,7 +449,9 @@ BAD_STARTS = [
 ]
 # The final record counts probe-orphans' thousand orphans and a few more.
 SERVICES_OFF = rec("stopping", step="reboot", action="poweroff", orphans_reaped=1003)
-SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+# The test init's link for probe-links, planted at boot step 5.
+PLANTED = rec("booting", step="fault hook: planted link", result="ok")
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, PLANTED, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
                       SERVICES_OFF, "[   12.0] reboot: Power down"])
 
 
@@ -508,6 +515,21 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertIn("the request FIFO opened for writing", errors[0])
         self.assertIn("a cgroup file that kills or limits a group opened for writing", errors[0])
         self.assertNotIn("ptrace", errors[0])
+
+    def test_services_fail_when_probe_links_finds_the_link_followed(self):
+        log = SERVICES.replace(svc("probe-links", "exited", 3060, code=0),
+                               svc("probe-links", "exited", 3060, code=6))
+        errors = [e for e in bi.verdict(log, "services") if "probe-links" in e]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("/run/ninelives was not root's with mode 0755", errors[0])
+        self.assertIn("something opened through the planted link", errors[0])
+
+    def test_a_missing_or_failed_planting_fails(self):
+        self.assertIn("fault hook: planted link: no record",
+                      bi.verdict(SERVICES.replace(PLANTED + "\n", ""), "services"))
+        failed = rec("booting", step="fault hook: planted link", result="error", error="EROFS")
+        self.assertIn("fault hook: planted link: error EROFS",
+                      bi.verdict(SERVICES.replace(PLANTED, failed), "services"))
 
     def test_services_fail_when_the_final_record_counts_too_few_orphans(self):
         for reaped in (999, None):
@@ -598,7 +620,7 @@ class ServicesVerdicts(unittest.TestCase):
     def test_a_missing_launcher_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")
         self.assertNotEqual(log, SERVICES)
-        self.assertTrue(any("probe-escalate's launcher: no 'sched_setaffinity pid 1' record" in e
+        self.assertTrue(any("probe-links's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
 
     def test_a_launcher_with_a_capability_left_fails(self):
@@ -647,7 +669,7 @@ class ServicesVerdicts(unittest.TestCase):
 
     def test_a_missing_launcher_fds_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FDS[-1] + "\n", "")
-        self.assertIn("probe-escalate's launcher: no launcher fds 'stdout and stderr' record",
+        self.assertIn("probe-links's launcher: no launcher fds 'stdout and stderr' record",
                       bi.verdict(log, "services"))
 
     def test_the_launcher_ids_are_the_test_images(self):
@@ -977,7 +999,7 @@ class Run(unittest.TestCase):
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
         after = [*SERVICES_AFTER, SYNCED, SERVICES_OFF, "[   12.0] reboot: Power down", "exit"]
-        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, PLANTED, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)
 

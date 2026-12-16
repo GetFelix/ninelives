@@ -427,6 +427,31 @@ pub(crate) fn ptrace_seize(pid: i32) -> io::Result<()> {
     Ok(())
 }
 
+/// `lsm_list_modules` (Linux 6.8): one number on every architecture, and
+/// in the `libc` crate only for m68k.
+#[cfg(feature = "test-image")]
+const SYS_LSM_LIST_MODULES: libc::c_long = 461;
+
+/// The ids of the LSMs that run, in the kernel's order, which only the test
+/// image's inspector reads (K8). The syscall needs no securityfs mount,
+/// which the init does not make. 16 slots: the kernel has fewer LSMs than
+/// that, and a larger set fails with `E2BIG`.
+#[cfg(feature = "test-image")]
+pub(crate) fn lsm_list_modules() -> io::Result<Vec<u64>> {
+    let mut ids = [0u64; 16];
+    let mut size = u32::try_from(size_of_val(&ids)).unwrap_or(u32::MAX);
+    // SAFETY: the kernel writes at most `size` bytes into `ids`, which has
+    // that many, and writes the size it needed into `size`.
+    let rc = unsafe { libc::syscall(SYS_LSM_LIST_MODULES, ids.as_mut_ptr(), &raw mut size, 0u32) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let n = usize::try_from(rc).unwrap_or(usize::MAX);
+    ids.get(..n)
+        .map(<[u64]>::to_vec)
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))
+}
+
 /// `kill(pid, sig)` with any signal number, real-time ones included, which
 /// only the test image's `probe escalate` sends, at processes that must
 /// refuse it. rustix takes only the signals it names.

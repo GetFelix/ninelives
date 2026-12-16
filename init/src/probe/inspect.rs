@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use super::owners::{Entry, owner_problems};
 use super::process::{Kind, Service, expected, oom_problem, process_problems};
 use super::{
-    INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PROCESS, INSPECT_PTRACE,
-    INSPECT_UNREADABLE, INSPECT_WRITABLE, INSPECT_ZOMBIE, in_run_leaf, lingering, mounts,
+    INSPECT_KERNEL, INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PROCESS,
+    INSPECT_UNREADABLE, INSPECT_WRITABLE, INSPECT_ZOMBIE, in_run_leaf, kernel, lingering, mounts,
     root_writable, stat_state_ppid,
 };
 use crate::cgroups::Step;
@@ -45,14 +45,75 @@ pub(super) fn run() -> i32 {
             code |= INSPECT_UNREADABLE;
         }
     }
+    code | kernel_state() | children() | processes() | cgroup_owners()
+}
+
+/// The kernel state the kernel design fixes ([`super::kernel`]):
+/// [`INSPECT_KERNEL`] for any problem. The CPU vulnerability report is
+/// printed and fails nothing but an unreadable directory, which is
+/// [`INSPECT_UNREADABLE`].
+#[allow(clippy::print_stdout)]
+fn kernel_state() -> i32 {
+    let mut problems = Vec::new();
     match std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope") {
         Ok(v) if v.trim() == "3" => {}
-        other => {
-            println!("init probe inspect: ptrace_scope {other:?}, not 3");
-            code |= INSPECT_PTRACE;
+        other => problems.push(format!("ptrace_scope {other:?}, not 3")),
+    }
+    match crate::sys::lsm_list_modules() {
+        Ok(ids) => problems.extend(kernel::lsm_problem(&ids)),
+        Err(e) => problems.push(format!("lsm_list_modules: {e}")),
+    }
+    let abi = crate::sys::landlock_abi().map_err(|e| e.raw_os_error().unwrap_or(0));
+    problems.extend(kernel::landlock_problem(abi));
+    let core = std::fs::File::open("/proc/sys/kernel/core_pattern")
+        .map(drop)
+        .map_err(|e| e.raw_os_error().unwrap_or(0));
+    problems.extend(kernel::core_pattern_problem(core));
+    let mut code = 0;
+    for p in &problems {
+        println!("init probe inspect: {p}");
+        code = INSPECT_KERNEL;
+    }
+    code | vulnerabilities()
+}
+
+/// Prints one line for each file of the CPU vulnerability report (K11),
+/// and a count of those that say `Vulnerable`, without failing on them:
+/// the failing check is the cloud boot test (M5).
+#[allow(clippy::print_stdout)]
+fn vulnerabilities() -> i32 {
+    const DIR: &str = "/sys/devices/system/cpu/vulnerabilities";
+    let entries = match std::fs::read_dir(DIR) {
+        Ok(e) => e,
+        Err(e) => {
+            println!("init probe inspect: reading {DIR}: {e}");
+            return INSPECT_UNREADABLE;
+        }
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            println!("init probe inspect: reading {DIR}: an entry failed");
+            return INSPECT_UNREADABLE;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match std::fs::read_to_string(entry.path()) {
+            Ok(text) => files.push((name, text)),
+            Err(e) => {
+                println!("init probe inspect: reading {DIR}/{name}: {e}");
+                return INSPECT_UNREADABLE;
+            }
         }
     }
-    code | children() | processes() | cgroup_owners()
+    let (lines, vulnerable) = kernel::vulnerability_report(&files);
+    for line in &lines {
+        println!("init probe inspect: {line}");
+    }
+    println!(
+        "init probe inspect: cpu vulnerabilities: {} reported, {vulnerable} vulnerable (reported only on qemu)",
+        lines.len()
+    );
+    0
 }
 
 /// The inspector's config, as the init reads it.

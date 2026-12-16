@@ -36,9 +36,10 @@ pub(crate) enum Probe {
     /// capabilities, after its `execve`, as the kernel shows it: every uid
     /// and gid the given one, no supplementary groups, every capability set
     /// empty, `no_new_privs` and a seccomp filter, the service securebits
-    /// set and locked, PID 1 invisible in `/proc`, and `setuid(0)` refused.
+    /// set and locked, PID 1 invisible in `/proc`, `setuid(0)` refused, and
+    /// its own `oom_score_adj` closed to writing, so it cannot set -1000.
     /// Exits 0 when all hold, otherwise with a bit for each part that does
-    /// not ([`CREDS_IDS`] to [`CREDS_UNREADABLE`]).
+    /// not ([`CREDS_IDS`] to [`CREDS_OOM`]).
     Creds { uid: u32, gid: u32 },
     /// The inspector, run as the one service in `nl-inspect`, which sees
     /// every process: no root-owned file is writable on a writable mount
@@ -95,6 +96,9 @@ pub(crate) const CREDS_SEES_PID1: i32 = 16;
 pub(crate) const CREDS_SETUID: i32 = 32;
 /// `init probe creds`: `/proc/self/status` could not be read.
 pub(crate) const CREDS_UNREADABLE: i32 = 64;
+/// `init probe creds`: `/proc/self/oom_score_adj` opened for writing, or
+/// failed with anything but Landlock's `EACCES`.
+pub(crate) const CREDS_OOM: i32 = 128;
 
 /// `init probe inspect`: a root-owned file on a writable mount is writable
 /// by its group or others.
@@ -424,8 +428,36 @@ fn creds(uid: u32, gid: u32) -> i32 {
             code |= CREDS_SETUID;
         }
     }
+    code |= oom_closed();
     println!("init probe creds: problems {code}");
     code
+}
+
+/// Tries to set the probe's own `oom_score_adj` to -1000, which would keep
+/// the OOM killer off it. The kernel would allow it: the service inherits
+/// its launcher's `oom_score_adj_min` of -1000, and a process may lower its
+/// score to its minimum without a capability. What stops it is Landlock,
+/// since no service's ruleset allows a write under `/proc` (init.md, "The
+/// OOM score"), so the open must fail with `EACCES`. The file's own mode
+/// gives the same error when the process is not dumpable and the file is
+/// root's, so this shows the write is refused, not which check refused it.
+#[cfg(all(target_os = "linux", not(test)))]
+#[allow(clippy::print_stdout)]
+fn oom_closed() -> i32 {
+    use std::io::Write;
+    let path = "/proc/self/oom_score_adj";
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::ACCESS.raw_os_error()) => 0,
+        Err(e) => {
+            println!("init probe creds: opening {path} for writing: {e}");
+            CREDS_OOM
+        }
+        Ok(mut f) => {
+            let wrote = f.write_all(b"-1000\n");
+            println!("init probe creds: {path} opened for writing; writing -1000: {wrote:?}");
+            CREDS_OOM
+        }
+    }
 }
 
 /// A file the probe tries to make on the root. Its directory is in the

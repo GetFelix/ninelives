@@ -94,10 +94,23 @@ pub(crate) fn run(socket: OwnedFd, output: OwnedFd, service: &Service, data: &st
     drop(output);
     // The test image's fault hook: from its own sandbox, as it serves every
     // start, it tries what its filter and its drop deny, and reports what
-    // each got, with its drop's read-back, before `up` (I20, S24).
+    // each got, with its drop's read-back and the fds it holds, before
+    // `up` (I20, S24).
     #[cfg(feature = "test-image")]
     if let Some(dropped) = dropped {
-        let faults = launch::encode_faults(&crate::fault::run_launcher(), &dropped);
+        // Every fd it means to hold above its stdio, counted after the
+        // attempts so the one socket an allowed attempt could make, closed
+        // at once, is gone (I20).
+        let attempts = crate::fault::run_launcher();
+        let mut held = vec![ops.socket];
+        if let Some(files) = &ops.files {
+            held.extend([&files.run, &files.oom].map(&raw));
+        }
+        if let Some(sandbox) = &ops.sandbox {
+            held.push(raw(&sandbox.ruleset));
+        }
+        let fds = crate::fault::launcher_fds(&held);
+        let faults = launch::encode_faults(&attempts, &dropped, fds);
         if sendmsg(
             &socket,
             &[IoSlice::new(&faults)],

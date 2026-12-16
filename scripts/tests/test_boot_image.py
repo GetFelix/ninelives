@@ -420,6 +420,13 @@ LAUNCHER_DROPS = [
                                    ("nl-inspect", (1905, 902), 0), ("probe-orphans", (1906, 1906), 0),
                                    ("probe-sysctl", (1907, 1907), 1 << 12))
 ]
+# Each test service's launcher's fds (I20).
+LAUNCHER_FDS = [
+    rec("booting", service=name, step="launcher fds", action=action, result="ok", **extra)
+    for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
+                 "probe-sysctl")
+    for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
+]
 # The bad starts, each refused by its throwaway launcher.
 BAD_STARTS = [
     rec("booting", service="probe-crash", step="fault hook: bad start", action=action, result="refused", code=1)
@@ -427,7 +434,7 @@ BAD_STARTS = [
 ]
 # The final record counts probe-orphans' thousand orphans and a few more.
 SERVICES_OFF = rec("stopping", step="reboot", action="poweroff", orphans_reaped=1003)
-SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
                       SERVICES_OFF, "[   12.0] reboot: Power down"])
 
 
@@ -575,6 +582,24 @@ class ServicesVerdicts(unittest.TestCase):
     def test_a_missing_launcher_drop_record_fails(self):
         log = SERVICES.replace(LAUNCHER_DROPS[4] + "\n", "")
         self.assertTrue(any("nl-inspect's launcher: no 'launcher drop' record" in e for e in bi.verdict(log, "services")))
+
+    def test_a_launcher_holding_an_extra_fd_fails(self):
+        extra = LAUNCHER_FDS[3].replace('"result":"ok"', '"result":"wrong"').replace('"code":0', '"code":2')
+        self.assertNotEqual(extra, LAUNCHER_FDS[3])
+        log = SERVICES.replace(LAUNCHER_FDS[3], extra)
+        errors = bi.verdict(log, "services")
+        self.assertIn("probe-deaf's launcher: launcher fds 'extra fds' is wrong (2)", errors)
+
+    def test_a_launcher_whose_stdio_is_not_its_own_fails(self):
+        for i, action in ((4, "stdin"), (5, "stdout and stderr")):
+            wrong = LAUNCHER_FDS[i].replace('"result":"ok"', '"result":"wrong"')
+            errors = bi.verdict(SERVICES.replace(LAUNCHER_FDS[i], wrong), "services")
+            self.assertIn(f"probe-deaf's launcher: launcher fds {action!r} is wrong", errors)
+
+    def test_a_missing_launcher_fds_record_fails(self):
+        log = SERVICES.replace(LAUNCHER_FDS[-1] + "\n", "")
+        self.assertIn("probe-sysctl's launcher: no launcher fds 'stdout and stderr' record",
+                      bi.verdict(log, "services"))
 
     def test_the_launcher_ids_are_the_test_images(self):
         import tomllib
@@ -903,7 +928,7 @@ class Run(unittest.TestCase):
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
         after = [*SERVICES_AFTER, SYNCED, SERVICES_OFF, "[   12.0] reboot: Power down", "exit"]
-        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)
 

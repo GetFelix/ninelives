@@ -385,19 +385,27 @@ mod faults {
         }
     }
 
+    const FDS: crate::fault::Fds = crate::fault::Fds {
+        open: 7,
+        extra: 1,
+        stdin: true,
+        stdio: false,
+    };
+
     fn encode(got: Result<(), i32>) -> Vec<u8> {
-        encode_faults(&every(got), &dropped())
+        encode_faults(&every(got), &dropped(), FDS)
     }
 
     #[test]
     fn faults_round_trip_refused_and_allowed() {
         let mut faults = every(Err(1));
         faults[3] = (LauncherAttempt::Socket, Ok(()));
-        let bytes = encode_faults(&faults, &dropped());
+        let bytes = encode_faults(&faults, &dropped(), FDS);
         assert_eq!(bytes.len(), FAULTS_LEN);
         let report = decode_faults(&bytes).unwrap();
         assert_eq!(report.attempts, faults);
         assert_eq!(report.dropped, dropped());
+        assert_eq!(report.fds, FDS);
     }
 
     #[test]
@@ -418,13 +426,20 @@ mod faults {
         let negative = encode(Err(-1));
         assert_eq!(decode_faults(&negative), Err(Bad::Errno));
         assert_eq!(decode_faults(&encode_up(Up::Up)), Err(Bad::UnknownType));
-        // no_new_privs, then dumpable: each 0 or 1.
-        let flags = FAULTS_LEN - 2 * 4 - 2;
-        for at in [flags, flags + 1] {
+        // no_new_privs, then dumpable, then the two fd flags: each 0 or 1.
+        let flags = FAULTS_LEN - FDS_LEN - 2 * 4 - 2;
+        for at in [flags, flags + 1, FAULTS_LEN - 2, FAULTS_LEN - 1] {
             let mut flag = good.clone();
             flag[at] = 2;
-            assert_eq!(decode_faults(&flag), Err(Bad::Value));
+            assert_eq!(decode_faults(&flag), Err(Bad::Value), "{at}");
         }
+        // More extra fds than open ones.
+        let more = encode_faults(
+            &every(Err(1)),
+            &dropped(),
+            crate::fault::Fds { extra: 8, ..FDS },
+        );
+        assert_eq!(decode_faults(&more), Err(Bad::Value));
     }
 
     #[test]

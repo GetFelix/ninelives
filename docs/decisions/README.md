@@ -18,6 +18,7 @@ the system does. These files say why it is built the way it is.
 | [0009](0009-node-tokens-from-felix-exchange.md) | Node tokens come from Felix's token exchange, with the issuer as identity provider | Accepted | M1 |
 | [0010](0010-felixd-agent-on-foreign-hosts.md) | felixd runs as an agent on hosts NineLives does not boot (clowder profile) | Proposed | Open |
 | [0011](0011-fx-is-a-client.md) | `fx` is a client on the user's own computer, not a shell in the image | Proposed | Until the name service ([#11](https://github.com/GetFelix/ninelives/issues/11)) |
+| [0012](0012-mission-control-is-a-dioxus-client.md) | Mission control is one Dioxus client for web, desktop and mobile, on the shared design language | Proposed | Until the read path is designed |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

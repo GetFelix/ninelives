@@ -41,7 +41,12 @@ FIFO or a cgroup file that kills or limits a group for writing, and probe-links,
 which finds that the link the test init plants in its state directory at boot,
 pointing at /run/ninelives, changed nothing outside it, and that it cannot
 open through the link, make a link of its own or move its state directory
-(init.md, hostile symlink); the init's record of the planting must say ok. With --shell, for the development
+(init.md, hostile symlink); the init's record of the planting must say ok. So
+must probe-secret, which finds the credential the test init plants in its
+credential directory there as planted, unchangeable, and every other
+service's credential directory closed to it (I13, S8); that planting's record
+must say ok too, and the planted value must be nowhere on the console, records
+included. With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
@@ -280,6 +285,7 @@ def powerdown_errors(log: str) -> list[str]:
 CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect"
 ORPHANS, SYSCTL, ENV, CGROUP = "probe-orphans", "probe-sysctl", "probe-env", "probe-cgroup"
 LIMITS, ESCALATE, LINKS = "probe-limits", "probe-escalate", "probe-links"
+SECRET = "probe-secret"
 # How many orphans probe-orphans leaves PID 1 (images/test/init.toml).
 ORPHAN_COUNT = 1000
 # The probes that check and exit, and a bit of their exit code for each part
@@ -345,6 +351,12 @@ CHECKS = {
             (8, "it made a symlink of its own"),
             (16, "it moved its state directory"),
             (32, "it could not read its state directory or /run/ninelives")],
+    SECRET: [(1, "its credential was missing, or not root's with its group and mode 0640"),
+             (2, "its credential did not hold the planted value"),
+             (4, "it could open its credential for writing or make a file beside it"),
+             (8, "another service's credential directory opened"),
+             (16, "it found no other service's credential directory"),
+             (32, "it could not list the credentials directory")],
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -397,7 +409,7 @@ LAUNCHER_SECUREBITS = 0b1111
 TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1904, 1904), INSPECT: (1905, 902),
             ORPHANS: (1906, 1906), SYSCTL: (1907, 1907), ENV: (1908, 1908),
             CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911),
-            LINKS: (1912, 1912)}
+            LINKS: (1912, 1912), SECRET: (1913, 1913)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).
@@ -426,6 +438,12 @@ BAD_START = "fault hook: bad start"
 # The test init's link, planted in probe-links' state directory just before
 # the boot makes it (init/src/fault.rs).
 PLANT = "fault hook: planted link"
+# The test init's credential, planted in probe-secret's credential directory
+# once the boot makes it (init/src/fault.rs), and the value it holds: nothing
+# else has it, so finding it on the console means it leaked (I13, S8). A unit
+# test keeps the value the same as the init's.
+CREDENTIAL = "fault hook: planted credential"
+CREDENTIAL_VALUE = "nl-test-credential-7c41e2d09a5b38f6"
 BAD_STARTS = ("unlisted name", "LD_PRELOAD", "binary value")
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
@@ -557,6 +575,8 @@ def services_errors(log: str) -> list[str]:
         errors.append(f"the final record counts {reaped} orphans reaped, not at least {ORPHANS}'s {ORPHAN_COUNT}")
 
     errors += fault_hook_errors(recs)
+    if CREDENTIAL_VALUE in log:
+        errors.append(f"the credential planted for {SECRET} is on the console")
 
     shutdown = [r for r in recs if r.get("step") == "shutdown" and "result" in r]
     if not shutdown:
@@ -571,7 +591,7 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
     of PID 1's stages with that stage's errno and from each test service's
     launcher with EPERM, every launcher's drop read-back unprivileged and
     its fds its own, every bad start refused, and the link for probe-links
-    planted; empty if they do."""
+    and the credential for probe-secret planted; empty if they do."""
     errors = []
     for step, errno in FAULT_HOOKS.items():
         got = {r.get("action"): r for r in recs if r.get("step") == step}
@@ -619,6 +639,11 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         errors.append(f"{PLANT}: no record")
     elif plants[-1].get("result") != "ok":
         errors.append(f"{PLANT}: {plants[-1].get('result')} {plants[-1].get('error')}")
+    credentials = [r for r in recs if r.get("step") == CREDENTIAL]
+    if not credentials:
+        errors.append(f"{CREDENTIAL}: no record")
+    elif credentials[-1].get("result") != "ok":
+        errors.append(f"{CREDENTIAL}: {credentials[-1].get('result')} {credentials[-1].get('error')}")
     return errors
 
 

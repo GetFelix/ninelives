@@ -256,3 +256,28 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/var/lib/ninelives/probe-links"], execute = ["/usr"], write = ["/var/lib/ninelives/probe-links"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Checks that a credential planted where the join would write it reaches
+# its own service and nothing else (init.md, I13 and S8). The test init's
+# fault hook writes a known value into this service's credential directory
+# at boot step 5, root's with this service's group and mode 0640, as the
+# join would on a first boot. The probe finds it there and holding that
+# value, finds it can change nothing in that directory, and finds every
+# other service's credential directory closed to it. It never prints the
+# value, and boot_image.py --services fails if the value is anywhere on the
+# console. Its Landlock read list is the whole credentials directory, wider
+# than a real service's, so the owner and mode alone keep it out of the
+# others'.
+[[service]]
+name = "probe-secret"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "secret"]
+uid = 1913
+gid = 1913
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/var/lib/ninelives/credentials"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

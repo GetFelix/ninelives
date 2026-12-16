@@ -45,6 +45,16 @@
 //! it makes any, and the probe checks that nothing outside it changed. One
 //! record, step [`PLANT`], `result` `ok`, or `error` with the errno; a
 //! link already there from an earlier boot is `ok`.
+//!
+//! The fifth plants a credential for `probe secret` (init.md, I13 and S8):
+//! once PID 1 has made the credential directory [`CREDENTIAL_DIR`] at boot
+//! step 5, it writes [`CREDENTIAL_NAME`] there holding
+//! [`CREDENTIAL_VALUE`], mode [`CREDENTIAL_MODE`], as the join would on a
+//! first boot; the test image has no join. From then on the init never
+//! opens it. The probe reads it as its service, and `boot_image.py`
+//! searches the whole console, records included, for the value. One
+//! record, step [`CREDENTIAL`], `result` `ok`, or `error` with the errno; a
+//! file already there from an earlier boot is `ok` and left as it is.
 
 use crate::config::Service;
 use crate::privilege::State;
@@ -476,6 +486,33 @@ pub(crate) const PLANT_TARGET: &str = "/run/ninelives";
 pub(crate) fn plant_record(got: Result<(), i32>) -> Record {
     Record {
         step: Some(PLANT),
+        result: Some(if got.is_ok() { "ok" } else { "error" }),
+        error: got.err(),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+/// The step of the planted credential's record.
+pub(crate) const CREDENTIAL: &str = "fault hook: planted credential";
+/// The credential directory the credential is planted in:
+/// `probe-secret`'s, as the join would write it.
+pub(crate) const CREDENTIAL_DIR: &str = "credentials/probe-secret";
+/// The planted credential's file name in [`CREDENTIAL_DIR`].
+pub(crate) const CREDENTIAL_NAME: &str = "token";
+/// What the planted credential holds: a value made for this test, found
+/// nowhere else, so finding it on the console can only mean it leaked.
+/// `boot_image.py` searches for the same bytes, and a unit test there
+/// keeps the two the same.
+pub(crate) const CREDENTIAL_VALUE: &str = "nl-test-credential-7c41e2d09a5b38f6";
+/// The planted credential's mode, the one the join gives each file it
+/// writes (init.md, "Secrets").
+pub(crate) const CREDENTIAL_MODE: u32 = 0o640;
+
+/// The record of the planting: `Ok` or the errno. It holds neither the
+/// value nor anything read back.
+pub(crate) fn credential_record(got: Result<(), i32>) -> Record {
+    Record {
+        step: Some(CREDENTIAL),
         result: Some(if got.is_ok() { "ok" } else { "error" }),
         error: got.err(),
         ..Record::new(MachineState::Booting)

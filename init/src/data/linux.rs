@@ -111,6 +111,35 @@ pub(crate) fn plant_link(data: &OwnedFd) -> Result<(), Errno> {
     }
 }
 
+/// The test image's planted credential (`fault`): `fault::CREDENTIAL_NAME`
+/// in `fault::CREDENTIAL_DIR`, which step 5 has just made, holding
+/// `fault::CREDENTIAL_VALUE` with mode `fault::CREDENTIAL_MODE`. It takes
+/// its group from the setgid directory, as the join's files do. The
+/// directory is opened without following a link and the file made with
+/// `O_EXCL`; one already there from an earlier boot is left as it is.
+#[cfg(feature = "test-image")]
+pub(crate) fn plant_credential(data: &OwnedFd) -> Result<(), Errno> {
+    use std::io::Write;
+
+    use crate::fault::{CREDENTIAL_DIR, CREDENTIAL_MODE, CREDENTIAL_NAME, CREDENTIAL_VALUE};
+    let dir = beneath(data, CREDENTIAL_DIR)?;
+    let fd = match rustix::fs::openat(
+        &dir,
+        CREDENTIAL_NAME,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(CREDENTIAL_MODE),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::EXIST) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // The umask may have taken bits off; the mode is set, not hoped for.
+    fchmod(&fd, Mode::from_raw_mode(CREDENTIAL_MODE))?;
+    std::fs::File::from(fd)
+        .write_all(CREDENTIAL_VALUE.as_bytes())
+        .map_err(|e| io_errno(&e))
+}
+
 fn open_dir(data: &OwnedFd, dir: &Dir) -> Result<OwnedFd, Errno> {
     let (parent, name) = match dir.path.rsplit_once('/') {
         Some((parent, name)) => (beneath(data, parent)?, name),

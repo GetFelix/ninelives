@@ -141,3 +141,15 @@ requirement = "test image: the probe-links service (a symlink planted in a state
 [[group]]
 name = "probe-links"
 gid = 1912
+
+[[user]]
+name = "probe-secret"
+uid = 1913
+gid = 1913
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-secret service (a planted credential reaches only its service, #48)"
+
+[[group]]
+name = "probe-secret"
+gid = 1913

@@ -236,7 +236,15 @@ impl BootOps for Linux {
             let got = data::linux::plant_link(data).map_err(Errno::raw_os_error);
             self.console.write(&crate::fault::plant_record(got));
         }
-        data::linux::make_dir(data, dir).map_err(|(stage, e)| (stage, e.raw_os_error()))
+        let made = data::linux::make_dir(data, dir).map_err(|(stage, e)| (stage, e.raw_os_error()));
+        // The test image's planted credential (`fault`, init.md, I13 and S8),
+        // once its directory is made as the join would find it.
+        #[cfg(feature = "test-image")]
+        if made.is_ok() && dir.path == crate::fault::CREDENTIAL_DIR {
+            let got = data::linux::plant_credential(data).map_err(Errno::raw_os_error);
+            self.console.write(&crate::fault::credential_record(got));
+        }
+        made
     }
 
     fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32> {

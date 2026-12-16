@@ -20,6 +20,7 @@
 //! launcher left it and asks for nothing.
 
 mod cgroup;
+mod daemon;
 mod env;
 mod escalate;
 mod limits;
@@ -128,6 +129,13 @@ pub(crate) enum Probe {
     /// bit for each part that does not ([`secret::SECRET_MISSING`] to
     /// [`secret::SECRET_UNREADABLE`]).
     Secret,
+    /// Exit leaving a daemon, then check that the next instance starts
+    /// alone (init.md, I4): the first instance starts a child that blocks
+    /// every signal, notes it in its state directory and exits
+    /// [`daemon::DAEMON_LEFT`]; the next finds its `run/` holding itself
+    /// alone and stays running, or exits with a bit for each part that did
+    /// not hold ([`daemon::DAEMON_ALIVE`] to [`daemon::DAEMON_NOTE`]).
+    Daemon,
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -218,7 +226,7 @@ pub(crate) const ZOMBIE_MS: u64 = 100;
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
-     init probe limits | init probe escalate <service> | init probe links | init probe secret";
+     init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -250,6 +258,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what] if what == "limits" => Some(Probe::Limits),
         [what] if what == "links" => Some(Probe::Links),
         [what] if what == "secret" => Some(Probe::Secret),
+        [what] if what == "daemon" => Some(Probe::Daemon),
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, other] if what == "escalate" => other
             .to_str()
@@ -473,6 +482,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Escalate(other) => escalate::run(&other),
         Probe::Links => links::run(),
         Probe::Secret => secret::run(),
+        Probe::Daemon => daemon::run(),
     }
 }
 

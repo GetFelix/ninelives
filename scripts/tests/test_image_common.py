@@ -289,7 +289,8 @@ class Variants(unittest.TestCase):
         names = [s["name"] for s in config["service"]]
         self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
-                                 "probe-escalate", "probe-links", "probe-secret"])
+                                 "probe-escalate", "probe-links", "probe-secret",
+                                 "probe-daemon"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}
@@ -371,6 +372,16 @@ class Variants(unittest.TestCase):
         self.assertNotIn("write", probe["landlock"])
         self.assertNotIn("state_dir", probe)
         self.assertNotIn("ambient", probe)
+
+    def test_probe_daemon_is_long_running_and_writes_only_its_state_directory(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        probe = {s["name"]: s for s in config["service"]}["probe-daemon"]
+        self.assertEqual(probe["exec"][2:], ["daemon"])
+        # The init restarts it after its first exit, which is the point.
+        self.assertEqual(probe["kind"], "long-running")
+        own = f"/var/lib/ninelives/{probe['state_dir']}"
+        self.assertEqual(probe["landlock"]["write"], [own])
+        self.assertIn("/sys/fs/cgroup", probe["landlock"]["read"])
 
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:

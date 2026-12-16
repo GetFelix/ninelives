@@ -153,3 +153,15 @@ requirement = "test image: the probe-secret service (a planted credential reache
 [[group]]
 name = "probe-secret"
 gid = 1913
+
+[[user]]
+name = "probe-daemon"
+uid = 1914
+gid = 1914
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-daemon service (a daemon left behind is killed before the next start, #48)"
+
+[[group]]
+name = "probe-daemon"
+gid = 1914

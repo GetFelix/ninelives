@@ -7,18 +7,20 @@
 //! that checks what a service is left with after its `execve` (#68), the
 //! inspector, which looks at the whole machine from the `nl-inspect` group
 //! (init.md, "Test plan"; #98), one that leaves PID 1 orphans to reap (I2),
-//! and one that holds `CAP_NET_ADMIN` and tries to open every sysctl for
-//! writing (I19). A production init has no `probe` and answers it with the
-//! usage line, as it does any other unknown command; the image check holds
-//! each variant to that.
+//! one that holds `CAP_NET_ADMIN` and tries to open every sysctl for
+//! writing (I19), and one that checks its environment and fds (I11). A
+//! production init has no `probe` and answers it with the usage line, as it
+//! does any other unknown command; the image check holds each variant to
+//! that.
 //!
 //! The probe is a service like any other, so it starts with what its
 //! launcher left it and asks for nothing.
 
+mod env;
 mod process;
 
 /// What the probe was asked to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Probe {
     /// Exit at once with this status, 0 to 255.
     Exit(u8),
@@ -70,6 +72,12 @@ pub(crate) enum Probe {
     /// `EACCES` too. Exits 0 when all hold, otherwise with a bit for each
     /// part that does not ([`SYSCTL_OPENED`] to [`SYSCTL_UNREADABLE`]).
     Sysctl,
+    /// Check I11 from inside a service: its environment is exactly these
+    /// names and values, its config's `env`, and it holds no fd but
+    /// `/dev/null` on fd 0 and one pipe on fds 1 and 2. Exits 0 when all
+    /// hold, otherwise with a bit for each part that does not
+    /// ([`env::ENV_EXTRA`] to [`env::ENV_UNREADABLE`]).
+    Env(Vec<(String, String)>),
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -157,7 +165,7 @@ pub(crate) const ZOMBIE_MS: u64 = 100;
 
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
-     init probe sysctl";
+     init probe sysctl | init probe env [NAME=VALUE ...]";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -186,6 +194,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
                 .map(Probe::Orphans)
         }
         [what] if what == "sysctl" => Some(Probe::Sysctl),
+        [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, uid, gid] if what == "creds" => Some(Probe::Creds {
             uid: id(uid)?,
             gid: id(gid)?,
@@ -394,6 +403,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Inspect => inspect::run(),
         Probe::Orphans(count) => orphans::run(count),
         Probe::Sysctl => sysctl::run(),
+        Probe::Env(expected) => env::run(&expected),
     }
 }
 

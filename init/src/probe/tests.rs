@@ -295,6 +295,19 @@ fn sysctl_takes_no_argument() {
 }
 
 #[test]
+fn env_takes_name_value_pairs() {
+    assert_eq!(parse(&args(&["env"])), Some(Probe::Env(vec![])));
+    assert_eq!(
+        parse(&args(&["env", "A=1", "B=two words"])),
+        Some(Probe::Env(vec![
+            ("A".to_owned(), "1".to_owned()),
+            ("B".to_owned(), "two words".to_owned()),
+        ]))
+    );
+    assert_eq!(parse(&args(&["env", "A"])), None);
+}
+
+#[test]
 fn sysctl_failures_are_distinct_bits() {
     let bits = [
         SYSCTL_OPENED,

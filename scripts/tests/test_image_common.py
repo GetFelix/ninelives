@@ -288,7 +288,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(config["mount"], base["mount"])
         names = [s["name"] for s in config["service"]]
         self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
-                                 "probe-sysctl"])
+                                 "probe-sysctl", "probe-env"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}
@@ -302,6 +302,16 @@ class Variants(unittest.TestCase):
         self.assertEqual(len(ic.ALLOW_ALL), 8)
         self.assertEqual(int.from_bytes(ic.ALLOW_ALL[:2], "little"), 0x06)
         self.assertEqual(int.from_bytes(ic.ALLOW_ALL[4:], "little"), 0x7FFF0000)
+
+    def test_probe_envs_arguments_repeat_its_env_table(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        probe = next(s for s in config["service"] if s["name"] == "probe-env")
+        self.assertEqual(probe["exec"][2], "env")
+        pairs = dict(a.split("=", 1) for a in probe["exec"][3:])
+        self.assertEqual(len(pairs), len(probe["exec"]) - 3)
+        self.assertEqual(pairs, probe["env"])
+        self.assertTrue(any(" " in v for v in pairs.values()))
+        self.assertNotIn("join_env", probe)
 
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:

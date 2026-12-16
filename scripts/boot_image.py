@@ -286,7 +286,8 @@ CHECKS = {
             (32, "setuid(0) was not refused"),
             (64, "it could not read /proc/self/status"),
             (128, "its own oom_score_adj was open to writing, so it could set -1000")],
-    INSPECT: [(1, "a root-owned file on a writable mount is writable by its group or others"),
+    INSPECT: [(1, "a root-owned file on a writable mount is writable by its group or others, or a cgroup "
+                  "group or file has another owner, group or mode than the init's plan, or is not in it"),
               (2, "a child of PID 1 stayed a zombie for 100 ms"),
               (4, "a launcher's oom_score_adj is not -1000"),
               (8, "/proc/sys is not mounted read-only"),

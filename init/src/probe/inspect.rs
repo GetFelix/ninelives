@@ -7,12 +7,14 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::owners::{Entry, owner_problems};
 use super::process::{Kind, Service, expected, oom_problem, process_problems};
 use super::{
     INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PROCESS, INSPECT_PTRACE,
-    INSPECT_ROOT_WRITABLE, INSPECT_UNREADABLE, INSPECT_ZOMBIE, in_run_leaf, lingering, mounts,
+    INSPECT_UNREADABLE, INSPECT_WRITABLE, INSPECT_ZOMBIE, in_run_leaf, lingering, mounts,
     root_writable, stat_state_ppid,
 };
+use crate::cgroups::Step;
 
 /// How long the zombie watch runs, and how often it looks: well over
 /// [`super::ZOMBIE_MS`], at a tenth of it.
@@ -50,7 +52,87 @@ pub(super) fn run() -> i32 {
             code |= INSPECT_PTRACE;
         }
     }
-    code | children() | processes()
+    code | children() | processes() | cgroup_owners()
+}
+
+/// The inspector's config, as the init reads it.
+fn config() -> Result<crate::config::Config, String> {
+    std::fs::read(crate::boot::CONFIG)
+        .map_err(|e| e.to_string())
+        .and_then(|b| crate::config::load(&b).map_err(|p| format!("{p:?}")))
+}
+
+/// Reads every group the init's plan makes, and everything directly in
+/// one, with `lstat`, and checks them against the plan
+/// ([`owner_problems`]): [`INSPECT_WRITABLE`] for any problem.
+#[allow(clippy::print_stdout)]
+fn cgroup_owners() -> i32 {
+    let config = match config() {
+        Ok(c) => c,
+        Err(e) => {
+            println!("init probe inspect: reading {}: {e}", crate::boot::CONFIG);
+            return INSPECT_UNREADABLE;
+        }
+    };
+    let services: Vec<&crate::config::Service> = config.services.iter().collect();
+    let plan = crate::cgroups::plan(&services, config.machine.init_uid);
+    let mount = Path::new(crate::cgroups::MOUNT);
+    let lstat = |rel: &str| {
+        std::fs::symlink_metadata(mount.join(rel)).map(|m| Entry {
+            path: rel.to_owned(),
+            uid: m.uid(),
+            gid: m.gid(),
+            mode: m.mode(),
+            dir: m.is_dir(),
+        })
+    };
+    let mut entries = Vec::new();
+    let mut code = 0;
+    for step in &plan {
+        let Step::Mkdir(group) = step else {
+            continue;
+        };
+        let Ok(dir) = lstat(group) else {
+            continue;
+        };
+        entries.push(dir);
+        let names = match std::fs::read_dir(mount.join(group)) {
+            Ok(names) => names,
+            Err(e) => {
+                println!("init probe inspect: reading {group}: {e}");
+                code |= INSPECT_UNREADABLE;
+                continue;
+            }
+        };
+        for name in names.flatten() {
+            let Some(name) = name.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let rel = crate::cgroups::path(group, &name);
+            // A child group is read as a group of its own.
+            match lstat(&rel) {
+                Ok(e) if e.dir && plan.contains(&Step::Mkdir(rel.clone())) => {}
+                Ok(e) => entries.push(e),
+                Err(err) => {
+                    println!("init probe inspect: {rel}: {err}");
+                    code |= INSPECT_UNREADABLE;
+                }
+            }
+        }
+    }
+    let problems = owner_problems(&plan, &entries);
+    for p in problems.iter().take(SHOW) {
+        println!("init probe inspect: cgroup {p}");
+    }
+    if !problems.is_empty() {
+        code |= INSPECT_WRITABLE;
+    }
+    println!(
+        "init probe inspect: {} cgroup paths checked, {} problems",
+        entries.len(),
+        problems.len()
+    );
+    code
 }
 
 /// Checks every process in `/proc` against what its cgroup's service
@@ -60,10 +142,7 @@ pub(super) fn run() -> i32 {
 /// out; so is a process that exits or becomes a zombie while it is read.
 #[allow(clippy::print_stdout)]
 fn processes() -> i32 {
-    let config = match std::fs::read(crate::boot::CONFIG)
-        .map_err(|e| e.to_string())
-        .and_then(|b| crate::config::load(&b).map_err(|p| format!("{p:?}")))
-    {
+    let config = match config() {
         Ok(c) => c,
         Err(e) => {
             println!("init probe inspect: reading {}: {e}", crate::boot::CONFIG);
@@ -253,7 +332,7 @@ fn children_of_pid1() -> std::io::Result<Vec<Kid>> {
 }
 
 /// Walks one writable mount without leaving it or following links, and
-/// returns [`INSPECT_ROOT_WRITABLE`] for any root-owned path its group or
+/// returns [`INSPECT_WRITABLE`] for any root-owned path its group or
 /// others can write, a sticky directory aside ([`root_writable`]). A
 /// directory this service cannot read belongs to another service's uid and
 /// is skipped, and counted.
@@ -299,7 +378,7 @@ fn walk(mount: &Path) -> i32 {
                 );
             }
             bad = bad.saturating_add(1);
-            code |= INSPECT_ROOT_WRITABLE;
+            code |= INSPECT_WRITABLE;
         }
         if md.is_dir() {
             match std::fs::read_dir(&path) {

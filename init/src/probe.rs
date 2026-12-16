@@ -48,11 +48,13 @@ pub(crate) enum Probe {
     /// outside `/proc`, `/sys` and `/dev` (I19); no exited child of PID 1
     /// stays unreaped for 100 ms (I2); every launcher's `oom_score_adj` is
     /// -1000; `/proc/sys` is mounted read-only (I19); `ptrace_scope` is 3;
+    /// the cgroup tree has exactly the groups, owners and modes the init's
+    /// plan gives it ([`owners::owner_problems`]; init.md, "cgroups");
     /// and every process, PID 1 and the launchers included, has the ids,
     /// capabilities, `no_new_privs` and seccomp filter its cgroup's service
     /// should have (I3, I17, S6, S24; [`process_problems`]). Exits 0 when
     /// all hold, otherwise with a bit for each part that does not
-    /// ([`INSPECT_ROOT_WRITABLE`] to [`INSPECT_PROCESS`]).
+    /// ([`INSPECT_WRITABLE`] to [`INSPECT_PROCESS`]).
     Inspect,
     /// Leave this many orphans to PID 1, one at a time: fork a child that
     /// forks a grandchild and exits at once, so the grandchild, which also
@@ -109,8 +111,10 @@ pub(crate) const CREDS_UNREADABLE: i32 = 64;
 pub(crate) const CREDS_OOM: i32 = 128;
 
 /// `init probe inspect`: a root-owned file on a writable mount is writable
-/// by its group or others.
-pub(crate) const INSPECT_ROOT_WRITABLE: i32 = 1;
+/// by its group or others, or a group or file in the cgroup tree has
+/// another owner, group or mode than the init's plan gives it, or the tree
+/// holds a group the plan does not make ([`owners::owner_problems`]).
+pub(crate) const INSPECT_WRITABLE: i32 = 1;
 /// `init probe inspect`: a child of PID 1 stayed a zombie for 100 ms or more.
 pub(crate) const INSPECT_ZOMBIE: i32 = 2;
 /// `init probe inspect`: a launcher's `oom_score_adj` is not -1000.
@@ -543,6 +547,7 @@ fn fs() -> i32 {
 mod inspect;
 #[cfg(all(target_os = "linux", not(test)))]
 mod orphans;
+mod owners;
 mod sysctl;
 #[cfg(test)]
 mod tests;

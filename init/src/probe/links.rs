@@ -20,7 +20,7 @@ pub(crate) const TARGET: &str = crate::fault::PLANT_TARGET;
 pub(crate) const TARGET_MODE: u32 = 0o755;
 
 /// `init probe links`: the planted link is missing, not a symlink, or
-/// points elsewhere, so the harness did not plant it or something changed
+/// points elsewhere, so the fault hook did not plant it or something changed
 /// it.
 pub(crate) const LINKS_MISSING: i32 = 1;
 /// `init probe links`: what the link points at is not root's with mode

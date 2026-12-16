@@ -234,10 +234,10 @@ stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
 
 # Checks that a symlink planted in a state directory changed nothing outside
-# it (init.md, hostile symlink). boot_image.py --services writes this
-# service's state directory onto a copy of the image's data partition before
-# the boot, root's with mode 0755, with a link named planted pointing at
-# /run/ninelives. The probe finds its state directory made its own with mode
+# it (init.md, hostile symlink). The test init's fault hook makes this
+# service's state directory at boot step 5, just before the init makes it,
+# root's with mode 0755, with a link named planted pointing at
+# /run/ninelives, as someone with the data disk could. The probe finds its state directory made its own with mode
 # 0700, the link and /run/ninelives as they were, nothing opening through the
 # link, and that it can neither make a symlink of its own nor move its state
 # directory.

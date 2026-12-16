@@ -320,6 +320,26 @@ fn cgroup_takes_one_service_name() {
 }
 
 #[test]
+fn limits_takes_nothing() {
+    assert_eq!(parse(&args(&["limits"])), Some(Probe::Limits));
+    assert_eq!(parse(&args(&["limits", "x"])), None);
+}
+
+#[test]
+fn limits_failures_are_distinct_bits() {
+    let bits = [
+        super::limits::LIMITS_ON_LAUNCHER,
+        super::limits::LIMITS_ON_ITSELF,
+        super::limits::LIMITS_THREAD,
+        super::limits::LIMITS_QUOTA,
+        super::limits::LIMITS_NO_LAUNCHER,
+        super::limits::LIMITS_UNREADABLE,
+    ];
+    assert_eq!(bits.iter().fold(0, |a, b| a | b), 63);
+    assert_eq!(bits.iter().map(|b| b.count_ones()).sum::<u32>(), 6);
+}
+
+#[test]
 fn sysctl_failures_are_distinct_bits() {
     let bits = [
         SYSCTL_OPENED,

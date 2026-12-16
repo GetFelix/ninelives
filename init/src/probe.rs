@@ -10,7 +10,9 @@
 //! one that holds `CAP_NET_ADMIN` and tries to open every sysctl for
 //! writing (I19), one that checks its environment and fds (I11), and one
 //! that tries to leave its own `run/` and move its launcher into it
-//! (init.md, "cgroups"). A production init has no `probe` and answers it
+//! (init.md, "cgroups"), and one that tries what every service's filter
+//! refuses on its launcher, its uid and its state directory (I22, quota
+//! escape). A production init has no `probe` and answers it
 //! with the usage line, as it does any other unknown command; the image
 //! check holds each variant to that.
 //!
@@ -19,6 +21,7 @@
 
 mod cgroup;
 mod env;
+mod limits;
 mod process;
 
 /// What the probe was asked to do.
@@ -89,6 +92,15 @@ pub(crate) enum Probe {
     /// hold, otherwise with a bit for each part that does not
     /// ([`cgroup::CGROUP_MOVED`] to [`cgroup::CGROUP_UNREADABLE`]).
     Cgroup(String),
+    /// Check the rules every service's filter keeps (`service_filter`;
+    /// I22, quota escape) from inside a service: the calls a uid's
+    /// processes may make on one another are refused on its launcher and
+    /// its uid and work on itself, a thread sets its own affinity but not
+    /// another's by tid, and its state directory, its working directory,
+    /// keeps its flags and project id. Exits 0 when all hold, otherwise
+    /// with a bit for each part that does not ([`limits::LIMITS_ON_LAUNCHER`]
+    /// to [`limits::LIMITS_UNREADABLE`]).
+    Limits,
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -178,7 +190,8 @@ pub(crate) const ZOMBIE_MS: u64 = 100;
 
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
-     init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service>";
+     init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
+     init probe limits";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -207,6 +220,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
                 .map(Probe::Orphans)
         }
         [what] if what == "sysctl" => Some(Probe::Sysctl),
+        [what] if what == "limits" => Some(Probe::Limits),
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, other] if what == "cgroup" => other
             .to_str()
@@ -422,6 +436,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Sysctl => sysctl::run(),
         Probe::Env(expected) => env::run(&expected),
         Probe::Cgroup(other) => cgroup::run(&other),
+        Probe::Limits => limits::run(),
     }
 }
 

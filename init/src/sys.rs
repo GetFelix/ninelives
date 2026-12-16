@@ -3,7 +3,8 @@
 //! `getresgid`, `setfsuid`, `setfsgid`), the Landlock and seccomp calls, the interface
 //! flags rustix does not wrap either, the launchers' `fork`, `close_range`
 //! and `_exit`, a start's `clone3`, signal reset, `dup3` and `execve`, and
-//! the test image's `ptrace`, which rustix does not wrap. Each item is a safe wrapper, and nothing
+//! the test image's `ptrace`, `ioprio_set`, scheduling and
+//! `file_setattr` calls, which rustix does not wrap. Each item is a safe wrapper, and nothing
 //! outside this module calls libc.
 //!
 //! [0005]: ../../docs/decisions/0005-rust-and-unsafe.md
@@ -776,4 +777,131 @@ pub(crate) fn execve(path: &CStr, argv: &Argv, env: &Argv) -> io::Error {
         )
     };
     io::Error::last_os_error()
+}
+
+/// `ioprio_set(which, who, ioprio)`, which rustix does not wrap. Only the
+/// test image's probe of the rules every service's filter keeps makes it
+/// (`probe::limits`). Plain numbers: the kernel reads no memory.
+#[cfg(feature = "test-image")]
+pub(crate) fn ioprio_set(which: i32, who: i32, ioprio: i32) -> io::Result<()> {
+    // SAFETY: every argument is a number; the kernel reads and writes none
+    // of this process's memory.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_ioprio_set,
+            libc::c_long::from(which),
+            libc::c_long::from(who),
+            libc::c_long::from(ioprio),
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Which call [`sched_set_other`] makes.
+#[cfg(feature = "test-image")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SchedCall {
+    Attr,
+    Scheduler,
+    Param,
+}
+
+/// `struct sched_attr` as `SCHED_ATTR_SIZE_VER0` lays it out.
+#[cfg(feature = "test-image")]
+#[repr(C)]
+struct SchedAttr {
+    size: u32,
+    policy: u32,
+    flags: u64,
+    nice: i32,
+    priority: u32,
+    runtime: u64,
+    deadline: u64,
+    period: u64,
+}
+
+/// Sets `pid` (0 for the calling thread) to `SCHED_OTHER` with `call`:
+/// nice `nice` for `sched_setattr`, priority 0 for the others, which
+/// rustix does not wrap. For the test image's probe (`probe::limits`):
+/// asked of a thread already there, it changes nothing.
+#[cfg(feature = "test-image")]
+pub(crate) fn sched_set_other(call: SchedCall, pid: i32, nice: i32) -> io::Result<()> {
+    let attr = SchedAttr {
+        size: 48,
+        policy: 0,
+        flags: 0,
+        nice,
+        priority: 0,
+        runtime: 0,
+        deadline: 0,
+        period: 0,
+    };
+    let param: libc::c_int = 0;
+    let pid = libc::c_long::from(pid);
+    let rc = match call {
+        // SAFETY: the kernel reads `size` bytes of `attr`, 48, the
+        // struct's own size, alive for the call, and writes none.
+        SchedCall::Attr => unsafe {
+            libc::syscall(libc::SYS_sched_setattr, pid, &raw const attr, 0usize)
+        },
+        // SAFETY: the kernel reads one `int` of `param`, alive for the
+        // call, and writes none.
+        SchedCall::Scheduler => unsafe {
+            libc::syscall(libc::SYS_sched_setscheduler, pid, 0usize, &raw const param)
+        },
+        // SAFETY: as for `sched_setscheduler`.
+        SchedCall::Param => unsafe {
+            libc::syscall(libc::SYS_sched_setparam, pid, &raw const param)
+        },
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `struct file_attr` as `FILE_ATTR_SIZE_VER0` lays it out.
+#[cfg(feature = "test-image")]
+#[repr(C)]
+struct FileAttr {
+    xflags: u64,
+    extsize: u32,
+    nextents: u32,
+    projid: u32,
+    cowextsize: u32,
+}
+
+/// `file_setattr(fd, "", attr, 24, AT_EMPTY_PATH)` with project `projid`
+/// (Linux 6.17), which every service's filter refuses and neither libc
+/// nor rustix wraps. For the test image's probe (`probe::limits`).
+#[cfg(feature = "test-image")]
+pub(crate) fn file_setattr_project(fd: impl AsFd, projid: u32) -> io::Result<()> {
+    let attr = FileAttr {
+        xflags: 0,
+        extsize: 0,
+        nextents: 0,
+        projid,
+        cowextsize: 0,
+    };
+    let empty = c"";
+    // SAFETY: the kernel reads the empty, NUL-terminated path and the
+    // 24-byte struct, both alive for the call, and writes neither; the fd
+    // is borrowed for the call.
+    let rc = unsafe {
+        libc::syscall(
+            crate::service_filter::SYS_FILE_SETATTR,
+            libc::c_long::from(fd.as_fd().as_raw_fd()),
+            empty.as_ptr(),
+            &raw const attr,
+            size_of::<FileAttr>(),
+            libc::c_long::from(libc::AT_EMPTY_PATH),
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }

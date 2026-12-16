@@ -1,0 +1,59 @@
+# cargo deny for mission control. Like fx it runs on people's own computers,
+# so macOS and Windows are checked too, and its web build runs in a browser.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "wasm32-unknown-unknown",
+]
+all-features = true
+
+[advisories]
+yanked = "deny"
+# Both are unmaintained, not vulnerable, and both come only with the desktop
+# build, through Dioxus: paste through image's AVIF encoder (rav1e), and
+# proc-macro-error through the GTK 0.18 bindings (glib-macros) that wry and
+# tao use on Linux. Neither runs in the app; they are build-time macros.
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste, a build-time macro, via dioxus-desktop -> image -> rav1e" },
+    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error, a build-time macro, via dioxus-desktop -> gtk 0.18 -> glib-macros" },
+]
+
+[licenses]
+# The init's and fx's list, and the permissive licenses Dioxus' tree adds:
+# CC0-1.0 (base16) and BSD-2-Clause (the AVIF encoder that image brings into
+# the desktop build).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-3-Clause",
+    "MIT-0",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "BSD-2-Clause",
+]
+confidence-threshold = 0.93
+# option-ext, through dirs-sys, which the desktop build's tray and web view
+# use to find the user's directories, is MPL-2.0: file-level copyleft that
+# asks for nothing unless its files are changed. Allowed for that crate only.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+]
+
+[bans]
+# fx and the init deny duplicate versions. Dioxus' tree has many (several
+# windows-sys, syn, thiserror and bitflags releases among them), none of
+# which this crate can unify, so duplicates are allowed here; decision 0012
+# says so. Wildcards are still denied.
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

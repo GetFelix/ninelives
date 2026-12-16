@@ -1,0 +1,51 @@
+[package]
+name = "ninelives-mission-control"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "NineLives mission control: where a cluster stands and what needs you, on web, desktop and mobile"
+publish = false
+
+[[bin]]
+name = "mission-control"
+path = "src/main.rs"
+
+# One crate for every platform (decision 0012). Build with the Dioxus CLI:
+# `dx serve --platform web` or `dx serve --platform desktop`.
+[dependencies]
+dioxus = { version = "0.7.10", features = ["router"] }
+
+[features]
+default = ["web"]
+web = ["dioxus/web"]
+desktop = ["dioxus/desktop"]
+mobile = ["dioxus/mobile"]
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "deny"
+
+# As fx's. The sample data is fixed today, but the same views will show records
+# from workloads that may be hostile, so no indexing, unwrapping or unchecked
+# arithmetic from the start.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

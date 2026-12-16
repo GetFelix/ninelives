@@ -1,0 +1,671 @@
+//! The sample cluster every page reads.
+//!
+//! Mission control has no read path to a real cluster yet (see
+//! docs/components/mission-control.md, "Data"), so this first slice ships one
+//! fixed sample: nine machines, ten workloads, 25 minutes of history from
+//! 13:40:00 to 14:05:00. Everything here is made up, and the shell says so on
+//! every page. A reader for real state replaces this module behind the same
+//! types.
+
+/// Seconds of history the timeline covers, from 13:40:00.
+pub(crate) const SPAN_S: u32 = 1500;
+/// worker-2's last report; its lease on temp-stats runs out 5 s later.
+pub(crate) const LOST_S: u32 = 727;
+/// worker-3 claims temp-stats at epoch 5.
+pub(crate) const MOVED_S: u32 = 739;
+/// Admission accepts line-4-vision.
+pub(crate) const ADMIT_S: u32 = 1290;
+
+/// `13:40:00` plus `s` seconds, as `HH:MM:SS`.
+pub(crate) fn clock(s: u32) -> String {
+    let x = 13 * 3600 + 40 * 60 + u64::from(s);
+    format!("{:02}:{:02}:{:02}", (x / 3600) % 24, (x / 60) % 60, x % 60)
+}
+
+/// `HH:MM:SS` as seconds from 13:40:00, if it falls on the timeline.
+pub(crate) fn on_timeline(hms: &str) -> Option<u32> {
+    let mut parts = hms.split(':').map(|p| p.parse::<u32>().ok());
+    let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
+    let secs = h
+        .checked_mul(3600)?
+        .checked_add(m.checked_mul(60)?)?
+        .checked_add(s)?;
+    let from = secs.checked_sub(13 * 3600 + 40 * 60)?;
+    (from <= SPAN_S).then_some(from)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Role {
+    Core,
+    Storage,
+    Worker,
+    Executor,
+}
+
+impl Role {
+    pub(crate) const ALL: [Role; 4] = [Role::Core, Role::Storage, Role::Worker, Role::Executor];
+
+    pub(crate) fn group(self) -> &'static str {
+        match self {
+            Role::Core => "Core",
+            Role::Storage => "Storage",
+            Role::Worker => "Workers",
+            Role::Executor => "Effect executors",
+        }
+    }
+}
+
+/// One machine as its last report described it. `None` figures are a machine
+/// that stopped reporting.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Machine {
+    pub(crate) id: &'static str,
+    pub(crate) role: Role,
+    pub(crate) role_text: &'static str,
+    pub(crate) cores: u32,
+    pub(crate) mem_gib: u32,
+    /// Lease slots; an effect executor has none.
+    pub(crate) slots: Option<u32>,
+    pub(crate) slots_used: u32,
+    pub(crate) cpu_pct: Option<u32>,
+    pub(crate) mem_pct: Option<u32>,
+    pub(crate) mem_text: &'static str,
+    pub(crate) disk_pct: Option<u32>,
+    pub(crate) net_in: Option<f64>,
+    pub(crate) net_out: Option<f64>,
+    pub(crate) last_report: &'static str,
+}
+
+impl Machine {
+    pub(crate) fn lost(&self) -> bool {
+        self.cpu_pct.is_none()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn m(
+    id: &'static str,
+    role: Role,
+    role_text: &'static str,
+    cores: u32,
+    mem_gib: u32,
+    slots: Option<u32>,
+    slots_used: u32,
+    cpu_pct: Option<u32>,
+    mem_pct: Option<u32>,
+    mem_text: &'static str,
+    disk_pct: Option<u32>,
+    net: Option<(f64, f64)>,
+    last_report: &'static str,
+) -> Machine {
+    let (net_in, net_out) = match net {
+        Some((i, o)) => (Some(i), Some(o)),
+        None => (None, None),
+    };
+    Machine {
+        id,
+        role,
+        role_text,
+        cores,
+        mem_gib,
+        slots,
+        slots_used,
+        cpu_pct,
+        mem_pct,
+        mem_text,
+        disk_pct,
+        net_in,
+        net_out,
+        last_report,
+    }
+}
+
+pub(crate) fn machines() -> Vec<Machine> {
+    use Role::*;
+    vec![
+        m(
+            "core-1",
+            Core,
+            "raft voter, leader",
+            8,
+            16,
+            Some(2),
+            1,
+            Some(22),
+            Some(31),
+            "5.0 / 16 GiB",
+            Some(12),
+            Some((4.1, 3.8)),
+            "1 s ago",
+        ),
+        m(
+            "core-2",
+            Core,
+            "raft voter",
+            8,
+            16,
+            Some(2),
+            1,
+            Some(18),
+            Some(28),
+            "4.5 / 16 GiB",
+            Some(11),
+            Some((2.2, 2.0)),
+            "1 s ago",
+        ),
+        m(
+            "core-3",
+            Core,
+            "raft voter",
+            8,
+            16,
+            Some(2),
+            0,
+            Some(9),
+            Some(24),
+            "3.8 / 16 GiB",
+            Some(10),
+            Some((1.9, 1.7)),
+            "2 s ago",
+        ),
+        m(
+            "storage-1",
+            Storage,
+            "log storage",
+            16,
+            64,
+            Some(8),
+            2,
+            Some(41),
+            Some(58),
+            "37 / 64 GiB",
+            Some(61),
+            Some((38.0, 22.0)),
+            "1 s ago",
+        ),
+        m(
+            "storage-2",
+            Storage,
+            "log storage",
+            16,
+            64,
+            Some(8),
+            1,
+            Some(37),
+            Some(52),
+            "33 / 64 GiB",
+            Some(57),
+            Some((31.0, 19.0)),
+            "1 s ago",
+        ),
+        m(
+            "worker-1",
+            Worker,
+            "worker",
+            32,
+            128,
+            Some(8),
+            2,
+            Some(63),
+            Some(47),
+            "60 / 128 GiB",
+            Some(18),
+            Some((12.0, 9.0)),
+            "1 s ago",
+        ),
+        m(
+            "worker-2",
+            Worker,
+            "worker",
+            32,
+            128,
+            Some(8),
+            0,
+            None,
+            None,
+            "none",
+            None,
+            None,
+            "13:52:02, 13 min ago",
+        ),
+        m(
+            "worker-3",
+            Worker,
+            "worker",
+            32,
+            128,
+            Some(8),
+            2,
+            Some(71),
+            Some(55),
+            "70 / 128 GiB",
+            Some(20),
+            Some((14.0, 11.0)),
+            "1 s ago",
+        ),
+        m(
+            "gpu-1",
+            Executor,
+            "effect executor",
+            24,
+            192,
+            None,
+            0,
+            Some(34),
+            Some(81),
+            "156 / 192 GiB",
+            Some(9),
+            Some((6.0, 2.0)),
+            "1 s ago",
+        ),
+    ]
+}
+
+/// worker-2's figures from before it stopped reporting, for the Cluster
+/// timeline when it is moved back past 13:52:07.
+pub(crate) const WORKER_2_BEFORE: (u32, u32) = (29, 21);
+
+/// What a machine held at second `s` of the timeline: (workload, epoch).
+/// `None` is a machine that was not reporting.
+pub(crate) fn held(id: &str, s: u32) -> Option<Vec<(&'static str, u32)>> {
+    Some(match id {
+        "core-1" => vec![("admission", 3)],
+        "core-2" => vec![("scheduler", 2)],
+        "storage-1" => vec![("counter", 1), ("ingest-sensors", 3)],
+        "storage-2" => vec![("orders-fold", 2)],
+        "worker-1" if s >= ADMIT_S => vec![("billing-fold", 7), ("line-4-vision", 1)],
+        "worker-1" => vec![("billing-fold", 7)],
+        "worker-2" if s < LOST_S => vec![("temp-stats", 4)],
+        "worker-2" => return None,
+        "worker-3" if s >= MOVED_S => vec![("temp-alerts", 2), ("temp-stats", 5)],
+        "worker-3" => vec![("temp-alerts", 2)],
+        _ => Vec::new(),
+    })
+}
+
+/// A marked moment on the timeline.
+pub(crate) struct Event {
+    pub(crate) at: u32,
+    pub(crate) short: &'static str,
+    pub(crate) label: &'static str,
+}
+
+pub(crate) const EVENTS: [Event; 3] = [
+    Event {
+        at: LOST_S,
+        short: "worker-2 lost",
+        label: "13:52:07 worker-2 stops reporting; its lease on temp-stats runs out",
+    },
+    Event {
+        at: MOVED_S,
+        short: "",
+        label: "13:52:19 worker-3 claims temp-stats at epoch 5",
+    },
+    Event {
+        at: ADMIT_S,
+        short: "line-4-vision admitted",
+        label: "14:01:30 admission accepts line-4-vision",
+    },
+];
+
+/// A record in the log tail: (second, where, kind, written by).
+pub(crate) const TAIL: [(u32, &str, &str, &str); 13] = [
+    (600, "wl.temp-alerts.out@9,398", "output", "worker-3"),
+    (690, "wl.temp-stats.out@20,488", "output", "worker-2"),
+    (722, "sys.facts@5,118", "node facts", "worker-2"),
+    (
+        739,
+        "wl.temp-stats.out@20,489",
+        "claim, epoch 5",
+        "worker-3",
+    ),
+    (760, "wl.temp-alerts.out@9,404", "output", "worker-3"),
+    (
+        1100,
+        "wl.temp-alerts.out@9,409",
+        "effect request",
+        "worker-3",
+    ),
+    (
+        1102,
+        "wl.temp-alerts.resp@77",
+        "effect response, ok",
+        "gpu-1",
+    ),
+    (
+        1285,
+        "sys.intake@1,043",
+        "request line-4-vision",
+        "gabriel@getfelix",
+    ),
+    (
+        1290,
+        "wl.admission.out@412",
+        "accepted",
+        "admission on core-1",
+    ),
+    (1291, "sys.specs@318", "spec line-4-vision", "projector"),
+    (1296, "wl.line-4-vision.out@0", "claim, epoch 1", "worker-1"),
+    (
+        1420,
+        "wl.line-4-vision.out@57",
+        "effect request",
+        "worker-1",
+    ),
+    (1490, "wl.temp-alerts.out@9,412", "output", "worker-3"),
+];
+
+/// One workload as the log stands at 14:05:00.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Workload {
+    pub(crate) name: &'static str,
+    pub(crate) holder: &'static str,
+    pub(crate) epoch: u32,
+    pub(crate) state: &'static str,
+    pub(crate) lag: &'static str,
+    pub(crate) last: &'static str,
+    pub(crate) needs_operator: bool,
+    pub(crate) system: bool,
+}
+
+const fn w(
+    name: &'static str,
+    holder: &'static str,
+    epoch: u32,
+    state: &'static str,
+    lag: &'static str,
+    last: &'static str,
+) -> Workload {
+    Workload {
+        name,
+        holder,
+        epoch,
+        state,
+        lag,
+        last,
+        needs_operator: false,
+        system: false,
+    }
+}
+
+/// Needs-you first, then as the mockup orders them.
+pub(crate) fn workloads() -> Vec<Workload> {
+    let mut cam = w(
+        "cam-dedupe",
+        "none",
+        0,
+        "needs operator: module_missing",
+        "not started",
+        "none",
+    );
+    cam.needs_operator = true;
+    let mut admission = w("admission", "core-1", 3, "running", "0", "@412");
+    admission.system = true;
+    let mut scheduler = w("scheduler", "core-2", 2, "running", "0", "@2,290");
+    scheduler.system = true;
+    vec![
+        cam,
+        w("temp-stats", "worker-3", 5, "running", "0", "@20,511"),
+        w(
+            "line-4-vision",
+            "worker-1",
+            1,
+            "running, waiting on inference",
+            "41 frames",
+            "@57",
+        ),
+        w("temp-alerts", "worker-3", 2, "running", "2", "@9,412"),
+        w(
+            "ingest-sensors",
+            "storage-1",
+            3,
+            "running",
+            "14",
+            "@771,040",
+        ),
+        w("billing-fold", "worker-1", 7, "running", "0", "@3,311"),
+        w("orders-fold", "storage-2", 2, "running", "3", "@18,200"),
+        w("counter", "storage-1", 1, "running", "0", "@5,021"),
+        admission,
+        scheduler,
+    ]
+}
+
+/// One record of wl.temp-alerts.out, the workload the sample has records for.
+pub(crate) struct Record {
+    pub(crate) off: u32,
+    pub(crate) time: &'static str,
+    pub(crate) kind: &'static str,
+    pub(crate) sum: &'static str,
+    pub(crate) body: &'static str,
+    pub(crate) note: &'static str,
+    pub(crate) meta: &'static str,
+}
+
+impl Record {
+    pub(crate) fn undecodable(&self) -> bool {
+        self.kind == "undecodable"
+    }
+}
+
+pub(crate) const RECORDS: [Record; 10] = [
+    Record {
+        off: 9412,
+        time: "14:04:58",
+        kind: "output",
+        sum: "alert line-4 zone-2: 74.1 °C over 70 for 3 min",
+        body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"temp_c\": 74.1,\n  \"over_limit_s\": 184,\n  \"level\": \"warn\",\n  \"vision_check\": \"ok\"\n}",
+        note: "",
+        meta: "written by worker-3 · epoch 2 · input wl.temp-stats.out@20,511",
+    },
+    Record {
+        off: 9411,
+        time: "14:04:57",
+        kind: "effect response",
+        sum: "inference ok in 340 ms",
+        body: "{\n  \"request\": 9409,\n  \"status\": \"ok\",\n  \"ms\": 340,\n  \"label\": \"no-smoke\"\n}",
+        note: "",
+        meta: "read from wl.temp-alerts.resp@77, written by gpu-1",
+    },
+    Record {
+        off: 9410,
+        time: "14:04:56",
+        kind: "output",
+        sum: "no alert: zone-1 58.0 °C",
+        body: "{\n  \"zone\": \"line-4/zone-1\",\n  \"temp_c\": 58.0,\n  \"level\": \"none\"\n}",
+        note: "",
+        meta: "written by worker-3 · epoch 2",
+    },
+    Record {
+        off: 9409,
+        time: "14:04:56",
+        kind: "effect request",
+        sum: "inference/run, camera line-4-cam-2",
+        body: "{\n  \"effect\": \"ninelives:inference/run@0.1.0\",\n  \"model\": \"smoke-v3\",\n  \"input\": \"frame line-4-cam-2 #88213\"\n}",
+        note: "",
+        meta: "written by worker-3 · epoch 2 · input wl.temp-stats.out@20,509",
+    },
+    Record {
+        off: 9408,
+        time: "14:04:52",
+        kind: "output",
+        sum: "operator note on zone-2",
+        body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"note\": \"sensor says \\x22recalibrated\\x22 at 13:50\"\n}",
+        note: "Quote marks from the sensor are shown escaped, as \\x22, so text in a record cannot pass for part of this page.",
+        meta: "written by worker-3 · epoch 2",
+    },
+    Record {
+        off: 9407,
+        time: "14:04:50",
+        kind: "undecodable",
+        sum: "shown as hex: no schema for version 3",
+        body: "",
+        note: "No decoder for record version 3. Showing the raw bytes.",
+        meta: "written by worker-3 · epoch 2 · 18 bytes",
+    },
+    Record {
+        off: 9406,
+        time: "14:04:47",
+        kind: "output",
+        sum: "no alert: zone-3 61.2 °C",
+        body: "{\n  \"zone\": \"line-4/zone-3\",\n  \"temp_c\": 61.2,\n  \"level\": \"none\"\n}",
+        note: "",
+        meta: "written by worker-3 · epoch 2",
+    },
+    Record {
+        off: 9405,
+        time: "14:04:44",
+        kind: "output",
+        sum: "no alert: zone-2 69.4 °C",
+        body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"temp_c\": 69.4,\n  \"level\": \"none\"\n}",
+        note: "",
+        meta: "written by worker-3 · epoch 2",
+    },
+    Record {
+        off: 9404,
+        time: "14:04:40",
+        kind: "output",
+        sum: "no alert: zone-1 57.6 °C",
+        body: "{\n  \"zone\": \"line-4/zone-1\",\n  \"temp_c\": 57.6,\n  \"level\": \"none\"\n}",
+        note: "",
+        meta: "written by worker-3 · epoch 2",
+    },
+    Record {
+        off: 9403,
+        time: "14:04:37",
+        kind: "effect response",
+        sum: "timed out after 3 s",
+        body: "{\n  \"request\": 9401,\n  \"status\": \"timeout\",\n  \"ms\": 3000\n}",
+        note: "",
+        meta: "read from wl.temp-alerts.resp@76, written by gpu-1",
+    },
+];
+
+/// The bytes of the undecodable record 9407 (18 bytes, a version 3 header).
+pub(crate) const RAW_9407: [u8; 18] = [
+    0x76, 0x33, 0x3a, 0x01, 0x02, 0x7a, 0x6f, 0x6e, 0x65, 0x32, 0x00, 0x07, 0xff, 0x10, 0x6f, 0x6b,
+    0x0a, 0x00,
+];
+
+/// Bytes as hex, 16 to a line.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes
+        .chunks(16)
+        .map(|line| {
+            line.iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// An effect request on temp-alerts: (offset, waiting s, running s, outcome).
+pub(crate) const EFFECTS: [(u32, f64, f64, &str); 8] = [
+    (9409, 0.05, 0.34, "ok, 340 ms"),
+    (9401, 0.1, 3.0, "timeout, attempt 1 of 1"),
+    (9396, 0.02, 0.31, "ok, 310 ms"),
+    (9390, 0.6, 0.42, "ok, 420 ms"),
+    (9384, 0.03, 0.29, "ok, 290 ms"),
+    (9377, 0.04, 1.4, "error: model busy, attempt 1"),
+    (9377, 0.02, 0.33, "ok, 330 ms, attempt 2"),
+    (9371, 0.02, 0.36, "ok, 360 ms"),
+];
+
+/// temp-alerts' state after record `at` (9400 to 9412), rebuilt from the
+/// snapshot at @9,000.
+pub(crate) fn temp_alerts_state(at: u32) -> String {
+    let n = at.saturating_sub(9400);
+    let zone1 = if n >= 10 { "58.0" } else { "57.6" };
+    let zone2 = if n >= 12 { "74.1" } else { "69.4" };
+    let since = if n >= 9 { "\"14:01:54\"" } else { "null" };
+    let pending = if n == 9 || n == 10 {
+        "[\n    9409\n  ]"
+    } else {
+        "[]"
+    };
+    format!(
+        "{{\n  \"alerts_open\": {},\n  \"last_temp_c\": {{\n    \"zone-1\": {zone1},\n    \"zone-2\": {zone2},\n    \"zone-3\": 61.2\n  }},\n  \"over_limit_since\": {since},\n  \"pending_inference\": {pending},\n  \"records_seen\": {}\n}}",
+        u32::from(n >= 12),
+        1_031_220_u32.saturating_add(n),
+    )
+}
+
+/// `1234567` as `1,234,567`.
+pub(crate) fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len().saturating_add(digits.len() / 3));
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len().saturating_sub(i)) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_counts_from_13_40() {
+        assert_eq!(clock(0), "13:40:00");
+        assert_eq!(clock(LOST_S), "13:52:07");
+        assert_eq!(clock(SPAN_S), "14:05:00");
+    }
+
+    #[test]
+    fn on_timeline_reads_clock_times() {
+        assert_eq!(on_timeline("13:40:00"), Some(0));
+        assert_eq!(on_timeline("14:04:58"), Some(1498));
+        assert_eq!(on_timeline("13:21:44"), None);
+        assert_eq!(on_timeline("14:05:01"), None);
+        assert_eq!(on_timeline("nonsense"), None);
+    }
+
+    #[test]
+    fn worker_2_is_lost_after_its_last_report() {
+        assert!(held("worker-2", LOST_S - 1).is_some());
+        assert!(held("worker-2", LOST_S).is_none());
+    }
+
+    #[test]
+    fn temp_stats_has_one_holder_or_none_at_every_second() {
+        for s in 0..=SPAN_S {
+            let holders = ["worker-2", "worker-3"]
+                .iter()
+                .filter(|id| {
+                    held(id, s)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|(w, _)| *w == "temp-stats")
+                })
+                .count();
+            assert!(holders <= 1, "two holders at {s}");
+        }
+    }
+
+    #[test]
+    fn needs_operator_comes_first() {
+        let ws = workloads();
+        assert!(ws.first().is_some_and(|w| w.needs_operator));
+        assert_eq!(ws.iter().filter(|w| w.needs_operator).count(), 1);
+    }
+
+    #[test]
+    fn thousands_groups_digits() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_043), "1,043");
+        assert_eq!(thousands(771_040), "771,040");
+    }
+
+    #[test]
+    fn hex_breaks_lines_at_16_bytes() {
+        let h = hex(&RAW_9407);
+        assert_eq!(h.lines().count(), 2);
+        assert!(h.starts_with("76 33 3a"));
+    }
+}

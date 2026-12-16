@@ -63,6 +63,14 @@ const UP_FAILED_LEN: usize = HEADER + 1 + 4;
 const FAULTS_LEN: usize =
     HEADER + crate::fault::LauncherAttempt::ALL.len() * (1 + 4) + STATE_LEN + FDS_LEN;
 
+/// The longest datagram PID 1 reads from a launcher before `up`: `up`,
+/// `up failed` and, in the test image, `faults`. Each must fit, or PID 1
+/// takes it as too long and the launcher as lost.
+pub(crate) const FIRST_REPLY_MAX: usize = 256;
+const _: () = assert!(UP_FAILED_LEN <= FIRST_REPLY_MAX);
+#[cfg(feature = "test-image")]
+const _: () = assert!(FAULTS_LEN <= FIRST_REPLY_MAX);
+
 /// The fds in `faults`: how many are open, how many are extra, and the two
 /// flags.
 #[cfg(feature = "test-image")]

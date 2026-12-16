@@ -529,7 +529,7 @@ fn first_message(
 
 /// One datagram from a launcher within `LAUNCHER_BOUND`, and its length:
 /// none, an end of file or one too long for the buffer is a failure.
-fn datagram(socket: &OwnedFd) -> Result<([u8; 128], usize), Failure> {
+fn datagram(socket: &OwnedFd) -> Result<([u8; launch::FIRST_REPLY_MAX], usize), Failure> {
     let silent = |errno: Errno| Failure {
         step: "launcher: no reply",
         errno: errno.raw_os_error(),
@@ -540,7 +540,7 @@ fn datagram(socket: &OwnedFd) -> Result<([u8; 128], usize), Failure> {
         Ok(_) => {}
         Err(e) => return Err(silent(e)),
     }
-    let mut buf = [0u8; 128];
+    let mut buf = [0u8; launch::FIRST_REPLY_MAX];
     let (got, len) = recv(socket, &mut buf, RecvFlags::TRUNC).map_err(silent)?;
     if len == 0 {
         // It exited without a word.

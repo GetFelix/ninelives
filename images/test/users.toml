@@ -93,3 +93,15 @@ requirement = "test image: the probe-env service (I11, #48)"
 [[group]]
 name = "probe-env"
 gid = 1908
+
+[[user]]
+name = "probe-cgroup"
+uid = 1909
+gid = 1909
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-cgroup service (cgroup ownership, #48)"
+
+[[group]]
+name = "probe-cgroup"
+gid = 1909

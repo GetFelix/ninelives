@@ -288,7 +288,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(config["mount"], base["mount"])
         names = [s["name"] for s in config["service"]]
         self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
-                                 "probe-sysctl", "probe-env"])
+                                 "probe-sysctl", "probe-env", "probe-cgroup"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}
@@ -312,6 +312,18 @@ class Variants(unittest.TestCase):
         self.assertEqual(pairs, probe["env"])
         self.assertTrue(any(" " in v for v in pairs.values()))
         self.assertNotIn("join_env", probe)
+
+    def test_probe_cgroups_other_service_runs_beside_it(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        services = {s["name"]: s for s in config["service"]}
+        probe = services["probe-cgroup"]
+        self.assertEqual(probe["exec"][2:3], ["cgroup"])
+        other = services[probe["exec"][3]]
+        self.assertEqual(len(probe["exec"]), 4)
+        self.assertNotEqual(other["uid"], probe["uid"])
+        self.assertEqual(other["kind"], "long-running")
+        self.assertEqual(other["phase"], probe["phase"])
+        self.assertNotIn("write", probe["landlock"])
 
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:

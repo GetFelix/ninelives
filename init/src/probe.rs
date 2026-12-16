@@ -25,6 +25,7 @@ mod escalate;
 mod limits;
 mod links;
 mod process;
+mod secret;
 
 /// What the probe was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +120,14 @@ pub(crate) enum Probe {
     /// otherwise with a bit for each part that does not
     /// ([`links::LINKS_MISSING`] to [`links::LINKS_UNREADABLE`]).
     Links,
+    /// Check that the credential the test init plants in its credential
+    /// directory reaches it and nothing else (init.md, I13 and S8): it is
+    /// there as planted and holds the planted value, it can change nothing
+    /// in that directory, and no other service's credential directory opens.
+    /// It never prints the value. Exits 0 when all hold, otherwise with a
+    /// bit for each part that does not ([`secret::SECRET_MISSING`] to
+    /// [`secret::SECRET_UNREADABLE`]).
+    Secret,
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -209,7 +218,7 @@ pub(crate) const ZOMBIE_MS: u64 = 100;
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
-     init probe limits | init probe escalate <service> | init probe links";
+     init probe limits | init probe escalate <service> | init probe links | init probe secret";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -240,6 +249,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what] if what == "sysctl" => Some(Probe::Sysctl),
         [what] if what == "limits" => Some(Probe::Limits),
         [what] if what == "links" => Some(Probe::Links),
+        [what] if what == "secret" => Some(Probe::Secret),
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, other] if what == "escalate" => other
             .to_str()
@@ -462,6 +472,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Limits => limits::run(),
         Probe::Escalate(other) => escalate::run(&other),
         Probe::Links => links::run(),
+        Probe::Secret => secret::run(),
     }
 }
 

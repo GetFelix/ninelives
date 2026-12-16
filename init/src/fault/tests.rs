@@ -264,3 +264,38 @@ fn the_link_is_planted_in_the_test_images_probe_links_state_directory() {
     assert_eq!(PLANT_TARGET, format!("/run/{}", "ninelives"));
     assert!(!PLANT_NAME.contains('/'));
 }
+
+#[test]
+fn the_credential_record_says_ok_or_the_errno_and_never_the_value() {
+    let r = credential_record(Ok(()));
+    assert_eq!(
+        (r.step, r.result, r.error),
+        (Some(CREDENTIAL), Some("ok"), None)
+    );
+    let r = credential_record(Err(28));
+    assert_eq!((r.result, r.error), (Some("error"), Some(28)));
+    assert!(!format!("{r:?}").contains(CREDENTIAL_VALUE));
+}
+
+#[test]
+fn the_credential_is_planted_in_the_test_images_probe_secret_credential_directory() {
+    let base = include_str!("../../../images/init.toml");
+    let test = include_str!("../../../images/test/init.toml");
+    let config = crate::config::load(format!("{base}\n{test}").as_bytes()).unwrap();
+    let probe = config
+        .services
+        .iter()
+        .find(|s| s.exec.get(2).map(String::as_str) == Some("secret"))
+        .unwrap();
+    assert_eq!(CREDENTIAL_DIR, format!("credentials/{}", probe.name));
+    // The init makes that directory, as it makes one for every service.
+    assert!(
+        crate::data::dirs(&config)
+            .iter()
+            .any(|d| d.path == CREDENTIAL_DIR)
+    );
+    assert!(!CREDENTIAL_NAME.contains('/'));
+    // A value nothing else in the image or on the console would hold.
+    assert!(CREDENTIAL_VALUE.len() >= 32);
+    assert!(!test.contains(CREDENTIAL_VALUE));
+}

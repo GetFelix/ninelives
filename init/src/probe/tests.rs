@@ -410,3 +410,9 @@ fn effective_reads_capeff_as_hex() {
     assert_eq!(effective("CapEff:\tzz\n"), None);
     assert_eq!(effective("CapPrm:\t0000000000001000\n"), None);
 }
+
+#[test]
+fn secret_takes_nothing() {
+    assert_eq!(parse(&args(&["secret"])), Some(Probe::Secret));
+    assert_eq!(parse(&args(&["secret", "x"])), None);
+}

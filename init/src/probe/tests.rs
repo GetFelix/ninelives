@@ -416,3 +416,9 @@ fn secret_takes_nothing() {
     assert_eq!(parse(&args(&["secret"])), Some(Probe::Secret));
     assert_eq!(parse(&args(&["secret", "x"])), None);
 }
+
+#[test]
+fn daemon_takes_nothing() {
+    assert_eq!(parse(&args(&["daemon"])), Some(Probe::Daemon));
+    assert_eq!(parse(&args(&["daemon", "x"])), None);
+}

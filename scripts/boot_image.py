@@ -345,6 +345,12 @@ LAUNCHER_ACTIONS = ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "pr
 # each locked; init/src/launcher.rs), no_new_privs, not dumpable (S24). The
 # ids are images/test/init.toml's; a unit test keeps the two the same.
 LAUNCHER_DROP = "launcher drop"
+# Each test service's launcher also counts the fds it holds as it serves its
+# starts (init/src/fault.rs): none but its socket, its run/ directory, its
+# oom_score_adj and its service's Landlock ruleset above fd 2, /dev/null on
+# fd 0 and its service's output pipe on fds 1 and 2 (I20).
+LAUNCHER_FDS = "launcher fds"
+LAUNCHER_FD_ACTIONS = ("extra fds", "stdin", "stdout and stderr")
 LAUNCHER_SECUREBITS = 0b1111
 TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1904, 1904), INSPECT: (1905, 902),
             ORPHANS: (1906, 1906), SYSCTL: (1907, 1907)}
@@ -516,8 +522,8 @@ def services_errors(log: str) -> list[str]:
 def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
-    launcher with EPERM, every launcher's drop read-back unprivileged, and
-    every bad start refused; empty if they do."""
+    launcher with EPERM, every launcher's drop read-back unprivileged and
+    its fds its own, and every bad start refused; empty if they do."""
     errors = []
     for step, errno in FAULT_HOOKS.items():
         got = {r.get("action"): r for r in recs if r.get("step") == step}
@@ -543,6 +549,15 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         for key, want in launcher_drop_expected(uid, gid, TEST_CAPS.get(name, 0)).items():
             if drops[-1].get(key) != want:
                 errors.append(f"{name}'s launcher: after its drop, {key} is {drops[-1].get(key)!r}, not {want!r}")
+    for name in TEST_IDS:
+        got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_FDS and r.get("service") == name}
+        for action in LAUNCHER_FD_ACTIONS:
+            r = got.get(action)
+            if r is None:
+                errors.append(f"{name}'s launcher: no {LAUNCHER_FDS} {action!r} record")
+            elif r.get("result") != "ok":
+                extra = f" ({r.get('code')})" if action == "extra fds" else ""
+                errors.append(f"{name}'s launcher: {LAUNCHER_FDS} {action!r} is {r.get('result')}{extra}")
     got = {r.get("action"): r for r in recs if r.get("step") == BAD_START}
     for action in BAD_STARTS:
         r = got.get(action)

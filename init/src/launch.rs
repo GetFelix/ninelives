@@ -60,7 +60,21 @@ const SETUP_FAILED_LEN: usize = HEADER + 1 + 4;
 const UP_FAILED_LEN: usize = HEADER + 1 + 4;
 
 #[cfg(feature = "test-image")]
-const FAULTS_LEN: usize = HEADER + crate::fault::LauncherAttempt::ALL.len() * (1 + 4) + STATE_LEN;
+const FAULTS_LEN: usize =
+    HEADER + crate::fault::LauncherAttempt::ALL.len() * (1 + 4) + STATE_LEN + FDS_LEN;
+
+/// The longest datagram PID 1 reads from a launcher before `up`: `up`,
+/// `up failed` and, in the test image, `faults`. Each must fit, or PID 1
+/// takes it as too long and the launcher as lost.
+pub(crate) const FIRST_REPLY_MAX: usize = 256;
+const _: () = assert!(UP_FAILED_LEN <= FIRST_REPLY_MAX);
+#[cfg(feature = "test-image")]
+const _: () = assert!(FAULTS_LEN <= FIRST_REPLY_MAX);
+
+/// The fds in `faults`: how many are open, how many are extra, and the two
+/// flags.
+#[cfg(feature = "test-image")]
+const FDS_LEN: usize = 2 * 4 + 2;
 
 /// A drop's read-back in `faults`.
 #[cfg(feature = "test-image")]
@@ -353,10 +367,14 @@ pub(crate) fn decode_up(bytes: &[u8]) -> Result<Up, Bad> {
     }
 }
 
-/// The test image's `faults`: what each launcher attempt got, and its
-/// drop's read-back.
+/// The test image's `faults`: what each launcher attempt got, its drop's
+/// read-back, and the fds it holds.
 #[cfg(feature = "test-image")]
-pub(crate) fn encode_faults(faults: &[crate::fault::Fault], dropped: &State) -> Vec<u8> {
+pub(crate) fn encode_faults(
+    faults: &[crate::fault::Fault],
+    dropped: &State,
+    fds: crate::fault::Fds,
+) -> Vec<u8> {
     let mut out = header(FAULTS, 0);
     for (attempt, got) in faults {
         let code = crate::fault::LauncherAttempt::ALL
@@ -389,12 +407,17 @@ pub(crate) fn encode_faults(faults: &[crate::fault::Fault], dropped: &State) -> 
     out.push(u8::from(dropped.dumpable));
     out.extend_from_slice(&dropped.fsuid.to_le_bytes());
     out.extend_from_slice(&dropped.fsgid.to_le_bytes());
+    out.extend_from_slice(&fds.open.to_le_bytes());
+    out.extend_from_slice(&fds.extra.to_le_bytes());
+    out.push(u8::from(fds.stdin));
+    out.push(u8::from(fds.stdio));
     out
 }
 
 /// `faults`, as the test image's PID 1 reads it: every attempt, in order,
 /// each with an errno the kernel could return, or 0, then a read-back
-/// whose flags are 0 or 1.
+/// whose flags are 0 or 1, then the fds, with no more extra than open and
+/// flags that are 0 or 1.
 #[cfg(feature = "test-image")]
 pub(crate) fn decode_faults(bytes: &[u8]) -> Result<crate::fault::Report, Bad> {
     let (kind, generation, mut body) = split_header(bytes)?;
@@ -443,6 +466,20 @@ pub(crate) fn decode_faults(bytes: &[u8]) -> Result<crate::fault::Report, Bad> {
     };
     let fsuid = u32::from_le_bytes(take(&mut body, 4)?.try_into().map_err(|_| Bad::Length)?);
     let fsgid = u32::from_le_bytes(take(&mut body, 4)?.try_into().map_err(|_| Bad::Length)?);
+    let open = u32::from_le_bytes(take(&mut body, 4)?.try_into().map_err(|_| Bad::Length)?);
+    let extra = u32::from_le_bytes(take(&mut body, 4)?.try_into().map_err(|_| Bad::Length)?);
+    let &[stdin, stdio] = take(&mut body, 2)? else {
+        return Err(Bad::Length);
+    };
+    if extra > open {
+        return Err(Bad::Value);
+    }
+    let fds = crate::fault::Fds {
+        open,
+        extra,
+        stdin: flag(stdin)?,
+        stdio: flag(stdio)?,
+    };
     let id = |i: usize| ids.get(i).copied().ok_or(Bad::Length);
     let [permitted, effective, inheritable, ambient, bounding] = sets;
     Ok(crate::fault::Report {
@@ -462,6 +499,7 @@ pub(crate) fn decode_faults(bytes: &[u8]) -> Result<crate::fault::Report, Bad> {
             fsuid,
             fsgid,
         },
+        fds,
     })
 }
 

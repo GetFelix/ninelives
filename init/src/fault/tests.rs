@@ -126,11 +126,117 @@ fn a_launchers_report_records_its_drop_then_each_attempt() {
         .into_iter()
         .map(|a| (a, Err(1)))
         .collect();
-    let records = launcher_records("probe-crash", Report { attempts, dropped });
-    assert_eq!(records.len(), 1 + LauncherAttempt::ALL.len());
+    let fds = Fds {
+        open: 7,
+        extra: 0,
+        stdin: true,
+        stdio: true,
+    };
+    let records = launcher_records(
+        "probe-crash",
+        Report {
+            attempts,
+            dropped,
+            fds,
+        },
+    );
+    assert_eq!(records.len(), 1 + 3 + LauncherAttempt::ALL.len());
     let first = &records[0];
     assert_eq!(first.step, Some(LAUNCHER_DROP));
     assert_eq!(first.service, Some("probe-crash"));
     assert_eq!(first.privilege, Some(dropped));
-    assert!(records[1..].iter().all(|r| r.step == Some(LAUNCHER)));
+    assert!(records[1..4].iter().all(|r| r.step == Some(LAUNCHER_FDS)
+        && r.service == Some("probe-crash")
+        && r.result == Some("ok")));
+    assert!(records[4..].iter().all(|r| r.step == Some(LAUNCHER)));
+}
+
+fn fifo(ino: u64) -> Option<FdStat> {
+    Some(FdStat {
+        kind: 0o010_600,
+        dev: 14,
+        ino,
+        rdev: 0,
+    })
+}
+
+const NULL: Option<FdStat> = Some(FdStat {
+    kind: 0o020_666,
+    dev: 5,
+    ino: 4,
+    rdev: (1 << 8) | 3,
+});
+
+fn other() -> Option<FdStat> {
+    Some(FdStat {
+        kind: 0o100_644,
+        dev: 3,
+        ino: 9,
+        rdev: 0,
+    })
+}
+
+#[test]
+fn a_launcher_holding_only_its_own_fds_has_none_extra() {
+    let open = [
+        (0, NULL),
+        (1, fifo(77)),
+        (2, fifo(77)),
+        (3, other()),
+        (4, other()),
+        (5, other()),
+        (6, other()),
+    ];
+    assert_eq!(
+        fds(&open, &[3, 4, 5, 6]),
+        Fds {
+            open: 7,
+            extra: 0,
+            stdin: true,
+            stdio: true
+        }
+    );
+    // One it does not mean to hold, wherever it is.
+    let mut leaked = open.to_vec();
+    leaked.push((40, other()));
+    assert_eq!(fds(&leaked, &[3, 4, 5, 6]).extra, 1);
+    assert_eq!(fds(&open, &[3, 4, 5]).extra, 1);
+}
+
+#[test]
+fn stdin_must_be_dev_null_and_stdout_and_stderr_one_pipe() {
+    let with = |zero, one, two| fds(&[(0, zero), (1, one), (2, two)], &[]);
+    assert!(with(NULL, fifo(1), fifo(1)).stdin);
+    assert!(with(NULL, fifo(1), fifo(1)).stdio);
+    // Another character device, a pipe, or no answer from fstat.
+    let zero = NULL.map(|s| FdStat {
+        rdev: (1 << 8) | 5,
+        ..s
+    });
+    assert!(!with(zero, fifo(1), fifo(1)).stdin);
+    assert!(!with(fifo(1), fifo(1), fifo(1)).stdin);
+    assert!(!with(None, fifo(1), fifo(1)).stdin);
+    // Two different pipes, a file, or one missing.
+    assert!(!with(NULL, fifo(1), fifo(2)).stdio);
+    assert!(!with(NULL, other(), other()).stdio);
+    assert!(!fds(&[(0, NULL), (1, fifo(1))], &[]).stdio);
+    assert_eq!(fds(&[], &[]), Fds::default());
+}
+
+#[test]
+fn each_fd_record_says_ok_or_wrong() {
+    let bad = Fds {
+        open: 9,
+        extra: 2,
+        stdin: false,
+        stdio: false,
+    };
+    let [extra, stdin, stdio] = fd_records("probe-fs", bad);
+    assert_eq!(extra.action, Some("extra fds"));
+    assert_eq!(extra.result, Some("wrong"));
+    assert_eq!(extra.code, Some(2));
+    assert_eq!(stdin.action, Some("stdin"));
+    assert_eq!(stdin.result, Some("wrong"));
+    assert_eq!(stdio.action, Some("stdout and stderr"));
+    assert_eq!(stdio.result, Some("wrong"));
 }

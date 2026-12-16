@@ -23,7 +23,9 @@
 //! build, so a production launcher never sends one. The same message
 //! carries the launcher's read-back after its drop, which PID 1 records
 //! as [`LAUNCHER_DROP`], since `/proc` shows no securebits (init.md, Test
-//! plan, S24).
+//! plan, S24), and what fds it holds ([`Fds`], recorded as
+//! [`LAUNCHER_FDS`]): no other process may read a launcher's
+//! `/proc/<pid>/fd`, since it is not dumpable, so it counts its own (I20).
 //!
 //! The third checks the launcher's own checks on `start`: PID 1 forks a
 //! throwaway launcher for a copy of the first service that lists one
@@ -201,14 +203,71 @@ pub(crate) fn bad_start_record(service: &'static str, start: BadStart, answer: A
 /// What one launcher attempt got: `Err(errno)` is a refusal.
 pub(crate) type Fault = (LauncherAttempt, Result<(), i32>);
 
-/// A launcher's `faults` message: its attempts, and what the kernel
-/// reported for it after its drop, which `/proc` cannot show in full (no
-/// securebits).
+/// A launcher's `faults` message: its attempts, what the kernel reported
+/// for it after its drop, which `/proc` cannot show in full (no
+/// securebits), and the fds it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) attempts: Vec<Fault>,
     pub(crate) dropped: State,
+    pub(crate) fds: Fds,
 }
+
+/// The fds a launcher holds as it serves its starts (I20): every one it
+/// finds open, and how many of those are none of the ones it means to hold
+/// (its socket, its `run/` directory, its `oom_score_adj`, its service's
+/// Landlock ruleset, and its stdio). `stdin` is whether fd 0 is
+/// `/dev/null`, and `stdio` whether fds 1 and 2 are both the same pipe,
+/// its service's output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Fds {
+    pub(crate) open: u32,
+    pub(crate) extra: u32,
+    pub(crate) stdin: bool,
+    pub(crate) stdio: bool,
+}
+
+/// What one open fd is, from `fstat`: the file type bits of its mode, the
+/// device it is on, its inode, and the device it is, for a device file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FdStat {
+    pub(crate) kind: u32,
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+    pub(crate) rdev: u64,
+}
+
+/// `S_IFMT`, `S_IFCHR` and `S_IFIFO` from `sys/stat.h`.
+const S_IFMT: u32 = 0o170_000;
+const S_IFCHR: u32 = 0o020_000;
+const S_IFIFO: u32 = 0o010_000;
+/// `/dev/null`'s device number, 1:3, as glibc's `makedev` packs it.
+const DEV_NULL: u64 = (1 << 8) | 3;
+
+/// [`Fds`] from what the launcher found: each open fd with what `fstat`
+/// said of it (None when `fstat` failed), and the fds it means to hold
+/// besides 0 to 2.
+pub(crate) fn fds(open: &[(u32, Option<FdStat>)], held: &[u32]) -> Fds {
+    let stat = |n: u32| open.iter().find(|(fd, _)| *fd == n).and_then(|(_, s)| *s);
+    let stdin = stat(0).is_some_and(|s| s.kind & S_IFMT == S_IFCHR && s.rdev == DEV_NULL);
+    let stdio = match (stat(1), stat(2)) {
+        (Some(a), Some(b)) => a.kind & S_IFMT == S_IFIFO && (a.dev, a.ino) == (b.dev, b.ino),
+        _ => false,
+    };
+    let extra = open
+        .iter()
+        .filter(|(fd, _)| *fd > 2 && !held.contains(fd))
+        .count();
+    Fds {
+        open: u32::try_from(open.len()).unwrap_or(u32::MAX),
+        extra: u32::try_from(extra).unwrap_or(u32::MAX),
+        stdin,
+        stdio,
+    }
+}
+
+/// The step of each launcher's fd records.
+pub(crate) const LAUNCHER_FDS: &str = "launcher fds";
 
 /// The step of each launcher's drop record.
 pub(crate) const LAUNCHER_DROP: &str = "launcher drop";
@@ -223,7 +282,9 @@ pub(crate) fn launcher_records(service: &'static str, report: Report) -> Vec<Rec
         privilege: Some(report.dropped),
         ..Record::new(MachineState::Booting)
     };
+    let fds = fd_records(service, report.fds);
     std::iter::once(drop)
+        .chain(fds)
         .chain(
             report
                 .attempts
@@ -231,6 +292,27 @@ pub(crate) fn launcher_records(service: &'static str, report: Report) -> Vec<Rec
                 .map(|f| launcher_record(service, f)),
         )
         .collect()
+}
+
+/// `service`'s launcher's fd records: `extra fds`, with how many fds it
+/// holds that it should not as `code`, then `stdin` and `stdout and
+/// stderr`. Each `ok` or `wrong`.
+pub(crate) fn fd_records(service: &'static str, fds: Fds) -> [Record; 3] {
+    let one = |action: &'static str, ok: bool| Record {
+        service: Some(service),
+        step: Some(LAUNCHER_FDS),
+        action: Some(action),
+        result: Some(if ok { "ok" } else { "wrong" }),
+        ..Record::new(MachineState::Booting)
+    };
+    [
+        Record {
+            code: Some(i32::try_from(fds.extra).unwrap_or(i32::MAX)),
+            ..one("extra fds", fds.extra == 0)
+        },
+        one("stdin", fds.stdin),
+        one("stdout and stderr", fds.stdio),
+    ]
 }
 
 /// The record of one attempt by `service`'s launcher.
@@ -273,6 +355,44 @@ pub(crate) fn run_launcher() -> Vec<Fault> {
         .into_iter()
         .map(|a| (a, linux::launcher_attempt(a)))
         .collect()
+}
+
+/// The highest fd number the launcher looks at, whatever its limit: it
+/// closed every fd above its socket and pipe, and opens a handful.
+#[cfg(all(target_os = "linux", not(test)))]
+const MAX_FD: u64 = 1 << 16;
+
+/// Counts the launcher's own open fds, by `fstat` on every number up to its
+/// open-file limit, since no other process may read its `/proc/<pid>/fd`.
+/// `held` is every fd it means to hold above 2.
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) fn launcher_fds(held: &[u32]) -> Fds {
+    use rustix::process::{Resource, getrlimit};
+    let limit = getrlimit(Resource::Nofile)
+        .current
+        .unwrap_or(MAX_FD)
+        .min(MAX_FD);
+    let mut open = Vec::new();
+    for n in 0..u32::try_from(limit).unwrap_or(u32::MAX) {
+        let Ok(raw) = i32::try_from(n) else {
+            break;
+        };
+        match crate::sys::fd_stat(raw) {
+            Ok((kind, dev, ino, rdev)) => open.push((
+                n,
+                Some(FdStat {
+                    kind,
+                    dev,
+                    ino,
+                    rdev,
+                }),
+            )),
+            Err(e) if e.raw_os_error() == Some(rustix::io::Errno::BADF.raw_os_error()) => {}
+            // Open, but fstat failed: counted, never taken as stdio.
+            Err(_) => open.push((n, None)),
+        }
+    }
+    fds(&open, held)
 }
 
 #[cfg(all(target_os = "linux", not(test)))]

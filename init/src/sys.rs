@@ -713,6 +713,24 @@ pub(crate) fn dup3(old: RawFd, new: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// What `fstat` says of the fd numbered `fd`, which need not be open:
+/// `EBADF` when it is not. The type and mode, the device it is on, its
+/// inode and, for a device file, the device it is. For the test image's
+/// count of a launcher's own fds.
+#[cfg(feature = "test-image")]
+pub(crate) fn fd_stat(fd: RawFd) -> io::Result<(u32, u64, u64, u64)> {
+    let mut st = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat writes one `struct stat` through the pointer, which
+    // points at room for exactly one, and does not take or keep the fd; a
+    // number that names no open fd gives EBADF.
+    if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fstat returned 0, so it filled the whole struct.
+    let st = unsafe { st.assume_init() };
+    Ok((st.st_mode, st.st_dev, st.st_ino, st.st_rdev))
+}
+
 /// `CLOSE_RANGE_CLOEXEC`.
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
 

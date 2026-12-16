@@ -146,3 +146,22 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Checks I11 from inside a service: its environment is exactly its env
+# table, which its arguments repeat for it to compare, and it holds no fd
+# but /dev/null on fd 0 and its output pipe on fds 1 and 2 (init.md, "Test
+# plan"). A unit test keeps the arguments and the table the same.
+[[service]]
+name = "probe-env"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "env", "PROBE_NAME=probe-env", "PROBE_WORDS=two words"]
+uid = 1908
+gid = 1908
+env = { PROBE_NAME = "probe-env", PROBE_WORDS = "two words" }
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

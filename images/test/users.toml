@@ -81,3 +81,15 @@ requirement = "test image: the probe-sysctl service (I19, #48)"
 [[group]]
 name = "probe-sysctl"
 gid = 1907
+
+[[user]]
+name = "probe-env"
+uid = 1908
+gid = 1908
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-env service (I11, #48)"
+
+[[group]]
+name = "probe-env"
+gid = 1908

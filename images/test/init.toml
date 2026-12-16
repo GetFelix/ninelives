@@ -210,3 +210,25 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc", "/sys/fs/cgroup", "/var/lib/ninelives/probe-limits"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Checks that nothing outside its own processes answers a service (init.md,
+# "Test plan", escalation): every signal to PID 1, its launcher,
+# probe-deaf's main process and probe-deaf's launcher is refused with EPERM, so is ptrace on each, and
+# the request FIFO and the cgroup files that kill or limit a group do not
+# open for writing. Each target gets signal 0 first and nothing more if that
+# is allowed, and it only opens, never writes, so a broken rule fails the
+# probe without harming anything. It finds its launcher and probe-deaf's
+# processes in their groups' cgroup.procs, since /proc hides them.
+[[service]]
+name = "probe-escalate"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "escalate", "probe-deaf"]
+uid = 1911
+gid = 1911
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc", "/sys/fs/cgroup"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

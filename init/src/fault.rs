@@ -36,6 +36,16 @@
 //! `refused` with the launcher's exit `code`, or `allowed` if it
 //! answered, or `error` with the errno if the test itself could not run).
 
+//!
+//! The fourth plants a symlink for `probe links` (init.md, hostile
+//! symlink): just before PID 1 makes the state directory [`PLANT_DIR`] at
+//! boot step 5, it makes that directory root's with mode 0755 if it is not
+//! there and puts [`PLANT_NAME`] in it, a link to [`PLANT_TARGET`], as
+//! someone with the data disk could. Then the boot makes the directory as
+//! it makes any, and the probe checks that nothing outside it changed. One
+//! record, step [`PLANT`], `result` `ok`, or `error` with the errno; a
+//! link already there from an earlier boot is `ok`.
+
 use crate::config::Service;
 use crate::privilege::State;
 use crate::record::{MachineState, Record};
@@ -451,3 +461,23 @@ mod linux {
 
 #[cfg(test)]
 mod tests;
+
+/// The step of the planted link.
+pub(crate) const PLANT: &str = "fault hook: planted link";
+/// The state directory the link is planted in: `probe-links`'s.
+pub(crate) const PLANT_DIR: &str = "probe-links";
+/// The planted link's name in [`PLANT_DIR`].
+pub(crate) const PLANT_NAME: &str = "planted";
+/// Where the planted link points: the init's runtime directory, which a
+/// followed link would hand to the service.
+pub(crate) const PLANT_TARGET: &str = "/run/ninelives";
+
+/// The record of the planting: `Ok` or the errno.
+pub(crate) fn plant_record(got: Result<(), i32>) -> Record {
+    Record {
+        step: Some(PLANT),
+        result: Some(if got.is_ok() { "ok" } else { "error" }),
+        error: got.err(),
+        ..Record::new(MachineState::Booting)
+    }
+}

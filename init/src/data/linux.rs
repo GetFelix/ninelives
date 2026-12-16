@@ -93,6 +93,24 @@ pub(crate) fn make_dir(data: &OwnedFd, dir: &Dir) -> Result<(), (Stage, Errno)> 
         .map_err(|e| (Stage::Quota, io_errno(&e)))
 }
 
+/// The test image's planted link (`fault`): `fault::PLANT_DIR` beneath
+/// `data`, made root's with mode 0755 if it is not there, and in it
+/// `fault::PLANT_NAME`, a link to `fault::PLANT_TARGET`. Either already
+/// there is fine; the directory is opened without following a link.
+#[cfg(feature = "test-image")]
+pub(crate) fn plant_link(data: &OwnedFd) -> Result<(), Errno> {
+    use crate::fault::{PLANT_DIR, PLANT_NAME, PLANT_TARGET};
+    match mkdirat(data, PLANT_DIR, Mode::from_raw_mode(0o755)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(e) => return Err(e),
+    }
+    let dir = beneath(data, PLANT_DIR)?;
+    match rustix::fs::symlinkat(PLANT_TARGET, &dir, PLANT_NAME) {
+        Ok(()) | Err(Errno::EXIST) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn open_dir(data: &OwnedFd, dir: &Dir) -> Result<OwnedFd, Errno> {
     let (parent, name) = match dir.path.rsplit_once('/') {
         Some((parent, name)) => (beneath(data, parent)?, name),

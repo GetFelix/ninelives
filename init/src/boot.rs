@@ -230,6 +230,12 @@ impl BootOps for Linux {
             .data
             .as_ref()
             .ok_or((data::Stage::Dir, Errno::BADF.raw_os_error()))?;
+        // The test image's planted link (`fault`, init.md, hostile symlink).
+        #[cfg(feature = "test-image")]
+        if dir.path == crate::fault::PLANT_DIR {
+            let got = data::linux::plant_link(data).map_err(Errno::raw_os_error);
+            self.console.write(&crate::fault::plant_record(got));
+        }
         data::linux::make_dir(data, dir).map_err(|(stage, e)| (stage, e.raw_os_error()))
     }
 

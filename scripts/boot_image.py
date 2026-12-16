@@ -314,7 +314,7 @@ CHECKS = {
           (32, "it could not read /proc/self/fd")],
     CGROUP: [(1, "a move into or out of its cgroups was accepted"),
              (2, "it was not in its run/, or its launcher not in its launcher/"),
-             (4, "it found no process in its launcher/"),
+             (4, "its launcher/'s cgroup.procs listed no process"),
              (8, "it could not read /proc/self/cgroup")],
 }
 CRASH_CODE = 3

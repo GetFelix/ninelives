@@ -1,6 +1,14 @@
 use super::{
-    CGROUP_MOVED, CGROUP_NO_LAUNCHER, CGROUP_PLACE, CGROUP_UNREADABLE, group_of_run, path_of, tries,
+    CGROUP_MOVED, CGROUP_NO_LAUNCHER, CGROUP_PLACE, CGROUP_UNREADABLE, group_of_run, path_of, pids,
+    tries,
 };
+
+#[test]
+fn cgroup_procs_lists_one_pid_a_line() {
+    assert_eq!(pids("42\n7\n"), [42, 7]);
+    assert_eq!(pids(""), Vec::<u32>::new());
+    assert_eq!(pids("x\n5\n"), [5]);
+}
 
 #[test]
 fn the_path_is_the_one_v2_line() {

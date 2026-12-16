@@ -324,6 +324,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(other["kind"], "long-running")
         self.assertEqual(other["phase"], probe["phase"])
         self.assertNotIn("write", probe["landlock"])
+        self.assertIn("/sys/fs/cgroup", probe["landlock"]["read"])
 
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:

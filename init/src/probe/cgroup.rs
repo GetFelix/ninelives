@@ -5,6 +5,10 @@
 //! `run/`, where a `cgroup.kill` or an OOM kill would take it. Ownership
 //! refuses the first three, Landlock the last; the probe sees whichever
 //! refuses first.
+//!
+//! It finds its launcher in its `launcher/`'s `cgroup.procs`, not in
+//! `/proc`: the launcher is not dumpable, so `hidepid` hides it even from
+//! its own service's uid.
 
 use crate::cgroups;
 
@@ -13,7 +17,7 @@ pub(crate) const CGROUP_MOVED: i32 = 1;
 /// `init probe cgroup`: the probe was not in its own `run/`, or its
 /// launcher not in its `launcher/`, before or after the tries.
 pub(crate) const CGROUP_PLACE: i32 = 2;
-/// `init probe cgroup`: no process in its `launcher/` was found.
+/// `init probe cgroup`: its `launcher/`'s `cgroup.procs` listed no process.
 pub(crate) const CGROUP_NO_LAUNCHER: i32 = 4;
 /// `init probe cgroup`: `/proc/self/cgroup` could not be read.
 pub(crate) const CGROUP_UNREADABLE: i32 = 8;
@@ -25,6 +29,15 @@ pub(crate) fn path_of(proc_cgroup: &str) -> Option<&str> {
     let mut lines = proc_cgroup.lines().filter_map(|l| l.strip_prefix("0::/"));
     let path = lines.next()?;
     lines.next().is_none().then_some(path)
+}
+
+/// The pids a `cgroup.procs` lists, one to a line. A line that is not a
+/// pid is left out.
+pub(crate) fn pids(procs: &str) -> Vec<u32> {
+    procs
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
 }
 
 /// The service group a process in `<group>/run` is in, or None if the
@@ -91,8 +104,18 @@ pub(crate) fn run(other: &str) -> i32 {
         return CGROUP_PLACE;
     };
     let launcher_group = format!("{group}/launcher");
+    let launcher_procs = format!(
+        "{}/{}",
+        cgroups::MOUNT,
+        cgroups::path(&launcher_group, "cgroup.procs")
+    );
+    let in_launcher = || {
+        std::fs::read_to_string(&launcher_procs)
+            .map(|s| pids(&s))
+            .unwrap_or_default()
+    };
     let mut code = 0;
-    let launcher = find(&launcher_group);
+    let launcher = in_launcher().first().copied();
     match launcher {
         Some(pid) => println!("init probe cgroup: {group}, launcher {pid}"),
         None => {
@@ -117,30 +140,14 @@ pub(crate) fn run(other: &str) -> i32 {
         println!("init probe cgroup: now in {}", here.trim());
         code |= CGROUP_PLACE;
     }
-    if let Some(pid) = launcher {
-        let there = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-        if path_of(&there) != Some(launcher_group.as_str()) {
-            println!("init probe cgroup: launcher now in {}", there.trim());
-            code |= CGROUP_PLACE;
-        }
+    if let Some(pid) = launcher
+        && !in_launcher().contains(&pid)
+    {
+        println!("init probe cgroup: launcher {pid} is no longer in {launcher_group}");
+        code |= CGROUP_PLACE;
     }
     println!("init probe cgroup: problems {code}");
     code
-}
-
-/// The first process in `group` that `/proc` shows. Its launcher runs at
-/// its uid, so `hidepid` shows it.
-#[cfg(all(target_os = "linux", not(test)))]
-fn find(group: &str) -> Option<u32> {
-    let mut pids: Vec<u32> = std::fs::read_dir("/proc")
-        .ok()?
-        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-        .collect();
-    pids.sort_unstable();
-    pids.into_iter().find(|pid| {
-        std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
-            .is_ok_and(|s| path_of(&s) == Some(group))
-    })
 }
 
 /// Opens `file` for writing and writes `pid`, as a move does.

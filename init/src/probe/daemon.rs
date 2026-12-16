@@ -82,7 +82,7 @@ pub(crate) fn holds_both(procs: &str, pid: u32, daemon: u32) -> bool {
 
 #[cfg(all(target_os = "linux", not(test)))]
 mod linux {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     use super::{
         DAEMON_ALIVE, DAEMON_LEFT, DAEMON_NOT_LEFT, DAEMON_NOTE, DAEMON_UNREADABLE, NOTE, Note,
@@ -125,11 +125,10 @@ mod linux {
         let exe = std::env::args_os()
             .next()
             .unwrap_or_else(|| "/usr/lib/ninelives/init".into());
-        let daemon = match Command::new(exe)
-            .args(["probe", "deaf"])
-            .stdin(Stdio::null())
-            .spawn()
-        {
+        // The daemon inherits the service's fds and opens nothing before its
+        // execve: the service's Landlock rules leave out `/dev/null`, so
+        // `Stdio::null()` would fail the spawn with EACCES.
+        let daemon = match Command::new(exe).args(["probe", "deaf"]).spawn() {
             Ok(child) => child.id(),
             Err(e) => {
                 line(&format!("WRONG: starting its daemon: {e}"));

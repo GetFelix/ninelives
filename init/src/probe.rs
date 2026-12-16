@@ -8,14 +8,16 @@
 //! inspector, which looks at the whole machine from the `nl-inspect` group
 //! (init.md, "Test plan"; #98), one that leaves PID 1 orphans to reap (I2),
 //! one that holds `CAP_NET_ADMIN` and tries to open every sysctl for
-//! writing (I19), and one that checks its environment and fds (I11). A
-//! production init has no `probe` and answers it with the usage line, as it
-//! does any other unknown command; the image check holds each variant to
-//! that.
+//! writing (I19), one that checks its environment and fds (I11), and one
+//! that tries to leave its own `run/` and move its launcher into it
+//! (init.md, "cgroups"). A production init has no `probe` and answers it
+//! with the usage line, as it does any other unknown command; the image
+//! check holds each variant to that.
 //!
 //! The probe is a service like any other, so it starts with what its
 //! launcher left it and asks for nothing.
 
+mod cgroup;
 mod env;
 mod process;
 
@@ -80,6 +82,13 @@ pub(crate) enum Probe {
     /// hold, otherwise with a bit for each part that does not
     /// ([`env::ENV_EXTRA`] to [`env::ENV_UNREADABLE`]).
     Env(Vec<(String, String)>),
+    /// Check cgroup ownership from inside a service (init.md, "cgroups"):
+    /// it cannot move itself into its service group, its `launcher/` or
+    /// this other service's `run/`, nor move its launcher into its own
+    /// `run/`, and afterwards both are where they started. Exits 0 when all
+    /// hold, otherwise with a bit for each part that does not
+    /// ([`cgroup::CGROUP_MOVED`] to [`cgroup::CGROUP_UNREADABLE`]).
+    Cgroup(String),
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -169,7 +178,7 @@ pub(crate) const ZOMBIE_MS: u64 = 100;
 
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
-     init probe sysctl | init probe env [NAME=VALUE ...]";
+     init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service>";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -199,6 +208,10 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         }
         [what] if what == "sysctl" => Some(Probe::Sysctl),
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
+        [what, other] if what == "cgroup" => other
+            .to_str()
+            .filter(|n| crate::config::valid_name(n))
+            .map(|n| Probe::Cgroup(n.to_owned())),
         [what, uid, gid] if what == "creds" => Some(Probe::Creds {
             uid: id(uid)?,
             gid: id(gid)?,
@@ -408,6 +421,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Orphans(count) => orphans::run(count),
         Probe::Sysctl => sysctl::run(),
         Probe::Env(expected) => env::run(&expected),
+        Probe::Cgroup(other) => cgroup::run(&other),
     }
 }
 

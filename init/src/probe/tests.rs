@@ -308,6 +308,18 @@ fn env_takes_name_value_pairs() {
 }
 
 #[test]
+fn cgroup_takes_one_service_name() {
+    assert_eq!(
+        parse(&args(&["cgroup", "probe-deaf"])),
+        Some(Probe::Cgroup("probe-deaf".to_owned()))
+    );
+    assert_eq!(parse(&args(&["cgroup"])), None);
+    assert_eq!(parse(&args(&["cgroup", "a", "b"])), None);
+    assert_eq!(parse(&args(&["cgroup", "../x"])), None);
+    assert_eq!(parse(&args(&["cgroup", "Deaf"])), None);
+}
+
+#[test]
 fn sysctl_failures_are_distinct_bits() {
     let bits = [
         SYSCTL_OPENED,

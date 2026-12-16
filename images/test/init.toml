@@ -167,3 +167,23 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Checks cgroup ownership from inside a service: it cannot move itself into
+# its service group, its launcher/ or probe-deaf's run/, nor move its
+# launcher into its run/ (init.md, "cgroups" and "Test plan"). It finds
+# its launcher in its launcher/'s cgroup.procs, since /proc hides a
+# launcher from its own service, so Landlock lets it read /sys/fs/cgroup
+# and write nothing there.
+[[service]]
+name = "probe-cgroup"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "cgroup", "probe-deaf"]
+uid = 1909
+gid = 1909
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc", "/sys/fs/cgroup"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

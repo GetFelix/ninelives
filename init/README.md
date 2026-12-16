@@ -9,7 +9,8 @@ image's config lists none yet.
 
 After early boot PID 1 is not root (S24, [#68](https://github.com/GetFelix/ninelives/issues/68)):
 it is uid and gid 900 (`init` in `images/users.toml`) and keeps only
-`CAP_KILL` and `CAP_SYS_BOOT`, permitted. Its seccomp filter is not in yet.
+`CAP_KILL` and `CAP_SYS_BOOT`, permitted, under its own seccomp filter (step
+8 below).
 
 ## What it does
 

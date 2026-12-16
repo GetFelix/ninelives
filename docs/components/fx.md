@@ -7,8 +7,7 @@ inputs produced a record. It is a client on the user's own computer
 [#12](https://github.com/GetFelix/ninelives/issues/12).
 
 Status: design. The first slice, `fx why`, is in
-[`tools/fx/`](../../tools/fx/) once its pull request merges. `fx at` and
-`fx run` are not built.
+[`tools/fx/`](../../tools/fx/). `fx at` and `fx run` are not built.
 
 ## What it does
 

@@ -320,6 +320,17 @@ fn cgroup_takes_one_service_name() {
 }
 
 #[test]
+fn escalate_takes_one_service_name() {
+    assert_eq!(
+        parse(&args(&["escalate", "probe-deaf"])),
+        Some(Probe::Escalate("probe-deaf".to_owned()))
+    );
+    assert_eq!(parse(&args(&["escalate"])), None);
+    assert_eq!(parse(&args(&["escalate", "a", "b"])), None);
+    assert_eq!(parse(&args(&["escalate", "../x"])), None);
+}
+
+#[test]
 fn limits_takes_nothing() {
     assert_eq!(parse(&args(&["limits"])), Some(Probe::Limits));
     assert_eq!(parse(&args(&["limits", "x"])), None);

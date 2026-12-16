@@ -3,7 +3,7 @@
 //! `getresgid`, `setfsuid`, `setfsgid`), the Landlock and seccomp calls, the interface
 //! flags rustix does not wrap either, the launchers' `fork`, `close_range`
 //! and `_exit`, a start's `clone3`, signal reset, `dup3` and `execve`, and
-//! the test image's `ptrace`, `ioprio_set`, scheduling and
+//! the test image's `kill`, `ptrace`, `ioprio_set`, scheduling and
 //! `file_setattr` calls, which rustix does not wrap. Each item is a safe wrapper, and nothing
 //! outside this module calls libc.
 //!
@@ -421,6 +421,20 @@ pub(crate) fn ptrace_seize(pid: i32) -> io::Result<()> {
             0usize,
         )
     };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `kill(pid, sig)` with any signal number, real-time ones included, which
+/// only the test image's `probe escalate` sends, at processes that must
+/// refuse it. rustix takes only the signals it names.
+#[cfg(feature = "test-image")]
+pub(crate) fn kill(pid: i32, sig: i32) -> io::Result<()> {
+    // SAFETY: `kill` takes two integers and touches no memory of this
+    // process.
+    let rc = unsafe { libc::kill(pid, sig) };
     if rc < 0 {
         return Err(io::Error::last_os_error());
     }

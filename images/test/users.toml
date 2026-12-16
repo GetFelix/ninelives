@@ -117,3 +117,15 @@ requirement = "test image: the probe-limits service (I22, quota escape, #48)"
 [[group]]
 name = "probe-limits"
 gid = 1910
+
+[[user]]
+name = "probe-escalate"
+uid = 1911
+gid = 1911
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-escalate service (signals, ptrace, request FIFO and cgroup files, #48)"
+
+[[group]]
+name = "probe-escalate"
+gid = 1911

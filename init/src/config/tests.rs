@@ -730,6 +730,36 @@ fn landlock_paths_are_plain_and_writes_stay_out_of_proc() {
 }
 
 #[test]
+fn no_write_rule_reaches_the_cgroup_tree() {
+    for path in [
+        "/sys",
+        "/sys/fs",
+        "/sys/fs/cgroup",
+        "/sys/fs/cgroup/ninelives",
+        "/sys/fs/cgroup/ninelives/felixd/run/cgroup.procs",
+    ] {
+        refused(
+            &with(
+                "landlock.write = [\"/var/lib/ninelives/time\"]",
+                &format!("landlock.write = [\"{path}\"]"),
+            ),
+            "at, under or above /sys/fs/cgroup",
+        );
+    }
+    // Reading is not moving: a read rule there is left to review.
+    let read = with(
+        "landlock.read = [\"/etc/chrony\"]",
+        "landlock.read = [\"/etc/chrony\", \"/sys/fs/cgroup\"]",
+    );
+    assert!(load(read.as_bytes()).is_ok());
+    let beside = with(
+        "landlock.write = [\"/var/lib/ninelives/time\"]",
+        "landlock.write = [\"/sys/fs/cgroupx\"]",
+    );
+    assert!(load(beside.as_bytes()).is_ok());
+}
+
+#[test]
 fn a_write_rule_under_procfs_lookalike_is_allowed() {
     // `/process` is not under `/proc`.
     let text = with(

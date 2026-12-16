@@ -241,7 +241,8 @@ What each part is for:
   including `/dev`, `/sys/fs/cgroup`, `/run/ninelives` and the rest of
   `$DATA`, is denied. The profile test below runs the real program under its
   real profile, because a missing path shows only as a crash loop.
-  `init check` refuses a write rule at or under `/proc`.
+  `init check` refuses a write rule at, under or above `/proc` or
+  `/sys/fs/cgroup`.
 - `ambient` is the only way a service gets a capability, and only the
   firewall, time and network services have one
   ([What each service keeps](#what-each-service-keeps)). The one
@@ -319,7 +320,7 @@ is never at, under or above `/dev`, `/proc`, `/sys`, `/run`, `/usr` or
 mount flag (`ro`, `exec`, `noatime`, `bind` and the like), because the init
 sets only `nosuid`, `nodev` and `noexec` and passes the rest to the
 filesystem, which would refuse a flag at boot; no Landlock write
-rule is at, under or above `/proc`; `firewall` is `once` in phase 0 and
+rule is at, under or above `/proc` or `/sys/fs/cgroup`; `firewall` is `once` in phase 0 and
 `time` and `network` are in phase 1, so a capability is held only where
 "What each service keeps" puts it; a renewal helper and its service are
 long-running; anything that needs the join (role-gated services,
@@ -1282,7 +1283,10 @@ processes, `launcher/` is not writable to it, and leaving `<service>/` needs
 Ownership does not stop a service moving its launcher into `run/`, where a
 `cgroup.kill` or an OOM kill would take it: the service's uid owns both files
 that move needs. Landlock does, because no service's ruleset includes
-`/sys/fs/cgroup`.
+`/sys/fs/cgroup`, and `init check` refuses a Landlock write rule at, under or
+above it, so a config cannot give one. Decided: only write rules are
+refused there. Moving a process takes a write to a `cgroup.procs`, and a
+read rule cannot grant one.
 
 A child's `memory.min` and `memory.low` protect only as much as every
 ancestor's do, so `ninelives/`, `system/` and `felix/` get the sums of their

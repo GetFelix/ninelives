@@ -248,7 +248,8 @@ What it checks, beyond the shape (unknown keys at every level, types, a
 - `version` is 1, and `init_uid` and `init_gid` equal the uid and gid the
   privilege drop uses (900).
 - Paths are absolute with no empty, `.` or `..` component; no Landlock write
-  rule is at, under or above `/proc`; Landlock devices are under `/dev`.
+  rule is at, under or above `/proc` or `/sys/fs/cgroup`; Landlock devices
+  are under `/dev`.
 - No service uid or gid is 0, the init's, above 65533, or another
   service's, except a renewal helper's (`renews`), which must be its service's, on the same
   roles, with a Landlock write list of exactly that service's credential

@@ -35,6 +35,9 @@ const PROTECTED_PATHS: [&str; 7] = [
     "/etc",
 ];
 
+/// The cgroup tree, which no service's Landlock rules may let it write.
+const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+
 /// The only services that hold a capability, the phase each runs in, and
 /// the most each may hold (init.md, "Programs it starts" and "What each
 /// service keeps"). Everything else holds none. The firewall holds its
@@ -1290,6 +1293,16 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
             p.add(
                 at,
                 format!("Landlock write rule `{path}` is at, under or above /proc"),
+            );
+        }
+        // A service's uid owns its own `<service>/cgroup.procs` and
+        // `run/cgroup.procs`, so ownership alone would let it move its
+        // launcher into `run/`, where a `cgroup.kill` or an OOM kill takes
+        // it; only Landlock stops that (init.md, "Cgroups").
+        if overlaps(path, CGROUP_ROOT) {
+            p.add(
+                at,
+                format!("Landlock write rule `{path}` is at, under or above {CGROUP_ROOT}"),
             );
         }
     }

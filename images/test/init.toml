@@ -307,3 +307,27 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc", "/sys/fs/cgroup", "/var/lib/ninelives/probe-daemon"], execute = ["/usr"], write = ["/var/lib/ninelives/probe-daemon"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Checks that the kernel neither dumps a core nor runs anything for a crash
+# (K13): its first instance checks it is dumpable, notes that in its state
+# directory, its working directory, and aborts. The init must record the
+# exit by SIGABRT and start the next instance, which must find its working
+# directory holding the note alone: no core file where a stock core_pattern
+# would write one. Then it stays running until the shutdown stops it;
+# otherwise it exits with a bit for each part that did not hold.
+# boot_image.py --services expects exactly one exit, by SIGABRT, before the
+# stop.
+[[service]]
+name = "probe-dump"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "probe", "dump"]
+uid = 1915
+gid = 1915
+state_dir = "probe-dump"
+quota = "16M"
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc", "/var/lib/ninelives/probe-dump"], execute = ["/usr"], write = ["/var/lib/ninelives/probe-dump"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

@@ -290,7 +290,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret",
-                                 "probe-daemon"])
+                                 "probe-daemon", "probe-dump"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}
@@ -382,6 +382,16 @@ class Variants(unittest.TestCase):
         own = f"/var/lib/ninelives/{probe['state_dir']}"
         self.assertEqual(probe["landlock"]["write"], [own])
         self.assertIn("/sys/fs/cgroup", probe["landlock"]["read"])
+
+    def test_probe_dump_is_long_running_and_writes_only_its_state_directory(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        probe = {s["name"]: s for s in config["service"]}["probe-dump"]
+        self.assertEqual(probe["exec"][2:], ["dump"])
+        # The init restarts it after its crash, which is the point.
+        self.assertEqual(probe["kind"], "long-running")
+        own = f"/var/lib/ninelives/{probe['state_dir']}"
+        self.assertEqual(probe["landlock"]["write"], [own])
+        self.assertIn(own, probe["landlock"]["read"])
 
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:

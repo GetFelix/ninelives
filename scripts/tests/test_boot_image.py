@@ -375,7 +375,8 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 # probe-fs, probe-creds, nl-inspect, probe-orphans, probe-sysctl, probe-env,
 # probe-cgroup, probe-limits, probe-escalate, probe-links and probe-secret run
 # their checks and exit 0; probe-daemon exits 3 once, leaving a daemon, and
-# its next instance runs.
+# its next instance runs; probe-dump dies by SIGABRT once and its next
+# instance runs.
 SERVICES_BEFORE = [
     svc("probe-crash", "starting", 3000), svc("probe-deaf", "starting", 3000),
     svc("probe-fs", "starting", 3000), svc("probe-fs", "running", 3010), svc("probe-fs", "exited", 3200, code=0),
@@ -402,6 +403,9 @@ SERVICES_BEFORE = [
     svc("probe-daemon", "starting", 3000), svc("probe-daemon", "running", 3010),
     svc("probe-daemon", "exited", 3030, code=3), svc("probe-daemon", "backoff", 3040, delay_ms=1000),
     svc("probe-daemon", "starting", 4040), svc("probe-daemon", "running", 4050),
+    svc("probe-dump", "starting", 3000), svc("probe-dump", "running", 3010),
+    svc("probe-dump", "exited", 3030, signal=6), svc("probe-dump", "backoff", 3040, delay_ms=1000),
+    svc("probe-dump", "starting", 4040), svc("probe-dump", "running", 4060),
     svc("probe-crash", "running", 3010), svc("probe-deaf", "running", 3010),
     svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "backoff", 3020, delay_ms=1100),
     svc("probe-crash", "starting", 4121), svc("probe-crash", "running", 4130),
@@ -427,7 +431,7 @@ LAUNCHER_FAULT = [
     rec("booting", service=name, step="fault hook: launcher", action=action, result="refused", error="EPERM")
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
-                 "probe-links", "probe-secret", "probe-daemon")
+                 "probe-links", "probe-secret", "probe-daemon", "probe-dump")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
 # Each test service's launcher's drop read-back (S24).
@@ -439,14 +443,15 @@ LAUNCHER_DROPS = [
                                    ("probe-sysctl", (1907, 1907), 1 << 12), ("probe-env", (1908, 1908), 0),
                                    ("probe-cgroup", (1909, 1909), 0), ("probe-limits", (1910, 1910), 0),
                                    ("probe-escalate", (1911, 1911), 0), ("probe-links", (1912, 1912), 0),
-                                   ("probe-secret", (1913, 1913), 0), ("probe-daemon", (1914, 1914), 0))
+                                   ("probe-secret", (1913, 1913), 0), ("probe-daemon", (1914, 1914), 0),
+                                   ("probe-dump", (1915, 1915), 0))
 ]
 # Each test service's launcher's fds (I20).
 LAUNCHER_FDS = [
     rec("booting", service=name, step="launcher fds", action=action, result="ok", **extra)
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
-                 "probe-links", "probe-secret", "probe-daemon")
+                 "probe-links", "probe-secret", "probe-daemon", "probe-dump")
     for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
 ]
 # The bad starts, each refused by its throwaway launcher.
@@ -476,6 +481,9 @@ class ServicesVerdicts(unittest.TestCase):
         # probe-daemon settles only once its next instance runs.
         self.assertFalse(bi.services_settled("\n".join([READY, *SERVICES_BEFORE]).replace(
             svc("probe-daemon", "running", 4050) + "\n", "")))
+        # So does probe-dump.
+        self.assertFalse(bi.services_settled("\n".join([READY, *SERVICES_BEFORE]).replace(
+            svc("probe-dump", "running", 4060) + "\n", "")))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-creds" not in l)])))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "nl-inspect" not in l)])))
         self.assertFalse(bi.services_settled("\n".join([READY, *(l for l in SERVICES_BEFORE if "probe-orphans" not in l)])))
@@ -589,6 +597,22 @@ class ServicesVerdicts(unittest.TestCase):
         log = "\n".join(l for l in SERVICES.split("\n") if '"probe-daemon","state":"exited"' not in l)
         self.assertTrue(any("probe-daemon: never exited before the stop" in e for e in bi.verdict(log, "services")))
 
+    def test_services_fail_when_probe_dump_does_not_abort_or_its_crash_left_a_file(self):
+        log = SERVICES.replace(svc("probe-dump", "running", 4060),
+                               f'{svc("probe-dump", "exited", 4070, code=16)}\n{svc("probe-dump", "backoff", 4070, delay_ms=2000)}')
+        errors = [e for e in bi.verdict(log, "services") if "probe-dump" in e]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("its crash left a file beside its note", errors[0])
+        log = SERVICES.replace(svc("probe-dump", "exited", 3030, signal=6),
+                               svc("probe-dump", "exited", 3030, code=8))
+        errors = [e for e in bi.verdict(log, "services") if "probe-dump" in e]
+        self.assertTrue(any("not by SIGABRT: it was not dumpable" in e for e in errors), errors)
+        log = SERVICES.replace(svc("probe-dump", "running", 4060) + "\n", "")
+        log = log.replace(svc("probe-dump", "starting", 4040) + "\n", "")
+        self.assertTrue(any("probe-dump: its next instance never ran" in e for e in bi.verdict(log, "services")))
+        log = "\n".join(l for l in SERVICES.split("\n") if '"probe-dump","state":"exited"' not in l)
+        self.assertTrue(any("probe-dump: never exited before the stop" in e for e in bi.verdict(log, "services")))
+
     def test_probe_daemons_exit_at_the_stop_is_not_counted(self):
         log = SERVICES.replace(svc("probe-crash", "stopped", 7000, "stopping"),
                                f'{svc("probe-crash", "stopped", 7000, "stopping")}\n'
@@ -684,7 +708,7 @@ class ServicesVerdicts(unittest.TestCase):
     def test_a_missing_launcher_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")
         self.assertNotEqual(log, SERVICES)
-        self.assertTrue(any("probe-daemon's launcher: no 'sched_setaffinity pid 1' record" in e
+        self.assertTrue(any("probe-dump's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
 
     def test_a_launcher_with_a_capability_left_fails(self):
@@ -733,7 +757,7 @@ class ServicesVerdicts(unittest.TestCase):
 
     def test_a_missing_launcher_fds_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FDS[-1] + "\n", "")
-        self.assertIn("probe-daemon's launcher: no launcher fds 'stdout and stderr' record",
+        self.assertIn("probe-dump's launcher: no launcher fds 'stdout and stderr' record",
                       bi.verdict(log, "services"))
 
     def test_the_launcher_ids_are_the_test_images(self):

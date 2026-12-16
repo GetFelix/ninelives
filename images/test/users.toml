@@ -165,3 +165,15 @@ requirement = "test image: the probe-daemon service (a daemon left behind is kil
 [[group]]
 name = "probe-daemon"
 gid = 1914
+
+[[user]]
+name = "probe-dump"
+uid = 1915
+gid = 1915
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-dump service (a crash dumps no core and runs nothing, K13)"
+
+[[group]]
+name = "probe-dump"
+gid = 1915

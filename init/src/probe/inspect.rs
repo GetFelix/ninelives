@@ -48,8 +48,8 @@ pub(super) fn run() -> i32 {
     code | kernel_state() | children() | processes() | cgroup_owners()
 }
 
-/// The kernel state the kernel design fixes ([`super::kernel`]):
-/// [`INSPECT_KERNEL`] for any problem. The CPU vulnerability report is
+/// The kernel state the kernel design fixes ([`super::kernel`]), the
+/// booted config included: [`INSPECT_KERNEL`] for any problem. The CPU vulnerability report is
 /// printed and fails nothing but an unreadable directory, which is
 /// [`INSPECT_UNREADABLE`].
 #[allow(clippy::print_stdout)]
@@ -69,6 +69,14 @@ fn kernel_state() -> i32 {
         .map(drop)
         .map_err(|e| e.raw_os_error().unwrap_or(0));
     problems.extend(kernel::core_pattern_problem(core));
+    match (
+        std::fs::read("/proc/config.gz"),
+        std::fs::read(kernel::REVIEWED_CONFIG),
+    ) {
+        (Ok(gz), Ok(reviewed)) => problems.extend(kernel::config_problem(&gz, &reviewed)),
+        (Err(e), _) => problems.push(format!("reading /proc/config.gz: {e}")),
+        (_, Err(e)) => problems.push(format!("reading {}: {e}", kernel::REVIEWED_CONFIG)),
+    }
     let mut code = 0;
     for p in &problems {
         println!("init probe inspect: {p}");

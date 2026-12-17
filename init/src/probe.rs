@@ -186,7 +186,8 @@ pub(crate) const INSPECT_LAUNCHER_OOM: i32 = 4;
 /// `init probe inspect`: `/proc/sys` is not a read-only mount.
 pub(crate) const INSPECT_PROC_SYS: i32 = 8;
 /// `init probe inspect`: kernel state is not what the kernel design fixes
-/// ([`kernel`]): `kernel.yama.ptrace_scope` is not 3 (K7), the LSMs that
+/// ([`kernel`]): `/proc/config.gz` is not the reviewed config the test
+/// image holds (K4), `kernel.yama.ptrace_scope` is not 3 (K7), the LSMs that
 /// run are not exactly capability, landlock, lockdown and yama or Landlock
 /// is older than ABI 6 (K8), or `/proc/sys/kernel/core_pattern` exists
 /// (K13).

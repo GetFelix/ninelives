@@ -221,28 +221,6 @@ def banner_errors(log: str, arch: str | None = None) -> list[str]:
     return errors
 
 
-def failures(log: str) -> list[tuple[str, str]]:
-    """(kind, line) for every console line that is a failure, in log order."""
-    out = []
-    up = False
-    for l in lines(log):
-        if l.startswith("ninelives-init {"):
-            # The init's own records are not kernel output, except its panic hook's
-            # and a machine state other than up once it has been up.
-            if '"panic"' in l:
-                out.append(("init panic", l))
-            elif READY.match(l):
-                up = True
-            elif up and (state := record_state(l)) not in (None, "up"):
-                out.append(("init state", l))
-            continue
-        for kind, rx in FAILURES:
-            if rx.search(l):
-                out.append((kind, l))
-                break
-    return out
-
-
 # The kernel echoes the command line it booted with (init/main.c), which is
 # what /proc/cmdline holds. Ours is well under a printk record, so it is one
 # line; a line the kernel split would fail the check for a missing word.
@@ -266,6 +244,28 @@ def cmdline_errors(log: str, arch: str | None, policy: pathlib.Path = POLICY) ->
         errors.append(f"the kernel printed {len(set(found))} different command lines (K5)")
     errors += [f"{e} (K5, the booted command line)" for e in kc.check_cmdline(found[0], kc.load_policy(policy, arch))]
     return errors
+
+
+def failures(log: str) -> list[tuple[str, str]]:
+    """(kind, line) for every console line that is a failure, in log order."""
+    out = []
+    up = False
+    for l in lines(log):
+        if l.startswith("ninelives-init {"):
+            # The init's own records are not kernel output, except its panic hook's
+            # and a machine state other than up once it has been up.
+            if '"panic"' in l:
+                out.append(("init panic", l))
+            elif READY.match(l):
+                up = True
+            elif up and (state := record_state(l)) not in (None, "up"):
+                out.append(("init state", l))
+            continue
+        for kind, rx in FAILURES:
+            if rx.search(l):
+                out.append((kind, l))
+                break
+    return out
 
 
 # What kernel_power_off prints before the machine goes off.

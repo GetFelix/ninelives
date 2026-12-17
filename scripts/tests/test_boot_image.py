@@ -31,9 +31,12 @@ def policy_words(arch: str) -> str:
 
 
 CMDLINE = f"Kernel command line: {IMAGE_WORDS} {policy_words('x86_64')}"
+PERF_REFUSED = "[    3.02] Lockdown: init: unsafe use of perf is restricted; see man kernel_lockdown.7"
+LOCKED_DOWN = "[    0.000000] Kernel is locked down from Kernel configuration; see man kernel_lockdown.7"
 HEALTHY = "\n".join([
     "[    0.000000] Linux version 6.18.64",
     "[    0.000000] " + CMDLINE,
+    LOCKED_DOWN,
     "[    0.50] device-mapper: verity: sha256 using implementation \"sha256-ni\"",
     "[    0.60] device-mapper: init: dm-0 is ready",
     "[    0.70] EROFS (device dm-0): mounted with root inode @ nid 36.",
@@ -402,6 +405,7 @@ SERVICES_BEFORE = [
     svc("probe-creds", "starting", 3000), svc("probe-creds", "running", 3010),
     svc("probe-creds", "exited", 3100, code=0),
     svc("nl-inspect", "starting", 3000), svc("nl-inspect", "running", 3010),
+    PERF_REFUSED,
     svc("nl-inspect", "exited", 5400, code=0),
     svc("probe-orphans", "starting", 3000), svc("probe-orphans", "running", 3010),
     svc("probe-orphans", "exited", 3900, code=0),
@@ -1060,6 +1064,82 @@ class Kaslr(unittest.TestCase):
     def test_the_command_line_echo_is_not_a_failure(self):
         # The kernel echoes its command line; none may say nokaslr (check 5), and this one does not.
         self.assertEqual([k for k, _ in bi.failures(CMDLINE) if k == "kaslr"], [])
+
+
+class Unsplice(unittest.TestCase):
+    """Kernel messages that land inside an init record on the console."""
+    REC = rec("up", service="nl-inspect", state="running")
+
+    def test_a_message_inside_a_record_is_moved_after_it(self):
+        msg = "Lockdown: init: unsafe use of perf is restricted; see man kernel_lockdown.7"
+        for at in (len("ninelives-init {"), 40, len(self.REC) - 1):
+            log = self.REC[:at] + msg + "\n" + self.REC[at:]
+            self.assertEqual(bi.lines(log), [self.REC, msg], at)
+            self.assertEqual(bi.init_records(log), bi.init_records(self.REC))
+
+    def test_a_split_number_is_joined_whole(self):
+        r = rec("up", service="probe-limits", state="exited", code=0)
+        at = r.index('"mono_ms":') + len('"mono_ms":') + 2
+        msg = "cgroup: fork rejected by pids controller in /ninelives/system/probe-orphans/run"
+        self.assertEqual(bi.lines(r[:at] + msg + "\n" + r[at:]), [r, msg])
+
+    def test_two_messages_breaking_two_records_in_a_row(self):
+        a = rec("booting", service="probe-trace", step="launcher fds", action="extra fds", result="ok")
+        b = rec("booting", service="probe-trace", step="launcher fds", action="stdin", result="ok")
+        m1 = 'ptrace attach of "/usr/lib/ninelives/init probe trace"[78] was attempted by "/usr/lib/ninelives/init probe trace"[76]'
+        m2 = 'ptrace attach of "/usr/lib/ninelives/init probe trace"[79] was attempted by "/usr/lib/ninelives/init probe trace"[76]'
+        ca, cb = a.index('"step"') + 4, 40
+        log = a[:ca] + m1 + "\n" + a[ca:] + "\n" + b[:cb] + m2 + "\n" + b[cb:]
+        self.assertEqual(bi.lines(log), [a, m1, b, m2])
+
+    def test_a_timestamped_message_is_cut_whole(self):
+        msg = "[    3.021000] Lockdown: init: unsafe use of perf is restricted; see man kernel_lockdown.7"
+        self.assertEqual(bi.lines(self.REC[:50] + msg + "\n" + self.REC[50:]), [self.REC, msg])
+
+    def test_an_unknown_message_is_left_alone(self):
+        # Only known messages are cut.
+        log = self.REC[:30] + "Kernel panic - not syncing: Attempted to kill init!\n" + self.REC[30:]
+        self.assertEqual(bi.lines(log), log.split("\n"))
+
+    def test_what_cannot_be_joined_is_left_alone(self):
+        msg = "cgroup: fork rejected by pids controller in /x"
+        for log in (self.REC[:30], self.REC[:30] + msg + "\n[    3.0] something else", "ninelives-init {not json}\n" + self.REC):
+            self.assertEqual(bi.lines(log), log.split("\n"), log)
+
+
+class Lockdown(unittest.TestCase):
+    """K1 on the console: locked down once from the config, and on an x86_64 test boot, lockdown refusing the inspector's perf call."""
+    LOG = "\n".join([HEALTHY, DROP, READY])
+
+    def test_one_line_from_the_configuration_passes(self):
+        self.assertEqual(bi.lockdown_errors(self.LOG, "x86_64"), [])
+        self.assertEqual(bi.verdict(self.LOG, "ready", "x86_64"), [])
+
+    def test_no_line_fails_every_boot_that_reaches_the_init(self):
+        log = self.LOG.replace(LOCKED_DOWN + "\n", "")
+        self.assertNotEqual(log, self.LOG)
+        for expect in ("ready", "powerdown", "services", "splash"):
+            self.assertTrue(any("never said it is locked down (K1)" in e for e in bi.verdict(log, expect)), expect)
+
+    def test_a_level_from_anywhere_else_fails(self):
+        for where in ("command line", "securityfs"):
+            raised = LOCKED_DOWN.replace("Kernel configuration", where)
+            for log in (self.LOG.replace(LOCKED_DOWN, raised), self.LOG.replace(READY, raised + "\n" + READY)):
+                errors = bi.lockdown_errors(log)
+                self.assertTrue(any("not once from its configuration" in e for e in errors), (where, errors))
+
+    def test_an_x86_64_test_boot_needs_lockdown_to_refuse_perf(self):
+        log = SERVICES.replace(PERF_REFUSED + "\n", "")
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("perf_event_open" in e for e in bi.lockdown_errors(log, "x86_64", services=True)))
+        self.assertEqual(bi.lockdown_errors(SERVICES, "x86_64", services=True), [])
+        # aarch64 has no perf events, and the other boots run no inspector.
+        self.assertEqual(bi.lockdown_errors(log, "aarch64", services=True), [])
+        self.assertEqual(bi.lockdown_errors(log, "x86_64"), [])
+
+    def test_the_refusal_line_is_not_a_failure(self):
+        self.assertEqual(bi.failures(PERF_REFUSED), [])
+        self.assertEqual(bi.failures(LOCKED_DOWN), [])
 
 
 class Screen(unittest.TestCase):

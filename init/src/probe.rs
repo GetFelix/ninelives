@@ -208,8 +208,10 @@ pub(crate) const INSPECT_PROC_SYS: i32 = 8;
 /// image holds (K4), a sysctl `kernel/policy.toml` sets does not read back
 /// its value (K6), `kernel.yama.ptrace_scope` is not 3 (K7), the LSMs that
 /// run are not exactly capability, landlock, lockdown and yama or Landlock
-/// is older than ABI 6 (K8), or `/proc/sys/kernel/core_pattern` exists
-/// (K13).
+/// is older than ABI 6 (K8), `/proc/sys/kernel/core_pattern` exists
+/// (K13), or one of `/proc/kcore`, `/dev/mem`, `/dev/port` and
+/// `/sys/kernel/debug` exists or lockdown did not refuse a perf call for
+/// kernel registers (K1).
 pub(crate) const INSPECT_KERNEL: i32 = 16;
 /// `init probe inspect`: no launcher was seen among PID 1's children, so
 /// the launcher checks saw nothing; `/proc` hides them from this service.

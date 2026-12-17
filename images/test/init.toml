@@ -86,8 +86,10 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 # read-only, /proc/config.gz is the reviewed config the image holds, every
 # sysctl kernel/policy.toml sets reads back its value, ptrace_scope is 3, the
 # LSMs are exactly capability, landlock, lockdown and yama with Landlock at
-# ABI 6 or later, there is no core_pattern (kernel.md, K4, K6, K7, K8, K13),
-# and every process, PID 1 and the launchers
+# ABI 6 or later, there is no core_pattern, there is no /proc/kcore,
+# /dev/mem, /dev/port or debugfs, and lockdown refuses a perf call for kernel
+# registers that x86_64 otherwise allows (kernel.md, K1, K4, K6, K7, K8,
+# K13), and every process, PID 1 and the launchers
 # included, has the ids, capabilities, no_new_privs and seccomp filter its
 # cgroup's service should have, every service process its service's
 # oom_score_adj, and the cgroup tree holds exactly the groups, owners and

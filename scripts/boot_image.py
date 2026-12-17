@@ -152,7 +152,52 @@ def lines(log: str) -> list[str]:
     # A record the init writes while the development shell's prompt waits
     # on the console starts after the prompt, not on a line of its own.
     log = log.replace(SHELL_PROMPT + "ninelives-init {", SHELL_PROMPT + "\nninelives-init {")
-    return [l.rstrip("\r") for l in log.split("\n")]
+    return unsplice([l.rstrip("\r") for l in log.split("\n")])
+
+
+def parses(record: str) -> bool:
+    try:
+        return isinstance(json.loads(record[len("ninelives-init "):]), dict)
+    except ValueError:
+        return False
+
+
+# Kernel messages that a test service's refused call makes the kernel print
+# while the init is writing a record, so they can land inside it: lockdown's
+# refusal (security/lockdown/lockdown.c), Yama's (security/yama/yama_lsm.c)
+# and the pids controller's (kernel/cgroup/pids.c). Each matches a whole
+# message, with or without a printk timestamp.
+SPLICED = re.compile(r"(\[\s*\d+\.\d+\] )?(?:"
+                     r"Lockdown: .+ is restricted; see man kernel_lockdown\.7"
+                     r'|ptrace \w+ of ".*"\[\d+\] was attempted by ".*"\[\d+\]'
+                     r"|cgroup: fork rejected by pids controller in \S+)")
+
+
+def unsplice(raw: list[str]) -> list[str]:
+    """The console's lines with each kernel message that landed inside an
+    init record moved out of it. The kernel prints to the console while the
+    init writes a record, so one of the SPLICED messages can start in the
+    middle of a record and end the line there, leaving the rest of the
+    record on the next line. Such a line is joined to the next where cutting
+    out a whole SPLICED message leaves a record that parses, and the
+    message becomes a line of its own after the record. Only known messages
+    are cut, so a record is never rebuilt around text that was part of it;
+    anything else stays as it was and the record is lost, as before."""
+    out = []
+    i = 0
+    while i < len(raw):
+        line = raw[i]
+        nxt = raw[i + 1] if i + 1 < len(raw) else None
+        if line.startswith("ninelives-init {") and nxt is not None and not parses(line):
+            cut = next((c for c in range(len("ninelives-init {"), len(line))
+                        if SPLICED.fullmatch(line[c:]) and parses(line[:c] + nxt)), None)
+            if cut is not None:
+                out += [line[:cut] + nxt, line[cut:]]
+                i += 2
+                continue
+        out.append(line)
+        i += 1
+    return out
 
 
 def ready_line(log: str) -> str | None:
@@ -297,6 +342,35 @@ def kaslr_errors(log: str, arch: str | None) -> list[str]:
     if not any(KASLR_ON.search(l) for l in lines(log)):
         return ["the kernel never said 'KASLR enabled': aarch64 booted without a KASLR seed (K12)"]
     return []
+
+
+# K1: the lockdown LSM says this once at boot when the kernel config sets
+# its level (security/lockdown/lockdown.c), and again for each later raise
+# from the command line or securityfs. It names where the level came from,
+# not the level: the level is in /proc/config.gz, which the inspector
+# compares with the reviewed config (K4), and the test image's inspector
+# asks lockdown for a confidentiality reason (PERF_REFUSED).
+LOCKED_DOWN = re.compile(r"\bKernel is locked down from (.*?); see man kernel_lockdown\.7")
+# What lockdown prints, rate-limited, when it refuses PERF_SAMPLE_REGS_INTR,
+# a confidentiality reason. On x86_64 the inspector asks for it, and this
+# line is what says that the EPERM it got was lockdown's (init/src/probe/kernel.rs).
+PERF_REFUSED = re.compile(r"\bLockdown: \S+: unsafe use of perf is restricted\b")
+
+
+def lockdown_errors(log: str, arch: str | None = None, services: bool = False) -> list[str]:
+    """Why the console does not show the kernel locked down once, from its
+    configuration, and for a test-image boot on x86_64 (services) lockdown
+    refusing the inspector's perf call (K1); empty if it does. aarch64 has
+    no perf events, so there the inspector checks for ENOSYS alone."""
+    found = [m.group(1) for l in lines(log) if (m := LOCKED_DOWN.search(l))]
+    errors = []
+    if not found:
+        errors.append("the kernel never said it is locked down (K1)")
+    elif found != ["Kernel configuration"]:
+        errors.append(f"the kernel was locked down from {', '.join(found)}, not once from its configuration (K1)")
+    if services and arch == "x86_64" and not any(PERF_REFUSED.search(l) for l in lines(log)):
+        errors.append("lockdown never refused the inspector's perf_event_open for kernel registers (K1)")
+    return errors
 
 
 # What kernel_power_off prints before the machine goes off.
@@ -832,6 +906,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
         if ready is not None:
             errors += banner_errors(log, arch)
             errors += kaslr_errors(log, arch)
+            errors += lockdown_errors(log, arch, expect == "services")
             errors += drop_errors(log)
             errors += shell_errors(log) if expect == "shell" else powerdown_errors(log)
             errors += launcher_loss_errors(log)
@@ -847,6 +922,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
         if ready is not None:
             errors += banner_errors(log, arch)
             errors += kaslr_errors(log, arch)
+            errors += lockdown_errors(log, arch)
             errors += drop_errors(log)
             errors += cmdline_errors(log, arch)
         return errors

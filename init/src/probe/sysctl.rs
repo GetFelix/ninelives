@@ -7,10 +7,14 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::Errno;
+use rustix::net::netlink::SocketAddrNetlink;
+use rustix::net::{
+    AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, sendto, socket_with,
+};
 
 use super::{
-    NET_ADMIN, Opened, SYSCTL_CAPABILITY, SYSCTL_NO_NET, SYSCTL_UNREADABLE, effective,
-    sysctl_problem,
+    NET_ADMIN, Opened, SYSCTL_CAPABILITY, SYSCTL_NO_NET, SYSCTL_TC, SYSCTL_UNREADABLE, effective,
+    sysctl_problem, tc,
 };
 
 const ROOT: &str = "/proc/sys";
@@ -59,7 +63,49 @@ pub(super) fn run() -> i32 {
     for line in &t.bad {
         println!("init probe sysctl: {line}");
     }
+    for (kind, name) in tc::REQUESTS {
+        let answer = traffic_control(kind);
+        match tc::problem(name, answer.clone()) {
+            None => println!("init probe sysctl: {name} refused with EOPNOTSUPP"),
+            Some(p) => {
+                println!("init probe sysctl: {p}");
+                t.code |= SYSCTL_TC;
+            }
+        }
+    }
+    println!("init probe sysctl: exiting {}", t.code);
     t.code
+}
+
+/// Sends one traffic-control request over a fresh `NETLINK_ROUTE` socket
+/// and reads the kernel's acknowledgement. rtnetlink handles a request
+/// inside `sendto`, so the answer is queued by the time it returns, and a
+/// read that would block means none came.
+fn traffic_control(kind: u16) -> Result<i32, String> {
+    const SEQ: u32 = 1;
+    let fd = socket_with(
+        AddressFamily::NETLINK,
+        SocketType::RAW,
+        SocketFlags::CLOEXEC,
+        // NETLINK_ROUTE is protocol 0, which rustix spells as none.
+        None,
+    )
+    .map_err(|e| format!("socket: {e}"))?;
+    let req = tc::request(kind, SEQ);
+    sendto(&fd, &req, SendFlags::empty(), &SocketAddrNetlink::new(0, 0))
+        .map_err(|e| format!("sendto: {e}"))?;
+    let mut buf = [0_u8; 1024];
+    loop {
+        match recv(&fd, &mut buf, RecvFlags::DONTWAIT) {
+            Ok((got, _)) => {
+                let reply = buf.get(..got).ok_or("a reply longer than its buffer")?;
+                return tc::ack_errno(reply, SEQ);
+            }
+            Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) => return Err("no acknowledgement".to_owned()),
+            Err(e) => return Err(format!("recv: {e}")),
+        }
+    }
 }
 
 fn walk(dir: &Path, depth: usize, t: &mut Tally) {

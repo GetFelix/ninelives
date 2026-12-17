@@ -729,7 +729,17 @@ Each is checked by a test in the [Test plan](#test-plan).
   the end of a run equals the hash right after loading.
 - **K10.** No process can create a qdisc, filter or action:
   `RTM_NEWQDISC`, `RTM_NEWTFILTER` and `RTM_NEWACTION` from a process
-  holding `CAP_NET_ADMIN` are refused.
+  holding `CAP_NET_ADMIN` are refused. *Built (qemu):* the test image's
+  `probe-sysctl`, which holds `CAP_NET_ADMIN` alone, sends each over
+  `NETLINK_ROUTE` (a qdisc and a filter on `lo`'s root, an empty action)
+  and needs `EOPNOTSUPP` in each acknowledgement: `NET_SCHED` is not built,
+  so rtnetlink has no handler for them; anything else, or no
+  acknowledgement, sets its bit 64. Decided: the sysctl probe sends them,
+  not a probe of its own, because it is the one service the test init lets
+  hold `CAP_NET_ADMIN`, and without that capability rtnetlink answers
+  `EPERM` before it looks for a handler, which would prove nothing.
+  `EOPNOTSUPP` and nothing else, because a kernel with traffic control
+  would refuse these kindless requests too, with `EINVAL` or `ENOENT`.
 - **K11.** Nothing turns a CPU mitigation off: no word outside the
   allowlist in the command line, every `MITIGATION_*` in `policy.toml` set,
   and on cloud targets no file in `/sys/devices/system/cpu/vulnerabilities`

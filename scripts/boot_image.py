@@ -31,7 +31,9 @@ the no-root rule after its own execve (#68), and so must probe-orphans, which
 leaves PID 1 a thousand orphans and finds none left a zombie for 100 ms (I2);
 the final reboot record must count at least that many orphans reaped. So must
 probe-sysctl, which holds CAP_NET_ADMIN and finds every sysctl refuses to open
-for writing, the network ones with EROFS (I19), and probe-env, which finds its
+for writing, the network ones with EROFS (I19), and rtnetlink answering
+EOPNOTSUPP to its requests for a qdisc, a filter and an action (K10), and
+probe-env, which finds its
 environment exactly its config's env and no fd but /dev/null and its output
 pipe (I11), probe-cgroup, which can neither leave its run/ cgroup nor
 move its launcher into it (init.md, "cgroups"), and probe-limits, whose
@@ -409,7 +411,8 @@ CHECKS = {
              (4, "a sysctl's open failed with neither EROFS nor EACCES"),
              (8, "no network sysctl its owner may write was found"),
              (16, "its effective set is not CAP_NET_ADMIN alone"),
-             (32, "it could not read /proc/sys or /proc/self/status")],
+             (32, "it could not read /proc/sys or /proc/self/status"),
+             (64, "a request to create a qdisc, filter or action was not refused with EOPNOTSUPP (K10)")],
     ENV: [(1, "its environment has a variable its config does not give"),
           (2, "a variable its config gives is missing or has another value"),
           (4, "it holds an fd above 2"),

@@ -49,7 +49,10 @@ must say ok too, and the planted value must be nowhere on the console, records
 included. probe-daemon must exit exactly once before the stop, with code 3,
 leaving a daemon in its run/ group, and its next instance must start and
 stay running: it exits otherwise if it found its run/ holding anything but
-itself as it started (I4). With --shell, for the development
+itself as it started (I4). probe-dump must die by SIGABRT exactly once before
+the stop, and its next instance must start and stay running: it exits
+otherwise if it was not dumpable or its crash left a file beside its note
+(K13). With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
@@ -296,6 +299,13 @@ DAEMON_BITS = [(8, "its run/ held another process when it started"),
                (16, "the first instance could not leave its daemon in its run/"),
                (32, "it could not read its boot id or its cgroup"),
                (64, "it could not write its note")]
+# Aborts once, dumpable; its next instance checks the crash wrote nothing (K13).
+DUMP = "probe-dump"
+SIGABRT = 6
+DUMP_BITS = [(8, "it was not dumpable, so its crash showed nothing"),
+             (16, "its crash left a file beside its note"),
+             (32, "it could not read its boot id, dumpable flag or working directory"),
+             (64, "it could not write its note")]
 # How many orphans probe-orphans leaves PID 1 (images/test/init.toml).
 ORPHAN_COUNT = 1000
 # The probes that check and exit, and a bit of their exit code for each part
@@ -421,7 +431,7 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             ORPHANS: (1906, 1906), SYSCTL: (1907, 1907), ENV: (1908, 1908),
             CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911),
             LINKS: (1912, 1912), SECRET: (1913, 1913),
-            DAEMON: (1914, 1914)}
+            DAEMON: (1914, 1914), DUMP: (1915, 1915)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).
@@ -500,16 +510,18 @@ def services_settled(log: str) -> bool:
     probe-deaf is running and each checking probe has exited: the moment
     the test presses the power button. probe-daemon has settled once its
     next instance runs after its first exit, or once it exits a second
-    time, which the verdict then reports."""
+    time, which the verdict then reports; so has probe-dump."""
     recs = init_records(log)
     crash = [r["state"] for r in service_records(recs, CRASH)]
     deaf = [r["state"] for r in service_records(recs, DEAF)]
     checked = all(any(r["state"] == "exited" for r in service_records(recs, name)) for name in CHECKS)
-    daemon = [r["state"] for r in service_records(recs, DAEMON)]
-    first = daemon.index("exited") if "exited" in daemon else len(daemon)
-    rest = daemon[first + 1:]
-    daemon_done = "running" in rest or "exited" in rest
-    return crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf and checked and daemon_done
+    def once_done(name: str) -> bool:
+        states = [r["state"] for r in service_records(recs, name)]
+        first = states.index("exited") if "exited" in states else len(states)
+        rest = states[first + 1:]
+        return "running" in rest or "exited" in rest
+    return (crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf and checked
+            and once_done(DAEMON) and once_done(DUMP))
 
 
 def dropped_restarts(recs: list[dict]) -> int:
@@ -593,6 +605,7 @@ def services_errors(log: str) -> list[str]:
         errors.append(f"the final record counts {reaped} orphans reaped, not at least {ORPHANS}'s {ORPHAN_COUNT}")
 
     errors += daemon_errors(recs)
+    errors += dump_errors(recs)
     errors += fault_hook_errors(recs)
     if CREDENTIAL_VALUE in log:
         errors.append(f"the credential planted for {SECRET} is on the console")
@@ -626,6 +639,30 @@ def daemon_errors(recs: list[dict]) -> list[str]:
     return errors
 
 
+def dump_errors(recs: list[dict]) -> list[str]:
+    """Why probe-dump's records before the stop do not show one death by
+    SIGABRT and then the next instance running; empty if they do."""
+    before = [r for r in service_records(recs, DUMP) if r.get("machine") != "stopping"]
+    exits = [r for r in before if r["state"] == "exited"]
+    states = ", ".join(r["state"] for r in before) or "none"
+    if not exits:
+        return [f"{DUMP}: never exited before the stop (states: {states})"]
+    errors = []
+    if exits[0].get("signal") != SIGABRT:
+        code = exits[0].get("code")
+        why = [text for bit, text in DUMP_BITS if isinstance(code, int) and code & bit]
+        errors.append(f"{DUMP}: first exit is {exits[0]}, not by SIGABRT"
+                      + (f": {'; '.join(why)}" if why else ""))
+    for r in exits[1:]:
+        code = r.get("code")
+        why = [text for bit, text in DUMP_BITS if isinstance(code, int) and code & bit]
+        errors.append(f"{DUMP}: exited again {r}: {'; '.join(why) or 'not its own exit'}")
+    after = before[before.index(exits[0]) + 1:]
+    if not errors and "running" not in [r["state"] for r in after]:
+        errors.append(f"{DUMP}: its next instance never ran (states: {states})")
+    return errors
+
+
 def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
@@ -641,7 +678,7 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
                 errors.append(f"{step}: no {action!r} record")
             elif r.get("result") != "refused" or r.get("error") != errno:
                 errors.append(f"{step}: {action!r} got {r.get('result')} {r.get('error')}, not refused with {errno}")
-    for name in (CRASH, DEAF, *CHECKS, DAEMON):
+    for name in (CRASH, DEAF, *CHECKS, DAEMON, DUMP):
         got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_FAULT and r.get("service") == name}
         for action in LAUNCHER_ACTIONS:
             r = got.get(action)

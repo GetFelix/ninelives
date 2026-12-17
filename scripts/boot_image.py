@@ -102,6 +102,9 @@ FAILURES = [
     ("mount", re.compile(r"VFS: Unable to mount root fs")),
     # Firmware found nothing to boot and dropped to its shell: it would wait there until the timeout.
     ("firmware", re.compile(r"UEFI Interactive Shell")),
+    # K12: the kernel booted unrandomised. arm64 says "KASLR disabled due to
+    # lack of seed" (or "on command line"); no command line here may say nokaslr.
+    ("kaslr", re.compile(r"\bKASLR disabled\b")),
 ]
 BLOCK = 4096
 # Block 0 of each partition is read on every boot: the erofs superblock is in
@@ -238,6 +241,22 @@ def failures(log: str) -> list[tuple[str, str]]:
                 out.append((kind, l))
                 break
     return out
+
+
+# arm64's kaslr_init says this once the image was placed with a seed
+# (arch/arm64/kernel/kaslr.c). x86_64 prints nothing on success; its K12 half
+# is the offsets of two panicking boots.
+KASLR_ON = re.compile(r"\bKASLR enabled\s*$")
+
+
+def kaslr_errors(log: str, arch: str | None) -> list[str]:
+    """Why an aarch64 boot does not show the kernel's "KASLR enabled" line
+    (K12); empty if it does, or for any other architecture."""
+    if arch != "aarch64":
+        return []
+    if not any(KASLR_ON.search(l) for l in lines(log)):
+        return ["the kernel never said 'KASLR enabled': aarch64 booted without a KASLR seed (K12)"]
+    return []
 
 
 # What kernel_power_off prints before the machine goes off.
@@ -759,6 +778,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
         errors += [f"{kind} on the console: {line}" for kind, line in bad]
         if ready is not None:
             errors += banner_errors(log, arch)
+            errors += kaslr_errors(log, arch)
             errors += drop_errors(log)
             errors += shell_errors(log) if expect == "shell" else powerdown_errors(log)
             errors += launcher_loss_errors(log)
@@ -772,6 +792,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
         errors += [f"{kind} on the console: {line}" for kind, line in bad]
         if ready is not None:
             errors += banner_errors(log, arch)
+            errors += kaslr_errors(log, arch)
             errors += drop_errors(log)
         return errors
     errors = []
@@ -826,6 +847,11 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
         "-drive", f"if=pflash,format=raw,unit=1,file={vars_}",
         "-drive", f"file={image},if=none,id=disk0,format=raw" + (",snapshot=on" if snapshot else ""),
         "-device", "virtio-blk-pci,drive=disk0",
+        # Entropy, as kernel.md's qemu table has it: the kernel's pool is
+        # seeded from virtio-rng, and AAVMF's EFI_RNG_PROTOCOL, which hands
+        # aarch64's KASLR its seed, is served by this device (K12). The
+        # default backend is qemu's own getrandom.
+        "-device", "virtio-rng-pci",
         *video,
         *control,
     ]

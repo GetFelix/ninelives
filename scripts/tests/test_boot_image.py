@@ -179,6 +179,13 @@ class Setup(unittest.TestCase):
         self.assertEqual(kvm[kvm.index("-cpu") + 1], "host")
         self.assertFalse(any("snapshot" in c for c in kvm))
 
+    def test_both_machines_get_a_virtio_rng(self):
+        # The entropy kernel.md's qemu table relies on, and aarch64's KASLR seed (K12).
+        p = pathlib.Path
+        for arch in bi.MACHINES:
+            cmd = bi.qemu_command("qemu", "tcg", p("i.raw"), p("c"), p("v"), p("l"), snapshot=True, arch=arch)
+            self.assertEqual(cmd[cmd.index("virtio-rng-pci") - 1], "-device", arch)
+
     def test_x86_64_is_a_q35_machine(self):
         p = pathlib.Path
         cmd = bi.qemu_command("qemu", "kvm", p("i.raw"), p("c"), p("v"), p("l"), snapshot=False)
@@ -191,6 +198,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(tcg[tcg.index("-cpu") + 1], "max,pauth-impdef=on")
         self.assertIn("if=pflash,format=raw,unit=1,file=vars.fd", tcg)
         self.assertIn("virtio-blk-pci,drive=disk0", tcg)
+        self.assertIn("virtio-rng-pci", tcg)
         kvm = bi.qemu_command("qemu", "kvm", p("i.raw"), p("c"), p("v"), p("l"), snapshot=False, arch="aarch64")
         self.assertEqual(kvm[kvm.index("-machine") + 1], "virt,accel=kvm")
         self.assertEqual(kvm[kvm.index("-cpu") + 1], "host")
@@ -952,6 +960,46 @@ class Banner(unittest.TestCase):
         for bad in ("ninelives production 4fdc0fde32d3 linux 6.18.64 x86_64", "ninelives  production  linux 6.18.64  x86_64",
                     "\x1b[1mninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64"):
             self.assertIsNone(bi.BANNER.match(bad), bad)
+
+
+class Kaslr(unittest.TestCase):
+    """K12, the console half: aarch64 must say it randomised, and no boot may say it did not."""
+    LOG = "\n".join([HEALTHY, DROP, READY])
+    # An aarch64 boot: its banner, and a command line without the two x86-only words (no PTI, no perf events).
+    ARM = (LOG.replace(BANNER, BANNER.replace("x86_64", "aarch64"))
+           .replace(" pti=on", "").replace(" sysctl.kernel.perf_event_paranoid=2", ""))
+
+    def test_an_aarch64_boot_that_says_kaslr_enabled_passes(self):
+        log = self.ARM.replace(READY, "KASLR enabled\n" + READY)
+        self.assertEqual(bi.kaslr_errors(log, "aarch64"), [])
+        self.assertEqual(bi.verdict(log, "ready", "aarch64"), [])
+
+    def test_an_aarch64_boot_without_the_line_fails(self):
+        errors = bi.verdict(self.ARM, "ready", "aarch64")
+        self.assertTrue(any("KASLR enabled" in e for e in errors), errors)
+
+    def test_x86_64_has_no_line_to_require(self):
+        self.assertEqual(bi.kaslr_errors(self.LOG, "x86_64"), [])
+        self.assertEqual(bi.kaslr_errors(self.LOG, None), [])
+        self.assertEqual(bi.verdict(self.LOG, "ready", "x86_64"), [])
+
+    def test_kaslr_disabled_on_the_console_fails_any_boot(self):
+        for line in ("KASLR disabled due to lack of seed", "KASLR disabled on command line"):
+            for arch, log in (("x86_64", self.LOG), ("aarch64", self.ARM.replace(READY, "KASLR enabled\n" + READY))):
+                bad = log.replace(READY, line + "\n" + READY)
+                errors = bi.verdict(bad, "ready", arch)
+                self.assertTrue(any(e.startswith("kaslr on the console") for e in errors), (arch, line, errors))
+            self.assertIn(("kaslr", line), bi.failures(line))
+
+    def test_the_power_off_and_services_verdicts_check_it_too(self):
+        arm = (POWERDOWN.replace(BANNER, BANNER.replace("x86_64", "aarch64"))
+               .replace(" pti=on", "").replace(" sysctl.kernel.perf_event_paranoid=2", ""))
+        self.assertTrue(any("KASLR enabled" in e for e in bi.verdict(arm, "powerdown", "aarch64")))
+        self.assertFalse(any("KASLR" in e for e in bi.verdict(arm.replace(READY, "KASLR enabled\n" + READY), "powerdown", "aarch64")))
+
+    def test_the_command_line_echo_is_not_a_failure(self):
+        # The kernel echoes its command line; none may say nokaslr (check 5), and this one does not.
+        self.assertEqual([k for k, _ in bi.failures(CMDLINE) if k == "kaslr"], [])
 
 
 class Screen(unittest.TestCase):

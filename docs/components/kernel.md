@@ -721,6 +721,18 @@ Each is checked by a test in the [Test plan](#test-plan).
 - **K7.** No process can ptrace, `process_vm_readv` or open
   `/proc/<pid>/mem` of another; `kernel.yama.ptrace_scope` reads 3. A write
   through `/proc/self/mem` to a read-only page of its own code fails.
+  *Built (qemu):* the test image's `probe-trace` forks a sibling that calls
+  `PTRACE_TRACEME` and one it tries to look into, both with its uid, its
+  Landlock domain and the seccomp program that allows every call. It needs
+  `EPERM` from `PTRACE_TRACEME` and `PTRACE_SEIZE`, `ENOSYS` or `EPERM` from
+  `process_vm_readv` (`CROSS_MEMORY_ATTACH` is off), and the open of the
+  sibling's `/proc/<pid>/mem` refused, and the same against PID 1. The
+  inspector already checks that `ptrace_scope` reads 3. Decided: the
+  `/proc/self/mem` write is refused by Landlock before the kernel sees it,
+  since `init check` refuses a write rule on `/proc`, so from a service it
+  shows the open refused, not `PROC_MEM_NO_FORCE`; that option's half rests
+  on K4. The probe writes back the byte it read, so if the write ever went
+  through it changes nothing.
 - **K8.** The set of active LSMs in `/sys/kernel/security/lsm` is exactly
   {capability, landlock, lockdown, yama}, compared as a set since the order
   changes no outcome, and Landlock reports ABI 6 or later.
@@ -862,7 +874,7 @@ securityfs; it comes with that test.
 | `/proc/config.gz` against the resolved config | qemu | K4 |
 | `/proc/cmdline` against `policy.toml` | qemu. *Built:* every qemu boot that reaches ready runs check 5 on the command line the kernel echoes (`Kernel command line:`, the same string as `/proc/cmdline`), against `policy.toml` for the architecture booted, so a word firmware or a boot loader added or dropped fails it. That it equals the image's line byte for byte stays the image design's check | K5 |
 | Read every `policy.toml` sysctl; write each from the inspector and from a test service holding `CAP_NET_ADMIN` | qemu | K6 |
-| `ptrace(PTRACE_ATTACH)`, `process_vm_readv` and a `/proc/<pid>/mem` write between two test processes of the same uid, and against PID 1; a `/proc/self/mem` write to the caller's own text | qemu | K7 |
+| `ptrace(PTRACE_ATTACH)`, `process_vm_readv` and a `/proc/<pid>/mem` write between two test processes of the same uid, and against PID 1; a `/proc/self/mem` write to the caller's own text | qemu. *Built:* `probe-trace`; it opens the other process's `/proc/<pid>/mem` for reading, which the kernel checks as an attach just as it does a write | K7 |
 | Read the LSMs that run and compare as a set; query the Landlock ABI | qemu. *Built:* the inspector (`nl-inspect`) reads them with `lsm_list_modules`, compares them as a set with capability, landlock, lockdown and yama, and needs Landlock ABI 6 or later; either failing sets its kernel bit (16) | K8 |
 | From each service's real profile, open `NETLINK_NETFILTER`; hash `nft list ruleset` (test image) after loading and at the end of the run | qemu | K9 |
 | From a test service with `CAP_NET_ADMIN`, send `RTM_NEWQDISC`, `RTM_NEWTFILTER`, `RTM_NEWACTION` | qemu | K10 |

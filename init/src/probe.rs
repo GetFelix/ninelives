@@ -29,6 +29,7 @@ mod links;
 mod nosys;
 mod process;
 mod secret;
+mod trace;
 
 /// What the probe was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +153,13 @@ pub(crate) enum Probe {
     /// otherwise with a bit for each part that does not
     /// ([`nosys::NOSYS_CALL`] to [`nosys::NOSYS_UNREADABLE`]).
     Nosys,
+    /// Try to look into a sibling of the same uid and into PID 1, and to
+    /// write its own code through `/proc/self/mem` (kernel.md, K7): every
+    /// `ptrace` attach, `process_vm_readv`, `/proc/<pid>/mem` open and the
+    /// write must be refused. Exits 0 when all are, otherwise with a bit for
+    /// each part that is not ([`trace::TRACE_ATTACH`] to
+    /// [`trace::TRACE_SETUP`]).
+    Trace,
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -248,7 +256,7 @@ pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
-     init probe dump | init probe nosys";
+     init probe dump | init probe nosys | init probe trace";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -283,6 +291,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what] if what == "daemon" => Some(Probe::Daemon),
         [what] if what == "dump" => Some(Probe::Dump),
         [what] if what == "nosys" => Some(Probe::Nosys),
+        [what] if what == "trace" => Some(Probe::Trace),
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, other] if what == "escalate" => other
             .to_str()
@@ -509,6 +518,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Daemon => daemon::run(),
         Probe::Dump => dump::run(),
         Probe::Nosys => nosys::run(),
+        Probe::Trace => trace::run(),
     }
 }
 

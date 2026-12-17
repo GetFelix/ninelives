@@ -390,8 +390,8 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 # starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs;
 # probe-fs, probe-creds, nl-inspect, probe-orphans, probe-sysctl, probe-env,
 # probe-cgroup, probe-limits, probe-escalate, probe-links, probe-secret and
-# probe-nosys run their checks and exit 0; probe-daemon exits 3 once, leaving a daemon, and
-# its next instance runs; probe-dump dies by SIGABRT once and its next
+# probe-nosys and probe-trace run their checks and exit 0; probe-daemon exits 3 once,
+# leaving a daemon, and its next instance runs; probe-dump dies by SIGABRT once and its next
 # instance runs.
 SERVICES_BEFORE = [
     svc("probe-crash", "starting", 3000), svc("probe-deaf", "starting", 3000),
@@ -418,6 +418,8 @@ SERVICES_BEFORE = [
     svc("probe-secret", "exited", 3040, code=0),
     svc("probe-nosys", "starting", 3000), svc("probe-nosys", "running", 3010),
     svc("probe-nosys", "exited", 3020, code=0),
+    svc("probe-trace", "starting", 3000), svc("probe-trace", "running", 3010),
+    svc("probe-trace", "exited", 3070, code=0),
     svc("probe-daemon", "starting", 3000), svc("probe-daemon", "running", 3010),
     svc("probe-daemon", "exited", 3030, code=3), svc("probe-daemon", "backoff", 3040, delay_ms=1000),
     svc("probe-daemon", "starting", 4040), svc("probe-daemon", "running", 4050),
@@ -449,7 +451,8 @@ LAUNCHER_FAULT = [
     rec("booting", service=name, step="fault hook: launcher", action=action, result="refused", error="EPERM")
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
-                 "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys")
+                 "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
+                 "probe-trace")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
 # Each test service's launcher's drop read-back (S24).
@@ -462,14 +465,16 @@ LAUNCHER_DROPS = [
                                    ("probe-cgroup", (1909, 1909), 0), ("probe-limits", (1910, 1910), 0),
                                    ("probe-escalate", (1911, 1911), 0), ("probe-links", (1912, 1912), 0),
                                    ("probe-secret", (1913, 1913), 0), ("probe-daemon", (1914, 1914), 0),
-                                   ("probe-dump", (1915, 1915), 0), ("probe-nosys", (1916, 1916), 0))
+                                   ("probe-dump", (1915, 1915), 0), ("probe-nosys", (1916, 1916), 0),
+                                   ("probe-trace", (1917, 1917), 0))
 ]
 # Each test service's launcher's fds (I20).
 LAUNCHER_FDS = [
     rec("booting", service=name, step="launcher fds", action=action, result="ok", **extra)
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
-                 "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys")
+                 "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
+                 "probe-trace")
     for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
 ]
 # The bad starts, each refused by its throwaway launcher.
@@ -726,7 +731,7 @@ class ServicesVerdicts(unittest.TestCase):
     def test_a_missing_launcher_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")
         self.assertNotEqual(log, SERVICES)
-        self.assertTrue(any("probe-nosys's launcher: no 'sched_setaffinity pid 1' record" in e
+        self.assertTrue(any("probe-trace's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
 
     def test_a_launcher_with_a_capability_left_fails(self):
@@ -775,7 +780,7 @@ class ServicesVerdicts(unittest.TestCase):
 
     def test_a_missing_launcher_fds_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FDS[-1] + "\n", "")
-        self.assertIn("probe-nosys's launcher: no launcher fds 'stdout and stderr' record",
+        self.assertIn("probe-trace's launcher: no launcher fds 'stdout and stderr' record",
                       bi.verdict(log, "services"))
 
     def test_the_launcher_ids_are_the_test_images(self):

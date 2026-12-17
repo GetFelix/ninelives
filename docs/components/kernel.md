@@ -717,7 +717,21 @@ Each is checked by a test in the [Test plan](#test-plan).
   equals the image's line byte for byte is the image design's check.
 - **K6.** Every sysctl in `policy.toml` reads back its value, and after boot
   every write to any file under `/proc/sys` fails with `EROFS`, from every
-  process including those holding `CAP_NET_ADMIN`.
+  process including those holding `CAP_NET_ADMIN`. *Built (qemu):* the test
+  image holds `policy.toml`'s sysctls for its architecture, one
+  `name = value` line each, at `/usr/lib/ninelives/test/sysctl.conf`, and
+  the inspector (`nl-inspect`) reads each back from `/proc/sys`; a value
+  that differs, a file missing or a list it cannot parse sets its kernel bit
+  (16). A file only root may read (`net.core.bpf_jit_harden` is 0600) may
+  refuse it; for those the boot test fails on any console line in which the
+  kernel says it could not set a command-line sysctl, and K5 needs the word
+  on the command line. The writes are I19's check: `probe-sysctl`, holding `CAP_NET_ADMIN`,
+  opens every file under `/proc/sys` for writing and needs `EROFS` or
+  `EACCES` from each (init.md, "Test plan"). Decided: the image carries the
+  list rather than the inspector printing values for the host to compare,
+  since a service's output never reaches the console, and the inspector
+  accepts only dotted lowercase names and numbers, so the file cannot point
+  it outside `/proc/sys`.
 - **K7.** No process can ptrace, `process_vm_readv` or open
   `/proc/<pid>/mem` of another; `kernel.yama.ptrace_scope` reads 3. A write
   through `/proc/self/mem` to a read-only page of its own code fails.
@@ -861,7 +875,7 @@ securityfs; it comes with that test.
 | Each call in K3 from the permissive test service; list `/proc/self/ns` and `/dev` | qemu. *Built:* `probe-nosys` again, with K3's calls for the architecture it runs on. It looks up `net`, `ipc`, `uts`, `time` and `user` under `/proc/self/ns`, and `/dev/userfaultfd`, and needs each to be absent. Every call gets integers and null pointers only, so a kernel that had one would fail it or do nothing harmful, and the probe reports it | K3 |
 | `/proc/config.gz` against the resolved config | qemu | K4 |
 | `/proc/cmdline` against `policy.toml` | qemu. *Built:* every qemu boot that reaches ready runs check 5 on the command line the kernel echoes (`Kernel command line:`, the same string as `/proc/cmdline`), against `policy.toml` for the architecture booted, so a word firmware or a boot loader added or dropped fails it. That it equals the image's line byte for byte stays the image design's check | K5 |
-| Read every `policy.toml` sysctl; write each from the inspector and from a test service holding `CAP_NET_ADMIN` | qemu | K6 |
+| Read every `policy.toml` sysctl; write each from the inspector and from a test service holding `CAP_NET_ADMIN` | qemu. *Built:* the inspector reads each back against the list the test image holds, and every boot fails on the kernel saying it could not set a command-line sysctl; `probe-sysctl` opens every file under `/proc/sys` for writing (I19) | K6 |
 | `ptrace(PTRACE_ATTACH)`, `process_vm_readv` and a `/proc/<pid>/mem` write between two test processes of the same uid, and against PID 1; a `/proc/self/mem` write to the caller's own text | qemu | K7 |
 | Read the LSMs that run and compare as a set; query the Landlock ABI | qemu. *Built:* the inspector (`nl-inspect`) reads them with `lsm_list_modules`, compares them as a set with capability, landlock, lockdown and yama, and needs Landlock ABI 6 or later; either failing sets its kernel bit (16) | K8 |
 | From each service's real profile, open `NETLINK_NETFILTER`; hash `nft list ruleset` (test image) after loading and at the end of the run | qemu | K9 |

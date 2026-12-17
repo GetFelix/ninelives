@@ -191,5 +191,70 @@ pub(crate) fn config_problem(gz: &[u8], reviewed: &[u8]) -> Option<String> {
     })
 }
 
+/// Where the test image keeps `kernel/policy.toml`'s sysctls for its
+/// architecture, one `name = value` line each (K6); `image_common.py`
+/// writes it there, and a unit test keeps the two paths equal.
+pub(crate) const REVIEWED_SYSCTLS: &str = "/usr/lib/ninelives/test/sysctl.conf";
+
+/// The sysctls a `name = value` file lists, each with the `/proc/sys` path
+/// its dotted name stands for. A name must be dotted lowercase words and a
+/// value a number, as `image_common.py` writes them, so no line can name a
+/// path outside `/proc/sys`; an empty list is refused too, since the policy
+/// always sets some.
+pub(crate) fn sysctl_list(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some((name, value)) = line.split_once(" = ") else {
+            return Err(format!("{line:?} is not name = value"));
+        };
+        let word = |w: &str| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        };
+        if !name.contains('.') || !name.split('.').all(word) {
+            return Err(format!("{name:?} is not a dotted sysctl name"));
+        }
+        if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("{name}'s value {value:?} is not a number"));
+        }
+        out.push((
+            format!("/proc/sys/{}", name.replace('.', "/")),
+            value.to_owned(),
+        ));
+    }
+    if out.is_empty() {
+        return Err(format!("{REVIEWED_SYSCTLS} lists no sysctl"));
+    }
+    Ok(out)
+}
+
+/// Whether a `/proc/sys` file's owner and mode keep it from every reader
+/// but root: owned by uid 0, with no read bit for its group or others.
+/// `net.core.bpf_jit_harden` is such a file (0600).
+pub(crate) fn root_only(uid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o044 == 0
+}
+
+/// What is wrong with one sysctl as read back from `path` (K6); `None` if
+/// it holds `want`, whatever whitespace the kernel puts around it, or if
+/// the read was refused and the file is [`root_only`]. No service can read
+/// such a file, so the check for it is the console's: the kernel prints an
+/// error for a command-line sysctl it could not set, which fails the boot
+/// test, and K5 needs the word on the command line.
+pub(crate) fn sysctl_value_problem(
+    path: &str,
+    want: &str,
+    read: Result<&str, std::io::ErrorKind>,
+    root_only: bool,
+) -> Option<String> {
+    match read {
+        Ok(got) if got.trim() == want => None,
+        Err(std::io::ErrorKind::PermissionDenied) if root_only => None,
+        Ok(got) => Some(format!("{path} reads {:?}, not {want}", got.trim())),
+        Err(e) => Some(format!("{path}: {e}, not {want}")),
+    }
+}
+
 #[cfg(test)]
 mod tests;

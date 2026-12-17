@@ -18,6 +18,7 @@ import tomllib
 import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import check_kernel_config  # noqa: E402  (policy.toml's sysctls)
 import fetch_kernel  # noqa: E402  (key and gpgv status helpers)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -53,6 +54,11 @@ TEST_SECCOMP = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 # equal.
 TEST_KERNEL_CONFIG = "/usr/lib/ninelives/test/kernel.config"
 RESOLVED = ROOT / "kernel" / "resolved"
+# The sysctls kernel/policy.toml sets for the architecture, one
+# "name = value" line each, where the test image's inspector reads each back
+# from /proc/sys (kernel.md, K6); init/src/probe/kernel.rs names the same path.
+TEST_SYSCTLS = "/usr/lib/ninelives/test/sysctl.conf"
+POLICY = ROOT / "kernel" / "policy.toml"
 # The development shell's program: allow-all too. The shell is a person at
 # the serial console of a machine that is never published; its user, group,
 # Landlock and the no-root rule are what hold it.
@@ -110,12 +116,25 @@ def variant_users(variant: str, images: pathlib.Path = IMAGES) -> dict:
 def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path = RESOLVED) -> dict[str, bytes]:
     """The files a variant adds to the root beyond the init's config and the
     users, by path, for arch (the build's if None). The test image's are its
-    probes' seccomp program and the reviewed kernel config for arch."""
+    probes' seccomp program, and the reviewed kernel config and policy.toml's
+    sysctls for arch."""
     check_variant(variant)
     if variant == "test":
-        config = resolved / f"qemu-{arch or target_arch()}.config"
-        return {TEST_SECCOMP: ALLOW_ALL, TEST_KERNEL_CONFIG: config.read_bytes()}
+        arch = arch or target_arch()
+        config = resolved / f"qemu-{arch}.config"
+        return {TEST_SECCOMP: ALLOW_ALL, TEST_KERNEL_CONFIG: config.read_bytes(),
+                TEST_SYSCTLS: policy_sysctls(arch)}
     return {"development": {DEV_SECCOMP: ALLOW_ALL}}.get(variant, {})
+
+
+def policy_sysctls(arch: str, policy: pathlib.Path = POLICY) -> bytes:
+    """kernel/policy.toml's sysctls for arch, common and the architecture's
+    own, as "name = value" lines in name order."""
+    sysctl = check_kernel_config.load_policy(policy, arch).sysctl
+    for name, value in sysctl.items():
+        if not re.fullmatch(r"[a-z0-9_]+(\.[a-z0-9_]+)+", name) or not re.fullmatch(r"[0-9]+", value):
+            raise ValueError(f"{policy}: sysctl {name!r} = {value!r} is not a dotted name and a number")
+    return "".join(f"{k} = {v}\n" for k, v in sorted(sysctl.items())).encode()
 
 
 def _variant_list(variant: str, name: str, table: str, images: pathlib.Path, target: dict | None) -> list[dict]:

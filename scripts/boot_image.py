@@ -111,6 +111,10 @@ FAILURES = [
     # K12: the kernel booted unrandomised. arm64 says "KASLR disabled due to
     # lack of seed" (or "on command line"); no command line here may say nokaslr.
     ("kaslr", re.compile(r"\bKASLR disabled\b")),
+    # K6: the kernel could not set a sysctl from the command line
+    # (fs/proc/proc_sysctl.c, process_sysctl_arg). No service can read the
+    # sysctls only root may read, so this is their check.
+    ("sysctl", re.compile(r"to set sysctl parameter '")),
 ]
 BLOCK = 4096
 # Block 0 of each partition is read on every boot: the erofs superblock is in
@@ -394,6 +398,7 @@ CHECKS = {
               (4, "a launcher's oom_score_adj is not -1000"),
               (8, "/proc/sys is not mounted read-only"),
               (16, "a kernel setting is not the kernel design's: /proc/config.gz not the reviewed config, "
+                   "a policy.toml sysctl not reading back its value, "
                    "ptrace_scope not 3, the LSMs not exactly capability, landlock, lockdown and yama, Landlock below "
                    "ABI 6, or core_pattern exists"),
               (32, "no child of PID 1 was visible to it"),

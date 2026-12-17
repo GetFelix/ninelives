@@ -113,6 +113,9 @@ class Verdicts(unittest.TestCase):
             ("oops", "[ 1.0] BUG: unable to handle page fault"),
             ("firmware", "UEFI Interactive Shell v2.2"),
             ("mount", "[ 1.0] VFS: Unable to mount root fs on /dev/dm-0"),
+            ("sysctl", "[ 0.5] Failed to set sysctl parameter 'fs.protected_regular=2': parameter not found"),
+            ("sysctl", "[ 0.5] Error -EPERM writing to proc file to set sysctl parameter 'kernel.x=1'"),
+            ("sysctl", "[ 0.5] Wrote only 0 bytes of 1 writing to proc file sys/kernel/x to set sysctl parameter 'kernel.x=1"),
         ]:
             self.assertEqual(bi.failures(line)[0][0], kind, line)
 

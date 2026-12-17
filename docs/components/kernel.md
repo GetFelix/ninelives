@@ -717,7 +717,21 @@ Each is checked by a test in the [Test plan](#test-plan).
   equals the image's line byte for byte is the image design's check.
 - **K6.** Every sysctl in `policy.toml` reads back its value, and after boot
   every write to any file under `/proc/sys` fails with `EROFS`, from every
-  process including those holding `CAP_NET_ADMIN`.
+  process including those holding `CAP_NET_ADMIN`. *Built (qemu):* the test
+  image holds `policy.toml`'s sysctls for its architecture, one
+  `name = value` line each, at `/usr/lib/ninelives/test/sysctl.conf`, and
+  the inspector (`nl-inspect`) reads each back from `/proc/sys`; a value
+  that differs, a file missing or a list it cannot parse sets its kernel bit
+  (16). A file only root may read (`net.core.bpf_jit_harden` is 0600) may
+  refuse it; for those the boot test fails on any console line in which the
+  kernel says it could not set a command-line sysctl, and K5 needs the word
+  on the command line. The writes are I19's check: `probe-sysctl`, holding `CAP_NET_ADMIN`,
+  opens every file under `/proc/sys` for writing and needs `EROFS` or
+  `EACCES` from each (init.md, "Test plan"). Decided: the image carries the
+  list rather than the inspector printing values for the host to compare,
+  since a service's output never reaches the console, and the inspector
+  accepts only dotted lowercase names and numbers, so the file cannot point
+  it outside `/proc/sys`.
 - **K7.** No process can ptrace, `process_vm_readv` or open
   `/proc/<pid>/mem` of another; `kernel.yama.ptrace_scope` reads 3. A write
   through `/proc/self/mem` to a read-only page of its own code fails.

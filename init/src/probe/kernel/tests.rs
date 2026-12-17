@@ -1,7 +1,8 @@
 use super::{
     LSM_ID_CAPABILITY, LSM_ID_LANDLOCK, LSM_ID_LOCKDOWN, LSM_ID_YAMA, LSMS, MIN_LANDLOCK_ABI,
-    REVIEWED_CONFIG, config_problem, core_pattern_problem, crc32, gzip_trailer, landlock_problem,
-    lsm_name, lsm_problem, vulnerability_report,
+    REVIEWED_CONFIG, REVIEWED_SYSCTLS, config_problem, core_pattern_problem, crc32, gzip_trailer,
+    landlock_problem, lsm_name, lsm_problem, root_only, sysctl_list, sysctl_value_problem,
+    vulnerability_report,
 };
 
 #[test]
@@ -157,4 +158,69 @@ fn what_is_not_gzip_fails() {
     let mut not = GZ;
     not[0] = 0;
     assert!(config_problem(&not, b"CONFIG_A=y\n").is_some_and(|p| p.contains("header")));
+}
+
+#[test]
+fn a_sysctl_list_gives_each_path_under_proc_sys() {
+    let list = sysctl_list("fs.suid_dumpable = 0\nkernel.yama.ptrace_scope = 3\n").unwrap();
+    assert_eq!(
+        list,
+        vec![
+            ("/proc/sys/fs/suid_dumpable".to_owned(), "0".to_owned()),
+            (
+                "/proc/sys/kernel/yama/ptrace_scope".to_owned(),
+                "3".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_sysctl_list_refuses_what_could_leave_proc_sys() {
+    for bad in [
+        "",
+        "kernel.x=1",
+        "kernel..x = 1",
+        "kernel.x. = 1",
+        "x = 1",
+        "kernel/x.y = 1",
+        "kernel.X = 1",
+        "../etc.x = 1",
+        "kernel.x = ",
+        "kernel.x = 1 2",
+        "kernel.x = -1",
+    ] {
+        assert!(sysctl_list(bad).is_err(), "{bad:?}");
+    }
+    assert!(sysctl_list("kernel.x = 1\n\n").is_err());
+    assert!(sysctl_list("").unwrap_err().contains(REVIEWED_SYSCTLS));
+}
+
+#[test]
+fn a_sysctl_reads_back_its_value_or_says_what_it_holds() {
+    let p = "/proc/sys/fs/suid_dumpable";
+    assert_eq!(sysctl_value_problem(p, "0", Ok("0\n"), false), None);
+    assert_eq!(sysctl_value_problem(p, "0", Ok("\t0 "), false), None);
+    let wrong = sysctl_value_problem(p, "0", Ok("2\n"), false).unwrap();
+    assert!(
+        wrong.contains(p) && wrong.contains("\"2\"") && wrong.ends_with("not 0"),
+        "{wrong}"
+    );
+    // A wrong value fails even in a file only root could have read.
+    assert!(sysctl_value_problem(p, "0", Ok("2\n"), true).is_some());
+    let gone = sysctl_value_problem(p, "0", Err(std::io::ErrorKind::NotFound), true).unwrap();
+    assert!(gone.contains(p) && gone.contains("not 0"), "{gone}");
+}
+
+#[test]
+fn a_refused_read_passes_only_for_a_file_root_alone_may_read() {
+    let p = "/proc/sys/fs/protected_regular";
+    let denied = Err(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(sysctl_value_problem(p, "2", denied, true), None);
+    assert!(sysctl_value_problem(p, "2", denied, false).is_some());
+    assert!(root_only(0, 0o100_600));
+    assert!(!root_only(0, 0o100_644));
+    assert!(!root_only(0, 0o100_640));
+    assert!(!root_only(0, 0o100_604));
+    assert!(!root_only(1905, 0o100_600));
 }

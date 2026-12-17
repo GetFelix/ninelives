@@ -152,7 +152,52 @@ def lines(log: str) -> list[str]:
     # A record the init writes while the development shell's prompt waits
     # on the console starts after the prompt, not on a line of its own.
     log = log.replace(SHELL_PROMPT + "ninelives-init {", SHELL_PROMPT + "\nninelives-init {")
-    return [l.rstrip("\r") for l in log.split("\n")]
+    return unsplice([l.rstrip("\r") for l in log.split("\n")])
+
+
+def parses(record: str) -> bool:
+    try:
+        return isinstance(json.loads(record[len("ninelives-init "):]), dict)
+    except ValueError:
+        return False
+
+
+# Kernel messages that a test service's refused call makes the kernel print
+# while the init is writing a record, so they can land inside it: lockdown's
+# refusal (security/lockdown/lockdown.c), Yama's (security/yama/yama_lsm.c)
+# and the pids controller's (kernel/cgroup/pids.c). Each matches a whole
+# message, with or without a printk timestamp.
+SPLICED = re.compile(r"(\[\s*\d+\.\d+\] )?(?:"
+                     r"Lockdown: .+ is restricted; see man kernel_lockdown\.7"
+                     r'|ptrace \w+ of ".*"\[\d+\] was attempted by ".*"\[\d+\]'
+                     r"|cgroup: fork rejected by pids controller in \S+)")
+
+
+def unsplice(raw: list[str]) -> list[str]:
+    """The console's lines with each kernel message that landed inside an
+    init record moved out of it. The kernel prints to the console while the
+    init writes a record, so one of the SPLICED messages can start in the
+    middle of a record and end the line there, leaving the rest of the
+    record on the next line. Such a line is joined to the next where cutting
+    out a whole SPLICED message leaves a record that parses, and the
+    message becomes a line of its own after the record. Only known messages
+    are cut, so a record is never rebuilt around text that was part of it;
+    anything else stays as it was and the record is lost, as before."""
+    out = []
+    i = 0
+    while i < len(raw):
+        line = raw[i]
+        nxt = raw[i + 1] if i + 1 < len(raw) else None
+        if line.startswith("ninelives-init {") and nxt is not None and not parses(line):
+            cut = next((c for c in range(len("ninelives-init {"), len(line))
+                        if SPLICED.fullmatch(line[c:]) and parses(line[:c] + nxt)), None)
+            if cut is not None:
+                out += [line[:cut] + nxt, line[cut:]]
+                i += 2
+                continue
+        out.append(line)
+        i += 1
+    return out
 
 
 def ready_line(log: str) -> str | None:

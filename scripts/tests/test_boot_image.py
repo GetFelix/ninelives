@@ -853,6 +853,16 @@ class PowerdownVerdicts(unittest.TestCase):
     def test_stopping_records_fail_a_plain_boot_but_not_this_one(self):
         self.assertTrue(any("init state" in e for e in bi.verdict(POWERDOWN, "ready")))
 
+    def test_a_launcher_lost_during_the_stop_fails(self):
+        # Without an error field, a stopping record passes the console check:
+        # this one must fail on its own (I23).
+        for lost in (rec("stopping", service="nl-shell", state="stopped", result="launcher lost"),
+                     rec("stopping", service="nl-shell", step="launcher lost")):
+            log = POWERDOWN.replace(PRESSED, PRESSED + "\n" + lost)
+            errors = bi.verdict(log, "powerdown")
+            self.assertEqual(len([e for e in errors if "a launcher was lost" in e]), 1, errors)
+            self.assertTrue(any("a launcher was lost" in e for e in bi.verdict(SHELL_LOG.replace(ASKED, ASKED + "\n" + lost), "shell")))
+
     def test_an_emergency_after_up_still_fails(self):
         log = POWERDOWN.replace(PRESSED, rec("emergency", step="mount /tmp", error=5) + "\n" + PRESSED)
         self.assertTrue(any("init state" in e for e in bi.verdict(log, "powerdown")))

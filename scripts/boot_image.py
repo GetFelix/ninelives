@@ -290,6 +290,35 @@ def kaslr_errors(log: str, arch: str | None) -> list[str]:
     return []
 
 
+# K1: the lockdown LSM says this once at boot when the kernel config sets
+# its level (security/lockdown/lockdown.c), and again for each later raise
+# from the command line or securityfs. It names where the level came from,
+# not the level: the level is in /proc/config.gz, which the inspector
+# compares with the reviewed config (K4), and the test image's inspector
+# asks lockdown for a confidentiality reason (PERF_REFUSED).
+LOCKED_DOWN = re.compile(r"\bKernel is locked down from (.*?); see man kernel_lockdown\.7")
+# What lockdown prints, rate-limited, when it refuses PERF_SAMPLE_REGS_INTR,
+# a confidentiality reason. On x86_64 the inspector asks for it, and this
+# line is what says that the EPERM it got was lockdown's (init/src/probe/kernel.rs).
+PERF_REFUSED = re.compile(r"\bLockdown: \S+: unsafe use of perf is restricted\b")
+
+
+def lockdown_errors(log: str, arch: str | None = None, services: bool = False) -> list[str]:
+    """Why the console does not show the kernel locked down once, from its
+    configuration, and for a test-image boot on x86_64 (services) lockdown
+    refusing the inspector's perf call (K1); empty if it does. aarch64 has
+    no perf events, so there the inspector checks for ENOSYS alone."""
+    found = [m.group(1) for l in lines(log) if (m := LOCKED_DOWN.search(l))]
+    errors = []
+    if not found:
+        errors.append("the kernel never said it is locked down (K1)")
+    elif found != ["Kernel configuration"]:
+        errors.append(f"the kernel was locked down from {', '.join(found)}, not once from its configuration (K1)")
+    if services and arch == "x86_64" and not any(PERF_REFUSED.search(l) for l in lines(log)):
+        errors.append("lockdown never refused the inspector's perf_event_open for kernel registers (K1)")
+    return errors
+
+
 # What kernel_power_off prints before the machine goes off.
 POWER_DOWN = re.compile(r"\breboot: Power down$")
 
@@ -815,6 +844,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
         if ready is not None:
             errors += banner_errors(log, arch)
             errors += kaslr_errors(log, arch)
+            errors += lockdown_errors(log, arch, expect == "services")
             errors += drop_errors(log)
             errors += shell_errors(log) if expect == "shell" else powerdown_errors(log)
             errors += launcher_loss_errors(log)
@@ -830,6 +860,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
         if ready is not None:
             errors += banner_errors(log, arch)
             errors += kaslr_errors(log, arch)
+            errors += lockdown_errors(log, arch)
             errors += drop_errors(log)
             errors += cmdline_errors(log, arch)
         return errors

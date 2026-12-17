@@ -1,7 +1,8 @@
 use super::{
-    LSM_ID_CAPABILITY, LSM_ID_LANDLOCK, LSM_ID_LOCKDOWN, LSM_ID_YAMA, LSMS, MIN_LANDLOCK_ABI,
-    REVIEWED_CONFIG, config_problem, core_pattern_problem, crc32, gzip_trailer, landlock_problem,
-    lsm_name, lsm_problem, vulnerability_report,
+    LOCKDOWN_ABSENT, LSM_ID_CAPABILITY, LSM_ID_LANDLOCK, LSM_ID_LOCKDOWN, LSM_ID_YAMA, LSMS,
+    MIN_LANDLOCK_ABI, REVIEWED_CONFIG, absent_problem, config_problem, core_pattern_problem, crc32,
+    gzip_trailer, landlock_problem, lockdown_perf_problem, lsm_name, lsm_problem, perf_attr,
+    vulnerability_report,
 };
 
 #[test]
@@ -157,4 +158,61 @@ fn what_is_not_gzip_fails() {
     let mut not = GZ;
     not[0] = 0;
     assert!(config_problem(&not, b"CONFIG_A=y\n").is_some_and(|p| p.contains("header")));
+}
+
+#[test]
+fn only_enoent_means_absent() {
+    for path in LOCKDOWN_ABSENT {
+        assert_eq!(absent_problem(path, Err(libc::ENOENT)), None);
+    }
+    let p = absent_problem("/proc/kcore", Ok(())).expect("it is there");
+    assert!(p.contains("/proc/kcore exists"), "{p}");
+    let p = absent_problem("/dev/mem", Err(libc::EACCES)).expect("not looked up");
+    assert!(p.contains("errno 13"), "{p}");
+}
+
+#[test]
+fn the_perf_attributes_differ_only_in_the_register_bit() {
+    let plain = perf_attr(false);
+    let regs = perf_attr(true);
+    // type 1 (software), size 104.
+    assert_eq!(plain.first(), Some(&(1 | 104 << 32)));
+    // disabled, exclude_kernel, exclude_hv.
+    assert_eq!(plain.get(5), Some(&0b110_0001));
+    assert_eq!(regs.get(3), Some(&(1 << 18)));
+    assert_eq!(regs.get(12), Some(&1));
+    let differ: Vec<usize> = (0..13).filter(|&i| plain.get(i) != regs.get(i)).collect();
+    assert_eq!(differ, [3, 12]);
+    assert_eq!(size_of_val(&plain), 104);
+}
+
+#[test]
+fn lockdown_refusing_kernel_registers_holds() {
+    assert_eq!(lockdown_perf_problem(true, Ok(()), Err(libc::EPERM)), None);
+}
+
+#[test]
+fn kernel_registers_given_out_fail() {
+    let p = lockdown_perf_problem(true, Ok(()), Ok(())).expect("no lockdown");
+    assert!(p.contains("not in lockdown confidentiality mode"), "{p}");
+    let p =
+        lockdown_perf_problem(true, Ok(()), Err(libc::EINVAL)).expect("refused by another check");
+    assert!(p.contains("errno 22, not EPERM"), "{p}");
+}
+
+#[test]
+fn a_refused_plain_open_never_asked_lockdown() {
+    // EPERM on the register open means nothing when the plain one was refused too.
+    let p = lockdown_perf_problem(true, Err(libc::EACCES), Err(libc::EPERM)).expect("never asked");
+    assert!(p.contains("never asked"), "{p}");
+}
+
+#[test]
+fn without_perf_events_both_calls_are_enosys() {
+    assert_eq!(
+        lockdown_perf_problem(false, Err(libc::ENOSYS), Err(libc::ENOSYS)),
+        None
+    );
+    let p = lockdown_perf_problem(false, Ok(()), Err(libc::EPERM)).expect("perf is there");
+    assert!(p.contains("has perf events"), "{p}");
 }

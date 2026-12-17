@@ -2,8 +2,10 @@
 //! (kernel.md, "Invariants"): the booted config is the reviewed one (K4),
 //! Yama's `ptrace_scope` is 3 (K7), the LSMs
 //! that run are exactly capability, landlock, lockdown and yama with
-//! Landlock at ABI 6 or later (K8), and there is no `core_pattern`, since
-//! the kernel is built without core dumps (K13). The CPU vulnerability
+//! Landlock at ABI 6 or later (K8), there is no `core_pattern`, since
+//! the kernel is built without core dumps (K13), and the kernel is in
+//! lockdown confidentiality mode with none of the ways to read its memory
+//! present (K1). The CPU vulnerability
 //! report (K11) is read and printed, never failed on: qemu's CPU is not a
 //! machine NineLives ships on, so the failing check is the cloud boot test
 //! (M5). Pure, so it is unit tested here; the reads are in `inspect`.
@@ -77,6 +79,106 @@ pub(crate) fn lsm_problem(ids: &[u64]) -> Option<String> {
         missing.join(", "),
         if repeated { ", one listed twice" } else { "" }
     ))
+}
+
+/// What must not exist on the running kernel (K1): its memory and I/O
+/// ports as files, and debugfs, which `CONFIG_PROC_KCORE`, `CONFIG_DEVMEM`,
+/// `CONFIG_DEVPORT` and `CONFIG_DEBUG_FS` being unset leave out. Lockdown
+/// would refuse each if it were there; absence is the first check.
+pub(crate) const LOCKDOWN_ABSENT: [&str; 4] =
+    ["/proc/kcore", "/dev/mem", "/dev/port", "/sys/kernel/debug"];
+
+/// What is wrong with looking up one of [`LOCKDOWN_ABSENT`]: only `ENOENT`
+/// holds.
+pub(crate) fn absent_problem(path: &str, lookup: Result<(), i32>) -> Option<String> {
+    match lookup {
+        Err(libc::ENOENT) => None,
+        Ok(()) => Some(format!("{path} exists")),
+        Err(e) => Some(format!("{path}: errno {e}, not ENOENT")),
+    }
+}
+
+/// `perf_event_attr` as 13 words, `PERF_ATTR_SIZE_VER4` (104 bytes), the
+/// first size with `sample_regs_intr`.
+pub(crate) const PERF_ATTR_WORDS: usize = 13;
+const PERF_ATTR_SIZE: u64 = 104;
+const PERF_TYPE_SOFTWARE: u64 = 1;
+/// `disabled`, `exclude_kernel`, `exclude_hv`: bits 0, 5 and 6 of the
+/// flags word.
+const PERF_FLAGS: u64 = 1 | 1 << 5 | 1 << 6;
+const PERF_SAMPLE_REGS_INTR: u64 = 1 << 18;
+
+/// The attribute for a software CPU clock on the calling thread's user
+/// time only, which `kernel.perf_event_paranoid=2` lets any process open.
+/// With `regs_intr` it also asks for the registers at each sample
+/// (`PERF_SAMPLE_REGS_INTR`, just the first register), which can carry
+/// kernel data, so `perf_event_open` asks lockdown for `LOCKDOWN_PERF`, a
+/// confidentiality reason, after every other check it makes for this
+/// attribute and before it allocates anything. The two differ only in that
+/// bit, so the plain one opening and this one getting `EPERM` is lockdown
+/// at confidentiality refusing, not anything else (K1). The words are laid
+/// out for a little-endian machine, which both architectures are.
+pub(crate) fn perf_attr(regs_intr: bool) -> [u64; PERF_ATTR_WORDS] {
+    let (sample_type, sample_regs_intr) = if regs_intr {
+        (PERF_SAMPLE_REGS_INTR, 1)
+    } else {
+        (0, 0)
+    };
+    [
+        // type (u32), then size (u32).
+        PERF_TYPE_SOFTWARE | PERF_ATTR_SIZE << 32,
+        // config: PERF_COUNT_SW_CPU_CLOCK.
+        0,
+        // sample_period, sample_type, read_format.
+        0,
+        sample_type,
+        0,
+        PERF_FLAGS,
+        // wakeup_events and bp_type, config1, config2,
+        // branch_sample_type, sample_regs_user, sample_stack_user and
+        // clockid.
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        // sample_regs_intr, at byte 96.
+        sample_regs_intr,
+    ]
+}
+
+/// What is wrong with the two `perf_event_open` calls of [`perf_attr`]
+/// (K1). Where the kernel has perf events (`has_perf`, x86_64 only), the
+/// plain one must open and the one asking for kernel registers must get
+/// `EPERM`; anything else means lockdown is off, below confidentiality, or
+/// was never asked. Where it has none (aarch64), both must get `ENOSYS`.
+pub(crate) fn lockdown_perf_problem(
+    has_perf: bool,
+    plain: Result<(), i32>,
+    regs_intr: Result<(), i32>,
+) -> Option<String> {
+    if !has_perf {
+        return match (plain, regs_intr) {
+            (Err(libc::ENOSYS), Err(libc::ENOSYS)) => None,
+            other => Some(format!(
+                "perf_event_open gave {other:?}, not ENOSYS: the kernel has perf events"
+            )),
+        };
+    }
+    match (plain, regs_intr) {
+        (Ok(()), Err(libc::EPERM)) => None,
+        (Ok(()), Ok(())) => Some(
+            "perf_event_open gave kernel registers to a service: the kernel is not in lockdown confidentiality mode"
+                .to_owned(),
+        ),
+        (Ok(()), Err(e)) => Some(format!(
+            "perf_event_open for kernel registers: errno {e}, not EPERM from lockdown"
+        )),
+        (Err(e), _) => Some(format!(
+            "perf_event_open for this thread's user time: errno {e}, so lockdown was never asked"
+        )),
+    }
 }
 
 /// What is wrong with the Landlock ABI the kernel reports, or the errno it

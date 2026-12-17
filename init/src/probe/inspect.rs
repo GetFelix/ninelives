@@ -77,12 +77,44 @@ fn kernel_state() -> i32 {
         (Err(e), _) => problems.push(format!("reading /proc/config.gz: {e}")),
         (_, Err(e)) => problems.push(format!("reading {}: {e}", kernel::REVIEWED_CONFIG)),
     }
+    problems.extend(lockdown());
     let mut code = 0;
     for p in &problems {
         println!("init probe inspect: {p}");
         code = INSPECT_KERNEL;
     }
     code | vulnerabilities()
+}
+
+/// K1: none of the ways to read kernel memory is there, and the kernel is
+/// in lockdown confidentiality mode, which the test image cannot read from
+/// securityfs since it mounts none (kernel.md, "Tests"). Where the kernel
+/// has perf events, lockdown is asked through `perf_event_open`
+/// ([`kernel::perf_attr`]); the console line lockdown prints when it
+/// refuses is boot_image.py's half of the check.
+fn lockdown() -> Vec<String> {
+    let mut problems: Vec<String> = kernel::LOCKDOWN_ABSENT
+        .iter()
+        .filter_map(|path| {
+            let lookup = std::fs::symlink_metadata(path)
+                .map(drop)
+                .map_err(|e| e.raw_os_error().unwrap_or(0));
+            kernel::absent_problem(path, lookup)
+        })
+        .collect();
+    let open = |regs_intr| {
+        crate::sys::perf_event_open_self(&kernel::perf_attr(regs_intr))
+            .map(drop)
+            .map_err(|e| e.raw_os_error().unwrap_or(0))
+    };
+    let plain = open(false);
+    let regs_intr = open(true);
+    problems.extend(kernel::lockdown_perf_problem(
+        cfg!(target_arch = "x86_64"),
+        plain,
+        regs_intr,
+    ));
+    problems
 }
 
 /// Prints one line for each file of the CPU vulnerability report (K11),

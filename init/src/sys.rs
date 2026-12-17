@@ -452,6 +452,36 @@ pub(crate) fn lsm_list_modules() -> io::Result<Vec<u64>> {
         .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))
 }
 
+/// `perf_event_open` on the calling thread, any CPU, no group, close on
+/// exec, with `attr` as the attribute (`perf_event_attr`, its size in its
+/// second 32-bit word), which only the test image's inspector calls (K1).
+/// On aarch64, built without perf events, this is `ENOSYS`.
+#[cfg(feature = "test-image")]
+pub(crate) fn perf_event_open_self(attr: &[u64; 13]) -> io::Result<OwnedFd> {
+    // SAFETY: the kernel reads at most the size the attribute gives, 104
+    // bytes, which `attr` has, and writes nothing into it.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_perf_event_open,
+            attr.as_ptr(),
+            0 as libc::pid_t,
+            -1 as libc::c_int,
+            -1 as libc::c_int,
+            libc::c_ulong::from(PERF_FLAG_FD_CLOEXEC),
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = RawFd::try_from(fd).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;
+    // SAFETY: the kernel just returned this fd, and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// `PERF_FLAG_FD_CLOEXEC` of `include/uapi/linux/perf_event.h`.
+#[cfg(feature = "test-image")]
+const PERF_FLAG_FD_CLOEXEC: u32 = 1 << 3;
+
 /// A system call by number with six integer arguments, for the test
 /// image's `probe nosys`, which calls what the kernel compiles out (K2,
 /// K3). The result is what it returned, or its errno.

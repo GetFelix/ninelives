@@ -689,7 +689,9 @@ A driver that is not in mainline, or needs a module, is a reason to reopen
 Each is checked by a test in the [Test plan](#test-plan).
 
 - **K1.** The running kernel is in lockdown confidentiality mode:
-  `/sys/kernel/security/lockdown` reads `none integrity [confidentiality]`.
+  `/sys/kernel/security/lockdown` reads `none integrity [confidentiality]`,
+  and `/proc/kcore`, `/dev/mem`, `/dev/port` and `/sys/kernel/debug` do
+  not exist.
 - **K2.** No code can be added to the running kernel: `init_module`,
   `finit_module`, `kexec_load` and `kexec_file_load` return `ENOSYS`, and
   `/proc/modules` does not exist.
@@ -846,8 +848,15 @@ Decided: the test image mounts no securityfs. The inspector reads the LSMs
 that run with `lsm_list_modules` (Linux 6.8) and Landlock's ABI with
 `landlock_create_ruleset`, so K8 needs no mount the production image
 lacks, and the test image's root stays the production root's mounts.
-Reading the lockdown level for K1 is the one test left that needs
-securityfs; it comes with that test.
+K1 needs none either. Lockdown prints `Kernel is locked down from Kernel
+configuration` at boot, which says the level was set by the config and
+not raised later, and the config says confidentiality (K4). On x86_64 the
+inspector then asks lockdown directly: a `perf_event_open` for its own
+user time opens, and the same call asking for the registers at each sample
+(`PERF_SAMPLE_REGS_INTR`) gets `EPERM`, with lockdown's `unsafe use of perf
+is restricted` on the console. That reason is above integrity, so only
+confidentiality refuses it. aarch64 has no perf events, so there the boot
+line and the config are the check.
 
 | Test | Kind | Proves |
 |---|---|---|
@@ -856,7 +865,7 @@ securityfs; it comes with that test.
 | `policy.toml` must-set and must-unset lists, seeded with `CONFIG_IO_URING=y` to see it fail | CI | the removed surface stays removed |
 | kernel-hardening-checker on config, command line and sysctls | CI | K14 |
 | The UKI's command line contains every required word for its architecture and nothing outside the allowlist; seeded with one missing word and one unlisted word to see it fail | CI | K5 (build side), K11 (command line) |
-| Read `/sys/kernel/security/lockdown`; try `/proc/kcore`, `/dev/mem`, `/dev/port`, `/sys/kernel/debug` | qemu | K1 |
+| Read `/sys/kernel/security/lockdown`; try `/proc/kcore`, `/dev/mem`, `/dev/port`, `/sys/kernel/debug` | qemu. *Built:* without securityfs (above). Every boot that reaches ready must say `Kernel is locked down from Kernel configuration` once and from nowhere else. The inspector needs each of the four paths to be absent (`ENOENT`), and on x86_64 a `PERF_SAMPLE_REGS_INTR` open to get `EPERM` where the same open without it succeeds, and the x86_64 test boot must show lockdown's line for that refusal. On aarch64 both opens must get `ENOSYS`. Any failure sets the inspector's kernel bit (16) | K1 |
 | `init_module`, `finit_module`, `kexec_load`, `kexec_file_load`; `/proc/modules` | qemu. *Built:* the test image's `probe-nosys` makes each call, under the seccomp program that allows every call, and needs `ENOSYS` from each; `/proc/modules` must not exist | K2 |
 | Each call in K3 from the permissive test service; list `/proc/self/ns` and `/dev` | qemu. *Built:* `probe-nosys` again, with K3's calls for the architecture it runs on. It looks up `net`, `ipc`, `uts`, `time` and `user` under `/proc/self/ns`, and `/dev/userfaultfd`, and needs each to be absent. Every call gets integers and null pointers only, so a kernel that had one would fail it or do nothing harmful, and the probe reports it | K3 |
 | `/proc/config.gz` against the resolved config | qemu | K4 |

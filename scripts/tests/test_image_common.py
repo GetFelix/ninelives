@@ -292,7 +292,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret",
-                                 "probe-daemon", "probe-dump", "probe-nosys"])
+                                 "probe-daemon", "probe-dump", "probe-nosys", "probe-trace"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}
@@ -304,7 +304,8 @@ class Variants(unittest.TestCase):
         for arch in ("x86_64", "aarch64"):
             self.assertEqual(ic.variant_files("test", arch), {
                 ic.TEST_SECCOMP: ic.ALLOW_ALL,
-                ic.TEST_KERNEL_CONFIG: (ic.ROOT / "kernel" / "resolved" / f"qemu-{arch}.config").read_bytes()})
+                ic.TEST_KERNEL_CONFIG: (ic.ROOT / "kernel" / "resolved" / f"qemu-{arch}.config").read_bytes(),
+                ic.TEST_SYSCTLS: ic.policy_sysctls(arch)})
         # BPF_RET | BPF_K, SECCOMP_RET_ALLOW: one whole instruction.
         self.assertEqual(len(ic.ALLOW_ALL), 8)
         self.assertEqual(int.from_bytes(ic.ALLOW_ALL[:2], "little"), 0x06)
@@ -407,6 +408,17 @@ class Variants(unittest.TestCase):
         self.assertTrue(probe["seccomp"].endswith("/test-allow.bpf"))
         self.assertNotIn("write", probe["landlock"])
 
+    def test_probe_trace_runs_once_under_the_allow_all_program_without_a_write_rule(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        probe = {s["name"]: s for s in config["service"]}["probe-trace"]
+        self.assertEqual(probe["exec"][2:], ["trace"])
+        self.assertEqual(probe["kind"], "once")
+        # Yama must be what refuses it, so no filter may stand in front of ptrace.
+        self.assertTrue(probe["seccomp"].endswith("/test-allow.bpf"))
+        # Its /proc/self/mem write is refused by Landlock as well as the kernel.
+        self.assertNotIn("write", probe["landlock"])
+        self.assertIn("/proc", probe["landlock"]["read"])
+
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
@@ -489,6 +501,31 @@ class Variants(unittest.TestCase):
             self.assertEqual(ic.variant_files("test")[ic.TEST_KERNEL_CONFIG],
                              (ic.RESOLVED / "qemu-aarch64.config").read_bytes())
         self.assertNotIn(ic.TEST_KERNEL_CONFIG, ic.variant_files("development"))
+
+    def test_the_inspector_reads_policy_sysctls_where_the_image_puts_them(self):
+        # K6: init/src/probe/kernel.rs names the path the test image writes.
+        rust = (ic.ROOT / "init" / "src" / "probe" / "kernel.rs").read_text()
+        self.assertIn(f'pub(crate) const REVIEWED_SYSCTLS: &str = "{ic.TEST_SYSCTLS}";', rust)
+        x86 = ic.policy_sysctls("x86_64").decode()
+        arm = ic.policy_sysctls("aarch64").decode()
+        self.assertIn("kernel.yama.ptrace_scope = 3\n", x86)
+        self.assertIn("fs.suid_dumpable = 0\n", arm)
+        # perf_event_paranoid is x86's own: aarch64 builds no perf events.
+        self.assertIn("kernel.perf_event_paranoid = 2\n", x86)
+        self.assertNotIn("perf_event_paranoid", arm)
+        lines = x86.splitlines()
+        self.assertEqual(lines, sorted(lines))
+        self.assertNotIn(ic.TEST_SYSCTLS, ic.variant_files("development"))
+
+    def test_a_policy_sysctl_that_is_not_a_name_and_a_number_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            policy = pathlib.Path(d) / "policy.toml"
+            for bad in ('"kernel/x" = "1"', '"kernel.x" = "1 2"', '"x" = "1"', '"kernel.x" = "on"'):
+                policy.write_text(f"[common.sysctl]\n{bad}\n")
+                with self.assertRaises(ValueError, msg=bad):
+                    ic.policy_sysctls("x86_64", policy)
+            policy.write_text('[common.sysctl]\n"kernel.b" = "2"\n"kernel.a" = "1"\n')
+            self.assertEqual(ic.policy_sysctls("x86_64", policy), b"kernel.a = 1\nkernel.b = 2\n")
 
     def test_an_unknown_variant_is_refused(self):
         for f in (ic.variant_init_config, ic.variant_users, ic.variant_files, ic.variant_packages):

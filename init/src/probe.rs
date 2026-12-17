@@ -29,6 +29,7 @@ mod links;
 mod nosys;
 mod process;
 mod secret;
+mod trace;
 
 /// What the probe was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,8 +83,10 @@ pub(crate) enum Probe {
     /// each open to fail. A network sysctl whose owner may write it must
     /// fail with `EROFS`, because `CAP_NET_ADMIN` gives the owner's access
     /// and only the mount is left to refuse; any other may fail with
-    /// `EACCES` too. Exits 0 when all hold, otherwise with a bit for each
-    /// part that does not ([`SYSCTL_OPENED`] to [`SYSCTL_UNREADABLE`]).
+    /// `EACCES` too. Then, with the same capability, ask rtnetlink to
+    /// create a qdisc, a filter and an action, and expect `EOPNOTSUPP` for
+    /// each (K10, [`tc`]). Exits 0 when all hold, otherwise with a bit for
+    /// each part that does not ([`SYSCTL_OPENED`] to [`SYSCTL_TC`]).
     Sysctl,
     /// Check I11 from inside a service: its environment is exactly these
     /// names and values, its config's `env`, and it holds no fd but
@@ -152,6 +155,13 @@ pub(crate) enum Probe {
     /// otherwise with a bit for each part that does not
     /// ([`nosys::NOSYS_CALL`] to [`nosys::NOSYS_UNREADABLE`]).
     Nosys,
+    /// Try to look into a sibling of the same uid and into PID 1, and to
+    /// write its own code through `/proc/self/mem` (kernel.md, K7): every
+    /// `ptrace` attach, `process_vm_readv`, `/proc/<pid>/mem` open and the
+    /// write must be refused. Exits 0 when all are, otherwise with a bit for
+    /// each part that is not ([`trace::TRACE_ATTACH`] to
+    /// [`trace::TRACE_SETUP`]).
+    Trace,
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -195,7 +205,8 @@ pub(crate) const INSPECT_LAUNCHER_OOM: i32 = 4;
 pub(crate) const INSPECT_PROC_SYS: i32 = 8;
 /// `init probe inspect`: kernel state is not what the kernel design fixes
 /// ([`kernel`]): `/proc/config.gz` is not the reviewed config the test
-/// image holds (K4), `kernel.yama.ptrace_scope` is not 3 (K7), the LSMs that
+/// image holds (K4), a sysctl `kernel/policy.toml` sets does not read back
+/// its value (K6), `kernel.yama.ptrace_scope` is not 3 (K7), the LSMs that
 /// run are not exactly capability, landlock, lockdown and yama or Landlock
 /// is older than ABI 6 (K8), `/proc/sys/kernel/core_pattern` exists
 /// (K13), or one of `/proc/kcore`, `/dev/mem`, `/dev/port` and
@@ -238,6 +249,9 @@ pub(crate) const SYSCTL_NO_NET: i32 = 8;
 pub(crate) const SYSCTL_CAPABILITY: i32 = 16;
 /// `init probe sysctl`: `/proc/sys` or `/proc/self/status` could not be read.
 pub(crate) const SYSCTL_UNREADABLE: i32 = 32;
+/// `init probe sysctl`: a request to create a qdisc, a filter or an action
+/// was not refused with `EOPNOTSUPP`, or got no acknowledgement (K10).
+pub(crate) const SYSCTL_TC: i32 = 64;
 
 /// `CAP_NET_ADMIN`'s bit in `/proc/<pid>/status`'s capability sets.
 pub(crate) const NET_ADMIN: u64 = 1 << 12;
@@ -250,7 +264,7 @@ pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
-     init probe dump | init probe nosys";
+     init probe dump | init probe nosys | init probe trace";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -285,6 +299,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what] if what == "daemon" => Some(Probe::Daemon),
         [what] if what == "dump" => Some(Probe::Dump),
         [what] if what == "nosys" => Some(Probe::Nosys),
+        [what] if what == "trace" => Some(Probe::Trace),
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, other] if what == "escalate" => other
             .to_str()
@@ -511,6 +526,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Daemon => daemon::run(),
         Probe::Dump => dump::run(),
         Probe::Nosys => nosys::run(),
+        Probe::Trace => trace::run(),
     }
 }
 
@@ -653,5 +669,6 @@ mod kernel;
 mod orphans;
 mod owners;
 mod sysctl;
+mod tc;
 #[cfg(test)]
 mod tests;

@@ -501,6 +501,31 @@ pub(crate) fn raw_syscall(nr: libc::c_long, args: [libc::c_long; 6]) -> io::Resu
     Ok(rc)
 }
 
+/// `process_vm_readv` of 8 bytes at `addr` in process `pid`, which only the
+/// test image's `probe trace` makes, to see it refused (kernel.md, K7).
+/// The result is how many bytes were read.
+#[cfg(feature = "test-image")]
+pub(crate) fn process_vm_read(pid: i32, addr: usize) -> io::Result<usize> {
+    let mut buf = [0u8; 8];
+    let local = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    let remote = libc::iovec {
+        iov_base: std::ptr::without_provenance_mut(addr),
+        iov_len: buf.len(),
+    };
+    // SAFETY: `local` names this function's 8-byte buffer, which outlives
+    // the call, and the kernel writes at most its `iov_len` bytes there; it
+    // reads the two iovecs, which outlive the call too. `remote` is an
+    // address in the other process and is never dereferenced here.
+    let rc = unsafe { libc::process_vm_readv(pid, &raw const local, 1, &raw const remote, 1, 0) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(usize::try_from(rc).unwrap_or(0))
+}
+
 /// `kill(pid, sig)` with any signal number, real-time ones included, which
 /// only the test image's `probe escalate` sends, at processes that must
 /// refuse it. rustix takes only the signals it names.

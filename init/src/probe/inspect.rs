@@ -77,6 +77,31 @@ fn kernel_state() -> i32 {
         (Err(e), _) => problems.push(format!("reading /proc/config.gz: {e}")),
         (_, Err(e)) => problems.push(format!("reading {}: {e}", kernel::REVIEWED_CONFIG)),
     }
+    match std::fs::read_to_string(kernel::REVIEWED_SYSCTLS).map(|t| kernel::sysctl_list(&t)) {
+        Ok(Ok(list)) => {
+            let mut private = 0_u32;
+            for (path, want) in &list {
+                let read = std::fs::read_to_string(path).map_err(|e| e.kind());
+                let root_only =
+                    std::fs::metadata(path).is_ok_and(|m| kernel::root_only(m.uid(), m.mode()));
+                if root_only && read.is_err() {
+                    private = private.saturating_add(1);
+                }
+                problems.extend(kernel::sysctl_value_problem(
+                    path,
+                    want,
+                    read.as_deref().map_err(|e| *e),
+                    root_only,
+                ));
+            }
+            println!(
+                "init probe inspect: {} policy sysctls, {private} readable by root alone",
+                list.len()
+            );
+        }
+        Ok(Err(e)) => problems.push(format!("{}: {e}", kernel::REVIEWED_SYSCTLS)),
+        Err(e) => problems.push(format!("reading {}: {e}", kernel::REVIEWED_SYSCTLS)),
+    }
     problems.extend(lockdown());
     let mut code = 0;
     for p in &problems {

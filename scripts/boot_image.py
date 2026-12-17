@@ -31,7 +31,9 @@ the no-root rule after its own execve (#68), and so must probe-orphans, which
 leaves PID 1 a thousand orphans and finds none left a zombie for 100 ms (I2);
 the final reboot record must count at least that many orphans reaped. So must
 probe-sysctl, which holds CAP_NET_ADMIN and finds every sysctl refuses to open
-for writing, the network ones with EROFS (I19), and probe-env, which finds its
+for writing, the network ones with EROFS (I19), and rtnetlink answering
+EOPNOTSUPP to its requests for a qdisc, a filter and an action (K10), and
+probe-env, which finds its
 environment exactly its config's env and no fd but /dev/null and its output
 pipe (I11), probe-cgroup, which can neither leave its run/ cgroup nor
 move its launcher into it (init.md, "cgroups"), and probe-limits, whose
@@ -51,8 +53,11 @@ must say ok too, and the planted value must be nowhere on the console, records
 included. So must probe-nosys, whose every call the kernel compiles out fails
 with ENOSYS under a seccomp program that allows it, and which finds no
 /proc/modules, no namespace the kernel does not build and no /dev/userfaultfd
-(K2, K3). probe-daemon must exit exactly once before the stop, with code 3,
-leaving a daemon in its run/ group, and its next instance must start and
+(K2, K3). So must probe-trace, which finds every ptrace attach,
+process_vm_readv and /proc/<pid>/mem open refused between it and a sibling of
+its own uid and against PID 1, and its own write through /proc/self/mem to
+its code refused (K7). probe-daemon must exit exactly once before the stop,
+with code 3, leaving a daemon in its run/ group, and its next instance must start and
 stay running: it exits otherwise if it found its run/ holding anything but
 itself as it started (I4). probe-dump must die by SIGABRT exactly once before
 the stop, and its next instance must start and stay running: it exits
@@ -111,6 +116,10 @@ FAILURES = [
     # K12: the kernel booted unrandomised. arm64 says "KASLR disabled due to
     # lack of seed" (or "on command line"); no command line here may say nokaslr.
     ("kaslr", re.compile(r"\bKASLR disabled\b")),
+    # K6: the kernel could not set a sysctl from the command line
+    # (fs/proc/proc_sysctl.c, process_sysctl_arg). No service can read the
+    # sysctls only root may read, so this is their check.
+    ("sysctl", re.compile(r"to set sysctl parameter '")),
 ]
 BLOCK = 4096
 # Block 0 of each partition is read on every boot: the erofs superblock is in
@@ -385,7 +394,7 @@ CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "prob
 ORPHANS, SYSCTL, ENV, CGROUP = "probe-orphans", "probe-sysctl", "probe-env", "probe-cgroup"
 LIMITS, ESCALATE, LINKS = "probe-limits", "probe-escalate", "probe-links"
 SECRET = "probe-secret"
-NOSYS = "probe-nosys"
+NOSYS, TRACE = "probe-nosys", "probe-trace"
 # Exits once leaving a daemon; its next instance checks it starts alone (I4).
 DAEMON = "probe-daemon"
 DAEMON_LEFT = 3
@@ -423,6 +432,7 @@ CHECKS = {
               (4, "a launcher's oom_score_adj is not -1000"),
               (8, "/proc/sys is not mounted read-only"),
               (16, "a kernel setting is not the kernel design's: /proc/config.gz not the reviewed config, "
+                   "a policy.toml sysctl not reading back its value, "
                    "ptrace_scope not 3, the LSMs not exactly capability, landlock, lockdown and yama, Landlock below "
                    "ABI 6, or core_pattern exists"),
               (32, "no child of PID 1 was visible to it"),
@@ -438,7 +448,8 @@ CHECKS = {
              (4, "a sysctl's open failed with neither EROFS nor EACCES"),
              (8, "no network sysctl its owner may write was found"),
              (16, "its effective set is not CAP_NET_ADMIN alone"),
-             (32, "it could not read /proc/sys or /proc/self/status")],
+             (32, "it could not read /proc/sys or /proc/self/status"),
+             (64, "a request to create a qdisc, filter or action was not refused with EOPNOTSUPP (K10)")],
     ENV: [(1, "its environment has a variable its config does not give"),
           (2, "a variable its config gives is missing or has another value"),
           (4, "it holds an fd above 2"),
@@ -476,6 +487,11 @@ CHECKS = {
     NOSYS: [(1, "a call the kernel compiles out (K2, K3) did not fail with ENOSYS"),
             (2, "/proc/modules, a namespace the kernel does not build, or /dev/userfaultfd exists"),
             (4, "a path could not be looked up for a reason other than its absence")],
+    TRACE: [(1, "a ptrace attach, seize or TRACEME was not refused with EPERM (K7)"),
+            (2, "process_vm_readv was not refused"),
+            (4, "another process's /proc/<pid>/mem opened, or failed for another reason"),
+            (8, "its write through /proc/self/mem to its own code was not refused"),
+            (16, "it was not dumpable, or its siblings could not be made or did not report")],
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -529,7 +545,8 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             ORPHANS: (1906, 1906), SYSCTL: (1907, 1907), ENV: (1908, 1908),
             CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911),
             LINKS: (1912, 1912), SECRET: (1913, 1913),
-            DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916)}
+            DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
+            TRACE: (1917, 1917)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).

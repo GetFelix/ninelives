@@ -920,48 +920,6 @@ def screen_with_splash(sw: int, sh: int, splash=None) -> tuple[int, int, bytes]:
     return sw, sh, bytes(screen)
 
 
-class Banner(unittest.TestCase):
-    LOG = "\n".join([HEALTHY, DROP, READY])
-
-    def test_a_banner_before_the_first_record_passes(self):
-        self.assertEqual(bi.banner_errors(self.LOG), [])
-        self.assertEqual(bi.verdict(self.LOG, "ready"), [])
-
-    def test_the_coloured_line_is_read_without_its_colour(self):
-        coloured = ("\x1b[1;38;2;18;163;196mnine\x1b[22mlives\x1b[0m  production "
-                    "\x1b[38;2;245;166;35m4fdc0fde32d3\x1b[0m  linux 6.18.64  x86_64")
-        self.assertEqual(bi.banner_errors(self.LOG.replace(BANNER, coloured), "x86_64"), [])
-        # Anything else before the first record is not the banner.
-        log = self.LOG.replace(BANNER, "\x1b[38;2;95;211;239m\u28ff\x1b[0m")
-        self.assertTrue(any("never appeared" in e for e in bi.banner_errors(log)))
-
-    def test_no_banner_fails_every_boot_that_reaches_the_init(self):
-        log = self.LOG.replace(BANNER + "\n", "")
-        for expect in ("ready", "powerdown", "services", "splash"):
-            self.assertTrue(any("banner" in e for e in bi.verdict(log, expect)), expect)
-
-    def test_a_banner_after_a_record_or_twice_fails(self):
-        late = self.LOG.replace(BANNER + "\n", "") + "\n" + BANNER
-        self.assertTrue(any("after its first record" in e for e in bi.banner_errors(late)))
-        twice = self.LOG.replace(BANNER, BANNER + "\n" + BANNER)
-        self.assertTrue(any("2 times" in e for e in bi.banner_errors(twice)))
-
-    def test_a_banner_that_read_nothing_fails(self):
-        for bad in ("ninelives  unknown unknown  linux 6.18.64  x86_64", "ninelives  production 4fdc0fde32d3  linux unknown  x86_64",
-                    "ninelives  production main  linux 6.18.64  x86_64"):
-            errors = bi.banner_errors(self.LOG.replace(BANNER, bad))
-            self.assertTrue(any("did not read" in e for e in errors), bad)
-
-    def test_the_banner_names_the_architecture_booted(self):
-        self.assertEqual(bi.banner_errors(self.LOG, "x86_64"), [])
-        self.assertTrue(any("not aarch64" in e for e in bi.verdict(self.LOG, "ready", "aarch64")))
-
-    def test_the_banner_shape(self):
-        for bad in ("ninelives production 4fdc0fde32d3 linux 6.18.64 x86_64", "ninelives  production  linux 6.18.64  x86_64",
-                    "\x1b[1mninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64"):
-            self.assertIsNone(bi.BANNER.match(bad), bad)
-
-
 class Cmdline(unittest.TestCase):
     """K5 on the running kernel: the command line it echoes passes check 5 for its architecture."""
     LOG = "\n".join([HEALTHY, DROP, READY])
@@ -1002,6 +960,48 @@ class Cmdline(unittest.TestCase):
         log = POWERDOWN.replace(" page_alloc.shuffle=1", "")
         self.assertTrue(any("page_alloc.shuffle=1" in e for e in bi.verdict(log, "powerdown", "x86_64")))
         self.assertFalse(any("K5" in e for e in bi.verdict(POWERDOWN, "powerdown", "x86_64")))
+
+
+class Banner(unittest.TestCase):
+    LOG = "\n".join([HEALTHY, DROP, READY])
+
+    def test_a_banner_before_the_first_record_passes(self):
+        self.assertEqual(bi.banner_errors(self.LOG), [])
+        self.assertEqual(bi.verdict(self.LOG, "ready"), [])
+
+    def test_the_coloured_line_is_read_without_its_colour(self):
+        coloured = ("\x1b[1;38;2;18;163;196mnine\x1b[22mlives\x1b[0m  production "
+                    "\x1b[38;2;245;166;35m4fdc0fde32d3\x1b[0m  linux 6.18.64  x86_64")
+        self.assertEqual(bi.banner_errors(self.LOG.replace(BANNER, coloured), "x86_64"), [])
+        # Anything else before the first record is not the banner.
+        log = self.LOG.replace(BANNER, "\x1b[38;2;95;211;239m\u28ff\x1b[0m")
+        self.assertTrue(any("never appeared" in e for e in bi.banner_errors(log)))
+
+    def test_no_banner_fails_every_boot_that_reaches_the_init(self):
+        log = self.LOG.replace(BANNER + "\n", "")
+        for expect in ("ready", "powerdown", "services", "splash"):
+            self.assertTrue(any("banner" in e for e in bi.verdict(log, expect)), expect)
+
+    def test_a_banner_after_a_record_or_twice_fails(self):
+        late = self.LOG.replace(BANNER + "\n", "") + "\n" + BANNER
+        self.assertTrue(any("after its first record" in e for e in bi.banner_errors(late)))
+        twice = self.LOG.replace(BANNER, BANNER + "\n" + BANNER)
+        self.assertTrue(any("2 times" in e for e in bi.banner_errors(twice)))
+
+    def test_a_banner_that_read_nothing_fails(self):
+        for bad in ("ninelives  unknown unknown  linux 6.18.64  x86_64", "ninelives  production 4fdc0fde32d3  linux unknown  x86_64",
+                    "ninelives  production main  linux 6.18.64  x86_64"):
+            errors = bi.banner_errors(self.LOG.replace(BANNER, bad))
+            self.assertTrue(any("did not read" in e for e in errors), bad)
+
+    def test_the_banner_names_the_architecture_booted(self):
+        self.assertEqual(bi.banner_errors(self.LOG, "x86_64"), [])
+        self.assertTrue(any("not aarch64" in e for e in bi.verdict(self.LOG, "ready", "aarch64")))
+
+    def test_the_banner_shape(self):
+        for bad in ("ninelives production 4fdc0fde32d3 linux 6.18.64 x86_64", "ninelives  production  linux 6.18.64  x86_64",
+                    "\x1b[1mninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64"):
+            self.assertIsNone(bi.BANNER.match(bad), bad)
 
 
 class Screen(unittest.TestCase):

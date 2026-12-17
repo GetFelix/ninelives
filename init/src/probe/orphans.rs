@@ -18,6 +18,8 @@ const EVERY: Duration = Duration::from_millis(10);
 /// probe gives up on the rest. A PID 1 that reaps never makes it wait this
 /// long.
 const STALL: Duration = Duration::from_secs(10);
+/// The middle child's exit code when its fork of the orphan failed.
+const MIDDLE_FORK_FAILED: i32 = 1;
 /// How long the watch waits after the last orphan for PID 1 to reap them all.
 const DRAIN: Duration = Duration::from_secs(10);
 
@@ -33,28 +35,41 @@ pub(super) fn run(count: u32) -> i32 {
         match sys::fork() {
             Ok(Forked::Child) => middle(),
             Ok(Forked::Parent(pid)) => {
-                stalled_since = None;
-                let ok = Pid::from_raw(pid).is_some_and(|pid| {
-                    matches!(
-                        waitpid(Some(pid), WaitOptions::empty()),
-                        Ok(Some((_, status))) if status.exit_status() == Some(0)
-                    )
+                let status = Pid::from_raw(pid).and_then(|pid| {
+                    match waitpid(Some(pid), WaitOptions::empty()) {
+                        Ok(Some((_, status))) => status.exit_status(),
+                        _ => None,
+                    }
                 });
-                if !ok {
-                    println!("init probe orphans: orphan {made} was not made");
-                    code |= ORPHANS_FORK;
-                    break;
+                match status {
+                    Some(0) => {
+                        stalled_since = None;
+                        made = made.saturating_add(1);
+                    }
+                    // The middle child's own fork failed: the same full
+                    // `pids_max` the probe's fork waits out below.
+                    Some(MIDDLE_FORK_FAILED) => {
+                        if stalled(&mut stalled_since) {
+                            println!(
+                                "init probe orphans: the middle fork failed for {STALL:?} after {made}"
+                            );
+                            code |= ORPHANS_FORK;
+                            break;
+                        }
+                    }
+                    _ => {
+                        println!("init probe orphans: orphan {made} was not made");
+                        code |= ORPHANS_FORK;
+                        break;
+                    }
                 }
-                made = made.saturating_add(1);
             }
             Err(e) => {
-                let since = *stalled_since.get_or_insert_with(Instant::now);
-                if since.elapsed() > STALL {
+                if stalled(&mut stalled_since) {
                     println!("init probe orphans: fork failed for {STALL:?} after {made}: {e}");
                     code |= ORPHANS_FORK;
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(1));
             }
         }
     }
@@ -89,13 +104,26 @@ pub(super) fn run(count: u32) -> i32 {
     code
 }
 
+/// A fork that keeps failing: true once it has failed for longer than
+/// [`STALL`], otherwise a short sleep before the next try.
+fn stalled(since: &mut Option<Instant>) -> bool {
+    let first = *since.get_or_insert_with(Instant::now);
+    if first.elapsed() > STALL {
+        return true;
+    }
+    std::thread::sleep(Duration::from_millis(1));
+    false
+}
+
 /// In the forked child: fork the orphan, which exits at once, and exit
 /// without waiting for it, so the kernel gives it to PID 1. Never returns.
+/// Its fork fails the same way the probe's does while the group is full,
+/// and says so with [`MIDDLE_FORK_FAILED`] so the probe tries again.
 fn middle() -> ! {
     match sys::fork() {
         Ok(Forked::Child) => sys::exit_now(0),
         Ok(Forked::Parent(_)) => sys::exit_now(0),
-        Err(_) => sys::exit_now(1),
+        Err(_) => sys::exit_now(MIDDLE_FORK_FAILED),
     }
 }
 

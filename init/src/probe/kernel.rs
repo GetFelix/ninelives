@@ -1,5 +1,6 @@
 //! The inspector's checks on kernel state the kernel design fixes
-//! (kernel.md, "Invariants"): Yama's `ptrace_scope` is 3 (K7), the LSMs
+//! (kernel.md, "Invariants"): the booted config is the reviewed one (K4),
+//! Yama's `ptrace_scope` is 3 (K7), the LSMs
 //! that run are exactly capability, landlock, lockdown and yama with
 //! Landlock at ABI 6 or later (K8), and there is no `core_pattern`, since
 //! the kernel is built without core dumps (K13). The CPU vulnerability
@@ -122,6 +123,72 @@ pub(crate) fn vulnerability_report(files: &[(String, String)]) -> (Vec<String>, 
         })
         .collect();
     (lines, vulnerable)
+}
+
+/// Where the test image keeps the reviewed config,
+/// `kernel/resolved/qemu-<arch>.config` (K4); `image_common.py` writes it
+/// there, and a unit test keeps the two paths equal.
+pub(crate) const REVIEWED_CONFIG: &str = "/usr/lib/ninelives/test/kernel.config";
+
+/// The CRC-32 of `zlib` and gzip's trailer (IEEE 802.3, reflected).
+pub(crate) fn crc32(data: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let low = crc & 1;
+            crc = (crc >> 1) ^ (0xEDB8_8320 & low.wrapping_neg());
+        }
+    }
+    !crc
+}
+
+/// The CRC-32 and length (mod 2^32) of what a one-member gzip file holds,
+/// from its trailer, after checking its header says deflate.
+pub(crate) fn gzip_trailer(gz: &[u8]) -> Result<(u32, u32), String> {
+    // A 10-byte header, at least an empty deflate block, and the trailer.
+    if gz.len() < 20 {
+        return Err(format!("{} bytes, too short for gzip", gz.len()));
+    }
+    if gz.get(..3) != Some(&[0x1f, 0x8b, 8][..]) {
+        return Err("no gzip deflate header".to_owned());
+    }
+    let tail = gz.len().saturating_sub(8);
+    let word = |at: usize| -> Option<u32> {
+        let b: [u8; 4] = gz.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(u32::from_le_bytes(b))
+    };
+    match (word(tail), word(tail.saturating_add(4))) {
+        (Some(crc), Some(size)) => Ok((crc, size)),
+        _ => Err("no gzip trailer".to_owned()),
+    }
+}
+
+/// What is wrong with the booted config, `/proc/config.gz`, against the
+/// reviewed one (K4); `None` if the CRC-32 and length its gzip trailer
+/// records are the reviewed file's.
+///
+/// Decided: the trailer, not the inflated text, is compared. The init has
+/// no inflate, the kernel writes `config.gz` from the `.config` it was
+/// built with, and the threat is a kernel built from some other config, not
+/// one forged to collide; a CRC-32 and a length together tell two configs
+/// apart unless someone made them alike on purpose, and whoever can do that
+/// builds the kernel anyway.
+pub(crate) fn config_problem(gz: &[u8], reviewed: &[u8]) -> Option<String> {
+    let (crc, size) = match gzip_trailer(gz) {
+        Ok(t) => t,
+        Err(e) => return Some(format!("/proc/config.gz: {e}")),
+    };
+    let want = (
+        crc32(reviewed),
+        u32::try_from(reviewed.len() & 0xFFFF_FFFF).unwrap_or(0),
+    );
+    (want != (crc, size)).then(|| {
+        format!(
+            "/proc/config.gz holds crc32 {crc:08x}, {size} bytes; the reviewed config ({REVIEWED_CONFIG}) is crc32 {:08x}, {} bytes",
+            want.0, want.1
+        )
+    })
 }
 
 #[cfg(test)]

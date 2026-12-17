@@ -704,7 +704,14 @@ Each is checked by a test in the [Test plan](#test-plan).
   `EPERM` before the kernel looks at the config.)
 - **K4.** The booted kernel's config is the reviewed one: `/proc/config.gz`
   (`IKCONFIG_PROC`, kept for this test; the config is public anyway) equals
-  `kernel/resolved/<target>-<arch>.config`.
+  `kernel/resolved/<target>-<arch>.config`. *Built (qemu):* the test image
+  holds `kernel/resolved/qemu-<arch>.config` at
+  `/usr/lib/ninelives/test/kernel.config`, and the inspector (`nl-inspect`)
+  compares the CRC-32 and length that `/proc/config.gz`'s gzip trailer
+  records with that file's; a difference sets its kernel bit (16). Decided:
+  the trailer, not the inflated text, since the init has no inflate and the
+  kernel writes `config.gz` from the `.config` it was built with; the check
+  finds a kernel built from another config, not one made to collide.
 - **K5.** `/proc/cmdline` contains every word `policy.toml` requires for
   the architecture and no word outside `policy.toml`'s allowlist. That it
   equals the image's line byte for byte is the image design's check.

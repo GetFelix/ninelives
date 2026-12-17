@@ -1,5 +1,6 @@
 """Unit tests for scripts/image_common.py and scripts/image_lock.py."""
 import io
+import os
 import pathlib
 import shutil
 import struct
@@ -8,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -299,7 +301,10 @@ class Variants(unittest.TestCase):
             self.assertIn(s["gid"], groups)
             self.assertEqual(s["seccomp"], ic.TEST_SECCOMP)
             self.assertEqual(s["exec"][:2], ["/usr/lib/ninelives/init", "probe"])
-        self.assertEqual(ic.variant_files("test"), {ic.TEST_SECCOMP: ic.ALLOW_ALL})
+        for arch in ("x86_64", "aarch64"):
+            self.assertEqual(ic.variant_files("test", arch), {
+                ic.TEST_SECCOMP: ic.ALLOW_ALL,
+                ic.TEST_KERNEL_CONFIG: (ic.ROOT / "kernel" / "resolved" / f"qemu-{arch}.config").read_bytes()})
         # BPF_RET | BPF_K, SECCOMP_RET_ALLOW: one whole instruction.
         self.assertEqual(len(ic.ALLOW_ALL), 8)
         self.assertEqual(int.from_bytes(ic.ALLOW_ALL[:2], "little"), 0x06)
@@ -474,6 +479,16 @@ class Variants(unittest.TestCase):
                 ic.variant_init_config("development", d)
             (d / "development" / "init.toml").write_text('[[service]]\nname = "a"\nconsole = true\n')
             self.assertIn(b"console = true", ic.variant_init_config("development", d))
+
+    def test_the_inspector_reads_the_reviewed_config_where_the_image_puts_it(self):
+        # K4: init/src/probe/kernel.rs names the path the test image writes.
+        rust = (ic.ROOT / "init" / "src" / "probe" / "kernel.rs").read_text()
+        self.assertIn(f'pub(crate) const REVIEWED_CONFIG: &str = "{ic.TEST_KERNEL_CONFIG}";', rust)
+        # The build's own architecture's config, and only the test image has one.
+        with mock.patch.dict(os.environ, {"NL_ARCH": "aarch64"}):
+            self.assertEqual(ic.variant_files("test")[ic.TEST_KERNEL_CONFIG],
+                             (ic.RESOLVED / "qemu-aarch64.config").read_bytes())
+        self.assertNotIn(ic.TEST_KERNEL_CONFIG, ic.variant_files("development"))
 
     def test_an_unknown_variant_is_refused(self):
         for f in (ic.variant_init_config, ic.variant_users, ic.variant_files, ic.variant_packages):

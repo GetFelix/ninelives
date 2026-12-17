@@ -47,6 +47,12 @@ DEV_DIR = IMAGES / "development"
 # program the test image's probe services name.
 ALLOW_ALL = bytes([0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x7F])
 TEST_SECCOMP = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+# The reviewed kernel config, kernel/resolved/qemu-<arch>.config, where the
+# test image's inspector compares /proc/config.gz with it (kernel.md, K4);
+# init/src/probe/kernel.rs names the same path, and a unit test keeps them
+# equal.
+TEST_KERNEL_CONFIG = "/usr/lib/ninelives/test/kernel.config"
+RESOLVED = ROOT / "kernel" / "resolved"
 # The development shell's program: allow-all too. The shell is a person at
 # the serial console of a machine that is never published; its user, group,
 # Landlock and the no-root rule are what hold it.
@@ -101,11 +107,15 @@ def variant_users(variant: str, images: pathlib.Path = IMAGES) -> dict:
     return users
 
 
-def variant_files(variant: str) -> dict[str, bytes]:
+def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path = RESOLVED) -> dict[str, bytes]:
     """The files a variant adds to the root beyond the init's config and the
-    users, by path."""
+    users, by path, for arch (the build's if None). The test image's are its
+    probes' seccomp program and the reviewed kernel config for arch."""
     check_variant(variant)
-    return {"test": {TEST_SECCOMP: ALLOW_ALL}, "development": {DEV_SECCOMP: ALLOW_ALL}}.get(variant, {})
+    if variant == "test":
+        config = resolved / f"qemu-{arch or target_arch()}.config"
+        return {TEST_SECCOMP: ALLOW_ALL, TEST_KERNEL_CONFIG: config.read_bytes()}
+    return {"development": {DEV_SECCOMP: ALLOW_ALL}}.get(variant, {})
 
 
 def _variant_list(variant: str, name: str, table: str, images: pathlib.Path, target: dict | None) -> list[dict]:

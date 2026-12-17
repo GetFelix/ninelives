@@ -633,7 +633,7 @@ adds `init probe`, a program its test services run; `images/test/` holds
 those services (appended to `images/init.toml`, which may only gain
 `[[service]]` tables), their users and the allow-all seccomp program they
 name, behind which each launcher still puts the rules every service's
-filter keeps (init.md, "The config"), and the inspector `nl-inspect`, the one service in the `nl-inspect` group, which checks I2, I19 and the launchers' OOM score from `/proc` (init.md, "Test plan"). The image check runs the image's own init with `init probe exit 0`:
+filter keeps (init.md, "The config"), the reviewed kernel config for the build's architecture at `/usr/lib/ninelives/test/kernel.config` (kernel.md, K4), and the inspector `nl-inspect`, the one service in the `nl-inspect` group, which checks I2, I19 and the launchers' OOM score from `/proc` (init.md, "Test plan"). The image check runs the image's own init with `init probe exit 0`:
 it must exit 0 in the test image and give the usage line in any other, so
 a production image cannot ship the test build. The `image-test` job builds
 it and `boot-test` boots it (`boot_image.py --services`), and

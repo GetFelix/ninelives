@@ -393,8 +393,9 @@ CHECKS = {
               (2, "a child of PID 1 stayed a zombie for 100 ms"),
               (4, "a launcher's oom_score_adj is not -1000"),
               (8, "/proc/sys is not mounted read-only"),
-              (16, "a kernel setting is not the kernel design's: ptrace_scope not 3, the LSMs not exactly "
-                   "capability, landlock, lockdown and yama, Landlock below ABI 6, or core_pattern exists"),
+              (16, "a kernel setting is not the kernel design's: /proc/config.gz not the reviewed config, "
+                   "ptrace_scope not 3, the LSMs not exactly capability, landlock, lockdown and yama, Landlock below "
+                   "ABI 6, or core_pattern exists"),
               (32, "no child of PID 1 was visible to it"),
               (64, "it could not read /proc, the config or finish its walk"),
               (128, "a process's ids, capabilities, no_new_privs or seccomp filter are not its service's, "

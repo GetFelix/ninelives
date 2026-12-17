@@ -83,9 +83,10 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 # on a writable mount outside /proc, /sys and /dev is writable by its group
 # or others, the sticky /tmp aside (I19), no child of PID 1 stays a zombie
 # for 100 ms (I2), every launcher's oom_score_adj is -1000, /proc/sys is
-# read-only, ptrace_scope is 3, the LSMs are exactly capability, landlock,
-# lockdown and yama with Landlock at ABI 6 or later, there is no core_pattern
-# (kernel.md, K7, K8, K13), and every process, PID 1 and the launchers
+# read-only, /proc/config.gz is the reviewed config the image holds,
+# ptrace_scope is 3, the LSMs are exactly capability, landlock, lockdown and
+# yama with Landlock at ABI 6 or later, there is no core_pattern (kernel.md,
+# K4, K7, K8, K13), and every process, PID 1 and the launchers
 # included, has the ids, capabilities, no_new_privs and seccomp filter its
 # cgroup's service should have, every service process its service's
 # oom_score_adj, and the cgroup tree holds exactly the groups, owners and

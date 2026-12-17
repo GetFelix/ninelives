@@ -126,7 +126,10 @@ otherwise (900 s). The `.raw` is the virtio disk.
   (it runs with `-no-reboot`, so a guest reset ends it). Any other panic, a
   failed root mount or an oops fails the case, as does the ready line. Without
   `panic_on_corruption` the kernel would return `EIO` and panic on the mount
-  instead, which this does not accept.
+  instead, which this does not accept. The panic must also print the
+  kernel's offset (`Kernel Offset: 0x… from 0x…`), and the second copy's
+  offset must differ from the first's: two panics at the same place mean
+  KASLR did not move the kernel (kernel.md, K12).
 - **Power button.** A fourth boot waits for the ready line, then presses the
   platform's power button through qemu's QMP socket (`system_powerdown`). The
   init must have reported the button found at boot (`"step":"power button"`,

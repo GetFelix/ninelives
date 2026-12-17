@@ -46,6 +46,7 @@ VERITY_PANIC = "\n".join([
     HEALTHY.split("\n")[0], HEALTHY.split("\n")[1],
     "[    0.70] device-mapper: verity: 253:0: data block 0 is corrupted",
     "[    0.71] Kernel panic - not syncing: dm-verity device corrupted",
+    "[    0.72] Kernel Offset: 0x2a600000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)",
 ])
 # What the kernel prints without panic_on_corruption: EIO to the reader, then the mount fails.
 VERITY_EIO = "\n".join([
@@ -142,7 +143,7 @@ class Verdicts(unittest.TestCase):
         self.assertTrue(any("VFS" in e for e in errors), errors)
 
     def test_a_verity_line_without_the_panic_fails(self):
-        log = "\n".join(VERITY_PANIC.split("\n")[:-1])
+        log = "\n".join(l for l in VERITY_PANIC.split("\n") if "not syncing" not in l)
         self.assertTrue(any("device corrupted" in e for e in bi.verdict(log, "verity")))
 
     def test_a_metadata_block_line_counts(self):
@@ -166,6 +167,59 @@ class Verdicts(unittest.TestCase):
     def test_an_unrelated_panic_is_not_a_verity_failure(self):
         log = HEALTHY + "\n[ 1.0] Kernel panic - not syncing: Fatal exception"
         self.assertTrue(any("verity" in e for e in bi.verdict(log, "verity")))
+
+
+class KernelOffset(unittest.TestCase):
+    """K12: each corrupted boot's panic prints a moved kernel, and two differ."""
+
+    ARM = "[    0.72] Kernel Offset: 0x4d8a0000 from 0xffff800080000000"
+
+    def test_the_fixture_passes_on_both_architectures(self):
+        self.assertEqual(bi.verdict(VERITY_PANIC, "verity", "x86_64"), [])
+        arm = VERITY_PANIC.replace(VERITY_PANIC.split("\n")[-1], self.ARM)
+        self.assertEqual(bi.verdict(arm, "verity", "aarch64"), [])
+
+    def test_offsets_are_read_from_both_formats(self):
+        arm = VERITY_PANIC.replace(VERITY_PANIC.split("\n")[-1], self.ARM)
+        self.assertEqual(bi.kernel_offsets(VERITY_PANIC), ["0x2a600000"])
+        self.assertEqual(bi.kernel_offsets(arm), ["0x4d8a0000"])
+        self.assertEqual(bi.kernel_offsets("[ 1.0] Kernel Offset: disabled"), ["disabled"])
+
+    def test_no_offset_line_fails(self):
+        log = "\n".join(VERITY_PANIC.split("\n")[:-1])
+        errors = bi.verdict(log, "verity", "x86_64")
+        self.assertTrue(any("never printed the kernel offset" in e for e in errors), errors)
+
+    def test_disabled_or_zero_fails(self):
+        last = VERITY_PANIC.split("\n")[-1]
+        for line in ("[    0.72] Kernel Offset: disabled", "[    0.72] Kernel Offset: 0x0 from 0xffffffff81000000"):
+            errors = bi.verdict(VERITY_PANIC.replace(last, line), "verity", "x86_64")
+            self.assertTrue(any("KASLR is off" in e for e in errors), (line, errors))
+
+    def test_two_offsets_in_one_boot_fail(self):
+        errors = bi.verdict(VERITY_PANIC + "\n" + VERITY_PANIC.split("\n")[-1], "verity", "x86_64")
+        self.assertTrue(any("2 offsets" in e for e in errors), errors)
+
+    def test_without_an_architecture_nothing_is_asked(self):
+        self.assertEqual(bi.verdict("\n".join(VERITY_PANIC.split("\n")[:-1]), "verity"), [])
+
+    def test_the_same_offset_twice_fails(self):
+        errors = bi.verdict(VERITY_PANIC, "verity", "x86_64", VERITY_PANIC)
+        self.assertTrue(any("same kernel offset 0x2a600000" in e for e in errors), errors)
+
+    def test_another_offset_passes(self):
+        other = VERITY_PANIC.replace("0x2a600000", "0x13e00000")
+        self.assertEqual(bi.verdict(VERITY_PANIC, "verity", "x86_64", other), [])
+
+    def test_a_first_boot_without_a_usable_offset_is_not_compared(self):
+        last = VERITY_PANIC.split("\n")[-1]
+        for other in ("", VERITY_PANIC.replace(last, "[    0.72] Kernel Offset: disabled")):
+            self.assertEqual(bi.verdict(VERITY_PANIC, "verity", "x86_64", other), [])
+
+    def test_the_offset_is_not_asked_when_the_panic_is_missing(self):
+        log = "\n".join(l for l in VERITY_PANIC.split("\n") if "Kernel" not in l)
+        errors = bi.verdict(log, "verity", "x86_64")
+        self.assertFalse(any("K12" in e for e in errors), errors)
 
 
 class Setup(unittest.TestCase):
@@ -1241,6 +1295,26 @@ class Run(unittest.TestCase):
         code, out, _ = self.run_boot([*VERITY_PANIC.split("\n"), "exit"], "--corrupt", "root")
         self.assertEqual(code, 0, out)
         self.assertIn("flipped one byte", out)
+
+    def test_second_corrupted_boot_compares_offsets(self):
+        with tempfile.TemporaryDirectory() as d:
+            first = pathlib.Path(d) / "serial-corrupt-root.log"
+            first.write_text(VERITY_PANIC)
+            code, out, _ = self.run_boot([*VERITY_PANIC.split("\n"), "exit"], "--corrupt", "hash", "--offset-differs-from", str(first))
+            self.assertEqual(code, 1)
+            self.assertIn("same kernel offset", out)
+            first.write_text(VERITY_PANIC.replace("0x2a600000", "0x13e00000"))
+            code, out, _ = self.run_boot([*VERITY_PANIC.split("\n"), "exit"], "--corrupt", "hash", "--offset-differs-from", str(first))
+            self.assertEqual(code, 0, out)
+
+    def test_offset_comparison_needs_a_corrupted_boot_and_a_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            first = pathlib.Path(d) / "serial-corrupt-root.log"
+            with self.assertRaises(SystemExit):
+                self.run_boot(["exit"], "--corrupt", "hash", "--offset-differs-from", str(first))
+            first.write_text(VERITY_PANIC)
+            with self.assertRaises(SystemExit):
+                self.run_boot(["exit"], "--offset-differs-from", str(first))
 
     def test_corrupted_boot_with_eio_and_a_mount_panic_fails(self):
         code, out, _ = self.run_boot([*VERITY_EIO.split("\n"), "exit"], "--corrupt", "root")

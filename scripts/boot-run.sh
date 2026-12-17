@@ -16,7 +16,8 @@
 # prepare needs the network. run writes serial-<case>.log and boot-<case>.txt
 # into --out and exits non-zero
 # if the boot did not end as expected. all runs the clean boot, both
-# corrupted ones and the power-button boot, and on x86_64 one boot with a
+# corrupted ones (the second must panic at another kernel offset than the
+# first, K12) and the power-button boot, and on x86_64 one boot with a
 # display that takes a screendump of the boot splash (splash-screendump.png in
 # --out), and reports every outcome. services is for the test image
 # (images/test/): prepare, then one power-down boot that watches its probe
@@ -120,7 +121,7 @@ SRC
   return 0
 }
 
-run_case() { # run_case NAME [root|hash|powerdown|services|shell|splash]
+run_case() { # run_case NAME [root|hash|powerdown|services|shell|splash] [boot_image.py ARGS...]
   local name=$1 args=()
   case ${2:-} in
     "") ;;
@@ -131,6 +132,7 @@ run_case() { # run_case NAME [root|hash|powerdown|services|shell|splash]
     root|hash) args=(--corrupt "$2") ;;
     *) echo "run_case: unknown case $2" >&2; return 2 ;;
   esac
+  if (($# > 2)); then args+=("${@:3}"); fi
   mkdir -p "$out"
   trap 'chmod -R a+rX "$out"' RETURN  # the container runs as root; the host reads the logs
   python3 -I "$repo/scripts/boot_image.py" --image "$image" \
@@ -156,7 +158,9 @@ case $cmd in
     status=0
     run_case clean || status=1
     run_case corrupt-root root || status=1
-    run_case corrupt-hash hash || status=1
+    # Both corrupted boots end in a panic that prints the kernel's offset; the
+    # second must print another one (K12).
+    run_case corrupt-hash hash --offset-differs-from "$out/serial-corrupt-root.log" || status=1
     run_case powerdown powerdown || status=1
     # qemu's display device and OVMF's GOP driver are x86_64 here; the stub's
     # splash code is the same on aarch64.

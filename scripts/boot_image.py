@@ -3,7 +3,7 @@
 
   boot_image.py --image X.raw --ovmf-code F --ovmf-vars F --log serial.log
                 [--corrupt root|hash | --powerdown | --services | --shell | --console | --splash OUT.png]
-                [--accel auto|kvm|tcg]
+                [--offset-differs-from SERIAL.log] [--accel auto|kvm|tcg]
                 [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
 --arch picks the machine: q35 for x86_64, virt for aarch64. The firmware files
@@ -16,8 +16,10 @@ line the kernel echoes must pass kernel/policy.toml's check 5 for --arch (K5).
 With --corrupt one
 byte of a block the boot reads is flipped in a copy of the image first, and the
 boot must end in a dm-verity failure and a reboot, never the ready line
-(docs/components/image.md, "Tests"). With --powerdown the boot must reach the
-ready line, then qemu's system_powerdown (the platform's power button) must end
+(docs/components/image.md, "Tests"); the panic must print a kernel offset
+other than "disabled", and with --offset-differs-from another corrupted boot's
+console, an offset other than that boot's (K12). With --powerdown the boot
+must reach the ready line, then qemu's system_powerdown (the platform's power button) must end
 in the init's ordered shutdown and a power-off (docs/components/init.md, "Test
 plan"). With --services, for the test image (images/test/), the boot must
 reach the ready line, the probe-crash service must be restarted after about
@@ -329,9 +331,40 @@ def failures(log: str) -> list[tuple[str, str]]:
 
 
 # arm64's kaslr_init says this once the image was placed with a seed
-# (arch/arm64/kernel/kaslr.c). x86_64 prints nothing on success; its K12 half
-# is the offsets of two panicking boots.
+# (arch/arm64/kernel/kaslr.c). x86_64 prints nothing at boot; what shows its
+# KASLR is the offsets of two panicking boots (KERNEL_OFFSET).
 KASLR_ON = re.compile(r"\bKASLR enabled\s*$")
+# What both architectures' panic notifiers print (dump_kernel_offset in
+# arch/x86/kernel/setup.c and arch/arm64/kernel/setup.c): the distance the
+# image was moved from its link address, or "disabled" when it was not moved.
+# x86_64 adds the relocation range after it. The two corrupted boots each end
+# in dm-verity's panic, so each prints one, and K12 wants them to differ.
+KERNEL_OFFSET = re.compile(r"\bKernel Offset: (?:(0x[0-9a-f]+) from 0x[0-9a-f]+\b|(disabled)\s*$)")
+
+
+def kernel_offsets(log: str) -> list[str]:
+    """Every offset a panic printed, in log order; "disabled" where it said so."""
+    return [m.group(1) or m.group(2) for l in lines(log) if (m := KERNEL_OFFSET.search(l))]
+
+
+def offset_errors(log: str, arch: str | None, other: str | None = None) -> list[str]:
+    """Why a corrupted boot's panic does not show a moved kernel (K12); empty
+    if it does, or with no architecture. other is a second panicking boot's
+    console: its offset must differ from this one's. A second boot that printed
+    no usable offset has its own errors, so it is not compared."""
+    if arch is None:
+        return []
+    found = kernel_offsets(log)
+    if not found:
+        return ["the panic never printed the kernel offset (K12)"]
+    if len(found) > 1:
+        return [f"the kernel printed {len(found)} offsets; one panic prints one (K12)"]
+    if found[0] == "disabled" or int(found[0], 16) == 0:
+        return ["the panic says the kernel was not moved: KASLR is off (K12)"]
+    theirs = [o for o in kernel_offsets(other) if o != "disabled"] if other is not None else []
+    if len(theirs) == 1 and int(theirs[0], 16) == int(found[0], 16):
+        return [f"two panicking boots printed the same kernel offset {found[0]}: KASLR did not randomise (K12)"]
+    return []
 
 
 def kaslr_errors(log: str, arch: str | None) -> list[str]:
@@ -884,13 +917,14 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
     return errors
 
 
-def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
+def verdict(log: str, expect: str, arch: str | None = None, other: str | None = None) -> list[str]:
     """Why the boot did not meet the expectation; empty if it did.
 
     expect is "ready", "verity", "powerdown", "services" (a power-down boot of
     the test image, with its probes), "shell" (the development image, powered
     off from its shell) or "splash" (a ready boot; the screendump is judged by
-    splash_errors).
+    splash_errors). other is an earlier corrupted boot's console, for a
+    "verity" boot to compare kernel offsets with (K12).
     """
     if expect == "splash":
         expect = "ready"
@@ -936,6 +970,8 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
         errors.append("no dm-verity corrupted-block line on the console")
     if not any(VERITY_PANIC.match(l) for l in lines(log)):
         errors.append("no 'Kernel panic - not syncing: dm-verity device corrupted' line on the console")
+    else:
+        errors += offset_errors(log, arch, other)
     return errors
 
 
@@ -1238,6 +1274,8 @@ def main() -> int:
     ap.add_argument("--log", type=pathlib.Path, required=True, help="where the serial console goes")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--corrupt", choices=sorted(FLIP), help="flip one byte in the root or the hash tree of a copy first")
+    ap.add_argument("--offset-differs-from", type=pathlib.Path, metavar="SERIAL.log",
+                    help="with --corrupt: another corrupted boot's console, whose kernel offset this boot's must differ from (K12)")
     mode.add_argument("--powerdown", action="store_true", help="after the ready line, press the power button and expect a power-off")
     mode.add_argument("--services", action="store_true",
                       help="the test image: watch its probe services, press the power button, expect a forced power-off")
@@ -1260,6 +1298,13 @@ def main() -> int:
               else "shell" if args.shell else "splash" if args.splash else "ready")
     if args.splash and args.arch != "x86_64":
         raise SystemExit("--splash is x86_64 only: aarch64's virt machine has no VGA")
+    if args.offset_differs_from and not args.corrupt:
+        raise SystemExit("--offset-differs-from compares two corrupted boots' panics; it needs --corrupt")
+    other = None
+    if args.offset_differs_from:
+        if not args.offset_differs_from.is_file():
+            raise SystemExit(f"--offset-differs-from: no console log at {args.offset_differs_from}")
+        other = read_log(args.offset_differs_from)
     args.log.parent.mkdir(parents=True, exist_ok=True)
     args.log.write_bytes(b"")
     if args.console:
@@ -1304,7 +1349,7 @@ def main() -> int:
         # Firmware or the kernel's EFI stub wrote text on the screen; the
         # serial log has the same lines.
         shot_errors += [f"on screen too, maybe: {l}" for l in lines(text) if "EFI stub:" in l or "EFI:" in l][:5]
-    errors = verdict(text, expect, args.arch) + shot_errors
+    errors = verdict(text, expect, args.arch, other) + shot_errors
     if why in ("timeout", "no reboot", "exited after ready") or (why == "qemu exited" and expect in ("ready", "splash")):
         errors.append({"timeout": f"no answer within {timeout:.0f}s", "no reboot": "the panic did not reboot the VM",
                        "exited after ready": "qemu exited after the ready line"}.get(why, "qemu exited before the init was ready"))

@@ -704,7 +704,14 @@ Each is checked by a test in the [Test plan](#test-plan).
   `EPERM` before the kernel looks at the config.)
 - **K4.** The booted kernel's config is the reviewed one: `/proc/config.gz`
   (`IKCONFIG_PROC`, kept for this test; the config is public anyway) equals
-  `kernel/resolved/<target>-<arch>.config`.
+  `kernel/resolved/<target>-<arch>.config`. *Built (qemu):* the test image
+  holds `kernel/resolved/qemu-<arch>.config` at
+  `/usr/lib/ninelives/test/kernel.config`, and the inspector (`nl-inspect`)
+  compares the CRC-32 and length that `/proc/config.gz`'s gzip trailer
+  records with that file's; a difference sets its kernel bit (16). Decided:
+  the trailer, not the inflated text, since the init has no inflate and the
+  kernel writes `config.gz` from the `.config` it was built with; the check
+  finds a kernel built from another config, not one made to collide.
 - **K5.** `/proc/cmdline` contains every word `policy.toml` requires for
   the architecture and no word outside `policy.toml`'s allowlist. That it
   equals the image's line byte for byte is the image design's check.
@@ -852,7 +859,7 @@ securityfs; it comes with that test.
 | Read `/sys/kernel/security/lockdown`; try `/proc/kcore`, `/dev/mem`, `/dev/port`, `/sys/kernel/debug` | qemu | K1 |
 | `init_module`, `finit_module`, `kexec_load`, `kexec_file_load`; `/proc/modules` | qemu | K2 |
 | Each call in K3 from the permissive test service; list `/proc/self/ns` and `/dev` | qemu | K3 |
-| `/proc/config.gz` against the resolved config | qemu. *Built:* the test image holds `kernel/resolved/qemu-<arch>.config` at `/usr/lib/ninelives/test/kernel.config`, and the inspector (`nl-inspect`) compares the CRC-32 and length that `/proc/config.gz`'s gzip trailer records with that file's; a difference sets its kernel bit (16). Decided: the trailer, not the inflated text, since the init has no inflate and the kernel writes `config.gz` from the `.config` it was built with; the check finds a kernel built from another config, not one made to collide | K4 |
+| `/proc/config.gz` against the resolved config | qemu | K4 |
 | `/proc/cmdline` against `policy.toml` | qemu | K5 |
 | Read every `policy.toml` sysctl; write each from the inspector and from a test service holding `CAP_NET_ADMIN` | qemu | K6 |
 | `ptrace(PTRACE_ATTACH)`, `process_vm_readv` and a `/proc/<pid>/mem` write between two test processes of the same uid, and against PID 1; a `/proc/self/mem` write to the caller's own text | qemu | K7 |

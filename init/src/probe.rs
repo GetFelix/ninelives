@@ -26,6 +26,7 @@ mod env;
 mod escalate;
 mod limits;
 mod links;
+mod nosys;
 mod process;
 mod secret;
 
@@ -144,6 +145,13 @@ pub(crate) enum Probe {
     /// that did not hold ([`dump::DUMP_NOT_DUMPABLE`] to
     /// [`dump::DUMP_NOTE`]).
     Dump,
+    /// Call what the kernel design compiles out, under a seccomp program
+    /// that allows every call (kernel.md, K2 and K3): each must fail with
+    /// `ENOSYS`, and `/proc/modules`, the namespaces the kernel does not
+    /// build and `/dev/userfaultfd` must not exist. Exits 0 when all hold,
+    /// otherwise with a bit for each part that does not
+    /// ([`nosys::NOSYS_CALL`] to [`nosys::NOSYS_UNREADABLE`]).
+    Nosys,
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -239,7 +247,7 @@ pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
-     init probe dump";
+     init probe dump | init probe nosys";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -273,6 +281,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what] if what == "secret" => Some(Probe::Secret),
         [what] if what == "daemon" => Some(Probe::Daemon),
         [what] if what == "dump" => Some(Probe::Dump),
+        [what] if what == "nosys" => Some(Probe::Nosys),
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, other] if what == "escalate" => other
             .to_str()
@@ -498,6 +507,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Secret => secret::run(),
         Probe::Daemon => daemon::run(),
         Probe::Dump => dump::run(),
+        Probe::Nosys => nosys::run(),
     }
 }
 

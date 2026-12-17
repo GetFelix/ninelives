@@ -46,7 +46,10 @@ must probe-secret, which finds the credential the test init plants in its
 credential directory there as planted, unchangeable, and every other
 service's credential directory closed to it (I13, S8); that planting's record
 must say ok too, and the planted value must be nowhere on the console, records
-included. probe-daemon must exit exactly once before the stop, with code 3,
+included. So must probe-nosys, whose every call the kernel compiles out fails
+with ENOSYS under a seccomp program that allows it, and which finds no
+/proc/modules, no namespace the kernel does not build and no /dev/userfaultfd
+(K2, K3). probe-daemon must exit exactly once before the stop, with code 3,
 leaving a daemon in its run/ group, and its next instance must start and
 stay running: it exits otherwise if it found its run/ holding anything but
 itself as it started (I4). probe-dump must die by SIGABRT exactly once before
@@ -306,6 +309,7 @@ CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "prob
 ORPHANS, SYSCTL, ENV, CGROUP = "probe-orphans", "probe-sysctl", "probe-env", "probe-cgroup"
 LIMITS, ESCALATE, LINKS = "probe-limits", "probe-escalate", "probe-links"
 SECRET = "probe-secret"
+NOSYS = "probe-nosys"
 # Exits once leaving a daemon; its next instance checks it starts alone (I4).
 DAEMON = "probe-daemon"
 DAEMON_LEFT = 3
@@ -392,6 +396,9 @@ CHECKS = {
              (8, "another service's credential directory opened"),
              (16, "it found no other service's credential directory"),
              (32, "it could not list the credentials directory")],
+    NOSYS: [(1, "a call the kernel compiles out (K2, K3) did not fail with ENOSYS"),
+            (2, "/proc/modules, a namespace the kernel does not build, or /dev/userfaultfd exists"),
+            (4, "a path could not be looked up for a reason other than its absence")],
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -445,7 +452,7 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             ORPHANS: (1906, 1906), SYSCTL: (1907, 1907), ENV: (1908, 1908),
             CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911),
             LINKS: (1912, 1912), SECRET: (1913, 1913),
-            DAEMON: (1914, 1914), DUMP: (1915, 1915)}
+            DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).

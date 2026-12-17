@@ -290,7 +290,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret",
-                                 "probe-daemon", "probe-dump"])
+                                 "probe-daemon", "probe-dump", "probe-nosys"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}
@@ -392,6 +392,15 @@ class Variants(unittest.TestCase):
         own = f"/var/lib/ninelives/{probe['state_dir']}"
         self.assertEqual(probe["landlock"]["write"], [own])
         self.assertIn(own, probe["landlock"]["read"])
+
+    def test_probe_nosys_runs_once_under_the_allow_all_program(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        probe = {s["name"]: s for s in config["service"]}["probe-nosys"]
+        self.assertEqual(probe["exec"][2:], ["nosys"])
+        self.assertEqual(probe["kind"], "once")
+        # The refusal must be the kernel's ENOSYS, so no filter may stand in front of it.
+        self.assertTrue(probe["seccomp"].endswith("/test-allow.bpf"))
+        self.assertNotIn("write", probe["landlock"])
 
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:

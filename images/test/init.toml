@@ -331,3 +331,26 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc", "/var/lib/ninelives/probe-dump"], execute = ["/usr"], write = ["/var/lib/ninelives/probe-dump"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Calls what the kernel compiles out (K2, K3): init_module, finit_module,
+# kexec_load, kexec_file_load, io_uring_setup, bpf, userfaultfd, add_key,
+# keyctl, the System V IPC gets, mq_open, kcmp, name_to_handle_at, and the
+# x86_64-only or aarch64-only calls K3 names. Its seccomp program allows
+# every call, so each must fail with ENOSYS from the kernel itself, not a
+# filter's errno. It also looks up /proc/modules, the namespaces the kernel
+# does not build under /proc/self/ns, and /dev/userfaultfd, which must not
+# exist. Every call gets integers and null pointers, so a kernel that had
+# one would refuse or do nothing, and the probe reports it.
+[[service]]
+name = "probe-nosys"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "nosys"]
+uid = 1916
+gid = 1916
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc", "/dev"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

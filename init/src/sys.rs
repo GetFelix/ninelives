@@ -452,6 +452,25 @@ pub(crate) fn lsm_list_modules() -> io::Result<Vec<u64>> {
         .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))
 }
 
+/// A system call by number with six integer arguments, for the test
+/// image's `probe nosys`, which calls what the kernel compiles out (K2,
+/// K3). The result is what it returned, or its errno.
+///
+/// The caller passes integers and null pointers only, never an address in
+/// this process, so whatever the call is, the kernel has nothing here to
+/// read or write.
+#[cfg(feature = "test-image")]
+pub(crate) fn raw_syscall(nr: libc::c_long, args: [libc::c_long; 6]) -> io::Result<libc::c_long> {
+    let [a, b, c, d, e, f] = args;
+    // SAFETY: every argument is an integer or a null pointer (see above),
+    // so the kernel dereferences no memory of this process.
+    let rc = unsafe { libc::syscall(nr, a, b, c, d, e, f) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(rc)
+}
+
 /// `kill(pid, sig)` with any signal number, real-time ones included, which
 /// only the test image's `probe escalate` sends, at processes that must
 /// refuse it. rustix takes only the signals it names.

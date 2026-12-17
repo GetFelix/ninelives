@@ -263,8 +263,10 @@ What each part is for:
   exception is in the test image's init only (the `test-image` feature):
   a `once` service named `probe-sysctl` whose `exec` is exactly
   `/usr/lib/ninelives/init probe sysctl` may hold `CAP_NET_ADMIN` alone,
-  to show `/proc/sys` refuses even that ([Test plan](#test-plan), I19). A
-  production init refuses it like any other.
+  to show `/proc/sys` refuses even that ([Test plan](#test-plan), I19),
+  and that the kernel has no traffic control for it to change
+  ([kernel.md](kernel.md), K10). A production init refuses it like any
+  other.
 - `connect`, `listen` and `metadata` (true only on the join) are the
   service's lines in the packet filter, and `machine.metadata` the cloud
   metadata addresses only the join may reach. The firewall service builds

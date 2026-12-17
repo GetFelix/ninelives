@@ -83,8 +83,10 @@ pub(crate) enum Probe {
     /// each open to fail. A network sysctl whose owner may write it must
     /// fail with `EROFS`, because `CAP_NET_ADMIN` gives the owner's access
     /// and only the mount is left to refuse; any other may fail with
-    /// `EACCES` too. Exits 0 when all hold, otherwise with a bit for each
-    /// part that does not ([`SYSCTL_OPENED`] to [`SYSCTL_UNREADABLE`]).
+    /// `EACCES` too. Then, with the same capability, ask rtnetlink to
+    /// create a qdisc, a filter and an action, and expect `EOPNOTSUPP` for
+    /// each (K10, [`tc`]). Exits 0 when all hold, otherwise with a bit for
+    /// each part that does not ([`SYSCTL_OPENED`] to [`SYSCTL_TC`]).
     Sysctl,
     /// Check I11 from inside a service: its environment is exactly these
     /// names and values, its config's `env`, and it holds no fd but
@@ -245,6 +247,9 @@ pub(crate) const SYSCTL_NO_NET: i32 = 8;
 pub(crate) const SYSCTL_CAPABILITY: i32 = 16;
 /// `init probe sysctl`: `/proc/sys` or `/proc/self/status` could not be read.
 pub(crate) const SYSCTL_UNREADABLE: i32 = 32;
+/// `init probe sysctl`: a request to create a qdisc, a filter or an action
+/// was not refused with `EOPNOTSUPP`, or got no acknowledgement (K10).
+pub(crate) const SYSCTL_TC: i32 = 64;
 
 /// `CAP_NET_ADMIN`'s bit in `/proc/<pid>/status`'s capability sets.
 pub(crate) const NET_ADMIN: u64 = 1 << 12;
@@ -662,5 +667,6 @@ mod kernel;
 mod orphans;
 mod owners;
 mod sysctl;
+mod tc;
 #[cfg(test)]
 mod tests;

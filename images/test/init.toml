@@ -137,8 +137,10 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 # CAP_NET_ADMIN opens to it, must fail with EROFS, the read-only mount's
 # refusal (I19, init.md "Test plan"). Landlock gives it no write rule, but
 # the kernel asks the mount before Landlock, so only the mount can give
-# EROFS. Only a test-image init lets a service of this name and this exec
-# hold a capability (init/src/config.rs).
+# EROFS. With the same capability it asks rtnetlink to create a qdisc, a
+# filter and an action, and each must fail with EOPNOTSUPP: the kernel
+# builds no traffic control (kernel.md, K10). Only a test-image init lets a
+# service of this name and this exec hold a capability (init/src/config.rs).
 [[service]]
 name = "probe-sysctl"
 roles = ["core", "storage", "worker"]

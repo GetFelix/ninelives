@@ -965,7 +965,9 @@ class Banner(unittest.TestCase):
 class Kaslr(unittest.TestCase):
     """K12, the console half: aarch64 must say it randomised, and no boot may say it did not."""
     LOG = "\n".join([HEALTHY, DROP, READY])
-    ARM = LOG.replace(BANNER, BANNER.replace("x86_64", "aarch64"))
+    # An aarch64 boot: its banner, and a command line without the two x86-only words (no PTI, no perf events).
+    ARM = (LOG.replace(BANNER, BANNER.replace("x86_64", "aarch64"))
+           .replace(" pti=on", "").replace(" sysctl.kernel.perf_event_paranoid=2", ""))
 
     def test_an_aarch64_boot_that_says_kaslr_enabled_passes(self):
         log = self.ARM.replace(READY, "KASLR enabled\n" + READY)
@@ -990,7 +992,8 @@ class Kaslr(unittest.TestCase):
             self.assertIn(("kaslr", line), bi.failures(line))
 
     def test_the_power_off_and_services_verdicts_check_it_too(self):
-        arm = POWERDOWN.replace(BANNER, BANNER.replace("x86_64", "aarch64"))
+        arm = (POWERDOWN.replace(BANNER, BANNER.replace("x86_64", "aarch64"))
+               .replace(" pti=on", "").replace(" sysctl.kernel.perf_event_paranoid=2", ""))
         self.assertTrue(any("KASLR enabled" in e for e in bi.verdict(arm, "powerdown", "aarch64")))
         self.assertFalse(any("KASLR" in e for e in bi.verdict(arm.replace(READY, "KASLR enabled\n" + READY), "powerdown", "aarch64")))
 

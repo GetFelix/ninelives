@@ -177,3 +177,15 @@ requirement = "test image: the probe-dump service (a crash dumps no core and run
 [[group]]
 name = "probe-dump"
 gid = 1915
+
+[[user]]
+name = "probe-nosys"
+uid = 1916
+gid = 1916
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-nosys service (compiled-out calls answer ENOSYS, K2 and K3)"
+
+[[group]]
+name = "probe-nosys"
+gid = 1916

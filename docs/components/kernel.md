@@ -850,8 +850,8 @@ securityfs; it comes with that test.
 | kernel-hardening-checker on config, command line and sysctls | CI | K14 |
 | The UKI's command line contains every required word for its architecture and nothing outside the allowlist; seeded with one missing word and one unlisted word to see it fail | CI | K5 (build side), K11 (command line) |
 | Read `/sys/kernel/security/lockdown`; try `/proc/kcore`, `/dev/mem`, `/dev/port`, `/sys/kernel/debug` | qemu | K1 |
-| `init_module`, `finit_module`, `kexec_load`, `kexec_file_load`; `/proc/modules` | qemu | K2 |
-| Each call in K3 from the permissive test service; list `/proc/self/ns` and `/dev` | qemu | K3 |
+| `init_module`, `finit_module`, `kexec_load`, `kexec_file_load`; `/proc/modules` | qemu. *Built:* the test image's `probe-nosys` makes each call, under the seccomp program that allows every call, and needs `ENOSYS` from each; `/proc/modules` must not exist | K2 |
+| Each call in K3 from the permissive test service; list `/proc/self/ns` and `/dev` | qemu. *Built:* `probe-nosys` again, with K3's calls for the architecture it runs on. It looks up `net`, `ipc`, `uts`, `time` and `user` under `/proc/self/ns`, and `/dev/userfaultfd`, and needs each to be absent. Every call gets integers and null pointers only, so a kernel that had one would fail it or do nothing harmful, and the probe reports it | K3 |
 | `/proc/config.gz` against the resolved config | qemu | K4 |
 | `/proc/cmdline` against `policy.toml` | qemu | K5 |
 | Read every `policy.toml` sysctl; write each from the inspector and from a test service holding `CAP_NET_ADMIN` | qemu | K6 |

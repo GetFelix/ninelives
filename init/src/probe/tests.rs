@@ -425,4 +425,6 @@ fn daemon_takes_nothing() {
     assert_eq!(parse(&args(&["dump", "x"])), None);
     assert_eq!(parse(&args(&["nosys"])), Some(Probe::Nosys));
     assert_eq!(parse(&args(&["nosys", "x"])), None);
+    assert_eq!(parse(&args(&["trace"])), Some(Probe::Trace));
+    assert_eq!(parse(&args(&["trace", "x"])), None);
 }

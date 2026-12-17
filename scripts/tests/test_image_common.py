@@ -292,7 +292,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret",
-                                 "probe-daemon", "probe-dump", "probe-nosys"])
+                                 "probe-daemon", "probe-dump", "probe-nosys", "probe-trace"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}
@@ -406,6 +406,17 @@ class Variants(unittest.TestCase):
         # The refusal must be the kernel's ENOSYS, so no filter may stand in front of it.
         self.assertTrue(probe["seccomp"].endswith("/test-allow.bpf"))
         self.assertNotIn("write", probe["landlock"])
+
+    def test_probe_trace_runs_once_under_the_allow_all_program_without_a_write_rule(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        probe = {s["name"]: s for s in config["service"]}["probe-trace"]
+        self.assertEqual(probe["exec"][2:], ["trace"])
+        self.assertEqual(probe["kind"], "once")
+        # Yama must be what refuses it, so no filter may stand in front of ptrace.
+        self.assertTrue(probe["seccomp"].endswith("/test-allow.bpf"))
+        # Its /proc/self/mem write is refused by Landlock as well as the kernel.
+        self.assertNotIn("write", probe["landlock"])
+        self.assertIn("/proc", probe["landlock"]["read"])
 
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:

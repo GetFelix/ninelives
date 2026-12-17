@@ -189,3 +189,15 @@ requirement = "test image: the probe-nosys service (compiled-out calls answer EN
 [[group]]
 name = "probe-nosys"
 gid = 1916
+
+[[user]]
+name = "probe-trace"
+uid = 1917
+gid = 1917
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-trace service (no process can look into another, K7)"
+
+[[group]]
+name = "probe-trace"
+gid = 1917

@@ -833,8 +833,14 @@ for its image ([#99](https://github.com/GetFelix/ninelives/issues/99)). Tests th
 kernel state use the test image's `nl-inspect` service ([init
 design](init.md#test-plan)); tests that try forbidden calls use a test
 service whose seccomp filter allows them, so the refusal is the kernel's.
-The test image adds a `[[mount]]` for securityfs. The host side of every
-qemu test captures the serial console.
+The host side of every qemu test captures the serial console.
+
+Decided: the test image mounts no securityfs. The inspector reads the LSMs
+that run with `lsm_list_modules` (Linux 6.8) and Landlock's ABI with
+`landlock_create_ruleset`, so K8 needs no mount the production image
+lacks, and the test image's root stays the production root's mounts.
+Reading the lockdown level for K1 is the one test left that needs
+securityfs; it comes with that test.
 
 | Test | Kind | Proves |
 |---|---|---|
@@ -850,12 +856,12 @@ qemu test captures the serial console.
 | `/proc/cmdline` against `policy.toml` | qemu | K5 |
 | Read every `policy.toml` sysctl; write each from the inspector and from a test service holding `CAP_NET_ADMIN` | qemu | K6 |
 | `ptrace(PTRACE_ATTACH)`, `process_vm_readv` and a `/proc/<pid>/mem` write between two test processes of the same uid, and against PID 1; a `/proc/self/mem` write to the caller's own text | qemu | K7 |
-| Read `/sys/kernel/security/lsm` and compare as a set; query the Landlock ABI | qemu | K8 |
+| Read the LSMs that run and compare as a set; query the Landlock ABI | qemu. *Built:* the inspector (`nl-inspect`) reads them with `lsm_list_modules`, compares them as a set with capability, landlock, lockdown and yama, and needs Landlock ABI 6 or later; either failing sets its kernel bit (16) | K8 |
 | From each service's real profile, open `NETLINK_NETFILTER`; hash `nft list ruleset` (test image) after loading and at the end of the run | qemu | K9 |
 | From a test service with `CAP_NET_ADMIN`, send `RTM_NEWQDISC`, `RTM_NEWTFILTER`, `RTM_NEWACTION` | qemu | K10 |
-| Read `/sys/devices/system/cpu/vulnerabilities/*` | qemu (reported), cloud boot test (fails on `Vulnerable`, M5) | K11, S17 |
+| Read `/sys/devices/system/cpu/vulnerabilities/*` | qemu (reported), cloud boot test (fails on `Vulnerable`, M5). *Built:* the qemu half. The inspector prints one line per file, cut to its first line and 200 bytes, and a count of those that start with `Vulnerable`, into its output; only a directory it cannot read fails it. qemu's CPU is not a machine NineLives ships on, so a `Vulnerable` line there fails nothing | K11, S17 |
 | Two test-image boots with a forced panic; compare the printed kernel offsets; search the console for KASLR being disabled | qemu | K12 |
-| Read `/sys/kernel/security/`, `/proc/sys/kernel/core_pattern`; crash a test service and check nothing was run and no file was written | qemu | K13 |
+| Read `/sys/kernel/security/`, `/proc/sys/kernel/core_pattern`; crash a test service and check nothing was run and no file was written | qemu. *Built so far:* the inspector fails its kernel bit (16) unless opening `/proc/sys/kernel/core_pattern` gives `ENOENT`. The crash half is not built | K13 |
 | Microcode revision against the pinned package | bare metal (M5) | K15 |
 | `UDP_SEGMENT` and `UDP_GRO` on the image's UDP sockets | qemu | N2 |
 | Every real service under its real profile for five minutes, traced with `strace` in the trace test image; fail on any call that returned one of the errors listed under [How the config is produced](#how-the-config-is-produced) and is not listed as expected, or `EKEYREJECTED`, the seccomp deny errno ([init design](init.md#the-config)) | qemu | nothing a service needs is compiled out or denied |

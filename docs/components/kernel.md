@@ -853,7 +853,7 @@ securityfs; it comes with that test.
 | `init_module`, `finit_module`, `kexec_load`, `kexec_file_load`; `/proc/modules` | qemu | K2 |
 | Each call in K3 from the permissive test service; list `/proc/self/ns` and `/dev` | qemu | K3 |
 | `/proc/config.gz` against the resolved config | qemu | K4 |
-| `/proc/cmdline` against `policy.toml` | qemu | K5 |
+| `/proc/cmdline` against `policy.toml` | qemu. *Built:* every qemu boot that reaches ready runs check 5 on the command line the kernel echoes (`Kernel command line:`, the same string as `/proc/cmdline`), against `policy.toml` for the architecture booted, so a word firmware or a boot loader added or dropped fails it. That it equals the image's line byte for byte stays the image design's check | K5 |
 | Read every `policy.toml` sysctl; write each from the inspector and from a test service holding `CAP_NET_ADMIN` | qemu | K6 |
 | `ptrace(PTRACE_ATTACH)`, `process_vm_readv` and a `/proc/<pid>/mem` write between two test processes of the same uid, and against PID 1; a `/proc/self/mem` write to the caller's own text | qemu | K7 |
 | Read the LSMs that run and compare as a set; query the Landlock ABI | qemu. *Built:* the inspector (`nl-inspect`) reads them with `lsm_list_modules`, compares them as a set with capability, landlock, lockdown and yama, and needs Landlock ABI 6 or later; either failing sets its kernel bit (16) | K8 |

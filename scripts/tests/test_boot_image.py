@@ -21,8 +21,16 @@ DROP = ('ninelives-init {"v":1,"boot":"0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10","mo
         '"cap_prm":"0000000000400020","cap_eff":"0000000000000000","cap_inh":"0000000000000000",'
         '"cap_amb":"0000000000000000","cap_bnd":"0000000000400020","securebits":207,"no_new_privs":1,"dumpable":0,"fsuid":900,"fsgid":900}')
 BANNER = "ninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64"
-CMDLINE = ('Kernel command line: init=/usr/lib/ninelives/init console=ttyS0,115200 ro root=/dev/dm-0 '
-           'dm-mod.create="root,,,ro,0 1 verity 1 /dev/vda2 /dev/vda3 4096 4096 9 0 sha256 ab cd 1 panic_on_corruption" panic=10 oops=panic')
+IMAGE_WORDS = ('init=/usr/lib/ninelives/init console=ttyS0,115200 ro root=/dev/dm-0 '
+               'dm-mod.create="root,,,ro,0 1 verity 1 /dev/vda2 /dev/vda3 4096 4096 9 0 sha256 ab cd 1 panic_on_corruption"')
+
+
+def policy_words(arch: str) -> str:
+    """The words kernel/policy.toml requires for arch, but ro, which the image words hold."""
+    return " ".join(w for w in bi.kc.load_policy(bi.POLICY, arch).required if w != "ro")
+
+
+CMDLINE = f"Kernel command line: {IMAGE_WORDS} {policy_words('x86_64')}"
 HEALTHY = "\n".join([
     "[    0.000000] Linux version 6.18.64",
     "[    0.000000] " + CMDLINE,
@@ -952,6 +960,48 @@ class Banner(unittest.TestCase):
         for bad in ("ninelives production 4fdc0fde32d3 linux 6.18.64 x86_64", "ninelives  production  linux 6.18.64  x86_64",
                     "\x1b[1mninelives  production 4fdc0fde32d3  linux 6.18.64  x86_64"):
             self.assertIsNone(bi.BANNER.match(bad), bad)
+
+
+class Cmdline(unittest.TestCase):
+    """K5 on the running kernel: the command line it echoes passes check 5 for its architecture."""
+    LOG = "\n".join([HEALTHY, DROP, READY])
+
+    def test_the_image_and_policy_words_pass(self):
+        self.assertEqual(bi.cmdline_errors(self.LOG, "x86_64"), [])
+        self.assertEqual(bi.verdict(self.LOG, "ready", "x86_64"), [])
+        arm = CMDLINE.replace(policy_words("x86_64"), policy_words("aarch64")).replace("ttyS0", "ttyAMA0")
+        self.assertEqual(bi.cmdline_errors(self.LOG.replace(CMDLINE, arm), "aarch64"), [])
+
+    def test_no_arch_checks_nothing(self):
+        self.assertEqual(bi.cmdline_errors("", None), [])
+
+    def test_a_missing_required_word_fails(self):
+        log = self.LOG.replace(" page_alloc.shuffle=1", "")
+        self.assertNotEqual(log, self.LOG)
+        errors = bi.verdict(log, "ready", "x86_64")
+        self.assertTrue(any("missing required word 'page_alloc.shuffle=1'" in e and "K5" in e for e in errors), errors)
+
+    def test_a_word_outside_the_allowlist_fails(self):
+        for word in ("nokaslr", "mitigations=off", "lockdown=none"):
+            errors = bi.cmdline_errors(self.LOG.replace(" panic=10", f" panic=10 {word}"), "x86_64")
+            self.assertTrue(any(repr(word) in e for e in errors), (word, errors))
+
+    def test_another_architectures_line_fails(self):
+        # pti=on is x86_64's alone.
+        self.assertTrue(any("'pti=on'" in e for e in bi.cmdline_errors(self.LOG, "aarch64")))
+
+    def test_no_command_line_on_the_console_fails(self):
+        log = "\n".join(l for l in self.LOG.split("\n") if "Kernel command line" not in l)
+        self.assertEqual(bi.cmdline_errors(log, "x86_64"), ["the kernel never printed its command line (K5)"])
+
+    def test_two_different_lines_fail(self):
+        log = self.LOG.replace(READY, CMDLINE.replace(" ro ", " rw ") + "\n" + READY)
+        self.assertTrue(any("2 different command lines" in e for e in bi.cmdline_errors(log, "x86_64")))
+
+    def test_the_power_off_verdicts_check_it_too(self):
+        log = POWERDOWN.replace(" page_alloc.shuffle=1", "")
+        self.assertTrue(any("page_alloc.shuffle=1" in e for e in bi.verdict(log, "powerdown", "x86_64")))
+        self.assertFalse(any("K5" in e for e in bi.verdict(POWERDOWN, "powerdown", "x86_64")))
 
 
 class Screen(unittest.TestCase):

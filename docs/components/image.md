@@ -916,8 +916,8 @@ as an API change: its pull request names each call added, which program
 makes it and why. The trace that records the calls is the kernel design's
 five-minute run under every real profile, built with the profiles in M1.
 
-The first slice runs every check above except Actions hygiene, which is
-[#65](https://github.com/GetFelix/ninelives/issues/65). The pull request check
+Every check above runs in CI; Actions hygiene is `scripts/check_workflows.py`
+in the `lint` job ([#65](https://github.com/GetFelix/ninelives/issues/65)). The pull request check
 that a pin change touches nothing else (I12) is `scripts/check_pins.py` in the
 python job ([#101](https://github.com/GetFelix/ninelives/issues/101)). The size budget in
 `images/budget.toml` was set from the first build plus 20%. The UKI and ESP

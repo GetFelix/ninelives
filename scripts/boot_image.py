@@ -11,7 +11,9 @@ are OVMF's for x86_64 and AAVMF's for aarch64 (--ovmf-code and --ovmf-vars name
 whichever the architecture uses).
 
 Without --corrupt the image must reach the init's ready line and nothing on the
-console may be a kernel panic, an oops or a dm-verity error. With --corrupt one
+console may be a kernel panic, an oops or a dm-verity error, and the command
+line the kernel echoes must pass kernel/policy.toml's check 5 for --arch (K5).
+With --corrupt one
 byte of a block the boot reads is flipped in a copy of the image first, and the
 boot must end in a dm-verity failure and a reboot, never the ready line
 (docs/components/image.md, "Tests"). With --powerdown the boot must reach the
@@ -85,6 +87,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_image  # noqa: E402  (read_gpt)
+import check_kernel_config as kc  # noqa: E402  (check_cmdline, K5)
 import image_common as ic  # noqa: E402  (read_splash)
 
 # The init's ready line (init/README.md, "The ready line").
@@ -221,6 +224,31 @@ def banner_errors(log: str, arch: str | None = None) -> list[str]:
             errors.append(f"the init's banner has no {what} ({value}): it did not read os-release or uname")
     if arch is not None and machine != arch:
         errors.append(f"the init's banner says {machine}, not {arch}")
+    return errors
+
+
+# The kernel echoes the command line it booted with (init/main.c), which is
+# what /proc/cmdline holds. Ours is well under a printk record, so it is one
+# line; a line the kernel split would fail the check for a missing word.
+KERNEL_CMDLINE = re.compile(r"\bKernel command line: (.*)$")
+POLICY = pathlib.Path(__file__).resolve().parents[1] / "kernel" / "policy.toml"
+
+
+def cmdline_errors(log: str, arch: str | None, policy: pathlib.Path = POLICY) -> list[str]:
+    """Why the command line the kernel booted with does not hold every word
+    kernel/policy.toml requires for arch, or holds a word outside its
+    allowlist (K5); empty if it does, or with no arch to check against.
+    This is check 5 (check_kernel_config.py) on the running kernel's line,
+    so firmware or a boot loader that added or dropped a word fails it."""
+    if arch is None:
+        return []
+    found = [m.group(1) for l in lines(log) if (m := KERNEL_CMDLINE.search(l))]
+    if not found:
+        return ["the kernel never printed its command line (K5)"]
+    errors = []
+    if len(set(found)) > 1:
+        errors.append(f"the kernel printed {len(set(found))} different command lines (K5)")
+    errors += [f"{e} (K5, the booted command line)" for e in kc.check_cmdline(found[0], kc.load_policy(policy, arch))]
     return errors
 
 
@@ -789,6 +817,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
             errors += drop_errors(log)
             errors += shell_errors(log) if expect == "shell" else powerdown_errors(log)
             errors += launcher_loss_errors(log)
+            errors += cmdline_errors(log, arch)
             if expect == "services":
                 errors += services_errors(log)
         return errors
@@ -801,6 +830,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
             errors += banner_errors(log, arch)
             errors += kaslr_errors(log, arch)
             errors += drop_errors(log)
+            errors += cmdline_errors(log, arch)
         return errors
     errors = []
     if ready is not None:

@@ -3,6 +3,7 @@
 {% block ogtitle %}Roadmap | NineLives{% endblock ogtitle %}
 {% block main %}
 {% set d = load_data(path="data/milestones.toml") %}
+{% set gh = load_data(path="data/done_issues.json") %}
 <header class="page-head">
   <div class="wrap">
     <p class="eyebrow rise">Roadmap</p>
@@ -27,7 +28,7 @@
         </dl>
         <ul class="issues">
           {%- for i in ms.issues %}
-          <li{% if i.done %} class="done"{% endif %}><a href="{{ config.extra.repo }}/issues/{{ i.n }}"><b>#{{ i.n }}</b>{{ i.title }}</a></li>
+          <li{% if i.n in gh.done %} class="done"{% endif %}><a href="{{ config.extra.repo }}/issues/{{ i.n }}"><b>#{{ i.n }}</b>{{ i.title }}</a></li>
           {%- endfor %}
           <li class="gh"><a href="{{ config.extra.repo }}/milestone/{{ ms.number }}">Milestone on GitHub &nearr;</a></li>
         </ul>

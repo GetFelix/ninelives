@@ -1,11 +1,12 @@
 # The one file to edit when the status changes. The home page and the roadmap
 # both read it. status is one of: done, active, next, planned.
-# Mark an issue done = true when it closes. Keep this in step with the GitHub milestones.
+# Issues are struck through once GitHub says they are done (scripts/fetch_issues.py).
+# Keep the lists in step with the GitHub milestones.
 
 [project]
 stage = "Early build"
 summary = "An image builds and boots in qemu on x86_64 and aarch64, with our own init as PID 1. The init can start services, but the image lists none yet."
-updated = "2026-12-14"
+updated = "2026-12-16"
 
 [[milestones]]
 id = "M0"
@@ -16,10 +17,10 @@ proves = "The image can be built the same way every time, and CI can boot it. Ev
 ends = "An image boots in qemu on x86_64 and aarch64, and CI boots it on every pull request."
 issues = [
   { n = 1, title = "Build a qemu image with mkosi" },
-  { n = 3, title = "Kernel: pin a version and write the config fragments", done = true },
-  { n = 46, title = "init: design document", done = true },
-  { n = 47, title = "init: first slice that boots", done = true },
-  { n = 2, title = "CI: build the image and boot it in qemu on every PR", done = true },
+  { n = 3, title = "Kernel: pin a version and write the config fragments" },
+  { n = 46, title = "init: design document" },
+  { n = 47, title = "init: first slice that boots" },
+  { n = 2, title = "CI: build the image and boot it in qemu on every PR" },
   { n = 102, title = "Keep the verified store as a CI artifact" },
   { n = 100, title = "Debian source packages and SBOM outputs" },
   { n = 98, title = "Development and test image variants" },
@@ -39,11 +40,11 @@ issues = [
   { n = 5, title = "First-boot join" },
   { n = 6, title = "Ship Felix and felixd in the image" },
   { n = 48, title = "init: services, cgroups, restart and ordered shutdown" },
-  { n = 16, title = "Design: how a machine proves its identity on first join", done = true },
+  { n = 16, title = "Design: how a machine proves its identity on first join" },
   { n = 49, title = "CI: check that the image stays on standard system calls" },
   { n = 50, title = "Fault injection on a schedule" },
   { n = 51, title = "Test against felixd's main branch nightly" },
-  { n = 52, title = "Bump images/components.toml when felixd or Felix releases", done = true },
+  { n = 52, title = "Bump images/components.toml when felixd or Felix releases" },
 ]
 
 [[milestones]]
@@ -52,9 +53,9 @@ number = 3
 title = "Survives losing a machine"
 status = "planned"
 proves = "The central claim: kill a machine and its workload carries on elsewhere with nothing lost or repeated."
-ends = "Three VMs form a cluster, run a workload, lose one VM, and the workload continues. CI runs this."
+ends = "Five VMs form a cluster, run a workload, lose one VM, and the workload continues. CI runs this."
 issues = [
-  { n = 7, title = "Three-VM demo: lose a machine, keep the workload" },
+  { n = 7, title = "Five-VM demo: lose a machine, keep the workload" },
   { n = 54, title = "Boot the image's root on Asterinas in CI" },
   { n = 53, title = "Review the kernel decision once M2 passes" },
 ]
@@ -106,15 +107,9 @@ link = "https://github.com/GetFelix/ninelives/issues/8"
 label = "Issue #8"
 
 [[questions]]
-title = "How does a machine prove who it is?"
-answer = "A one-time join token for the first join; TPM and cloud identity later."
-link = "https://github.com/GetFelix/ninelives/issues/16"
-label = "Issue #16"
-
-[[questions]]
 title = "Linux or our own kernel?"
 decided = true
-answer = "Upstream Linux built from source with our own hardened, network-tuned config, through the three-VM milestone, then reviewed with an Asterinas experiment in hand."
+answer = "Upstream Linux built from source with our own hardened, network-tuned config, through the five-VM milestone, then reviewed with an Asterinas experiment in hand."
 link = "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0001-linux-kernel.md"
 label = "Decision 0001"
 
@@ -138,3 +133,10 @@ decided = true
 answer = "A minimal Debian 13, about a dozen packages pinned to a snapshot, under a kernel we build from upstream source."
 link = "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0006-debian-base.md"
 label = "Decision 0006"
+
+[[questions]]
+title = "How does a machine prove who it is?"
+decided = true
+answer = "A single-use join token bound to a role gets a machine its first certificate. Certificates last 24 hours and renew only while the machine is a member."
+link = "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0008-ca-keys-and-machine-certificates.md"
+label = "Decision 0008"

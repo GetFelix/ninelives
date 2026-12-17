@@ -244,6 +244,20 @@ def failures(log: str) -> list[tuple[str, str]]:
 POWER_DOWN = re.compile(r"\breboot: Power down$")
 
 
+# What the init records when a launcher is lost (init/src/machine.rs): the
+# machine's own record names it as its step, the service's as its result.
+LAUNCHER_LOST = "launcher lost"
+
+
+def launcher_loss_errors(log: str) -> list[str]:
+    """Every record of a lost launcher, as an error: a boot that powers off
+    on request loses none, through the stop too (init.md, I23). A loss while
+    up also makes the machine degraded, but one during the stop would pass
+    as a stopping record without an error."""
+    return [f"a launcher was lost: {r}" for r in init_records(log)
+            if LAUNCHER_LOST in (r.get("step"), r.get("result"))]
+
+
 def init_records(log: str) -> list[dict]:
     """Every init record on the console that parses, in order."""
     out = []
@@ -747,6 +761,7 @@ def verdict(log: str, expect: str, arch: str | None = None) -> list[str]:
             errors += banner_errors(log, arch)
             errors += drop_errors(log)
             errors += shell_errors(log) if expect == "shell" else powerdown_errors(log)
+            errors += launcher_loss_errors(log)
             if expect == "services":
                 errors += services_errors(log)
         return errors

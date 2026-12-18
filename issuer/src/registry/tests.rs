@@ -155,6 +155,38 @@ fn a_failed_append_that_cannot_be_cut_back_poisons_the_registry() {
     assert!(matches!(r.commit(&token(2)), Err(CommitError::Poisoned)));
 }
 
+fn alert(n: u8) -> Entry {
+    Entry::Alert {
+        kind: AlertKind::WrongSecret,
+        subject: vec![n; 16],
+        time: NOW + u64::from(n),
+    }
+}
+
+#[test]
+fn alerts_are_kept_with_their_hashes_and_reopen_the_same() {
+    let (mut r, disk) = created();
+    assert_eq!(r.alerts_after(None), Some(&[][..]));
+    r.commit(&alert(1)).unwrap();
+    let first = r.last();
+    r.commit(&token(1)).unwrap();
+    r.commit(&alert(2)).unwrap();
+    let second = r.last();
+    let all = r.alerts_after(None).unwrap().to_vec();
+    assert_eq!(
+        all.iter()
+            .map(|a| (a.entry, a.subject[0]))
+            .collect::<Vec<_>>(),
+        [(first, 1), (second, 2)]
+    );
+    assert_eq!(r.alerts_after(Some(&first)).unwrap(), &all[1..]);
+    assert_eq!(r.alerts_after(Some(&second)).unwrap(), &[][..]);
+    // A hash that is not an alert's, even another entry's, names none.
+    assert_eq!(r.alerts_after(Some(&[0; 32])), None);
+    let (again, _) = Registry::open(disk, NOW).unwrap();
+    assert_eq!(again.alerts_after(None).unwrap(), all.as_slice());
+}
+
 #[test]
 fn a_torn_tail_is_kept_cut_and_alerted() {
     // A power cut at every byte of the last write.
@@ -178,6 +210,10 @@ fn a_torn_tail_is_kept_cut_and_alerted() {
             "{cut}"
         );
         assert_eq!(*again.state(), state);
+        let raised = again.alerts_after(None).unwrap();
+        assert_eq!(raised.len(), 1);
+        assert_eq!(raised[0].kind, AlertKind::RegistryTorn);
+        assert_eq!(raised[0].entry, again.last());
         assert_eq!(
             torn.inner.borrow().kept,
             vec![full[whole.len()..cut].to_vec()]

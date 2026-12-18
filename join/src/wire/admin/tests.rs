@@ -53,6 +53,10 @@ fn commands() -> Vec<Command> {
             table: Table::Intermediates,
             after: Some(vec![1]),
         },
+        Command::Alerts { after: None },
+        Command::Alerts {
+            after: Some([0x5a; 32]),
+        },
         Command::Operators {
             list: vec![0x66; MAX_OPERATOR_LIST],
         },
@@ -95,7 +99,23 @@ fn answers() -> Vec<Answer> {
                 .collect(),
             next: Some(vec![3]),
         }),
+        page(Page {
+            rows: vec![
+                alert_row(1, b"node-1"),
+                alert_row(2, &[0; MAX_ALERT_SUBJECT]),
+            ],
+            next: Some(vec![2; 32]),
+        }),
     ]
+}
+
+fn alert_row(n: u8, subject: &[u8]) -> Row {
+    Row::Alert {
+        entry: [n; 32],
+        code: n,
+        subject: subject.to_vec(),
+        time: 1_800_000_000_000,
+    }
 }
 
 fn page(page: Page) -> Answer {
@@ -234,7 +254,14 @@ fn the_largest_answer_and_command_fit_in_a_frame() {
         .collect::<Vec<_>>();
     let next = rows.last().map(Row::key);
     let full = Message::AdminAnswer(page(Page { rows, next }));
-    for m in [answer, list, full] {
+    let rows = (0..MAX_LIST_ROWS)
+        .map(|i| alert_row(i as u8 + 1, &[0xee; MAX_ALERT_SUBJECT]))
+        .collect::<Vec<_>>();
+    let next = rows.last().map(Row::key);
+    let alerts = Message::AdminAnswer(page(Page { rows, next }));
+    // Type and outcome, the rows of 125 bytes each, then the cursor.
+    assert_eq!(body(&alerts).len(), 10 + 4 + 125 * MAX_LIST_ROWS + 4 + 32);
+    for m in [answer, list, full, alerts] {
         assert!(m.encode().unwrap().len() - 4 <= crate::wire::MAX_FRAME);
     }
 }
@@ -257,7 +284,7 @@ fn a_token_config_is_not_printed() {
 
 #[test]
 fn an_unknown_command_or_outcome_is_refused() {
-    for code in [0u8, 8, 9, 10, 11, 12, 15, 255] {
+    for code in [0u8, 9, 10, 11, 12, 15, 255] {
         let body = records(&[(1, &[14]), (2, &[code]), (3, &[0; 16])]);
         assert!(
             matches!(err(&body), MessageError::BadCommand(c) if c == code),
@@ -635,4 +662,64 @@ fn the_token_config_bound_matches_the_config_layout() {
     // The config's header is 16 bytes and its digest 32; a whole config
     // with the largest body is exactly MAX_TOKEN_CONFIG before padding.
     assert_eq!(MAX_TOKEN_CONFIG, 16 + crate::config::MAX_BODY + 32);
+}
+
+#[test]
+fn alerts_match_the_hand_written_layout() {
+    let frame = Message::Admin(Command::Alerts {
+        after: Some([7; 32]),
+    })
+    .encode()
+    .unwrap();
+    let mut expected: Vec<u8> = vec![
+        0, 0, 0, 46, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 8, // command: Alerts
+        0, 3, 0, 32, // after this entry
+    ];
+    expected.extend_from_slice(&[7; 32]);
+    assert_eq!(frame.as_slice(), expected.as_slice());
+    let row = alert_row(9, b"c1").encode().unwrap();
+    let mut expected: Vec<u8> = vec![0, 1, 0, 32];
+    expected.extend_from_slice(&[9; 32]);
+    expected.extend_from_slice(&[0, 2, 0, 1, 9]); // code
+    expected.extend_from_slice(&[0, 3, 0, 2, b'c', b'1']); // subject
+    expected.extend_from_slice(&[0, 4, 0, 8]);
+    expected.extend_from_slice(&1_800_000_000_000u64.to_be_bytes());
+    assert_eq!(row, expected);
+}
+
+#[test]
+fn an_alert_row_has_a_code_and_a_subject() {
+    for bad in [
+        alert_row(0, b"x"),
+        alert_row(1, b""),
+        alert_row(1, &[1; MAX_ALERT_SUBJECT + 1]),
+    ] {
+        assert!(matches!(
+            Message::AdminAnswer(page(Page {
+                rows: vec![bad],
+                next: None,
+            }))
+            .encode(),
+            Err(MessageError::Unencodable)
+        ));
+    }
+    let at = 1u64.to_be_bytes();
+    let read = |code: &[u8], subject: &[u8]| {
+        let mut rows = Vec::new();
+        let row = records(&[(1, &[1; 32]), (2, code), (3, subject), (4, &at)]);
+        records::push(&mut rows, 4, &row).unwrap();
+        Message::decode(&records(&[(1, &[15]), (2, &[1]), (4, &rows)]))
+    };
+    assert!(read(&[3], b"x").is_ok());
+    assert_eq!(read(&[0], b"x").unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&[3], b"").unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&[3, 3], b"x").unwrap_err(), MessageError::BadRow);
+    // A cursor is a whole entry hash.
+    let body = records(&[(1, &[14]), (2, &[8]), (3, &[1; 31])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::WrongLength { tag: 3, length: 31 }
+    ));
 }

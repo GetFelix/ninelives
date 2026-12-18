@@ -12,6 +12,7 @@ use ring::rand::SystemRandom;
 
 use super::*;
 use crate::cert::tests::{TestCa, World};
+use crate::entry::AlertKind;
 use crate::operators::tests::Root;
 use crate::state::held_fingerprint;
 use crate::testutil::{DAY, NOW, held, id, joined, token_made};
@@ -784,4 +785,81 @@ fn a_cursor_not_shaped_like_the_table_s_keys_is_refused() {
     ] {
         assert_eq!(lab.send("ana", &command, NOW).0, answered(Outcome::Refused));
     }
+}
+
+fn alert(n: u32) -> Entry {
+    Entry::Alert {
+        kind: AlertKind::TokenReuse,
+        subject: id(n).to_vec(),
+        time: NOW + u64::from(n),
+    }
+}
+
+#[test]
+fn alerts_come_oldest_first_after_a_cursor() {
+    let mut lab = Lab::new();
+    lab.commit(&alert(1));
+    let first = lab.registry.last();
+    lab.commit(&token_made(1, Role::Worker, "node-1"));
+    lab.commit(&alert(2));
+    let (message, note) = lab.run("bo", &Command::Alerts { after: None }, NOW);
+    assert_eq!(
+        note,
+        Note::Answered {
+            command: 8,
+            operator: "bo".into(),
+            outcome: Outcome::Done,
+        }
+    );
+    let all = page(message);
+    assert_eq!(all.next, None);
+    assert_eq!(all.rows.len(), 2);
+    assert_eq!(
+        all.rows[0],
+        Row::Alert {
+            entry: first,
+            code: AlertKind::TokenReuse.code(),
+            subject: id(1).to_vec(),
+            time: NOW + 1,
+        }
+    );
+    let after = lab
+        .run("bo", &Command::Alerts { after: Some(first) }, NOW)
+        .0;
+    assert_eq!(page_keys(after), [lab.registry.last().to_vec()]);
+    // Polling from the newest answers an empty page until another comes.
+    let newest = Some(lab.registry.last());
+    assert!(
+        page(lab.run("bo", &Command::Alerts { after: newest }, NOW).0)
+            .rows
+            .is_empty()
+    );
+    // A hash that names no alert is not found.
+    assert_eq!(
+        lab.send(
+            "bo",
+            &Command::Alerts {
+                after: Some([0; 32])
+            },
+            NOW
+        )
+        .0,
+        answered(Outcome::NotFound)
+    );
+}
+
+#[test]
+fn many_alerts_come_in_pages_of_a_hundred() {
+    let mut lab = Lab::new();
+    for n in 0..120 {
+        lab.commit(&alert(n));
+    }
+    let first = page(lab.run("ana", &Command::Alerts { after: None }, NOW).0);
+    assert_eq!(first.rows.len(), MAX_LIST_ROWS);
+    let next: [u8; 32] = first.next.clone().unwrap().try_into().unwrap();
+    let second = page(
+        lab.run("ana", &Command::Alerts { after: Some(next) }, NOW)
+            .0,
+    );
+    assert_eq!((second.rows.len(), second.next), (20, None));
 }

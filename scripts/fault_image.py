@@ -656,8 +656,12 @@ def main() -> int:
             for n in (1, 2):
                 log = args.out / f"serial-{fault}-{n}.log"
                 if log.exists():
+                    text = bi.read_log(log)
                     print(f"---- {fault} boot {n}, serial console, last 40 lines ----")
-                    print("\n".join(bi.lines(bi.read_log(log))[-40:]))
+                    print("\n".join(bi.lines(text)[-40:]))
+                    if report := bi.oom_report(text):
+                        print(f"---- {fault} boot {n}, the kernel's OOM report ----")
+                        print("\n".join(report))
     return 0 if ok else 1
 
 

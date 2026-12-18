@@ -1328,6 +1328,22 @@ class Unsplice(unittest.TestCase):
             self.assertEqual(bi.lines(log), log.split("\n"), log)
 
 
+class OomReport(unittest.TestCase):
+    """The kernel's OOM report, printed whole when a boot fails."""
+
+    def test_the_report_runs_from_the_invoking_line(self):
+        log = "\n".join([READY, "init invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0",
+                         "memory: usage 65536kB, limit 65536kB, failcnt 9", "Tasks state (memory values in pages):\r"])
+        self.assertEqual(bi.oom_report(log), log.split("\n")[1:3] + ["Tasks state (memory values in pages):"])
+
+    def test_no_report_is_empty(self):
+        self.assertEqual(bi.oom_report(READY), [])
+
+    def test_it_stops_after_its_bound(self):
+        log = "\n".join(["x invoked oom-killer"] + ["line"] * (bi.OOM_LINES * 2))
+        self.assertEqual(len(bi.oom_report(log)), bi.OOM_LINES)
+
+
 class Lockdown(unittest.TestCase):
     """K1 on the console: locked down once from the config, and on an x86_64 test boot, lockdown refusing the inspector's perf call."""
     LOG = "\n".join([HEALTHY, DROP, READY])

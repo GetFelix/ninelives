@@ -299,9 +299,19 @@ impl LinuxOs {
         let fire = self.fire.unwrap_or(crate::fault::Fire::Hang);
         self.console
             .write(&crate::fault::fire_record(self.machine, fire, synced));
-        self.console.flush();
+        self.console.drain(CONSOLE_DRAIN);
         match fire {
-            crate::fault::Fire::Panic => panic!("{}", crate::fault::PANIC_MESSAGE),
+            crate::fault::Fire::Panic => {
+                // The serial port may still be sending the records from
+                // the tty's own buffer, while the kernel writes its panic
+                // line straight to the port from this CPU: the two splice
+                // a character at a time, and the panic line no longer
+                // reads. `tcdrain` is an ioctl, which PID 1's own filter
+                // refuses, so wait out the most that buffer holds instead:
+                // a page at 115200 baud is under half a second.
+                let _ = rustix::thread::nanosleep(&clock::to_timespec(CONSOLE_DRAIN));
+                panic!("{}", crate::fault::PANIC_MESSAGE)
+            }
             // Nothing returns to the loop, so nothing pets the watchdog,
             // reaps or reads again. The worker thread is idle.
             // `nanosleep` itself: std's sleep goes through glibc's

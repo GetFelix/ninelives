@@ -815,8 +815,10 @@ pub(crate) const PANIC_MESSAGE: &str = "fault hook: init panic";
 /// are synced: the panic row and the watchdog row of the test plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fire {
-    /// `panic!`: the hook puts the message on the console, the process
-    /// aborts, the kernel panics on the death of init and reboots.
+    /// `panic!`, once the console has had time to send what it holds, so
+    /// the kernel's panic line is not spliced into the records: the hook
+    /// puts the message on the console, the process aborts, the kernel
+    /// panics on the death of init and reboots.
     Panic,
     /// The loop stops for good, so nothing pets the watchdog again, and
     /// the watchdog resets the machine.

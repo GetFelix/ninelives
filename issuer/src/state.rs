@@ -76,6 +76,19 @@ pub struct Node {
     pub revoked: bool,
     /// The current certificate for each of its role's kinds.
     pub certs: BTreeMap<Kind, Cert>,
+    /// When its Joined was written: the time its first certificates were
+    /// signed at, so a re-delivery signs the same ones again.
+    pub since: u64,
+}
+
+impl Node {
+    /// Whether the node is active at `now`: not revoked, and holding a
+    /// certificate that has not run out. A node whose certificates have all
+    /// run out may join again as a new incarnation (0008).
+    #[must_use]
+    pub fn active(&self, now: u64) -> bool {
+        !self.revoked && self.certs.values().any(|c| c.not_after > now)
+    }
 }
 
 /// What became of a serial.
@@ -215,6 +228,11 @@ impl State {
     #[must_use]
     pub fn node(&self, id: &str) -> Option<&Node> {
         self.nodes.get(id)
+    }
+
+    /// Every node, ids in order.
+    pub fn nodes(&self) -> impl Iterator<Item = (&str, &Node)> {
+        self.nodes.iter().map(|(id, n)| (id.as_str(), n))
     }
 
     /// A serial's node and what became of it.
@@ -439,6 +457,7 @@ impl State {
                 incarnation: j.incarnation,
                 revoked: false,
                 certs,
+                since: j.time,
             },
         );
         Ok(())

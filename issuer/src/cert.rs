@@ -347,19 +347,36 @@ struct Plan {
     names: Vec<Name>,
 }
 
-fn plan(leaf: &Leaf<'_>, start: &Start, ca: &CaKey) -> Result<Plan, SignError> {
-    if leaf.now < ca.not_before || leaf.now >= ca.not_after {
+/// The validity of a leaf of `kind` signed at `now`: `notBefore` and
+/// `notAfter`, in seconds since the epoch. `notAfter` is cut to the
+/// intermediate's (join check 8), so the registry can record it before
+/// anything is signed (I1).
+///
+/// # Errors
+///
+/// [`SignError::Expired`]: the intermediate is not valid at `now`.
+/// [`SignError::Values`]: `now` is too close to either end of time.
+pub fn validity(kind: Kind, now: u64, cas: &Cas) -> Result<(u64, u64), SignError> {
+    window(now, cas.for_kind(kind))
+}
+
+fn window(now: u64, ca: &CaKey) -> Result<(u64, u64), SignError> {
+    if now < ca.not_before || now >= ca.not_after {
         return Err(SignError::Expired);
     }
-    if leaf.serial.first().is_none_or(|b| b & 0x80 != 0) || leaf.serial.iter().all(|b| *b == 0) {
-        return Err(SignError::Values);
-    }
-    let not_before = leaf.now.checked_sub(BACKDATE).ok_or(SignError::Values)?;
-    let not_after = leaf
-        .now
+    let not_before = now.checked_sub(BACKDATE).ok_or(SignError::Values)?;
+    let not_after = now
         .checked_add(LIFETIME)
         .ok_or(SignError::Values)?
         .min(ca.not_after);
+    Ok((not_before, not_after))
+}
+
+fn plan(leaf: &Leaf<'_>, start: &Start, ca: &CaKey) -> Result<Plan, SignError> {
+    let (not_before, not_after) = window(leaf.now, ca)?;
+    if leaf.serial.first().is_none_or(|b| b & 0x80 != 0) || leaf.serial.iter().all(|b| *b == 0) {
+        return Err(SignError::Values);
+    }
     Ok(Plan {
         kind: leaf.kind,
         serial: leaf.serial,
@@ -699,4 +716,4 @@ fn check(cert: &[u8], plan: &Plan, ca: &CaKey) -> Result<(), ()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -290,9 +290,22 @@ stack on the path reads for authorization. RFC 5280's `serialNumber`
 attribute (2.5.4.5) is a printable string meant for a device's serial
 number, which an incarnation is.
 
+Decided: the intermediate's key id is its `subjectKeyIdentifier`. The
+issuer refuses at startup an intermediate that has none, that is not a CA,
+that its root did not sign, or whose key is not the one it was given, and a
+root whose public key is not the one Start pins. `extendedKeyUsage`,
+`subjectAltName` and `authorityKeyIdentifier` are not critical: RFC 5280
+requires that of the last, and of a subject alternative name beside a
+subject that is not empty, and leaves the first to the issuer. The CN is a UTF8String and the
+`serialNumber` a PrintableString, the types RFC 5280 and X.520 give them.
+
 The issuer's encoder writes only this profile. It has one code path per
 field and no options. Its output is parsed back with the join's own
-certificate reader and checked field by field before it is sent (I5).
+certificate reader and checked field by field before it is sent (I5):
+the join's reader for the fields the joining machine reads, the issuer's own for the
+serial, the subject and each extension, ring for the signature, and webpki
+for the chain and each DNS name, as a TLS peer will check them. A mismatch
+stops the issuer with exit 78.
 
 ### The registry
 

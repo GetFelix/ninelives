@@ -12,13 +12,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Bound;
 
 use ninelives_join::answer::kinds_for;
 use ninelives_join::state::Role;
 use ninelives_join::wire::Kind;
 use sha2::{Digest, Sha256};
 
-use crate::entry::{Entry, Hash, HeldKey, Id, Joined, Renewed, Source, Start, TokenMade};
+use crate::entry::{
+    Entry, Hash, HeldKey, Id, Joined, OperatorChange, Renewed, Source, Start, TokenMade,
+};
+use crate::operators::{self, List};
 use crate::service::Service;
 
 /// A token, as made and as used since.
@@ -63,6 +67,9 @@ pub struct Cert {
     pub key: Hash,
     /// Its `notAfter`.
     pub not_after: u64,
+    /// When the entry that recorded it was written: the time it was signed
+    /// at, so a re-delivery signs the same certificate again.
+    pub signed: u64,
 }
 
 /// A node and its current incarnation.
@@ -79,6 +86,9 @@ pub struct Node {
     /// When its Joined was written: the time its first certificates were
     /// signed at, so a re-delivery signs the same ones again.
     pub since: u64,
+    /// The Raft peer token stored for this incarnation, sealed to its Raft
+    /// key. A new incarnation starts without one.
+    pub raft_token: Option<Vec<u8>>,
 }
 
 impl Node {
@@ -122,6 +132,34 @@ pub enum Owner {
     Cert(Id),
 }
 
+/// Who may send Admin: the current root-signed list, less the operators
+/// removed since it was accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operators {
+    /// The current list.
+    pub list: List,
+    /// Names removed from it.
+    pub removed: BTreeSet<String>,
+}
+
+impl Operators {
+    /// The name of the operator whose key hashes to `key`, if it is on the
+    /// list and not removed. The list's expiry is the caller's to check.
+    #[must_use]
+    pub fn name(&self, key: &Hash) -> Option<&str> {
+        self.list
+            .by_key(key)
+            .map(|o| o.name.as_str())
+            .filter(|n| !self.removed.contains(*n))
+    }
+
+    /// Whether the list has run out at `now`.
+    #[must_use]
+    pub fn expired(&self, now: u64) -> bool {
+        now >= self.list.contents.expiry
+    }
+}
+
 /// Why an entry does not follow from the ones before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -154,6 +192,16 @@ pub enum Refusal {
     Serial,
     /// A key seen before (I7).
     Key,
+    /// A Raft token for a node that is not an active core node, or for an
+    /// incarnation it no longer has.
+    NotCore,
+    /// An operator list that does not read or verify, is not this
+    /// cluster's, is not newer than the current one, or has run out or
+    /// runs longer than 13 months from the entry's time.
+    OperatorList,
+    /// A removal with no current list, of a name not on it or already
+    /// removed, or of the sender's own name.
+    Operator,
 }
 
 impl fmt::Display for Refusal {
@@ -173,6 +221,9 @@ impl fmt::Display for Refusal {
             Self::Kinds => "kinds are not the role's or one service's",
             Self::Serial => "serial seen before or not current",
             Self::Key => "public key seen before",
+            Self::NotCore => "not an active core node at that incarnation",
+            Self::OperatorList => "operator list not valid, not this cluster's or not newer",
+            Self::Operator => "no such operator to remove, or the sender's own name",
         };
         f.write_str(s)
     }
@@ -190,6 +241,8 @@ pub struct State {
     serials: BTreeMap<Id, (String, Serial)>,
     refused: BTreeSet<Id>,
     keys: BTreeMap<Hash, Owner>,
+    operators: Option<Operators>,
+    active_key: Option<Id>,
 }
 
 /// SHA-256 of a SubjectPublicKeyInfo: how the registry names a key.
@@ -224,6 +277,20 @@ impl State {
         self.tokens.get(id)
     }
 
+    /// The tokens after `after`, or from the first, ids in order.
+    pub fn tokens_after(&self, after: Option<&Id>) -> impl Iterator<Item = (&Id, &Token)> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.tokens.range::<Id, _>((from, Bound::Unbounded))
+    }
+
+    /// The nodes after `after`, or from the first, ids in order.
+    pub fn nodes_after(&self, after: Option<&str>) -> impl Iterator<Item = (&str, &Node)> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.nodes
+            .range::<str, _>((from, Bound::Unbounded))
+            .map(|(id, n)| (id.as_str(), n))
+    }
+
     /// A node.
     #[must_use]
     pub fn node(&self, id: &str) -> Option<&Node> {
@@ -245,6 +312,19 @@ impl State {
     #[must_use]
     pub fn refused(&self, serial: &Id) -> bool {
         self.refused.contains(serial)
+    }
+
+    /// The operator list and its removals, once a list is accepted.
+    #[must_use]
+    pub fn operators(&self) -> Option<&Operators> {
+        self.operators.as_ref()
+    }
+
+    /// The assertion key an operator last made active, by id. `None` until
+    /// one is: the issuer signs with the key it starts with.
+    #[must_use]
+    pub fn active_key(&self) -> Option<&Id> {
+        self.active_key.as_ref()
     }
 
     /// Who a key belongs to, by its hash.
@@ -322,7 +402,64 @@ impl State {
                     return Err(Refusal::Serial);
                 }
             }
+            Entry::RaftToken {
+                node,
+                incarnation,
+                ciphertext,
+                time,
+                ..
+            } => {
+                let n = self.nodes.get_mut(node).ok_or(Refusal::NoNode)?;
+                if n.role != Role::Core || !n.active(*time) || n.incarnation != *incarnation {
+                    return Err(Refusal::NotCore);
+                }
+                n.raft_token = Some(ciphertext.clone());
+            }
+            Entry::Operators {
+                change,
+                operator,
+                time,
+            } => self.change_operators(change, operator, *time)?,
+            Entry::KeyActive { key, .. } => self.active_key = Some(*key),
             Entry::Alert { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn change_operators(
+        &mut self,
+        change: &OperatorChange,
+        sender: &str,
+        time: u64,
+    ) -> Result<(), Refusal> {
+        match change {
+            OperatorChange::List(bytes) => {
+                let start = self.start.as_ref().ok_or(Refusal::Start)?;
+                let list = List::read(bytes).map_err(|_| Refusal::OperatorList)?;
+                list.check(start).map_err(|_| Refusal::OperatorList)?;
+                let c = &list.contents;
+                let newer = self
+                    .operators
+                    .as_ref()
+                    .is_none_or(|o| c.sequence > o.list.contents.sequence);
+                let longest = time.saturating_add(operators::MAX_LIFETIME);
+                if !newer || c.expiry <= time || c.expiry > longest {
+                    return Err(Refusal::OperatorList);
+                }
+                self.operators = Some(Operators {
+                    list,
+                    removed: BTreeSet::new(),
+                });
+            }
+            OperatorChange::Removed(name) => {
+                let o = self.operators.as_mut().ok_or(Refusal::Operator)?;
+                if name == sender
+                    || o.list.by_name(name).is_none()
+                    || !o.removed.insert(name.clone())
+                {
+                    return Err(Refusal::Operator);
+                }
+            }
         }
         Ok(())
     }
@@ -447,6 +584,7 @@ impl State {
                     serial: c.serial,
                     key: c.key,
                     not_after: c.not_after,
+                    signed: j.time,
                 },
             );
         }
@@ -458,6 +596,7 @@ impl State {
                 revoked: false,
                 certs,
                 since: j.time,
+                raft_token: None,
             },
         );
         Ok(())
@@ -511,6 +650,7 @@ impl State {
                         serial: c.new,
                         key: c.key,
                         not_after: c.not_after,
+                        signed: r.time,
                     },
                 );
             }

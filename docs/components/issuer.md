@@ -93,9 +93,11 @@ what is required:
 | Admin | An operator certificate, as in [Operators](#operators) |
 
 rustls checks only that a client certificate chains to the cluster, internal
-or Raft root, or is a listed operator key, and that it is valid now. The
+or Raft root and is valid now, or that it is a lone self-signed P-256
+certificate whose signature its own key made, as an operator's is. The
 issuer then checks every certificate against the registry before acting on
-anything.
+anything: an Admin's key against the operator list, everything else against
+the issuer's own CAs.
 
 Each connection carries one request and its answer. The only exception is a
 Join, which is the Join, Challenge and Proof exchange. The issuer then closes
@@ -139,7 +141,7 @@ unsynchronized, every request gets Refused(`retry`).
 
 | Message | Type | Fields |
 |---|---|---|
-| Renew | 8 | Tag 2, 1 to 3 entries of 172 bytes, kinds strictly increasing: the kind, 1 byte; the current serial, 16 bytes; the new public key as a P-256 SubjectPublicKeyInfo, 91 bytes; the new key's signature `r ‖ s`, 64 bytes. Tag 3, the same number of 64-byte signatures by each current key, in the same order |
+| Renew | 8 | Tag 2, 1 to 3 entries of 263 bytes, kinds strictly increasing: the kind, 1 byte; the current serial, 16 bytes; the current public key as a P-256 SubjectPublicKeyInfo, 91 bytes; the new public key, 91 bytes; the new key's signature `r ‖ s`, 64 bytes. Tag 3, the same number of 64-byte signatures by each current key, in the same order |
 | Renewed | 9 | Tag 2, repeated once per kind as in Issued's tag 9. Tag 3, the issuer's time, 8 bytes |
 | Assert | 10 | No fields |
 | Assertion | 11 | Tag 2, the JWT, 1 to 2048 ASCII bytes. Tag 3, the issuer's time, 8 bytes |
@@ -147,6 +149,16 @@ unsynchronized, every request gets Refused(`retry`).
 | Fetched | 13 | Tag 2, the ciphertext, 1 to 4096 bytes |
 | Admin | 14 | Tag 2, the command, 1 byte. Tags 3 and up, its arguments, in [Admin commands](#admin-commands) |
 | AdminAnswer | 15 | Tag 2, the outcome, 1 byte: `1` done, `2` refused, `3` not found. Tags 3 and up, its results |
+
+Decided, for the wire: these messages live with the join's in the join
+crate's `wire` module, so `nl-renew` and the issuer share one parser. A
+Renew's tag 3 must hold exactly one signature per tag 2 entry. Renewed
+carries 1 to 3 kinds, since no service holds more, and only Renewed may
+repeat its tag 2. An assertion is visible ASCII only (`!` to `~`), which a
+JWT's base64url and dots always are. A Renew entry carries the current
+public key as well as the new one: the registry keeps only each key's
+SHA-256, and the issuer cannot check a signature against a hash. It checks
+the key against the recorded hash, then the signature against the key.
 
 Refused, type 7, answers any of them, with the join's three codes. `retry`
 is for anything that clears by itself: the clock, a rate limit, a full
@@ -216,8 +228,9 @@ The issuer renews only if every one of these holds:
   out. A service's certificates renew together, so they never drift apart in
   age.
 - Each entry's serial is current for that node and kind, is not on the
-  refused list, and is unexpired. Its current key is the public key the
-  registry recorded for that serial, and both signatures verify.
+  refused list, and is unexpired. Its current key, which the entry
+  carries, hashes to the key the registry recorded for that serial, and
+  both signatures verify.
 - No new key has been seen before (join check 6), none equals another, and
   none equals a current key.
 - No new leaf would outlive its intermediate (join check 8).
@@ -245,6 +258,32 @@ about to.
 24 hours holds only expired certificates. As 0008 says, it is re-enrolled as
 a new incarnation, or it is renewed under break-glass after an issuer
 outage.
+
+Decided, for renewal:
+
+- A connection with a client certificate is a renewal connection. Join
+  there is out of turn (check 1). Assert and Fetch are served there too;
+  Admin gets `bad_request` until it is.
+- The client certificate must be one this issuer signed: its serial and
+  key are the ones the registry recorded, and it verifies under the CA's
+  active intermediate. Intermediates kept after a rotation join this check
+  when rotation lands.
+- The client's own entry must renew the very certificate it presented,
+  the same serial and current key. A service cannot renew with another
+  service's certificate, or with an older one of its own.
+- Both signatures on every entry are checked before any alert is written,
+  so a stranger without the keys cannot raise one. The alert for a
+  superseded serial names the client's serial.
+- Re-delivery is judged by the time each certificate was signed, kept in
+  the folded state from the Joined or Renewed entry that recorded it. No
+  log format changes. A re-delivery writes nothing; it signs the same
+  serials, keys and validity again.
+- Failed renewals count against the source like failed joins, 10 a minute.
+  That also bounds how fast a source can make the issuer write alerts.
+  Renewals are not counted in flight.
+- Refusals are `token_refused`, except a full disk or an intermediate that
+  cannot sign, which are `retry`, since they clear without the machine
+  doing anything different.
 
 ### Which certificates are current
 
@@ -297,6 +336,28 @@ keys for Felix's inline `jwks`. Switching which key is active is an admin
 command, run once Felix trusts both. Retiring the old one from Felix is the
 planned cluster-wide re-exchange in the [join design](join.md#felix-tokens-after-the-join).
 
+Decided, for assertions:
+
+- The client certificate is checked as for a renewal: current, unrefused,
+  unexpired, and this issuer's. A superseded one is refused and raises
+  `serial-superseded`, since `nl-renew` asks with the newest certificate.
+  Any other kind than the felixd client or the broker control-plane
+  client is refused with `token_refused`.
+- The principal counted is the `sub`, so a renewed service keeps its count
+  and a felixd and a broker on one node count apart.
+- Only issued assertions count. The 25th waits until the oldest leaves the
+  24 hours, and `retry` carries that wait, at most the hour the wire
+  allows. A refusal for the count is not a failed request against the
+  source; any other refusal is.
+- The JSON is written by hand in the order of the table, with no
+  whitespace. Every value is a DNS name, a node id, hex, digits or
+  base64url, so nothing needs escaping; the issuer and audience names are
+  checked for that when the issuer starts.
+- An operator's Activate key writes KeyActive, so it outlives a restart:
+  the issuer signs with the key the registry last made active, and stops
+  at start if the config no longer holds that key. With no KeyActive, the
+  active key is the one the config names first.
+
 ### Fetch: the Raft peer token
 
 Until [felix#2802](https://github.com/GetFelix/felix/issues/2802), the
@@ -317,6 +378,19 @@ P-256-only rule and needs no second key on the machine. The Raft key is a
 TLS key used for one more purpose. That is accepted because the token's only
 use is to be read by that member's control plane, which holds the key
 anyway. When felix#2802 lands, this command and the field go away.
+
+Decided, for Fetch:
+
+- The certificate is judged as for a renewal, and must be the node's Raft
+  certificate. Any other kind gets `token_refused`. A superseded one is
+  refused and raises `serial-superseded`.
+- The RaftToken entry is kept on the node with its incarnation, and only
+  for an active core node at that incarnation. A rejoin starts the node
+  with none, so a Fetch never returns a token sealed to a key the machine
+  no longer has. A second RaftToken for the same incarnation replaces the
+  first.
+- `retry` for nothing stored yet is not a failed request against the
+  source.
 
 ### The certificates it signs
 
@@ -412,24 +486,81 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Command | Code | Arguments | Result |
 |---|---|---|---|
 | Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional | The join config blob, ready for the config partition |
-| Revoke token | 2 | Token id | done or not found |
-| Approve | 3 | Token id; the fingerprint the operator read on the console, 32 bytes | done; refused if no Held matches, if the token is Blocked, or if the fingerprint differs |
-| Revoke node | 4 | Node id | done. Its current serials are refused from then on |
-| Refuse serial | 5 | Serial | done |
-| Store Raft token | 6 | Node id; the ciphertext | done; refused unless the node is an active core node |
-| List | 7 | What: tokens, nodes or intermediates; a cursor | Up to 100 rows and the next cursor |
-| Alerts | 8 | A cursor: the hash of the last entry read | The alerts after it, up to 100, and the next cursor |
-| Export keys | 9 | None | Both assertion public keys as JWKs, and which is active |
-| Activate key | 10 | Key id | done; refused if the key is not in `config` |
+| Revoke token | 2 | Token id | done, also if it was revoked already; not found; refused once the token is used or blocked |
+| Approve | 3 | Token id; the fingerprint the operator read on the console, 32 bytes | done; not found; refused if no Held matches, if the token is Blocked, or if the fingerprint differs |
+| Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
+| Refuse serial | 5 | Serial | done, also if it was refused already; not found if the issuer never signed it |
+| Store Raft token | 6 | Node id; the ciphertext | done; not found; refused unless the node is an active core node |
+| List | 7 | What: tokens, nodes or intermediates; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
+| Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
+| Export keys | 9 | None | Both assertion public keys, with their ids, and which is active |
+| Activate key | 10 | Key id | done, also if it is active already; refused if the key is not in `config` |
 | Intermediate | 11 | The CA; a step: prepare (with the certificate), activate or retire | done; refused if out of 0008's order |
 | Break glass | 12 | The root-signed authorization | done; refused if it does not verify or has expired |
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
-| Remove operator | 14 | An operator's name | done; refused for the sending operator's own name |
+| Remove operator | 14 | An operator's name | done; not found if the name is not on the list or was removed already; refused for the sending operator's own name |
+
+Decided, for the Admin wire:
+
+- Arguments take tags 3 to 6 in the table's order, and only Make token
+  has optional ones: tag 5, the lifetime, 1 byte; tag 6, the source range
+  as the registry's TokenMade keeps it (the family, `4` or `6`, the address,
+  then the prefix length). Without tag 5 the issuer's default applies.
+- A node id is checked as the join checks one, and an operator name on the
+  wire is 1 to 64 bytes of visible ASCII; which names a list may hold is
+  the issuer's to check.
+- Make token's result is AdminAnswer tag 3: the config partition's header,
+  body and digest, at most 4144 bytes. The operator tool pads it with zeros
+  to the partition's size, which is too large for a frame. It holds the
+  token secret, so it is zeroed when dropped and never printed. Only a
+  `done` answer carries it.
+- An operator list on the wire is 1 to 16 KiB, read by the issuer.
+- List's table is tag 3, 1 byte: `1` tokens by token id, `2` nodes by node
+  id, `3` intermediates (cluster, internal, Raft). Tag 4, optional, is the
+  cursor: the key of the last row read, 1 to 63 bytes. A page is
+  AdminAnswer tag 4, the rows, each a record whose tag is the table's code
+  and whose fields are records from tag 1; and tag 5, only when more rows
+  follow, the last row's key.
+- A token row is its id, role, node id, expiry and state (open, held,
+  approved, joined, revoked or blocked, the first that holds counting from
+  revoked). A node row is its id, role, current incarnation, the latest
+  `notAfter` of its current certificates and whether it was revoked. An
+  intermediate row is its CA, its certificate's SHA-256 and its `notAfter`.
+  Times are milliseconds.
+- A page holds one table's rows. The largest row, a token's with the
+  longest node id, is 113 bytes, so a page of 100 is about 11 KiB.
+- A cursor need not name a row that exists: the page starts after it in
+  the table's order, so a row removed between pages loses nothing after it.
+- List reads the registry and writes nothing, and each one is still logged
+  with its operator like any command.
+- Alerts' cursor is tag 3, 32 bytes. Its page is List's layout with rows
+  of kind 4: the entry's hash, the alert's code from the table under
+  [Alerts](#alerts), the subject (1 to 64 bytes) and the time. An alert
+  row is at most 125 bytes, the largest of any row.
+- The operator tool keeps the last row's hash and polls with it. A cursor
+  names an alert entry only; another entry's hash, or one the registry
+  never held, answers `not found`, so a tool pointed at the wrong cluster
+  learns it rather than reading from the start.
+- The registry keeps every alert with its entry's hash in memory, read
+  back when it opens. Alerts are rare, and each is already an entry on
+  disk.
+- Export keys answers a page of rows of kind 5, active key first: the
+  key's 16-byte id (the `kid` before base64url), its SubjectPublicKeyInfo,
+  and whether it is active. The operator tool writes the JWKs for Felix's
+  inline `jwks` from these, so no JSON crosses the wire.
+- Activate key takes the 16-byte id. Activating the key already active
+  answers `done` and writes nothing. Otherwise the KeyActive entry is
+  written first and the issuer switches keys only once it is on disk, so
+  a disk that fails answers `retry` and leaves the key as it was.
+- KeyActive is entry type 13: the key's id, the operator and the time.
+- The wire gains the other commands' codes with their issuer side. Until
+  then they read as unknown, which closes the connection with
+  `bad_request`.
 
 **Make token** applies 0008's rules. The node id must be free: never active
 and never revoked (join check 5). The default lifetime is 15 minutes, or 60
 for a core role. `core-dev` is refused unless the issuer runs in development
-mode. A core or storage token also prints the Felix grant the operator tool
+mode. A core or storage token also needs the Felix grant the operator tool
 then writes: `node.manage` over `node:<id>` for `group:<iss>#node-<id>`
 (0009). The issuer does not write it.
 
@@ -456,6 +587,58 @@ is on the current list, and it is used only for Admin.
   says otherwise. No command adds an operator without the root.
 - Every Admin command is recorded with the operator's name, so the log says
   who did what.
+
+Decided, for operators:
+
+- The list is records, as the wire's are: tag 1 the version, `1`; tag 2
+  the issuer root's SubjectPublicKeyInfo; tag 3 the issuer's DNS name;
+  tag 4 the sequence number and tag 5 the expiry in milliseconds, both
+  8 bytes; tag 6 once per operator, the key's 32-byte SHA-256 fingerprint
+  then the name; and last, tag 7, the root's 64-byte P-256 signature over
+  `ninelives operator list v1\0` and every byte before it.
+- The issuer reads a list only if tag 2 hashes to Start's issuer root and
+  tag 3 is Start's issuer name, so a list for another cluster never reads.
+- A list holds 1 to 64 operators, sorted by name, each name and key once.
+  Names follow the registry's operator-name rule.
+- A list's expiry must fall after the time it is written and at most
+  13 × 31 days after it. A newer list replaces the old one and clears the
+  removals made under it.
+- Once the list has expired its operators may still send the next list and
+  nothing else: every other command is refused until one arrives.
+- An Admin from a certificate that does not read, or whose key is not on
+  the list or was removed, is refused `token_refused` before its command
+  runs, and counts as a failed attempt against its source. A disk that
+  fails answers `retry`.
+- Make token draws a fresh 16-byte token id and 32-byte secret, writes
+  TokenMade with the secret's SHA-256, and answers the config: Start's
+  issuer name and roots, and the addresses the issuer was started with.
+  The secret is in the answer and nowhere else, and is wiped once it is
+  encoded. A random source that fails answers `retry`, as a disk does.
+- A node id is free if it never joined. One that only another, unused
+  token names is still free: whichever token joins first takes it, and the
+  join's own check refuses the other.
+- The join's roles have no `core-dev` yet, so Make token has none to
+  refuse. The rule applies once the role exists.
+- The answer carries the config and nothing else. The operator tool knows
+  the role and node id it sent, so it writes the Felix grant from those,
+  and the issuer prints nothing.
+- A revocation or refusal that already holds answers `done` and writes
+  nothing, so the operator tool can repeat a step it is unsure of. A token
+  that was used or blocked is not open, so revoking it is refused.
+- Store Raft token seals to the node's current incarnation, the one its
+  Raft certificate carries, so a ciphertext stored before a rejoin is
+  never relayed to the new incarnation.
+- The handshake does not read the operator list. It lets any lone
+  self-signed P-256 certificate through to the request, and the request
+  refuses one that is not a listed operator's, counting it against its
+  source. So the list is read in one place, under the registry's lock, and
+  a removal takes effect on the next connection with no TLS state to reset.
+- An operator certificate's dates are not checked. Operators make their own
+  certificates, and the list's expiry and removals are what bound them.
+  TLS still has the client prove it holds the key.
+- The join crate's `client_config_as` is the client side: the join's own
+  pinned check of the issuer, with a client certificate, for the operator
+  tool and for `nl-renew`.
 
 Why not an operator CA: an intermediate on the issuer that signs operator
 certificates would let a compromised issuer mint operators. A signed list

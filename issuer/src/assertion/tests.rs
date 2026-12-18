@@ -1,0 +1,383 @@
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+
+use super::*;
+use crate::entry::Entry;
+use crate::renew::tests::{HOUR_MS, Lab, Machine, NOW};
+
+const MINUTE_MS: u64 = 60_000;
+
+fn key(lab: &Lab) -> Key {
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &lab.rng).unwrap();
+    Key::from_pkcs8(pkcs8.as_ref(), &lab.rng).unwrap()
+}
+
+fn assertions(lab: &Lab) -> Assertions {
+    let names = Names::new("issuer.lab.example", "cp.lab.example").unwrap();
+    Assertions::new(names, key(lab), Some(key(lab)))
+}
+
+fn assert_as(lab: &mut Lab, a: &mut Assertions, client: &[u8], now: u64) -> (Message, Note) {
+    a.assert(&mut lab.reg, &lab.w.cas, &lab.rng, client, now)
+        .unwrap()
+}
+
+fn felixd(m: &Machine) -> &[u8] {
+    m.leaf(Kind::FelixdClient)
+}
+
+fn refused(answer: (Message, Note)) -> (Refusal, Why) {
+    match answer {
+        (Message::Refused(r), Note::Refused(why)) => (r, why),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn jwt(answer: (Message, Note)) -> String {
+    match answer {
+        (Message::Assertion { jwt, .. }, Note::Asserted) => jwt,
+        other => panic!("not asserted: {other:?}"),
+    }
+}
+
+fn unbase64url(text: &str) -> Vec<u8> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'-' => 62,
+        b'_' => 63,
+        _ => panic!("not base64url: {c}"),
+    };
+    let mut out = Vec::new();
+    for chunk in text.as_bytes().chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= u32::from(value(c)) << (18 - 6 * i);
+        }
+        let bytes = n.to_be_bytes();
+        out.extend_from_slice(&bytes[1..chunk.len()]);
+    }
+    out
+}
+
+/// The token's header and claims, and whether `key` signed it.
+fn open(jwt: &str, key: &Key) -> (String, String, bool) {
+    let parts: Vec<&str> = jwt.split('.').collect();
+    assert_eq!(parts.len(), 3);
+    let input = format!("{}.{}", parts[0], parts[1]);
+    let spki = key.spki().unwrap();
+    let signed = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &spki[SPKI_PREFIX.len()..])
+        .verify(input.as_bytes(), &unbase64url(parts[2]))
+        .is_ok();
+    (
+        String::from_utf8(unbase64url(parts[0])).unwrap(),
+        String::from_utf8(unbase64url(parts[1])).unwrap(),
+        signed,
+    )
+}
+
+fn subject(m: &Machine, kind: Kind) -> String {
+    let p = cert::presented(m.leaf(kind)).unwrap();
+    format!(
+        "nl/{}/{}/{}",
+        p.node,
+        hex(&p.incarnation),
+        Service::of(kind).name()
+    )
+}
+
+#[test]
+fn base64url_has_no_padding() {
+    for (bytes, text) in [
+        (b"".as_slice(), ""),
+        (b"f", "Zg"),
+        (b"fo", "Zm8"),
+        (b"foo", "Zm9v"),
+        (b"foob", "Zm9vYg"),
+        (b"fooba", "Zm9vYmE"),
+        (b"foobar", "Zm9vYmFy"),
+        (&[0xfb, 0xff], "-_8"),
+    ] {
+        assert_eq!(base64url(bytes), text);
+        assert_eq!(unbase64url(text), bytes);
+    }
+}
+
+#[test]
+fn a_key_id_is_its_spki_hash() {
+    let lab = Lab::new();
+    let k = key(&lab);
+    let digest = Sha256::digest(k.spki().unwrap());
+    assert_eq!(k.id(), base64url(&digest[..16]));
+    assert_eq!(k.id().len(), 22);
+    assert_eq!(
+        Key::from_pkcs8(b"not a key", &lab.rng).unwrap_err(),
+        KeyError
+    );
+    assert!(!format!("{k:?}").contains("pair"));
+}
+
+#[test]
+fn names_are_plain() {
+    assert!(Names::new("issuer.example", "cp.example").is_ok());
+    for bad in ["", "a\"b", "a\\b", "a b", "ä.example"] {
+        assert_eq!(
+            Names::new(bad, "cp.example").unwrap_err(),
+            NameError(bad.into())
+        );
+        assert!(Names::new("issuer.example", bad).is_err());
+    }
+}
+
+#[test]
+fn felixd_gets_a_signed_token_with_its_claims() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    let written = lab.written();
+    let token = jwt(assert_as(&mut lab, &mut a, felixd(&m), NOW + 1_500));
+    let (header, claims, signed) = open(&token, a.active());
+    assert!(signed);
+    assert!(!open(&token, a.standby().unwrap()).2);
+    assert_eq!(
+        header,
+        format!(
+            r#"{{"alg":"ES256","kid":"{}","typ":"JWT"}}"#,
+            a.active().id()
+        )
+    );
+    let iat = NOW / 1000 + 1;
+    let jti_at = claims.find(r#""jti":""#).unwrap() + 7;
+    let jti = &claims[jti_at..jti_at + 22];
+    assert_eq!(unbase64url(jti).len(), 16);
+    assert_eq!(
+        claims,
+        format!(
+            r#"{{"iss":"issuer.lab.example","sub":"{}","aud":"cp.lab.example","groups":["felixd"],"iat":{iat},"exp":{},"jti":"{jti}"}}"#,
+            subject(&m, Kind::FelixdClient),
+            iat + 60,
+        )
+    );
+    // Not recorded: nothing is written for an assertion.
+    assert_eq!(lab.written(), written);
+    // Each token has its own jti.
+    let again = jwt(assert_as(&mut lab, &mut a, felixd(&m), NOW + 1_500));
+    assert_ne!(open(&again, a.active()).1, claims);
+}
+
+#[test]
+fn a_broker_is_in_its_node_group() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    let token = jwt(assert_as(
+        &mut lab,
+        &mut a,
+        m.leaf(Kind::BrokerControlPlaneClient),
+        NOW,
+    ));
+    let (_, claims, signed) = open(&token, a.active());
+    assert!(signed);
+    let sub = subject(&m, Kind::BrokerControlPlaneClient);
+    assert!(sub.ends_with("/broker"));
+    assert!(claims.contains(&format!(r#""sub":"{sub}""#)));
+    assert!(claims.contains(r#""groups":["broker","node-core-1"]"#));
+}
+
+#[test]
+fn only_felix_principals_get_one() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    for kind in [
+        Kind::BrokerTls,
+        Kind::BrokerInternal,
+        Kind::ControlPlaneApi,
+        Kind::ControlPlaneRaft,
+    ] {
+        let answer = assert_as(&mut lab, &mut a, m.leaf(kind), NOW);
+        assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Kind));
+    }
+    assert!(lab.alerts().is_empty());
+}
+
+#[test]
+fn the_sixth_in_a_day_alerts_and_the_twenty_fifth_waits() {
+    let mut lab = Lab::new();
+    let mut m = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    let sub = subject(&m, Kind::FelixdClient);
+    for i in 0..PER_DAY {
+        let at = NOW + i as u64 * MINUTE_MS;
+        jwt(assert_as(&mut lab, &mut a, felixd(&m), at));
+        assert_eq!(
+            lab.alerts().len(),
+            usize::from(i + 1 >= ALERT_AT),
+            "after {}",
+            i + 1
+        );
+    }
+    assert_eq!(
+        lab.alerts(),
+        vec![(AlertKind::Assertions, sub.into_bytes())]
+    );
+    // The broker on the same node is another principal.
+    jwt(assert_as(
+        &mut lab,
+        &mut a,
+        m.leaf(Kind::BrokerControlPlaneClient),
+        NOW + HOUR_MS,
+    ));
+    // The 25th waits for the first to leave the 24 hours, within the
+    // most the wire carries, an hour.
+    let answer = assert_as(&mut lab, &mut a, felixd(&m), NOW + HOUR_MS);
+    assert_eq!(
+        refused(answer),
+        (Refusal::Retry(Duration::from_secs(3600)), Why::Limit)
+    );
+    // Renewed, so a certificate outlives the first day.
+    let at = NOW + 12 * HOUR_MS;
+    let (new, (message, _)) = lab.renew_service(&m, Service::Felixd, at);
+    let Message::Renewed { certs, .. } = message else {
+        panic!("not renewed")
+    };
+    m.adopt(&new, &certs);
+    let answer = assert_as(&mut lab, &mut a, felixd(&m), NOW + 24 * HOUR_MS - 1_500);
+    assert_eq!(
+        refused(answer),
+        (Refusal::Retry(Duration::from_secs(2)), Why::Limit)
+    );
+    jwt(assert_as(&mut lab, &mut a, felixd(&m), NOW + 24 * HOUR_MS));
+    // A refusal for the limit is not counted, and no second alert comes
+    // while the count stays above six.
+    assert_eq!(lab.alerts().len(), 1);
+}
+
+#[test]
+fn a_renewed_service_keeps_its_count() {
+    let mut lab = Lab::new();
+    let mut m = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    for i in 0..5 {
+        jwt(assert_as(&mut lab, &mut a, felixd(&m), NOW + i * MINUTE_MS));
+    }
+    let at = NOW + 12 * HOUR_MS;
+    let (new, (message, _)) = lab.renew_service(&m, Service::Felixd, at);
+    let Message::Renewed { certs, .. } = message else {
+        panic!("not renewed")
+    };
+    m.adopt(&new, &certs);
+    jwt(assert_as(&mut lab, &mut a, felixd(&m), at));
+    assert_eq!(
+        lab.alerts(),
+        vec![(
+            AlertKind::Assertions,
+            subject(&m, Kind::FelixdClient).into_bytes()
+        )]
+    );
+}
+
+#[test]
+fn a_superseded_certificate_is_refused_and_alerted() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    let at = NOW + 12 * HOUR_MS;
+    let (_, (message, _)) = lab.renew_service(&m, Service::Felixd, at);
+    assert!(matches!(message, Message::Renewed { .. }));
+    let answer = assert_as(&mut lab, &mut a, felixd(&m), at);
+    assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Superseded));
+    assert_eq!(
+        lab.alerts(),
+        vec![(
+            AlertKind::SerialSuperseded,
+            m.serial(Kind::FelixdClient).to_vec()
+        )]
+    );
+}
+
+#[test]
+fn a_refused_serial_or_revoked_node_is_refused_and_alerted() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    let serial = m.serial(Kind::FelixdClient);
+    lab.reg
+        .commit(&Entry::SerialRefused {
+            serial,
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    let answer = assert_as(&mut lab, &mut a, felixd(&m), NOW);
+    assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Refused));
+    lab.reg
+        .commit(&Entry::NodeRevoked {
+            node: "core-1".into(),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    let broker = m.leaf(Kind::BrokerControlPlaneClient);
+    let answer = assert_as(&mut lab, &mut a, broker, NOW);
+    assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Refused));
+    assert_eq!(
+        lab.alerts(),
+        vec![
+            (AlertKind::SerialRefused, serial.to_vec()),
+            (
+                AlertKind::SerialRefused,
+                m.serial(Kind::BrokerControlPlaneClient).to_vec()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_expired_or_foreign_certificate_gets_nothing() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    let answer = assert_as(&mut lab, &mut a, felixd(&m), NOW + 24 * HOUR_MS);
+    assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Expired));
+    let mut elsewhere = Lab::new();
+    let theirs = elsewhere.join(1, "core-1", NOW);
+    for client in [b"not a certificate".as_slice(), felixd(&theirs)] {
+        let answer = assert_as(&mut lab, &mut a, client, NOW);
+        assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Certificate));
+    }
+    assert!(lab.alerts().is_empty());
+}
+
+#[test]
+fn activate_swaps_in_the_standby_and_signs_with_it() {
+    let mut lab = Lab::new();
+    let mut a = assertions(&lab);
+    let first = a.active().kid();
+    let second = a.standby().unwrap().kid();
+    assert_eq!(
+        first.to_vec(),
+        Sha256::digest(a.active().spki().unwrap())[..16]
+    );
+    assert_eq!(a.active().id(), base64url(&first));
+    assert_eq!(a.activate(&[9; 16]), Err(UnknownKey));
+    assert_eq!(a.active().kid(), first);
+    assert_eq!(a.standby().unwrap().kid(), second);
+    a.activate(&first).unwrap();
+    assert_eq!(a.active().kid(), first);
+    a.activate(&second).unwrap();
+    assert_eq!(
+        (a.active().kid(), a.standby().unwrap().kid()),
+        (second, first)
+    );
+    let m = lab.join(1, "core-1", NOW);
+    let token = jwt(assert_as(&mut lab, &mut a, felixd(&m), NOW + 1_500));
+    let (header, _, signed) = open(&token, a.active());
+    assert!(signed);
+    assert!(
+        header.contains(&format!(r#""kid":"{}""#, base64url(&second))),
+        "{header}"
+    );
+}

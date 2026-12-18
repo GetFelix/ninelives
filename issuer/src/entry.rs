@@ -2,10 +2,10 @@
 //! the join's record encoding, tag 1 the entry's type and the fields from
 //! tag 2 on.
 //!
-//! This slice has the entries the join, renewal and revocation need: types
-//! 1 to 10 and 16. RaftToken, Operators, KeyActive, Intermediate and
-//! BreakGlass (11 to 15) come with the Admin commands that write them, and
-//! until then a log holding one does not read.
+//! This slice has the entries the join, renewal, revocation, Fetch, the
+//! operator list and the assertion keys need: types 1 to 13 and 16.
+//! Intermediate and BreakGlass (14 and 15) come with the Admin commands
+//! that write them, and until then a log holding one does not read.
 //!
 //! [`Entry::encode`] checks what it writes by reading it back, so an entry
 //! this module writes always reads, and one it reads always writes the same
@@ -16,6 +16,7 @@ use std::fmt;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::records::{self, Record, RecordError};
 use ninelives_join::state::Role;
+use ninelives_join::wire::admin::MAX_OPERATOR_LIST;
 use ninelives_join::wire::{self, Kind};
 
 /// A token id, a serial or an incarnation: 16 bytes.
@@ -239,6 +240,17 @@ impl AlertKind {
     }
 }
 
+/// What an Operators entry changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OperatorChange {
+    /// A new root-signed list ([`crate::operators`]), as sent: 1 to
+    /// [`MAX_OPERATOR_LIST`] bytes. It replaces the current list and every
+    /// removal.
+    List(Vec<u8>),
+    /// One operator removed from the current list, by name.
+    Removed(String),
+}
+
 /// One registry entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -300,6 +312,40 @@ pub enum Entry {
         /// The serial.
         serial: Id,
         /// Who refused it.
+        operator: String,
+        /// When.
+        time: u64,
+    },
+    /// Type 11: the Raft peer token, encrypted to a core member's Raft
+    /// key, for Fetch to relay.
+    RaftToken {
+        /// The node id.
+        node: String,
+        /// The incarnation it is sealed to.
+        incarnation: Id,
+        /// The HPKE ciphertext, 1 to [`wire::MAX_CIPHERTEXT`] bytes.
+        ciphertext: Vec<u8>,
+        /// Who stored it.
+        operator: String,
+        /// When.
+        time: u64,
+    },
+    /// Type 12: a new operator list, or one operator removed.
+    Operators {
+        /// The list, or the name removed.
+        change: OperatorChange,
+        /// Who sent it: the provisioning step names the ceremony.
+        operator: String,
+        /// When.
+        time: u64,
+    },
+    /// Type 13: an operator made an assertion key the one the issuer
+    /// signs with.
+    KeyActive {
+        /// The key's id: the first 16 bytes of the SHA-256 of its
+        /// SubjectPublicKeyInfo, the `kid` before base64url.
+        key: Id,
+        /// Who.
         operator: String,
         /// When.
         time: u64,
@@ -371,6 +417,9 @@ impl Entry {
             Entry::Renewed(_) => 8,
             Entry::NodeRevoked { .. } => 9,
             Entry::SerialRefused { .. } => 10,
+            Entry::RaftToken { .. } => 11,
+            Entry::Operators { .. } => 12,
+            Entry::KeyActive { .. } => 13,
             Entry::Alert { .. } => 16,
         }
     }
@@ -389,6 +438,9 @@ impl Entry {
             | Entry::Approved { time, .. }
             | Entry::NodeRevoked { time, .. }
             | Entry::SerialRefused { time, .. }
+            | Entry::RaftToken { time, .. }
+            | Entry::Operators { time, .. }
+            | Entry::KeyActive { time, .. }
             | Entry::Alert { time, .. } => *time,
         }
     }
@@ -508,6 +560,40 @@ impl Entry {
                 time,
             } => {
                 records::push(&mut out, 2, serial)?;
+                records::push(&mut out, 3, operator.as_bytes())?;
+                records::push(&mut out, 4, &time.to_be_bytes())?;
+            }
+            Entry::RaftToken {
+                node,
+                incarnation,
+                ciphertext,
+                operator,
+                time,
+            } => {
+                records::push(&mut out, 2, node.as_bytes())?;
+                records::push(&mut out, 3, incarnation)?;
+                records::push(&mut out, 4, ciphertext)?;
+                records::push(&mut out, 5, operator.as_bytes())?;
+                records::push(&mut out, 6, &time.to_be_bytes())?;
+            }
+            Entry::Operators {
+                change,
+                operator,
+                time,
+            } => {
+                match change {
+                    OperatorChange::List(list) => records::push(&mut out, 2, list)?,
+                    OperatorChange::Removed(name) => records::push(&mut out, 3, name.as_bytes())?,
+                }
+                records::push(&mut out, 4, operator.as_bytes())?;
+                records::push(&mut out, 5, &time.to_be_bytes())?;
+            }
+            Entry::KeyActive {
+                key,
+                operator,
+                time,
+            } => {
+                records::push(&mut out, 2, key)?;
                 records::push(&mut out, 3, operator.as_bytes())?;
                 records::push(&mut out, 4, &time.to_be_bytes())?;
             }
@@ -692,6 +778,46 @@ impl Entry {
                 f.last(4)?;
                 Entry::SerialRefused {
                     serial: serial(2, exact(2, f.one(2)?)?)?,
+                    operator: operator(3, f.one(3)?)?,
+                    time: time(4, f.one(4)?)?,
+                }
+            }
+            11 => {
+                f.last(6)?;
+                let ciphertext = f.one(4)?;
+                if !(1..=wire::MAX_CIPHERTEXT).contains(&ciphertext.len()) {
+                    return Err(EntryError::Field(4));
+                }
+                Entry::RaftToken {
+                    node: node(2, f.one(2)?)?,
+                    incarnation: exact(3, f.one(3)?)?,
+                    ciphertext: ciphertext.to_vec(),
+                    operator: operator(5, f.one(5)?)?,
+                    time: time(6, f.one(6)?)?,
+                }
+            }
+            12 => {
+                f.last(5)?;
+                let change = match (f.opt(2)?, f.opt(3)?) {
+                    (Some(list), None) => {
+                        if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {
+                            return Err(EntryError::Field(2));
+                        }
+                        OperatorChange::List(list.to_vec())
+                    }
+                    (None, Some(name)) => OperatorChange::Removed(operator(3, name)?),
+                    _ => return Err(EntryError::Field(2)),
+                };
+                Entry::Operators {
+                    change,
+                    operator: operator(4, f.one(4)?)?,
+                    time: time(5, f.one(5)?)?,
+                }
+            }
+            13 => {
+                f.last(4)?;
+                Entry::KeyActive {
+                    key: exact(2, f.one(2)?)?,
                     operator: operator(3, f.one(3)?)?,
                     time: time(4, f.one(4)?)?,
                 }

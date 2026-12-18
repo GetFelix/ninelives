@@ -4,9 +4,9 @@
 //!
 //! [`handle`] runs one connection over a [`Link`], so it is tested without
 //! sockets; [`tls`] is the real link, rustls over TCP, and the accept loop.
-//! So far only a Join is answered. A connection with a client certificate
-//! gets `retry` while the clock is unsynchronized and `bad_request`
-//! otherwise, until Renew, Assert, Fetch and Admin are served.
+//! A connection without a client certificate is a Join. One with a
+//! certificate may Renew, Assert or Fetch; Admin gets `bad_request` until
+//! it is served.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -17,9 +17,13 @@ use std::time::{Duration, Instant};
 use ninelives_join::wire::{Message, Refusal};
 use ring::rand::SecureRandom;
 
+use crate::admin;
+use crate::assertion::{self, Assertions, UnknownKey};
 use crate::cert::Cas;
+use crate::fetch;
 use crate::join::{self, Answer, Joins, Note, Policy, RETRY, Request, Stop};
 use crate::registry::{Disk, Registry};
+use crate::renew::{self, Renewals};
 
 pub mod tls;
 
@@ -103,6 +107,14 @@ impl Limits {
         true
     }
 
+    /// Whether `source` may make a request with a client certificate: it
+    /// has not failed [`MAX_FAILURES`] times in the window. Such requests
+    /// are not joins, so they are not counted in flight.
+    pub fn allowed(&mut self, source: Source, now: Instant) -> bool {
+        self.forget(now);
+        self.failures.get(&source).map_or(0, VecDeque::len) < MAX_FAILURES
+    }
+
     /// A join admitted by [`Limits::admit`] has ended.
     pub fn release(&mut self) {
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -152,12 +164,17 @@ pub trait Link {
     /// The address it came from.
     fn peer(&self) -> IpAddr;
 
-    /// Whether it presented a client certificate.
-    fn client_certificate(&self) -> bool;
+    /// The client certificate it presented, which rustls checked chains to
+    /// the cluster, internal or Raft root and is valid now.
+    fn client_certificate(&self) -> Option<&[u8]>;
 
     /// Its exporter output (label `EXPORTER-ninelives-join`, empty
     /// context), which a Proof signs.
     fn exporter(&self) -> [u8; 32];
+
+    /// Its exporter output (label `EXPORTER-ninelives-renew`, empty
+    /// context), which a Renew's signatures sign.
+    fn renew_exporter(&self) -> [u8; 32];
 
     /// Sends one message as one frame.
     ///
@@ -187,8 +204,7 @@ pub enum Turned {
     /// A message that was not the one expected next, a Join with a client
     /// certificate among them (check 1): `bad_request`.
     OutOfTurn,
-    /// A request on a connection with a client certificate, not served
-    /// yet: `bad_request`.
+    /// Any other first message on a certified connection: `bad_request`.
     NotServed,
 }
 
@@ -197,6 +213,14 @@ pub enum Turned {
 pub enum Done {
     /// The join answered it.
     Join(Note),
+    /// A renewal answered it.
+    Renew(renew::Note),
+    /// An assertion answered it.
+    Assert(assertion::Note),
+    /// A Fetch answered it.
+    Fetch(fetch::Note),
+    /// An Admin answered it.
+    Admin(admin::Note),
     /// It was refused before the join.
     Turned(Turned),
     /// It ended with no answer, or the answer could not be sent.
@@ -211,8 +235,23 @@ impl Done {
     pub fn failed(&self) -> bool {
         match self {
             Done::Join(Note::Refused(why)) => !matches!(join::refusal(*why), Refusal::Retry(_)),
+            Done::Renew(renew::Note::Refused(why)) => {
+                !matches!(renew::refusal(*why), Refusal::Retry(_))
+            }
+            // Running out of assertions is a wait, not a failure.
+            Done::Assert(assertion::Note::Refused(why)) => *why != assertion::Why::Limit,
+            // Nothing stored yet is a wait too.
+            Done::Fetch(fetch::Note::Refused(why)) => *why != fetch::Why::NotYet,
+            // A disk that failed is a wait, not the operator's failure.
+            Done::Admin(admin::Note::Refused(why)) => *why != admin::Why::Disk,
             Done::Turned(Turned::Unreadable | Turned::OutOfTurn) => true,
-            Done::Join(_) | Done::Turned(_) | Done::Dropped(_) => false,
+            Done::Join(_)
+            | Done::Renew(_)
+            | Done::Assert(_)
+            | Done::Fetch(_)
+            | Done::Admin(_)
+            | Done::Turned(_)
+            | Done::Dropped(_) => false,
         }
     }
 }
@@ -221,29 +260,41 @@ impl Done {
 pub struct Shared<D: Disk> {
     registry: Mutex<Registry<D>>,
     limits: Mutex<Limits>,
+    assertions: Mutex<Assertions>,
     cas: Cas,
     policy: Policy,
     clock: Box<dyn Clock>,
     rng: Box<dyn SecureRandom + Send + Sync>,
+    maker: admin::Maker,
 }
 
 impl<D: Disk> Shared<D> {
     /// The issuer's state for its connections.
     pub fn new(
         registry: Registry<D>,
+        assertions: Assertions,
         cas: Cas,
         policy: Policy,
         clock: Box<dyn Clock>,
         rng: Box<dyn SecureRandom + Send + Sync>,
-    ) -> Self {
-        Self {
+        maker: admin::Maker,
+    ) -> Result<Self, UnknownKey> {
+        let mut assertions = assertions;
+        // An operator's Activate key outlives a restart: sign with the key
+        // the registry last made active, which the config must still hold.
+        if let Some(kid) = registry.state().active_key() {
+            assertions.activate(kid)?;
+        }
+        Ok(Self {
             registry: Mutex::new(registry),
             limits: Mutex::new(Limits::default()),
+            assertions: Mutex::new(assertions),
             cas,
             policy,
             clock,
             rng,
-        }
+            maker,
+        })
     }
 
     /// The registry, for a reader such as a test or the admin commands.
@@ -275,6 +326,28 @@ impl<D: Disk> Shared<D> {
         };
         step(&mut joins)
     }
+
+    /// Runs a renewal over the registry.
+    fn with_renewals<T>(
+        &self,
+        step: impl FnOnce(&mut Renewals<'_, D>) -> Result<T, Stop>,
+    ) -> Result<T, Stop> {
+        let mut registry = self.registry()?;
+        let mut renewals = Renewals {
+            registry: &mut registry,
+            cas: &self.cas,
+            rng: &*self.rng,
+        };
+        step(&mut renewals)
+    }
+
+    /// Answers an Assert from `client` at `now`. The registry is locked
+    /// first, as everywhere, then the counts.
+    fn assert(&self, client: &[u8], now: u64) -> Result<(Message, assertion::Note), Stop> {
+        let mut registry = self.registry()?;
+        let mut assertions = self.assertions.lock().map_err(|_| Stop::Registry)?;
+        assertions.assert(&mut registry, &self.cas, &*self.rng, client, now)
+    }
 }
 
 /// Answers one connection.
@@ -283,8 +356,8 @@ impl<D: Disk> Shared<D> {
 ///
 /// A [`Stop`] from the join: the issuer must exit 78.
 pub fn handle<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, Stop> {
-    if link.client_certificate() {
-        return certified(shared, link);
+    if let Some(client) = link.client_certificate().map(<[u8]>::to_vec) {
+        return certified(shared, link, &client);
     }
     let source = Source::of(link.peer());
     // Check 2 before check 3, as the join's list orders them.
@@ -302,16 +375,83 @@ pub fn handle<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done,
     done
 }
 
-/// A connection with a client certificate: nothing is served yet, but
-/// check 3 still comes first.
-fn certified<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, Stop> {
-    if let Err(e) = link.receive(FIRST_MESSAGE) {
-        return Ok(Done::Dropped(e.kind()));
+/// A connection with a client certificate: one request, after the rate
+/// limit and check 3.
+fn certified<D: Disk>(
+    shared: &Shared<D>,
+    link: &mut impl Link,
+    client: &[u8],
+) -> Result<Done, Stop> {
+    let source = Source::of(link.peer());
+    let got = match link.receive(FIRST_MESSAGE) {
+        Ok(got) => got,
+        Err(e) => return Ok(Done::Dropped(e.kind())),
+    };
+    if !shared.limits()?.allowed(source, Instant::now()) {
+        return Ok(turn(link, Refusal::Retry(RETRY), Turned::Limited));
     }
-    Ok(match shared.clock.now() {
-        None => turn(link, Refusal::Retry(RETRY), Turned::Unsynchronized),
-        Some(_) => turn(link, Refusal::BadRequest, Turned::NotServed),
-    })
+    let done = match (shared.clock.now(), got) {
+        (None, _) => turn(link, Refusal::Retry(RETRY), Turned::Unsynchronized),
+        (Some(_), Got::Unreadable) => turn(link, Refusal::BadRequest, Turned::Unreadable),
+        (Some(now), Got::Message(Message::Renew { entries })) => {
+            let req = renew::Request {
+                now,
+                exporter: link.renew_exporter(),
+            };
+            let (message, note) = shared.with_renewals(|r| r.renew(client, &entries, &req))?;
+            match link.send(&message) {
+                Ok(()) => Done::Renew(note),
+                Err(e) => Done::Dropped(e.kind()),
+            }
+        }
+        (Some(now), Got::Message(Message::Assert)) => {
+            let (message, note) = shared.assert(client, now)?;
+            match link.send(&message) {
+                Ok(()) => Done::Assert(note),
+                Err(e) => Done::Dropped(e.kind()),
+            }
+        }
+        (Some(now), Got::Message(Message::Fetch(what))) => {
+            let (message, note) = {
+                let mut registry = shared.registry()?;
+                fetch::fetch(&mut registry, &shared.cas, client, what, now)?
+            };
+            match link.send(&message) {
+                Ok(()) => Done::Fetch(note),
+                Err(e) => Done::Dropped(e.kind()),
+            }
+        }
+        (Some(now), Got::Message(Message::Admin(command))) => {
+            let (message, note) = {
+                let mut registry = shared.registry()?;
+                admin::admin(
+                    &mut registry,
+                    admin::Tools {
+                        maker: &shared.maker,
+                        rng: shared.rng.as_ref(),
+                        cas: &shared.cas,
+                        assertions: &shared.assertions,
+                    },
+                    client,
+                    &command,
+                    now,
+                )?
+            };
+            match link.send(&message) {
+                Ok(()) => Done::Admin(note),
+                Err(e) => Done::Dropped(e.kind()),
+            }
+        }
+        // Check 1: a Join never carries a certificate.
+        (Some(_), Got::Message(Message::Join { .. })) => {
+            turn(link, Refusal::BadRequest, Turned::OutOfTurn)
+        }
+        (Some(_), Got::Message(_)) => turn(link, Refusal::BadRequest, Turned::NotServed),
+    };
+    if done.failed() {
+        shared.limits()?.failed(source, Instant::now());
+    }
+    Ok(done)
 }
 
 /// A joining machine's connection: Hello, Join, Challenge, Proof, answer.

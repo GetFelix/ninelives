@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
-use rustls::pki_types::{CertificateDer, DnsName, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, DnsName, PrivateKeyDer, ServerName, UnixTime};
 use rustls::time_provider::TimeProvider;
 use rustls::{
     CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme,
@@ -39,6 +39,9 @@ use crate::wire::{self, FrameError, Message};
 
 /// The exporter label the Proof's signatures bind (join.md, step 3).
 pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-ninelives-join";
+
+/// The exporter label a Renew's signatures bind (issuer.md, "Renewal").
+pub const RENEW_EXPORTER_LABEL: &[u8] = b"EXPORTER-ninelives-renew";
 
 /// Bytes of exporter output a Proof signs.
 pub const EXPORTER_LEN: usize = 32;
@@ -79,6 +82,30 @@ pub fn client_config(
         issuer_name,
         issuer_root,
         Arc::new(rustls::time_provider::DefaultTimeProvider),
+        None,
+    )
+}
+
+/// The client config for one issuer that also presents `certificate` with
+/// `key` as its TLS client certificate: an operator's self-signed one for
+/// Admin (issuer.md, "Operators"), or a service's own for a renewal. The
+/// issuer is checked exactly as [`client_config`] checks it.
+///
+/// # Errors
+///
+/// [`ConfigError`] when the name is not a DNS name, or the key is not one
+/// rustls can sign with or does not match the certificate.
+pub fn client_config_as(
+    issuer_name: &str,
+    issuer_root: [u8; 32],
+    certificate: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+) -> Result<ClientConfig, ConfigError> {
+    client_config_at(
+        issuer_name,
+        issuer_root,
+        Arc::new(rustls::time_provider::DefaultTimeProvider),
+        Some((certificate, key)),
     )
 }
 
@@ -86,6 +113,7 @@ fn client_config_at(
     issuer_name: &str,
     issuer_root: [u8; 32],
     time: Arc<dyn TimeProvider>,
+    identity: Option<(CertificateDer<'static>, PrivateKeyDer<'static>)>,
 ) -> Result<ClientConfig, ConfigError> {
     let name = DnsName::try_from(issuer_name.to_owned()).map_err(|_| ConfigError)?;
     // rustls marks ring's provider deprecated because ring has no
@@ -103,12 +131,17 @@ fn client_config_at(
         name: ServerName::DnsName(name),
         pin: issuer_root,
     };
-    let mut config = ClientConfig::builder_with_details(Arc::new(provider), time)
+    let builder = ClientConfig::builder_with_details(Arc::new(provider), time)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|_| ConfigError)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+        .with_custom_certificate_verifier(Arc::new(verifier));
+    let mut config = match identity {
+        None => builder.with_no_client_auth(),
+        Some((certificate, key)) => builder
+            .with_client_auth_cert(vec![certificate], key)
+            .map_err(|_| ConfigError)?,
+    };
     config.resumption = rustls::client::Resumption::disabled();
     config.enable_early_data = false;
     Ok(config)

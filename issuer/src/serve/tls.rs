@@ -9,12 +9,19 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ninelives_join::tls::EXPORTER_LABEL;
+use ninelives_join::der::{self as join_der, ECDSA_WITH_SHA256};
+use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
+use ninelives_join::tls::{EXPORTER_LABEL, RENEW_EXPORTER_LABEL};
 use ninelives_join::wire::{self, FrameError, Message};
-use rustls::server::danger::ClientCertVerifier;
+use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
+use rustls::client::danger::HandshakeSignatureValid;
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::{NoServerSessionStorage, WebPkiClientVerifier};
-use rustls::{RootCertStore, ServerConfig, ServerConnection};
-use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{
+    DigitallySignedStruct, DistinguishedName, RootCertStore, ServerConfig, ServerConnection,
+    SignatureScheme,
+};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 
 use super::{Done, Got, IO_TIMEOUT, Link, MAX_CONNECTIONS, Shared, handle};
 use crate::join::Stop;
@@ -36,8 +43,9 @@ impl std::error::Error for ConfigError {}
 /// and no early data. It presents `chain` (`server.pem`: its leaf, then
 /// the issuer root) with `key`. A client certificate is optional; one that
 /// is sent must chain to one of `client_roots` (the cluster, internal and
-/// Raft roots) and be valid now, and the issuer checks it against the
-/// registry before acting on it.
+/// Raft roots) and be valid now, or be a lone self-signed P-256
+/// certificate, as an operator's is. The issuer checks
+/// either against the registry before acting on it.
 ///
 /// # Errors
 ///
@@ -55,11 +63,11 @@ pub fn server_config(
     for root in client_roots {
         roots.add(root.clone()).map_err(ConfigError)?;
     }
-    let verifier: Arc<dyn ClientCertVerifier> =
-        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-            .allow_unauthenticated()
-            .build()
-            .map_err(|e| ConfigError(rustls::Error::General(e.to_string())))?;
+    let inner = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .allow_unauthenticated()
+        .build()
+        .map_err(|e| ConfigError(rustls::Error::General(e.to_string())))?;
+    let verifier: Arc<dyn ClientCertVerifier> = Arc::new(OperatorAware(inner));
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(ConfigError)?
@@ -72,20 +80,103 @@ pub fn server_config(
     Ok(config)
 }
 
+/// The client certificate check: the cluster's own certificates as webpki
+/// checks them, and besides them a lone self-signed P-256 certificate whose
+/// signature is its own key's (issuer.md, "Operators").
+///
+/// The handshake does not look at the operator list: a self-signed
+/// certificate only reaches the request, where Admin looks its key up on
+/// the list and every other request checks the client against the
+/// issuer's own CAs, so a stranger's is refused there and counts against
+/// its source. The certificate's dates are not checked: an operator makes
+/// their own, and the list's expiry and removals are what bound them.
+/// TLS still has the client prove it holds the key.
+#[derive(Debug)]
+struct OperatorAware(Arc<dyn ClientCertVerifier>);
+
+impl ClientCertVerifier for OperatorAware {
+    fn offer_client_auth(&self) -> bool {
+        self.0.offer_client_auth()
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        self.0.client_auth_mandatory()
+    }
+
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        self.0.root_hint_subjects()
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        match self.0.verify_client_cert(end_entity, intermediates, now) {
+            Ok(verified) => Ok(verified),
+            Err(_) if intermediates.is_empty() && self_signed_p256(end_entity) => {
+                Ok(ClientCertVerified::assertion())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
+}
+
+/// Whether `der` reads as a certificate whose issuer is its subject and
+/// whose ECDSA P-256 SHA-256 signature its own key made.
+fn self_signed_p256(der: &[u8]) -> bool {
+    let Ok(cert) = join_der::parse(der) else {
+        return false;
+    };
+    let Some(point) = cert.spki.strip_prefix(&SPKI_PREFIX) else {
+        return false;
+    };
+    cert.spki.len() == SPKI_LEN
+        && cert.issuer == cert.subject
+        && cert.signature_alg == ECDSA_WITH_SHA256
+        && UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
+            .verify(cert.tbs, cert.signature)
+            .is_ok()
+}
+
 /// One TLS connection, after its handshake.
 pub struct TlsLink {
     conn: ServerConnection,
     sock: TcpStream,
     peer: IpAddr,
     exporter: [u8; 32],
-    certificate: bool,
+    renew_exporter: [u8; 32],
+    certificate: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for TlsLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TlsLink")
             .field("peer", &self.peer)
-            .field("certificate", &self.certificate)
+            .field("certificate", &self.certificate.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -141,12 +232,20 @@ pub fn accept(sock: TcpStream, config: Arc<ServerConfig>) -> io::Result<TlsLink>
     let exporter = conn
         .export_keying_material([0u8; 32], EXPORTER_LABEL, Some(&[]))
         .map_err(io::Error::other)?;
-    let certificate = conn.peer_certificates().is_some_and(|c| !c.is_empty());
+    let renew_exporter = conn
+        .export_keying_material([0u8; 32], RENEW_EXPORTER_LABEL, Some(&[]))
+        .map_err(io::Error::other)?;
+    // The leaf; any intermediates the client sent are of no use here.
+    let certificate = conn
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .map(|c| c.as_ref().to_vec());
     Ok(TlsLink {
         conn,
         sock,
         peer,
         exporter,
+        renew_exporter,
         certificate,
     })
 }
@@ -164,12 +263,16 @@ impl Link for TlsLink {
         self.peer
     }
 
-    fn client_certificate(&self) -> bool {
-        self.certificate
+    fn client_certificate(&self) -> Option<&[u8]> {
+        self.certificate.as_deref()
     }
 
     fn exporter(&self) -> [u8; 32] {
         self.exporter
+    }
+
+    fn renew_exporter(&self) -> [u8; 32] {
+        self.renew_exporter
     }
 
     fn send(&mut self, message: &Message) -> io::Result<()> {

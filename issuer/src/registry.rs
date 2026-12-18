@@ -198,9 +198,41 @@ impl std::error::Error for CommitError {}
 pub struct Registry<D: Disk> {
     disk: D,
     state: State,
+    alerts: Vec<Raised>,
     last: Hash,
     len: u64,
     poisoned: bool,
+}
+
+/// An alert entry, with the hash that names it to Admin's Alerts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Raised {
+    /// The entry's hash.
+    pub entry: Hash,
+    /// Which alert.
+    pub kind: AlertKind,
+    /// What it is about.
+    pub subject: Vec<u8>,
+    /// When.
+    pub time: u64,
+}
+
+impl Raised {
+    fn of(entry: &Entry, hash: Hash) -> Option<Raised> {
+        match entry {
+            Entry::Alert {
+                kind,
+                subject,
+                time,
+            } => Some(Raised {
+                entry: hash,
+                kind: *kind,
+                subject: subject.clone(),
+                time: *time,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// What opening found.
@@ -225,6 +257,7 @@ impl<D: Disk> Registry<D> {
         let mut registry = Self {
             disk,
             state: State::default(),
+            alerts: Vec::new(),
             last: log::GENESIS,
             len: 0,
             poisoned: false,
@@ -255,9 +288,15 @@ impl<D: Disk> Registry<D> {
             disk.keep(tail).map_err(OpenError::Io)?;
             disk.truncate(len).map_err(OpenError::Io)?;
         }
+        let alerts = read
+            .entries
+            .iter()
+            .filter_map(|(entry, hash)| Raised::of(entry, *hash))
+            .collect();
         let mut registry = Self {
             disk,
             state,
+            alerts,
             last: read.last,
             len,
             poisoned: false,
@@ -284,6 +323,21 @@ impl<D: Disk> Registry<D> {
     #[must_use]
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// The alerts after the one whose entry is `after`, or from the first,
+    /// oldest first. `None` if no alert has that hash.
+    #[must_use]
+    pub fn alerts_after(&self, after: Option<&Hash>) -> Option<&[Raised]> {
+        let from = match after {
+            None => 0,
+            Some(after) => self
+                .alerts
+                .iter()
+                .position(|a| a.entry == *after)?
+                .saturating_add(1),
+        };
+        self.alerts.get(from..)
     }
 
     /// The last entry's hash: the cursor after it.
@@ -315,6 +369,7 @@ impl<D: Disk> Registry<D> {
             return Err(CommitError::Io(e));
         }
         self.state = next;
+        self.alerts.extend(Raised::of(entry, hash));
         self.last = hash;
         self.len = self.len.saturating_add(added);
         Ok(())

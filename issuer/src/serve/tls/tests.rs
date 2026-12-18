@@ -1,6 +1,6 @@
 //! The issuer's port over loopback TLS, with the join's own client on the
 //! other end.
-#![allow(clippy::arithmetic_side_effects)]
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -15,9 +15,15 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::cert::tests::{CaSpec, DAY, Key, NOW as NOW_S, ca_cert, server_leaf};
+use ninelives_join::wire::Refusal;
+use ninelives_join::wire::admin::{Command as AdminCommand, Outcome as AdminOutcome};
+
+use crate::cert::tests::{CaSpec, DAY, Key, NOW as NOW_S, TestCa, ca_cert, server_leaf};
+use crate::entry::{Entry, OperatorChange};
 use crate::join::RETRY;
+use crate::operators::tests::Root;
 use crate::serve::tests::{Lab, secret, token_id};
+use crate::state::key_hash;
 
 const NAME: &str = "issuer.lab.example";
 
@@ -193,7 +199,7 @@ fn a_quiet_client_is_given_up_on_at_the_deadline() {
     let server = thread::spawn(move || {
         let (sock, _) = listener.accept().unwrap();
         let mut link = accept(sock, config).unwrap();
-        assert!(!link.client_certificate());
+        assert!(link.client_certificate().is_none());
         let started = Instant::now();
         let got = link.receive(Duration::from_millis(300));
         (got.map(|_| ()).map_err(|e| e.kind()), started.elapsed())
@@ -205,4 +211,118 @@ fn a_quiet_client_is_given_up_on_at_the_deadline() {
     assert_eq!(got, Err(io::ErrorKind::TimedOut));
     assert!(took >= Duration::from_millis(300) && took < Duration::from_secs(5));
     drop(session);
+}
+
+/// A lab whose registry lists ana and bo, signed by `root`, with their
+/// self-signed certificates.
+fn operators_lab() -> (Lab, TestCa, TestCa) {
+    let root = Root::new();
+    let lab = Lab::with_issuer_root(Some(root.hash()));
+    let (ana, bo) = (TestCa::new("ana"), TestCa::new("bo"));
+    let hash = |c: &TestCa| key_hash(ninelives_join::der::parse(&c.root).unwrap().spki);
+    let list = root.list(
+        1,
+        NOW_S * 1000 + 30 * DAY * 1000,
+        &[("ana", hash(&ana)), ("bo", hash(&bo))],
+    );
+    lab.shared
+        .registry()
+        .unwrap()
+        .commit(&Entry::Operators {
+            change: OperatorChange::List(list),
+            operator: "ceremony".into(),
+            time: NOW_S * 1000,
+        })
+        .unwrap();
+    (lab, ana, bo)
+}
+
+/// One Admin over TLS as the holder of `cert` and `key`: the answer, or
+/// the join's stop when the handshake or the read fails.
+fn admin(
+    addr: SocketAddr,
+    pin: [u8; 32],
+    cert: &[u8],
+    key: &Key,
+    command: AdminCommand,
+) -> Result<Message, JoinStop> {
+    let client = join_tls::client_config_as(
+        NAME,
+        pin,
+        cert.to_vec().into(),
+        PrivateKeyDer::Pkcs8(key.pkcs8.clone().into()),
+    )
+    .unwrap();
+    let mut session = join_tls::connect(&[addr], Arc::new(client), NAME)?;
+    session.send(&Message::Admin(command))?;
+    session.receive()
+}
+
+fn remove(name: &str) -> AdminCommand {
+    AdminCommand::RemoveOperator { name: name.into() }
+}
+
+#[test]
+fn a_listed_operator_signs_in_with_a_self_signed_certificate() {
+    let (lab, ana, bo) = operators_lab();
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    let answer = admin(addr, pin, &ana.root, &ana.root_key, remove("bo")).unwrap();
+    assert!(
+        matches!(&answer, Message::AdminAnswer(a) if a.outcome == AdminOutcome::Done),
+        "{answer:?}"
+    );
+    // bo is off the list: the handshake still passes, the Admin does not.
+    let answer = admin(addr, pin, &bo.root, &bo.root_key, remove("ana")).unwrap();
+    assert!(
+        matches!(answer, Message::Refused(Refusal::TokenRefused)),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_stranger_s_self_signed_certificate_is_refused_at_the_admin() {
+    let (lab, _, _) = operators_lab();
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    let dee = TestCa::new("dee");
+    let answer = admin(addr, pin, &dee.root, &dee.root_key, remove("bo")).unwrap();
+    assert!(
+        matches!(answer, Message::Refused(Refusal::TokenRefused)),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_certificate_its_own_key_did_not_sign_fails_the_handshake() {
+    let (lab, ana, _) = operators_lab();
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    // The same key and name, but a signature that is not over these bytes.
+    let mut forged = ana.root.clone();
+    let last = forged.len() - 1;
+    forged[last] ^= 1;
+    assert!(!self_signed_p256(&forged));
+    assert!(admin(addr, pin, &forged, &ana.root_key, remove("bo")).is_err());
+    assert!(
+        lab.shared
+            .registry()
+            .unwrap()
+            .state()
+            .operators()
+            .unwrap()
+            .name(&key_hash(
+                ninelives_join::der::parse(&ana.root).unwrap().spki
+            ))
+            .is_some()
+    );
+}
+
+#[test]
+fn only_a_lone_self_signed_p256_certificate_is_an_operator_s() {
+    let ana = TestCa::new("ana");
+    assert!(self_signed_p256(&ana.root));
+    // An intermediate is signed by its root, not by itself.
+    assert!(!self_signed_p256(&ana.intermediate));
+    assert!(!self_signed_p256(b"junk"));
 }

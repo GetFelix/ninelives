@@ -1,0 +1,802 @@
+//! Admin and AdminAnswer: the hand-written layout, round trips, and every
+//! rule the layout fixes.
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use super::super::{Message, MessageError, read_frame};
+use super::*;
+
+fn commands() -> Vec<Command> {
+    vec![
+        Command::MakeToken {
+            role: Role::Worker,
+            node: "worker-3".to_owned(),
+            lifetime: None,
+            source: None,
+        },
+        Command::MakeToken {
+            role: Role::Core,
+            node: "core-1".to_owned(),
+            lifetime: Some(MAX_LIFETIME_MINUTES),
+            source: Some(Source::V4([10, 1, 0, 0], 16)),
+        },
+        Command::MakeToken {
+            role: Role::Storage,
+            node: "s".to_owned(),
+            lifetime: Some(1),
+            source: Some(Source::V6(
+                [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                32,
+            )),
+        },
+        Command::RevokeToken { token: [0x11; 16] },
+        Command::Approve {
+            token: [0x22; 16],
+            fingerprint: [0x33; 32],
+        },
+        Command::RevokeNode {
+            node: "node-7".to_owned(),
+        },
+        Command::RefuseSerial { serial: [0x44; 16] },
+        Command::StoreRaftToken {
+            node: "core-2".to_owned(),
+            ciphertext: vec![0x55; crate::wire::MAX_CIPHERTEXT],
+        },
+        Command::List {
+            table: Table::Tokens,
+            after: None,
+        },
+        Command::List {
+            table: Table::Nodes,
+            after: Some(vec![b'n'; MAX_CURSOR]),
+        },
+        Command::List {
+            table: Table::Intermediates,
+            after: Some(vec![1]),
+        },
+        Command::ExportKeys,
+        Command::ActivateKey { key: [0x4b; 16] },
+        Command::Alerts { after: None },
+        Command::Alerts {
+            after: Some([0x5a; 32]),
+        },
+        Command::Operators {
+            list: vec![0x66; MAX_OPERATOR_LIST],
+        },
+        Command::RemoveOperator {
+            name: "ana@example".to_owned(),
+        },
+    ]
+}
+
+fn answers() -> Vec<Answer> {
+    vec![
+        Answer::bare(Outcome::Done),
+        Answer::bare(Outcome::Refused),
+        Answer::bare(Outcome::NotFound),
+        Answer {
+            outcome: Outcome::Done,
+            config: Some(config(MAX_TOKEN_CONFIG)),
+            page: None,
+        },
+        page(Page::default()),
+        page(Page {
+            rows: vec![
+                token_row(1, TokenState::Open),
+                token_row(2, TokenState::Blocked),
+            ],
+            next: Some(vec![2; 16]),
+        }),
+        page(Page {
+            rows: vec![node_row("core-1", false), node_row("worker-9", true)],
+            next: None,
+        }),
+        page(Page {
+            rows: Ca::ALL
+                .into_iter()
+                .map(|ca| Row::Intermediate {
+                    ca,
+                    fingerprint: [ca.code(); 32],
+                    not_after: 1_900_000_000_000,
+                })
+                .collect(),
+            next: Some(vec![3]),
+        }),
+        page(Page {
+            rows: vec![
+                alert_row(1, b"node-1"),
+                alert_row(2, &[0; MAX_ALERT_SUBJECT]),
+            ],
+            next: Some(vec![2; 32]),
+        }),
+    ]
+}
+
+fn key_row(n: u8, active: bool) -> Row {
+    let mut spki = [n; SPKI_LEN];
+    spki[..SPKI_PREFIX.len()].copy_from_slice(&SPKI_PREFIX);
+    Row::Key {
+        key: [n; 16],
+        spki,
+        active,
+    }
+}
+
+fn alert_row(n: u8, subject: &[u8]) -> Row {
+    Row::Alert {
+        entry: [n; 32],
+        code: n,
+        subject: subject.to_vec(),
+        time: 1_800_000_000_000,
+    }
+}
+
+fn page(page: Page) -> Answer {
+    Answer {
+        outcome: Outcome::Done,
+        config: None,
+        page: Some(page),
+    }
+}
+
+fn token_row(n: u8, state: TokenState) -> Row {
+    Row::Token {
+        token: [n; 16],
+        role: Role::Core,
+        node: "core-1".to_owned(),
+        expiry: 1_800_000_000_000,
+        state,
+    }
+}
+
+fn node_row(node: &str, revoked: bool) -> Row {
+    Row::Node {
+        node: node.to_owned(),
+        role: Role::Worker,
+        incarnation: [9; 16],
+        not_after: 1_800_000_000_000,
+        revoked,
+    }
+}
+
+fn config(len: usize) -> TokenConfig {
+    TokenConfig::new(Zeroizing::new(vec![0x77; len])).unwrap()
+}
+
+fn round_trip(m: &Message) -> Message {
+    let frame = m.encode().unwrap();
+    let mut reader = frame.as_slice();
+    let read = read_frame(&mut reader).unwrap();
+    assert!(reader.is_empty());
+    Message::decode(&read).unwrap()
+}
+
+fn body(m: &Message) -> Vec<u8> {
+    m.encode().unwrap()[4..].to_vec()
+}
+
+/// Records as tag and content.
+type Fields<'a> = &'a [(u16, &'a [u8])];
+
+fn records(list: Fields<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (tag, content) in list {
+        records::push(&mut out, *tag, content).unwrap();
+    }
+    out
+}
+
+fn err(body: &[u8]) -> MessageError {
+    Message::decode(body).unwrap_err()
+}
+
+#[test]
+fn every_command_round_trips_through_a_frame() {
+    for c in commands() {
+        match round_trip(&Message::Admin(c.clone())) {
+            Message::Admin(back) => assert_eq!(back, c),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn every_answer_round_trips_through_a_frame() {
+    for a in answers() {
+        match round_trip(&Message::AdminAnswer(a.clone())) {
+            Message::AdminAnswer(back) => assert_eq!(back, a),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn make_token_matches_the_hand_written_layout() {
+    let frame = Message::Admin(Command::MakeToken {
+        role: Role::Core,
+        node: "c1".to_owned(),
+        lifetime: Some(60),
+        source: Some(Source::V4([192, 168, 1, 0], 24)),
+    })
+    .encode()
+    .unwrap();
+    let expected: &[u8] = &[
+        0, 0, 0, 36, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 1, // command: Make token
+        0, 3, 0, 1, 1, // role: core
+        0, 4, 0, 2, b'c', b'1', // node id
+        0, 5, 0, 1, 60, // lifetime in minutes
+        0, 6, 0, 6, 4, 192, 168, 1, 0, 24, // source: IPv4 192.168.1.0/24
+    ];
+    assert_eq!(frame.as_slice(), expected);
+}
+
+#[test]
+fn an_answer_matches_the_hand_written_layout() {
+    let frame = Message::AdminAnswer(Answer::bare(Outcome::NotFound))
+        .encode()
+        .unwrap();
+    let expected: &[u8] = &[
+        0, 0, 0, 10, // frame length
+        0, 1, 0, 1, 15, // type: AdminAnswer
+        0, 2, 0, 1, 3, // outcome: not found
+    ];
+    assert_eq!(frame.as_slice(), expected);
+}
+
+#[test]
+fn the_largest_answer_and_command_fit_in_a_frame() {
+    let answer = Message::AdminAnswer(Answer {
+        outcome: Outcome::Done,
+        config: Some(config(MAX_TOKEN_CONFIG)),
+        page: None,
+    });
+    let list = Message::Admin(Command::Operators {
+        list: vec![1; MAX_OPERATOR_LIST],
+    });
+    let longest = "n".repeat(crate::wire::MAX_NODE_ID);
+    let rows = (0..MAX_LIST_ROWS)
+        .map(|i| Row::Token {
+            token: [i as u8; 16],
+            role: Role::Storage,
+            node: longest.clone(),
+            expiry: u64::MAX,
+            state: TokenState::Held,
+        })
+        .collect::<Vec<_>>();
+    let next = rows.last().map(Row::key);
+    let full = Message::AdminAnswer(page(Page { rows, next }));
+    let rows = (0..MAX_LIST_ROWS)
+        .map(|i| alert_row(i as u8 + 1, &[0xee; MAX_ALERT_SUBJECT]))
+        .collect::<Vec<_>>();
+    let next = rows.last().map(Row::key);
+    let alerts = Message::AdminAnswer(page(Page { rows, next }));
+    // Type and outcome, the rows of 125 bytes each, then the cursor.
+    assert_eq!(body(&alerts).len(), 10 + 4 + 125 * MAX_LIST_ROWS + 4 + 32);
+    for m in [answer, list, full, alerts] {
+        assert!(m.encode().unwrap().len() - 4 <= crate::wire::MAX_FRAME);
+    }
+}
+
+#[test]
+fn a_token_config_is_not_printed() {
+    let text = format!(
+        "{:?}",
+        Message::AdminAnswer(Answer {
+            outcome: Outcome::Done,
+            config: Some(config(3)),
+            page: None,
+        })
+    );
+    assert!(text.contains("TokenConfig(3 bytes)"), "{text}");
+    assert!(!text.contains("119"), "{text}");
+    assert!(TokenConfig::new(Zeroizing::new(Vec::new())).is_err());
+    assert!(TokenConfig::new(Zeroizing::new(vec![0; MAX_TOKEN_CONFIG + 1])).is_err());
+}
+
+#[test]
+fn an_unknown_command_or_outcome_is_refused() {
+    for code in [0u8, 11, 12, 15, 255] {
+        let body = records(&[(1, &[14]), (2, &[code]), (3, &[0; 16])]);
+        assert!(
+            matches!(err(&body), MessageError::BadCommand(c) if c == code),
+            "{code}"
+        );
+    }
+    for code in [0u8, 4, 255] {
+        let body = records(&[(1, &[15]), (2, &[code])]);
+        assert!(
+            matches!(err(&body), MessageError::BadOutcome(c) if c == code),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn a_command_takes_only_its_own_arguments() {
+    // Revoke token with an Approve's fingerprint, and Remove operator with
+    // a Make token's lifetime.
+    let body = records(&[(1, &[14]), (2, &[2]), (3, &[0; 16]), (4, &[0; 32])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 14,
+            tag: 4
+        }
+    ));
+    let body = records(&[(1, &[14]), (2, &[14]), (3, b"ana"), (5, &[15])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 14,
+            tag: 5
+        }
+    ));
+    // Tag 7 belongs to no Admin command.
+    let body = records(&[(1, &[14]), (2, &[2]), (3, &[0; 16]), (7, &[0])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 14,
+            tag: 7
+        }
+    ));
+}
+
+#[test]
+fn a_command_without_its_arguments_is_refused() {
+    let cases: &[(Fields<'_>, u16)] = &[
+        (&[(1, &[14]), (2, &[1]), (4, b"n")], 3),
+        (&[(1, &[14]), (2, &[1]), (3, &[1])], 4),
+        (&[(1, &[14]), (2, &[3]), (3, &[0; 16])], 4),
+        (&[(1, &[14]), (2, &[6]), (3, b"n")], 4),
+        (&[(1, &[14]), (2, &[13])], 3),
+        (&[(1, &[14])], 2),
+        (&[(1, &[15])], 2),
+    ];
+    for (list, tag) in cases {
+        assert!(
+            matches!(err(&records(list)), MessageError::Missing(t) if t == *tag),
+            "{list:?}"
+        );
+    }
+}
+
+#[test]
+fn every_length_is_exact() {
+    let cases: &[Fields<'_>] = &[
+        &[(1, &[14]), (2, &[2]), (3, &[0; 15])],
+        &[(1, &[14]), (2, &[2]), (3, &[0; 17])],
+        &[(1, &[14]), (2, &[3]), (3, &[0; 16]), (4, &[0; 31])],
+        &[(1, &[14]), (2, &[5]), (3, &[0; 8])],
+        &[(1, &[14]), (2, &[1, 1]), (3, &[1]), (4, b"n")],
+        &[(1, &[14]), (2, &[1]), (3, &[1, 1]), (4, b"n")],
+        &[(1, &[14]), (2, &[1]), (3, &[1]), (4, b"n"), (5, &[15, 0])],
+        &[(1, &[15]), (2, &[1, 1])],
+    ];
+    for list in cases {
+        assert!(
+            matches!(err(&records(list)), MessageError::WrongLength { .. }),
+            "{list:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lifetime_is_one_to_sixty_minutes() {
+    for minutes in [0u8, 61, 255] {
+        let body = records(&[(1, &[14]), (2, &[1]), (3, &[3]), (4, b"w"), (5, &[minutes])]);
+        assert!(matches!(err(&body), MessageError::BadLifetime(m) if m == minutes));
+        let encoded = Message::Admin(Command::MakeToken {
+            role: Role::Worker,
+            node: "w".to_owned(),
+            lifetime: Some(minutes),
+            source: None,
+        })
+        .encode();
+        assert!(matches!(encoded, Err(MessageError::BadLifetime(_))));
+    }
+}
+
+#[test]
+fn a_source_is_a_prefix_of_its_family() {
+    let good: &[&[u8]] = &[
+        &[4, 0, 0, 0, 0, 0],
+        &[4, 10, 0, 0, 1, 32],
+        &[
+            6, 0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32,
+        ],
+    ];
+    for content in good {
+        let source = Source::decode(content).unwrap();
+        assert_eq!(source.encode(), content.to_vec());
+    }
+    let bad: &[&[u8]] = &[
+        &[],
+        &[4],
+        &[4, 10, 0, 0, 1, 31], // a host bit
+        &[4, 10, 0, 0, 0, 33], // past 32
+        &[4, 10, 0, 0, 24],    // short address
+        &[5, 10, 0, 0, 0, 8],  // no family 5
+        &[6, 10, 0, 0, 0, 8],  // IPv6 with 4 bytes
+        &[6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 129],
+    ];
+    for content in bad {
+        assert!(Source::decode(content).is_none(), "{content:?}");
+        let body = records(&[(1, &[14]), (2, &[1]), (3, &[3]), (4, b"w"), (6, content)]);
+        assert!(matches!(err(&body), MessageError::BadSource), "{content:?}");
+    }
+    let encoded = Message::Admin(Command::MakeToken {
+        role: Role::Worker,
+        node: "w".to_owned(),
+        lifetime: None,
+        source: Some(Source::V4([10, 0, 0, 1], 8)),
+    })
+    .encode();
+    assert!(matches!(encoded, Err(MessageError::BadSource)));
+}
+
+#[test]
+fn node_ids_and_operator_names_are_checked_both_ways() {
+    for node in ["", "Upper", "-lead", "a_b", &"x".repeat(64)] {
+        let body = records(&[(1, &[14]), (2, &[4]), (3, node.as_bytes())]);
+        assert!(matches!(err(&body), MessageError::BadNodeId), "{node:?}");
+        let encoded = Message::Admin(Command::RevokeNode {
+            node: node.to_owned(),
+        })
+        .encode();
+        assert!(matches!(encoded, Err(MessageError::BadNodeId)), "{node:?}");
+    }
+    let body = records(&[(1, &[14]), (2, &[4]), (3, &[0xff])]);
+    assert!(matches!(err(&body), MessageError::BadNodeId));
+    for name in ["", "a b", "tab\t", &"o".repeat(65), "é"] {
+        let body = records(&[(1, &[14]), (2, &[14]), (3, name.as_bytes())]);
+        assert!(matches!(err(&body), MessageError::BadOperator), "{name:?}");
+        let encoded = Message::Admin(Command::RemoveOperator {
+            name: name.to_owned(),
+        })
+        .encode();
+        assert!(
+            matches!(encoded, Err(MessageError::BadOperator)),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn ciphertexts_and_lists_have_bounds() {
+    for len in [0, crate::wire::MAX_CIPHERTEXT + 1] {
+        let ciphertext = vec![1; len];
+        let body = records(&[(1, &[14]), (2, &[6]), (3, b"c"), (4, &ciphertext)]);
+        assert!(matches!(
+            err(&body),
+            MessageError::WrongLength { tag: 4, .. }
+        ));
+    }
+    for len in [0, MAX_OPERATOR_LIST + 1] {
+        let list = vec![1; len];
+        let body = records(&[(1, &[14]), (2, &[13]), (3, &list)]);
+        assert!(matches!(
+            err(&body),
+            MessageError::WrongLength { tag: 3, .. }
+        ));
+        let encoded = Message::Admin(Command::Operators { list }).encode();
+        assert!(matches!(encoded, Err(MessageError::Unencodable)));
+    }
+    let config = vec![1; MAX_TOKEN_CONFIG + 1];
+    let body = records(&[(1, &[15]), (2, &[1]), (3, &config)]);
+    assert!(matches!(
+        err(&body),
+        MessageError::WrongLength { tag: 3, .. }
+    ));
+    let body = records(&[(1, &[15]), (2, &[1]), (3, &[])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::WrongLength { tag: 3, .. }
+    ));
+}
+
+#[test]
+fn only_a_done_answer_carries_a_config() {
+    for code in [2u8, 3] {
+        let body = records(&[(1, &[15]), (2, &[code]), (3, &[1, 2, 3])]);
+        assert!(matches!(
+            err(&body),
+            MessageError::UnexpectedTag {
+                message: 15,
+                tag: 3
+            }
+        ));
+    }
+    let refused = Message::AdminAnswer(Answer {
+        outcome: Outcome::Refused,
+        config: Some(config(4)),
+        page: None,
+    })
+    .encode();
+    assert!(matches!(refused, Err(MessageError::Unencodable)));
+    let body = records(&[(1, &[15]), (2, &[1]), (6, &[1])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 15,
+            tag: 6
+        }
+    ));
+}
+
+#[test]
+fn a_page_matches_the_hand_written_layout() {
+    let frame = Message::AdminAnswer(page(Page {
+        rows: vec![Row::Intermediate {
+            ca: Ca::Raft,
+            fingerprint: [0xab; 32],
+            not_after: 0x0102_0304_0506_0708,
+        }],
+        next: Some(vec![3]),
+    }))
+    .encode()
+    .unwrap();
+    let mut expected: Vec<u8> = vec![
+        0, 0, 0, 76, // frame length
+        0, 1, 0, 1, 15, // type: AdminAnswer
+        0, 2, 0, 1, 1, // outcome: done
+        0, 4, 0, 57, // rows
+        0, 3, 0, 53, // one intermediate row
+        0, 1, 0, 1, 3, // CA: Raft
+        0, 2, 0, 32, // fingerprint
+    ];
+    expected.extend_from_slice(&[0xab; 32]);
+    expected.extend_from_slice(&[0, 3, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8]); // notAfter
+    expected.extend_from_slice(&[0, 5, 0, 1, 3]); // next: after the Raft CA
+    assert_eq!(frame.as_slice(), expected.as_slice());
+    let list = Message::Admin(Command::List {
+        table: Table::Nodes,
+        after: Some(b"c1".to_vec()),
+    })
+    .encode()
+    .unwrap();
+    let expected: &[u8] = &[
+        0, 0, 0, 21, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 7, // command: List
+        0, 3, 0, 1, 2, // table: nodes
+        0, 4, 0, 2, b'c', b'1', // after node c1
+    ];
+    assert_eq!(list.as_slice(), expected);
+}
+
+#[test]
+fn a_page_holds_one_table_and_its_cursor_is_its_last_key() {
+    let mixed = Page {
+        rows: vec![token_row(1, TokenState::Open), node_row("core-1", false)],
+        next: None,
+    };
+    let stray = Page {
+        rows: vec![token_row(1, TokenState::Open)],
+        next: Some(vec![9; 16]),
+    };
+    let too_many = Page {
+        rows: vec![token_row(1, TokenState::Open); MAX_LIST_ROWS + 1],
+        next: None,
+    };
+    for p in [mixed, stray, too_many] {
+        assert!(matches!(
+            Message::AdminAnswer(page(p)).encode(),
+            Err(MessageError::Unencodable)
+        ));
+    }
+    // The same, read: a node row after a token row, and a cursor that is
+    // not the last row's key.
+    let token = token_row(1, TokenState::Open).encode().unwrap();
+    let node = node_row("core-1", false).encode().unwrap();
+    let mut rows = Vec::new();
+    records::push(&mut rows, 1, &token).unwrap();
+    records::push(&mut rows, 2, &node).unwrap();
+    let body = records(&[(1, &[15]), (2, &[1]), (4, &rows)]);
+    assert_eq!(err(&body), MessageError::BadRow);
+    let mut rows = Vec::new();
+    records::push(&mut rows, 1, &token).unwrap();
+    let body = records(&[(1, &[15]), (2, &[1]), (4, &rows), (5, &[9; 16])]);
+    assert_eq!(err(&body), MessageError::BadRow);
+    // A cursor with no rows, and a page on any outcome but done.
+    let body = records(&[(1, &[15]), (2, &[1]), (5, &[1])]);
+    assert_eq!(err(&body), MessageError::Missing(4));
+    let body = records(&[(1, &[15]), (2, &[2]), (4, &[])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 15,
+            tag: 4
+        }
+    ));
+}
+
+#[test]
+fn a_row_reads_only_as_its_table_defines_it() {
+    let row = |fields: Fields<'_>| {
+        let mut rows = Vec::new();
+        records::push(&mut rows, 2, &records(fields)).unwrap();
+        err(&records(&[(1, &[15]), (2, &[1]), (4, &rows)]))
+    };
+    let at = 1_800_000_000_000u64.to_be_bytes();
+    let good: Vec<(u16, &[u8])> = vec![
+        (1, b"core-1"),
+        (2, &[1]),
+        (3, &[9; 16]),
+        (4, &at),
+        (5, &[0]),
+    ];
+    // Each field wrong in turn, then one missing.
+    for (i, bad) in [&b"Core-1"[..], &[0x7f], &[9; 15], &[0; 7], &[2]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut fields = good.clone();
+        fields[i].1 = bad;
+        assert_eq!(row(&fields), MessageError::BadRow, "field {}", i + 1);
+    }
+    assert_eq!(row(&good[..4]), MessageError::BadRow);
+    // A table that is not one, in a List or a page.
+    let body = records(&[(1, &[14]), (2, &[7]), (3, &[4])]);
+    assert_eq!(err(&body), MessageError::BadRow);
+    let mut rows = Vec::new();
+    records::push(&mut rows, 4, &records(&good)).unwrap();
+    let body = records(&[(1, &[15]), (2, &[1]), (4, &rows)]);
+    assert_eq!(err(&body), MessageError::BadRow);
+}
+
+#[test]
+fn a_list_cursor_is_one_to_sixty_three_bytes() {
+    let too_long = Message::Admin(Command::List {
+        table: Table::Tokens,
+        after: Some(vec![1; MAX_CURSOR + 1]),
+    });
+    assert!(matches!(too_long.encode(), Err(MessageError::Unencodable)));
+    let body = records(&[(1, &[14]), (2, &[7]), (3, &[1]), (4, &[])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::WrongLength { tag: 4, length: 0 }
+    ));
+}
+
+#[test]
+fn a_decoded_body_encodes_to_the_same_bytes() {
+    for c in commands() {
+        let m = Message::Admin(c);
+        let b = body(&m);
+        assert_eq!(body(&Message::decode(&b).unwrap()), b);
+    }
+}
+
+#[test]
+fn the_token_config_bound_matches_the_config_layout() {
+    // The config's header is 16 bytes and its digest 32; a whole config
+    // with the largest body is exactly MAX_TOKEN_CONFIG before padding.
+    assert_eq!(MAX_TOKEN_CONFIG, 16 + crate::config::MAX_BODY + 32);
+}
+
+#[test]
+fn alerts_match_the_hand_written_layout() {
+    let frame = Message::Admin(Command::Alerts {
+        after: Some([7; 32]),
+    })
+    .encode()
+    .unwrap();
+    let mut expected: Vec<u8> = vec![
+        0, 0, 0, 46, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 8, // command: Alerts
+        0, 3, 0, 32, // after this entry
+    ];
+    expected.extend_from_slice(&[7; 32]);
+    assert_eq!(frame.as_slice(), expected.as_slice());
+    let row = alert_row(9, b"c1").encode().unwrap();
+    let mut expected: Vec<u8> = vec![0, 1, 0, 32];
+    expected.extend_from_slice(&[9; 32]);
+    expected.extend_from_slice(&[0, 2, 0, 1, 9]); // code
+    expected.extend_from_slice(&[0, 3, 0, 2, b'c', b'1']); // subject
+    expected.extend_from_slice(&[0, 4, 0, 8]);
+    expected.extend_from_slice(&1_800_000_000_000u64.to_be_bytes());
+    assert_eq!(row, expected);
+}
+
+#[test]
+fn an_alert_row_has_a_code_and_a_subject() {
+    for bad in [
+        alert_row(0, b"x"),
+        alert_row(1, b""),
+        alert_row(1, &[1; MAX_ALERT_SUBJECT + 1]),
+    ] {
+        assert!(matches!(
+            Message::AdminAnswer(page(Page {
+                rows: vec![bad],
+                next: None,
+            }))
+            .encode(),
+            Err(MessageError::Unencodable)
+        ));
+    }
+    let at = 1u64.to_be_bytes();
+    let read = |code: &[u8], subject: &[u8]| {
+        let mut rows = Vec::new();
+        let row = records(&[(1, &[1; 32]), (2, code), (3, subject), (4, &at)]);
+        records::push(&mut rows, 4, &row).unwrap();
+        Message::decode(&records(&[(1, &[15]), (2, &[1]), (4, &rows)]))
+    };
+    assert!(read(&[3], b"x").is_ok());
+    assert_eq!(read(&[0], b"x").unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&[3], b"").unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&[3, 3], b"x").unwrap_err(), MessageError::BadRow);
+    // A cursor is a whole entry hash.
+    let body = records(&[(1, &[14]), (2, &[8]), (3, &[1; 31])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::WrongLength { tag: 3, length: 31 }
+    ));
+}
+
+#[test]
+fn the_key_commands_match_the_hand_written_layout() {
+    let export = Message::Admin(Command::ExportKeys).encode().unwrap();
+    let expected: &[u8] = &[
+        0, 0, 0, 10, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 9, // command: Export keys
+    ];
+    assert_eq!(export.as_slice(), expected);
+    let activate = Message::Admin(Command::ActivateKey { key: [3; 16] })
+        .encode()
+        .unwrap();
+    let mut expected: Vec<u8> = vec![
+        0, 0, 0, 30, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 10, // command: Activate key
+        0, 3, 0, 16, // the key id
+    ];
+    expected.extend_from_slice(&[3; 16]);
+    assert_eq!(activate.as_slice(), expected.as_slice());
+    // Export keys takes no argument.
+    let body = records(&[(1, &[14]), (2, &[9]), (3, &[1])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 14,
+            tag: 3
+        }
+    ));
+}
+
+#[test]
+fn a_key_row_holds_a_p256_key() {
+    let Row::Key { mut spki, .. } = key_row(1, true) else {
+        panic!("not a key");
+    };
+    spki[0] ^= 1;
+    let bad = Row::Key {
+        key: [1; 16],
+        spki,
+        active: true,
+    };
+    assert!(matches!(
+        Message::AdminAnswer(page(Page {
+            rows: vec![bad],
+            next: None,
+        }))
+        .encode(),
+        Err(MessageError::BadKey)
+    ));
+    let read = |spki: &[u8], active: &[u8]| {
+        let mut rows = Vec::new();
+        let row = records(&[(1, &[1; 16]), (2, spki), (3, active)]);
+        records::push(&mut rows, 5, &row).unwrap();
+        Message::decode(&records(&[(1, &[15]), (2, &[1]), (4, &rows)]))
+    };
+    let Row::Key { spki: good, .. } = key_row(1, true) else {
+        panic!("not a key");
+    };
+    assert!(read(&good, &[1]).is_ok());
+    assert_eq!(read(&spki, &[1]).unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&good[..90], &[1]).unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&good, &[2]).unwrap_err(), MessageError::BadRow);
+}

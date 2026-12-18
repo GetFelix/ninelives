@@ -490,7 +490,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Refuse serial | 5 | Serial | done, also if it was refused already; not found if the issuer never signed it |
 | Store Raft token | 6 | Node id; the ciphertext | done; not found; refused unless the node is an active core node |
 | List | 7 | What: tokens, nodes or intermediates; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
-| Alerts | 8 | A cursor: the hash of the last entry read | The alerts after it, up to 100, and the next cursor |
+| Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
 | Export keys | 9 | None | Both assertion public keys as JWKs, and which is active |
 | Activate key | 10 | Key id | done; refused if the key is not in `config` |
 | Intermediate | 11 | The CA; a step: prepare (with the certificate), activate or retire | done; refused if out of 0008's order |
@@ -531,6 +531,17 @@ Decided, for the Admin wire:
   the table's order, so a row removed between pages loses nothing after it.
 - List reads the registry and writes nothing, and each one is still logged
   with its operator like any command.
+- Alerts' cursor is tag 3, 32 bytes. Its page is List's layout with rows
+  of kind 4: the entry's hash, the alert's code from the table under
+  [Alerts](#alerts), the subject (1 to 64 bytes) and the time. An alert
+  row is at most 125 bytes, the largest of any row.
+- The operator tool keeps the last row's hash and polls with it. A cursor
+  names an alert entry only; another entry's hash, or one the registry
+  never held, answers `not found`, so a tool pointed at the wrong cluster
+  learns it rather than reading from the start.
+- The registry keeps every alert with its entry's hash in memory, read
+  back when it opens. Alerts are rare, and each is already an entry on
+  disk.
 - The wire gains the other commands' codes with their issuer side. Until
   then they read as unknown, which closes the connection with
   `bad_request`.

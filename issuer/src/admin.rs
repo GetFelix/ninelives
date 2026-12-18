@@ -1,7 +1,7 @@
 //! Admin on the issuer's side (issuer.md, "Admin"): an operator's command,
 //! on a connection whose client certificate is on the operator list.
 //!
-//! It serves Make token, List, the commands that keep the list itself
+//! It serves Make token, List, Alerts, the commands that keep the list itself
 //! (Operators, Remove operator), and the ones that act on the registry
 //! alone: Revoke token, Approve, Revoke node, Refuse serial and Store Raft
 //! token. The wire gains the other commands with their issuer side.
@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::cert::Cas;
-use crate::entry::{self, Entry, Id, OperatorChange, TokenMade};
+use crate::entry::{self, Entry, Hash, Id, OperatorChange, TokenMade};
 use crate::join::{RETRY, Stop};
 use crate::registry::{CommitError, Disk, Registry};
 use crate::state::{State, Token, key_hash};
@@ -255,6 +255,16 @@ fn run<D: Disk>(
             lifetime,
             source,
         } => return make_token(registry, cx, *role, node, *lifetime, *source),
+        Command::Alerts { after } => {
+            return Ok(Some(match alerts(registry, after.as_ref()) {
+                Some(page) => Answer {
+                    outcome: Outcome::Done,
+                    config: None,
+                    page: Some(page),
+                },
+                None => Answer::bare(Outcome::NotFound),
+            }));
+        }
         Command::List { table, after } => {
             let page = list(state, cx.tools.cas, *table, after.as_deref());
             return Ok(Some(match page {
@@ -457,4 +467,25 @@ fn token_state(token: &Token) -> TokenState {
     } else {
         TokenState::Open
     }
+}
+
+/// Alerts: up to [`MAX_LIST_ROWS`] alerts after the one `after` names, or
+/// from the first, oldest first, and the cursor for the next page if more
+/// follow. `None` is a cursor that names no alert: `not found`.
+fn alerts<D: Disk>(registry: &Registry<D>, after: Option<&Hash>) -> Option<Page> {
+    let raised = registry.alerts_after(after)?;
+    let rows: Vec<Row> = raised
+        .iter()
+        .take(MAX_LIST_ROWS)
+        .map(|a| Row::Alert {
+            entry: a.entry,
+            code: a.kind.code(),
+            subject: a.subject.clone(),
+            time: a.time,
+        })
+        .collect();
+    let next = (raised.len() > MAX_LIST_ROWS)
+        .then(|| rows.last().map(Row::key))
+        .flatten();
+    Some(Page { rows, next })
 }

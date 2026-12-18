@@ -8,10 +8,11 @@
 //! does not define.
 //!
 //! This slice has the commands that write the registry's existing entries,
-//! the two that keep the operator list, and List: Make token to Store Raft
-//! token (1 to 6), List (7), Operators (13) and Remove operator (14).
-//! Alerts, Export keys, Activate key, Intermediate and Break glass come with
-//! the issuer's side of them; until then their codes read as unknown.
+//! the two that keep the operator list, List and Alerts: Make token to
+//! Store Raft token (1 to 6), List (7), Alerts (8), Operators (13) and
+//! Remove operator (14). Export keys, Activate key, Intermediate and Break
+//! glass come with the issuer's side of them; until then their codes read
+//! as unknown.
 //!
 //! What the arguments mean, such as whether a node id is free or an
 //! operator list verifies, is the issuer's to check. This module checks
@@ -37,12 +38,14 @@ pub const MAX_OPERATOR_LIST: usize = 16 * 1024;
 /// header, its largest body ([`crate::config::MAX_BODY`]) and its 32-byte
 /// digest. The operator tool pads it with zeros to the partition's size.
 pub const MAX_TOKEN_CONFIG: usize = 16 + crate::config::MAX_BODY + 32;
-/// The most rows one List answers. The largest row, a token's with the
-/// longest node id, is 113 bytes on the wire, so a full page is about
-/// 11 KiB.
+/// The most rows one List or Alerts answers. The largest row, an alert's
+/// with the longest subject, is 125 bytes on the wire, so a full page is
+/// about 12 KiB.
 pub const MAX_LIST_ROWS: usize = 100;
 /// The longest List cursor: the key of the last row read, at most a node id.
 pub const MAX_CURSOR: usize = super::MAX_NODE_ID;
+/// The longest alert subject: a token id, node id, serial or entry hash.
+pub const MAX_ALERT_SUBJECT: usize = 64;
 
 const MAKE_TOKEN: u8 = 1;
 const REVOKE_TOKEN: u8 = 2;
@@ -51,6 +54,7 @@ const REVOKE_NODE: u8 = 4;
 const REFUSE_SERIAL: u8 = 5;
 const STORE_RAFT_TOKEN: u8 = 6;
 const LIST: u8 = 7;
+const ALERTS: u8 = 8;
 const OPERATORS: u8 = 13;
 const REMOVE_OPERATOR: u8 = 14;
 
@@ -182,6 +186,13 @@ pub enum Command {
         /// Where the last page ended.
         after: Option<Vec<u8>>,
     },
+    /// Code 8: the alerts after a cursor. Tag 3, optional, the 32-byte hash
+    /// of the last alert's entry read. Without it the page starts at the
+    /// first alert.
+    Alerts {
+        /// The last alert read.
+        after: Option<[u8; 32]>,
+    },
     /// Code 13: a new root-signed operator list. Tag 3 the list, 1 to
     /// [`MAX_OPERATOR_LIST`] bytes, read by the issuer.
     Operators {
@@ -208,6 +219,7 @@ impl Command {
             Command::RefuseSerial { .. } => REFUSE_SERIAL,
             Command::StoreRaftToken { .. } => STORE_RAFT_TOKEN,
             Command::List { .. } => LIST,
+            Command::Alerts { .. } => ALERTS,
             Command::Operators { .. } => OPERATORS,
             Command::RemoveOperator { .. } => REMOVE_OPERATOR,
         }
@@ -256,6 +268,7 @@ impl fmt::Debug for Command {
                 .field("table", table)
                 .field("after", after)
                 .finish(),
+            Command::Alerts { after } => f.debug_struct("Alerts").field("after", after).finish(),
             Command::Operators { list } => f
                 .debug_struct("Operators")
                 .field("list_len", &list.len())
@@ -413,14 +426,31 @@ pub enum Row {
         /// When it runs out.
         not_after: u64,
     },
+    /// An alert, for Alerts: the hash of its registry entry, its code, its
+    /// subject and when it was raised.
+    Alert {
+        /// The entry's hash, the cursor after it.
+        entry: [u8; 32],
+        /// The alert's code (issuer.md, "Alerts"), not 0.
+        code: u8,
+        /// What it is about: 1 to [`MAX_ALERT_SUBJECT`] bytes.
+        subject: Vec<u8>,
+        /// When.
+        time: u64,
+    },
 }
 
+/// A page's row kinds, which are their record tags in tag 4: the three List
+/// tables' codes, and 4 for an alert.
+const ROW_ALERT: u16 = 4;
+
 impl Row {
-    fn table(&self) -> Table {
+    fn kind(&self) -> u16 {
         match self {
-            Row::Token { .. } => Table::Tokens,
-            Row::Node { .. } => Table::Nodes,
-            Row::Intermediate { .. } => Table::Intermediates,
+            Row::Token { .. } => u16::from(Table::Tokens.code()),
+            Row::Node { .. } => u16::from(Table::Nodes.code()),
+            Row::Intermediate { .. } => u16::from(Table::Intermediates.code()),
+            Row::Alert { .. } => ROW_ALERT,
         }
     }
 
@@ -431,6 +461,7 @@ impl Row {
             Row::Token { token, .. } => token.to_vec(),
             Row::Node { node, .. } => node.as_bytes().to_vec(),
             Row::Intermediate { ca, .. } => vec![ca.code()],
+            Row::Alert { entry, .. } => entry.to_vec(),
         }
     }
 
@@ -478,11 +509,25 @@ impl Row {
                 records::push(&mut out, 2, fingerprint)?;
                 records::push(&mut out, 3, &not_after.to_be_bytes())?;
             }
+            Row::Alert {
+                entry,
+                code,
+                subject,
+                time,
+            } => {
+                if *code == 0 || !(1..=MAX_ALERT_SUBJECT).contains(&subject.len()) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(&mut out, 1, entry)?;
+                records::push(&mut out, 2, &[*code])?;
+                records::push(&mut out, 3, subject)?;
+                records::push(&mut out, 4, &time.to_be_bytes())?;
+            }
         }
         Ok(out)
     }
 
-    fn decode(table: Table, content: &[u8]) -> Result<Row, MessageError> {
+    fn decode(kind: u16, content: &[u8]) -> Result<Row, MessageError> {
         let bad = |_| MessageError::BadRow;
         let fields: Vec<&[u8]> = records::split(content, 5, &[])
             .map_err(|_| MessageError::BadRow)?
@@ -505,8 +550,21 @@ impl Row {
         let time = |bytes: &[u8]| -> Result<u64, MessageError> {
             Ok(u64::from_be_bytes(bytes.try_into().map_err(bad)?))
         };
+        let table = u8::try_from(kind).ok().and_then(Table::from_code);
         Ok(match (table, fields.as_slice()) {
-            (Table::Tokens, [token, r, n, expiry, state]) => {
+            (None, [entry, code, subject, at]) if kind == ROW_ALERT => {
+                let [code] = (*code).try_into().map_err(bad)?;
+                if code == 0 || !(1..=MAX_ALERT_SUBJECT).contains(&subject.len()) {
+                    return Err(MessageError::BadRow);
+                }
+                Row::Alert {
+                    entry: (*entry).try_into().map_err(bad)?,
+                    code,
+                    subject: subject.to_vec(),
+                    time: time(at)?,
+                }
+            }
+            (Some(Table::Tokens), [token, r, n, expiry, state]) => {
                 let [code] = (*state).try_into().map_err(bad)?;
                 Row::Token {
                     token: (*token).try_into().map_err(bad)?,
@@ -519,7 +577,7 @@ impl Row {
                         .ok_or(MessageError::BadRow)?,
                 }
             }
-            (Table::Nodes, [n, r, incarnation, not_after, revoked]) => Row::Node {
+            (Some(Table::Nodes), [n, r, incarnation, not_after, revoked]) => Row::Node {
                 node: node(n)?,
                 role: role(r)?,
                 incarnation: (*incarnation).try_into().map_err(bad)?,
@@ -530,7 +588,7 @@ impl Row {
                     _ => return Err(MessageError::BadRow),
                 },
             },
-            (Table::Intermediates, [ca, fingerprint, not_after]) => {
+            (Some(Table::Intermediates), [ca, fingerprint, not_after]) => {
                 let [code] = (*ca).try_into().map_err(bad)?;
                 Row::Intermediate {
                     ca: Ca::ALL
@@ -546,10 +604,10 @@ impl Row {
     }
 }
 
-/// A List's results: up to [`MAX_LIST_ROWS`] rows of one table in key
-/// order, and the cursor for the next page if there is more. On the wire,
-/// AdminAnswer tag 4 holds the rows, each a record whose tag is the table's
-/// code, and tag 5 the cursor.
+/// A List's or Alerts' results: up to [`MAX_LIST_ROWS`] rows of one kind
+/// in key order, and the cursor for the next page if there is more. On the
+/// wire, AdminAnswer tag 4 holds the rows, each a record whose tag is its
+/// kind (a List table's code, or 4 for an alert), and tag 5 the cursor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Page {
     /// The rows.
@@ -598,7 +656,8 @@ pub struct Answer {
     /// Tag 3, only with [`Outcome::Done`] and only for Make token: the
     /// new token's join config.
     pub config: Option<TokenConfig>,
-    /// Tags 4 and 5, only with [`Outcome::Done`] and only for List.
+    /// Tags 4 and 5, only with [`Outcome::Done`] and only for List and
+    /// Alerts.
     pub page: Option<Page>,
 }
 
@@ -621,6 +680,7 @@ fn argument_tags(code: u8) -> Option<&'static [u16]> {
         MAKE_TOKEN => &[3, 4, 5, 6],
         REVOKE_TOKEN | REVOKE_NODE | REFUSE_SERIAL | OPERATORS | REMOVE_OPERATOR => &[3],
         APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
+        ALERTS => &[3],
         _ => return None,
     })
 }
@@ -693,6 +753,12 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
                 records::push(body, 4, after)?;
             }
         }
+        Command::Alerts { after } => {
+            records::push(body, 2, &[ALERTS])?;
+            if let Some(after) = after {
+                records::push(body, 3, after)?;
+            }
+        }
         Command::Operators { list } => {
             if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {
                 return Err(MessageError::Unencodable);
@@ -737,13 +803,13 @@ fn encode_page(body: &mut Vec<u8>, page: &Page) -> Result<(), MessageError> {
     if page.rows.len() > MAX_LIST_ROWS {
         return Err(MessageError::Unencodable);
     }
-    let table = page.rows.first().map(Row::table);
+    let kind = page.rows.first().map(Row::kind);
     let mut rows = Vec::new();
     for row in &page.rows {
-        if Some(row.table()) != table {
+        if Some(row.kind()) != kind {
             return Err(MessageError::Unencodable);
         }
-        records::push(&mut rows, u16::from(row.table().code()), &row.encode()?)?;
+        records::push(&mut rows, row.kind(), &row.encode()?)?;
     }
     records::push(body, 4, &rows)?;
     if let Some(next) = &page.next {
@@ -756,22 +822,19 @@ fn encode_page(body: &mut Vec<u8>, page: &Page) -> Result<(), MessageError> {
 }
 
 fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
-    let records = records::split(rows, 3, &[1, 2, 3]).map_err(|_| MessageError::BadRow)?;
+    let records =
+        records::split(rows, ROW_ALERT, &[1, 2, 3, ROW_ALERT]).map_err(|_| MessageError::BadRow)?;
     if records.len() > MAX_LIST_ROWS {
         return Err(MessageError::BadRow);
     }
     let rows = records
         .iter()
         .map(|r| {
-            // One table per page: split let a higher tag follow a lower.
-            let table = u8::try_from(r.tag)
-                .ok()
-                .and_then(Table::from_code)
-                .ok_or(MessageError::BadRow)?;
+            // One kind per page: split let a higher tag follow a lower.
             if records.first().map(|f| f.tag) != Some(r.tag) {
                 return Err(MessageError::BadRow);
             }
-            Row::decode(table, r.content)
+            Row::decode(r.tag, r.content)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let next = match next {
@@ -868,6 +931,12 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
                 after,
             }
         }
+        ALERTS => Command::Alerts {
+            after: match field(3) {
+                Some(after) => Some(exact::<32>(3, after)?),
+                None => None,
+            },
+        },
         OPERATORS => {
             let list = get(3)?;
             if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {

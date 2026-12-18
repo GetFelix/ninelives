@@ -1,0 +1,635 @@
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use std::cell::{Cell, RefCell};
+use std::io;
+use std::net::Ipv4Addr;
+use std::rc::Rc;
+
+use ninelives_join::answer::{self, Expected};
+use ninelives_join::config;
+use ninelives_join::der as join_der;
+use ninelives_join::keys::KeySet;
+use ring::rand::SystemRandom;
+
+use super::*;
+use crate::cert::tests::{NOW as NOW_S, World, serial_of};
+use crate::entry::TokenMade;
+use crate::log;
+
+const NOW: u64 = NOW_S * 1000;
+const MINUTE: u64 = 60_000;
+const EXPORTER: [u8; 32] = [5; 32];
+const PORT: u16 = 7000;
+const JOIN_ENV: &[&str] = &["FELIXD_NODE_ID", "FELIX_BROKERS", "FELIX_SERVER_NAME"];
+
+/// The registry's file in memory; appends fail while `fail` is set.
+#[derive(Clone, Default)]
+struct MemDisk {
+    bytes: Rc<RefCell<Vec<u8>>>,
+    fail: Rc<Cell<bool>>,
+}
+
+impl Disk for MemDisk {
+    fn read_all(&mut self) -> io::Result<Vec<u8>> {
+        Ok(self.bytes.borrow().clone())
+    }
+
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.bytes.borrow_mut().truncate(len as usize);
+        Ok(())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.fail.get() {
+            return Err(io::Error::other("full"));
+        }
+        self.bytes.borrow_mut().extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn keep(&mut self, _tail: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Lab {
+    w: World,
+    disk: MemDisk,
+    reg: Registry<MemDisk>,
+    policy: Policy,
+    rng: SystemRandom,
+    peer: IpAddr,
+}
+
+fn secret(n: u8) -> [u8; 32] {
+    [n; 32]
+}
+
+fn token_id(n: u8) -> Id {
+    [n; 16]
+}
+
+impl Lab {
+    fn new(approval: bool) -> Self {
+        let w = World::new();
+        let disk = MemDisk::default();
+        let reg = Registry::create(disk.clone(), w.start.clone()).unwrap();
+        let policy = Policy::new(
+            approval,
+            PORT,
+            vec![("FELIX_SERVER_NAME".into(), "broker.lab.example".into())],
+        )
+        .unwrap();
+        Self {
+            w,
+            disk,
+            reg,
+            policy,
+            rng: SystemRandom::new(),
+            peer: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+        }
+    }
+
+    fn joins(&mut self) -> Joins<'_, MemDisk> {
+        Joins {
+            registry: &mut self.reg,
+            cas: &self.w.cas,
+            policy: &self.policy,
+            rng: &self.rng,
+        }
+    }
+
+    fn token_at(&mut self, n: u8, role: Role, node: &str, source: Option<Source>, time: u64) {
+        self.reg
+            .commit(&Entry::TokenMade(TokenMade {
+                token: token_id(n),
+                secret_hash: Sha256::digest(secret(n)).into(),
+                role,
+                node: node.into(),
+                expiry: time + 15 * MINUTE,
+                source,
+                operator: "ana".into(),
+                time,
+            }))
+            .unwrap();
+    }
+
+    fn token(&mut self, n: u8, role: Role, node: &str) {
+        self.token_at(n, role, node, None, NOW);
+    }
+
+    fn req(&self, now: u64) -> Request {
+        Request {
+            now,
+            peer: self.peer,
+            exporter: EXPORTER,
+        }
+    }
+
+    fn join(&mut self, n: u8, secret: [u8; 32], now: u64) -> Answer {
+        let req = self.req(now);
+        self.joins().join(&token_id(n), &secret, &req).unwrap()
+    }
+
+    fn challenge(&mut self, n: u8, now: u64) -> Challenged {
+        match self.join(n, secret(n), now) {
+            Answer::Challenge(ch, _) => ch,
+            Answer::Close(m, note) => panic!("closed: {m:?} {note:?}"),
+        }
+    }
+
+    fn submit(&mut self, ch: &Challenged, entries: &[ProofEntry], now: u64) -> (Message, Note) {
+        let req = self.req(now);
+        self.joins().proof(ch, entries, &req).unwrap()
+    }
+
+    fn prove(&mut self, ch: &Challenged, keys: &KeySet, now: u64) -> (Message, Note) {
+        self.submit(ch, &proofs(ch, keys, &EXPORTER), now)
+    }
+
+    /// A whole join for token `n`, with these keys.
+    fn redeem(&mut self, n: u8, keys: &KeySet) -> (Message, Note) {
+        let ch = self.challenge(n, NOW);
+        self.prove(&ch, keys, NOW + 1000)
+    }
+
+    fn alerts(&self) -> Vec<AlertKind> {
+        log::read(&self.disk.bytes.borrow())
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter_map(|(e, _)| match e {
+                Entry::Alert { kind, .. } => Some(kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Checks an Issued answer the way the joining machine will.
+    fn check(&self, issued: &Issued, keys: &KeySet) {
+        self.check_at(issued, keys, NOW);
+    }
+
+    /// The same, with the machine's clock at `now`.
+    fn check_at(&self, issued: &Issued, keys: &KeySet, now: u64) {
+        let roots = config::Roots {
+            issuer: [1; 32],
+            cluster: self.w.start.roots.cluster,
+            internal: self.w.start.roots.internal,
+            raft: self.w.start.roots.raft,
+        };
+        let expected = Expected {
+            roots: &roots,
+            keys,
+            join_env: JOIN_ENV,
+            now: Duration::from_millis(now),
+        };
+        answer::check(issued, &expected).unwrap();
+    }
+}
+
+fn proofs(ch: &Challenged, keys: &KeySet, exporter: &[u8; 32]) -> Vec<ProofEntry> {
+    keys.keys()
+        .iter()
+        .map(|k| ProofEntry {
+            kind: k.kind(),
+            spki: k.spki(),
+            signature: keys.sign(k, exporter, &ch.nonce, &ch.token).unwrap(),
+        })
+        .collect()
+}
+
+fn keys(role: Role) -> KeySet {
+    KeySet::generate(kinds_for(role)).unwrap()
+}
+
+fn issued(answer: (Message, Note)) -> Issued {
+    match answer {
+        (Message::Issued(i), Note::Issued | Note::Redelivered) => *i,
+        other => panic!("not issued: {other:?}"),
+    }
+}
+
+fn refusal(answer: (Message, Note)) -> (Refusal, Why) {
+    match answer {
+        (Message::Refused(r), Note::Refused(why)) => (r, why),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn closed(answer: Answer) -> (Refusal, Why) {
+    match answer {
+        Answer::Close(m, n) => refusal((m, n)),
+        Answer::Challenge(..) => panic!("challenged"),
+    }
+}
+
+fn challenged(answer: &Answer) -> bool {
+    matches!(answer, Answer::Challenge(..))
+}
+
+fn env<'a>(issued: &'a Issued, name: &str) -> Option<&'a str> {
+    issued
+        .env
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+/// A storage machine joined as `store-1`, so workers have a broker to
+/// list. Its keys, for tests that need one the registry has seen.
+fn with_storage(lab: &mut Lab) -> KeySet {
+    lab.token(1, Role::Storage, "store-1");
+    let k = keys(Role::Storage);
+    issued(lab.redeem(1, &k));
+    k
+}
+
+#[test]
+fn the_challenge_names_the_role_s_kinds() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Storage, "store-1");
+    let Answer::Challenge(ch, Message::Challenge { nonce, time, kinds }) =
+        lab.join(1, secret(1), NOW)
+    else {
+        panic!("no challenge")
+    };
+    assert_eq!(kinds, kinds_for(Role::Storage));
+    assert_eq!(time, Duration::from_millis(NOW));
+    assert_eq!(ch.nonce, nonce);
+    assert_ne!(nonce, lab.challenge(1, NOW).nonce);
+}
+
+#[test]
+fn a_storage_join_lists_itself_and_records_what_it_signs() {
+    let mut lab = Lab::new(true);
+    lab.token(1, Role::Storage, "store-1");
+    let k = keys(Role::Storage);
+    let i = issued(lab.redeem(1, &k));
+    lab.check(&i, &k);
+    assert_eq!(i.node_id, "store-1");
+    assert_eq!(i.role, Role::Storage);
+    assert_eq!(env(&i, "FELIX_BROKERS"), Some("store-1:7000"));
+    assert_eq!(env(&i, "FELIXD_NODE_ID"), Some("store-1"));
+    assert_eq!(env(&i, "FELIX_SERVER_NAME"), Some("broker.lab.example"));
+
+    let node = lab.reg.state().node("store-1").unwrap();
+    assert_eq!(node.incarnation, i.incarnation);
+    for c in &i.certs {
+        let recorded = node.certs[&c.kind];
+        assert_eq!(serial_of(&c.leaf), recorded.serial);
+        assert_eq!(
+            join_der::parse(&c.leaf).unwrap().not_after * 1000,
+            recorded.not_after
+        );
+    }
+    assert!(lab.reg.state().token(&token_id(1)).unwrap().joined);
+}
+
+#[test]
+fn every_role_s_answer_passes_the_join_s_checks() {
+    let mut lab = Lab::new(false);
+    with_storage(&mut lab);
+    for (n, role) in [(2, Role::Core), (3, Role::Worker), (4, Role::Storage)] {
+        lab.token(n, role, &format!("node-{n}"));
+        let k = keys(role);
+        let i = issued(lab.redeem(n, &k));
+        lab.check(&i, &k);
+    }
+}
+
+#[test]
+fn every_machine_lists_the_active_storage_brokers_and_no_core_one() {
+    let mut lab = Lab::new(false);
+    lab.token(9, Role::Core, "core-1");
+    issued(lab.redeem(9, &keys(Role::Core)));
+    with_storage(&mut lab);
+    lab.token(2, Role::Storage, "store-2");
+    issued(lab.redeem(2, &keys(Role::Storage)));
+    lab.token(3, Role::Worker, "work-1");
+    let i = issued(lab.redeem(3, &keys(Role::Worker)));
+    assert_eq!(env(&i, "FELIX_BROKERS"), Some("store-1:7000,store-2:7000"));
+    lab.token(4, Role::Core, "core-2");
+    let i = issued(lab.redeem(4, &keys(Role::Core)));
+    assert_eq!(env(&i, "FELIX_BROKERS"), Some("store-1:7000,store-2:7000"));
+}
+
+#[test]
+fn a_worker_waits_for_a_storage_broker_and_a_core_never_does() {
+    let mut lab = Lab::new(false);
+    lab.token(3, Role::Worker, "work-1");
+    let k = keys(Role::Worker);
+    assert_eq!(
+        refusal(lab.redeem(3, &k)),
+        (Refusal::Retry(RETRY), Why::NoBrokers)
+    );
+    assert!(lab.reg.state().node("work-1").is_none());
+
+    lab.token(2, Role::Core, "core-1");
+    let i = issued(lab.redeem(2, &keys(Role::Core)));
+    assert_eq!(env(&i, "FELIX_BROKERS"), None);
+
+    with_storage(&mut lab);
+    issued(lab.redeem(3, &k));
+}
+
+#[test]
+fn a_core_join_waits_for_approval_of_exactly_its_keys() {
+    let mut lab = Lab::new(true);
+    lab.token(1, Role::Core, "core-1");
+    let k = keys(Role::Core);
+    let awaiting = (
+        Message::AwaitingApproval {
+            fingerprint: k.fingerprint(),
+        },
+        Note::Awaiting,
+    );
+    assert_eq!(format!("{:?}", lab.redeem(1, &k)), format!("{awaiting:?}"));
+    assert!(lab.reg.state().token(&token_id(1)).unwrap().held.is_some());
+    // The retry proves the same keys and still waits.
+    assert_eq!(lab.redeem(1, &k).1, Note::Awaiting);
+
+    lab.reg
+        .commit(&Entry::Approved {
+            token: token_id(1),
+            fingerprint: k.fingerprint(),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    let i = issued(lab.redeem(1, &k));
+    lab.check(&i, &k);
+    assert!(lab.reg.state().token(&token_id(1)).unwrap().joined);
+}
+
+#[test]
+fn a_second_key_set_blocks_a_held_core_token() {
+    let mut lab = Lab::new(true);
+    lab.token(1, Role::Core, "core-1");
+    assert_eq!(lab.redeem(1, &keys(Role::Core)).1, Note::Awaiting);
+    assert_eq!(
+        refusal(lab.redeem(1, &keys(Role::Core))),
+        (Refusal::TokenRefused, Why::Blocked)
+    );
+    assert!(lab.reg.state().token(&token_id(1)).unwrap().blocked);
+    assert_eq!(lab.alerts(), [AlertKind::TokenBlocked]);
+    assert_eq!(closed(lab.join(1, secret(1), NOW)).1, Why::Blocked);
+}
+
+#[test]
+fn a_development_issuer_signs_a_core_join_at_once() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Core, "core-1");
+    let k = keys(Role::Core);
+    let i = issued(lab.redeem(1, &k));
+    lab.check(&i, &k);
+    assert!(lab.reg.state().token(&token_id(1)).unwrap().held.is_none());
+}
+
+#[test]
+fn a_wrong_secret_is_refused_and_alerted() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Storage, "store-1");
+    assert_eq!(
+        closed(lab.join(1, secret(2), NOW)),
+        (Refusal::TokenRefused, Why::WrongSecret)
+    );
+    assert_eq!(lab.alerts(), [AlertKind::WrongSecret]);
+}
+
+#[test]
+fn tokens_that_are_not_good_are_refused_at_the_join() {
+    let mut lab = Lab::new(false);
+    assert_eq!(closed(lab.join(1, secret(1), NOW)).1, Why::UnknownToken);
+
+    lab.token(1, Role::Storage, "store-1");
+    assert_eq!(
+        closed(lab.join(1, secret(1), NOW + 15 * MINUTE)),
+        (Refusal::TokenRefused, Why::Expired)
+    );
+
+    lab.reg
+        .commit(&Entry::TokenRevoked {
+            token: token_id(1),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    assert_eq!(closed(lab.join(1, secret(1), NOW)).1, Why::Revoked);
+    assert!(lab.alerts().is_empty());
+}
+
+#[test]
+fn a_token_is_taken_only_from_its_source_range() {
+    let mut lab = Lab::new(false);
+    let v4 = |a: [u8; 4], len| Some(Source::V4(a, len));
+    lab.token_at(1, Role::Storage, "store-1", v4([10, 0, 0, 0], 24), NOW);
+    lab.token_at(2, Role::Storage, "store-2", v4([10, 0, 1, 0], 24), NOW);
+    let mut v6 = [0u8; 16];
+    v6[0] = 0xfd;
+    lab.token_at(3, Role::Storage, "store-3", Some(Source::V6(v6, 8)), NOW);
+    assert!(challenged(&lab.join(1, secret(1), NOW)));
+    assert_eq!(closed(lab.join(2, secret(2), NOW)).1, Why::Source);
+    assert_eq!(closed(lab.join(3, secret(3), NOW)).1, Why::Source);
+    // An IPv4 peer seen through an IPv6 socket is still itself.
+    lab.peer = "::ffff:10.0.0.9".parse().unwrap();
+    assert!(challenged(&lab.join(1, secret(1), NOW)));
+    lab.peer = "fd00::1".parse().unwrap();
+    assert!(challenged(&lab.join(3, secret(3), NOW)));
+    assert_eq!(closed(lab.join(1, secret(1), NOW)).1, Why::Source);
+}
+
+#[test]
+fn prefixes_match_on_whole_and_partial_bytes() {
+    assert!(in_prefix(&[10, 0, 0, 0], &[10, 9, 9, 9], 8));
+    assert!(in_prefix(&[10, 0, 0, 0], &[11, 9, 9, 9], 0));
+    assert!(in_prefix(&[10, 128, 0, 0], &[10, 191, 0, 1], 10));
+    assert!(!in_prefix(&[10, 128, 0, 0], &[10, 64, 0, 1], 10));
+    assert!(in_prefix(&[10, 0, 0, 7], &[10, 0, 0, 7], 32));
+    assert!(!in_prefix(&[10, 0, 0, 7], &[10, 0, 0, 6], 32));
+}
+
+#[test]
+fn a_node_with_an_active_incarnation_cannot_join_again() {
+    let mut lab = Lab::new(false);
+    with_storage(&mut lab);
+    lab.token(2, Role::Storage, "store-1");
+    assert_eq!(closed(lab.join(2, secret(2), NOW)).1, Why::NodeActive);
+    // Once its certificates have all run out, it may.
+    let later = NOW + 25 * 3600 * 1000;
+    lab.token_at(3, Role::Storage, "store-1", None, later);
+    assert!(challenged(&lab.join(3, secret(3), later)));
+}
+
+#[test]
+fn a_revoked_node_never_joins_again() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Storage, "store-1");
+    lab.token(2, Role::Storage, "store-1");
+    issued(lab.redeem(1, &keys(Role::Storage)));
+    lab.reg
+        .commit(&Entry::NodeRevoked {
+            node: "store-1".into(),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    assert_eq!(closed(lab.join(2, secret(2), NOW)).1, Why::NodeRevoked);
+}
+
+#[test]
+fn a_lost_answer_is_delivered_again_with_the_same_certificates() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Storage, "store-1");
+    let k = keys(Role::Storage);
+    let first = issued(lab.redeem(1, &k));
+    let last = lab.reg.last();
+
+    let ch = lab.challenge(1, NOW + 5 * MINUTE);
+    let (m, note) = lab.prove(&ch, &k, NOW + 5 * MINUTE + 1000);
+    assert_eq!(note, Note::Redelivered);
+    let again = issued((m, note));
+    lab.check_at(&again, &k, NOW + 5 * MINUTE);
+    assert_eq!(lab.reg.last(), last, "a re-delivery writes nothing");
+    assert_eq!(again.incarnation, first.incarnation);
+    for (a, b) in first.certs.iter().zip(&again.certs) {
+        let (pa, pb) = (
+            join_der::parse(&a.leaf).unwrap(),
+            join_der::parse(&b.leaf).unwrap(),
+        );
+        assert_eq!(pa.tbs, pb.tbs, "the same certificate, signed again");
+    }
+}
+
+#[test]
+fn a_used_token_with_other_keys_is_refused_and_alerted() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Storage, "store-1");
+    issued(lab.redeem(1, &keys(Role::Storage)));
+    assert_eq!(
+        refusal(lab.redeem(1, &keys(Role::Storage))),
+        (Refusal::TokenRefused, Why::Reused)
+    );
+    assert_eq!(lab.alerts(), [AlertKind::TokenReuse]);
+}
+
+#[test]
+fn a_used_token_past_its_expiry_is_alerted() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Storage, "store-1");
+    issued(lab.redeem(1, &keys(Role::Storage)));
+    assert_eq!(
+        closed(lab.join(1, secret(1), NOW + 15 * MINUTE)).1,
+        Why::Reused
+    );
+    assert_eq!(lab.alerts(), [AlertKind::TokenReuse]);
+}
+
+#[test]
+fn proofs_that_do_not_hold_are_refused_and_write_nothing() {
+    let mut lab = Lab::new(false);
+    let storage = with_storage(&mut lab);
+    lab.token(2, Role::Worker, "work-1");
+    let k = keys(Role::Worker);
+    let last = lab.reg.last();
+
+    let ch = lab.challenge(2, NOW);
+    assert_eq!(
+        refusal(lab.prove(&ch, &k, NOW + PROOF_WINDOW + 1)),
+        (Refusal::Retry(RETRY), Why::Late)
+    );
+
+    let ch = lab.challenge(2, NOW);
+    let other_connection = proofs(&ch, &k, &[6; 32]);
+    assert_eq!(
+        refusal(lab.submit(&ch, &other_connection, NOW)).1,
+        Why::BadProof
+    );
+
+    let ch = lab.challenge(2, NOW);
+    assert_eq!(
+        refusal(lab.prove(&ch, &keys(Role::Storage), NOW)),
+        (Refusal::BadRequest, Why::Kinds)
+    );
+
+    // The storage machine's felixd key, which the registry has seen.
+    let seen = &storage.keys()[0];
+    assert_eq!(seen.kind(), Kind::FelixdClient);
+    let ch = lab.challenge(2, NOW);
+    let reused = [ProofEntry {
+        kind: Kind::FelixdClient,
+        spki: seen.spki(),
+        signature: storage.sign(seen, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
+    }];
+    assert_eq!(refusal(lab.submit(&ch, &reused, NOW)).1, Why::KeySeen);
+
+    assert_eq!(lab.reg.last(), last);
+    issued(lab.redeem(2, &k));
+}
+
+#[test]
+fn two_kinds_with_one_key_are_refused() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Storage, "store-1");
+    let k = keys(Role::Storage);
+    let ch = lab.challenge(1, NOW);
+    let mut entries = proofs(&ch, &k, &EXPORTER);
+    entries[1].spki = entries[0].spki;
+    assert_eq!(refusal(lab.submit(&ch, &entries, NOW)).1, Why::SameKey);
+}
+
+#[test]
+fn a_full_disk_is_a_retry_and_nothing_is_signed() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Storage, "store-1");
+    let k = keys(Role::Storage);
+    let ch = lab.challenge(1, NOW);
+    lab.disk.fail.set(true);
+    assert_eq!(
+        refusal(lab.prove(&ch, &k, NOW)),
+        (Refusal::Retry(RETRY), Why::Disk)
+    );
+    assert!(lab.reg.state().node("store-1").is_none());
+    lab.disk.fail.set(false);
+    issued(lab.prove(&ch, &k, NOW));
+}
+
+#[test]
+fn a_token_revoked_between_the_join_and_the_proof_is_refused() {
+    let mut lab = Lab::new(false);
+    lab.token(1, Role::Storage, "store-1");
+    let ch = lab.challenge(1, NOW);
+    lab.reg
+        .commit(&Entry::TokenRevoked {
+            token: token_id(1),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    assert_eq!(
+        refusal(lab.prove(&ch, &keys(Role::Storage), NOW)).1,
+        Why::Revoked
+    );
+}
+
+#[test]
+fn the_policy_keeps_the_names_the_issuer_sets_itself() {
+    let env = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert!(Policy::new(true, PORT, env(&[("A", "1"), ("B", "2")])).is_ok());
+    assert_eq!(
+        Policy::new(true, PORT, env(&[("B", "1"), ("A", "2")])),
+        Err(PolicyError::Order)
+    );
+    for bad in ["FELIXD_NODE_ID", "FELIX_BROKERS", "lower", "LD-X"] {
+        assert_eq!(
+            Policy::new(true, PORT, env(&[(bad, "x")])),
+            Err(PolicyError::Env(bad.into()))
+        );
+    }
+    assert!(Policy::new(true, PORT, env(&[("A", "tab\there")])).is_err());
+}

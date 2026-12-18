@@ -14,18 +14,18 @@ use crate::der::tlv;
 use crate::entry::Roots;
 
 /// 2027-01-15T08:00:00Z, in seconds.
-const NOW: u64 = 1_800_000_000;
+pub(crate) const NOW: u64 = 1_800_000_000;
 const HOUR: u64 = 3600;
-const DAY: u64 = 24 * HOUR;
+pub(crate) const DAY: u64 = 24 * HOUR;
 
 /// A P-256 key, kept as PKCS#8 so the issuer can load it.
-struct Key {
-    pkcs8: Vec<u8>,
-    spki: Vec<u8>,
+pub(crate) struct Key {
+    pub(crate) pkcs8: Vec<u8>,
+    pub(crate) spki: Vec<u8>,
 }
 
 impl Key {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let rng = SystemRandom::new();
         let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
         let pair =
@@ -38,7 +38,7 @@ impl Key {
         }
     }
 
-    fn pair(&self) -> EcdsaKeyPair {
+    pub(crate) fn pair(&self) -> EcdsaKeyPair {
         EcdsaKeyPair::from_pkcs8(
             &ECDSA_P256_SHA256_ASN1_SIGNING,
             &self.pkcs8,
@@ -47,7 +47,7 @@ impl Key {
         .unwrap()
     }
 
-    fn fingerprint(&self) -> Hash {
+    pub(crate) fn fingerprint(&self) -> Hash {
         Sha256::digest(&self.spki).into()
     }
 }
@@ -118,20 +118,20 @@ fn ca_cert(spec: &CaSpec<'_>) -> Vec<u8> {
 }
 
 /// One CA: its root, its intermediate and the intermediate's key.
-struct TestCa {
-    root_key: Key,
-    root: Vec<u8>,
-    key: Key,
-    intermediate: Vec<u8>,
+pub(crate) struct TestCa {
+    pub(crate) root_key: Key,
+    pub(crate) root: Vec<u8>,
+    pub(crate) key: Key,
+    pub(crate) intermediate: Vec<u8>,
 }
 
 impl TestCa {
-    fn new(label: &str) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         Self::until(label, NOW + 365 * DAY)
     }
 
     /// With the intermediate valid until `not_after`.
-    fn until(label: &str, not_after: u64) -> Self {
+    pub(crate) fn until(label: &str, not_after: u64) -> Self {
         let root_key = Key::new();
         let root_name = format!("{label} root");
         let root = ca_cert(&CaSpec {
@@ -172,20 +172,20 @@ impl TestCa {
     }
 }
 
-struct World {
-    cluster: TestCa,
-    internal: TestCa,
-    raft: TestCa,
-    start: Start,
-    cas: Cas,
+pub(crate) struct World {
+    pub(crate) cluster: TestCa,
+    pub(crate) internal: TestCa,
+    pub(crate) raft: TestCa,
+    pub(crate) start: Start,
+    pub(crate) cas: Cas,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with(TestCa::new("cluster"))
     }
 
-    fn with(cluster: TestCa) -> Self {
+    pub(crate) fn with(cluster: TestCa) -> Self {
         let internal = TestCa::new("internal");
         let raft = TestCa::new("raft");
         let start = Start {
@@ -573,4 +573,10 @@ fn the_read_back_catches_any_field_that_differs() {
     assert_eq!(check(&cert, &other, ca), Err(()));
     // Checked against another CA.
     assert_eq!(check(&cert, &p(), &w.cas.internal), Err(()));
+}
+
+/// A signed certificate's serial, as the issuer's own reader finds it.
+pub(crate) fn serial_of(cert: &[u8]) -> Id {
+    let c = join_der::parse(cert).unwrap();
+    der::read_unsigned::<16>(Tbs::read(c.tbs).unwrap().serial).unwrap()
 }

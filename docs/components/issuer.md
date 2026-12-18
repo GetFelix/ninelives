@@ -136,6 +136,38 @@ is for anything that clears by itself: the clock, a rate limit, a full
 registry disk. `token_refused` means the request was understood and is
 refused for good, whatever it was for. `bad_request` means it did not read.
 
+### Joins
+
+The Join, Challenge and Proof exchange and the ten checks are the join
+design's ([What the issuer checks before it signs](join.md#the-exchange-with-the-issuer)).
+Decided, for the issuer's side:
+
+- Checks 4 and 5 run at the Join, before any Challenge, and again at the
+  Proof, so a token revoked or used by another connection in between is
+  refused. Nothing but an alert is written before the Proof.
+- Every `retry` asks for 30 seconds. A Proof later than 30 seconds after its
+  Challenge is a `retry`, not `token_refused`: nothing was committed, and a
+  slow machine should not need a new token. Proof kinds that are not the
+  Challenge's are `bad_request`; every other refusal of a token or its keys
+  is `token_refused`.
+- `FELIX_BROKERS` is every active storage broker as `<node id>:<port>`,
+  comma-separated, in node id order, with the client port from `config`. A
+  node is active while it is not revoked and holds a certificate that has
+  not run out. The list is a seed list, so when it would pass the 1023 bytes
+  an env value may hold, it stops at the last broker that fits. A core join
+  gets it only when it is not empty. `FELIXD_NODE_ID` is the node id. Every
+  other value comes from `config` and may not use those two names.
+- A re-delivery signs each certificate again with the same serial, key,
+  incarnation and validity: `notBefore` and `notAfter` are worked out from
+  the Joined entry's time, so the to-be-signed bytes are those of the first
+  answer, and only the signature differs. It writes nothing. If the
+  intermediate changed since, so that the same validity cannot be signed,
+  the retry is refused.
+- A used token presented after its expiry raises `token-reuse`, as one
+  redeemed with other keys does. An unknown, expired or revoked token, a
+  revoked node and a node with an active incarnation are refused with no
+  alert; the issuer's output names which.
+
 ### Renewal
 
 `nl-renew` runs at the service's uid and holds that service's certificates

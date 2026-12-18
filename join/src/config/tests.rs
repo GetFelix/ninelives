@@ -731,3 +731,26 @@ fn new_holds_the_parser_rules() {
         }
     );
 }
+
+#[test]
+fn the_unpadded_config_is_the_partition_without_its_zeros() {
+    let config = JoinConfig::new(
+        [1; 16],
+        TokenSecret::new([2; 32]),
+        vec!["192.0.2.10:7443".parse().unwrap()],
+        "issuer.example".to_owned(),
+        Roots {
+            issuer: [3; 32],
+            cluster: [4; 32],
+            internal: [5; 32],
+            raft: [6; 32],
+        },
+    )
+    .unwrap();
+    let unpadded = encode_unpadded(&config).unwrap();
+    let padded = encode(&config).unwrap();
+    let body = u32::from_be_bytes(unpadded[12..16].try_into().unwrap()) as usize;
+    assert_eq!(unpadded.len(), 16 + body + 32);
+    assert_eq!(&padded[..unpadded.len()], unpadded.as_slice());
+    assert!(padded[unpadded.len()..].iter().all(|b| *b == 0));
+}

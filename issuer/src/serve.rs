@@ -265,6 +265,7 @@ pub struct Shared<D: Disk> {
     policy: Policy,
     clock: Box<dyn Clock>,
     rng: Box<dyn SecureRandom + Send + Sync>,
+    maker: admin::Maker,
 }
 
 impl<D: Disk> Shared<D> {
@@ -276,6 +277,7 @@ impl<D: Disk> Shared<D> {
         policy: Policy,
         clock: Box<dyn Clock>,
         rng: Box<dyn SecureRandom + Send + Sync>,
+        maker: admin::Maker,
     ) -> Self {
         Self {
             registry: Mutex::new(registry),
@@ -285,6 +287,7 @@ impl<D: Disk> Shared<D> {
             policy,
             clock,
             rng,
+            maker,
         }
     }
 
@@ -415,7 +418,14 @@ fn certified<D: Disk>(
         (Some(now), Got::Message(Message::Admin(command))) => {
             let (message, note) = {
                 let mut registry = shared.registry()?;
-                admin::admin(&mut registry, client, &command, now)?
+                admin::admin(
+                    &mut registry,
+                    &shared.maker,
+                    shared.rng.as_ref(),
+                    client,
+                    &command,
+                    now,
+                )?
             };
             match link.send(&message) {
                 Ok(()) => Done::Admin(note),

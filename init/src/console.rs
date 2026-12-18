@@ -166,7 +166,8 @@ impl Console {
 
     /// Before `reboot(2)`: waits up to `limit` for what is held to go out,
     /// so the last records reach the console. The only wait on the
-    /// console, and only when nothing else will run.
+    /// console, and only when nothing else will run: the test image also
+    /// waits here once in the boot, before any service starts.
     pub(crate) fn drain(&mut self, limit: Duration) {
         let end = clock::monotonic().saturating_add(limit);
         loop {

@@ -63,6 +63,9 @@ pub struct Cert {
     pub key: Hash,
     /// Its `notAfter`.
     pub not_after: u64,
+    /// When the entry that recorded it was written: the time it was signed
+    /// at, so a re-delivery signs the same certificate again.
+    pub signed: u64,
 }
 
 /// A node and its current incarnation.
@@ -447,6 +450,7 @@ impl State {
                     serial: c.serial,
                     key: c.key,
                     not_after: c.not_after,
+                    signed: j.time,
                 },
             );
         }
@@ -511,6 +515,7 @@ impl State {
                         serial: c.new,
                         key: c.key,
                         not_after: c.not_after,
+                        signed: r.time,
                     },
                 );
             }

@@ -255,6 +255,85 @@ impl CaKey {
     pub fn root(&self) -> &[u8] {
         &self.root
     }
+
+    /// Whether this intermediate signed `cert`, a leaf: its issuer is the
+    /// intermediate's subject and the signature verifies with its key. A
+    /// leaf of the right root through another of its intermediates is not
+    /// this issuer's.
+    #[must_use]
+    pub fn signed(&self, cert: &[u8]) -> bool {
+        let (Ok(c), Ok(i)) = (join_der::parse(cert), join_der::parse(&self.intermediate)) else {
+            return false;
+        };
+        c.ca != Some(true) && c.issuer == self.subject.as_slice() && signed_by(&c, i.spki)
+    }
+}
+
+/// What a client's certificate says about itself, read before anything
+/// in it is trusted (issuer.md, "Which certificates are current").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presented {
+    /// Its serial.
+    pub serial: Id,
+    /// The node id, its subject's commonName.
+    pub node: String,
+    /// The incarnation, its subject's serialNumber.
+    pub incarnation: Id,
+    /// Its public key.
+    pub spki: [u8; SPKI_LEN],
+    /// Its `notAfter`, in seconds since the epoch.
+    pub not_after: u64,
+}
+
+/// Reads a certificate in this module's profile: a 16-byte serial, a
+/// subject of the node id and the incarnation in hex, a P-256 key.
+///
+/// `None` if it is not in that shape.
+#[must_use]
+pub fn presented(cert: &[u8]) -> Option<Presented> {
+    read_presented(cert).ok()
+}
+
+fn read_presented(cert: &[u8]) -> Result<Presented, DerError> {
+    let c = join_der::parse(cert).map_err(|_| DerError)?;
+    let t = Tbs::read(c.tbs)?;
+    let serial = der::read_unsigned::<16>(t.serial)?;
+    let cn = rdn(t.subject)?;
+    let sn = rdn(cn.rest)?;
+    if cn.oid != OID_CN
+        || cn.tag != UTF8_STRING
+        || sn.oid != OID_SERIAL_NUMBER
+        || sn.tag != PRINTABLE_STRING
+        || !sn.rest.is_empty()
+    {
+        return Err(DerError);
+    }
+    let node = std::str::from_utf8(cn.value).map_err(|_| DerError)?;
+    Ok(Presented {
+        serial,
+        node: node.to_owned(),
+        incarnation: unhex(sn.value)?,
+        spki: c.spki.try_into().map_err(|_| DerError)?,
+        not_after: c.not_after,
+    })
+}
+
+/// 32 lowercase hex digits, as [`hex`] writes an incarnation.
+fn unhex(text: &[u8]) -> Result<Id, DerError> {
+    let digit = |d: u8| match d {
+        b'0'..=b'9' => Ok(d.wrapping_sub(b'0')),
+        b'a'..=b'f' => Ok(d.wrapping_sub(b'a').wrapping_add(10)),
+        _ => Err(DerError),
+    };
+    let (pairs, rest) = text.as_chunks::<2>();
+    let mut out = [0u8; 16];
+    if !rest.is_empty() || pairs.len() != out.len() {
+        return Err(DerError);
+    }
+    for (o, [hi, lo]) in out.iter_mut().zip(pairs) {
+        *o = digit(*hi)?.wrapping_shl(4) | digit(*lo)?;
+    }
+    Ok(out)
 }
 
 /// The three CAs' active intermediates.

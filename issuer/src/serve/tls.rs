@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ninelives_join::tls::EXPORTER_LABEL;
+use ninelives_join::tls::{EXPORTER_LABEL, RENEW_EXPORTER_LABEL};
 use ninelives_join::wire::{self, FrameError, Message};
 use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{NoServerSessionStorage, WebPkiClientVerifier};
@@ -78,14 +78,15 @@ pub struct TlsLink {
     sock: TcpStream,
     peer: IpAddr,
     exporter: [u8; 32],
-    certificate: bool,
+    renew_exporter: [u8; 32],
+    certificate: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for TlsLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TlsLink")
             .field("peer", &self.peer)
-            .field("certificate", &self.certificate)
+            .field("certificate", &self.certificate.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -141,12 +142,20 @@ pub fn accept(sock: TcpStream, config: Arc<ServerConfig>) -> io::Result<TlsLink>
     let exporter = conn
         .export_keying_material([0u8; 32], EXPORTER_LABEL, Some(&[]))
         .map_err(io::Error::other)?;
-    let certificate = conn.peer_certificates().is_some_and(|c| !c.is_empty());
+    let renew_exporter = conn
+        .export_keying_material([0u8; 32], RENEW_EXPORTER_LABEL, Some(&[]))
+        .map_err(io::Error::other)?;
+    // The leaf; any intermediates the client sent are of no use here.
+    let certificate = conn
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .map(|c| c.as_ref().to_vec());
     Ok(TlsLink {
         conn,
         sock,
         peer,
         exporter,
+        renew_exporter,
         certificate,
     })
 }
@@ -164,12 +173,16 @@ impl Link for TlsLink {
         self.peer
     }
 
-    fn client_certificate(&self) -> bool {
-        self.certificate
+    fn client_certificate(&self) -> Option<&[u8]> {
+        self.certificate.as_deref()
     }
 
     fn exporter(&self) -> [u8; 32] {
         self.exporter
+    }
+
+    fn renew_exporter(&self) -> [u8; 32] {
+        self.renew_exporter
     }
 
     fn send(&mut self, message: &Message) -> io::Result<()> {

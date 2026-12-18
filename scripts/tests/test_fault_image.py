@@ -39,6 +39,8 @@ def boot(prev: str) -> list[str]:
 CUT_FIRST = [*boot(previous("none", 1)), "await powerdown", PRESSED, "hang"]
 OFF_FIRST = [*boot(previous("none", 1)), "await powerdown", PRESSED, DEAF_KILLED, SHUTDOWN, SYNCED, POWERED_OFF,
              POWER_DOWN, "exit"]
+FILLED = rec("up", service="probe-fill", state="exited", code=0)
+FULL_FIRST = [*boot(previous("none", 1)), FILLED, *OFF_FIRST[len(boot(previous("none", 1))):]]
 
 
 def second(result: str, count: int | None = 2) -> list[str]:
@@ -123,6 +125,19 @@ class Verdicts(unittest.TestCase):
         self.assertTrue(any("Power down" in e for e in errors), errors)
         self.assertTrue(any("no power-off" in e for e in errors), errors)
 
+    def test_a_full_quota_must_be_probe_fills_and_the_records_still_written(self):
+        log = "\n".join(l for l in FULL_FIRST if l not in ("await powerdown", "exit"))
+        self.assertEqual(fi.first_boot_errors(log, "disk-full", "powered off"), [])
+        errors = fi.first_boot_errors(log.replace(FILLED, rec("up", service="probe-fill", state="exited", code=5)),
+                                      "disk-full", "powered off")
+        self.assertTrue(any("not code 0" in e and "ENOSPC" not in e and "something other than EDQUOT" in e
+                            and "more than 1 MiB short" in e for e in errors), errors)
+        lost = rec("stopping", step="records write", error=122)
+        errors = fi.first_boot_errors(log.replace(SHUTDOWN, lost + "\n" + SHUTDOWN), "disk-full", "powered off")
+        self.assertTrue(any("could not write its records" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log.replace(FILLED + "\n", ""), "disk-full", "powered off")
+        self.assertTrue(any("never exited" in e for e in errors), errors)
+
     def test_each_fault_names_what_the_next_boot_must_read(self):
         self.assertEqual(set(fi.PREVIOUS), set(fi.FAULTS))
         self.assertEqual(fi.second_boot_errors("\n".join(second("forced")), "power-off"), [])
@@ -147,7 +162,8 @@ class Run(unittest.TestCase):
                 "--qemu", str(fake), "--cut-after", "0", *extra]
         out = io.StringIO()
         with mock.patch.object(sys, "argv", argv), mock.patch.object(fi, "DURABLE_WAIT", 0), mock.patch.object(fi, "CUT_RANDOM", (0.0, 0.2)), \
-                mock.patch.object(bi, "SETTLE", 0), contextlib.redirect_stdout(out):
+                mock.patch.object(bi, "SETTLE", 0), mock.patch.object(bi, "SERVICES_WAIT", 2), \
+                contextlib.redirect_stdout(out):
             status = fi.main()
         results = [json.loads(l[len("fault-result: "):]) for l in out.getvalue().splitlines()
                    if l.startswith("fault-result: ")]
@@ -203,6 +219,23 @@ class Run(unittest.TestCase):
 
     def test_a_power_off_whose_next_boot_reads_clean_fails(self):
         status, results, _, _ = self.run_faults([OFF_FIRST, second("clean")], "--fault", "power-off")
+        self.assertEqual(status, 1)
+        self.assertTrue(any("not 'forced'" in e for e in results[0]["errors"]), results)
+
+    def test_a_shutdown_beside_a_full_quota_reads_forced_on_the_next_boot(self):
+        status, results, _, _ = self.run_faults([FULL_FIRST, second("forced")], "--fault", "disk-full")
+        self.assertEqual(status, 0, results)
+        self.assertEqual(results[0]["stopped"], ["powered off", "ready"])
+
+    def test_the_button_waits_for_the_quota_to_fill(self):
+        never = [*boot(previous("none", 1)), "hang"]
+        status, results, args, _ = self.run_faults([never], "--fault", "disk-full")
+        self.assertEqual(status, 1)
+        self.assertEqual(results[0]["stopped"], ["probe-fill did not exit"])
+        self.assertEqual(len(args), 1)
+
+    def test_records_lost_beside_the_full_quota_fail(self):
+        status, results, _, _ = self.run_faults([FULL_FIRST, second("unknown")], "--fault", "disk-full")
         self.assertEqual(status, 1)
         self.assertTrue(any("not 'forced'" in e for e in results[0]["errors"]), results)
 

@@ -2,7 +2,7 @@
 """Inject faults into a booted image in qemu and read each verdict off the serial console (#50).
 
   fault_image.py --image X.raw --ovmf-code F --ovmf-vars F --out DIR
-                 [--fault power-cut|power-off]... [--cut-after SECONDS]
+                 [--fault power-cut|power-off|disk-full]... [--cut-after SECONDS]
                  [--accel auto|kvm|tcg] [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
 Every fault boots a writable copy of the image twice, on one disk and one
@@ -28,6 +28,15 @@ init's ordered shutdown. probe-deaf is killed at its deadline, so the second
 boot's `previous shutdown` record must say `forced`, not `clean`, with
 `boot_count` 2: the shutdown record and its sync reached the disk.
 
+disk-full (init.md, "Failure modes", a service fills the disk): as
+power-off, but the button is pressed only once probe-fill has filled its
+8 MiB project quota and exited 0, its writes refused with EDQUOT at the
+quota and after it. Everything the init writes from then on, the
+shutdown record and its sync included, goes to a data partition with that
+quota full: the first boot must show no failed records write, and the
+second must read `forced` with `boot_count` 2, so those records reached
+the disk.
+
 One `fault-result:` line per fault goes to stdout, and each boot's console
 goes to DIR/serial-FAULT-N.log. Exit status 0 means every fault held.
 
@@ -50,7 +59,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import boot_image as bi  # noqa: E402
 
-FAULTS = ("power-cut", "power-off")
+FAULTS = ("power-cut", "power-off", "disk-full")
 # The kernel writes dirty pages back after 30 s (vm.dirty_expire_centisecs,
 # which the image leaves at its default) and its flusher wakes every 5 s.
 # What the init wrote before this wait is on the disk after it; what it
@@ -61,7 +70,9 @@ CUT_AFTER = 1.0  # seconds after the stop record; probe-deaf holds the shutdown 
 CUT_RANDOM = (0.0, 4.0)
 STOP_WAIT = 30  # seconds for the stop record to follow the button
 # What the second boot's `previous shutdown` record must say.
-PREVIOUS = {"power-cut": "unknown", "power-off": "forced"}
+PREVIOUS = {"power-cut": "unknown", "power-off": "forced", "disk-full": "forced"}
+# The faults that let the ordered shutdown run to its power-off.
+POWERED_OFF = ("power-off", "disk-full")
 
 
 def previous_records(log: str) -> list[dict]:
@@ -93,6 +104,26 @@ def stop_record(log: str) -> dict | None:
     return None
 
 
+def fill_errors(log: str) -> list[str]:
+    """Why the console does not show probe-fill's quota filled and the
+    init's records still written after it; empty if it does."""
+    recs = bi.init_records(log)
+    errors = []
+    exits = [r for r in bi.service_records(recs, bi.FILL) if r["state"] == "exited"]
+    if not exits:
+        errors.append(f"{bi.FILL} never exited, so its quota was not shown full")
+    elif exits[0].get("code") != 0:
+        code = exits[0].get("code")
+        why = [text for bit, text in bi.CHECKS[bi.FILL] if isinstance(code, int) and code & bit]
+        errors.append(f"{bi.FILL} exited {exits[0]}, not code 0: {'; '.join(why) or 'not its own exit'}")
+    errors += [f"the init could not write its records: {r}" for r in recs if r.get("step") == "records write"]
+    return errors
+
+
+def fill_exited(log: str) -> bool:
+    return any(r["state"] == "exited" for r in bi.service_records(bi.init_records(log), bi.FILL))
+
+
 def deaf_running(log: str) -> bool:
     return any(r.get("state") == "running" for r in bi.service_records(bi.init_records(log), bi.DEAF))
 
@@ -116,7 +147,9 @@ def first_boot_errors(log: str, fault: str, why: str, arch: str | None = None) -
         errors.append("first boot: the init's ready line never appeared")
         return errors + [f"first boot: {kind} on the console: {line}" for kind, line in bi.failures(log)]
     errors += [f"first boot: {e}" for e in previous_errors(log, "none", 1)]
-    if fault == "power-off":
+    if fault == "disk-full":
+        errors += [f"first boot: {e}" for e in fill_errors(log)]
+    if fault in POWERED_OFF:
         errors += [f"first boot: {e}" for e in bi.verdict(log, "powerdown", arch)]
         if why != "powered off":
             errors.append(f"first boot: no power-off (stopped: {why})")
@@ -162,6 +195,14 @@ def first_boot(proc: subprocess.Popen, log: pathlib.Path, fault: str, timeout: f
         if time.monotonic() > end:
             return f"{bi.DEAF} not running"
         time.sleep(0.2)
+    if fault == "disk-full":
+        end = time.monotonic() + bi.SERVICES_WAIT
+        while not fill_exited(bi.read_log(log)):
+            if proc.poll() is not None:
+                return "qemu exited"
+            if time.monotonic() > end:
+                return f"{bi.FILL} did not exit"
+            time.sleep(0.2)
     if fault == "power-cut":
         end = time.monotonic() + DURABLE_WAIT
         while time.monotonic() < end:
@@ -170,7 +211,7 @@ def first_boot(proc: subprocess.Popen, log: pathlib.Path, fault: str, timeout: f
             time.sleep(0.5)
     if err := bi.qmp_powerdown(qmp):
         return f"powerdown not sent ({err})"
-    if fault == "power-off":
+    if fault in POWERED_OFF:
         try:
             proc.wait(bi.POWERDOWN_WAIT)
             return "powered off"

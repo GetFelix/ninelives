@@ -201,3 +201,15 @@ requirement = "test image: the probe-trace service (no process can look into ano
 [[group]]
 name = "probe-trace"
 gid = 1917
+
+[[user]]
+name = "probe-fill"
+uid = 1918
+gid = 1918
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-fill service (a service that fills its quota, #50)"
+
+[[group]]
+name = "probe-fill"
+gid = 1918

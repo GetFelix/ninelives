@@ -382,3 +382,27 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Fills its state directory's 8 MiB project quota and keeps writing (#50;
+# init.md, "Failure modes", a service fills the disk). Its writes must stop
+# with EDQUOT within 1 MiB of the quota, never ENOSPC, and every write after
+# must be refused the same way, to the full file and to a new one. The file
+# stays full, so the rest of the boot and its shutdown write the init's
+# records beside a full quota; fault_image.py's disk-full fault reads them
+# back on the next boot. It truncates its file first, so a boot on the same
+# disk starts again from an empty quota.
+[[service]]
+name = "probe-fill"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "fill", "8"]
+uid = 1918
+gid = 1918
+state_dir = "probe-fill"
+quota = "8M"
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/var/lib/ninelives/probe-fill"], execute = ["/usr"], write = ["/var/lib/ninelives/probe-fill"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

@@ -427,4 +427,10 @@ fn daemon_takes_nothing() {
     assert_eq!(parse(&args(&["nosys", "x"])), None);
     assert_eq!(parse(&args(&["trace"])), Some(Probe::Trace));
     assert_eq!(parse(&args(&["trace", "x"])), None);
+    assert_eq!(parse(&args(&["fill", "8"])), Some(Probe::Fill(8)));
+    assert_eq!(parse(&args(&["fill", "1024"])), Some(Probe::Fill(1024)));
+    for bad in ["0", "1025", "+8", "8M", "", " 8"] {
+        assert_eq!(parse(&args(&["fill", bad])), None, "{bad:?}");
+    }
+    assert_eq!(parse(&args(&["fill"])), None);
 }

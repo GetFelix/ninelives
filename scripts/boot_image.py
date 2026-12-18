@@ -58,7 +58,8 @@ with ENOSYS under a seccomp program that allows it, and which finds no
 (K2, K3). So must probe-trace, which finds every ptrace attach,
 process_vm_readv and /proc/<pid>/mem open refused between it and a sibling of
 its own uid and against PID 1, and its own write through /proc/self/mem to
-its code refused (K7). probe-daemon must exit exactly once before the stop,
+its code refused (K7). So must probe-fill, whose writes stop with EDQUOT at its
+8 MiB quota and stay refused after (#50). probe-daemon must exit exactly once before the stop,
 with code 3, leaving a daemon in its run/ group, and its next instance must start and
 stay running: it exits otherwise if it found its run/ holding anything but
 itself as it started (I4). probe-dump must die by SIGABRT exactly once before
@@ -472,7 +473,7 @@ CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "prob
 ORPHANS, SYSCTL, ENV, CGROUP = "probe-orphans", "probe-sysctl", "probe-env", "probe-cgroup"
 LIMITS, ESCALATE, LINKS = "probe-limits", "probe-escalate", "probe-links"
 SECRET = "probe-secret"
-NOSYS, TRACE = "probe-nosys", "probe-trace"
+NOSYS, TRACE, FILL = "probe-nosys", "probe-trace", "probe-fill"
 # Exits once leaving a daemon; its next instance checks it starts alone (I4).
 DAEMON = "probe-daemon"
 DAEMON_LEFT = 3
@@ -570,6 +571,11 @@ CHECKS = {
             (4, "another process's /proc/<pid>/mem opened, or failed for another reason"),
             (8, "its write through /proc/self/mem to its own code was not refused"),
             (16, "it was not dumpable, or its siblings could not be made or did not report")],
+    FILL: [(1, "a write failed with something other than EDQUOT, so the quota was not what stopped it"),
+           (2, "it wrote past its quota"),
+           (4, "EDQUOT came more than 1 MiB short of its quota"),
+           (8, "a write after the quota was full went through, or failed with something other than EDQUOT"),
+           (16, "it could not open its file")],
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -624,7 +630,7 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911),
             LINKS: (1912, 1912), SECRET: (1913, 1913),
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
-            TRACE: (1917, 1917)}
+            TRACE: (1917, 1917), FILL: (1918, 1918)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).

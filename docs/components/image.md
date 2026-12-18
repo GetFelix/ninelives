@@ -642,7 +642,8 @@ a production image cannot ship the test build. The `image-test` job builds
 it and `boot-test` boots it (`boot_image.py --services`), and
 `image-test-aarch64` and `boot-test-aarch64` do the same for aarch64.
 `fault-test` boots a writable copy of it twice per fault, a power cut
-during shutdown and a power-off, and checks what the next boot reads of the
+during shutdown, a power-off and a power-off once `probe-fill` has filled
+its quota, and checks what the next boot reads of the
 previous one (`fault_image.py`, init.md "Test plan"; x86_64, and daily). The
 test build's first fault hook is PID 1's own (I17): after the drop and again
 after its seccomp filter loads, it tries `setresuid(0, 0, 0)`, `setresuid` to

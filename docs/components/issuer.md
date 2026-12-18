@@ -93,9 +93,11 @@ what is required:
 | Admin | An operator certificate, as in [Operators](#operators) |
 
 rustls checks only that a client certificate chains to the cluster, internal
-or Raft root, or is a listed operator key, and that it is valid now. The
+or Raft root and is valid now, or that it is a lone self-signed P-256
+certificate whose signature its own key made, as an operator's is. The
 issuer then checks every certificate against the registry before acting on
-anything.
+anything: an Admin's key against the operator list, everything else against
+the issuer's own CAs.
 
 Each connection carries one request and its answer. The only exception is a
 Join, which is the Join, Challenge and Proof exchange. The issuer then closes
@@ -568,8 +570,17 @@ Decided, for operators:
   runs, and counts as a failed attempt against its source. A disk that
   fails answers `retry`.
 - Commands 1 to 6 answer `bad_request` until their issuer side is served.
-  The port's TLS does not yet accept a listed operator's self-signed
-  certificate; that comes with the operator sign-in.
+- The handshake does not read the operator list. It lets any lone
+  self-signed P-256 certificate through to the request, and the request
+  refuses one that is not a listed operator's, counting it against its
+  source. So the list is read in one place, under the registry's lock, and
+  a removal takes effect on the next connection with no TLS state to reset.
+- An operator certificate's dates are not checked. Operators make their own
+  certificates, and the list's expiry and removals are what bound them.
+  TLS still has the client prove it holds the key.
+- The join crate's `client_config_as` is the client side: the join's own
+  pinned check of the issuer, with a client certificate, for the operator
+  tool and for `nl-renew`.
 
 Why not an operator CA: an intermediate on the issuer that signs operator
 certificates would let a compromised issuer mint operators. A signed list

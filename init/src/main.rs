@@ -90,7 +90,8 @@ fn entry() -> ! {
     {
         os = os
             .with_flood(booted.switch.flood())
-            .with_fire(booted.switch.fire());
+            .with_fire(booted.switch.fire())
+            .with_skip_sync(booted.switch.skip_sync());
     }
     // The drop's step 6, once the worker thread runs, so one load covers
     // it too: from here on PID 1 makes only the calls its loop needs. A

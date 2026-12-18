@@ -66,7 +66,9 @@ stay running: it exits otherwise if it found its run/ holding anything but
 itself as it started (I4). probe-dump must die by SIGABRT exactly once before
 the stop, and its next instance must start and stay running: it exits
 otherwise if it was not dumpable or its crash left a file beside its note
-(K13). With --shell, for the development
+(K13). probe-writer must be running at the press and must exit 0 on its own
+after the stop, having written its block on SIGTERM; the boot's writer-block
+record must say the block is found or missing, never wrong (#50). With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
@@ -498,6 +500,12 @@ DAEMON_BITS = [(8, "its run/ held another process when it started"),
                (64, "it could not write its note")]
 # Aborts once, dumpable; its next instance checks the crash wrote nothing (K13).
 DUMP = "probe-dump"
+# Writes a known block on SIGTERM and exits 0 without fsync; the next boot
+# reads it back (init.md, the durability check is sensitive; #50).
+WRITER = "probe-writer"
+WRITER_BITS = [(1, "it could not remove the old block, sync its directory or block signals"),
+               (2, "it could not write the block"),
+               (4, "reading its signals failed")]
 SIGABRT = 6
 DUMP_BITS = [(8, "it was not dumpable, so its crash showed nothing"),
              (16, "its crash left a file beside its note"),
@@ -646,7 +654,8 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911),
             LINKS: (1912, 1912), SECRET: (1913, 1913),
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
-            TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919)}
+            TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919),
+            WRITER: (1920, 1920)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).
@@ -693,6 +702,9 @@ SWITCH_SERIAL = "ninelives-fault"
 # than twice that: 8 MiB of records and 32 MiB per service (I15). A unit test
 # keeps these the same as the init's.
 USAGE = "fault hook: init usage"
+# The test init's read of probe-writer's block (init/src/fault.rs), at step 5
+# before the writer starts: found, missing, wrong or error.
+WRITER_BLOCK = "fault hook: writer block"
 RECORDS_FILE_MAX = (4 << 20) - (64 << 10)
 OUTPUT_FILE_MAX = 16 << 20
 BAD_STARTS = ("unlisted name", "LD_PRELOAD", "binary value")
@@ -749,8 +761,9 @@ def services_settled(log: str) -> bool:
         first = states.index("exited") if "exited" in states else len(states)
         rest = states[first + 1:]
         return "running" in rest or "exited" in rest
+    writer = [r["state"] for r in service_records(recs, WRITER)]
     return (crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf and checked
-            and once_done(DAEMON) and once_done(DUMP))
+            and once_done(DAEMON) and once_done(DUMP) and "running" in writer)
 
 
 def dropped_restarts(recs: list[dict]) -> int:
@@ -835,6 +848,7 @@ def services_errors(log: str) -> list[str]:
 
     errors += daemon_errors(recs)
     errors += dump_errors(recs)
+    errors += writer_errors(recs)
     errors += fault_hook_errors(recs)
     if CREDENTIAL_VALUE in log:
         errors.append(f"the credential planted for {SECRET} is on the console")
@@ -868,6 +882,33 @@ def daemon_errors(recs: list[dict]) -> list[str]:
     return errors
 
 
+def writer_errors(recs: list[dict]) -> list[str]:
+    """Why probe-writer's records do not show it running until the stop and
+    then exiting 0 by itself, its block written; empty if they do."""
+    writer = service_records(recs, WRITER)
+    states = ", ".join(r["state"] for r in writer) or "none"
+    before = [r for r in writer if r.get("machine") != "stopping"]
+    after = [r for r in writer if r.get("machine") == "stopping"]
+    errors = []
+    if not any(r["state"] == "running" for r in before):
+        errors.append(f"{WRITER}: never running before the stop (states: {states})")
+    for r in before:
+        if r["state"] == "exited":
+            code = r.get("code")
+            why = [text for bit, text in WRITER_BITS if isinstance(code, int) and code & bit]
+            errors.append(f"{WRITER}: exited before the stop {r}: {'; '.join(why) or 'not its own exit'}")
+    exits = [r for r in after if r["state"] == "exited"]
+    if any(r["state"] == "killed-at-deadline" for r in after):
+        errors.append(f"{WRITER}: killed at its deadline, so it never wrote its block")
+    elif not exits:
+        errors.append(f"{WRITER}: never exited after the stop (states: {states})")
+    elif exits[0].get("code") != 0:
+        code = exits[0].get("code")
+        why = [text for bit, text in WRITER_BITS if isinstance(code, int) and code & bit]
+        errors.append(f"{WRITER}: exited {exits[0]} after the stop, not code 0: {'; '.join(why) or 'not its own exit'}")
+    return errors
+
+
 def dump_errors(recs: list[dict]) -> list[str]:
     """Why probe-dump's records before the stop do not show one death by
     SIGABRT and then the next instance running; empty if they do."""
@@ -897,8 +938,9 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
     of PID 1's stages with that stage's errno and from each test service's
     launcher with EPERM, every launcher's drop read-back unprivileged and
     its fds its own, every bad start refused, the link for probe-links and
-    the credential for probe-secret planted, no fault switch, and $DATA/init
-    within its bound as the boot found it; empty if they do."""
+    the credential for probe-secret planted, no fault switch, $DATA/init
+    within its bound as the boot found it, and probe-writer's block read
+    back whole or not there; empty if they do."""
     errors = []
     for step, errno in FAULT_HOOKS.items():
         got = {r.get("action"): r for r in recs if r.get("step") == step}
@@ -908,7 +950,7 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
                 errors.append(f"{step}: no {action!r} record")
             elif r.get("result") != "refused" or r.get("error") != errno:
                 errors.append(f"{step}: {action!r} got {r.get('result')} {r.get('error')}, not refused with {errno}")
-    for name in (CRASH, DEAF, *CHECKS, DAEMON, DUMP):
+    for name in (CRASH, DEAF, *CHECKS, DAEMON, DUMP, WRITER):
         got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_FAULT and r.get("service") == name}
         for action in LAUNCHER_ACTIONS:
             r = got.get(action)
@@ -958,6 +1000,12 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         errors.append(f"{SWITCH}: {switches[-1].get('result')} {switches[-1].get('error')}, "
                       "not none on a boot with no switch disk")
     errors += usage_errors(recs)
+    blocks = [r for r in recs if r.get("step") == WRITER_BLOCK]
+    if not blocks:
+        errors.append(f"{WRITER_BLOCK}: no record")
+    elif blocks[-1].get("result") not in ("found", "missing"):
+        errors.append(f"{WRITER_BLOCK}: {blocks[-1].get('result')} "
+                      f"({blocks[-1].get('bytes', blocks[-1].get('error'))}), not found or missing")
     return errors
 
 

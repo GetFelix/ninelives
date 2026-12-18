@@ -496,6 +496,25 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
 | Remove operator | 14 | An operator's name | done; refused for the sending operator's own name |
 
+Decided, for the Admin wire:
+
+- Arguments take tags 3 to 6 in the table's order, and only Make token
+  has optional ones: tag 5, the lifetime, 1 byte; tag 6, the source range
+  as the registry's TokenMade keeps it (the family, `4` or `6`, the address,
+  then the prefix length). Without tag 5 the issuer's default applies.
+- A node id is checked as the join checks one, and an operator name on the
+  wire is 1 to 64 bytes of visible ASCII; which names a list may hold is
+  the issuer's to check.
+- Make token's result is AdminAnswer tag 3: the config partition's header,
+  body and digest, at most 4144 bytes. The operator tool pads it with zeros
+  to the partition's size, which is too large for a frame. It holds the
+  token secret, so it is zeroed when dropped and never printed. Only a
+  `done` answer carries it.
+- An operator list on the wire is 1 to 16 KiB, read by the issuer.
+- The wire gains the other commands' codes with their issuer side. Until
+  then they read as unknown, which closes the connection with
+  `bad_request`.
+
 **Make token** applies 0008's rules. The node id must be free: never active
 and never revoked (join check 5). The default lifetime is 15 minutes, or 60
 for a core role. `core-dev` is refused unless the issuer runs in development

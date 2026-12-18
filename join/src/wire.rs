@@ -8,8 +8,9 @@
 //! is authenticated before any frame is read, but it is still another
 //! machine, so a frame is read as hostile: a wrong one is refused whole.
 //!
-//! Every message is here, the join's and the later ones a joined machine
-//! sends the issuer (issuer.md, "Frames and records"). This module reads and
+//! Every message is here, the join's, the later ones a joined machine
+//! sends the issuer, and an operator's Admin ([`admin`]) (issuer.md,
+//! "Frames and records"). This module reads and
 //! writes their layout only; what an Issued answer must hold to be accepted
 //! is [`crate::answer`]'s.
 
@@ -23,6 +24,8 @@ use crate::config::TokenSecret;
 use crate::keys::{SIGNATURE_LEN, SPKI_LEN, SPKI_PREFIX};
 use crate::records::{self, RecordError};
 use crate::state::Role;
+
+pub mod admin;
 
 /// The protocol version in Hello and Join.
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -70,6 +73,8 @@ const TYPE_ASSERT: u8 = 10;
 const TYPE_ASSERTION: u8 = 11;
 const TYPE_FETCH: u8 = 12;
 const TYPE_FETCHED: u8 = 13;
+const TYPE_ADMIN: u8 = 14;
+const TYPE_ADMIN_ANSWER: u8 = 15;
 
 const FETCH_RAFT_TOKEN: u8 = 1;
 
@@ -289,6 +294,10 @@ pub enum Message {
         /// The ciphertext, 1 to [`MAX_CIPHERTEXT`] bytes.
         ciphertext: Vec<u8>,
     },
+    /// Operator to issuer: a command ([`admin`]).
+    Admin(admin::Command),
+    /// Issuer to operator: what came of it.
+    AdminAnswer(admin::Answer),
 }
 
 /// Why a frame could not be read.
@@ -377,6 +386,16 @@ pub enum MessageError {
     TooManyKinds,
     /// A Fetch for something this protocol does not define.
     BadFetch(u8),
+    /// An Admin command this protocol does not define.
+    BadCommand(u8),
+    /// An AdminAnswer outcome this protocol does not define.
+    BadOutcome(u8),
+    /// A token lifetime outside 1 to 60 minutes.
+    BadLifetime(u8),
+    /// A source range that is not a prefix of its family.
+    BadSource,
+    /// An operator name that is not 1 to 64 visible ASCII bytes.
+    BadOperator,
 }
 
 impl fmt::Display for MessageError {
@@ -408,6 +427,17 @@ impl fmt::Display for MessageError {
             Self::TooManyKinds => write!(f, "more than {MAX_RENEW_KINDS} kinds"),
             Self::BadJwt => f.write_str("an assertion that is not 1 to 2048 visible ASCII bytes"),
             Self::BadFetch(w) => write!(f, "unknown fetch {w}"),
+            Self::BadCommand(c) => write!(f, "unknown admin command {c}"),
+            Self::BadOutcome(o) => write!(f, "unknown admin outcome {o}"),
+            Self::BadLifetime(m) => write!(
+                f,
+                "token lifetime {m} minutes, not 1..={}",
+                admin::MAX_LIFETIME_MINUTES
+            ),
+            Self::BadSource => f.write_str("a source range with host bits or a bad length"),
+            Self::BadOperator => {
+                f.write_str("an operator name that is not 1 to 64 visible ASCII bytes")
+            }
         }
     }
 }
@@ -484,6 +514,8 @@ impl Message {
             Message::Assertion { .. } => TYPE_ASSERTION,
             Message::Fetch(_) => TYPE_FETCH,
             Message::Fetched { .. } => TYPE_FETCHED,
+            Message::Admin(_) => TYPE_ADMIN,
+            Message::AdminAnswer(_) => TYPE_ADMIN_ANSWER,
         }
     }
 
@@ -495,9 +527,18 @@ impl Message {
     /// A value the layout cannot hold: kinds out of order, a delay out of
     /// range, a time past what 8 bytes of milliseconds hold.
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, MessageError> {
-        // Every message so far is under 128 bytes; the capacity is fixed so
-        // the secret is never left behind in a buffer that grew.
-        let mut body = Zeroizing::new(Vec::with_capacity(256));
+        // The capacity is fixed up front so a secret is never left behind
+        // in a buffer that grew: a Join's token secret fits in 256 bytes,
+        // and a Make token's answer reserves room for its config. Nothing
+        // else secret is sent.
+        let secret_len = match self {
+            Message::AdminAnswer(admin::Answer {
+                config: Some(config),
+                ..
+            }) => config.expose().len(),
+            _ => 0,
+        };
+        let mut body = Zeroizing::new(Vec::with_capacity(secret_len.saturating_add(256)));
         records::push(&mut body, TAG_TYPE, &[self.type_byte()])?;
         match self {
             Message::Hello { time } => {
@@ -580,6 +621,8 @@ impl Message {
                 }
                 records::push(&mut body, 2, ciphertext)?;
             }
+            Message::Admin(command) => admin::encode_command(&mut body, command)?,
+            Message::AdminAnswer(answer) => admin::encode_answer(&mut body, answer)?,
         }
         let length = u32::try_from(body.len()).map_err(|_| MessageError::Unencodable)?;
         let mut frame = Zeroizing::new(Vec::with_capacity(body.len().saturating_add(4)));
@@ -595,7 +638,7 @@ impl Message {
     /// See [`MessageError`].
     pub fn decode(body: &[u8]) -> Result<Message, MessageError> {
         let records = records::split(body, LAST_TAG, &[TAG_RENEWED_CERTS, TAG_CERTS, TAG_ENV])?;
-        let mut fields: [Option<&[u8]>; 5] = [None; 5];
+        let mut fields: [Option<&[u8]>; 7] = [None; 7];
         for r in &records {
             if let Some(slot) = fields.get_mut(usize::from(r.tag)) {
                 *slot = Some(r.content);
@@ -622,6 +665,8 @@ impl Message {
             TYPE_RENEW | TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
             TYPE_ASSERT => &[],
             TYPE_FETCH | TYPE_FETCHED => &[2],
+            TYPE_ADMIN => &[2, 3, 4, 5, 6],
+            TYPE_ADMIN_ANSWER => &[2, 3],
             _ => return Err(MessageError::UnknownType(ty)),
         };
         // Only Renewed's tag 2 repeats: `split` let it through for any type.
@@ -719,6 +764,8 @@ impl Message {
                     ciphertext: ciphertext.to_vec(),
                 })
             }
+            TYPE_ADMIN => Ok(Message::Admin(admin::decode_command(&fields)?)),
+            TYPE_ADMIN_ANSWER => Ok(Message::AdminAnswer(admin::decode_answer(&fields)?)),
             _ => {
                 let [code] = exact::<1>(2, get(2)?)?;
                 let delay = fields.get(3).copied().flatten();

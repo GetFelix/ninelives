@@ -1,0 +1,516 @@
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use std::collections::VecDeque;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ninelives_join::answer::kinds_for;
+use ninelives_join::config::TokenSecret;
+use ninelives_join::keys::KeySet;
+use ninelives_join::state::Role;
+use ninelives_join::wire::{Issued, ProofEntry};
+use ring::rand::SystemRandom;
+use sha2::{Digest, Sha256};
+
+use super::*;
+use crate::cert::tests::{NOW as NOW_S, World};
+use crate::entry::{Entry, Id, TokenMade};
+use crate::join::Why;
+
+pub(crate) const NOW: u64 = NOW_S * 1000;
+const MINUTE: u64 = 60_000;
+const EXPORTER: [u8; 32] = [5; 32];
+
+/// The registry's file in memory, shareable across threads.
+#[derive(Clone, Default)]
+pub(crate) struct SharedDisk(Arc<Mutex<Vec<u8>>>);
+
+impl Disk for SharedDisk {
+    fn read_all(&mut self) -> io::Result<Vec<u8>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.0.lock().unwrap().truncate(len as usize);
+        Ok(())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn keep(&mut self, _tail: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A clock the test sets.
+#[derive(Clone)]
+pub(crate) struct TestClock {
+    now: Arc<AtomicU64>,
+    synced: Arc<AtomicBool>,
+}
+
+impl TestClock {
+    pub(crate) fn new() -> Self {
+        Self {
+            now: Arc::new(AtomicU64::new(NOW)),
+            synced: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub(crate) fn set(&self, now: u64) {
+        self.now.store(now, Ordering::SeqCst);
+    }
+
+    pub(crate) fn sync(&self, synced: bool) {
+        self.synced.store(synced, Ordering::SeqCst);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Option<u64> {
+        self.synced
+            .load(Ordering::SeqCst)
+            .then(|| self.now.load(Ordering::SeqCst))
+    }
+}
+
+pub(crate) fn secret(n: u8) -> [u8; 32] {
+    [n; 32]
+}
+
+pub(crate) fn token_id(n: u8) -> Id {
+    [n; 16]
+}
+
+/// An issuer with its registry, CAs and clock.
+pub(crate) struct Lab {
+    pub(crate) shared: Arc<Shared<SharedDisk>>,
+    pub(crate) clock: TestClock,
+    pub(crate) cluster_root: Vec<u8>,
+    pub(crate) roots: crate::entry::Roots,
+}
+
+impl Lab {
+    pub(crate) fn new() -> Self {
+        let World {
+            cluster,
+            start,
+            cas,
+            ..
+        } = World::new();
+        let roots = start.roots;
+        let registry = Registry::create(SharedDisk::default(), start).unwrap();
+        let clock = TestClock::new();
+        let policy = Policy::new(false, 7000, Vec::new()).unwrap();
+        let shared = Shared::new(
+            registry,
+            cas,
+            policy,
+            Box::new(clock.clone()),
+            Box::new(SystemRandom::new()),
+        );
+        Self {
+            shared: Arc::new(shared),
+            clock,
+            cluster_root: cluster.root,
+            roots,
+        }
+    }
+
+    pub(crate) fn token(&self, n: u8, role: Role, node: &str) {
+        self.shared
+            .registry()
+            .unwrap()
+            .commit(&Entry::TokenMade(TokenMade {
+                token: token_id(n),
+                secret_hash: Sha256::digest(secret(n)).into(),
+                role,
+                node: node.into(),
+                expiry: NOW + 15 * MINUTE,
+                source: None,
+                operator: "ana".into(),
+                time: NOW,
+            }))
+            .unwrap();
+    }
+
+    fn handle(&self, link: &mut Script) -> Done {
+        handle(&self.shared, link).unwrap()
+    }
+
+    fn in_flight(&self) -> usize {
+        self.shared.limits().unwrap().in_flight()
+    }
+
+    pub(crate) fn joined(&self, node: &str) -> bool {
+        self.shared.registry().unwrap().state().node(node).is_some()
+    }
+}
+
+type Reply = Box<dyn FnMut(&[Message]) -> io::Result<Got>>;
+
+/// A connection that answers each read from what was sent so far.
+struct Script {
+    peer: IpAddr,
+    certificate: bool,
+    replies: VecDeque<Reply>,
+    sent: Vec<Message>,
+    limits: Vec<Duration>,
+}
+
+impl Script {
+    fn new(peer: IpAddr, replies: Vec<Reply>) -> Self {
+        Self {
+            peer,
+            certificate: false,
+            replies: replies.into(),
+            sent: Vec::new(),
+            limits: Vec::new(),
+        }
+    }
+
+    fn certified(mut self) -> Self {
+        self.certificate = true;
+        self
+    }
+}
+
+impl Link for Script {
+    fn peer(&self) -> IpAddr {
+        self.peer
+    }
+
+    fn client_certificate(&self) -> bool {
+        self.certificate
+    }
+
+    fn exporter(&self) -> [u8; 32] {
+        EXPORTER
+    }
+
+    fn send(&mut self, message: &Message) -> io::Result<()> {
+        self.sent.push(copy(message));
+        Ok(())
+    }
+
+    fn receive(&mut self, limit: Duration) -> io::Result<Got> {
+        self.limits.push(limit);
+        match self.replies.pop_front() {
+            Some(mut reply) => reply(&self.sent),
+            None => Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+        }
+    }
+}
+
+/// Messages hold a secret and are not Clone: a copy through the wire.
+fn copy(message: &Message) -> Message {
+    Message::decode(&message.encode().unwrap()[4..]).unwrap()
+}
+
+fn peer(n: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, n))
+}
+
+fn join_msg(n: u8, s: [u8; 32]) -> Reply {
+    Box::new(move |_| {
+        Ok(Got::Message(Message::Join {
+            token_id: token_id(n),
+            secret: TokenSecret::new(s),
+        }))
+    })
+}
+
+fn proof(n: u8, keys: Arc<KeySet>) -> Reply {
+    Box::new(move |sent| {
+        let Some(Message::Challenge { nonce, .. }) = sent.last() else {
+            panic!("no challenge: {sent:?}");
+        };
+        let entries = keys
+            .keys()
+            .iter()
+            .map(|k| ProofEntry {
+                kind: k.kind(),
+                spki: k.spki(),
+                signature: keys.sign(k, &EXPORTER, nonce, &token_id(n)).unwrap(),
+            })
+            .collect();
+        Ok(Got::Message(Message::Proof { entries }))
+    })
+}
+
+fn message(m: &Message) -> Reply {
+    let m = copy(m);
+    let mut once = Some(m);
+    Box::new(move |_| Ok(Got::Message(once.take().unwrap())))
+}
+
+fn unreadable() -> Reply {
+    Box::new(|_| Ok(Got::Unreadable))
+}
+
+fn timeout() -> Reply {
+    Box::new(|_| Err(io::Error::from(io::ErrorKind::TimedOut)))
+}
+
+fn refused(link: &Script) -> Refusal {
+    match link.sent.last() {
+        Some(Message::Refused(r)) => *r,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn retry() -> Refusal {
+    Refusal::Retry(RETRY)
+}
+
+fn storage_keys() -> Arc<KeySet> {
+    Arc::new(KeySet::generate(kinds_for(Role::Storage)).unwrap())
+}
+
+#[test]
+fn a_join_is_hello_challenge_and_issued() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    let mut link = Script::new(
+        peer(1),
+        vec![join_msg(1, secret(1)), proof(1, storage_keys())],
+    );
+    assert!(matches!(lab.handle(&mut link), Done::Join(Note::Issued)));
+    assert!(matches!(link.sent[0], Message::Hello { time } if time == Duration::from_millis(NOW)));
+    assert!(matches!(link.sent[1], Message::Challenge { .. }));
+    let Message::Issued(issued) = &link.sent[2] else {
+        panic!("{:?}", link.sent[2]);
+    };
+    let issued: &Issued = issued;
+    assert_eq!(issued.node_id, "node-1");
+    assert_eq!(link.sent.len(), 3);
+    // Ten seconds for the Join, sixty for the Proof.
+    assert_eq!(link.limits, [FIRST_MESSAGE, IO_TIMEOUT]);
+    assert!(lab.joined("node-1"));
+    assert_eq!(lab.in_flight(), 0);
+}
+
+#[test]
+fn an_unsynchronized_clock_answers_retry_before_hello() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    lab.clock.sync(false);
+    let mut link = Script::new(peer(1), vec![join_msg(1, secret(1))]);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Turned(Turned::Unsynchronized)
+    ));
+    assert_eq!(link.sent.len(), 1);
+    assert_eq!(refused(&link), retry());
+}
+
+#[test]
+fn a_clock_that_loses_its_sync_before_the_proof_commits_nothing() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    let clock = lab.clock.clone();
+    let mut prove = proof(1, storage_keys());
+    let lose: Reply = Box::new(move |sent| {
+        clock.sync(false);
+        prove(sent)
+    });
+    let mut link = Script::new(peer(1), vec![join_msg(1, secret(1)), lose]);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Turned(Turned::Unsynchronized)
+    ));
+    assert_eq!(refused(&link), retry());
+    assert!(!lab.joined("node-1"));
+}
+
+#[test]
+fn a_client_certificate_is_not_served_yet() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    // Check 1: a Join with a certificate is refused, and gets no Hello.
+    let mut link = Script::new(peer(1), vec![join_msg(1, secret(1))]).certified();
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Turned(Turned::NotServed)
+    ));
+    assert_eq!(link.sent.len(), 1);
+    assert_eq!(refused(&link), Refusal::BadRequest);
+    assert!(!lab.joined("node-1"));
+    // Check 3 holds for every request.
+    lab.clock.sync(false);
+    let mut link = Script::new(peer(1), vec![unreadable()]).certified();
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Turned(Turned::Unsynchronized)
+    ));
+    assert_eq!(refused(&link), retry());
+    // Nothing read: nothing sent.
+    let mut link = Script::new(peer(1), vec![timeout()]).certified();
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Dropped(io::ErrorKind::TimedOut)
+    ));
+    assert!(link.sent.is_empty());
+}
+
+#[test]
+fn messages_out_of_turn_or_unreadable_are_bad_requests() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    let cases: Vec<(Vec<Reply>, Turned)> = vec![
+        (vec![unreadable()], Turned::Unreadable),
+        (
+            vec![message(&Message::Hello {
+                time: Duration::from_secs(1),
+            })],
+            Turned::OutOfTurn,
+        ),
+        (
+            vec![join_msg(1, secret(1)), unreadable()],
+            Turned::Unreadable,
+        ),
+        (
+            vec![join_msg(1, secret(1)), join_msg(1, secret(1))],
+            Turned::OutOfTurn,
+        ),
+    ];
+    for (replies, why) in cases {
+        let mut link = Script::new(peer(1), replies);
+        assert!(matches!(lab.handle(&mut link), Done::Turned(t) if t == why));
+        assert_eq!(refused(&link), Refusal::BadRequest);
+    }
+    assert!(!lab.joined("node-1"));
+    assert_eq!(lab.in_flight(), 0);
+}
+
+#[test]
+fn a_connection_that_goes_quiet_gets_no_answer() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    let mut link = Script::new(peer(1), vec![timeout()]);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Dropped(io::ErrorKind::TimedOut)
+    ));
+    // Only the Hello.
+    assert_eq!(link.sent.len(), 1);
+    let mut link = Script::new(peer(1), vec![join_msg(1, secret(1)), timeout()]);
+    assert!(matches!(lab.handle(&mut link), Done::Dropped(_)));
+    assert!(matches!(link.sent.last(), Some(Message::Challenge { .. })));
+    assert!(!lab.joined("node-1"));
+    assert_eq!(lab.in_flight(), 0);
+}
+
+#[test]
+fn ten_failures_hold_off_a_source_for_a_minute() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    for _ in 0..MAX_FAILURES {
+        let mut link = Script::new(peer(9), vec![join_msg(1, secret(2))]);
+        assert!(matches!(
+            lab.handle(&mut link),
+            Done::Join(Note::Refused(Why::WrongSecret))
+        ));
+        assert_eq!(refused(&link), Refusal::TokenRefused);
+    }
+    // The eleventh is refused before Hello, even with the right secret.
+    let mut link = Script::new(peer(9), vec![join_msg(1, secret(1))]);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Turned(Turned::Limited)
+    ));
+    assert_eq!(link.sent.len(), 1);
+    assert_eq!(refused(&link), retry());
+    // Another source is not held off: a token id seen in a log cannot be
+    // used to stop the real machine.
+    let mut link = Script::new(
+        peer(1),
+        vec![join_msg(1, secret(1)), proof(1, storage_keys())],
+    );
+    assert!(matches!(lab.handle(&mut link), Done::Join(Note::Issued)));
+}
+
+#[test]
+fn retries_are_not_failures() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    let keys = storage_keys();
+    for _ in 0..=MAX_FAILURES {
+        // A Proof after the window is a retry, not the machine's failure.
+        let clock = lab.clock.clone();
+        let mut prove = proof(1, keys.clone());
+        let late: Reply = Box::new(move |sent| {
+            clock.set(NOW + MINUTE);
+            prove(sent)
+        });
+        lab.clock.set(NOW);
+        let mut link = Script::new(peer(1), vec![join_msg(1, secret(1)), late]);
+        assert!(matches!(
+            lab.handle(&mut link),
+            Done::Join(Note::Refused(Why::Late))
+        ));
+        assert_eq!(refused(&link), retry());
+    }
+    lab.clock.set(NOW);
+    let mut link = Script::new(peer(1), vec![join_msg(1, secret(1)), proof(1, keys)]);
+    assert!(matches!(lab.handle(&mut link), Done::Join(Note::Issued)));
+}
+
+#[test]
+fn failures_count_and_expire() {
+    let mut limits = Limits::default();
+    let t0 = Instant::now();
+    let a = Source::of(peer(1));
+    for _ in 0..MAX_FAILURES {
+        assert!(limits.admit(a, t0));
+        limits.release();
+        limits.failed(a, t0);
+    }
+    assert!(!limits.admit(a, t0));
+    assert!(!limits.admit(a, t0 + FAILURE_WINDOW - Duration::from_millis(1)));
+    assert!(limits.admit(a, t0 + FAILURE_WINDOW));
+    assert!(limits.failures.is_empty());
+}
+
+#[test]
+fn joins_in_flight_are_capped() {
+    let mut limits = Limits::default();
+    let t0 = Instant::now();
+    for n in 0..MAX_IN_FLIGHT {
+        assert!(limits.admit(Source::of(peer(n as u8)), t0));
+    }
+    assert!(!limits.admit(Source::of(peer(200)), t0));
+    limits.release();
+    assert!(limits.admit(Source::of(peer(200)), t0));
+}
+
+#[test]
+fn an_ipv6_source_is_its_64() {
+    let a = Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 3, 4, 5, 6);
+    let b = Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0xffff, 0, 0, 1);
+    let c = Ipv6Addr::new(0x2001, 0xdb8, 1, 3, 3, 4, 5, 6);
+    assert_eq!(Source::of(a.into()), Source::of(b.into()));
+    assert_ne!(Source::of(a.into()), Source::of(c.into()));
+    // A mapped IPv4 address is that address.
+    let mapped = Ipv4Addr::new(10, 0, 0, 1).to_ipv6_mapped();
+    assert_eq!(Source::of(mapped.into()), Source::of(peer(1)));
+    assert_ne!(Source::of(peer(1)), Source::of(peer(2)));
+}
+
+#[test]
+fn which_ends_are_failures() {
+    assert!(Done::Join(Note::Refused(Why::WrongSecret)).failed());
+    assert!(Done::Join(Note::Refused(Why::Kinds)).failed());
+    assert!(!Done::Join(Note::Refused(Why::Late)).failed());
+    assert!(!Done::Join(Note::Refused(Why::Disk)).failed());
+    assert!(!Done::Join(Note::Issued).failed());
+    assert!(Done::Turned(Turned::Unreadable).failed());
+    assert!(Done::Turned(Turned::OutOfTurn).failed());
+    assert!(!Done::Turned(Turned::Unsynchronized).failed());
+    assert!(!Done::Turned(Turned::NotServed).failed());
+    assert!(!Done::Dropped(io::ErrorKind::TimedOut).failed());
+}

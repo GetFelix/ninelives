@@ -10,6 +10,8 @@
 //! [`cert`] signs the certificates, one fixed profile, and reads each back
 //! and checks it before it leaves (I5). [`join`] answers a joining
 //! machine's Join and Proof over the registry, without the network.
+//! [`serve`] is the port: TLS, checks 1 to 3, the rate and time limits,
+//! and one request per connection.
 #![deny(unsafe_code)]
 
 pub mod cert;
@@ -18,6 +20,7 @@ pub mod entry;
 pub mod join;
 pub mod log;
 pub mod registry;
+pub mod serve;
 pub mod service;
 pub mod state;
 

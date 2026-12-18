@@ -8,8 +8,8 @@ description = "nl-issuer: a NineLives cluster's machine certificate issuer (docs
 publish = false
 
 # So far: the registry, its entries, the append-only log they are written to and the state folded
-# from it (issuer.md, "The registry"), and the certificates it signs. The service and the requests
-# on its port come next (#73).
+# from it (issuer.md, "The registry"), the certificates it signs, the join's exchange and the port
+# that serves it. Renew, Assert, Fetch and admin come next (#73).
 [lib]
 path = "src/lib.rs"
 
@@ -27,11 +27,19 @@ ring = { version = "0.17.14", default-features = false }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
 # The certificate and time types webpki takes.
 rustls-pki-types = { version = "1.16.0", default-features = false }
+# The issuer's port (issuer.md, "The connection"): TLS 1.3 on ring, the join's TLS library and
+# version, so the issuer adds no crate to the lockfile.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
 
 # Not used directly: ring's randomness, for serials and signatures, with no /dev/urandom fallback,
 # as the join's.
 [target.'cfg(target_os = "linux")'.dependencies]
 getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"] }
+
+[dev-dependencies]
+# The type the join's Data trait returns, for the tests that run the join's own client against the
+# issuer's port. The join's version, so nothing new enters the lockfile.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

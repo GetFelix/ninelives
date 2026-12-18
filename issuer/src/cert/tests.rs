@@ -62,17 +62,18 @@ fn name(cn: &str) -> Vec<u8> {
 }
 
 /// A CA certificate for `key`, signed by `signer`.
-struct CaSpec<'a> {
-    subject: &'a str,
-    key: &'a Key,
-    issuer: &'a str,
-    signer: &'a Key,
-    not_after: u64,
-    ski: Option<&'a [u8]>,
-    ca: bool,
+pub(crate) struct CaSpec<'a> {
+    pub(crate) subject: &'a str,
+    pub(crate) key: &'a Key,
+    pub(crate) issuer: &'a str,
+    pub(crate) signer: &'a Key,
+    pub(crate) not_before: u64,
+    pub(crate) not_after: u64,
+    pub(crate) ski: Option<&'a [u8]>,
+    pub(crate) ca: bool,
 }
 
-fn ca_cert(spec: &CaSpec<'_>) -> Vec<u8> {
+pub(crate) fn ca_cert(spec: &CaSpec<'_>) -> Vec<u8> {
     let bc = if spec.ca {
         der::seq(&[&tlv(BOOLEAN, &[0xff]).unwrap()]).unwrap()
     } else {
@@ -97,7 +98,7 @@ fn ca_cert(spec: &CaSpec<'_>) -> Vec<u8> {
         &tlv(SEQUENCE, ECDSA_WITH_SHA256).unwrap(),
         &name(spec.issuer),
         &der::seq(&[
-            &der::time(NOW - 30 * DAY).unwrap(),
+            &der::time(spec.not_before).unwrap(),
             &der::time(spec.not_after).unwrap(),
         ])
         .unwrap(),
@@ -106,15 +107,57 @@ fn ca_cert(spec: &CaSpec<'_>) -> Vec<u8> {
         &tlv(EXTENSIONS, &der::seq(&exts).unwrap()).unwrap(),
     ])
     .unwrap();
-    let sig = spec.signer.pair().sign(&SystemRandom::new(), &tbs).unwrap();
+    signed_by(spec.signer, &tbs)
+}
+
+/// The certificate for `tbs`, signed by `signer`.
+fn signed_by(signer: &Key, tbs: &[u8]) -> Vec<u8> {
+    let sig = signer.pair().sign(&SystemRandom::new(), tbs).unwrap();
     let mut bits = vec![0];
     bits.extend_from_slice(sig.as_ref());
     der::seq(&[
-        &tbs,
+        tbs,
         &tlv(SEQUENCE, ECDSA_WITH_SHA256).unwrap(),
         &tlv(BIT_STRING, &bits).unwrap(),
     ])
     .unwrap()
+}
+
+/// The issuer's TLS leaf, `server.pem`'s first certificate: `key`'s for
+/// `dns`, signed by the issuer root `root` (named `root_name`).
+pub(crate) fn server_leaf(
+    root_name: &str,
+    root: &Key,
+    key: &Key,
+    dns: &str,
+    not_before: u64,
+    not_after: u64,
+) -> Vec<u8> {
+    let san = der::seq(&[&tlv(DNS_NAME, dns.as_bytes()).unwrap()]).unwrap();
+    let eku = der::seq(&[&tlv(OID, EKU_SERVER).unwrap()]).unwrap();
+    let exts = [
+        extension(OID_BASIC_CONSTRAINTS, true, BASIC_CONSTRAINTS_LEAF).unwrap(),
+        extension(OID_KEY_USAGE, true, KEY_USAGE_DIGITAL_SIGNATURE).unwrap(),
+        extension(OID_EKU, false, &eku).unwrap(),
+        extension(OID_SAN, false, &san).unwrap(),
+    ];
+    let exts: Vec<&[u8]> = exts.iter().map(Vec::as_slice).collect();
+    let tbs = der::seq(&[
+        &tlv(VERSION, &tlv(INTEGER, &[2]).unwrap()).unwrap(),
+        &der::unsigned(&[7]).unwrap(),
+        &tlv(SEQUENCE, ECDSA_WITH_SHA256).unwrap(),
+        &name(root_name),
+        &der::seq(&[
+            &der::time(not_before).unwrap(),
+            &der::time(not_after).unwrap(),
+        ])
+        .unwrap(),
+        &name(dns),
+        &key.spki,
+        &tlv(EXTENSIONS, &der::seq(&exts).unwrap()).unwrap(),
+    ])
+    .unwrap();
+    signed_by(root, &tbs)
 }
 
 /// One CA: its root, its intermediate and the intermediate's key.
@@ -139,6 +182,7 @@ impl TestCa {
             key: &root_key,
             issuer: &root_name,
             signer: &root_key,
+            not_before: NOW - 30 * DAY,
             not_after: NOW + 3650 * DAY,
             ski: Some(&[1; 20]),
             ca: true,
@@ -149,6 +193,7 @@ impl TestCa {
             key: &key,
             issuer: &root_name,
             signer: &root_key,
+            not_before: NOW - 30 * DAY,
             not_after,
             ski: Some(&[0x42; 20]),
             ca: true,
@@ -523,6 +568,7 @@ fn the_ca_must_hang_together() {
             key: &a.key,
             issuer: "a root",
             signer: &a.root_key,
+            not_before: NOW - 30 * DAY,
             not_after: NOW + DAY,
             ski,
             ca,

@@ -103,6 +103,23 @@ the connection. Reads and writes may block for 60 seconds each. A connection
 that has not sent its first message 10 seconds after the handshake is closed
 without an answer.
 
+Decided, for the port:
+
+- The 10 seconds for the first message, and the 60 seconds for the Proof
+  and for the handshake, are deadlines, not limits on each read, so a client
+  that sends a byte at a time cannot stretch them.
+- Join check 2 counts failed attempts per source over a sliding minute. An
+  IPv6 source is its /64, since a machine is usually handed a whole /64. A
+  failure is an answer of `token_refused` or `bad_request`; a `retry` (a
+  late Proof, a full disk, the limit itself) is not the client's failure.
+- A join is in flight from check 2 until its connection closes, so the cap
+  of 64 also bounds connections waiting before their Join. The counts live
+  in memory and start afresh when the issuer restarts.
+- Check 3 runs again when the Proof arrives: the clock may have lost its
+  sync since the Join.
+- The registry is held for one step of a join at a time, never while a
+  machine works out its Proof.
+
 ### Frames and records
 
 Every message is one frame: a 4-byte length of at most 64 KiB, then records

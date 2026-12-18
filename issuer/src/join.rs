@@ -228,13 +228,20 @@ pub struct Joins<'a, D: Disk> {
     pub rng: &'a dyn SecureRandom,
 }
 
-fn refused(why: Why) -> (Message, Note) {
-    let code = match why {
+/// The refusal the wire carries for `why`: `retry` for what clears by
+/// itself, `bad_request` for Proof kinds that are not the Challenge's, and
+/// `token_refused` for the rest.
+#[must_use]
+pub fn refusal(why: Why) -> Refusal {
+    match why {
         Why::Late | Why::NoBrokers | Why::Intermediate | Why::Disk => Refusal::Retry(RETRY),
         Why::Kinds => Refusal::BadRequest,
         _ => Refusal::TokenRefused,
-    };
-    (Message::Refused(code), Note::Refused(why))
+    }
+}
+
+fn refused(why: Why) -> (Message, Note) {
+    (Message::Refused(refusal(why)), Note::Refused(why))
 }
 
 /// Constant-time equality of two hashes.

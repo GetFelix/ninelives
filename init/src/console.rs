@@ -283,10 +283,21 @@ pub(crate) fn install_panic_hook() {
             let _ = write(fd, line.as_bytes());
         }
         if rustix::process::getpid().is_init() {
+            // The kernel prints its panic on the death of init straight to
+            // the serial port, while the tty may still be sending this
+            // line from its own buffer: the two splice a character at a
+            // time and neither reads. `tcdrain` is an ioctl, which PID 1's
+            // own filter refuses, so wait out the most that buffer holds.
+            // Raw `nanosleep`: glibc's `clock_nanosleep` is refused too.
+            let _ = rustix::thread::nanosleep(&clock::to_timespec(PANIC_DRAIN));
             crate::sys::exit_now(PANIC_EXIT);
         }
     }));
 }
+
+/// How long PID 1's panic hook waits for its line to leave the tty: a page
+/// at 115200 baud is under half a second.
+const PANIC_DRAIN: Duration = Duration::from_secs(1);
 
 /// PID 1's exit status after a panic: 128 + `SIGABRT`, what an abort would
 /// report. The kernel's panic on the death of init shows it as

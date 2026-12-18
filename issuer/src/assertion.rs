@@ -77,6 +77,7 @@ pub fn refusal(why: Why, retry: Duration) -> Refusal {
 /// An assertion key: a P-256 key in PKCS#8, as `assert-<kid>.key` holds.
 pub struct Key {
     pair: EcdsaKeyPair,
+    kid: [u8; 16],
     id: String,
 }
 
@@ -100,6 +101,18 @@ impl fmt::Display for KeyError {
 
 impl std::error::Error for KeyError {}
 
+/// A key id that names neither of the issuer's assertion keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownKey;
+
+impl fmt::Display for UnknownKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the registry's active assertion key is not in the config")
+    }
+}
+
+impl std::error::Error for UnknownKey {}
+
 impl Key {
     /// Reads a key.
     ///
@@ -111,8 +124,15 @@ impl Key {
             .map_err(|_| KeyError)?;
         let spki = spki(&pair).ok_or(KeyError)?;
         let digest = Sha256::digest(spki);
-        let id = base64url(digest.get(..16).ok_or(KeyError)?);
-        Ok(Self { pair, id })
+        let kid: [u8; 16] = digest
+            .get(..16)
+            .and_then(|k| k.try_into().ok())
+            .ok_or(KeyError)?;
+        Ok(Self {
+            pair,
+            kid,
+            id: base64url(&kid),
+        })
     }
 
     /// The key's id, as the JWT header's `kid`: the first 16 bytes of the
@@ -120,6 +140,13 @@ impl Key {
     #[must_use]
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The key's id as bytes, before base64url: what KeyActive and the
+    /// Admin wire carry.
+    #[must_use]
+    pub fn kid(&self) -> [u8; 16] {
+        self.kid
     }
 
     /// The public key as a SubjectPublicKeyInfo.
@@ -225,6 +252,28 @@ impl Assertions {
     #[must_use]
     pub fn standby(&self) -> Option<&Key> {
         self.standby.as_ref()
+    }
+
+    /// Makes the key `kid` the active one, swapping it with the standby.
+    /// `Ok` also if it is active already.
+    ///
+    /// # Errors
+    ///
+    /// Neither key has that id.
+    pub fn activate(&mut self, kid: &[u8; 16]) -> Result<(), UnknownKey> {
+        if self.active.kid == *kid {
+            return Ok(());
+        }
+        match self.standby.take() {
+            Some(standby) if standby.kid == *kid => {
+                self.standby = Some(std::mem::replace(&mut self.active, standby));
+                Ok(())
+            }
+            other => {
+                self.standby = other;
+                Err(UnknownKey)
+            }
+        }
     }
 
     /// Answers an Assert on a connection that presented `client`, at `now`

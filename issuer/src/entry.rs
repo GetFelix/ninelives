@@ -2,10 +2,10 @@
 //! the join's record encoding, tag 1 the entry's type and the fields from
 //! tag 2 on.
 //!
-//! This slice has the entries the join, renewal, revocation, Fetch and the
-//! operator list need: types 1 to 12 and 16. KeyActive, Intermediate and
-//! BreakGlass (13 to 15) come with the Admin commands that write them, and
-//! until then a log holding one does not read.
+//! This slice has the entries the join, renewal, revocation, Fetch, the
+//! operator list and the assertion keys need: types 1 to 13 and 16.
+//! Intermediate and BreakGlass (14 and 15) come with the Admin commands
+//! that write them, and until then a log holding one does not read.
 //!
 //! [`Entry::encode`] checks what it writes by reading it back, so an entry
 //! this module writes always reads, and one it reads always writes the same
@@ -339,6 +339,17 @@ pub enum Entry {
         /// When.
         time: u64,
     },
+    /// Type 13: an operator made an assertion key the one the issuer
+    /// signs with.
+    KeyActive {
+        /// The key's id: the first 16 bytes of the SHA-256 of its
+        /// SubjectPublicKeyInfo, the `kid` before base64url.
+        key: Id,
+        /// Who.
+        operator: String,
+        /// When.
+        time: u64,
+    },
     /// Type 16.
     Alert {
         /// Which alert.
@@ -408,6 +419,7 @@ impl Entry {
             Entry::SerialRefused { .. } => 10,
             Entry::RaftToken { .. } => 11,
             Entry::Operators { .. } => 12,
+            Entry::KeyActive { .. } => 13,
             Entry::Alert { .. } => 16,
         }
     }
@@ -428,6 +440,7 @@ impl Entry {
             | Entry::SerialRefused { time, .. }
             | Entry::RaftToken { time, .. }
             | Entry::Operators { time, .. }
+            | Entry::KeyActive { time, .. }
             | Entry::Alert { time, .. } => *time,
         }
     }
@@ -574,6 +587,15 @@ impl Entry {
                 }
                 records::push(&mut out, 4, operator.as_bytes())?;
                 records::push(&mut out, 5, &time.to_be_bytes())?;
+            }
+            Entry::KeyActive {
+                key,
+                operator,
+                time,
+            } => {
+                records::push(&mut out, 2, key)?;
+                records::push(&mut out, 3, operator.as_bytes())?;
+                records::push(&mut out, 4, &time.to_be_bytes())?;
             }
             Entry::Alert {
                 kind,
@@ -790,6 +812,14 @@ impl Entry {
                     change,
                     operator: operator(4, f.one(4)?)?,
                     time: time(5, f.one(5)?)?,
+                }
+            }
+            13 => {
+                f.last(4)?;
+                Entry::KeyActive {
+                    key: exact(2, f.one(2)?)?,
+                    operator: operator(3, f.one(3)?)?,
+                    time: time(4, f.one(4)?)?,
                 }
             }
             16 => {

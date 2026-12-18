@@ -242,6 +242,7 @@ pub struct State {
     refused: BTreeSet<Id>,
     keys: BTreeMap<Hash, Owner>,
     operators: Option<Operators>,
+    active_key: Option<Id>,
 }
 
 /// SHA-256 of a SubjectPublicKeyInfo: how the registry names a key.
@@ -317,6 +318,13 @@ impl State {
     #[must_use]
     pub fn operators(&self) -> Option<&Operators> {
         self.operators.as_ref()
+    }
+
+    /// The assertion key an operator last made active, by id. `None` until
+    /// one is: the issuer signs with the key it starts with.
+    #[must_use]
+    pub fn active_key(&self) -> Option<&Id> {
+        self.active_key.as_ref()
     }
 
     /// Who a key belongs to, by its hash.
@@ -412,6 +420,7 @@ impl State {
                 operator,
                 time,
             } => self.change_operators(change, operator, *time)?,
+            Entry::KeyActive { key, .. } => self.active_key = Some(*key),
             Entry::Alert { .. } => {}
         }
         Ok(())

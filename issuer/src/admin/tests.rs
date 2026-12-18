@@ -5,12 +5,14 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::net::SocketAddr;
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use ninelives_join::config::{PARTITION_SIZE, Source as Parsed};
 use ninelives_join::state::Role;
 use ring::rand::SystemRandom;
 
 use super::*;
+use crate::assertion::Names;
 use crate::cert::tests::{TestCa, World};
 use crate::entry::AlertKind;
 use crate::operators::tests::Root;
@@ -71,6 +73,21 @@ impl Operator {
     }
 }
 
+/// The lab's assertion keys: one, or an active and a standby.
+fn assertions(standby: bool) -> Assertions {
+    let key = || {
+        let rng = SystemRandom::new();
+        let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &rng,
+        )
+        .unwrap();
+        Key::from_pkcs8(pkcs8.as_ref(), &rng).unwrap()
+    };
+    let names = Names::new("issuer.lab.example", "cp.lab.example").unwrap();
+    Assertions::new(names, key(), standby.then(key))
+}
+
 /// Where the lab's issuer listens.
 const ADDRESSES: [&str; 2] = ["192.0.2.1:7443", "[2001:db8::1]:7443"];
 
@@ -79,6 +96,7 @@ struct Lab {
     maker: Maker,
     rng: SystemRandom,
     cas: Cas,
+    assertions: Mutex<Assertions>,
     registry: Registry<Disk>,
     disk: Disk,
     ana: Operator,
@@ -103,6 +121,7 @@ impl Lab {
             maker: Maker::new(addresses).unwrap(),
             rng: SystemRandom::new(),
             cas: World::new().cas,
+            assertions: Mutex::new(assertions(true)),
             registry,
             disk,
             ana,
@@ -150,6 +169,7 @@ impl Lab {
             maker: &self.maker,
             rng: &self.rng,
             cas: &self.cas,
+            assertions: &self.assertions,
         };
         admin(&mut self.registry, tools, cert, command, now)
     }
@@ -261,10 +281,12 @@ fn no_list_means_no_operators() {
     let ana = Operator::new("ana");
     let maker = Maker::new(vec!["192.0.2.1:7443".parse().unwrap()]).unwrap();
     let (rng, cas) = (SystemRandom::new(), World::new().cas);
+    let assertions = Mutex::new(self::assertions(false));
     let tools = Tools {
         maker: &maker,
         rng: &rng,
         cas: &cas,
+        assertions: &assertions,
     };
     let (message, note) = admin(&mut registry, tools, &ana.cert, &remove("bo"), NOW).unwrap();
     let message = message.encode().unwrap().to_vec();
@@ -862,4 +884,89 @@ fn many_alerts_come_in_pages_of_a_hundred() {
             .0,
     );
     assert_eq!((second.rows.len(), second.next), (20, None));
+}
+
+fn kids(message: Message) -> Vec<([u8; 16], bool)> {
+    page(message)
+        .rows
+        .iter()
+        .map(|r| match r {
+            Row::Key { key, spki, active } => {
+                assert_eq!(&key[..], &Sha256::digest(spki)[..16]);
+                (*key, *active)
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn export_keys_shows_both_keys_active_first() {
+    let mut lab = Lab::new();
+    let (active, standby) = {
+        let a = lab.assertions.lock().unwrap();
+        (a.active().kid(), a.standby().unwrap().kid())
+    };
+    let (message, note) = lab.run("cy", &Command::ExportKeys, NOW);
+    assert_eq!(kids(message), [(active, true), (standby, false)]);
+    assert_eq!(
+        note,
+        Note::Answered {
+            command: 9,
+            operator: "cy".into(),
+            outcome: Outcome::Done,
+        }
+    );
+}
+
+#[test]
+fn activate_key_swaps_to_the_standby_and_records_it() {
+    let mut lab = Lab::new();
+    let (first, second) = {
+        let a = lab.assertions.lock().unwrap();
+        (a.active().kid(), a.standby().unwrap().kid())
+    };
+    let before = lab.entries();
+    // The key already active needs nothing written.
+    assert_eq!(
+        lab.send("ana", &Command::ActivateKey { key: first }, NOW).0,
+        answered(Outcome::Done)
+    );
+    assert_eq!(lab.entries(), before);
+    // A key the config does not hold is refused.
+    assert_eq!(
+        lab.send("ana", &Command::ActivateKey { key: [9; 16] }, NOW)
+            .0,
+        answered(Outcome::Refused)
+    );
+    assert_eq!(lab.entries(), before);
+    assert_eq!(
+        lab.send("ana", &Command::ActivateKey { key: second }, NOW)
+            .0,
+        answered(Outcome::Done)
+    );
+    assert_eq!(lab.registry.state().active_key(), Some(&second));
+    let exported = kids(lab.run("ana", &Command::ExportKeys, NOW).0);
+    assert_eq!(exported, [(second, true), (first, false)]);
+    // And back.
+    assert_eq!(
+        lab.send("bo", &Command::ActivateKey { key: first }, NOW).0,
+        answered(Outcome::Done)
+    );
+    assert_eq!(lab.registry.state().active_key(), Some(&first));
+}
+
+#[test]
+fn a_disk_that_fails_leaves_the_active_key_as_it_was() {
+    let mut lab = Lab::new();
+    let (first, second) = {
+        let a = lab.assertions.lock().unwrap();
+        (a.active().kid(), a.standby().unwrap().kid())
+    };
+    lab.disk.fail.set(true);
+    let (message, note) = lab.send("ana", &Command::ActivateKey { key: second }, NOW);
+    assert_eq!(message, refused(Refusal::Retry(RETRY)));
+    assert_eq!(note, Note::Refused(Why::Disk));
+    assert_eq!(lab.assertions.lock().unwrap().active().kid(), first);
+    assert_eq!(lab.registry.state().active_key(), None);
 }

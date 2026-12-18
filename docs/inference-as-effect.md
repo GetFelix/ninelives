@@ -239,8 +239,14 @@ differs. With inference in the loop there are three cases:
   stands.
 - **The code changes and issues different requests** (a new prompt, a new
   threshold for asking). There is no recorded response for a request that was
-  never made. The proposal: replay stops at the first such request and reports
-  it as a divergence of requests, not of outputs. It never calls an executor.
+  never made. `felixd replay --what-if`
+  ([felixd#370](https://github.com/GetFelix/felixd/pull/370)) runs
+  record-only: a recorded response reaches the module only when it asked the
+  identical request, a new or changed request is listed as unanswered, a
+  recorded response no request matches is withheld, and the decisions after
+  the first such gap are still compared but marked, since the module may be
+  deciding without an answer. It never calls an executor. Stopping at the
+  first new request was the earlier proposal; it hid every later decision.
 - **The model changes.** Every request now names a different hash, so no
   recorded response applies. Comparing models is not a replay. It is a
   **shadow evaluation**: send the recorded requests, with the new model, to an

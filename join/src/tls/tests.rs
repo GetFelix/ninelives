@@ -152,7 +152,7 @@ fn bytes(message: &Message) -> Vec<u8> {
 }
 
 fn client(issuer: &Issuer) -> Arc<ClientConfig> {
-    Arc::new(client_config_at(NAME, issuer.pin(), Arc::new(FixedTime(NOW))).unwrap())
+    Arc::new(client_config_at(NAME, issuer.pin(), Arc::new(FixedTime(NOW)), None).unwrap())
 }
 
 fn listen() -> (TcpListener, SocketAddr) {

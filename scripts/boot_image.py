@@ -237,6 +237,22 @@ def rejoin(line: str, after: list[str]) -> tuple[str, list[str]] | None:
     return None
 
 
+# The kernel's OOM report: from the line that says who invoked the killer
+# to its last kill, as many lines as a report of a service's group takes.
+OOM_START = "invoked oom-killer"
+OOM_LINES = 200
+
+
+def oom_report(log: str) -> list[str]:
+    """The serial console's lines from the kernel's first OOM report on, so
+    a failure shows its memory counts and task list, which the console's
+    tail cuts off. The init's records land among them, so this is for a
+    person to read and is never parsed; empty if the kernel reported none."""
+    raw = log.split("\n")
+    first = next((i for i, l in enumerate(raw) if OOM_START in l), None)
+    return [] if first is None else [l.rstrip("\r") for l in raw[first:first + OOM_LINES]]
+
+
 def ready_line(log: str) -> str | None:
     return next((l for l in lines(log) if READY.match(l)), None)
 
@@ -1548,6 +1564,9 @@ def main() -> int:
     if errors:
         print("---- serial console, last 80 lines ----")
         print("\n".join(lines(text)[-80:]))
+        if report := oom_report(text):
+            print("---- the kernel's OOM report ----")
+            print("\n".join(report))
     return 0 if not errors else 1
 
 

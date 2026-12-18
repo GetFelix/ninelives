@@ -61,6 +61,9 @@ pub(crate) struct Booted {
     /// `None` on a first boot or without `$DATA`.
     pub(crate) env: Option<Result<JoinEnv, &'static str>>,
     pub(crate) outcome: BootOutcome,
+    /// The test image's fault switch, read in boot (`fault`).
+    #[cfg(feature = "test-image")]
+    pub(crate) switch: crate::fault::Switch,
 }
 
 /// One service's launcher, as PID 1 holds it.
@@ -95,6 +98,15 @@ pub(crate) fn run() -> Booted {
     // partition is `nodev`, and what comes of it is a role or a fixed
     // reason, never the file's bytes.
     let role = ops.data.as_ref().map(data::linux::read_role);
+    // The test image's fault switch (`fault`), as root, once the disks the
+    // data partition's scan waited for are there: what this boot's loop is
+    // to do besides its work.
+    #[cfg(feature = "test-image")]
+    let switch = {
+        let got = crate::fault::read_switch();
+        ops.console.write(&crate::fault::switch_record(got));
+        got.unwrap_or(crate::fault::Switch::Off)
+    };
     // Step 10, phase 0, only on a boot that is not an emergency already.
     let phase_0 = match (planned.emergency, planned.config) {
         (None, Some(config)) => phase_0(config, &mut ops, role),
@@ -163,6 +175,8 @@ pub(crate) fn run() -> Booted {
         role,
         env,
         outcome,
+        #[cfg(feature = "test-image")]
+        switch,
     }
 }
 
@@ -235,6 +249,19 @@ impl BootOps for Linux {
         if dir.path == crate::fault::PLANT_DIR {
             let got = data::linux::plant_link(data).map_err(Errno::raw_os_error);
             self.console.write(&crate::fault::plant_record(got));
+        }
+        // The test image's usage records (`fault`, init.md, I15 size bound):
+        // what earlier boots left in `$DATA/init`, before this boot's worker
+        // writes anything there.
+        #[cfg(feature = "test-image")]
+        if dir.path == "init/output" {
+            let records = match data::linux::init_usage(data) {
+                Ok((init, output)) => crate::fault::usage_records(&init, &output),
+                Err(e) => vec![crate::fault::usage_error(e.raw_os_error())],
+            };
+            for r in &records {
+                self.console.write(r);
+            }
         }
         let made = data::linux::make_dir(data, dir).map_err(|(stage, e)| (stage, e.raw_os_error()));
         // The test image's planted credential (`fault`, init.md, I13 and S8),

@@ -60,6 +60,11 @@ pub(crate) struct Record {
     /// This boot's place in the count of boots (I23), on its `previous
     /// shutdown` record.
     pub(crate) boot_count: Option<u64>,
+    /// A size in bytes, on the test image's `fault hook: init usage`
+    /// records.
+    pub(crate) bytes: Option<u64>,
+    /// A count of files, on the same records.
+    pub(crate) files: Option<u64>,
     /// A core join's key fingerprint, for the operator who approves it.
     pub(crate) fingerprint: Option<Fingerprint>,
     /// What the kernel reported after the privilege drop.
@@ -81,6 +86,8 @@ impl Record {
             delay: None,
             orphans_reaped: None,
             boot_count: None,
+            bytes: None,
+            files: None,
             fingerprint: None,
             privilege: None,
         }
@@ -308,6 +315,14 @@ pub(crate) fn encode_json(out: &mut impl Out, header: &Header<'_>, record: &Reco
     }
     if let Some(n) = record.boot_count {
         out.put(b",\"boot_count\":");
+        put_u64(out, n);
+    }
+    if let Some(n) = record.bytes {
+        out.put(b",\"bytes\":");
+        put_u64(out, n);
+    }
+    if let Some(n) = record.files {
+        out.put(b",\"files\":");
         put_u64(out, n);
     }
     if let Some(f) = &record.fingerprint {

@@ -293,7 +293,7 @@ class Variants(unittest.TestCase):
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret",
                                  "probe-daemon", "probe-dump", "probe-nosys", "probe-trace",
-                                 "probe-fill"])
+                                 "probe-fill", "probe-flood"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}

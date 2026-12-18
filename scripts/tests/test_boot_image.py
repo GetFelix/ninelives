@@ -450,7 +450,7 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 # starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs;
 # probe-fs, probe-creds, nl-inspect, probe-orphans, probe-sysctl, probe-env,
 # probe-cgroup, probe-limits, probe-escalate, probe-links, probe-secret and
-# probe-nosys, probe-trace and probe-fill run their checks and exit 0; probe-daemon exits 3 once,
+# probe-nosys, probe-trace, probe-fill and probe-flood run their checks and exit 0; probe-daemon exits 3 once,
 # leaving a daemon, and its next instance runs; probe-dump dies by SIGABRT once and its next
 # instance runs.
 SERVICES_BEFORE = [
@@ -483,6 +483,8 @@ SERVICES_BEFORE = [
     svc("probe-trace", "exited", 3070, code=0),
     svc("probe-fill", "starting", 3000), svc("probe-fill", "running", 3010),
     svc("probe-fill", "exited", 3500, code=0),
+    svc("probe-flood", "starting", 3000), svc("probe-flood", "running", 3010),
+    svc("probe-flood", "exited", 3600, code=0),
     svc("probe-daemon", "starting", 3000), svc("probe-daemon", "running", 3010),
     svc("probe-daemon", "exited", 3030, code=3), svc("probe-daemon", "backoff", 3040, delay_ms=1000),
     svc("probe-daemon", "starting", 4040), svc("probe-daemon", "running", 4050),
@@ -515,7 +517,7 @@ LAUNCHER_FAULT = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
-                 "probe-trace", "probe-fill")
+                 "probe-trace", "probe-fill", "probe-flood")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
 # Each test service's launcher's drop read-back (S24).
@@ -529,7 +531,8 @@ LAUNCHER_DROPS = [
                                    ("probe-escalate", (1911, 1911), 0), ("probe-links", (1912, 1912), 0),
                                    ("probe-secret", (1913, 1913), 0), ("probe-daemon", (1914, 1914), 0),
                                    ("probe-dump", (1915, 1915), 0), ("probe-nosys", (1916, 1916), 0),
-                                   ("probe-trace", (1917, 1917), 0), ("probe-fill", (1918, 1918), 0))
+                                   ("probe-trace", (1917, 1917), 0), ("probe-fill", (1918, 1918), 0),
+                                   ("probe-flood", (1919, 1919), 0))
 ]
 # Each test service's launcher's fds (I20).
 LAUNCHER_FDS = [
@@ -537,7 +540,7 @@ LAUNCHER_FDS = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
-                 "probe-trace", "probe-fill")
+                 "probe-trace", "probe-fill", "probe-flood")
     for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
 ]
 # The bad starts, each refused by its throwaway launcher.
@@ -551,7 +554,10 @@ SERVICES_OFF = rec("stopping", step="reboot", action="poweroff", orphans_reaped=
 PLANTED = rec("booting", step="fault hook: planted link", result="ok")
 # The test init's credential for probe-secret, planted at boot step 5.
 CREDENTIAL = rec("booting", step="fault hook: planted credential", result="ok")
-SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, PLANTED, CREDENTIAL, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+# A fresh disk: nothing in $DATA/init yet, and no switch disk.
+USAGE = rec("booting", step="fault hook: init usage", action="records", bytes=0, files=0)
+SWITCH_OFF = rec("booting", step="fault hook: switch", result="none")
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
                       SERVICES_OFF, "[   12.0] reboot: Power down"])
 
 
@@ -665,6 +671,47 @@ class ServicesVerdicts(unittest.TestCase):
         fault = (SCRIPTS.parent / "init" / "src" / "fault.rs").read_text()
         self.assertIn(f'pub(crate) const CREDENTIAL_VALUE: &str = "{bi.CREDENTIAL_VALUE}";', fault)
         self.assertIn(f'pub(crate) const CREDENTIAL: &str = "{bi.CREDENTIAL}";', fault)
+
+    def test_a_missing_or_set_fault_switch_fails(self):
+        self.assertIn("fault hook: switch: no record",
+                      bi.verdict(SERVICES.replace(SWITCH_OFF + "\n", ""), "services"))
+        on = rec("booting", step="fault hook: switch", result="records-flood")
+        self.assertIn("fault hook: switch: records-flood None, not none on a boot with no switch disk",
+                      bi.verdict(SERVICES.replace(SWITCH_OFF, on), "services"))
+
+    def test_usage_past_the_bound_or_unread_fails(self):
+        self.assertIn("fault hook: init usage: no record",
+                      bi.verdict(SERVICES.replace(USAGE + "\n", ""), "services"))
+        big = rec("booting", step="fault hook: init usage", action="records",
+                  bytes=2 * bi.RECORDS_FILE_MAX + 1, files=3)
+        errors = bi.verdict(SERVICES.replace(USAGE, big), "services")
+        self.assertIn(f"fault hook: init usage: the records: {2 * bi.RECORDS_FILE_MAX + 1} bytes, "
+                      f"more than {2 * bi.RECORDS_FILE_MAX}", errors)
+        self.assertIn("fault hook: init usage: the records: 3 files, not at most 2", errors)
+        def flood(size: int) -> str:
+            return rec("booting", step="fault hook: init usage", action="output", service="probe-flood",
+                       bytes=size, files=2)
+        full = flood(2 * bi.OUTPUT_FILE_MAX)
+        self.assertEqual(bi.verdict(SERVICES.replace(USAGE, f"{USAGE}\n{full}"), "services"), [])
+        over = flood(2 * bi.OUTPUT_FILE_MAX + 1)
+        self.assertIn(f"fault hook: init usage: probe-flood's output: {2 * bi.OUTPUT_FILE_MAX + 1} bytes, "
+                      f"more than {2 * bi.OUTPUT_FILE_MAX}",
+                      bi.verdict(SERVICES.replace(USAGE, f"{USAGE}\n{over}"), "services"))
+        unread = rec("booting", step="fault hook: init usage", result="error", error="EIO")
+        self.assertIn("fault hook: init usage: $DATA/init could not be read (EIO)",
+                      bi.verdict(SERVICES.replace(USAGE, f"{USAGE}\n{unread}"), "services"))
+
+    def test_the_usage_bounds_and_switch_are_the_test_inits(self):
+        fault = (SCRIPTS.parent / "init" / "src" / "fault.rs").read_text()
+        self.assertIn(f'pub(crate) const SWITCH: &str = "{bi.SWITCH}";', fault)
+        self.assertIn(f'pub(crate) const SWITCH_SERIAL: &str = "{bi.SWITCH_SERIAL}";', fault)
+        self.assertIn(f'pub(crate) const USAGE: &str = "{bi.USAGE}";', fault)
+        journal = (SCRIPTS.parent / "init" / "src" / "record" / "journal.rs").read_text()
+        self.assertIn("pub(crate) const FILE_MAX: u64 = (4 << 20) - (64 << 10);", journal)
+        self.assertEqual(bi.RECORDS_FILE_MAX, (4 << 20) - (64 << 10))
+        output = (SCRIPTS.parent / "init" / "src" / "output.rs").read_text()
+        self.assertIn("pub(crate) const FILE_MAX: u64 = 16 << 20;", output)
+        self.assertEqual(bi.OUTPUT_FILE_MAX, 16 << 20)
 
     def test_services_fail_when_probe_daemons_next_instance_found_its_daemon(self):
         log = SERVICES.replace(svc("probe-daemon", "running", 4050),
@@ -794,7 +841,7 @@ class ServicesVerdicts(unittest.TestCase):
     def test_a_missing_launcher_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")
         self.assertNotEqual(log, SERVICES)
-        self.assertTrue(any("probe-fill's launcher: no 'sched_setaffinity pid 1' record" in e
+        self.assertTrue(any("probe-flood's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
 
     def test_a_launcher_with_a_capability_left_fails(self):
@@ -843,7 +890,7 @@ class ServicesVerdicts(unittest.TestCase):
 
     def test_a_missing_launcher_fds_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FDS[-1] + "\n", "")
-        self.assertIn("probe-fill's launcher: no launcher fds 'stdout and stderr' record",
+        self.assertIn("probe-flood's launcher: no launcher fds 'stdout and stderr' record",
                       bi.verdict(log, "services"))
 
     def test_the_launcher_ids_are_the_test_images(self):
@@ -1361,7 +1408,7 @@ class Run(unittest.TestCase):
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
         after = [*SERVICES_AFTER, SYNCED, SERVICES_OFF, "[   12.0] reboot: Power down", "exit"]
-        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, PLANTED, CREDENTIAL, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)
 

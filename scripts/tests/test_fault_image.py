@@ -31,9 +31,10 @@ SHUTDOWN = rec("stopping", step="shutdown", result="forced", killed=["probe-deaf
 POWER_DOWN = "[   12.0] reboot: Power down"
 
 
-def boot(prev: str) -> list[str]:
-    """A boot up to its ready line and a running probe-deaf."""
-    return [*HEALTHY.split("\n"), BUTTON_FOUND, DROP, prev, READY, DEAF_RUNNING]
+def boot(prev: str, switch: str = "none") -> list[str]:
+    """A boot up to its ready line and a running probe-deaf, with what it read off the fault switch."""
+    return [*HEALTHY.split("\n"), BUTTON_FOUND, DROP, rec("booting", step=bi.SWITCH, result=switch), prev, READY,
+            DEAF_RUNNING]
 
 
 CUT_FIRST = [*boot(previous("none", 1)), "await powerdown", PRESSED, "hang"]
@@ -43,8 +44,29 @@ FILLED = rec("up", service="probe-fill", state="exited", code=0)
 FULL_FIRST = [*boot(previous("none", 1)), FILLED, *OFF_FIRST[len(boot(previous("none", 1))):]]
 
 
-def second(result: str, count: int | None = 2) -> list[str]:
-    return [*boot(previous(result, count)), "hang"]
+FLOOD_DONE = rec("up", step=fi.FLOOD_DONE, result="done")
+FLOODED = rec("up", service="probe-flood", state="exited", code=0)
+FLOOD_FIRST = [*boot(previous("none", 1), "records-flood"), FLOOD_DONE, FLOODED,
+               *OFF_FIRST[len(boot(previous("none", 1))):]]
+
+
+def usage(action: str, files: int, size: int, service: str | None = None) -> str:
+    fields = {"step": bi.USAGE, "action": action, "bytes": size, "files": files}
+    if service:
+        fields["service"] = service
+    return rec("booting", **fields)
+
+
+# What step 5 of the boot after the flood finds: both rotated, both within the bound.
+ROTATED = [usage("records", 2, bi.RECORDS_FILE_MAX + 1000), usage("output", 2, 32 << 20, "probe-flood"),
+           usage("output", 1, 4096, "probe-crash")]
+
+
+def second(result: str, count: int | None = 2, found: list[str] | None = None) -> list[str]:
+    """The boot after a fault; found is what its step 5 records, before the ready line."""
+    lines = boot(previous(result, count))
+    at = lines.index(READY)
+    return [*lines[:at], *(found or []), *lines[at:], "hang"]
 
 
 # Each run of the fake is the next boot: it plays .script1, then .script2,
@@ -138,8 +160,57 @@ class Verdicts(unittest.TestCase):
         errors = fi.first_boot_errors(log.replace(FILLED + "\n", ""), "disk-full", "powered off")
         self.assertTrue(any("never exited" in e for e in errors), errors)
 
+    def test_a_flood_needs_the_switch_read_the_flood_done_and_probe_floods_output_written(self):
+        log = "\n".join(l for l in FLOOD_FIRST if l not in ("await powerdown", "exit"))
+        self.assertEqual(fi.first_boot_errors(log, "flood", "powered off"), [])
+        off = log.replace(rec("booting", step=bi.SWITCH, result="records-flood"),
+                          rec("booting", step=bi.SWITCH, result="none"))
+        errors = fi.first_boot_errors(off, "flood", "powered off")
+        self.assertTrue(any("switch read 'none', not 'records-flood'" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log.replace(FLOOD_DONE + "\n", ""), "flood", "powered off")
+        self.assertTrue(any("no done record" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log.replace(FLOODED, rec("up", service="probe-flood", state="exited", code=1)),
+                                      "flood", "powered off")
+        self.assertTrue(any("not code 0" in e and "less than it was told" in e for e in errors), errors)
+        lost = rec("stopping", step="records write", error=28)
+        errors = fi.first_boot_errors(log.replace(SHUTDOWN, lost + "\n" + SHUTDOWN), "flood", "powered off")
+        self.assertTrue(any("could not write its records" in e for e in errors), errors)
+
+    def test_a_switch_read_on_any_other_boot_fails(self):
+        log = "\n".join(l for l in OFF_FIRST if l not in ("await powerdown", "exit"))
+        on = log.replace(rec("booting", step=bi.SWITCH, result="none"),
+                         rec("booting", step=bi.SWITCH, result="records-flood"))
+        errors = fi.first_boot_errors(on, "power-off", "powered off")
+        self.assertTrue(any("switch read 'records-flood', not 'none'" in e for e in errors), errors)
+        errors = fi.second_boot_errors("\n".join(second("forced", 1, found=ROTATED)).replace(
+            rec("booting", step=bi.SWITCH, result="none"), rec("booting", step=bi.SWITCH, result="unknown")), "flood")
+        self.assertTrue(any("second boot: the fault switch read 'unknown'" in e for e in errors), errors)
+
+    def test_after_a_flood_both_must_be_rotated_and_within_the_bound(self):
+        self.assertEqual(fi.second_boot_errors("\n".join(second("forced", 1, found=ROTATED)), "flood"), [])
+        once = [usage("records", 1, 4096), *ROTATED[1:]]
+        errors = fi.second_boot_errors("\n".join(second("forced", 1, found=once)), "flood")
+        self.assertTrue(any("the records: 1 files, not 2: it was never rotated" in e for e in errors), errors)
+        big = [*ROTATED[:1], usage("output", 2, (32 << 20) + 1, "probe-flood")]
+        errors = fi.second_boot_errors("\n".join(second("forced", 1, found=big)), "flood")
+        self.assertTrue(any("probe-flood's output" in e and "more than" in e for e in errors), errors)
+        errors = fi.second_boot_errors("\n".join(second("forced", 1, found=ROTATED[:1])), "flood")
+        self.assertTrue(any("no record for probe-flood's output" in e for e in errors), errors)
+        errors = fi.second_boot_errors("\n".join(second("forced", 1)), "flood")
+        self.assertTrue(any("init usage: no record" in e for e in errors), errors)
+        # The other faults leave the bound to the services test.
+        self.assertEqual(fi.second_boot_errors("\n".join(second("forced")), "power-off"), [])
+
+    def test_after_a_flood_the_count_starts_again(self):
+        # The flood rotates the first boot's `previous shutdown` record, and
+        # its count, out of the records: a count that went on would mean it
+        # never rotated that far.
+        errors = fi.second_boot_errors("\n".join(second("forced", 2, found=ROTATED)), "flood")
+        self.assertTrue(any("boot_count 2, not 1" in e for e in errors), errors)
+
     def test_each_fault_names_what_the_next_boot_must_read(self):
         self.assertEqual(set(fi.PREVIOUS), set(fi.FAULTS))
+        self.assertEqual(set(fi.COUNT), set(fi.FAULTS))
         self.assertEqual(fi.second_boot_errors("\n".join(second("forced")), "power-off"), [])
         errors = fi.second_boot_errors("\n".join(second("clean")), "power-off")
         self.assertTrue(any("says 'clean'" in e and "not 'forced'" in e for e in errors), errors)
@@ -238,6 +309,31 @@ class Run(unittest.TestCase):
         status, results, _, _ = self.run_faults([FULL_FIRST, second("unknown")], "--fault", "disk-full")
         self.assertEqual(status, 1)
         self.assertTrue(any("not 'forced'" in e for e in results[0]["errors"]), results)
+
+    def test_a_flood_reads_forced_and_both_rotated_on_the_next_boot(self):
+        status, results, args, _ = self.run_faults([FLOOD_FIRST, second("forced", 1, found=ROTATED)], "--fault", "flood")
+        self.assertEqual(status, 0, results)
+        self.assertEqual(results[0]["stopped"], ["powered off", "ready"])
+        # The switch is on the first boot only, read-only, under the serial the init looks for.
+        switch = [a for a in args[0] if a.startswith("virtio-blk-pci,") and "serial=" in a]
+        self.assertEqual(switch, [f"virtio-blk-pci,drive=fault0,serial={bi.SWITCH_SERIAL}"])
+        self.assertTrue(any("id=fault0" in a and "readonly=on" in a for a in args[0]))
+        self.assertFalse(any("fault0" in a for a in args[1]))
+        self.assertEqual(self.drive(args[0]), self.drive(args[1]))
+
+    def test_the_button_waits_for_the_flood_to_finish(self):
+        never = [*boot(previous("none", 1), "records-flood"), FLOODED, "hang"]
+        status, results, args, _ = self.run_faults([never], "--fault", "flood")
+        self.assertEqual(status, 1)
+        self.assertEqual(results[0]["stopped"], ["the records flood did not finish"])
+        self.assertEqual(len(args), 1)
+
+    def test_the_switch_disk_names_the_flood_in_its_first_sector(self):
+        self.assertEqual(set(fi.SWITCHES), {"flood"})
+        sector = fi.SWITCHES["flood"].ljust(512, b"\0")
+        # What the test init reads: up to the first newline or NUL.
+        self.assertEqual(sector.split(b"\n")[0].split(b"\0")[0], b"records-flood")
+        self.assertEqual(fi.SWITCH_SIZE % 512, 0)
 
     def test_a_first_boot_that_never_comes_up_starts_no_second(self):
         status, results, args, _ = self.run_faults([[*HEALTHY.split("\n"), "exit"]], "--fault", "power-off")

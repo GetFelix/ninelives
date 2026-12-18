@@ -406,3 +406,23 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/var/lib/ninelives/probe-fill"], execute = ["/usr"], write = ["/var/lib/ninelives/probe-fill"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Writes 48 MiB to stdout as fast as its pipe takes them, then exits (#50;
+# init.md, I14 and the I15 size bound). PID 1 reads it a few chunks a wakeup
+# and drops what the worker cannot take, so the loop keeps going; what is
+# written goes to $DATA/init/output/probe-flood, which must stay within two
+# files of 16 MiB. fault_image.py's flood fault reads that bound back on the
+# next boot. It needs no state directory: it writes only to its pipe.
+[[service]]
+name = "probe-flood"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 120
+exec = ["/usr/lib/ninelives/init", "probe", "flood", "48"]
+uid = 1919
+gid = 1919
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

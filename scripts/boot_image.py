@@ -59,7 +59,8 @@ with ENOSYS under a seccomp program that allows it, and which finds no
 process_vm_readv and /proc/<pid>/mem open refused between it and a sibling of
 its own uid and against PID 1, and its own write through /proc/self/mem to
 its code refused (K7). So must probe-fill, whose writes stop with EDQUOT at its
-8 MiB quota and stay refused after (#50). probe-daemon must exit exactly once before the stop,
+8 MiB quota and stay refused after (#50), and probe-flood, which writes 48 MiB
+to its stdout and must get every byte through (I14). probe-daemon must exit exactly once before the stop,
 with code 3, leaving a daemon in its run/ group, and its next instance must start and
 stay running: it exits otherwise if it found its run/ holding anything but
 itself as it started (I4). probe-dump must die by SIGABRT exactly once before
@@ -473,7 +474,7 @@ CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "prob
 ORPHANS, SYSCTL, ENV, CGROUP = "probe-orphans", "probe-sysctl", "probe-env", "probe-cgroup"
 LIMITS, ESCALATE, LINKS = "probe-limits", "probe-escalate", "probe-links"
 SECRET = "probe-secret"
-NOSYS, TRACE, FILL = "probe-nosys", "probe-trace", "probe-fill"
+NOSYS, TRACE, FILL, FLOOD = "probe-nosys", "probe-trace", "probe-fill", "probe-flood"
 # Exits once leaving a daemon; its next instance checks it starts alone (I4).
 DAEMON = "probe-daemon"
 DAEMON_LEFT = 3
@@ -576,6 +577,7 @@ CHECKS = {
            (4, "EDQUOT came more than 1 MiB short of its quota"),
            (8, "a write after the quota was full went through, or failed with something other than EDQUOT"),
            (16, "it could not open its file")],
+    FLOOD: [(1, "a write to its stdout failed, so less than it was told was written")],
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -630,7 +632,7 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911),
             LINKS: (1912, 1912), SECRET: (1913, 1913),
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
-            TRACE: (1917, 1917), FILL: (1918, 1918)}
+            TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).
@@ -665,6 +667,20 @@ PLANT = "fault hook: planted link"
 # test keeps the value the same as the init's.
 CREDENTIAL = "fault hook: planted credential"
 CREDENTIAL_VALUE = "nl-test-credential-7c41e2d09a5b38f6"
+# The test init's fault switch (init/src/fault.rs): a disk with this serial,
+# which only fault_image.py attaches, holds a word naming what the boot is to
+# do besides its work. Every other boot records "none".
+SWITCH = "fault hook: switch"
+SWITCH_SERIAL = "ninelives-fault"
+# The test init's usage records (init/src/fault.rs): what earlier boots left in
+# $DATA/init, read before this boot writes there. The records rotate at
+# RECORDS_FILE_MAX into two files, each output at OUTPUT_FILE_MAX into two
+# (init/src/record/journal.rs, init/src/output.rs), so neither ever holds more
+# than twice that: 8 MiB of records and 32 MiB per service (I15). A unit test
+# keeps these the same as the init's.
+USAGE = "fault hook: init usage"
+RECORDS_FILE_MAX = (4 << 20) - (64 << 10)
+OUTPUT_FILE_MAX = 16 << 20
 BAD_STARTS = ("unlisted name", "LD_PRELOAD", "binary value")
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
@@ -866,8 +882,9 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
     launcher with EPERM, every launcher's drop read-back unprivileged and
-    its fds its own, every bad start refused, and the link for probe-links
-    and the credential for probe-secret planted; empty if they do."""
+    its fds its own, every bad start refused, the link for probe-links and
+    the credential for probe-secret planted, no fault switch, and $DATA/init
+    within its bound as the boot found it; empty if they do."""
     errors = []
     for step, errno in FAULT_HOOKS.items():
         got = {r.get("action"): r for r in recs if r.get("step") == step}
@@ -920,6 +937,38 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         errors.append(f"{CREDENTIAL}: no record")
     elif credentials[-1].get("result") != "ok":
         errors.append(f"{CREDENTIAL}: {credentials[-1].get('result')} {credentials[-1].get('error')}")
+    switches = [r for r in recs if r.get("step") == SWITCH]
+    if not switches:
+        errors.append(f"{SWITCH}: no record")
+    elif switches[-1].get("result") != "none":
+        errors.append(f"{SWITCH}: {switches[-1].get('result')} {switches[-1].get('error')}, "
+                      "not none on a boot with no switch disk")
+    errors += usage_errors(recs)
+    return errors
+
+
+def usage_errors(recs: list[dict]) -> list[str]:
+    """Why the usage records do not show $DATA/init within I15's bound as the
+    boot found it: no more than two records files, each under the records'
+    bound, and no more than two files per output, each under the output's
+    bound; empty if they do."""
+    usage = [r for r in recs if r.get("step") == USAGE]
+    if not usage:
+        return [f"{USAGE}: no record"]
+    errors = []
+    if not any(r.get("action") == "records" for r in usage):
+        errors.append(f"{USAGE}: no records record")
+    for r in usage:
+        if r.get("result") == "error":
+            errors.append(f"{USAGE}: $DATA/init could not be read ({r.get('error')})")
+            continue
+        what = "the records" if r.get("action") == "records" else f"{r.get('service')}'s output"
+        each = RECORDS_FILE_MAX if r.get("action") == "records" else OUTPUT_FILE_MAX
+        files, size = r.get("files", 0), r.get("bytes", 0)
+        if files > 2:
+            errors.append(f"{USAGE}: {what}: {files} files, not at most 2")
+        if size > 2 * each:
+            errors.append(f"{USAGE}: {what}: {size} bytes, more than {2 * each}")
     return errors
 
 
@@ -991,7 +1040,8 @@ def pick_accel(requested: str, kvm_ok: bool) -> str:
 
 def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path, vars_: pathlib.Path,
                  log: pathlib.Path, snapshot: bool, arch: str = "x86_64", qmp: pathlib.Path | None = None,
-                 display: bool = False, serial: pathlib.Path | None = None, stdio: bool = False) -> list[str]:
+                 display: bool = False, serial: pathlib.Path | None = None, stdio: bool = False,
+                 fault_switch: pathlib.Path | None = None) -> list[str]:
     machine, cpu_kvm, cpu_tcg = MACHINES[arch]
     # QMP only for the power-down and splash cases, on a socket in the run's own directory.
     control = ["-qmp", f"unix:{qmp},server=on,wait=off"] if qmp else []
@@ -1007,6 +1057,10 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
     # With `stdio`, it is this terminal, and Ctrl-C goes to the guest, not to qemu.
     if serial and stdio:
         raise ValueError("the console is a socket or this terminal, not both")
+    # The fault switch (fault_image.py): a read-only second disk whose serial
+    # the test init looks for at boot, and whose first sector names the fault.
+    switch = (["-drive", f"file={fault_switch},if=none,id=fault0,format=raw,readonly=on",
+               "-device", f"virtio-blk-pci,drive=fault0,serial={SWITCH_SERIAL}"] if fault_switch else [])
     console = (["-chardev", f"socket,id=ser0,path={serial},server=on,wait=off,logfile={log}", "-serial", "chardev:ser0"]
                if serial else ["-chardev", f"stdio,id=ser0,signal=off,logfile={log}", "-serial", "chardev:ser0"]
                if stdio else ["-serial", f"file:{log}"])
@@ -1025,6 +1079,7 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
         # aarch64's KASLR its seed, is served by this device (K12). The
         # default backend is qemu's own getrandom.
         "-device", "virtio-rng-pci",
+        *switch,
         *video,
         *control,
     ]

@@ -77,6 +77,9 @@ pub(crate) struct LinuxOs {
     /// `/run/ninelives/init/state.json`: what it says, and where it goes.
     snapshot: Snapshot,
     state_dir: StateDir,
+    /// The test image's records flood still to make (`fault`).
+    #[cfg(feature = "test-image")]
+    flood_left: u64,
 }
 
 /// The init's directory on `/run`, opened at the first iteration, which
@@ -219,6 +222,8 @@ impl LinuxOs {
             machine: MachineState::Booting,
             snapshot: Snapshot::new(MachineState::Booting),
             state_dir: StateDir::Unopened,
+            #[cfg(feature = "test-image")]
+            flood_left: 0,
         };
         // First of the worker's jobs, so the previous boot's records are
         // read before this boot's are appended.
@@ -230,6 +235,40 @@ impl LinuxOs {
             });
         }
         os
+    }
+
+    /// The test image's records flood (`fault`): how many records the loop
+    /// makes for the records file alone, a batch a round.
+    #[cfg(feature = "test-image")]
+    pub(crate) fn with_flood(mut self, records: u64) -> LinuxOs {
+        self.flood_left = records;
+        self
+    }
+
+    /// One round of the flood, before the round's hand-over: how long the
+    /// poll may sleep for it, `None` once it is done. A round that made
+    /// records polls without sleeping; one that found the ring half full
+    /// waits 10 ms for the worker.
+    #[cfg(feature = "test-image")]
+    fn flood_round(&mut self) -> Option<Duration> {
+        if self.flood_left == 0 {
+            return None;
+        }
+        let n = crate::fault::flood_batch(self.flood_left, self.console.journal_len());
+        for _ in 0..n {
+            self.console
+                .journal_only(&crate::fault::flood_record(self.machine, false));
+        }
+        self.flood_left = self.flood_left.saturating_sub(n);
+        if self.flood_left == 0 {
+            self.console
+                .write(&crate::fault::flood_record(self.machine, true));
+        }
+        Some(if n == 0 {
+            Duration::from_millis(10)
+        } else {
+            Duration::ZERO
+        })
     }
 
     /// Hands it the kernel log step 8 opened, if any.
@@ -713,6 +752,10 @@ impl Os for LinuxOs {
     }
 
     fn wait(&mut self, deadline: Option<Duration>, events: &mut Vec<Event>) {
+        #[cfg(feature = "test-image")]
+        let flood = self.flood_round();
+        #[cfg(not(feature = "test-image"))]
+        let flood: Option<Duration> = None;
         // The records the last round made, before the poll can sleep.
         self.hand_records(self.room());
         self.console.flush();
@@ -728,6 +771,10 @@ impl Os for LinuxOs {
         let timeout = match &self.watchdog {
             Some(w) => Some(w.bound(limit)),
             None => limit,
+        };
+        let timeout = match (timeout, flood) {
+            (Some(t), Some(f)) => Some(t.min(f)),
+            (t, f) => t.or(f),
         }
         .map(clock::to_timespec);
         let done = self.worker.as_ref().map(|w| Arc::clone(&w.done));

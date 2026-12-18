@@ -433,4 +433,10 @@ fn daemon_takes_nothing() {
         assert_eq!(parse(&args(&["fill", bad])), None, "{bad:?}");
     }
     assert_eq!(parse(&args(&["fill"])), None);
+    assert_eq!(parse(&args(&["flood", "48"])), Some(Probe::Flood(48)));
+    assert_eq!(parse(&args(&["flood", "1024"])), Some(Probe::Flood(1024)));
+    for bad in ["0", "1025", "+8", "8M", "", " 8"] {
+        assert_eq!(parse(&args(&["flood", bad])), None, "{bad:?}");
+    }
+    assert_eq!(parse(&args(&["flood"])), None);
 }

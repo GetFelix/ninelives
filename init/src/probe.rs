@@ -25,6 +25,7 @@ mod dump;
 mod env;
 mod escalate;
 mod fill;
+mod flood;
 mod limits;
 mod links;
 mod nosys;
@@ -170,6 +171,12 @@ pub(crate) enum Probe {
     /// when they are, otherwise with a bit for each part that is not
     /// ([`fill::FILL_OTHER_ERROR`] to [`fill::FILL_SETUP`]).
     Fill(u64),
+    /// Write this many MiB to stdout as fast as the pipe takes them, then
+    /// exit (init.md, I14 and the I15 size bound; #50): PID 1 must keep its
+    /// loop going and `$DATA/init/output` within its bound however much a
+    /// service writes. Exits 0 when every byte was written, otherwise
+    /// [`flood::FLOOD_WRITE`].
+    Flood(u64),
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -272,7 +279,7 @@ pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
-     init probe dump | init probe nosys | init probe trace | init probe fill <1-1024>";
+     init probe dump | init probe nosys | init probe trace | init probe fill <1-1024> | init probe flood <1-1024>";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -317,6 +324,16 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
                 .ok()
                 .filter(|n| (1..=fill::MAX_MIB).contains(n))
                 .map(Probe::Fill)
+        }
+        [what, mib] if what == "flood" => {
+            let mib = mib.to_str()?;
+            if mib.is_empty() || !mib.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            mib.parse()
+                .ok()
+                .filter(|n| (1..=flood::MAX_MIB).contains(n))
+                .map(Probe::Flood)
         }
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, other] if what == "escalate" => other
@@ -546,6 +563,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Nosys => nosys::run(),
         Probe::Trace => trace::run(),
         Probe::Fill(mib) => fill::run(mib),
+        Probe::Flood(mib) => flood::run(mib),
     }
 }
 

@@ -324,3 +324,21 @@ fn service_fields_follow_the_machine() {
     };
     assert!(line(&header(0), &record).contains("\"service\":\"a\\\"\\u001b\""));
 }
+
+#[test]
+fn a_usage_record_carries_bytes_and_files_after_the_boot_count() {
+    let record = Record {
+        step: Some("fault hook: init usage"),
+        action: Some("records"),
+        bytes: Some(8_257_536),
+        files: Some(2),
+        ..Record::new(MachineState::Booting)
+    };
+    assert_eq!(
+        line(&header(0), &record),
+        "ninelives-init {\"v\":1,\"boot\":\"0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10\",\
+         \"mono_ms\":1234,\"wall_ms\":1763500000000,\"machine\":\"booting\",\
+         \"action\":\"records\",\"step\":\"fault hook: init usage\",\
+         \"bytes\":8257536,\"files\":2}\n"
+    );
+}

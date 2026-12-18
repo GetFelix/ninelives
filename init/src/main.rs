@@ -86,6 +86,10 @@ fn entry() -> ! {
     )
     .with_watchdog(booted.watchdog)
     .with_kernel_log(booted.kernel_log);
+    #[cfg(feature = "test-image")]
+    {
+        os = os.with_flood(booted.switch.flood());
+    }
     // The drop's step 6, once the worker thread runs, so one load covers
     // it too: from here on PID 1 makes only the calls its loop needs. A
     // failed load powers off, as any failed step of the drop does.

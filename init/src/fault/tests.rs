@@ -299,3 +299,168 @@ fn the_credential_is_planted_in_the_test_images_probe_secret_credential_director
     assert!(CREDENTIAL_VALUE.len() >= 32);
     assert!(!test.contains(CREDENTIAL_VALUE));
 }
+
+#[test]
+fn the_switch_disk_is_known_by_its_serial_alone() {
+    assert!(is_switch_serial(b"ninelives-fault\n"));
+    assert!(is_switch_serial(b"ninelives-fault"));
+    assert!(!is_switch_serial(b"ninelives-faults\n"));
+    assert!(!is_switch_serial(b""));
+}
+
+#[test]
+fn the_switch_word_is_its_first_line() {
+    assert_eq!(parse_switch(b"records-flood\n"), Switch::RecordsFlood);
+    assert_eq!(parse_switch(b"records-flood\0\0\0"), Switch::RecordsFlood);
+    assert_eq!(parse_switch(b"records-flood"), Switch::RecordsFlood);
+    assert_eq!(parse_switch(b"records-flooding\n"), Switch::Unknown);
+    assert_eq!(parse_switch(b" records-flood\n"), Switch::Unknown);
+    assert_eq!(parse_switch(b""), Switch::Unknown);
+    assert_eq!(parse_switch(&[0; SWITCH_READ]), Switch::Unknown);
+}
+
+#[test]
+fn only_the_flood_word_makes_flood_records() {
+    assert_eq!(Switch::RecordsFlood.flood(), FLOOD_RECORDS);
+    assert_eq!(Switch::Off.flood(), 0);
+    assert_eq!(Switch::Unknown.flood(), 0);
+}
+
+#[test]
+fn the_switch_record_says_what_was_read() {
+    let r = switch_record(Ok(Switch::Off));
+    assert_eq!(
+        (r.step, r.result, r.error),
+        (Some(SWITCH), Some("none"), None)
+    );
+    assert_eq!(
+        switch_record(Ok(Switch::RecordsFlood)).result,
+        Some(RECORDS_FLOOD)
+    );
+    assert_eq!(switch_record(Ok(Switch::Unknown)).result, Some("unknown"));
+    let r = switch_record(Err(5));
+    assert_eq!((r.result, r.error), (Some("error"), Some(5)));
+}
+
+#[test]
+fn only_plain_device_names_go_after_dev() {
+    for good in ["vda", "vdb", "nvme0n1", "dm-0", "sda"] {
+        assert!(is_device_name(good), "{good}");
+    }
+    for bad in ["", "..", "a/b", "vd b", &"x".repeat(33)] {
+        assert!(!is_device_name(bad), "{bad}");
+    }
+}
+
+#[test]
+fn the_flood_makes_a_batch_a_round_and_waits_on_a_half_full_ring() {
+    use crate::record::journal::RING;
+    assert_eq!(flood_batch(FLOOD_RECORDS, 0), FLOOD_BATCH);
+    assert_eq!(flood_batch(10, 0), 10);
+    assert_eq!(flood_batch(0, 0), 0);
+    assert_eq!(flood_batch(FLOOD_RECORDS, RING / 2 - 1), FLOOD_BATCH);
+    assert_eq!(flood_batch(FLOOD_RECORDS, RING / 2), 0);
+    // A full batch on top of a ring just under half still fits the ring.
+    assert!(RING / 2 + usize::try_from(FLOOD_BATCH).unwrap() <= RING);
+}
+
+#[test]
+fn the_flood_outweighs_what_init_may_hold() {
+    use crate::record::journal::FILE_MAX;
+    use crate::record::{Header, encode_json};
+    let r = flood_record(MachineState::Up, false);
+    // The shortest such line the records file can hold: no boot id, no
+    // wall clock, the clock at zero. Even so, the flood alone is more than
+    // both records files can hold, so it must rotate more than once.
+    let mut line = Vec::new();
+    let header = Header {
+        boot: None,
+        mono: std::time::Duration::ZERO,
+        wall: None,
+        dropped: 0,
+    };
+    encode_json(&mut line, &header, &r);
+    let shortest = u64::try_from(line.len()).unwrap();
+    assert!(
+        FLOOD_RECORDS * shortest > 2 * FILE_MAX,
+        "{shortest} bytes a line"
+    );
+    assert_eq!((r.step, r.result), (Some(FLOOD), Some("flooding")));
+    assert_eq!(flood_record(MachineState::Up, true).result, Some("done"));
+}
+
+#[test]
+fn the_records_usage_counts_the_two_records_files_alone() {
+    let init = vec![
+        ("records.jsonl".to_owned(), 100),
+        ("records.jsonl.1".to_owned(), 4000),
+        ("records.jsonl.2".to_owned(), 7),
+        ("other".to_owned(), 9),
+    ];
+    assert_eq!(
+        records_usage(&init),
+        Usage {
+            bytes: 4100,
+            files: 2
+        }
+    );
+    assert_eq!(records_usage(&[]), Usage { bytes: 0, files: 0 });
+}
+
+#[test]
+fn each_output_is_counted_with_its_rotated_file() {
+    let output = vec![
+        ("probe-flood".to_owned(), 10),
+        ("kernel".to_owned(), 5),
+        ("probe-flood.1".to_owned(), 16),
+        ("kernel.1".to_owned(), 1),
+        ("probe-exit".to_owned(), 3),
+    ];
+    assert_eq!(
+        output_usage(&output),
+        vec![
+            (Some("kernel".to_owned()), Usage { bytes: 6, files: 2 }),
+            (Some("probe-exit".to_owned()), Usage { bytes: 3, files: 1 }),
+            (
+                Some("probe-flood".to_owned()),
+                Usage {
+                    bytes: 26,
+                    files: 2
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn outputs_past_the_name_limit_are_summed_without_a_name() {
+    let output: Vec<(String, u64)> = (0..USAGE_NAMES_MAX + 3)
+        .map(|i| (format!("s{i:03}"), 2))
+        .collect();
+    let usage = output_usage(&output);
+    assert_eq!(usage.len(), USAGE_NAMES_MAX + 1);
+    assert_eq!(usage.last(), Some(&(None, Usage { bytes: 6, files: 3 })));
+}
+
+#[test]
+fn usage_records_put_the_records_first_then_each_output() {
+    let records = usage_records(
+        &[("records.jsonl".to_owned(), 50)],
+        &[("probe-flood".to_owned(), 70)],
+    );
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        (records[0].step, records[0].action, records[0].service),
+        (Some(USAGE), Some("records"), None)
+    );
+    assert_eq!((records[0].bytes, records[0].files), (Some(50), Some(1)));
+    assert_eq!(
+        (records[1].action, records[1].service, records[1].bytes),
+        (Some("output"), Some("probe-flood"), Some(70))
+    );
+    let e = usage_error(13);
+    assert_eq!(
+        (e.step, e.result, e.error),
+        (Some(USAGE), Some("error"), Some(13))
+    );
+}

@@ -55,6 +55,31 @@
 //! searches the whole console, records included, for the value. One
 //! record, step [`CREDENTIAL`], `result` `ok`, or `error` with the errno; a
 //! file already there from an earlier boot is `ok` and left as it is.
+//!
+//! The sixth is the fault switch, how a fault test picks a fault for one
+//! boot: the test kernel has no `fw_cfg` in sysfs and no built-in command
+//! line, so `fault_image.py` attaches a read-only second disk whose serial
+//! is [`SWITCH_SERIAL`] and whose first sector names the fault. Right after
+//! the role is read, PID 1 looks for that serial under `/sys/block`, reads
+//! the sector and records what it found (step [`SWITCH`], `result` `none`,
+//! [`RECORDS_FLOOD`], `unknown`, or `error` with the errno). A boot with no
+//! such disk reads `none`, and the services test fails on anything else.
+//! The data partition is found by its GPT name on the root disk alone, so
+//! the switch never stands in for it. The one fault it names so far is the
+//! records flood (init.md, I15): from its first round the loop writes
+//! [`FLOOD_RECORDS`] records to the records file alone, never the console,
+//! [`FLOOD_BATCH`] a round and none while the ring is half full, so the
+//! flood waits for the worker instead of dropping records, then one
+//! `done` record to both.
+//!
+//! The seventh reads I15's bound back: at boot step 5, before it makes
+//! `$DATA/init/output`, PID 1 counts the bytes and the files the earlier
+//! boots left there, one record for the records file and its rotated copy
+//! and one per service's output (step [`USAGE`], `action` `records` or
+//! `output`, `bytes`, `files`; past [`USAGE_NAMES_MAX`] names the rest are
+//! summed in one record with no service). The services test holds each to
+//! two files within its bound; after the flood, the fault test also
+//! requires two, so the bound is what rotation kept.
 
 use crate::config::Service;
 use crate::privilege::State;
@@ -515,6 +540,242 @@ pub(crate) fn credential_record(got: Result<(), i32>) -> Record {
         step: Some(CREDENTIAL),
         result: Some(if got.is_ok() { "ok" } else { "error" }),
         error: got.err(),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+/// The step of the fault switch's record.
+pub(crate) const SWITCH: &str = "fault hook: switch";
+/// The serial of the disk that carries the switch: a raw disk that
+/// `fault_image.py` attaches to one boot, holding one word. A test boot
+/// with no such disk is a normal boot.
+pub(crate) const SWITCH_SERIAL: &str = "ninelives-fault";
+/// The most bytes of the switch disk read: its first sector.
+pub(crate) const SWITCH_READ: usize = 512;
+/// The word that turns on the records flood.
+pub(crate) const RECORDS_FLOOD: &str = "records-flood";
+
+/// What the fault switch asks of this boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Switch {
+    /// No disk carries [`SWITCH_SERIAL`]: a normal test boot.
+    Off,
+    /// [`RECORDS_FLOOD`]: the loop makes [`FLOOD_RECORDS`] records.
+    RecordsFlood,
+    /// A switch disk whose word this init does not know: nothing is done,
+    /// and the record says so, so a test that meant a fault sees it did not
+    /// happen.
+    Unknown,
+}
+
+impl Switch {
+    /// How many flood records this boot makes.
+    pub(crate) fn flood(self) -> u64 {
+        match self {
+            Switch::RecordsFlood => FLOOD_RECORDS,
+            Switch::Off | Switch::Unknown => 0,
+        }
+    }
+}
+
+/// Whether a block device's `serial` is the switch disk's. sysfs ends it
+/// with a newline.
+pub(crate) fn is_switch_serial(serial: &[u8]) -> bool {
+    serial.trim_ascii() == SWITCH_SERIAL.as_bytes()
+}
+
+/// The word on the switch disk: its first line, up to a newline or a NUL.
+pub(crate) fn parse_switch(sector: &[u8]) -> Switch {
+    let word = sector
+        .split(|b| *b == b'\n' || *b == 0)
+        .next()
+        .unwrap_or(&[]);
+    if word == RECORDS_FLOOD.as_bytes() {
+        Switch::RecordsFlood
+    } else {
+        Switch::Unknown
+    }
+}
+
+/// Reads the switch, as root in boot: the first block device whose
+/// `serial` is [`SWITCH_SERIAL`], and the word in its first sector. A name
+/// in `/sys/block` that is not a plain one is passed over, so nothing odd
+/// is ever put after `/dev/`.
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) fn read_switch() -> Result<Switch, i32> {
+    use std::io::Read;
+    let errno = |e: std::io::Error| {
+        e.raw_os_error()
+            .unwrap_or(rustix::io::Errno::IO.raw_os_error())
+    };
+    for entry in std::fs::read_dir("/sys/block").map_err(errno)?.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|n| is_device_name(n)) else {
+            continue;
+        };
+        let Ok(serial) = std::fs::read(format!("/sys/block/{name}/serial")) else {
+            continue;
+        };
+        if !is_switch_serial(&serial) {
+            continue;
+        }
+        let mut sector = [0u8; SWITCH_READ];
+        let mut disk = std::fs::File::open(format!("/dev/{name}")).map_err(errno)?;
+        let n = disk.read(&mut sector).map_err(errno)?;
+        return Ok(parse_switch(sector.get(..n).unwrap_or(&[])));
+    }
+    Ok(Switch::Off)
+}
+
+/// A block device's name as sysfs gives it, safe after `/dev/`: letters,
+/// digits and `-`, not empty, at most 32 bytes.
+pub(crate) fn is_device_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The record of the switch: `none` with no disk, the word, `unknown`, or
+/// `error` with the errno when the disk was there and could not be read.
+pub(crate) fn switch_record(got: Result<Switch, i32>) -> Record {
+    let (result, error) = match got {
+        Ok(Switch::Off) => ("none", None),
+        Ok(Switch::RecordsFlood) => (RECORDS_FLOOD, None),
+        Ok(Switch::Unknown) => ("unknown", None),
+        Err(errno) => ("error", Some(errno)),
+    };
+    Record {
+        step: Some(SWITCH),
+        result: Some(result),
+        error,
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+/// The step of the flood's records.
+pub(crate) const FLOOD: &str = "fault hook: records flood";
+/// How many records the flood makes: at about 150 bytes each, half as
+/// much again as the 8 MiB `$DATA/init` holds (I15), so the records file
+/// rotates more than once.
+pub(crate) const FLOOD_RECORDS: u64 = 80_000;
+/// The most flood records one loop round makes. The ring holds
+/// `journal::RING`; the round hands them to the worker before the poll.
+pub(crate) const FLOOD_BATCH: u64 = 256;
+
+/// How many flood records to make this round, with `left` still to make
+/// and `waiting` records in the ring: none while the ring is half full, so
+/// a slow disk loses no flood record to the ring and the flood is paced by
+/// what the worker takes.
+pub(crate) fn flood_batch(left: u64, waiting: usize) -> u64 {
+    if waiting >= crate::record::journal::RING / 2 {
+        0
+    } else {
+        left.min(FLOOD_BATCH)
+    }
+}
+
+/// One flood record, or the last one, `done`, once all are made.
+pub(crate) fn flood_record(machine: MachineState, done: bool) -> Record {
+    Record {
+        step: Some(FLOOD),
+        result: Some(if done { "done" } else { "flooding" }),
+        ..Record::new(machine)
+    }
+}
+
+/// The step of the usage records.
+pub(crate) const USAGE: &str = "fault hook: init usage";
+/// The most output files' names the usage records name; the rest are
+/// counted in one record with no service.
+pub(crate) const USAGE_NAMES_MAX: usize = 64;
+
+/// What the previous boots left in `$DATA/init`, as one usage: the bytes
+/// and the number of files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Usage {
+    pub(crate) bytes: u64,
+    pub(crate) files: u64,
+}
+
+impl Usage {
+    fn add(&mut self, size: u64) {
+        self.bytes = self.bytes.saturating_add(size);
+        self.files = self.files.saturating_add(1);
+    }
+}
+
+/// The records files' usage among the regular files in `$DATA/init`.
+pub(crate) fn records_usage(files: &[(String, u64)]) -> Usage {
+    use crate::record::journal::{FILE, OLDER};
+    let mut usage = Usage::default();
+    for (name, size) in files {
+        if name == FILE || name == OLDER {
+            usage.add(*size);
+        }
+    }
+    usage
+}
+
+/// Each output's usage among the regular files in `$DATA/init/output`, by
+/// name, `<name>.1` counted with `<name>`, sorted. Past
+/// [`USAGE_NAMES_MAX`] names the rest are summed under `None`.
+pub(crate) fn output_usage(files: &[(String, u64)]) -> Vec<(Option<String>, Usage)> {
+    let mut by_name: std::collections::BTreeMap<&str, Usage> = std::collections::BTreeMap::new();
+    for (name, size) in files {
+        let base = name.strip_suffix(".1").unwrap_or(name);
+        by_name.entry(base).or_default().add(*size);
+    }
+    let mut out: Vec<(Option<String>, Usage)> = Vec::new();
+    let mut rest = Usage::default();
+    for (i, (name, usage)) in by_name.into_iter().enumerate() {
+        if i < USAGE_NAMES_MAX {
+            out.push((Some(name.to_owned()), usage));
+        } else {
+            rest.bytes = rest.bytes.saturating_add(usage.bytes);
+            rest.files = rest.files.saturating_add(usage.files);
+        }
+    }
+    if rest.files > 0 {
+        out.push((None, rest));
+    }
+    out
+}
+
+/// One usage record: `action` `records` or `output`, the output's name as
+/// `service`.
+pub(crate) fn usage_record(
+    action: &'static str,
+    service: Option<&'static str>,
+    usage: &Usage,
+) -> Record {
+    Record {
+        step: Some(USAGE),
+        action: Some(action),
+        service,
+        bytes: Some(usage.bytes),
+        files: Some(usage.files),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+/// Every usage record for what was read of `$DATA/init` and its output
+/// directory, records first. Names are leaked: the test init makes these
+/// once a boot, for at most [`USAGE_NAMES_MAX`] names.
+pub(crate) fn usage_records(init: &[(String, u64)], output: &[(String, u64)]) -> Vec<Record> {
+    let mut records = vec![usage_record("records", None, &records_usage(init))];
+    for (name, usage) in output_usage(output) {
+        let name: Option<&'static str> = name.map(|n| &*Box::leak(n.into_boxed_str()));
+        records.push(usage_record("output", name, &usage));
+    }
+    records
+}
+
+/// The record of a usage that could not be read: its errno.
+pub(crate) fn usage_error(errno: i32) -> Record {
+    Record {
+        step: Some(USAGE),
+        result: Some("error"),
+        error: Some(errno),
         ..Record::new(MachineState::Booting)
     }
 }

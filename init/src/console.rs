@@ -263,8 +263,15 @@ pub(crate) fn fill_stdio() -> bool {
 /// Puts a panic's message on the console. The build sets `panic = "abort"`:
 /// PID 1 has no caller to unwind to and must not exit (I1), and a panic is a
 /// bug, not an error the init can handle. So the hook reports, the process
-/// aborts, the kernel panics on the death of init, and `panic=10` on the
+/// ends, the kernel panics on the death of init, and `panic=10` on the
 /// command line reboots the machine.
+///
+/// PID 1 ends itself with `_exit(134)`, the status an abort would give.
+/// An abort cannot end it: the kernel drops a signal with no handler sent
+/// to init, `SIGABRT` from itself included, so glibc's `abort` falls
+/// through to its last resort, `hlt`, and init dies of a general
+/// protection fault in libc, which reads on the console as a second bug.
+/// Any other process, a probe or a launcher, aborts as before.
 pub(crate) fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         // Fixed buffers: the hook must not depend on the heap.
@@ -274,5 +281,13 @@ pub(crate) fn install_panic_hook() {
         if let Some(fd) = PANIC_CONSOLE.get() {
             let _ = write(fd, line.as_bytes());
         }
+        if rustix::process::getpid().is_init() {
+            crate::sys::exit_now(PANIC_EXIT);
+        }
     }));
 }
+
+/// PID 1's exit status after a panic: 128 + `SIGABRT`, what an abort would
+/// report. The kernel's panic on the death of init shows it as
+/// `exitcode=0x00008600`.
+pub(crate) const PANIC_EXIT: i32 = 128 + 6;

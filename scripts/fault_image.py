@@ -122,6 +122,10 @@ FLOOD_DONE = "fault hook: records flood"
 FIRED = ("panic", "hang")
 FIRE = "fault hook: fire"
 PANIC_MESSAGE = "fault hook: init panic"
+# PID 1 ends a panic with _exit(128 + SIGABRT) (console.rs, PANIC_EXIT);
+# the kernel's panic on the death of init shows the status shifted.
+PANIC_EXIT = 128 + 6
+PANIC_EXITCODE = f"exitcode=0x{PANIC_EXIT << 8:08x}"
 # What each fault's switch record must say.
 SWITCH_WORDS = {"flood": "records-flood", "panic": "init-panic", "hang": "loop-hang"}
 FIRE_WAIT = 30  # seconds for the fire record to follow the ready line
@@ -223,6 +227,8 @@ def fire_errors(log: str, fault: str, why: str, seconds: float | None) -> list[s
             errors.append(f"no panic line from the init with {PANIC_MESSAGE!r}")
         if not kernel:
             errors.append("no kernel panic on the death of init")
+        elif not any(PANIC_EXITCODE in line for line in kernel):
+            errors.append(f"the kernel's panic does not show the init's exit ({PANIC_EXITCODE}): {kernel[0]}")
     else:
         errors += [f"a panic on the console, where only the watchdog should act: {line}" for line in panics + kernel]
     if why != "reset":

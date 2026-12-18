@@ -86,6 +86,10 @@ pub(crate) struct LinuxOs {
     /// The records sync the fire waits for was handed to the worker.
     #[cfg(feature = "test-image")]
     fire_syncing: bool,
+    /// This boot's `previous shutdown` record is written, so a sync now
+    /// carries its count.
+    #[cfg(feature = "test-image")]
+    fire_counted: bool,
 }
 
 /// The init's directory on `/run`, opened at the first iteration, which
@@ -234,6 +238,8 @@ impl LinuxOs {
             fire: None,
             #[cfg(feature = "test-image")]
             fire_syncing: false,
+            #[cfg(feature = "test-image")]
+            fire_counted: false,
         };
         // First of the worker's jobs, so the previous boot's records are
         // read before this boot's are appended.
@@ -268,7 +274,13 @@ impl LinuxOs {
     /// other error fires at once, with the errno on its record.
     #[cfg(feature = "test-image")]
     fn arm_fire(&mut self) {
-        if self.fire.is_none() || self.fire_syncing || self.machine != MachineState::Up {
+        // Not before this boot's count is out: the sync must carry the
+        // `previous shutdown` record, or the next boot reads no count.
+        if self.fire.is_none()
+            || self.fire_syncing
+            || self.machine != MachineState::Up
+            || (self.data.is_some() && !self.fire_counted)
+        {
             return;
         }
         match self.sync_records() {
@@ -292,8 +304,10 @@ impl LinuxOs {
             crate::fault::Fire::Panic => panic!("{}", crate::fault::PANIC_MESSAGE),
             // Nothing returns to the loop, so nothing pets the watchdog,
             // reaps or reads again. The worker thread is idle.
+            // `nanosleep` itself: std's sleep goes through glibc's
+            // `clock_nanosleep`, which PID 1's own filter refuses.
             crate::fault::Fire::Hang => loop {
-                std::thread::sleep(Duration::from_secs(3600));
+                let _ = rustix::thread::nanosleep(&clock::to_timespec(Duration::from_secs(3600)));
             },
         }
     }
@@ -921,6 +935,10 @@ impl Os for LinuxOs {
                                 ..Record::new(self.machine)
                             });
                             events.extend(ledger.map(Event::Ledger));
+                            #[cfg(feature = "test-image")]
+                            {
+                                self.fire_counted = true;
+                            }
                         }
                         Done::RecordsSynced(synced) => {
                             #[cfg(feature = "test-image")]

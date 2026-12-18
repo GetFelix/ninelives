@@ -56,7 +56,7 @@ def fired(action: str, result: str = "ok") -> str:
 
 INIT_PANIC = ('ninelives-init {"v":1,"mono_ms":9000,"panic":"panicked at src/host.rs:290:42:\\n'
               + fi.PANIC_MESSAGE + '"}')
-KERNEL_PANIC = "[    9.1] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000006"
+KERNEL_PANIC = "[    9.1] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00008600"
 PANIC_FIRST = [*boot(previous("none", 1), "init-panic"), fired("panic"), INIT_PANIC, KERNEL_PANIC, "exit"]
 HANG_FIRST = [*boot(previous("none", 1), "loop-hang"), fired("hang"), "[   70.0] softdog: Initiating system reboot",
               "exit"]
@@ -229,6 +229,12 @@ class Verdicts(unittest.TestCase):
         self.assertTrue(any("no panic line from the init" in e for e in errors), errors)
         errors = fi.first_boot_errors(log.replace(KERNEL_PANIC, ""), "panic", "reset", seconds=11.0)
         self.assertTrue(any("no kernel panic" in e for e in errors), errors)
+        # An abort cannot end PID 1: it dies of a general protection fault.
+        aborted = log.replace(KERNEL_PANIC, "traps: init[1] general protection fault ip:7dc4b2c9c507 in libc.so.6\n"
+                              + KERNEL_PANIC.replace("0x00008600", "0x0000000b"))
+        errors = fi.first_boot_errors(aborted, "panic", "reset", seconds=11.0)
+        self.assertTrue(any("general protection fault" in e for e in errors), errors)
+        self.assertTrue(any("does not show the init's exit" in e for e in errors), errors)
         errors = fi.first_boot_errors(log.replace(fired("panic"), fired("panic", "error")), "panic", "reset", seconds=11.0)
         self.assertTrue(any("records synced" in e for e in errors), errors)
         errors = fi.first_boot_errors(log, "panic", "no reset")
@@ -256,6 +262,9 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(fi.SWITCHES[fault].split(b"\n")[0], word.encode())
         self.assertIn(f'"{fi.FIRE}"', init)
         self.assertIn(f'"{fi.PANIC_MESSAGE}"', init)
+        console = (SCRIPTS.parent / "init" / "src" / "console.rs").read_text()
+        self.assertIn("PANIC_EXIT: i32 = 128 + 6;", console)
+        self.assertEqual(fi.PANIC_EXIT, 128 + 6)
 
     def test_the_watchdog_bound_is_the_images(self):
         import image_common as ic

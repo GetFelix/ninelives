@@ -145,7 +145,8 @@ pub(crate) fn calls() -> Vec<(libc::c_long, Check)> {
             },
         ),
         (libc::SYS_exit, Any),
-        // An abort, which ends in a kernel panic.
+        // The panic hook's `getpid` and `exit_group`, and an abort (an
+        // allocation failure), which ends in a kernel panic.
         (libc::SYS_getpid, Any),
         (libc::SYS_gettid, Any),
         (

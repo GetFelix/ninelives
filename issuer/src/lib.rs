@@ -9,11 +9,12 @@
 //!
 //! [`cert`] signs the certificates, one fixed profile, and reads each back
 //! and checks it before it leaves (I5). [`join`] answers a joining
-//! machine's Join and Proof over the registry, without the network, and
-//! [`renew`] a service's Renew. [`serve`] is the port: TLS, checks 1 to 3,
+//! machine's Join and Proof over the registry, without the network,
+//! [`renew`] a service's Renew, and [`assertion`] its Assert. [`serve`] is the port: TLS, checks 1 to 3,
 //! the rate and time limits, and one request per connection.
 #![deny(unsafe_code)]
 
+pub mod assertion;
 pub mod cert;
 mod der;
 pub mod entry;

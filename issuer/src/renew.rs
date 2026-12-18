@@ -105,12 +105,12 @@ pub struct Renewals<'a, D: Disk> {
 }
 
 /// The client certificate, checked against the registry.
-struct Client {
-    node: String,
-    kind: Kind,
-    serial: Id,
+pub(crate) struct Client {
+    pub(crate) node: String,
+    pub(crate) kind: Kind,
+    pub(crate) serial: Id,
     /// The serial that replaced it, if it is superseded.
-    superseded_by: Option<Id>,
+    pub(crate) superseded_by: Option<Id>,
 }
 
 /// One certificate to sign.
@@ -220,47 +220,8 @@ impl<D: Disk> Renewals<'_, D> {
         }
     }
 
-    /// Checks the client certificate against the registry (issuer.md,
-    /// "Which certificates are current"). A superseded one passes here;
-    /// only a re-delivery takes it.
     fn client(&mut self, der: &[u8], p: &Presented, req: &Request) -> Result<Client, Fail> {
-        let (status, refused, incarnation) = {
-            let state = self.registry.state();
-            let (owner, status) = state.serial(&p.serial).ok_or(Why::Certificate)?;
-            if owner != p.node
-                || state.key(&key_hash(&p.spki)) != Some(Owner::Cert(p.serial))
-                || !self.cas.for_kind(kind_of(status)).signed(der)
-            {
-                return Err(Why::Certificate.into());
-            }
-            let node = state.node(owner).ok_or(Why::Certificate)?;
-            (
-                status,
-                state.refused(&p.serial) || node.revoked,
-                node.incarnation,
-            )
-        };
-        if refused {
-            self.alert(AlertKind::SerialRefused, p.serial.to_vec(), req.now)?;
-            return Err(Why::Refused.into());
-        }
-        if incarnation != p.incarnation {
-            return Err(Why::NotCurrent.into());
-        }
-        if p.not_after.saturating_mul(1000) <= req.now {
-            return Err(Why::Expired.into());
-        }
-        let superseded_by = match status {
-            Serial::Current { .. } => None,
-            Serial::Superseded { by, .. } => Some(by),
-            Serial::Retired { .. } => return Err(Why::NotCurrent.into()),
-        };
-        Ok(Client {
-            node: p.node.clone(),
-            kind: kind_of(status),
-            serial: p.serial,
-            superseded_by,
-        })
+        check_client(self.registry, self.cas, der, p, req.now)
     }
 
     /// A renewal of current serials: each must be the node's current one for
@@ -473,17 +434,76 @@ impl<D: Disk> Renewals<'_, D> {
         })
     }
 
-    /// Writes an alert. One that cannot be written is not a reason to
-    /// answer differently, so only a poisoned registry stops anything.
     fn alert(&mut self, kind: AlertKind, subject: Vec<u8>, now: u64) -> Result<(), Fail> {
-        match self.registry.commit(&Entry::Alert {
-            kind,
-            subject,
-            time: now,
-        }) {
-            Err(CommitError::Poisoned) => Err(Fail::Stop(Stop::Registry)),
-            _ => Ok(()),
+        alert(self.registry, kind, subject, now)
+    }
+}
+
+/// Checks a presented client certificate against the registry (issuer.md,
+/// "Which certificates are current"). A superseded one passes here, with
+/// the serial that replaced it; a refused serial or a revoked node's
+/// certificate is alerted and refused.
+pub(crate) fn check_client<D: Disk>(
+    registry: &mut Registry<D>,
+    cas: &Cas,
+    der: &[u8],
+    p: &Presented,
+    now: u64,
+) -> Result<Client, Fail> {
+    let (status, refused, incarnation) = {
+        let state = registry.state();
+        let (owner, status) = state.serial(&p.serial).ok_or(Why::Certificate)?;
+        if owner != p.node
+            || state.key(&key_hash(&p.spki)) != Some(Owner::Cert(p.serial))
+            || !cas.for_kind(kind_of(status)).signed(der)
+        {
+            return Err(Why::Certificate.into());
         }
+        let node = state.node(owner).ok_or(Why::Certificate)?;
+        (
+            status,
+            state.refused(&p.serial) || node.revoked,
+            node.incarnation,
+        )
+    };
+    if refused {
+        alert(registry, AlertKind::SerialRefused, p.serial.to_vec(), now)?;
+        return Err(Why::Refused.into());
+    }
+    if incarnation != p.incarnation {
+        return Err(Why::NotCurrent.into());
+    }
+    if p.not_after.saturating_mul(1000) <= now {
+        return Err(Why::Expired.into());
+    }
+    let superseded_by = match status {
+        Serial::Current { .. } => None,
+        Serial::Superseded { by, .. } => Some(by),
+        Serial::Retired { .. } => return Err(Why::NotCurrent.into()),
+    };
+    Ok(Client {
+        node: p.node.clone(),
+        kind: kind_of(status),
+        serial: p.serial,
+        superseded_by,
+    })
+}
+
+/// Writes an alert. One that cannot be written is not a reason to answer
+/// differently, so only a poisoned registry stops anything.
+pub(crate) fn alert<D: Disk>(
+    registry: &mut Registry<D>,
+    kind: AlertKind,
+    subject: Vec<u8>,
+    now: u64,
+) -> Result<(), Fail> {
+    match registry.commit(&Entry::Alert {
+        kind,
+        subject,
+        time: now,
+    }) {
+        Err(CommitError::Poisoned) => Err(Fail::Stop(Stop::Registry)),
+        _ => Ok(()),
     }
 }
 
@@ -494,7 +514,7 @@ fn sign_failed(e: SignError) -> Fail {
     }
 }
 
-enum Fail {
+pub(crate) enum Fail {
     Why(Why),
     Stop(Stop),
 }
@@ -512,4 +532,4 @@ impl From<Stop> for Fail {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

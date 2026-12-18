@@ -366,9 +366,19 @@ impl LinuxOs {
         let fire = self.fire.unwrap_or(crate::fault::Fire::Hang);
         self.console
             .write(&crate::fault::fire_record(self.machine, fire, synced));
-        self.console.flush();
+        self.console.drain(CONSOLE_DRAIN);
         match fire {
-            crate::fault::Fire::Panic => panic!("{}", crate::fault::PANIC_MESSAGE),
+            crate::fault::Fire::Panic => {
+                // The serial port may still be sending the records from
+                // the tty's own buffer, while the kernel writes its panic
+                // line straight to the port from this CPU: the two splice
+                // a character at a time, and the panic line no longer
+                // reads. `tcdrain` is an ioctl, which PID 1's own filter
+                // refuses, so wait out the most that buffer holds instead:
+                // a page at 115200 baud is under half a second.
+                let _ = rustix::thread::nanosleep(&clock::to_timespec(CONSOLE_DRAIN));
+                panic!("{}", crate::fault::PANIC_MESSAGE)
+            }
             // Nothing returns to the loop, so nothing pets the watchdog,
             // reaps or reads again. The worker thread is idle.
             // `nanosleep` itself: std's sleep goes through glibc's
@@ -675,15 +685,23 @@ impl Worker {
                 for job in rx {
                     let result = match job {
                         Job::Sync { boot, skip } => {
+                            // `skip`, the test image's fault, leaves out
+                            // steps 4 and 5 below, as if neither ran. The
+                            // records file alone is still made durable,
+                            // as before a fire, so the next boot reads how
+                            // this shutdown went and its count goes on:
+                            // only what the services wrote is left to
+                            // write-back, which the shutdown never waits for.
+                            if skip && let Some(f) = records.as_ref() {
+                                let _ = f.sync_durable(journal::FILE);
+                            }
                             // Final step 3: close every fd on `$DATA` but
                             // the one from boot step 4; the records file
                             // is opened again for the line below.
                             files = None;
                             records = None;
                             // Step 4: `syncfs` reports a write-back error
-                            // on `$DATA`, which `sync()` does not. `skip`,
-                            // the test image's fault, leaves out steps 4
-                            // and 5, as if neither ran.
+                            // on `$DATA`, which `sync()` does not.
                             let syncfs = if skip {
                                 None
                             } else {

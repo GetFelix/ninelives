@@ -93,7 +93,9 @@
 //! `wrong` with the `bytes` read, or `error` with the errno). The switch
 //! word [`SKIP_SYNC`] makes the shutdown's final step 4 skip its `syncfs`
 //! and `sync`, and the `synced` line that only a good `syncfs` earns, with
-//! one record ([`SKIP_SYNC_STEP`]) when it does: the fault test requires
+//! one record ([`SKIP_SYNC_STEP`]) when it does. The records file alone
+//! keeps its own `fsync`, so the next boot still reads `forced` with the
+//! count going on. The fault test requires
 //! the next boot to find the block after an ordered shutdown, and not to
 //! find it after one with the sync skipped.
 //!
@@ -877,9 +879,11 @@ pub(crate) const PANIC_MESSAGE: &str = "fault hook: init panic";
 /// are synced: the panic row and the watchdog row of the test plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fire {
-    /// `panic!`: the hook puts the message on the console, PID 1 exits
-    /// with `console::PANIC_EXIT`, the kernel panics on the death of init
-    /// and reboots.
+    /// `panic!`, once the console has had time to send what it holds, so
+    /// the kernel's panic line is not spliced into the records: the hook
+    /// puts the message on the console, PID 1 exits with
+    /// `console::PANIC_EXIT`, the kernel panics on the death of init and
+    /// reboots.
     Panic,
     /// The loop stops for good, so nothing pets the watchdog again, and
     /// the watchdog resets the machine.

@@ -18,7 +18,10 @@ use ninelives_join::state::Role;
 use ninelives_join::wire::Kind;
 use sha2::{Digest, Sha256};
 
-use crate::entry::{Entry, Hash, HeldKey, Id, Joined, Renewed, Source, Start, TokenMade};
+use crate::entry::{
+    Entry, Hash, HeldKey, Id, Joined, OperatorChange, Renewed, Source, Start, TokenMade,
+};
+use crate::operators::{self, List};
 use crate::service::Service;
 
 /// A token, as made and as used since.
@@ -128,6 +131,34 @@ pub enum Owner {
     Cert(Id),
 }
 
+/// Who may send Admin: the current root-signed list, less the operators
+/// removed since it was accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operators {
+    /// The current list.
+    pub list: List,
+    /// Names removed from it.
+    pub removed: BTreeSet<String>,
+}
+
+impl Operators {
+    /// The name of the operator whose key hashes to `key`, if it is on the
+    /// list and not removed. The list's expiry is the caller's to check.
+    #[must_use]
+    pub fn name(&self, key: &Hash) -> Option<&str> {
+        self.list
+            .by_key(key)
+            .map(|o| o.name.as_str())
+            .filter(|n| !self.removed.contains(*n))
+    }
+
+    /// Whether the list has run out at `now`.
+    #[must_use]
+    pub fn expired(&self, now: u64) -> bool {
+        now >= self.list.contents.expiry
+    }
+}
+
 /// Why an entry does not follow from the ones before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -163,6 +194,13 @@ pub enum Refusal {
     /// A Raft token for a node that is not an active core node, or for an
     /// incarnation it no longer has.
     NotCore,
+    /// An operator list that does not read or verify, is not this
+    /// cluster's, is not newer than the current one, or has run out or
+    /// runs longer than 13 months from the entry's time.
+    OperatorList,
+    /// A removal with no current list, of a name not on it or already
+    /// removed, or of the sender's own name.
+    Operator,
 }
 
 impl fmt::Display for Refusal {
@@ -183,6 +221,8 @@ impl fmt::Display for Refusal {
             Self::Serial => "serial seen before or not current",
             Self::Key => "public key seen before",
             Self::NotCore => "not an active core node at that incarnation",
+            Self::OperatorList => "operator list not valid, not this cluster's or not newer",
+            Self::Operator => "no such operator to remove, or the sender's own name",
         };
         f.write_str(s)
     }
@@ -200,6 +240,7 @@ pub struct State {
     serials: BTreeMap<Id, (String, Serial)>,
     refused: BTreeSet<Id>,
     keys: BTreeMap<Hash, Owner>,
+    operators: Option<Operators>,
 }
 
 /// SHA-256 of a SubjectPublicKeyInfo: how the registry names a key.
@@ -255,6 +296,12 @@ impl State {
     #[must_use]
     pub fn refused(&self, serial: &Id) -> bool {
         self.refused.contains(serial)
+    }
+
+    /// The operator list and its removals, once a list is accepted.
+    #[must_use]
+    pub fn operators(&self) -> Option<&Operators> {
+        self.operators.as_ref()
     }
 
     /// Who a key belongs to, by its hash.
@@ -345,7 +392,50 @@ impl State {
                 }
                 n.raft_token = Some(ciphertext.clone());
             }
+            Entry::Operators {
+                change,
+                operator,
+                time,
+            } => self.change_operators(change, operator, *time)?,
             Entry::Alert { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn change_operators(
+        &mut self,
+        change: &OperatorChange,
+        sender: &str,
+        time: u64,
+    ) -> Result<(), Refusal> {
+        match change {
+            OperatorChange::List(bytes) => {
+                let start = self.start.as_ref().ok_or(Refusal::Start)?;
+                let list = List::read(bytes).map_err(|_| Refusal::OperatorList)?;
+                list.check(start).map_err(|_| Refusal::OperatorList)?;
+                let c = &list.contents;
+                let newer = self
+                    .operators
+                    .as_ref()
+                    .is_none_or(|o| c.sequence > o.list.contents.sequence);
+                let longest = time.saturating_add(operators::MAX_LIFETIME);
+                if !newer || c.expiry <= time || c.expiry > longest {
+                    return Err(Refusal::OperatorList);
+                }
+                self.operators = Some(Operators {
+                    list,
+                    removed: BTreeSet::new(),
+                });
+            }
+            OperatorChange::Removed(name) => {
+                let o = self.operators.as_mut().ok_or(Refusal::Operator)?;
+                if name == sender
+                    || o.list.by_name(name).is_none()
+                    || !o.removed.insert(name.clone())
+                {
+                    return Err(Refusal::Operator);
+                }
+            }
         }
         Ok(())
     }

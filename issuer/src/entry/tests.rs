@@ -59,6 +59,16 @@ fn every_entry() -> Vec<Entry> {
             operator: "ana".into(),
             time: NOW,
         },
+        Entry::Operators {
+            change: OperatorChange::List(vec![3; 300]),
+            operator: "ceremony".into(),
+            time: NOW,
+        },
+        Entry::Operators {
+            change: OperatorChange::Removed("bo".into()),
+            operator: "ana".into(),
+            time: NOW,
+        },
         Entry::Alert {
             kind: AlertKind::RegistryTorn,
             subject: testutil::alert_subject().to_vec(),
@@ -155,7 +165,7 @@ fn fields_are_held_to_their_types_rules() {
 
 #[test]
 fn types_this_version_does_not_read_are_refused() {
-    for ty in [0u8, 12, 13, 14, 15, 17, 255] {
+    for ty in [0u8, 13, 14, 15, 17, 255] {
         assert_eq!(
             Entry::decode(&body(&[(1, &[ty])])),
             Err(EntryError::Type),
@@ -347,4 +357,35 @@ fn a_raft_token_is_one_to_the_wire_s_most_bytes() {
         (6, &NOW.to_be_bytes()),
     ]);
     assert_eq!(Entry::decode(&short), Err(EntryError::Field(3)));
+}
+
+#[test]
+fn an_operators_entry_is_a_list_or_a_removal() {
+    let list = |len: usize| Entry::Operators {
+        change: OperatorChange::List(vec![1; len]),
+        operator: "ana".into(),
+        time: NOW,
+    };
+    for len in [1, MAX_OPERATOR_LIST] {
+        let entry = list(len);
+        assert_eq!(Entry::decode(&entry.encode().unwrap()).unwrap(), entry);
+    }
+    for len in [0, MAX_OPERATOR_LIST + 1] {
+        assert_eq!(list(len).encode(), Err(EntryError::Field(2)), "{len}");
+    }
+    let removed = |name: &str| Entry::Operators {
+        change: OperatorChange::Removed(name.into()),
+        operator: "ana".into(),
+        time: NOW,
+    };
+    assert_eq!(removed("Bo").encode(), Err(EntryError::Field(3)));
+    assert_eq!(removed("").encode(), Err(EntryError::Field(3)));
+    let t = NOW.to_be_bytes();
+    // Both a list and a name, or neither.
+    let both = body(&[(1, &[12]), (2, &[1]), (3, b"bo"), (4, b"ana"), (5, &t)]);
+    assert_eq!(Entry::decode(&both), Err(EntryError::Field(2)));
+    let neither = body(&[(1, &[12]), (4, b"ana"), (5, &t)]);
+    assert_eq!(Entry::decode(&neither), Err(EntryError::Field(2)));
+    let past = body(&[(1, &[12]), (3, b"bo"), (4, b"ana"), (5, &t), (6, &[0])]);
+    assert_eq!(Entry::decode(&past), Err(EntryError::Field(6)));
 }

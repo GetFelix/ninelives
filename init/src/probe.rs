@@ -28,6 +28,7 @@ mod fill;
 mod flood;
 mod limits;
 mod links;
+mod net;
 mod nosys;
 mod process;
 mod secret;
@@ -90,6 +91,12 @@ pub(crate) enum Probe {
     /// each (K10, [`tc`]). Exits 0 when all hold, otherwise with a bit for
     /// each part that does not ([`SYSCTL_OPENED`] to [`SYSCTL_TC`]).
     Sysctl,
+    /// The test image's network service: bring up the NIC whose MAC is
+    /// under [`net::MAC_PREFIX`] and give it the address its last byte
+    /// names, then wait like a long-running service until stopped. With no
+    /// such NIC it changes nothing and waits too. Exits 1 if rtnetlink
+    /// refuses, so the init restarts it with backoff.
+    Net,
     /// Check I11 from inside a service: its environment is exactly these
     /// names and values, its config's `env`, and it holds no fd but
     /// `/dev/null` on fd 0 and one pipe on fds 1 and 2. Exits 0 when all
@@ -277,7 +284,7 @@ pub(crate) const ZOMBIE_MS: u64 = 100;
 
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
-     init probe sysctl | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
+     init probe sysctl | init probe net | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
      init probe dump | init probe nosys | init probe trace | init probe fill <1-1024> | init probe flood <1-1024>";
 
@@ -308,6 +315,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
                 .map(Probe::Orphans)
         }
         [what] if what == "sysctl" => Some(Probe::Sysctl),
+        [what] if what == "net" => Some(Probe::Net),
         [what] if what == "limits" => Some(Probe::Limits),
         [what] if what == "links" => Some(Probe::Links),
         [what] if what == "secret" => Some(Probe::Secret),
@@ -552,6 +560,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Inspect => inspect::run(),
         Probe::Orphans(count) => orphans::run(count),
         Probe::Sysctl => sysctl::run(),
+        Probe::Net => net::run(),
         Probe::Env(expected) => env::run(&expected),
         Probe::Cgroup(other) => cgroup::run(&other),
         Probe::Limits => limits::run(),

@@ -532,7 +532,7 @@ LAUNCHER_DROPS = [
                                    ("probe-secret", (1913, 1913), 0), ("probe-daemon", (1914, 1914), 0),
                                    ("probe-dump", (1915, 1915), 0), ("probe-nosys", (1916, 1916), 0),
                                    ("probe-trace", (1917, 1917), 0), ("probe-fill", (1918, 1918), 0),
-                                   ("probe-flood", (1919, 1919), 0))
+                                   ("probe-flood", (1919, 1919), 0), ("network", (1930, 1930), 1 << 12))
 ]
 # Each test service's launcher's fds (I20).
 LAUNCHER_FDS = [
@@ -540,7 +540,7 @@ LAUNCHER_FDS = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
-                 "probe-trace", "probe-fill", "probe-flood")
+                 "probe-trace", "probe-fill", "probe-flood", "network")
     for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
 ]
 # The bad starts, each refused by its throwaway launcher.
@@ -890,7 +890,7 @@ class ServicesVerdicts(unittest.TestCase):
 
     def test_a_missing_launcher_fds_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FDS[-1] + "\n", "")
-        self.assertIn("probe-flood's launcher: no launcher fds 'stdout and stderr' record",
+        self.assertIn("network's launcher: no launcher fds 'stdout and stderr' record",
                       bi.verdict(log, "services"))
 
     def test_the_launcher_ids_are_the_test_images(self):
@@ -899,8 +899,8 @@ class ServicesVerdicts(unittest.TestCase):
         ids = {s["name"]: (s["uid"], s["gid"]) for s in config["service"]}
         self.assertEqual(ids, bi.TEST_IDS)
         caps = {s["name"]: s["ambient"] for s in config["service"] if s.get("ambient")}
-        self.assertEqual(caps, {"probe-sysctl": ["CAP_NET_ADMIN"]})
-        self.assertEqual(bi.TEST_CAPS, {"probe-sysctl": bi.CAP_NET_ADMIN})
+        self.assertEqual(caps, {"probe-sysctl": ["CAP_NET_ADMIN"], "network": ["CAP_NET_ADMIN"]})
+        self.assertEqual(bi.TEST_CAPS, {"probe-sysctl": bi.CAP_NET_ADMIN, "network": bi.CAP_NET_ADMIN})
 
     def test_a_bad_start_the_launcher_took_fails(self):
         allowed = rec("booting", service="probe-crash", step="fault hook: bad start", action="LD_PRELOAD", result="allowed")

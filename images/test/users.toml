@@ -225,3 +225,15 @@ requirement = "test image: the probe-flood service (a service that floods its ou
 [[group]]
 name = "probe-flood"
 gid = 1919
+
+[[user]]
+name = "network"
+uid = 1930
+gid = 1930
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the network service's stand-in, a static address per NIC for multi-machine tests (#265)"
+
+[[group]]
+name = "network"
+gid = 1930

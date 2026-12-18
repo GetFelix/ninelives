@@ -489,6 +489,9 @@ DUMP_BITS = [(8, "it was not dumpable, so its crash showed nothing"),
              (16, "its crash left a file beside its note"),
              (32, "it could not read its boot id, dumpable flag or working directory"),
              (64, "it could not write its note")]
+# The network service's stand-in (images/test/init.toml): long-running, with
+# no NIC under its MAC prefix in a single-machine boot it changes nothing.
+NETWORK = "network"
 # How many orphans probe-orphans leaves PID 1 (images/test/init.toml).
 ORPHAN_COUNT = 1000
 # The probes that check and exit, and a bit of their exit code for each part
@@ -632,12 +635,13 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             CGROUP: (1909, 1909), LIMITS: (1910, 1910), ESCALATE: (1911, 1911),
             LINKS: (1912, 1912), SECRET: (1913, 1913),
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
-            TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919)}
+            TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919),
+            NETWORK: (1930, 1930)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).
 CAP_NET_ADMIN = 1 << 12
-TEST_CAPS = {SYSCTL: CAP_NET_ADMIN}
+TEST_CAPS = {SYSCTL: CAP_NET_ADMIN, NETWORK: CAP_NET_ADMIN}
 
 
 def launcher_drop_expected(uid: int, gid: int, caps: int = 0) -> dict:

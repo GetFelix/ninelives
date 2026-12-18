@@ -11,7 +11,7 @@ use ninelives_join::state::Role;
 use ring::rand::SystemRandom;
 
 use super::*;
-use crate::cert::tests::TestCa;
+use crate::cert::tests::{TestCa, World};
 use crate::operators::tests::Root;
 use crate::state::held_fingerprint;
 use crate::testutil::{DAY, NOW, held, id, joined, token_made};
@@ -76,6 +76,8 @@ const ADDRESSES: [&str; 2] = ["192.0.2.1:7443", "[2001:db8::1]:7443"];
 struct Lab {
     root: Root,
     maker: Maker,
+    rng: SystemRandom,
+    cas: Cas,
     registry: Registry<Disk>,
     disk: Disk,
     ana: Operator,
@@ -98,6 +100,8 @@ impl Lab {
         let mut lab = Self {
             root,
             maker: Maker::new(addresses).unwrap(),
+            rng: SystemRandom::new(),
+            cas: World::new().cas,
             registry,
             disk,
             ana,
@@ -136,8 +140,17 @@ impl Lab {
             .unwrap()
             .cert
             .clone();
-        let rng = SystemRandom::new();
-        admin(&mut self.registry, &self.maker, &rng, &cert, command, now).unwrap()
+        self.admin(&cert, command, now).unwrap()
+    }
+
+    /// Admin from any certificate.
+    fn admin(&mut self, cert: &[u8], command: &Command, now: u64) -> Result<(Message, Note), Stop> {
+        let tools = Tools {
+            maker: &self.maker,
+            rng: &self.rng,
+            cas: &self.cas,
+        };
+        admin(&mut self.registry, tools, cert, command, now)
     }
 
     fn commit(&mut self, entry: &Entry) {
@@ -227,29 +240,14 @@ fn an_unlisted_certificate_is_refused_before_its_command() {
     let mut lab = Lab::new();
     let stranger = Operator::new("dee");
     let list = lab.list(2, NOW + DAY, &[&stranger]);
-    let rng = SystemRandom::new();
-    let (message, note) = admin(
-        &mut lab.registry,
-        &lab.maker,
-        &rng,
-        &stranger.cert,
-        &Command::Operators { list },
-        NOW,
-    )
-    .unwrap();
+    let (message, note) = lab
+        .admin(&stranger.cert, &Command::Operators { list }, NOW)
+        .unwrap();
     let message = message.encode().unwrap().to_vec();
     assert_eq!(message, refused(Refusal::TokenRefused));
     assert_eq!(note, Note::Refused(Why::Operator));
     // A certificate that does not read is no operator either.
-    let (message, _) = admin(
-        &mut lab.registry,
-        &lab.maker,
-        &rng,
-        b"junk",
-        &remove("bo"),
-        NOW,
-    )
-    .unwrap();
+    let (message, _) = lab.admin(b"junk", &remove("bo"), NOW).unwrap();
     let message = message.encode().unwrap().to_vec();
     assert_eq!(message, refused(Refusal::TokenRefused));
     assert_eq!(lab.sequence(), 1);
@@ -261,9 +259,13 @@ fn no_list_means_no_operators() {
     let mut registry = Registry::create(Disk::default(), root.start()).unwrap();
     let ana = Operator::new("ana");
     let maker = Maker::new(vec!["192.0.2.1:7443".parse().unwrap()]).unwrap();
-    let rng = SystemRandom::new();
-    let (message, note) =
-        admin(&mut registry, &maker, &rng, &ana.cert, &remove("bo"), NOW).unwrap();
+    let (rng, cas) = (SystemRandom::new(), World::new().cas);
+    let tools = Tools {
+        maker: &maker,
+        rng: &rng,
+        cas: &cas,
+    };
+    let (message, note) = admin(&mut registry, tools, &ana.cert, &remove("bo"), NOW).unwrap();
     let message = message.encode().unwrap().to_vec();
     assert_eq!(message, refused(Refusal::TokenRefused));
     assert_eq!(note, Note::Refused(Why::Operator));
@@ -476,6 +478,7 @@ fn made(message: Message) -> Box<JoinConfig> {
     let Message::AdminAnswer(Answer {
         outcome: Outcome::Done,
         config: Some(config),
+        page: None,
     }) = message
     else {
         panic!("not a config");
@@ -611,14 +614,174 @@ fn a_disk_that_fails_answers_retry_and_one_that_cannot_recover_stops() {
     assert!(lab.listed(&lab.bo));
     lab.disk.poison.set(true);
     assert!(matches!(
-        admin(
-            &mut lab.registry,
-            &lab.maker,
-            &SystemRandom::new(),
-            &lab.ana.cert,
-            &remove("bo"),
-            NOW
-        ),
+        lab.admin(&lab.ana.cert.clone(), &remove("bo"), NOW),
         Err(Stop::Registry)
     ));
+}
+
+fn list(table: Table, after: Option<&[u8]>) -> Command {
+    Command::List {
+        table,
+        after: after.map(<[u8]>::to_vec),
+    }
+}
+
+/// The page a List answered.
+fn page(message: Message) -> Page {
+    match message {
+        Message::AdminAnswer(Answer {
+            outcome: Outcome::Done,
+            config: None,
+            page: Some(page),
+        }) => page,
+        other => panic!("not a page: {other:?}"),
+    }
+}
+
+#[test]
+fn list_shows_each_token_where_it_stands() {
+    let mut lab = Lab::new();
+    lab.commit(&token_made(1, Role::Worker, "node-1"));
+    lab.commit(&joined(1, Role::Worker, "node-1", 10, 20));
+    lab.commit(&token_made(2, Role::Core, "core-1"));
+    lab.commit(&held(2, Role::Core, 30));
+    lab.commit(&token_made(3, Role::Storage, "node-3"));
+    lab.commit(&Entry::TokenRevoked {
+        token: id(3),
+        operator: "bo".into(),
+        time: NOW,
+    });
+    lab.commit(&token_made(4, Role::Worker, "node-4"));
+    let (message, note) = lab.run("cy", &list(Table::Tokens, None), NOW);
+    assert_eq!(
+        note,
+        Note::Answered {
+            command: 7,
+            operator: "cy".into(),
+            outcome: Outcome::Done,
+        }
+    );
+    let page = page(message);
+    let states: Vec<_> = page
+        .rows
+        .iter()
+        .map(|r| match r {
+            Row::Token {
+                token, node, state, ..
+            } => (*token, node.as_str(), *state),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (id(1), "node-1", TokenState::Joined),
+            (id(2), "core-1", TokenState::Held),
+            (id(3), "node-3", TokenState::Revoked),
+            (id(4), "node-4", TokenState::Open),
+        ]
+    );
+    assert_eq!(page.next, None);
+    let after = lab.run("cy", &list(Table::Tokens, Some(&id(2))), NOW).0;
+    assert_eq!(page_keys(after), [id(3).to_vec(), id(4).to_vec()]);
+}
+
+fn page_keys(message: Message) -> Vec<Vec<u8>> {
+    page(message).rows.iter().map(Row::key).collect()
+}
+
+#[test]
+fn a_long_table_comes_in_pages_of_a_hundred() {
+    let mut lab = Lab::new();
+    for n in 0..150 {
+        lab.commit(&token_made(n, Role::Worker, &format!("node-{n}")));
+    }
+    let first = page(lab.run("ana", &list(Table::Tokens, None), NOW).0);
+    assert_eq!(first.rows.len(), MAX_LIST_ROWS);
+    assert_eq!(first.next, Some(id(99).to_vec()));
+    let second = page(
+        lab.run("ana", &list(Table::Tokens, first.next.as_deref()), NOW)
+            .0,
+    );
+    assert_eq!(second.rows.len(), 50);
+    assert_eq!(second.rows[0].key(), id(100).to_vec());
+    assert_eq!(second.next, None);
+    // A table that fits exactly has no next page.
+    for n in 150..200 {
+        lab.commit(&token_made(n, Role::Worker, &format!("node-{n}")));
+    }
+    let second = page(lab.run("ana", &list(Table::Tokens, Some(&id(99))), NOW).0);
+    assert_eq!((second.rows.len(), second.next), (MAX_LIST_ROWS, None));
+}
+
+#[test]
+fn list_shows_nodes_by_id_with_their_last_certificate_s_end() {
+    let mut lab = Lab::new();
+    for (n, node) in [(1, "node-b"), (2, "node-a"), (3, "node-c")] {
+        lab.commit(&token_made(n, Role::Worker, node));
+        lab.commit(&joined(n, Role::Worker, node, n * 10, n * 10));
+    }
+    lab.commit(&Entry::NodeRevoked {
+        node: "node-c".into(),
+        operator: "ana".into(),
+        time: NOW,
+    });
+    let rows = page(lab.run("ana", &list(Table::Nodes, None), NOW).0).rows;
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|r| match r {
+            Row::Node {
+                node,
+                role,
+                incarnation,
+                not_after,
+                revoked,
+            } => (node.as_str(), *role, *incarnation, *not_after, *revoked),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("node-a", Role::Worker, id(1_000_020), NOW + DAY, false),
+            ("node-b", Role::Worker, id(1_000_010), NOW + DAY, false),
+            ("node-c", Role::Worker, id(1_000_030), NOW + DAY, true),
+        ]
+    );
+    // A cursor need not name a node that exists.
+    let after = lab.run("ana", &list(Table::Nodes, Some(b"node-aa")), NOW).0;
+    assert_eq!(page_keys(after), [b"node-b".to_vec(), b"node-c".to_vec()]);
+}
+
+#[test]
+fn list_shows_the_three_intermediates() {
+    let mut lab = Lab::new();
+    let rows = page(lab.run("ana", &list(Table::Intermediates, None), NOW).0).rows;
+    let cas = [&lab.cas.cluster, &lab.cas.internal, &lab.cas.raft];
+    let expected: Vec<Row> = [Ca::Cluster, Ca::Internal, Ca::Raft]
+        .into_iter()
+        .zip(cas)
+        .map(|(ca, key)| Row::Intermediate {
+            ca,
+            fingerprint: Sha256::digest(key.intermediate()).into(),
+            not_after: key.not_after() * 1000,
+        })
+        .collect();
+    assert_eq!(rows, expected);
+    let after = lab
+        .run("ana", &list(Table::Intermediates, Some(&[2])), NOW)
+        .0;
+    assert_eq!(page_keys(after), [vec![3]]);
+}
+
+#[test]
+fn a_cursor_not_shaped_like_the_table_s_keys_is_refused() {
+    let mut lab = Lab::new();
+    for command in [
+        list(Table::Tokens, Some(&[1; 15])),
+        list(Table::Nodes, Some(&[0xff, 0xfe])),
+        list(Table::Intermediates, Some(&[1, 2])),
+    ] {
+        assert_eq!(lab.send("ana", &command, NOW).0, answered(Outcome::Refused));
+    }
 }

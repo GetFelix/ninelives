@@ -250,6 +250,12 @@ impl CaKey {
         &self.intermediate
     }
 
+    /// The intermediate's `notAfter`, in seconds since the epoch.
+    #[must_use]
+    pub fn not_after(&self) -> u64 {
+        self.not_after
+    }
+
     /// The root's DER.
     #[must_use]
     pub fn root(&self) -> &[u8] {

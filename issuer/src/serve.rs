@@ -420,8 +420,11 @@ fn certified<D: Disk>(
                 let mut registry = shared.registry()?;
                 admin::admin(
                     &mut registry,
-                    &shared.maker,
-                    shared.rng.as_ref(),
+                    admin::Tools {
+                        maker: &shared.maker,
+                        rng: shared.rng.as_ref(),
+                        cas: &shared.cas,
+                    },
                     client,
                     &command,
                     now,

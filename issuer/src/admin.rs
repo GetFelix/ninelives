@@ -1,7 +1,7 @@
 //! Admin on the issuer's side (issuer.md, "Admin"): an operator's command,
 //! on a connection whose client certificate is on the operator list.
 //!
-//! It serves Make token, the commands that keep the list itself
+//! It serves Make token, List, the commands that keep the list itself
 //! (Operators, Remove operator), and the ones that act on the registry
 //! alone: Revoke token, Approve, Revoke node, Refuse serial and Store Raft
 //! token. The wire gains the other commands with their issuer side.
@@ -11,16 +11,20 @@ use std::net::SocketAddr;
 use ninelives_join::config::{self, ConfigError, JoinConfig, Roots, TokenSecret};
 use ninelives_join::der;
 use ninelives_join::state::Role;
-use ninelives_join::wire::admin::{self as wire_admin, Answer, Command, Outcome, TokenConfig};
+use ninelives_join::wire::admin::{
+    self as wire_admin, Answer, Ca, Command, MAX_LIST_ROWS, Outcome, Page, Row, Table, TokenConfig,
+    TokenState,
+};
 use ninelives_join::wire::{Message, Refusal};
 use ring::rand::SecureRandom;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::entry::{self, Entry, OperatorChange, TokenMade};
+use crate::cert::Cas;
+use crate::entry::{self, Entry, Id, OperatorChange, TokenMade};
 use crate::join::{RETRY, Stop};
 use crate::registry::{CommitError, Disk, Registry};
-use crate::state::key_hash;
+use crate::state::{State, Token, key_hash};
 
 /// What happened, for the issuer's log line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +98,18 @@ impl Maker {
     }
 }
 
+/// What the commands use besides the registry: Make token's addresses and
+/// random source, and the CAs List shows.
+#[derive(Clone, Copy)]
+pub struct Tools<'a> {
+    /// Make token's addresses.
+    pub maker: &'a Maker,
+    /// The issuer's random source.
+    pub rng: &'a dyn SecureRandom,
+    /// The issuing CAs.
+    pub cas: &'a Cas,
+}
+
 /// The refusal the wire carries for `why`.
 #[must_use]
 pub fn refusal(why: Why) -> Refusal {
@@ -111,8 +127,7 @@ pub fn refusal(why: Why) -> Refusal {
 /// The registry is poisoned: stop with exit 78.
 pub fn admin<D: Disk>(
     registry: &mut Registry<D>,
-    maker: &Maker,
-    rng: &dyn SecureRandom,
+    tools: Tools<'_>,
     client: &[u8],
     command: &Command,
     now: u64,
@@ -128,8 +143,7 @@ pub fn admin<D: Disk>(
     } else {
         let context = Context {
             operator: &operator,
-            maker,
-            rng,
+            tools,
             now,
         };
         run(registry, &context, command)?
@@ -241,6 +255,17 @@ fn run<D: Disk>(
             lifetime,
             source,
         } => return make_token(registry, cx, *role, node, *lifetime, *source),
+        Command::List { table, after } => {
+            let page = list(state, cx.tools.cas, *table, after.as_deref());
+            return Ok(Some(match page {
+                Some(page) => Answer {
+                    outcome: Outcome::Done,
+                    config: None,
+                    page: Some(page),
+                },
+                None => Answer::bare(Outcome::Refused),
+            }));
+        }
     };
     let outcome = commit(registry, &entry)?;
     Ok(outcome.map(Answer::bare))
@@ -249,8 +274,7 @@ fn run<D: Disk>(
 /// What a command runs with besides the registry.
 struct Context<'a> {
     operator: &'a str,
-    maker: &'a Maker,
-    rng: &'a dyn SecureRandom,
+    tools: Tools<'a>,
     now: u64,
 }
 
@@ -275,7 +299,7 @@ fn make_token<D: Disk>(
     }
     let mut token = [0u8; 16];
     let mut secret = Zeroizing::new([0u8; 32]);
-    if cx.rng.fill(&mut token).is_err() || cx.rng.fill(secret.as_mut_slice()).is_err() {
+    if cx.tools.rng.fill(&mut token).is_err() || cx.tools.rng.fill(secret.as_mut_slice()).is_err() {
         return Ok(None);
     }
     let roots = Roots {
@@ -287,7 +311,7 @@ fn make_token<D: Disk>(
     let made = JoinConfig::new(
         token,
         TokenSecret::new(*secret),
-        cx.maker.addresses.clone(),
+        cx.tools.maker.addresses.clone(),
         start.issuer.clone(),
         roots,
     )
@@ -317,6 +341,7 @@ fn make_token<D: Disk>(
         Outcome::Done => Answer {
             outcome,
             config: Some(config),
+            page: None,
         },
         _ => Answer::bare(outcome),
     }))
@@ -343,3 +368,93 @@ fn commit<D: Disk>(registry: &mut Registry<D>, entry: &Entry) -> Result<Option<O
 
 #[cfg(test)]
 mod tests;
+
+/// List: up to [`MAX_LIST_ROWS`] rows of `table` after `after`, and the
+/// cursor for the next page if more follow. `None` is a cursor that is not
+/// one of the table's keys' shape, which answers `refused`. A cursor need
+/// not be a key that exists, so a row removed between pages loses nothing.
+fn list(state: &State, cas: &Cas, table: Table, after: Option<&[u8]>) -> Option<Page> {
+    // One row past the page says whether another page follows.
+    let take = MAX_LIST_ROWS.saturating_add(1);
+    let mut rows: Vec<Row> = match table {
+        Table::Tokens => {
+            let after: Option<Id> = match after {
+                Some(after) => Some(after.try_into().ok()?),
+                None => None,
+            };
+            state
+                .tokens_after(after.as_ref())
+                .take(take)
+                .map(|(id, t)| Row::Token {
+                    token: *id,
+                    role: t.role,
+                    node: t.node.clone(),
+                    expiry: t.expiry,
+                    state: token_state(t),
+                })
+                .collect()
+        }
+        Table::Nodes => {
+            let after = match after {
+                Some(after) => Some(std::str::from_utf8(after).ok()?),
+                None => None,
+            };
+            state
+                .nodes_after(after)
+                .take(take)
+                .map(|(id, n)| Row::Node {
+                    node: id.to_owned(),
+                    role: n.role,
+                    incarnation: n.incarnation,
+                    not_after: n.certs.values().map(|c| c.not_after).max().unwrap_or(0),
+                    revoked: n.revoked,
+                })
+                .collect()
+        }
+        Table::Intermediates => {
+            let after = match after {
+                Some(&[code]) => code,
+                Some(_) => return None,
+                None => 0,
+            };
+            [
+                (Ca::Cluster, &cas.cluster),
+                (Ca::Internal, &cas.internal),
+                (Ca::Raft, &cas.raft),
+            ]
+            .into_iter()
+            .filter(|(ca, _)| ca.code() > after)
+            .map(|(ca, key)| Row::Intermediate {
+                ca,
+                fingerprint: Sha256::digest(key.intermediate()).into(),
+                not_after: key.not_after().saturating_mul(1000),
+            })
+            .collect()
+        }
+    };
+    let next = if rows.len() > MAX_LIST_ROWS {
+        rows.truncate(MAX_LIST_ROWS);
+        rows.last().map(Row::key)
+    } else {
+        None
+    };
+    Some(Page { rows, next })
+}
+
+/// Where a token stands: the first that holds of revoked, blocked, joined,
+/// approved, held and open.
+fn token_state(token: &Token) -> TokenState {
+    if token.revoked {
+        TokenState::Revoked
+    } else if token.blocked {
+        TokenState::Blocked
+    } else if token.joined {
+        TokenState::Joined
+    } else if token.approved.is_some() {
+        TokenState::Approved
+    } else if token.held.is_some() {
+        TokenState::Held
+    } else {
+        TokenState::Open
+    }
+}

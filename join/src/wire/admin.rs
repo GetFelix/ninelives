@@ -8,10 +8,10 @@
 //! does not define.
 //!
 //! This slice has the commands that write the registry's existing entries,
-//! and the two that keep the operator list: Make token to Store Raft token
-//! (1 to 6), Operators (13) and Remove operator (14). List, Alerts, Export
-//! keys, Activate key, Intermediate and Break glass come with the issuer's
-//! side of them; until then their codes read as unknown.
+//! the two that keep the operator list, and List: Make token to Store Raft
+//! token (1 to 6), List (7), Operators (13) and Remove operator (14).
+//! Alerts, Export keys, Activate key, Intermediate and Break glass come with
+//! the issuer's side of them; until then their codes read as unknown.
 //!
 //! What the arguments mean, such as whether a node id is free or an
 //! operator list verifies, is the issuer's to check. This module checks
@@ -37,6 +37,12 @@ pub const MAX_OPERATOR_LIST: usize = 16 * 1024;
 /// header, its largest body ([`crate::config::MAX_BODY`]) and its 32-byte
 /// digest. The operator tool pads it with zeros to the partition's size.
 pub const MAX_TOKEN_CONFIG: usize = 16 + crate::config::MAX_BODY + 32;
+/// The most rows one List answers. The largest row, a token's with the
+/// longest node id, is 113 bytes on the wire, so a full page is about
+/// 11 KiB.
+pub const MAX_LIST_ROWS: usize = 100;
+/// The longest List cursor: the key of the last row read, at most a node id.
+pub const MAX_CURSOR: usize = super::MAX_NODE_ID;
 
 const MAKE_TOKEN: u8 = 1;
 const REVOKE_TOKEN: u8 = 2;
@@ -44,6 +50,7 @@ const APPROVE: u8 = 3;
 const REVOKE_NODE: u8 = 4;
 const REFUSE_SERIAL: u8 = 5;
 const STORE_RAFT_TOKEN: u8 = 6;
+const LIST: u8 = 7;
 const OPERATORS: u8 = 13;
 const REMOVE_OPERATOR: u8 = 14;
 
@@ -166,6 +173,15 @@ pub enum Command {
         /// The ciphertext Fetch relays.
         ciphertext: Vec<u8>,
     },
+    /// Code 7: a page of one table. Tag 3 the table, 1 byte; tag 4,
+    /// optional, the cursor: the key of the last row read, 1 to
+    /// [`MAX_CURSOR`] bytes. Without it the page starts at the first row.
+    List {
+        /// The table.
+        table: Table,
+        /// Where the last page ended.
+        after: Option<Vec<u8>>,
+    },
     /// Code 13: a new root-signed operator list. Tag 3 the list, 1 to
     /// [`MAX_OPERATOR_LIST`] bytes, read by the issuer.
     Operators {
@@ -191,6 +207,7 @@ impl Command {
             Command::RevokeNode { .. } => REVOKE_NODE,
             Command::RefuseSerial { .. } => REFUSE_SERIAL,
             Command::StoreRaftToken { .. } => STORE_RAFT_TOKEN,
+            Command::List { .. } => LIST,
             Command::Operators { .. } => OPERATORS,
             Command::RemoveOperator { .. } => REMOVE_OPERATOR,
         }
@@ -234,6 +251,11 @@ impl fmt::Debug for Command {
                 .field("node", node)
                 .field("ciphertext_len", &ciphertext.len())
                 .finish(),
+            Command::List { table, after } => f
+                .debug_struct("List")
+                .field("table", table)
+                .field("after", after)
+                .finish(),
             Command::Operators { list } => f
                 .debug_struct("Operators")
                 .field("list_len", &list.len())
@@ -255,6 +277,285 @@ pub enum Outcome {
     Refused,
     /// `3`: not found. What the command names does not exist.
     NotFound,
+}
+
+/// The tables List reads, each in its key's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Table {
+    /// `1`: join tokens, by token id.
+    Tokens,
+    /// `2`: nodes, by node id.
+    Nodes,
+    /// `3`: the issuing CAs' intermediates, cluster, internal then Raft.
+    Intermediates,
+}
+
+impl Table {
+    const ALL: [Table; 3] = [Table::Tokens, Table::Nodes, Table::Intermediates];
+
+    fn code(self) -> u8 {
+        match self {
+            Table::Tokens => 1,
+            Table::Nodes => 2,
+            Table::Intermediates => 3,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Table> {
+        Table::ALL.into_iter().find(|t| t.code() == code)
+    }
+}
+
+/// Where a token stands, as List shows it. A token is in the first state
+/// that holds, in this order: revoked, blocked, joined, approved, held,
+/// open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenState {
+    /// `1`: unused; a Join may still redeem it until it expires.
+    Open,
+    /// `2`: a core redemption waits for an operator's approval.
+    Held,
+    /// `3`: approved; the held redemption may finish.
+    Approved,
+    /// `4`: redeemed.
+    Joined,
+    /// `5`: revoked by an operator.
+    Revoked,
+    /// `6`: a second key set reached the held redemption.
+    Blocked,
+}
+
+impl TokenState {
+    const ALL: [TokenState; 6] = [
+        TokenState::Open,
+        TokenState::Held,
+        TokenState::Approved,
+        TokenState::Joined,
+        TokenState::Revoked,
+        TokenState::Blocked,
+    ];
+
+    fn code(self) -> u8 {
+        match self {
+            TokenState::Open => 1,
+            TokenState::Held => 2,
+            TokenState::Approved => 3,
+            TokenState::Joined => 4,
+            TokenState::Revoked => 5,
+            TokenState::Blocked => 6,
+        }
+    }
+}
+
+/// An issuing CA, as List names its intermediate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ca {
+    /// `1`: the cluster CA.
+    Cluster,
+    /// `2`: the internal CA.
+    Internal,
+    /// `3`: the Raft CA.
+    Raft,
+}
+
+impl Ca {
+    const ALL: [Ca; 3] = [Ca::Cluster, Ca::Internal, Ca::Raft];
+
+    /// The byte List carries, which is also the intermediates table's key.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Ca::Cluster => 1,
+            Ca::Internal => 2,
+            Ca::Raft => 3,
+        }
+    }
+}
+
+/// One row of a List page. Its fields are records inside the row, from
+/// tag 1, in the order given here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// A join token: id, role, node id, expiry in milliseconds, state.
+    Token {
+        /// The token id, the table's key.
+        token: [u8; 16],
+        /// The role it joins as.
+        role: Role,
+        /// The node id it joins as.
+        node: String,
+        /// When it stops being redeemable.
+        expiry: u64,
+        /// Where it stands.
+        state: TokenState,
+    },
+    /// A node: id, role, current incarnation, the latest `notAfter` of its
+    /// current certificates, and whether it was revoked (`1`) or not (`0`).
+    Node {
+        /// The node id, the table's key.
+        node: String,
+        /// Its role.
+        role: Role,
+        /// Its current incarnation.
+        incarnation: [u8; 16],
+        /// When its last current certificate runs out.
+        not_after: u64,
+        /// Revoked by an operator.
+        revoked: bool,
+    },
+    /// An intermediate: its CA, the SHA-256 of its certificate, its
+    /// `notAfter`.
+    Intermediate {
+        /// The CA, the table's key.
+        ca: Ca,
+        /// SHA-256 of the intermediate's DER.
+        fingerprint: [u8; 32],
+        /// When it runs out.
+        not_after: u64,
+    },
+}
+
+impl Row {
+    fn table(&self) -> Table {
+        match self {
+            Row::Token { .. } => Table::Tokens,
+            Row::Node { .. } => Table::Nodes,
+            Row::Intermediate { .. } => Table::Intermediates,
+        }
+    }
+
+    /// The row's key, which is the cursor that continues after it.
+    #[must_use]
+    pub fn key(&self) -> Vec<u8> {
+        match self {
+            Row::Token { token, .. } => token.to_vec(),
+            Row::Node { node, .. } => node.as_bytes().to_vec(),
+            Row::Intermediate { ca, .. } => vec![ca.code()],
+        }
+    }
+
+    fn encode(&self) -> Result<Vec<u8>, MessageError> {
+        let mut out = Vec::new();
+        match self {
+            Row::Token {
+                token,
+                role,
+                node,
+                expiry,
+                state,
+            } => {
+                if !valid_node_id(node) {
+                    return Err(MessageError::BadNodeId);
+                }
+                records::push(&mut out, 1, token)?;
+                records::push(&mut out, 2, &[role_wire(*role)])?;
+                records::push(&mut out, 3, node.as_bytes())?;
+                records::push(&mut out, 4, &expiry.to_be_bytes())?;
+                records::push(&mut out, 5, &[state.code()])?;
+            }
+            Row::Node {
+                node,
+                role,
+                incarnation,
+                not_after,
+                revoked,
+            } => {
+                if !valid_node_id(node) {
+                    return Err(MessageError::BadNodeId);
+                }
+                records::push(&mut out, 1, node.as_bytes())?;
+                records::push(&mut out, 2, &[role_wire(*role)])?;
+                records::push(&mut out, 3, incarnation)?;
+                records::push(&mut out, 4, &not_after.to_be_bytes())?;
+                records::push(&mut out, 5, &[u8::from(*revoked)])?;
+            }
+            Row::Intermediate {
+                ca,
+                fingerprint,
+                not_after,
+            } => {
+                records::push(&mut out, 1, &[ca.code()])?;
+                records::push(&mut out, 2, fingerprint)?;
+                records::push(&mut out, 3, &not_after.to_be_bytes())?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn decode(table: Table, content: &[u8]) -> Result<Row, MessageError> {
+        let bad = |_| MessageError::BadRow;
+        let fields: Vec<&[u8]> = records::split(content, 5, &[])
+            .map_err(|_| MessageError::BadRow)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| (usize::from(r.tag) == i.saturating_add(1)).then_some(r.content))
+            .collect::<Option<_>>()
+            .ok_or(MessageError::BadRow)?;
+        let node = |bytes: &[u8]| -> Result<String, MessageError> {
+            let node = std::str::from_utf8(bytes).map_err(|_| MessageError::BadRow)?;
+            if !valid_node_id(node) {
+                return Err(MessageError::BadRow);
+            }
+            Ok(node.to_owned())
+        };
+        let role = |bytes: &[u8]| -> Result<Role, MessageError> {
+            let [code] = bytes.try_into().map_err(bad)?;
+            role_from_wire(code).map_err(|_| MessageError::BadRow)
+        };
+        let time = |bytes: &[u8]| -> Result<u64, MessageError> {
+            Ok(u64::from_be_bytes(bytes.try_into().map_err(bad)?))
+        };
+        Ok(match (table, fields.as_slice()) {
+            (Table::Tokens, [token, r, n, expiry, state]) => {
+                let [code] = (*state).try_into().map_err(bad)?;
+                Row::Token {
+                    token: (*token).try_into().map_err(bad)?,
+                    role: role(r)?,
+                    node: node(n)?,
+                    expiry: time(expiry)?,
+                    state: TokenState::ALL
+                        .into_iter()
+                        .find(|s| s.code() == code)
+                        .ok_or(MessageError::BadRow)?,
+                }
+            }
+            (Table::Nodes, [n, r, incarnation, not_after, revoked]) => Row::Node {
+                node: node(n)?,
+                role: role(r)?,
+                incarnation: (*incarnation).try_into().map_err(bad)?,
+                not_after: time(not_after)?,
+                revoked: match revoked {
+                    [0] => false,
+                    [1] => true,
+                    _ => return Err(MessageError::BadRow),
+                },
+            },
+            (Table::Intermediates, [ca, fingerprint, not_after]) => {
+                let [code] = (*ca).try_into().map_err(bad)?;
+                Row::Intermediate {
+                    ca: Ca::ALL
+                        .into_iter()
+                        .find(|c| c.code() == code)
+                        .ok_or(MessageError::BadRow)?,
+                    fingerprint: (*fingerprint).try_into().map_err(bad)?,
+                    not_after: time(not_after)?,
+                }
+            }
+            _ => return Err(MessageError::BadRow),
+        })
+    }
+}
+
+/// A List's results: up to [`MAX_LIST_ROWS`] rows of one table in key
+/// order, and the cursor for the next page if there is more. On the wire,
+/// AdminAnswer tag 4 holds the rows, each a record whose tag is the table's
+/// code, and tag 5 the cursor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    /// The rows.
+    pub rows: Vec<Row>,
+    /// The last row's key, when more rows follow it.
+    pub next: Option<Vec<u8>>,
 }
 
 /// A Make token's join config: the config partition's header, body and
@@ -297,6 +598,8 @@ pub struct Answer {
     /// Tag 3, only with [`Outcome::Done`] and only for Make token: the
     /// new token's join config.
     pub config: Option<TokenConfig>,
+    /// Tags 4 and 5, only with [`Outcome::Done`] and only for List.
+    pub page: Option<Page>,
 }
 
 impl Answer {
@@ -306,6 +609,7 @@ impl Answer {
         Answer {
             outcome,
             config: None,
+            page: None,
         }
     }
 }
@@ -316,7 +620,7 @@ fn argument_tags(code: u8) -> Option<&'static [u16]> {
     Some(match code {
         MAKE_TOKEN => &[3, 4, 5, 6],
         REVOKE_TOKEN | REVOKE_NODE | REFUSE_SERIAL | OPERATORS | REMOVE_OPERATOR => &[3],
-        APPROVE | STORE_RAFT_TOKEN => &[3, 4],
+        APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
         _ => return None,
     })
 }
@@ -379,6 +683,16 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             records::push(body, 3, node.as_bytes())?;
             records::push(body, 4, ciphertext)?;
         }
+        Command::List { table, after } => {
+            records::push(body, 2, &[LIST])?;
+            records::push(body, 3, &[table.code()])?;
+            if let Some(after) = after {
+                if !(1..=MAX_CURSOR).contains(&after.len()) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(body, 4, after)?;
+            }
+        }
         Command::Operators { list } => {
             if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {
                 return Err(MessageError::Unencodable);
@@ -410,7 +724,62 @@ pub(super) fn encode_answer(body: &mut Vec<u8>, answer: &Answer) -> Result<(), M
         }
         records::push(body, 3, config.expose())?;
     }
+    if let Some(page) = &answer.page {
+        if answer.outcome != Outcome::Done || answer.config.is_some() {
+            return Err(MessageError::Unencodable);
+        }
+        encode_page(body, page)?;
+    }
     Ok(())
+}
+
+fn encode_page(body: &mut Vec<u8>, page: &Page) -> Result<(), MessageError> {
+    if page.rows.len() > MAX_LIST_ROWS {
+        return Err(MessageError::Unencodable);
+    }
+    let table = page.rows.first().map(Row::table);
+    let mut rows = Vec::new();
+    for row in &page.rows {
+        if Some(row.table()) != table {
+            return Err(MessageError::Unencodable);
+        }
+        records::push(&mut rows, u16::from(row.table().code()), &row.encode()?)?;
+    }
+    records::push(body, 4, &rows)?;
+    if let Some(next) = &page.next {
+        if page.rows.last().map(Row::key).as_ref() != Some(next) {
+            return Err(MessageError::Unencodable);
+        }
+        records::push(body, 5, next)?;
+    }
+    Ok(())
+}
+
+fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
+    let records = records::split(rows, 3, &[1, 2, 3]).map_err(|_| MessageError::BadRow)?;
+    if records.len() > MAX_LIST_ROWS {
+        return Err(MessageError::BadRow);
+    }
+    let rows = records
+        .iter()
+        .map(|r| {
+            // One table per page: split let a higher tag follow a lower.
+            let table = u8::try_from(r.tag)
+                .ok()
+                .and_then(Table::from_code)
+                .ok_or(MessageError::BadRow)?;
+            if records.first().map(|f| f.tag) != Some(r.tag) {
+                return Err(MessageError::BadRow);
+            }
+            Row::decode(table, r.content)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let next = match next {
+        Some(next) if rows.last().map(Row::key).as_deref() == Some(next) => Some(next.to_vec()),
+        Some(_) => return Err(MessageError::BadRow),
+        None => None,
+    };
+    Ok(Page { rows, next })
 }
 
 /// Reads an Admin message's fields, indexed by tag. Tags past 6 were
@@ -482,6 +851,23 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
                 ciphertext: ciphertext.to_vec(),
             }
         }
+        LIST => {
+            let [code] = exact::<1>(3, get(3)?)?;
+            let after = match field(4) {
+                Some(after) if (1..=MAX_CURSOR).contains(&after.len()) => Some(after.to_vec()),
+                Some(after) => {
+                    return Err(MessageError::WrongLength {
+                        tag: 4,
+                        length: after.len(),
+                    });
+                }
+                None => None,
+            };
+            Command::List {
+                table: Table::from_code(code).ok_or(MessageError::BadRow)?,
+                after,
+            }
+        }
         OPERATORS => {
             let list = get(3)?;
             if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {
@@ -507,7 +893,7 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
     })
 }
 
-/// Reads an AdminAnswer's fields, indexed by tag. Tags past 3 were refused
+/// Reads an AdminAnswer's fields, indexed by tag. Tags past 5 were refused
 /// by the caller.
 pub(super) fn decode_answer(fields: &[Option<&[u8]>]) -> Result<Answer, MessageError> {
     let field = |tag: u16| fields.get(usize::from(tag)).copied().flatten();
@@ -536,7 +922,22 @@ pub(super) fn decode_answer(fields: &[Option<&[u8]>]) -> Result<Answer, MessageE
         }
         None => None,
     };
-    Ok(Answer { outcome, config })
+    let page = match (field(4), field(5)) {
+        (Some(_), _) | (None, Some(_)) if outcome != Outcome::Done || config.is_some() => {
+            return Err(MessageError::UnexpectedTag {
+                message: super::TYPE_ADMIN_ANSWER,
+                tag: if field(4).is_some() { 4 } else { 5 },
+            });
+        }
+        (Some(rows), next) => Some(decode_page(rows, next)?),
+        (None, Some(_)) => return Err(MessageError::Missing(4)),
+        (None, None) => None,
+    };
+    Ok(Answer {
+        outcome,
+        config,
+        page,
+    })
 }
 
 /// An operator name as the wire carries it: 1 to [`MAX_OPERATOR_NAME`]

@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Bound;
 
 use ninelives_join::answer::kinds_for;
 use ninelives_join::state::Role;
@@ -273,6 +274,20 @@ impl State {
     #[must_use]
     pub fn token(&self, id: &Id) -> Option<&Token> {
         self.tokens.get(id)
+    }
+
+    /// The tokens after `after`, or from the first, ids in order.
+    pub fn tokens_after(&self, after: Option<&Id>) -> impl Iterator<Item = (&Id, &Token)> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.tokens.range::<Id, _>((from, Bound::Unbounded))
+    }
+
+    /// The nodes after `after`, or from the first, ids in order.
+    pub fn nodes_after(&self, after: Option<&str>) -> impl Iterator<Item = (&str, &Node)> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.nodes
+            .range::<str, _>((from, Bound::Unbounded))
+            .map(|(id, n)| (id.as_str(), n))
     }
 
     /// A node.

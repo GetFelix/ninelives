@@ -439,4 +439,6 @@ fn daemon_takes_nothing() {
         assert_eq!(parse(&args(&["flood", bad])), None, "{bad:?}");
     }
     assert_eq!(parse(&args(&["flood"])), None);
+    assert_eq!(parse(&args(&["writer"])), Some(Probe::Writer));
+    assert_eq!(parse(&args(&["writer", "1"])), None);
 }

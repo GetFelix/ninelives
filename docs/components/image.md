@@ -644,10 +644,10 @@ it and `boot-test` boots it (`boot_image.py --services`), and
 `fault-test` boots a writable copy of it twice per fault, a power cut
 during shutdown, a power-off, a power-off once `probe-fill` has filled
 its quota and one after a records flood and `probe-flood`'s 48 MiB of
-output, a panic in PID 1 and a hang of its loop that the watchdog must
-reset, each picked by a read-only second disk (the fault switch), and
-checks what the next boot reads of the
-previous one (`fault_image.py`, init.md "Test plan"; x86_64, and daily). The
+output, a panic in PID 1, a hang of its loop that the watchdog must
+reset and a shutdown whose `syncfs` and `sync` are skipped, each picked by
+a read-only second disk (the fault switch), and checks what the next boot
+reads of the previous one, `probe-writer`'s unsynced block included (`fault_image.py`, init.md "Test plan"; x86_64, and daily). The
 test build's first fault hook is PID 1's own (I17): after the drop and again
 after its seccomp filter loads, it tries `setresuid(0, 0, 0)`, `setresuid` to
 the first service's uid and a bind `mount`, and records each refusal;

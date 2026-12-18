@@ -140,6 +140,43 @@ pub(crate) fn plant_credential(data: &OwnedFd) -> Result<(), Errno> {
         .map_err(|e| io_errno(&e))
 }
 
+/// The test image's writer block (`fault`): what `probe-writer` left in
+/// `fault::WRITER_DIR`, read before this boot makes that directory. No
+/// directory or no file is `None`; the file is opened without following a
+/// link or blocking, and must be a regular file; at most one byte more
+/// than the block is read, so a longer file reads as wrong.
+#[cfg(feature = "test-image")]
+pub(crate) fn writer_block(data: &OwnedFd) -> Result<Option<Vec<u8>>, Errno> {
+    use std::io::Read;
+
+    use crate::fault::WRITER_DIR;
+    use crate::probe::writer::{BLOCK, BLOCK_NAME};
+    let dir = match beneath(data, WRITER_DIR) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let fd = match rustix::fs::openat(
+        &dir,
+        BLOCK_NAME,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode) != FileType::RegularFile {
+        return Err(Errno::INVAL);
+    }
+    let mut out = Vec::with_capacity(BLOCK + 1);
+    std::fs::File::from(fd)
+        .take(u64::try_from(BLOCK + 1).unwrap_or(u64::MAX))
+        .read_to_end(&mut out)
+        .map_err(|e| io_errno(&e))?;
+    Ok(Some(out))
+}
+
 /// Each regular file's name and size in one directory.
 #[cfg(feature = "test-image")]
 pub(crate) type Sizes = Vec<(String, u64)>;

@@ -26,19 +26,23 @@ def previous(result: str, count: int | None, machine: str = "booting") -> str:
 
 
 DEAF_RUNNING = rec("up", service="probe-deaf", state="running")
+WRITER_RUNNING = rec("up", service="probe-writer", state="running")
+WRITER_EXITED = rec("stopping", service="probe-writer", state="exited", code=0)
 DEAF_KILLED = rec("stopping", service="probe-deaf", state="killed", signal=9)
 SHUTDOWN = rec("stopping", step="shutdown", result="forced", killed=["probe-deaf"])
 POWER_DOWN = "[   12.0] reboot: Power down"
 
 
-def boot(prev: str, switch: str = "none") -> list[str]:
-    """A boot up to its ready line and a running probe-deaf, with what it read off the fault switch."""
-    return [*HEALTHY.split("\n"), BUTTON_FOUND, DROP, rec("booting", step=bi.SWITCH, result=switch), prev, READY,
-            DEAF_RUNNING]
+def boot(prev: str, switch: str = "none", block: str = "missing") -> list[str]:
+    """A boot up to its ready line and a running probe-deaf and probe-writer, with what it read off the
+    fault switch and what it found of probe-writer's block."""
+    return [*HEALTHY.split("\n"), BUTTON_FOUND, DROP, rec("booting", step=bi.SWITCH, result=switch),
+            rec("booting", step=bi.WRITER_BLOCK, result=block), prev, READY, DEAF_RUNNING, WRITER_RUNNING]
 
 
 CUT_FIRST = [*boot(previous("none", 1)), "await powerdown", PRESSED, "hang"]
-OFF_FIRST = [*boot(previous("none", 1)), "await powerdown", PRESSED, DEAF_KILLED, SHUTDOWN, SYNCED, POWERED_OFF,
+OFF_FIRST = [*boot(previous("none", 1)), "await powerdown", PRESSED, WRITER_EXITED, DEAF_KILLED, SHUTDOWN, SYNCED,
+             POWERED_OFF,
              POWER_DOWN, "exit"]
 FILLED = rec("up", service="probe-fill", state="exited", code=0)
 FULL_FIRST = [*boot(previous("none", 1)), FILLED, *OFF_FIRST[len(boot(previous("none", 1))):]]
@@ -58,6 +62,9 @@ INIT_PANIC = ('ninelives-init {"v":1,"mono_ms":9000,"panic":"panicked at src/hos
               + fi.PANIC_MESSAGE + '"}')
 KERNEL_PANIC = "[    9.1] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00008600"
 PANIC_FIRST = [*boot(previous("none", 1), "init-panic"), fired("panic"), INIT_PANIC, KERNEL_PANIC, "exit"]
+SKIPPED = rec("stopping", step=fi.SKIPPED, result="skipped")
+SKIP_FIRST = [*boot(previous("none", 1), "skip-sync"), "await powerdown", PRESSED, WRITER_EXITED, DEAF_KILLED, SHUTDOWN,
+              SKIPPED, POWERED_OFF, POWER_DOWN, "exit"]
 HANG_FIRST = [*boot(previous("none", 1), "loop-hang"), fired("hang"), "[   70.0] softdog: Initiating system reboot",
               "exit"]
 
@@ -74,9 +81,10 @@ ROTATED = [usage("records", 2, bi.RECORDS_FILE_MAX + 1000), usage("output", 2, 3
            usage("output", 1, 4096, "probe-crash")]
 
 
-def second(result: str, count: int | None = 2, found: list[str] | None = None) -> list[str]:
-    """The boot after a fault; found is what its step 5 records, before the ready line."""
-    lines = boot(previous(result, count))
+def second(result: str, count: int | None = 2, found: list[str] | None = None, block: str = "found") -> list[str]:
+    """The boot after a fault; found is what its step 5 records, before the ready line, and block what it
+    found of probe-writer's block."""
+    lines = boot(previous(result, count), block=block)
     at = lines.index(READY)
     return [*lines[:at], *(found or []), *lines[at:], "hang"]
 
@@ -270,6 +278,41 @@ class Verdicts(unittest.TestCase):
         self.assertIn("PANIC_EXIT: i32 = 128 + 6;", console)
         self.assertEqual(fi.PANIC_EXIT, 128 + 6)
 
+    def test_a_skipped_sync_needs_the_switch_read_the_skip_recorded_and_the_block_written(self):
+        log = "\n".join(l for l in SKIP_FIRST if l not in ("await powerdown", "exit"))
+        self.assertEqual(fi.first_boot_errors(log, "skip-sync", "powered off"), [])
+        errors = fi.first_boot_errors(log.replace(SKIPPED + "\n", ""), "skip-sync", "powered off")
+        self.assertTrue(any("no record of the sync skipped" in e for e in errors), errors)
+        off = log.replace(rec("booting", step=bi.SWITCH, result="skip-sync"), rec("booting", step=bi.SWITCH, result="none"))
+        errors = fi.first_boot_errors(off, "skip-sync", "powered off")
+        self.assertTrue(any("switch read 'none', not 'skip-sync'" in e for e in errors), errors)
+        failed = rec("stopping", service="probe-writer", state="exited", code=2)
+        errors = fi.first_boot_errors(log.replace(WRITER_EXITED, failed), "skip-sync", "powered off")
+        self.assertTrue(any("it could not write the block" in e for e in errors), errors)
+
+    def test_a_first_boot_must_find_no_block_on_a_fresh_disk(self):
+        log = "\n".join(l for l in OFF_FIRST if l not in ("await powerdown", "exit"))
+        found = log.replace(rec("booting", step=bi.WRITER_BLOCK, result="missing"),
+                            rec("booting", step=bi.WRITER_BLOCK, result="found"))
+        errors = fi.first_boot_errors(found, "power-off", "powered off")
+        self.assertTrue(any("block read 'found', not 'missing' on a fresh disk" in e for e in errors), errors)
+
+    def test_the_block_must_survive_a_synced_shutdown_and_not_a_skipped_one(self):
+        for fault in fi.BLOCK_FOUND:
+            count = fi.COUNT[fault]
+            found = ROTATED if fault == "flood" else None
+            self.assertEqual(fi.second_boot_errors("\n".join(second("forced", count, found)), fault), [], fault)
+            for block in ("missing", "wrong", "error"):
+                errors = fi.second_boot_errors("\n".join(second("forced", count, found, block=block)), fault)
+                self.assertTrue(any(f"block read {block!r}, not 'found'" in e for e in errors), (fault, errors))
+        for block in ("missing", "wrong"):
+            self.assertEqual(fi.second_boot_errors("\n".join(second("forced", block=block)), "skip-sync"), [])
+        errors = fi.second_boot_errors("\n".join(second("forced", block="found")), "skip-sync")
+        self.assertTrue(any("cannot see a skipped sync" in e for e in errors), errors)
+        # A cut, a panic or a hang may come before the writer's SIGTERM.
+        for fault in ("power-cut", "panic", "hang"):
+            self.assertEqual(fi.second_boot_errors("\n".join(second("unknown", block="missing")), fault), [], fault)
+
     def test_the_watchdog_bound_is_the_images(self):
         import image_common as ic
         config = ic.tomllib.loads(ic.variant_init_config("test").decode())
@@ -388,6 +431,30 @@ class Run(unittest.TestCase):
         self.assertFalse(any("fault0" in a for a in args[1]))
         self.assertEqual(self.drive(args[0]), self.drive(args[1]))
 
+    def test_a_skipped_sync_loses_the_block_and_reads_forced(self):
+        status, results, args, _ = self.run_faults([SKIP_FIRST, second("forced", block="missing")], "--fault", "skip-sync")
+        self.assertEqual(status, 0, results)
+        self.assertEqual(results[0]["stopped"], ["powered off", "ready"])
+        self.assertTrue(any("id=fault0" in a for a in args[0]))
+        self.assertFalse(any("fault0" in a for a in args[1]))
+
+    def test_a_block_that_survives_a_skipped_sync_fails(self):
+        status, results, _, _ = self.run_faults([SKIP_FIRST, second("forced", block="found")], "--fault", "skip-sync")
+        self.assertEqual(status, 1)
+        self.assertTrue(any("cannot see a skipped sync" in e for e in results[0]["errors"]), results)
+
+    def test_a_power_off_that_loses_the_block_fails(self):
+        status, results, _, _ = self.run_faults([OFF_FIRST, second("forced", block="missing")], "--fault", "power-off")
+        self.assertEqual(status, 1)
+        self.assertTrue(any("did not keep what was written" in e for e in results[0]["errors"]), results)
+
+    def test_the_button_waits_for_the_writer_to_run(self):
+        lines = [l for l in boot(previous("none", 1)) if l != WRITER_RUNNING]
+        status, results, args, _ = self.run_faults([[*lines, "hang"]], "--fault", "power-off")
+        self.assertEqual(status, 1)
+        self.assertEqual(results[0]["stopped"], ["probe-writer not running"])
+        self.assertEqual(len(args), 1)
+
     def test_the_button_waits_for_the_flood_to_finish(self):
         never = [*boot(previous("none", 1), "records-flood"), FLOODED, "hang"]
         status, results, args, _ = self.run_faults([never], "--fault", "flood")
@@ -396,7 +463,7 @@ class Run(unittest.TestCase):
         self.assertEqual(len(args), 1)
 
     def test_the_switch_disk_names_the_flood_in_its_first_sector(self):
-        self.assertEqual(set(fi.SWITCHES), {"flood", "panic", "hang"})
+        self.assertEqual(set(fi.SWITCHES), {"flood", "panic", "hang", "skip-sync"})
         sector = fi.SWITCHES["flood"].ljust(512, b"\0")
         # What the test init reads: up to the first newline or NUL.
         self.assertEqual(sector.split(b"\n")[0].split(b"\0")[0], b"records-flood")

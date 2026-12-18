@@ -462,7 +462,7 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 # probe-cgroup, probe-limits, probe-escalate, probe-links, probe-secret and
 # probe-nosys, probe-trace, probe-fill and probe-flood run their checks and exit 0; probe-daemon exits 3 once,
 # leaving a daemon, and its next instance runs; probe-dump dies by SIGABRT once and its next
-# instance runs.
+# instance runs; probe-writer runs, waiting for SIGTERM.
 SERVICES_BEFORE = [
     svc("probe-crash", "starting", 3000), svc("probe-deaf", "starting", 3000),
     svc("probe-fs", "starting", 3000), svc("probe-fs", "running", 3010), svc("probe-fs", "exited", 3200, code=0),
@@ -501,6 +501,7 @@ SERVICES_BEFORE = [
     svc("probe-dump", "starting", 3000), svc("probe-dump", "running", 3010),
     svc("probe-dump", "exited", 3030, signal=6), svc("probe-dump", "backoff", 3040, delay_ms=1000),
     svc("probe-dump", "starting", 4040), svc("probe-dump", "running", 4060),
+    svc("probe-writer", "starting", 3000), svc("probe-writer", "running", 3010),
     svc("probe-crash", "running", 3010), svc("probe-deaf", "running", 3010),
     svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "backoff", 3020, delay_ms=1100),
     svc("probe-crash", "starting", 4121), svc("probe-crash", "running", 4130),
@@ -508,11 +509,17 @@ SERVICES_BEFORE = [
     svc("probe-crash", "starting", 6341), svc("probe-crash", "running", 6350),
     svc("probe-crash", "exited", 6360, code=3), svc("probe-crash", "backoff", 6360, delay_ms=4100),
 ]
-# After the press: the crash probe stops in its wait; the deaf one is killed at 5 s.
+# After the press: the crash probe stops in its wait; the writer writes its block
+# and exits 0; the deaf one is killed at 5 s.
+WRITER_AFTER = [
+    svc("probe-writer", "stopping", 7000, "stopping"), svc("probe-writer", "exited", 7020, "stopping", code=0),
+    svc("probe-writer", "stopped", 7030, "stopping"),
+]
 SERVICES_AFTER = [
     svc("probe-crash", "stopped", 7000, "stopping"), svc("probe-deaf", "stopping", 7000, "stopping"),
     svc("probe-deaf", "killed-at-deadline", 12001, "stopping"),
     svc("probe-deaf", "exited", 12010, "stopping", signal=9), svc("probe-deaf", "stopped", 12020, "stopping"),
+    *WRITER_AFTER,
     rec("stopping", step="shutdown", result="forced"),
 ]
 # The test init's fault hook, after the drop and after PID 1's filter (I17).
@@ -527,7 +534,7 @@ LAUNCHER_FAULT = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
-                 "probe-trace", "probe-fill", "probe-flood")
+                 "probe-trace", "probe-fill", "probe-flood", "probe-writer")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
 # Each test service's launcher's drop read-back (S24).
@@ -542,7 +549,7 @@ LAUNCHER_DROPS = [
                                    ("probe-secret", (1913, 1913), 0), ("probe-daemon", (1914, 1914), 0),
                                    ("probe-dump", (1915, 1915), 0), ("probe-nosys", (1916, 1916), 0),
                                    ("probe-trace", (1917, 1917), 0), ("probe-fill", (1918, 1918), 0),
-                                   ("probe-flood", (1919, 1919), 0))
+                                   ("probe-flood", (1919, 1919), 0), ("probe-writer", (1920, 1920), 0))
 ]
 # Each test service's launcher's fds (I20).
 LAUNCHER_FDS = [
@@ -550,7 +557,7 @@ LAUNCHER_FDS = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
-                 "probe-trace", "probe-fill", "probe-flood")
+                 "probe-trace", "probe-fill", "probe-flood", "probe-writer")
     for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
 ]
 # The bad starts, each refused by its throwaway launcher.
@@ -567,7 +574,8 @@ CREDENTIAL = rec("booting", step="fault hook: planted credential", result="ok")
 # A fresh disk: nothing in $DATA/init yet, and no switch disk.
 USAGE = rec("booting", step="fault hook: init usage", action="records", bytes=0, files=0)
 SWITCH_OFF = rec("booting", step="fault hook: switch", result="none")
-SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+WRITER_BLOCK = rec("booting", step="fault hook: writer block", result="missing")
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, WRITER_BLOCK, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
                       SERVICES_OFF, "[   12.0] reboot: Power down"])
 
 
@@ -711,6 +719,40 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertIn("fault hook: init usage: $DATA/init could not be read (EIO)",
                       bi.verdict(SERVICES.replace(USAGE, f"{USAGE}\n{unread}"), "services"))
 
+    def test_the_writer_must_run_then_exit_0_after_the_stop(self):
+        running = svc("probe-writer", "running", 3010)
+        self.assertFalse(bi.services_settled("\n".join([READY, *[r for r in SERVICES_BEFORE if r != running]])))
+        self.assertIn("probe-writer: never running before the stop (states: starting, stopping, exited, stopped)",
+                      bi.verdict(SERVICES.replace(running + "\n", ""), "services"))
+        early = svc("probe-writer", "exited", 3020, code=1)
+        errors = bi.verdict(SERVICES.replace(running, f"{running}\n{early}"), "services")
+        self.assertTrue(any(e.startswith("probe-writer: exited before the stop ")
+                            and e.endswith(": it could not remove the old block, sync its directory or block signals")
+                            for e in errors), errors)
+        failed = svc("probe-writer", "exited", 7020, "stopping", code=2)
+        errors = bi.verdict(SERVICES.replace(WRITER_AFTER[1], failed), "services")
+        self.assertTrue(any(e.startswith("probe-writer: exited ")
+                            and e.endswith(" after the stop, not code 0: it could not write the block")
+                            for e in errors), errors)
+        killed = svc("probe-writer", "killed-at-deadline", 12001, "stopping")
+        self.assertIn("probe-writer: killed at its deadline, so it never wrote its block",
+                      bi.verdict(SERVICES.replace(WRITER_AFTER[1], killed), "services"))
+
+    def test_the_writer_block_must_be_read_whole_or_not_there(self):
+        found = rec("booting", step="fault hook: writer block", result="found", bytes=4096)
+        self.assertEqual(bi.verdict(SERVICES.replace(WRITER_BLOCK, found), "services"), [])
+        self.assertIn("fault hook: writer block: no record",
+                      bi.verdict(SERVICES.replace(WRITER_BLOCK + "\n", ""), "services"))
+        wrong = rec("booting", step="fault hook: writer block", result="wrong", bytes=0)
+        self.assertIn("fault hook: writer block: wrong (0), not found or missing",
+                      bi.verdict(SERVICES.replace(WRITER_BLOCK, wrong), "services"))
+        fault = (SCRIPTS.parent / "init" / "src" / "fault.rs").read_text()
+        self.assertIn(f'pub(crate) const WRITER: &str = "{bi.WRITER_BLOCK}";', fault)
+        self.assertIn(f'pub(crate) const WRITER_DIR: &str = "{bi.WRITER}";', fault)
+        writer = (SCRIPTS.parent / "init" / "src" / "probe" / "writer.rs").read_text()
+        for bit, _ in bi.WRITER_BITS:
+            self.assertIn(f"= {bit};", writer)
+
     def test_the_usage_bounds_and_switch_are_the_test_inits(self):
         fault = (SCRIPTS.parent / "init" / "src" / "fault.rs").read_text()
         self.assertIn(f'pub(crate) const SWITCH: &str = "{bi.SWITCH}";', fault)
@@ -851,7 +893,7 @@ class ServicesVerdicts(unittest.TestCase):
     def test_a_missing_launcher_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")
         self.assertNotEqual(log, SERVICES)
-        self.assertTrue(any("probe-flood's launcher: no 'sched_setaffinity pid 1' record" in e
+        self.assertTrue(any("probe-writer's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
 
     def test_a_launcher_with_a_capability_left_fails(self):
@@ -900,7 +942,7 @@ class ServicesVerdicts(unittest.TestCase):
 
     def test_a_missing_launcher_fds_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FDS[-1] + "\n", "")
-        self.assertIn("probe-flood's launcher: no launcher fds 'stdout and stderr' record",
+        self.assertIn("probe-writer's launcher: no launcher fds 'stdout and stderr' record",
                       bi.verdict(log, "services"))
 
     def test_the_launcher_ids_are_the_test_images(self):
@@ -1418,7 +1460,7 @@ class Run(unittest.TestCase):
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
         after = [*SERVICES_AFTER, SYNCED, SERVICES_OFF, "[   12.0] reboot: Power down", "exit"]
-        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, WRITER_BLOCK, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)
 

@@ -83,6 +83,21 @@
 //! summed in one record with no service). The services test holds each to
 //! two files within its bound; after the flood, the fault test also
 //! requires two, so the bound is what rotation kept.
+//!
+//! The eighth shows the durability check can see a skipped sync (init.md,
+//! the durability check is sensitive; I10). The test image's
+//! `probe-writer` writes a known block into its state directory on
+//! `SIGTERM` and exits without `fsync`. At boot step 5, before it makes
+//! that directory and so before the writer starts, PID 1 reads the block
+//! the last shutdown left (step [`WRITER`], `result` `found`, `missing`,
+//! `wrong` with the `bytes` read, or `error` with the errno). The switch
+//! word [`SKIP_SYNC`] makes the shutdown's final step 4 skip its `syncfs`
+//! and `sync`, and the `synced` line that only a good `syncfs` earns, with
+//! one record ([`SKIP_SYNC_STEP`]) when it does. The records file alone
+//! keeps its own `fsync`, so the next boot still reads `forced` with the
+//! count going on. The fault test requires
+//! the next boot to find the block after an ordered shutdown, and not to
+//! find it after one with the sync skipped.
 
 use crate::config::Service;
 use crate::privilege::State;
@@ -561,6 +576,9 @@ pub(crate) const RECORDS_FLOOD: &str = "records-flood";
 pub(crate) const INIT_PANIC: &str = "init-panic";
 /// The switch's word for a loop that stops once the machine is up.
 pub(crate) const LOOP_HANG: &str = "loop-hang";
+/// The switch's word for a shutdown that skips final step 4's `syncfs`
+/// and `sync`.
+pub(crate) const SKIP_SYNC: &str = "skip-sync";
 
 /// What the fault switch asks of this boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -573,6 +591,8 @@ pub(crate) enum Switch {
     InitPanic,
     /// [`LOOP_HANG`]: PID 1's loop stops once the machine is up ([`Fire`]).
     LoopHang,
+    /// [`SKIP_SYNC`]: the shutdown leaves out its `syncfs` and `sync`.
+    SkipSync,
     /// A switch disk whose word this init does not know: nothing is done,
     /// and the record says so, so a test that meant a fault sees it did not
     /// happen.
@@ -596,6 +616,11 @@ impl Switch {
             _ => None,
         }
     }
+
+    /// Whether the shutdown is to skip final step 4.
+    pub(crate) fn skip_sync(self) -> bool {
+        self == Switch::SkipSync
+    }
 }
 
 /// Whether a block device's `serial` is the switch disk's. sysfs ends it
@@ -616,6 +641,8 @@ pub(crate) fn parse_switch(sector: &[u8]) -> Switch {
         Switch::InitPanic
     } else if word == LOOP_HANG.as_bytes() {
         Switch::LoopHang
+    } else if word == SKIP_SYNC.as_bytes() {
+        Switch::SkipSync
     } else {
         Switch::Unknown
     }
@@ -667,6 +694,7 @@ pub(crate) fn switch_record(got: Result<Switch, i32>) -> Record {
         Ok(Switch::RecordsFlood) => (RECORDS_FLOOD, None),
         Ok(Switch::InitPanic) => (INIT_PANIC, None),
         Ok(Switch::LoopHang) => (LOOP_HANG, None),
+        Ok(Switch::SkipSync) => (SKIP_SYNC, None),
         Ok(Switch::Unknown) => ("unknown", None),
         Err(errno) => ("error", Some(errno)),
     };
@@ -817,8 +845,9 @@ pub(crate) const PANIC_MESSAGE: &str = "fault hook: init panic";
 pub(crate) enum Fire {
     /// `panic!`, once the console has had time to send what it holds, so
     /// the kernel's panic line is not spliced into the records: the hook
-    /// puts the message on the console, the process aborts, the kernel
-    /// panics on the death of init and reboots.
+    /// puts the message on the console, PID 1 exits with
+    /// `console::PANIC_EXIT`, the kernel panics on the death of init and
+    /// reboots.
     Panic,
     /// The loop stops for good, so nothing pets the watchdog again, and
     /// the watchdog resets the machine.
@@ -843,6 +872,41 @@ pub(crate) fn fire_record(machine: MachineState, fire: Fire, synced: Result<(), 
         action: Some(fire.action()),
         result: Some(if synced.is_ok() { "ok" } else { "error" }),
         error: synced.err(),
+        ..Record::new(machine)
+    }
+}
+
+/// The step of the record of the writer's block.
+pub(crate) const WRITER: &str = "fault hook: writer block";
+/// `probe-writer`'s state directory, under `$DATA`.
+pub(crate) const WRITER_DIR: &str = "probe-writer";
+/// The step of the record of a skipped sync.
+pub(crate) const SKIP_SYNC_STEP: &str = "fault hook: skip sync";
+
+/// What the last shutdown left of the writer's block: `Ok(None)` with no
+/// file (or no directory), `Ok(Some(bytes))` with what the file holds, up
+/// to one byte past the block, or the errno.
+pub(crate) fn writer_record(got: Result<Option<Vec<u8>>, i32>) -> Record {
+    let (result, bytes, error) = match got {
+        Ok(None) => ("missing", None, None),
+        Ok(Some(b)) if b == crate::probe::writer::block() => ("found", Some(b.len()), None),
+        Ok(Some(b)) => ("wrong", Some(b.len()), None),
+        Err(errno) => ("error", None, Some(errno)),
+    };
+    Record {
+        step: Some(WRITER),
+        result: Some(result),
+        bytes: bytes.and_then(|n| u64::try_from(n).ok()),
+        error,
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+/// The record of a shutdown whose `syncfs` and `sync` the switch skipped.
+pub(crate) fn skip_sync_record(machine: MachineState) -> Record {
+    Record {
+        step: Some(SKIP_SYNC_STEP),
+        result: Some("skipped"),
         ..Record::new(machine)
     }
 }

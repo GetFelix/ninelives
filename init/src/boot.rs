@@ -263,6 +263,14 @@ impl BootOps for Linux {
                 self.console.write(r);
             }
         }
+        // The test image's writer block (`fault`, init.md, the durability
+        // check is sensitive): what the last shutdown kept of it, before
+        // `probe-writer` can start and remove it.
+        #[cfg(feature = "test-image")]
+        if dir.path == crate::fault::WRITER_DIR {
+            let got = data::linux::writer_block(data).map_err(Errno::raw_os_error);
+            self.console.write(&crate::fault::writer_record(got));
+        }
         let made = data::linux::make_dir(data, dir).map_err(|(stage, e)| (stage, e.raw_os_error()));
         // The test image's planted credential (`fault`, init.md, I13 and S8),
         // once its directory is made as the join would find it.

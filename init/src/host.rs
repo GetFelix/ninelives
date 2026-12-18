@@ -90,6 +90,10 @@ pub(crate) struct LinuxOs {
     /// carries its count.
     #[cfg(feature = "test-image")]
     fire_counted: bool,
+    /// The test image's skipped sync (`fault`): the shutdown leaves out
+    /// final step 4.
+    #[cfg(feature = "test-image")]
+    skip_sync: bool,
 }
 
 /// The init's directory on `/run`, opened at the first iteration, which
@@ -124,9 +128,11 @@ struct Worker {
 
 enum Job {
     /// The shutdown sync, then the `sync` `done` line, appended to the
-    /// records file and synced, with this boot id.
+    /// records file and synced, with this boot id. `skip` leaves out the
+    /// sync and the line; only the test image's fault switch sets it.
     Sync {
         boot: Option<String>,
+        skip: bool,
     },
     Role,
     /// Read the join's fingerprint for the console, for this service.
@@ -240,6 +246,8 @@ impl LinuxOs {
             fire_syncing: false,
             #[cfg(feature = "test-image")]
             fire_counted: false,
+            #[cfg(feature = "test-image")]
+            skip_sync: false,
         };
         // First of the worker's jobs, so the previous boot's records are
         // read before this boot's are appended.
@@ -266,6 +274,14 @@ impl LinuxOs {
     #[cfg(feature = "test-image")]
     pub(crate) fn with_fire(mut self, fire: Option<crate::fault::Fire>) -> LinuxOs {
         self.fire = fire;
+        self
+    }
+
+    /// The test image's skipped sync (`fault`): the shutdown's final step 4
+    /// leaves out `syncfs` and `sync`, and so the `synced` line.
+    #[cfg(feature = "test-image")]
+    pub(crate) fn with_skip_sync(mut self, skip: bool) -> LinuxOs {
+        self.skip_sync = skip;
         self
     }
 
@@ -617,7 +633,17 @@ impl Worker {
                 let mut failing: HashSet<&'static str> = HashSet::new();
                 for job in rx {
                     let result = match job {
-                        Job::Sync { boot } => {
+                        Job::Sync { boot, skip } => {
+                            // `skip`, the test image's fault, leaves out
+                            // steps 4 and 5 below, as if neither ran. The
+                            // records file alone is still made durable,
+                            // as before a fire, so the next boot reads how
+                            // this shutdown went and its count goes on:
+                            // only what the services wrote is left to
+                            // write-back, which the shutdown never waits for.
+                            if skip && let Some(f) = records.as_ref() {
+                                let _ = f.sync_durable(journal::FILE);
+                            }
                             // Final step 3: close every fd on `$DATA` but
                             // the one from boot step 4; the records file
                             // is opened again for the line below.
@@ -625,16 +651,21 @@ impl Worker {
                             records = None;
                             // Step 4: `syncfs` reports a write-back error
                             // on `$DATA`, which `sync()` does not.
-                            let syncfs = data
-                                .as_deref()
-                                .and_then(|d| rustix::fs::syncfs(d).err())
-                                .map(Errno::raw_os_error);
-                            rustix::fs::sync();
+                            let syncfs = if skip {
+                                None
+                            } else {
+                                let syncfs = data
+                                    .as_deref()
+                                    .and_then(|d| rustix::fs::syncfs(d).err())
+                                    .map(Errno::raw_os_error);
+                                rustix::fs::sync();
+                                syncfs
+                            };
                             // Step 5: only a `syncfs` that returned 0 earns
                             // the `sync` `done` line. Its own errors are
                             // left: the machine records the sync on the
                             // console either way.
-                            if data.is_some() && syncfs.is_none() {
+                            if !skip && data.is_some() && syncfs.is_none() {
                                 let _ = records_dir(&mut records, data.as_deref()).and_then(|f| {
                                     append_records(f, &mut newline, &synced_line(boot.as_deref()))?;
                                     f.sync(journal::FILE)
@@ -1119,7 +1150,16 @@ impl Os for LinuxOs {
         // them.
         self.hand_records(usize::MAX);
         let boot = self.console.boot_id().map(str::to_owned);
-        self.hand(Job::Sync { boot })
+        #[cfg(feature = "test-image")]
+        let skip = self.skip_sync;
+        #[cfg(not(feature = "test-image"))]
+        let skip = false;
+        #[cfg(feature = "test-image")]
+        if skip {
+            self.console
+                .write(&crate::fault::skip_sync_record(self.machine));
+        }
+        self.hand(Job::Sync { boot, skip })
     }
 
     fn reboot(&mut self, kind: StopKind) -> i32 {

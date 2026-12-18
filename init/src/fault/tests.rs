@@ -317,6 +317,57 @@ fn the_switch_word_is_its_first_line() {
     assert_eq!(parse_switch(b" records-flood\n"), Switch::Unknown);
     assert_eq!(parse_switch(b""), Switch::Unknown);
     assert_eq!(parse_switch(&[0; SWITCH_READ]), Switch::Unknown);
+    assert_eq!(parse_switch(b"skip-sync\n"), Switch::SkipSync);
+    assert_eq!(parse_switch(b"skip-syncs\n"), Switch::Unknown);
+}
+
+#[test]
+fn only_the_skip_sync_word_skips_the_sync() {
+    assert!(Switch::SkipSync.skip_sync());
+    for other in [
+        Switch::Off,
+        Switch::RecordsFlood,
+        Switch::InitPanic,
+        Switch::LoopHang,
+        Switch::Unknown,
+    ] {
+        assert!(!other.skip_sync(), "{other:?}");
+    }
+    assert_eq!(Switch::SkipSync.fire(), None);
+    assert_eq!(Switch::SkipSync.flood(), 0);
+}
+
+#[test]
+fn the_writer_record_says_what_the_last_shutdown_left() {
+    use crate::probe::writer::{BLOCK, block};
+    let r = writer_record(Ok(Some(block())));
+    assert_eq!(
+        (r.step, r.result, r.bytes, r.error),
+        (Some(WRITER), Some("found"), Some(BLOCK as u64), None)
+    );
+    let r = writer_record(Ok(None));
+    assert_eq!((r.result, r.bytes), (Some("missing"), None));
+    let r = writer_record(Ok(Some(Vec::new())));
+    assert_eq!((r.result, r.bytes), (Some("wrong"), Some(0)));
+    let mut short = block();
+    short.truncate(BLOCK / 2);
+    assert_eq!(writer_record(Ok(Some(short))).result, Some("wrong"));
+    let mut long = block();
+    long.push(b'x');
+    assert_eq!(writer_record(Ok(Some(long))).result, Some("wrong"));
+    let mut zeroed = block();
+    if let Some(b) = zeroed.get_mut(100) {
+        *b = 0;
+    }
+    assert_eq!(writer_record(Ok(Some(zeroed))).result, Some("wrong"));
+    let r = writer_record(Err(13));
+    assert_eq!((r.result, r.error), (Some("error"), Some(13)));
+}
+
+#[test]
+fn the_skip_record_says_the_sync_was_skipped() {
+    let r = skip_sync_record(MachineState::Stopping);
+    assert_eq!((r.step, r.result), (Some(SKIP_SYNC_STEP), Some("skipped")));
 }
 
 #[test]
@@ -338,6 +389,7 @@ fn the_switch_record_says_what_was_read() {
         Some(RECORDS_FLOOD)
     );
     assert_eq!(switch_record(Ok(Switch::Unknown)).result, Some("unknown"));
+    assert_eq!(switch_record(Ok(Switch::SkipSync)).result, Some(SKIP_SYNC));
     let r = switch_record(Err(5));
     assert_eq!((r.result, r.error), (Some("error"), Some(5)));
 }

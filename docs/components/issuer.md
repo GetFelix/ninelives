@@ -1,0 +1,593 @@
+# Machine certificate issuer (`nl-issuer`)
+
+Status: design in review. Answers what [0008](../decisions/0008-ca-keys-and-machine-certificates.md)
+and [0009](../decisions/0009-node-tokens-from-felix-exchange.md) leave to the
+issuer's own design, and is the issuer half of
+[#73](https://github.com/GetFelix/ninelives/issues/73). The
+[join design](join.md) already fixes the join's side of the exchange and the
+ten checks the issuer runs before it signs. This page refers to them as join
+check 1 to 10 and does not repeat them.
+
+## What it does
+
+`nl-issuer` is a long-running Rust service on an issuer machine, and on a
+development machine's single core. It holds the three machine intermediates
+(cluster, internal, Raft) and the assertion-signing key. It keeps a registry
+of tokens, nodes, incarnations and current serials in one append-only file
+on its data partition. It serves one TLS port, with five kinds of request on
+it:
+
+- **Join.** It redeems a join token for the first certificates of one node,
+  with the exchange in the [join design](join.md#the-exchange-with-the-issuer).
+- **Renew.** It renews a service's certificates while they are still current.
+- **Assert.** It signs a 60-second assertion that a service exchanges at the
+  Felix control plane for its tokens.
+- **Fetch.** It hands a new core member the Raft peer token, encrypted to that
+  member.
+- **Admin.** It takes operator commands: tokens, approvals, revocations, the
+  alert feed.
+
+It signs nothing whose names come from a request. Every name, lifetime and
+group comes from the registry and the node's role.
+
+## What it does not do
+
+- **No offline keys.** The four roots stay at the ceremony. The issuer holds
+  only intermediates and one assertion key, and nothing on the machine can
+  make a second issuer: the issuer root has no online intermediate (0008).
+- **No Felix calls.** The issuer holds no Felix token and never connects to
+  the control plane. Felix grants, revocation cutoffs and the cluster
+  tenant's identity-provider config are the operator tool's and formation's
+  (0009, [join design](join.md#renewal-and-revocation)).
+- **No second issuer in M1.** One issuer per cluster. Two issuers would have
+  to share the registry, which 0008 leaves undesigned. An issuer outage gives
+  12 to 24 hours before certificates expire (0008, Consequences).
+- **No certificate revocation lists or OCSP.** Felix checks neither. A
+  certificate dies at its 24-hour expiry, and the issuer refuses to renew it.
+- **No ACME, SSH or OIDC discovery.** The issuer publishes no JWKS URL. Felix
+  takes the assertion keys inline (0009), and the operator tool exports them.
+- **No TPM or cloud instance identity in M1.** Both come later and add a
+  proof to Join and Renew (0008, "Later proofs of identity").
+- **No shell.** An issuer machine runs `nl-issuer` and the time client,
+  nothing else. It runs no diagnostics service (0008).
+
+## Interfaces
+
+### Where it runs
+
+An issuer machine has a fifth role, `issuer`, that the join never assigns.
+The issuer machine is provisioned at the ceremony, not joined (see
+[Provisioning](#provisioning-an-issuer)). The init runs two services on it:
+chrony in phase 1 and `nl-issuer` in phase 3. There is no join, no Felix and
+no felixd.
+
+On a development or test image, a `core-dev` machine also runs `nl-issuer`.
+It runs as its own service, at its own uid, started in phase 1 before the
+join, so the machine's own join reaches it on loopback. Production images
+have neither the `core-dev` role nor `nl-issuer`'s development mode, so they
+cannot start an issuer on a core machine.
+
+| Path | Mode | Holds |
+|---|---|---|
+| `$DATA/credentials/issuer/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the intermediates' keys), `assert-<kid>.key` (one or two assertion keys) |
+| `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (the three intermediates), `registry`, `state`, `config` |
+| `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
+
+Decided: the issuer port is **TCP 7443**, on S7's list for the `issuer` role
+and, on development images, for `core-dev`. Felix's ports are 7000 and 8443,
+so a firewall rule never confuses the two.
+
+### The connection
+
+TLS 1.3 only, through rustls with ring, with no session resumption and no
+early data. This is the same stack and the same rules as the join's side.
+The server presents `server.pem`: its leaf, then the issuer root.
+
+A client certificate is optional at the TLS layer. The first message decides
+what is required:
+
+| First message | Client certificate |
+|---|---|
+| Join | Must be absent (join check 1) |
+| Renew, Assert, Fetch | A current certificate of an active node, as in [Which certificates are current](#which-certificates-are-current) |
+| Admin | An operator certificate, as in [Operators](#operators) |
+
+rustls checks only that a client certificate chains to the cluster, internal
+or Raft root, or is a listed operator key, and that it is valid now. The
+issuer then checks every certificate against the registry before acting on
+anything.
+
+Each connection carries one request and its answer. The only exception is a
+Join, which is the Join, Challenge and Proof exchange. The issuer then closes
+the connection. Reads and writes may block for 60 seconds each. A connection
+that has not sent its first message 10 seconds after the handshake is closed
+without an answer.
+
+### Frames and records
+
+Every message is one frame: a 4-byte length of at most 64 KiB, then records
+in the config body's encoding ([join design](join.md#the-config-partition)).
+Tag 1 is one byte naming the message. Hello to Refused, types 1 to 7, are
+the join's, unchanged. The types below are new and the same rules apply:
+fields at most once and in tag order, exact lengths, and unknown tags
+refused. A message type the issuer does not expect at that point closes the
+connection with Refused(`bad_request`).
+
+The issuer sends Hello only on a connection that presented no client
+certificate, so only a joining machine gets it. A Renew, Assert, Fetch or
+Admin client has already authenticated the issuer through the issuer root in
+`$DATA/trust/`, and gets its answer with no Hello before it. Join check 3
+still applies to every request: while the issuer's clock is
+unsynchronized, every request gets Refused(`retry`).
+
+| Message | Type | Fields |
+|---|---|---|
+| Renew | 8 | Tag 2, 1 to 3 entries of 172 bytes, kinds strictly increasing: the kind, 1 byte; the current serial, 16 bytes; the new public key as a P-256 SubjectPublicKeyInfo, 91 bytes; the new key's signature `r ‖ s`, 64 bytes. Tag 3, the same number of 64-byte signatures by each current key, in the same order |
+| Renewed | 9 | Tag 2, repeated once per kind as in Issued's tag 9. Tag 3, the issuer's time, 8 bytes |
+| Assert | 10 | No fields |
+| Assertion | 11 | Tag 2, the JWT, 1 to 2048 ASCII bytes. Tag 3, the issuer's time, 8 bytes |
+| Fetch | 12 | Tag 2, what to fetch, 1 byte: `1` Raft peer token |
+| Fetched | 13 | Tag 2, the ciphertext, 1 to 4096 bytes |
+| Admin | 14 | Tag 2, the command, 1 byte. Tags 3 and up, its arguments, in [Admin commands](#admin-commands) |
+| AdminAnswer | 15 | Tag 2, the outcome, 1 byte: `1` done, `2` refused, `3` not found. Tags 3 and up, its results |
+
+Refused, type 7, answers any of them, with the join's three codes. `retry`
+is for anything that clears by itself: the clock, a rate limit, a full
+registry disk. `token_refused` means the request was understood and is
+refused for good, whatever it was for. `bad_request` means it did not read.
+
+### Renewal
+
+`nl-renew` runs at the service's uid and holds that service's certificates
+([init design](init.md#programs-it-starts)). At half life, which is 12 hours
+plus up to an hour of jitter from issue (0008), it does three things:
+
+1. It generates one new key per kind the service holds, and saves them as
+   `renew/pending.key` in the service's directory before it connects. The
+   save is so that a lost answer can be retried with the same keys (below).
+2. It connects with the service's client certificate. That is the felixd
+   client for felixd, the broker internal certificate for a broker, and the
+   Raft certificate for a control plane. Each has the client EKU.
+3. It sends one Renew for every kind the service holds.
+
+Each entry's two signatures are made over the same 158 bytes: the 18-byte
+label `ninelives-renew-v1`, 32 bytes of TLS exporter output (label
+`EXPORTER-ninelives-renew`, empty context), the kind, the current serial and
+the new public key. The new key's signature proves possession of the new
+key. The current key's signature proves possession of the certificate being
+renewed, including a server-only certificate like the broker's client
+listener, which TLS cannot present as a client certificate. The exporter
+ties both signatures to this connection.
+
+The issuer renews only if every one of these holds:
+
+- The TLS client certificate is current (see below), and it belongs to the
+  same node, incarnation and service as every entry.
+- The entries are exactly the kinds that service holds, with no kind left
+  out. A service's certificates renew together, so they never drift apart in
+  age.
+- Each entry's serial is current for that node and kind, is not on the
+  refused list, and is unexpired. Its current key is the public key the
+  registry recorded for that serial, and both signatures verify.
+- No new key has been seen before (join check 6), none equals another, and
+  none equals a current key.
+- No new leaf would outlive its intermediate (join check 8).
+
+The issuer then makes one durable write recording each new serial and key
+hash as current, and the old serials as superseded. Only after that write
+does it sign and answer Renewed. The new certificates have the same CA,
+kinds, names, node, incarnation and service as the old ones (0008).
+
+**A lost Renewed.** If the answer is lost, the old serial is now superseded,
+and a superseded serial is refused and raises a compromise alert (0008).
+That would turn a dropped connection into a false alarm and a machine that
+cannot renew. So the issuer keeps the rule the join already has for
+re-delivery: a Renew presenting a just-superseded serial, signed by the
+same old key, and naming exactly the new public keys already recorded for
+it, gets the same certificates again. Any other use of a superseded serial
+is refused, and raises the alert. This holds until the new certificates'
+own half life. After that, the old certificate has expired anyway or is
+about to.
+
+`nl-renew` writes the new keys and certificates as 0008 says, then deletes
+`renew/pending.key`.
+
+**A lost Renewed and an expiry.** A machine that cannot reach the issuer for
+24 hours holds only expired certificates. As 0008 says, it is re-enrolled as
+a new incarnation, or it is renewed under break-glass after an issuer
+outage.
+
+### Which certificates are current
+
+A certificate is current when all of these hold:
+
+- it chains, through the issuer's own intermediate of the right CA, to the
+  root 0008 names for its kind;
+- its node id and incarnation, read from the certificate (below), name an
+  active node in the registry, at its current incarnation;
+- its serial is the current one for that node and kind, and is not on the
+  refused list;
+- it has not expired.
+
+A certificate signed by a superseded intermediate is current until it
+expires, as long as its serial is current. That is 0008's taint step: it is
+renewed under the new intermediate at its next renewal.
+
+### Assertions
+
+`nl-renew` asks for an assertion only when its service has no working Felix
+refresh chain ([join design](join.md#felix-tokens-after-the-join)). It sends
+Assert over a connection with the service's `felix:principal:` client
+certificate: the felixd client for felixd, the broker control-plane client
+for a broker. The control plane asks for none.
+
+The issuer answers only for a current certificate of one of those two kinds.
+It answers with an ES256 JWT, signed by the active assertion key, with:
+
+| Claim | Value |
+|---|---|
+| header `kid` | The active key's id: the first 16 bytes of `SHA-256` of its SubjectPublicKeyInfo, base64url |
+| `iss` | The cluster's issuer name, the one on `server.pem` |
+| `sub` | `nl/<node id>/<incarnation>/<service>`, the incarnation as 32 lowercase hex |
+| `aud` | The cluster's control-plane name, from `config` |
+| `groups` | `["felixd"]` for felixd. `["broker", "node-<node id>"]` for a broker |
+| `iat`, `exp` | The issuer's time in seconds, and that plus exactly 60 |
+| `jti` | 16 random bytes, base64url |
+
+The service name in `sub` comes from the certificate's kind, never from the
+request. Decided: assertions are not recorded in the registry. Each is good
+for 120 seconds at most, and Felix records its `jti` (0009). The issuer
+allows 24 assertions per principal in any 24 hours and refuses beyond that
+with `retry`. It alerts on the sixth in 24 hours, because a service with a
+working refresh chain needs none. The counts are in memory and start again
+when the issuer restarts, which is rare enough not to matter.
+
+**Two assertion keys.** The config may name a second, standby key. The
+issuer signs only with the active one. The operator tool exports both public
+keys for Felix's inline `jwks`. Switching which key is active is an admin
+command, run once Felix trusts both. Retiring the old one from Felix is the
+planned cluster-wide re-exchange in the [join design](join.md#felix-tokens-after-the-join).
+
+### Fetch: the Raft peer token
+
+Until [felix#2802](https://github.com/GetFelix/felix/issues/2802), the
+operator encrypts the Raft peer token to a new core member during core
+approval, and the issuer relays only the ciphertext
+([join design](join.md#the-exchange-with-the-issuer)). The control plane's
+`nl-renew` sends Fetch(`1`) with its Raft certificate. The issuer returns
+the ciphertext stored for that node's current incarnation in Fetched. If
+there is none yet, it answers Refused(`retry`) with a delay of 3600 seconds,
+and the helper asks again then. The
+issuer cannot decrypt it.
+
+Decided: the ciphertext is HPKE (RFC 9180) base mode, with DHKEM(P-256,
+HKDF-SHA256), HKDF-SHA256 and AES-128-GCM. It is sealed to the Raft
+certificate's public key, with `info` set to
+`ninelives-raft-token-v1 ‖ node id ‖ incarnation`. This keeps it within the
+P-256-only rule and needs no second key on the machine. The Raft key is a
+TLS key used for one more purpose. That is accepted because the token's only
+use is to be read by that member's control plane, which holds the key
+anyway. When felix#2802 lands, this command and the field go away.
+
+### The certificates it signs
+
+| Field | Value |
+|---|---|
+| Version | 3 |
+| Serial | 16 bytes from `getrandom`, first bit cleared, so a positive integer of at most 128 bits (RFC 5280: 20 octets at most) |
+| Signature | ECDSA with SHA-256, by the intermediate of the kind's CA |
+| Issuer | The intermediate's subject, byte for byte |
+| Validity | `notBefore` the issuer's time minus 5 minutes. `notAfter` the earlier of the issuer's time plus 24 hours, and the intermediate's `notAfter` |
+| Subject | `CN=<node id>, serialNumber=<incarnation as 32 lowercase hex>` |
+| Public key | The proven P-256 key |
+| Extensions | `basicConstraints` critical, `cA` false. `keyUsage` critical, `digitalSignature` only. `extendedKeyUsage` as the [kind's row](join.md#certificates-per-role), in that order. `subjectAltName` as the kind's row: the URI or the DNS names, never both. `authorityKeyIdentifier` the intermediate's key id |
+
+Decided: the node id and incarnation go in the subject, not in a second
+subject alternative name. Felix binds a client certificate to its token by
+the `felix:principal:` URI, and a second URI in the same extension would be
+one more thing its matching has to get right. The subject is a field no TLS
+stack on the path reads for authorization. RFC 5280's `serialNumber`
+attribute (2.5.4.5) is a printable string meant for a device's serial
+number, which an incarnation is.
+
+The issuer's encoder writes only this profile. It has one code path per
+field and no options. Its output is parsed back with the join's own
+certificate reader and checked field by field before it is sent (I5).
+
+### The registry
+
+`$DATA/issuer/registry` is an append-only log of entries. Each entry is one
+frame (4-byte length, at most 64 KiB) of records in the same encoding, then
+32 bytes: SHA-256 of the previous entry's 32 bytes and this entry's frame.
+The first entry chains from 32 zero bytes. Every write is appended,
+`fdatasync`ed, and only then acted on.
+
+| Entry | Type | Fields |
+|---|---|---|
+| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the four roots' fingerprints. Written once, at provisioning |
+| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time |
+| TokenRevoked | 3 | Token id; operator; time |
+| Held | 4 | Token id; the proven kinds and public keys; time |
+| Blocked | 5 | Token id; time |
+| Approved | 6 | Token id; the fingerprint the operator typed; operator; time |
+| Joined | 7 | Token id; node id; role; incarnation; for each kind, the serial, the SHA-256 of the public key, and `notAfter`; time |
+| Renewed | 8 | Node id; for each kind, the old serial, the new serial, the SHA-256 of the new key, and `notAfter`; time |
+| NodeRevoked | 9 | Node id; operator; time |
+| SerialRefused | 10 | Serial; operator; time |
+| RaftToken | 11 | Node id; incarnation; ciphertext; operator; time |
+| Operators | 12 | The root-signed operator list ([Operators](#operators)), or the name one operator removed; operator; time |
+| KeyActive | 13 | Assertion key id; operator; time |
+| Intermediate | 14 | The CA; the new intermediate's certificate; its state: `prepared`, `active` or `retired` (0008's steps); operator; time |
+| BreakGlass | 15 | The root-signed authorization; operator; time |
+| Alert | 16 | The alert's kind, below, and its subject: a token id, node id or serial; time |
+
+Every public key the registry has ever seen is in a Held, Joined or Renewed
+entry, so join check 6 and the renew check need no separate list.
+
+**At startup** the issuer reads the whole log, checks every length, record
+and hash, and folds it into memory. A final entry that is short is a write
+that power cut off before its `fdatasync` returned. Nothing acted on it, so
+the issuer truncates it and alerts. Any other fault, such as a bad hash, a
+bad record or a short entry before the last, stops the issuer with exit 78
+(`failed`, no restart). An operator then restores the registry from a copy
+or rebuilds the issuer. That is by design: a registry that does not read
+cannot say which serials are current, and an issuer that guessed would renew
+the wrong ones.
+
+**Size.** A Renewed entry is under 300 bytes. A thousand machines with three
+services, renewing twice a day, add under 2 MiB a day, so a year is under
+1 GiB. Decided: the issuer writes a snapshot, `state`, of what it folded at
+startup, once a day, through a temporary file, `fdatasync` and a rename. It
+records the hash of the last entry it covers. A later startup reads `state`
+and only the log after that hash. The log itself is never rewritten, so the
+hash chain from the first entry stays whole, and the whole history of every
+identity the cluster ever had can be audited. Archiving or trimming the log
+is left to M2, when the first cluster gets old enough to need it (see
+[Open questions](#open-questions)).
+
+### Admin commands
+
+| Command | Code | Arguments | Result |
+|---|---|---|---|
+| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional | The join config blob, ready for the config partition |
+| Revoke token | 2 | Token id | done or not found |
+| Approve | 3 | Token id; the fingerprint the operator read on the console, 32 bytes | done; refused if no Held matches, if the token is Blocked, or if the fingerprint differs |
+| Revoke node | 4 | Node id | done. Its current serials are refused from then on |
+| Refuse serial | 5 | Serial | done |
+| Store Raft token | 6 | Node id; the ciphertext | done; refused unless the node is an active core node |
+| List | 7 | What: tokens, nodes or intermediates; a cursor | Up to 100 rows and the next cursor |
+| Alerts | 8 | A cursor: the hash of the last entry read | The alerts after it, up to 100, and the next cursor |
+| Export keys | 9 | None | Both assertion public keys as JWKs, and which is active |
+| Activate key | 10 | Key id | done; refused if the key is not in `config` |
+| Intermediate | 11 | The CA; a step: prepare (with the certificate), activate or retire | done; refused if out of 0008's order |
+| Break glass | 12 | The root-signed authorization | done; refused if it does not verify or has expired |
+| Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
+| Remove operator | 14 | An operator's name | done; refused for the sending operator's own name |
+
+**Make token** applies 0008's rules. The node id must be free: never active
+and never revoked (join check 5). The default lifetime is 15 minutes, or 60
+for a core role. `core-dev` is refused unless the issuer runs in development
+mode. A core or storage token also prints the Felix grant the operator tool
+then writes: `node.manage` over `node:<id>` for `group:<iss>#node-<id>`
+(0009). The issuer does not write it.
+
+**Revoke node** is step 1 of the operator tool's revocation
+([join design](join.md#renewal-and-revocation)). Renewals, assertions and
+fetches for that node stop at once.
+
+### Operators
+
+Decided: an operator is a P-256 key, generated on the operator's own device
+(ideally a hardware key), and listed by name and SubjectPublicKeyInfo
+fingerprint in an **operator list** signed by the issuer root at the
+ceremony. The operator presents a self-signed certificate for that key as
+the TLS client certificate. The issuer accepts it if its key's fingerprint
+is on the current list, and it is used only for Admin.
+
+- The list carries a sequence number and an expiry of at most 13 months.
+  The issuer accepts a new list only with a higher number, so an old,
+  leaked list cannot be replayed to bring back a removed operator.
+- Adding an operator is a ceremony step, because it needs the issuer root.
+  Removing one is not: any listed operator may remove another with
+  **Remove operator**, so a lost or stolen operator key is cut off at once.
+  A removal holds until a root-signed list with a higher sequence number
+  says otherwise. No command adds an operator without the root.
+- Every Admin command is recorded with the operator's name, so the log says
+  who did what.
+
+Why not an operator CA: an intermediate on the issuer that signs operator
+certificates would let a compromised issuer mint operators. A signed list
+cannot be extended by anyone without the offline root. Why not Felix
+credentials: the issuer must work before the cluster exists, and must not
+trust the system it issues identities to.
+
+### Alerts
+
+An alert is a registry entry, so it survives a restart, and one line of the
+issuer's output, which the init captures like any service's output
+([init design](init.md#state-reports)).
+The operator tool polls Alerts with a cursor. M1 has no push.
+
+| Alert | Raised when |
+|---|---|
+| `token-reuse` | A used token is redeemed again with keys that are not the recorded ones (join check 4, 0008 step 4) |
+| `wrong-secret` | A known token id comes with the wrong secret |
+| `token-blocked` | A second key set reaches a held core token |
+| `serial-superseded` | A superseded serial is presented for renewal, outside re-delivery: two holders of one certificate (0008) |
+| `serial-refused` | A refused serial, or a revoked node's certificate, is presented |
+| `assertions` | The sixth assertion for one principal in 24 hours |
+| `intermediate-expiry` | Daily, from 90 days before an intermediate expires (0008) |
+| `operators-expiry` | Daily, from 30 days before the operator list expires |
+| `registry-torn` | A torn final entry was truncated at startup |
+| `break-glass` | A break-glass renewal was made |
+
+### Provisioning an issuer
+
+Decided: an issuer's keys are made on the issuer machine and never leave
+it. The ceremony sees only public keys, and signs them. This keeps 0008's
+custody rule: an intermediate's key is online only on its issuer.
+
+1. The issuer image boots with its config partition holding a
+   **provisioning request** from the ceremony tool: the cluster's names,
+   the four roots' fingerprints, and a one-time code. It is the same raw
+   layout as the join config, with magic `NLISSU01`.
+2. `nl-issuer provision` generates the server key, the three intermediate
+   keys and the first assertion key. It writes them, and prints on the
+   console one block holding the public keys, the one-time code and a
+   fingerprint of the whole block.
+3. At the ceremony, `nl-ceremony` reads that block from a photo, a typed
+   copy or the hypervisor's serial log. The operator checks the fingerprint
+   against the console. The tool then signs the server leaf under the issuer
+   root, and the three intermediates under their roots, with 0008's
+   lifetimes. It also signs the first operator list.
+4. The signed certificates go back to the issuer the same way the request
+   came: written to the config partition as a **provisioning answer**. The
+   issuer checks that every certificate matches a key it made and a root it
+   was told to trust, writes them, writes the Start and Operators entries,
+   zeroes the partition and starts serving.
+
+A development image runs the same steps with `nl-ceremony --dev` on the
+developer's machine, which also makes throwaway roots. The tool writes both
+the issuer's provisioning answer and the dev machine's join config before
+first boot, so a development cluster uses the same code path as production.
+
+Ceremony tooling beyond these steps, such as the yearly intermediates,
+operator lists and break-glass authorizations, is `nl-ceremony`'s. It is
+offline, signs files and talks to no network.
+
+### Changes this design needs elsewhere
+
+| Where | Change | Status |
+|---|---|---|
+| [init design](init.md) | An `issuer` role with two services, chrony and `nl-issuer`, and no join; on development and test images, `nl-issuer` started in phase 1 on `core-dev`, before the join | With the issuer's code |
+| [image design](image.md) | An issuer image, or the `issuer` role in the production image, with `nl-issuer` and `nl-ceremony`'s provisioning formats | With the issuer's code |
+| S7's port list, [packet filter](firewall.md) | TCP 7443 inbound on `issuer` (and `core-dev` on development images); outbound TCP 7443 for the join's and every `nl-renew`'s uid | With the issuer's code |
+| [join design](join.md) | The `nl-issuer` design row of its own table points here | This change |
+| `nl-renew` design | Renew, Assert and Fetch as fixed here; `renew/pending.key`; which certificate each service presents | Not written |
+
+## Invariants
+
+- **I1.** No certificate is signed before the registry entry that names its
+  serial has been `fdatasync`ed.
+- **I2.** At any time, each node and kind has at most one current serial,
+  and each node at most one active incarnation.
+- **I3.** A token produces at most one Joined entry. A second Joined for
+  the same token id never appears, re-delivery included.
+- **I4.** Every name in a signed certificate is a function of the registry
+  and the kind alone: the same node, incarnation and kind always give the
+  same subject, SAN and EKUs.
+- **I5.** Every certificate the issuer sends parses with the join's reader
+  and matches the profile above field for field. One that does not is never
+  sent: the issuer stops with exit 78.
+- **I6.** No certificate's `notAfter` is later than its intermediate's,
+  or more than 24 hours and 5 minutes after its `notBefore`.
+- **I7.** No public key appears in two Joined or Renewed entries, or twice
+  in one.
+- **I8.** A revoked node id or a refused serial is never current again, and
+  a revoked node id is never in a later TokenMade.
+- **I9.** Every assertion's `sub` and `groups` are those of the certificate
+  on the connection that asked for it, and its `exp - iat` is exactly 60.
+- **I10.** The registry's hash chain verifies from the first entry to the
+  last on every startup, or the issuer does not start.
+- **I11.** The issuer answers nothing but Refused(`retry`) while the kernel
+  says its clock is unsynchronized.
+- **I12.** No private key and no join token secret is ever written to the
+  registry, the output or any file outside `$DATA/credentials/issuer/`.
+- **I13.** Only Admin makes or revokes tokens, approves, revokes nodes,
+  refuses serials, or changes operators, intermediates or the active
+  assertion key. A Join, Renew, Assert or Fetch never does.
+
+## Failure modes
+
+| Failure | What happens | Why that is acceptable |
+|---|---|---|
+| The issuer crashes or its machine reboots | The init restarts it with backoff. Joins and renewals get no answer and retry: the join exits 75, `nl-renew` tries again in 10 minutes. Held redemptions and the in-memory rate limits are rebuilt from the registry or start fresh | Certificates have 12 hours left at renewal time |
+| Power cut during a registry write | The torn final entry is truncated at startup, with an alert. Nothing acted on it (I1) | The client retries, and the write happens again |
+| Power cut after the write, before the answer | The client retries with the same keys and gets the same certificates (re-delivery) | No false compromise alert and no lost incarnation |
+| The registry is corrupt (bad hash, bad record) | The issuer exits 78 and stays down | Restored from a copy or rebuilt. An issuer that guessed would renew the wrong serials |
+| The data partition fills | Every write fails, so every Join and Renew gets `retry`. Assertions still work, as they write nothing | The init's state reports show the full disk. Renewals resume once space is freed |
+| The issuer's clock is unsynchronized | Refused(`retry`) for everything (I11) | Better late than certificates the cluster rejects |
+| The issuer is down for more than 24 hours | Every certificate expires. Machines stop. Break-glass renews current serials after expiry (0008) | 0008's accepted cost of one issuer |
+| An intermediate expires without a ceremony | The issuer cuts leaves short in the last 24 hours, then signs nothing under it (0008) | Alerted daily from 90 days out |
+| A flood of connections | 256 connections at once; beyond that, new ones are closed after accept. Failed attempts are limited per source address (10 a minute) and in-flight joins capped at 64 (join check 2) | A flood delays joins and renewals; it does not make the issuer sign anything |
+| A hostile client sends a malformed frame | Refused(`bad_request`) and close. The parser is the config parser, with its limits | One small parser, shared with the join, fuzzed (see Test plan) |
+| The issuer panics | The init restarts it. No partial state: every effect is one appended entry | As above |
+
+## Security
+
+**Runs as** `nl-issuer`, its own uid and gid, with no capabilities, in the
+sandbox the init's launcher builds from the image's init config
+([init design](init.md#launchers)): Landlock read-write on
+`$DATA/credentials/issuer/` and `$DATA/issuer/`, read-only on `$DATA/trust/`,
+and nothing else; a seccomp filter with no `execve`, no `ptrace` and no
+socket family but `AF_INET` and `AF_INET6`. The packet filter accepts TCP 7443 from the
+network, and lets the issuer's uid make no outbound connection at all (S7,
+S18).
+
+**What it holds.** The intermediates' keys can mint any machine's identity,
+and the assertion key any of the issuer's groups' Felix grants (0009). So an
+issuer compromise is the one case that needs a new ceremony (0008,
+Recovery). Everything below is about making that unlikely, and making it
+visible when it happens.
+
+**What it trusts.**
+
+- For Join: only the token's hash in its registry, and the proofs.
+- For Renew, Assert and Fetch: only certificates that are current in its own
+  registry. Chaining to the right root is necessary and never enough.
+- For Admin: only operator keys on a list signed by the offline issuer root.
+- Nothing from Felix, the cluster, DNS or the request's own names.
+
+**Requirements and threats.**
+
+| Requirement or threat | How |
+|---|---|
+| S19, one machine, its own credentials | One registry row per node, one incarnation, one current serial per kind, renewed only for the current holder |
+| S20, an authenticated join | Join checks 1 to 10; the token stored only as a hash; single use (I3) |
+| S24, no root after early boot | Its own uid, no capabilities |
+| S25, replace, don't clean | Revoke node, refused serials, new node id for a rejoin (I8) |
+| T5, stolen token | Join design; the issuer's part is single use, the hash, and the alerts |
+| T65, join flood | Join check 2's limits |
+| T4, any Raft certificate speaks for any member | Not fixed here (felix#2802). The issuer at least puts the node id and incarnation in every certificate, so the check can be added on Felix's side |
+| An operator key stolen | Removed by any other operator without a ceremony; every command it made is in the log with its name |
+| A compromised `nl-renew` on one machine | Can renew that service's own certificates and get its own assertions. It cannot renew another kind (the entries must match the service), another node, or a superseded serial without an alert |
+
+**Code size.** The issuer reuses the join's crate for the frame and record
+parser, the wire messages, the certificate reader and the TLS setup, so the
+parsers a hostile network reaches are the ones already fuzzed for the join.
+New code is the certificate encoder, the registry, the JWT signer and the
+admin commands.
+
+## Test plan
+
+| Test | Where | Proves |
+|---|---|---|
+| Every join-design test row that names a test issuer runs against the real `nl-issuer` instead | qemu | Join checks 1 to 10 |
+| Kill the issuer after the registry write and before the answer, at every request type: the retry gets the same answer, and the registry has one entry | unit (a fake disk that fails at a chosen write) and fault test | I1, I3, re-delivery |
+| Truncate the registry at every byte of its last entry: startup truncates and alerts. Flip any byte before it: startup exits 78 | unit | I10, torn writes |
+| Every signed certificate is reparsed by the join's reader and compared to the profile; a property test over random registries and kinds | unit | I4, I5, I6 |
+| Renew with a superseded serial (alert), a refused serial (alert), a revoked node, an expired certificate, a missing kind, a kind of another service, a reused key, a wrong current-key signature, a signature from another connection's exporter | unit | Renewal checks, I7 |
+| Lose a Renewed answer, then renew again with the same keys: same certificates, no alert; with different keys: refused and alerted | unit and qemu | Re-delivery |
+| An assertion's claims for felixd and a broker; a control-plane certificate is refused; a 25th assertion is refused and the sixth alerted | unit | I9, limits |
+| A Felix control plane, with the issuer's exported keys inline, accepts an assertion's exchange and refuses one 121 seconds old | qemu, with the pinned Felix | 0009 end to end |
+| Admin without an operator certificate, with one off the list, with an old list replayed, with a removal-only list sent by another operator | unit | Operators |
+| Make, approve and redeem a core token; a mismatched fingerprint is refused; a second key set blocks the token | unit and qemu | Join check 9 |
+| The issuer with an unsynchronized clock answers only `retry` | unit and qemu | I11 |
+| Search the registry, output and data partition for a planted token secret and every private key | qemu | I12, S8 |
+| Fuzz every message the issuer parses (the shared frame and record parser, Renew, Admin, the operator list) | CI and scheduled fuzzing | Hostile input |
+| Provisioning: a request and answer through the config partition give a serving issuer; an answer with a certificate for a key the issuer did not make is refused | unit and qemu | Provisioning |
+| The issuer's process holds no capability, makes no outbound connection, and cannot open a file outside its directories | qemu (test image) | Security |
+
+## Open questions
+
+| Question | Who decides | By when |
+|---|---|---|
+| How the registry log is archived or trimmed once it is large, without losing the hash chain | The issuer's owner | M2, before any cluster is a year old |
+| A second issuer sharing the registry, so an issuer outage is not a 24-hour clock | 0008's owner | After M2, with the first production cluster |
+| Push for alerts instead of polling | The operator tooling design | With that design |
+
+The operator tool's own design (the Felix steps of revocation, and the
+operator's Felix certificate) stays open in the [join design](join.md#changes-this-design-needs-elsewhere).
+No new Felix issue is needed. What the issuer needs from Felix (inline keys,
+single-use `jti`, the internal role, client certificates on the API) is
+filed and in v0.8.0-preview.1 (0009, Amended).

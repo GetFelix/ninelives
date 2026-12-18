@@ -708,6 +708,18 @@ WRITER_BLOCK = "fault hook: writer block"
 RECORDS_FILE_MAX = (4 << 20) - (64 << 10)
 OUTPUT_FILE_MAX = 16 << 20
 BAD_STARTS = ("unlisted name", "LD_PRELOAD", "binary value")
+# The throwaway launchers each told to fail one step of the drop, the
+# read-back or the sandbox (init/src/fault.rs, I18): each must report that
+# step with the hook's ECANCELED, so PID 1 takes it as any launcher's failure
+# and nothing is started. In the launcher's order; a unit test keeps these
+# the same as the init's.
+LAUNCHER_STEP = "fault hook: launcher step"
+LAUNCHER_STEPS = ("launcher: close_range", "launcher: open", "launcher: oom_score_adj",
+                  "launcher: securebits", "launcher: bounding set", "launcher: setgroups",
+                  "launcher: setresgid", "launcher: setresuid", "launcher: capset",
+                  "launcher: dumpable", "launcher: no_new_privs", "launcher: read back",
+                  "launcher: build sandbox", "launcher: own sandbox")
+STEP_FAILED = "ECANCELED"
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
 # The development image's shell (images/development/init.toml): its prompt,
@@ -937,7 +949,8 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
     launcher with EPERM, every launcher's drop read-back unprivileged and
-    its fds its own, every bad start refused, the link for probe-links and
+    its fds its own, every bad start refused, every launcher told to fail a
+    step stopped at it, the link for probe-links and
     the credential for probe-secret planted, no fault switch, $DATA/init
     within its bound as the boot found it, and probe-writer's block read
     back whole or not there; empty if they do."""
@@ -983,6 +996,14 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         elif r.get("result") != "refused" or r.get("code") != 1:
             errors.append(f"{BAD_START}: {action!r} got {r.get('result')} "
                           f"(code {r.get('code')}, error {r.get('error')}), not refused with exit 1")
+    got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_STEP}
+    for action in LAUNCHER_STEPS:
+        r = got.get(action)
+        if r is None:
+            errors.append(f"{LAUNCHER_STEP}: no {action!r} record")
+        elif r.get("result") != "stopped" or r.get("error") != STEP_FAILED:
+            errors.append(f"{LAUNCHER_STEP}: {action!r} got {r.get('result')} {r.get('error')}, "
+                          f"not stopped with {STEP_FAILED}")
     plants = [r for r in recs if r.get("step") == PLANT]
     if not plants:
         errors.append(f"{PLANT}: no record")

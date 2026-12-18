@@ -529,6 +529,8 @@ pub(crate) fn errno_name(errno: i32) -> Option<&'static str> {
         95 => "EOPNOTSUPP",
         110 => "ETIMEDOUT",
         122 => "EDQUOT",
+        // What the test image's fault hook makes a launcher step return.
+        125 => "ECANCELED",
         // The deny of every seccomp filter the init loads (#85).
         129 => "EKEYREJECTED",
         _ => return None,

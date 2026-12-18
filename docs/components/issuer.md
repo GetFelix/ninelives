@@ -489,7 +489,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
 | Refuse serial | 5 | Serial | done, also if it was refused already; not found if the issuer never signed it |
 | Store Raft token | 6 | Node id; the ciphertext | done; not found; refused unless the node is an active core node |
-| List | 7 | What: tokens, nodes or intermediates; a cursor | Up to 100 rows and the next cursor |
+| List | 7 | What: tokens, nodes or intermediates; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
 | Alerts | 8 | A cursor: the hash of the last entry read | The alerts after it, up to 100, and the next cursor |
 | Export keys | 9 | None | Both assertion public keys as JWKs, and which is active |
 | Activate key | 10 | Key id | done; refused if the key is not in `config` |
@@ -513,6 +513,24 @@ Decided, for the Admin wire:
   token secret, so it is zeroed when dropped and never printed. Only a
   `done` answer carries it.
 - An operator list on the wire is 1 to 16 KiB, read by the issuer.
+- List's table is tag 3, 1 byte: `1` tokens by token id, `2` nodes by node
+  id, `3` intermediates (cluster, internal, Raft). Tag 4, optional, is the
+  cursor: the key of the last row read, 1 to 63 bytes. A page is
+  AdminAnswer tag 4, the rows, each a record whose tag is the table's code
+  and whose fields are records from tag 1; and tag 5, only when more rows
+  follow, the last row's key.
+- A token row is its id, role, node id, expiry and state (open, held,
+  approved, joined, revoked or blocked, the first that holds counting from
+  revoked). A node row is its id, role, current incarnation, the latest
+  `notAfter` of its current certificates and whether it was revoked. An
+  intermediate row is its CA, its certificate's SHA-256 and its `notAfter`.
+  Times are milliseconds.
+- A page holds one table's rows. The largest row, a token's with the
+  longest node id, is 113 bytes, so a page of 100 is about 11 KiB.
+- A cursor need not name a row that exists: the page starts after it in
+  the table's order, so a row removed between pages loses nothing after it.
+- List reads the registry and writes nothing, and each one is still logged
+  with its operator like any command.
 - The wire gains the other commands' codes with their issuer side. Until
   then they read as unknown, which closes the connection with
   `bad_request`.

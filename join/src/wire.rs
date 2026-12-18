@@ -396,6 +396,8 @@ pub enum MessageError {
     BadSource,
     /// An operator name that is not 1 to 64 visible ASCII bytes.
     BadOperator,
+    /// A List table, or a row in a List's answer, that does not read.
+    BadRow,
 }
 
 impl fmt::Display for MessageError {
@@ -438,6 +440,7 @@ impl fmt::Display for MessageError {
             Self::BadOperator => {
                 f.write_str("an operator name that is not 1 to 64 visible ASCII bytes")
             }
+            Self::BadRow => f.write_str("a list table or row that does not read"),
         }
     }
 }
@@ -666,7 +669,7 @@ impl Message {
             TYPE_ASSERT => &[],
             TYPE_FETCH | TYPE_FETCHED => &[2],
             TYPE_ADMIN => &[2, 3, 4, 5, 6],
-            TYPE_ADMIN_ANSWER => &[2, 3],
+            TYPE_ADMIN_ANSWER => &[2, 3, 4, 5],
             _ => return Err(MessageError::UnknownType(ty)),
         };
         // Only Renewed's tag 2 repeats: `split` let it through for any type.

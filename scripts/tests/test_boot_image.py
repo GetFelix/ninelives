@@ -1287,6 +1287,23 @@ class Unsplice(unittest.TestCase):
         log = a[:ca] + m1 + "\n" + a[ca:] + "\n" + b[:cb] + m2 + "\n" + b[cb:]
         self.assertEqual(bi.lines(log), [a, m1, b, m2])
 
+    def test_two_messages_inside_one_record(self):
+        # probe-trace's two refused attaches, each landing in the same
+        # record a few characters apart: the record spans three lines.
+        r = rec("up", service="probe-nosys", state="exited", code=0)
+        m1 = 'ptrace attach of "/usr/lib/ninelives/init probe trace"[144] was attempted by "/usr/lib/ninelives/init probe trace"[101]'
+        m2 = 'ptrace attach of "/usr/lib/ninelives/init probe trace"[145] was attempted by "/usr/lib/ninelives/init probe trace"[101]'
+        c1 = len("ninelives-init {") + 10
+        c2 = r.index('"mono_ms":') + len('"mono_ms":') + 2
+        log = r[:c1] + m1 + "\n" + r[c1:c2] + m2 + "\n" + r[c2:]
+        self.assertEqual(bi.lines(log), [r, m1, m2])
+        self.assertEqual(bi.init_records(log), bi.init_records(r))
+        # And three, the most a record is joined across.
+        c3 = r.index('"state"')
+        m3 = "cgroup: fork rejected by pids controller in /ninelives/system/probe-orphans/run"
+        log = r[:c1] + m1 + "\n" + r[c1:c2] + m2 + "\n" + r[c2:c3] + m3 + "\n" + r[c3:]
+        self.assertEqual(bi.lines(log), [r, m1, m2, m3])
+
     def test_a_timestamped_message_is_cut_whole(self):
         msg = "[    3.021000] Lockdown: init: unsafe use of perf is restricted; see man kernel_lockdown.7"
         self.assertEqual(bi.lines(self.REC[:50] + msg + "\n" + self.REC[50:]), [self.REC, msg])

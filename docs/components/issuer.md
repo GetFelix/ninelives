@@ -260,8 +260,8 @@ outage.
 Decided, for renewal:
 
 - A connection with a client certificate is a renewal connection. Join
-  there is out of turn (check 1). Assert and Fetch will be served there
-  too; until they are, they get `bad_request`.
+  there is out of turn (check 1). Assert is served there too; Fetch and
+  Admin get `bad_request` until they are.
 - The client certificate must be one this issuer signed: its serial and
   key are the ones the registry recorded, and it verifies under the CA's
   active intermediate. Intermediates kept after a rotation join this check
@@ -333,6 +333,26 @@ issuer signs only with the active one. The operator tool exports both public
 keys for Felix's inline `jwks`. Switching which key is active is an admin
 command, run once Felix trusts both. Retiring the old one from Felix is the
 planned cluster-wide re-exchange in the [join design](join.md#felix-tokens-after-the-join).
+
+Decided, for assertions:
+
+- The client certificate is checked as for a renewal: current, unrefused,
+  unexpired, and this issuer's. A superseded one is refused and raises
+  `serial-superseded`, since `nl-renew` asks with the newest certificate.
+  Any other kind than the felixd client or the broker control-plane
+  client is refused with `token_refused`.
+- The principal counted is the `sub`, so a renewed service keeps its count
+  and a felixd and a broker on one node count apart.
+- Only issued assertions count. The 25th waits until the oldest leaves the
+  24 hours, and `retry` carries that wait, at most the hour the wire
+  allows. A refusal for the count is not a failed request against the
+  source; any other refusal is.
+- The JSON is written by hand in the order of the table, with no
+  whitespace. Every value is a DNS name, a node id, hex, digits or
+  base64url, so nothing needs escaping; the issuer and audience names are
+  checked for that when the issuer starts.
+- Until the KeyActive entry lands with the admin commands, the active key
+  is the one the issuer starts with.
 
 ### Fetch: the Raft peer token
 

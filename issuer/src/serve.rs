@@ -5,8 +5,8 @@
 //! [`handle`] runs one connection over a [`Link`], so it is tested without
 //! sockets; [`tls`] is the real link, rustls over TCP, and the accept loop.
 //! A connection without a client certificate is a Join. One with a
-//! certificate may Renew; Assert, Fetch and Admin get `bad_request` until
-//! they are served.
+//! certificate may Renew or Assert; Fetch and Admin get `bad_request`
+//! until they are served.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use ninelives_join::wire::{Message, Refusal};
 use ring::rand::SecureRandom;
 
+use crate::assertion::{self, Assertions};
 use crate::cert::Cas;
 use crate::join::{self, Answer, Joins, Note, Policy, RETRY, Request, Stop};
 use crate::registry::{Disk, Registry};
@@ -201,7 +202,7 @@ pub enum Turned {
     /// A message that was not the one expected next, a Join with a client
     /// certificate among them (check 1): `bad_request`.
     OutOfTurn,
-    /// Assert, Fetch or Admin, not served yet: `bad_request`.
+    /// Fetch or Admin, not served yet: `bad_request`.
     NotServed,
 }
 
@@ -212,6 +213,8 @@ pub enum Done {
     Join(Note),
     /// A renewal answered it.
     Renew(renew::Note),
+    /// An assertion answered it.
+    Assert(assertion::Note),
     /// It was refused before the join.
     Turned(Turned),
     /// It ended with no answer, or the answer could not be sent.
@@ -229,8 +232,14 @@ impl Done {
             Done::Renew(renew::Note::Refused(why)) => {
                 !matches!(renew::refusal(*why), Refusal::Retry(_))
             }
+            // Running out of assertions is a wait, not a failure.
+            Done::Assert(assertion::Note::Refused(why)) => *why != assertion::Why::Limit,
             Done::Turned(Turned::Unreadable | Turned::OutOfTurn) => true,
-            Done::Join(_) | Done::Renew(_) | Done::Turned(_) | Done::Dropped(_) => false,
+            Done::Join(_)
+            | Done::Renew(_)
+            | Done::Assert(_)
+            | Done::Turned(_)
+            | Done::Dropped(_) => false,
         }
     }
 }
@@ -239,6 +248,7 @@ impl Done {
 pub struct Shared<D: Disk> {
     registry: Mutex<Registry<D>>,
     limits: Mutex<Limits>,
+    assertions: Mutex<Assertions>,
     cas: Cas,
     policy: Policy,
     clock: Box<dyn Clock>,
@@ -249,6 +259,7 @@ impl<D: Disk> Shared<D> {
     /// The issuer's state for its connections.
     pub fn new(
         registry: Registry<D>,
+        assertions: Assertions,
         cas: Cas,
         policy: Policy,
         clock: Box<dyn Clock>,
@@ -257,6 +268,7 @@ impl<D: Disk> Shared<D> {
         Self {
             registry: Mutex::new(registry),
             limits: Mutex::new(Limits::default()),
+            assertions: Mutex::new(assertions),
             cas,
             policy,
             clock,
@@ -306,6 +318,14 @@ impl<D: Disk> Shared<D> {
             rng: &*self.rng,
         };
         step(&mut renewals)
+    }
+
+    /// Answers an Assert from `client` at `now`. The registry is locked
+    /// first, as everywhere, then the counts.
+    fn assert(&self, client: &[u8], now: u64) -> Result<(Message, assertion::Note), Stop> {
+        let mut registry = self.registry()?;
+        let mut assertions = self.assertions.lock().map_err(|_| Stop::Registry)?;
+        assertions.assert(&mut registry, &self.cas, &*self.rng, client, now)
     }
 }
 
@@ -360,6 +380,13 @@ fn certified<D: Disk>(
             let (message, note) = shared.with_renewals(|r| r.renew(client, &entries, &req))?;
             match link.send(&message) {
                 Ok(()) => Done::Renew(note),
+                Err(e) => Done::Dropped(e.kind()),
+            }
+        }
+        (Some(now), Got::Message(Message::Assert)) => {
+            let (message, note) = shared.assert(client, now)?;
+            match link.send(&message) {
+                Ok(()) => Done::Assert(note),
                 Err(e) => Done::Dropped(e.kind()),
             }
         }

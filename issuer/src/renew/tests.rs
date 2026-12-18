@@ -19,15 +19,15 @@ use crate::entry::TokenMade;
 use crate::join::{self, Answer, Joins, Policy};
 use crate::log;
 
-const NOW: u64 = NOW_S * 1000;
-const HOUR_MS: u64 = 3_600_000;
+pub(crate) const NOW: u64 = NOW_S * 1000;
+pub(crate) const HOUR_MS: u64 = 3_600_000;
 const HALF_LIFE: u64 = 12 * HOUR_MS;
-const EXPORTER: [u8; 32] = [7; 32];
+pub(crate) const EXPORTER: [u8; 32] = [7; 32];
 const OTHER: [u8; 32] = [8; 32];
 
 /// The registry's file in memory; appends fail while `fail` is set.
 #[derive(Clone, Default)]
-struct MemDisk {
+pub(crate) struct MemDisk {
     bytes: Rc<RefCell<Vec<u8>>>,
     fail: Rc<Cell<bool>>,
 }
@@ -56,22 +56,22 @@ impl Disk for MemDisk {
 }
 
 /// One machine as `nl-renew` sees it: a key and a certificate per kind.
-struct Machine {
+pub(crate) struct Machine {
     keys: BTreeMap<Kind, (Rc<KeySet>, usize)>,
     leaves: BTreeMap<Kind, Vec<u8>>,
 }
 
 impl Machine {
-    fn leaf(&self, kind: Kind) -> &[u8] {
+    pub(crate) fn leaf(&self, kind: Kind) -> &[u8] {
         &self.leaves[&kind]
     }
 
-    fn serial(&self, kind: Kind) -> Id {
+    pub(crate) fn serial(&self, kind: Kind) -> Id {
         cert::presented(self.leaf(kind)).unwrap().serial
     }
 
     /// The certificate `nl-renew` connects with for `service`.
-    fn client(&self, service: Service) -> &[u8] {
+    pub(crate) fn client(&self, service: Service) -> &[u8] {
         self.leaf(match service {
             Service::Felixd => Kind::FelixdClient,
             Service::Broker => Kind::BrokerInternal,
@@ -80,7 +80,7 @@ impl Machine {
     }
 
     /// The entries renewing to `new`, signed over `exporter`.
-    fn entries(&self, new: &KeySet, exporter: &[u8; 32]) -> Vec<RenewEntry> {
+    pub(crate) fn entries(&self, new: &KeySet, exporter: &[u8; 32]) -> Vec<RenewEntry> {
         new.keys()
             .iter()
             .map(|k| {
@@ -103,7 +103,7 @@ impl Machine {
     }
 
     /// Takes the new keys and certificates, as `nl-renew` does.
-    fn adopt(&mut self, new: &Rc<KeySet>, certs: &[IssuedCert]) {
+    pub(crate) fn adopt(&mut self, new: &Rc<KeySet>, certs: &[IssuedCert]) {
         for (i, k) in new.keys().iter().enumerate() {
             self.keys.insert(k.kind(), (new.clone(), i));
         }
@@ -113,15 +113,15 @@ impl Machine {
     }
 }
 
-struct Lab {
-    w: World,
-    disk: MemDisk,
-    reg: Registry<MemDisk>,
-    rng: SystemRandom,
+pub(crate) struct Lab {
+    pub(crate) w: World,
+    pub(crate) disk: MemDisk,
+    pub(crate) reg: Registry<MemDisk>,
+    pub(crate) rng: SystemRandom,
 }
 
 impl Lab {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let w = World::new();
         let disk = MemDisk::default();
         let reg = Registry::create(disk.clone(), w.start.clone()).unwrap();
@@ -135,7 +135,7 @@ impl Lab {
 
     /// Joins `node` as a core machine, which holds all three services,
     /// with token `n` at `now`.
-    fn join(&mut self, n: u8, node: &str, now: u64) -> Machine {
+    pub(crate) fn join(&mut self, n: u8, node: &str, now: u64) -> Machine {
         self.reg
             .commit(&Entry::TokenMade(TokenMade {
                 token: [n; 16],
@@ -211,7 +211,7 @@ impl Lab {
     }
 
     /// Renews `service` with fresh keys at `now`.
-    fn renew_service(
+    pub(crate) fn renew_service(
         &mut self,
         m: &Machine,
         service: Service,
@@ -222,7 +222,7 @@ impl Lab {
         (new, answer)
     }
 
-    fn alerts(&self) -> Vec<(AlertKind, Vec<u8>)> {
+    pub(crate) fn alerts(&self) -> Vec<(AlertKind, Vec<u8>)> {
         log::read(&self.disk.bytes.borrow())
             .unwrap()
             .entries
@@ -234,7 +234,7 @@ impl Lab {
             .collect()
     }
 
-    fn written(&self) -> usize {
+    pub(crate) fn written(&self) -> usize {
         log::read(&self.disk.bytes.borrow()).unwrap().entries.len()
     }
 }

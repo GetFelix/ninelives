@@ -107,8 +107,17 @@ impl Lab {
         let registry = Registry::create(SharedDisk::default(), start).unwrap();
         let clock = TestClock::new();
         let policy = Policy::new(false, 7000, Vec::new()).unwrap();
+        let rng = SystemRandom::new();
+        let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &rng,
+        )
+        .unwrap();
+        let key = assertion::Key::from_pkcs8(pkcs8.as_ref(), &rng).unwrap();
+        let names = assertion::Names::new("issuer.lab.example", "cp.lab.example").unwrap();
         let shared = Shared::new(
             registry,
+            Assertions::new(names, key, None),
             cas,
             policy,
             Box::new(clock.clone()),
@@ -400,6 +409,29 @@ fn a_certified_connection_renews() {
 }
 
 #[test]
+fn a_certified_connection_asserts() {
+    let lab = Lab::new();
+    let (_, issued) = joined(&lab);
+    let leaf = &issued
+        .certs
+        .iter()
+        .find(|c| c.kind == Kind::FelixdClient)
+        .unwrap()
+        .leaf;
+    let mut link = Script::new(peer(1), vec![message(&Message::Assert)]).certified(leaf);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Assert(assertion::Note::Asserted)
+    ));
+    let Message::Assertion { jwt, time } = &link.sent[0] else {
+        panic!("{:?}", link.sent[0]);
+    };
+    assert_eq!(jwt.split('.').count(), 3);
+    assert_eq!(*time, Duration::from_millis(NOW));
+    assert_eq!(link.limits, [FIRST_MESSAGE]);
+}
+
+#[test]
 fn a_certified_connection_keeps_checks_1_and_3() {
     let lab = Lab::new();
     let (keys, issued) = joined(&lab);
@@ -415,7 +447,8 @@ fn a_certified_connection_keeps_checks_1_and_3() {
     assert_eq!(refused(&link), Refusal::BadRequest);
     assert!(!lab.joined("node-2"));
     // Not served yet.
-    let mut link = Script::new(peer(1), vec![message(&Message::Assert)]).certified(&leaf);
+    let fetch = Message::Fetch(ninelives_join::wire::Fetch::RaftToken);
+    let mut link = Script::new(peer(1), vec![message(&fetch)]).certified(&leaf);
     assert!(matches!(
         lab.handle(&mut link),
         Done::Turned(Turned::NotServed)
@@ -629,5 +662,8 @@ fn which_ends_are_failures() {
     assert!(Done::Renew(renew::Note::Refused(renew::Why::Superseded)).failed());
     assert!(!Done::Renew(renew::Note::Refused(renew::Why::Disk)).failed());
     assert!(!Done::Renew(renew::Note::Renewed).failed());
+    assert!(Done::Assert(assertion::Note::Refused(assertion::Why::Kind)).failed());
+    assert!(!Done::Assert(assertion::Note::Refused(assertion::Why::Limit)).failed());
+    assert!(!Done::Assert(assertion::Note::Asserted).failed());
     assert!(!Done::Dropped(io::ErrorKind::TimedOut).failed());
 }

@@ -140,6 +140,45 @@ pub(crate) fn plant_credential(data: &OwnedFd) -> Result<(), Errno> {
         .map_err(|e| io_errno(&e))
 }
 
+/// Each regular file's name and size in one directory.
+#[cfg(feature = "test-image")]
+pub(crate) type Sizes = Vec<(String, u64)>;
+
+/// The test image's usage read (`fault`): every regular file's name and
+/// size in `$DATA/init`, then in `$DATA/init/output`, as earlier boots left
+/// them. A directory that is not there yet holds nothing; each is opened
+/// without following a link, and a file is never followed or opened.
+#[cfg(feature = "test-image")]
+pub(crate) fn init_usage(data: &OwnedFd) -> Result<(Sizes, Sizes), Errno> {
+    Ok((sizes(data, "init")?, sizes(data, "init/output")?))
+}
+
+#[cfg(feature = "test-image")]
+fn sizes(data: &OwnedFd, path: &str) -> Result<Sizes, Errno> {
+    let dir = match beneath(data, path) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in rustix::fs::Dir::read_from(&dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_bytes() == b"." || name.to_bytes() == b".." {
+            continue;
+        }
+        let st = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+            continue;
+        }
+        let Ok(name) = name.to_str() else {
+            continue;
+        };
+        out.push((name.to_owned(), u64::try_from(st.st_size).unwrap_or(0)));
+    }
+    Ok(out)
+}
+
 fn open_dir(data: &OwnedFd, dir: &Dir) -> Result<OwnedFd, Errno> {
     let (parent, name) = match dir.path.rsplit_once('/') {
         Some((parent, name)) => (beneath(data, parent)?, name),

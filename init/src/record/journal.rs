@@ -104,7 +104,7 @@ impl Journal {
         (count > 0).then_some(Batch { bytes, count })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-image"))]
     pub(crate) fn len(&self) -> usize {
         self.ring.len()
     }

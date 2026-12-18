@@ -129,6 +129,21 @@ impl Console {
         self.journal.push(mono, wall, record);
     }
 
+    /// The test image's records flood (`fault`): a record for the records
+    /// file alone, so the flood fills `$DATA/init` and leaves the console
+    /// to the boot's own records.
+    #[cfg(feature = "test-image")]
+    pub(crate) fn journal_only(&mut self, record: &Record) {
+        self.journal
+            .push(clock::monotonic(), clock::realtime(), record);
+    }
+
+    /// How many records wait in the ring for the records file.
+    #[cfg(feature = "test-image")]
+    pub(crate) fn journal_len(&self) -> usize {
+        self.journal.len()
+    }
+
     /// Writes what waits, without blocking. The main loop calls it every
     /// round.
     pub(crate) fn flush(&mut self) {

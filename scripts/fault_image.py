@@ -2,7 +2,7 @@
 """Inject faults into a booted image in qemu and read each verdict off the serial console (#50).
 
   fault_image.py --image X.raw --ovmf-code F --ovmf-vars F --out DIR
-                 [--fault power-cut|power-off|disk-full]... [--cut-after SECONDS]
+                 [--fault power-cut|power-off|disk-full|flood]... [--cut-after SECONDS]
                  [--accel auto|kvm|tcg] [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
 Every fault boots a writable copy of the image twice, on one disk and one
@@ -37,10 +37,24 @@ quota full: the first boot must show no failed records write, and the
 second must read `forced` with `boot_count` 2, so those records reached
 the disk.
 
+flood (init.md, I15, $DATA/init within its size bound): the first boot
+has the fault switch, a read-only second disk with serial `ninelives-fault`
+whose first sector says `records-flood`. The test init reads it at boot
+and writes FLOOD_RECORDS records to the records file alone, past its
+rotation more than once, while probe-flood writes 48 MiB to its output,
+three times that output's bound. The button is pressed once the flood's
+done record is on the console and probe-flood has exited 0, and the
+machine must power off after the ordered shutdown. The second boot, with
+no switch, must read `forced` with `boot_count` 2, and its usage records,
+written as step 5 finds $DATA/init, must show the records and
+probe-flood's output each in exactly two files, the current one and the
+one rotated out, each within its bound: the bound held, and the rotation
+is what held it.
+
 One `fault-result:` line per fault goes to stdout, and each boot's console
 goes to DIR/serial-FAULT-N.log. Exit status 0 means every fault held.
 
-Both faults press the button only once probe-deaf runs. The scheduled run
+Every fault presses the button only once probe-deaf runs. The scheduled run
 passes `--cut-after random`, so over the days the cut lands at different
 points of the shutdown; the result line names the delay it drew.
 """
@@ -59,7 +73,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import boot_image as bi  # noqa: E402
 
-FAULTS = ("power-cut", "power-off", "disk-full")
+FAULTS = ("power-cut", "power-off", "disk-full", "flood")
 # The kernel writes dirty pages back after 30 s (vm.dirty_expire_centisecs,
 # which the image leaves at its default) and its flusher wakes every 5 s.
 # What the init wrote before this wait is on the disk after it; what it
@@ -70,9 +84,15 @@ CUT_AFTER = 1.0  # seconds after the stop record; probe-deaf holds the shutdown 
 CUT_RANDOM = (0.0, 4.0)
 STOP_WAIT = 30  # seconds for the stop record to follow the button
 # What the second boot's `previous shutdown` record must say.
-PREVIOUS = {"power-cut": "unknown", "power-off": "forced", "disk-full": "forced"}
+PREVIOUS = {"power-cut": "unknown", "power-off": "forced", "disk-full": "forced", "flood": "forced"}
 # The faults that let the ordered shutdown run to its power-off.
-POWERED_OFF = ("power-off", "disk-full")
+POWERED_OFF = ("power-off", "disk-full", "flood")
+# What the fault switch's first sector says, for the faults the first boot
+# needs it for. The disk is 1 MiB of it padded with zeros; the test init
+# reads up to the first newline or NUL.
+SWITCHES = {"flood": b"records-flood\n"}
+SWITCH_SIZE = 1 << 20
+FLOOD_DONE = "fault hook: records flood"
 
 
 def previous_records(log: str) -> list[dict]:
@@ -120,6 +140,63 @@ def fill_errors(log: str) -> list[str]:
     return errors
 
 
+def switch_result(recs: list[dict]) -> str | None:
+    """What the test init read off the fault switch: none, records-flood,
+    unknown or error; None with no switch record."""
+    for r in recs:
+        if r.get("step") == bi.SWITCH:
+            return r.get("result")
+    return None
+
+
+def flood_done(log: str) -> bool:
+    return any(r.get("step") == FLOOD_DONE and r.get("result") == "done" for r in bi.init_records(log))
+
+
+def flood_exited(log: str) -> bool:
+    return any(r["state"] == "exited" for r in bi.service_records(bi.init_records(log), bi.FLOOD))
+
+
+def flood_errors(log: str) -> list[str]:
+    """Why the first boot of the flood does not show the switch read, the
+    records flood done, probe-flood's output written in full and the init's
+    records still written; empty if it does."""
+    recs = bi.init_records(log)
+    errors = []
+    got = switch_result(recs)
+    if got != "records-flood":
+        errors.append(f"the fault switch read {got!r}, not 'records-flood'"
+                      if got is not None else "no fault switch record")
+    if not flood_done(log):
+        errors.append("no done record from the records flood")
+    exits = [r for r in bi.service_records(recs, bi.FLOOD) if r["state"] == "exited"]
+    if not exits:
+        errors.append(f"{bi.FLOOD} never exited, so its output was not shown written")
+    elif exits[0].get("code") != 0:
+        code = exits[0].get("code")
+        why = [text for bit, text in bi.CHECKS[bi.FLOOD] if isinstance(code, int) and code & bit]
+        errors.append(f"{bi.FLOOD} exited {exits[0]}, not code 0: {'; '.join(why) or 'not its own exit'}")
+    errors += [f"the init could not write its records: {r}" for r in recs if r.get("step") == "records write"]
+    return errors
+
+
+def rotation_errors(log: str) -> list[str]:
+    """Why the usage records after a flood do not show the records and
+    probe-flood's output each rotated, in exactly two files, within the
+    bound; empty if they do."""
+    recs = bi.init_records(log)
+    errors = bi.usage_errors(recs)
+    usage = [r for r in recs if r.get("step") == bi.USAGE and r.get("result") != "error"]
+    for what, match in (("the records", lambda r: r.get("action") == "records"),
+                        (f"{bi.FLOOD}'s output", lambda r: r.get("action") == "output" and r.get("service") == bi.FLOOD)):
+        found = [r for r in usage if match(r)]
+        if not found:
+            errors.append(f"{bi.USAGE}: no record for {what}")
+        elif found[0].get("files") != 2:
+            errors.append(f"{bi.USAGE}: {what}: {found[0].get('files')} files, not 2: it was never rotated")
+    return errors
+
+
 def fill_exited(log: str) -> bool:
     return any(r["state"] == "exited" for r in bi.service_records(bi.init_records(log), bi.FILL))
 
@@ -138,7 +215,7 @@ def shutdown_record(log: str) -> dict | None:
 def first_boot_errors(log: str, fault: str, why: str, arch: str | None = None) -> list[str]:
     """Why the first boot of a fault is not what the fault needs; empty if it is.
 
-    Both faults need a fresh disk (`none`, count 1) and the button taken as a
+    Every fault needs a fresh disk (`none`, count 1) and the button taken as a
     stop. power-cut needs the cut to land before the shutdown record;
     power-off needs the whole ordered shutdown and the power-off.
     """
@@ -149,6 +226,10 @@ def first_boot_errors(log: str, fault: str, why: str, arch: str | None = None) -
     errors += [f"first boot: {e}" for e in previous_errors(log, "none", 1)]
     if fault == "disk-full":
         errors += [f"first boot: {e}" for e in fill_errors(log)]
+    if fault == "flood":
+        errors += [f"first boot: {e}" for e in flood_errors(log)]
+    elif switch_result(bi.init_records(log)) != "none":
+        errors.append(f"first boot: the fault switch read {switch_result(bi.init_records(log))!r}, not 'none'")
     if fault in POWERED_OFF:
         errors += [f"first boot: {e}" for e in bi.verdict(log, "powerdown", arch)]
         if why != "powered off":
@@ -171,6 +252,10 @@ def second_boot_errors(log: str, fault: str, arch: str | None = None) -> list[st
     errors = [f"second boot: {e}" for e in bi.verdict(log, "ready", arch)]
     if bi.ready_line(log) is not None:
         errors += [f"second boot: {e}" for e in previous_errors(log, PREVIOUS[fault], 2)]
+        if switch_result(bi.init_records(log)) != "none":
+            errors.append(f"second boot: the fault switch read {switch_result(bi.init_records(log))!r}, not 'none'")
+        if fault == "flood":
+            errors += [f"second boot: {e}" for e in rotation_errors(log)]
     return errors
 
 
@@ -195,13 +280,15 @@ def first_boot(proc: subprocess.Popen, log: pathlib.Path, fault: str, timeout: f
         if time.monotonic() > end:
             return f"{bi.DEAF} not running"
         time.sleep(0.2)
-    if fault == "disk-full":
+    waits = {"disk-full": [(fill_exited, f"{bi.FILL} did not exit")],
+             "flood": [(flood_done, "the records flood did not finish"), (flood_exited, f"{bi.FLOOD} did not exit")]}
+    for done, late in waits.get(fault, []):
         end = time.monotonic() + bi.SERVICES_WAIT
-        while not fill_exited(bi.read_log(log)):
+        while not done(bi.read_log(log)):
             if proc.poll() is not None:
                 return "qemu exited"
             if time.monotonic() > end:
-                return f"{bi.FILL} did not exit"
+                return late
             time.sleep(0.2)
     if fault == "power-cut":
         end = time.monotonic() + DURABLE_WAIT
@@ -245,11 +332,16 @@ def run_fault(args: argparse.Namespace, fault: str, accel: str, timeout: float) 
         # Writable copies, shared by both boots: the second reads what the first left.
         shutil.copyfile(args.image, disk)
         shutil.copyfile(args.ovmf_vars, vars_copy)
+        switch = None
+        if fault in SWITCHES:
+            switch = work / "switch.raw"
+            switch.write_bytes(SWITCHES[fault].ljust(SWITCH_SIZE, b"\0"))
         for n, log in enumerate(logs, 1):
             log.write_bytes(b"")
             qmp = work / f"qmp-{n}.sock"
             cmd = bi.qemu_command(args.qemu or bi.QEMU[args.arch], accel, disk, args.ovmf_code, vars_copy, log,
-                                  snapshot=False, arch=args.arch, qmp=qmp)
+                                  snapshot=False, arch=args.arch, qmp=qmp,
+                                  fault_switch=switch if n == 1 else None)
             print(f"+ {fault} boot {n}:", " ".join(cmd), flush=True)
             with (work / f"qemu-{n}.stderr").open("wb") as err:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)

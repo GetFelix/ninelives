@@ -213,3 +213,15 @@ requirement = "test image: the probe-fill service (a service that fills its quot
 [[group]]
 name = "probe-fill"
 gid = 1918
+
+[[user]]
+name = "probe-flood"
+uid = 1919
+gid = 1919
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-flood service (a service that floods its output, #50)"
+
+[[group]]
+name = "probe-flood"
+gid = 1919

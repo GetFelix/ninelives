@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import re
 import pathlib
 import stat
 import struct
@@ -565,6 +566,12 @@ BAD_STARTS = [
     rec("booting", service="probe-crash", step="fault hook: bad start", action=action, result="refused", code=1)
     for action in ("unlisted name", "LD_PRELOAD", "binary value")
 ]
+# The throwaway launchers told to fail a step, each stopped at it.
+LAUNCHER_STEPS = [
+    rec("booting", service="probe-crash", step="fault hook: launcher step", action=action, result="stopped",
+        error="ECANCELED")
+    for action in bi.LAUNCHER_STEPS
+]
 # The final record counts probe-orphans' thousand orphans and a few more.
 SERVICES_OFF = rec("stopping", step="reboot", action="poweroff", orphans_reaped=1003)
 # The test init's link for probe-links, planted at boot step 5.
@@ -575,7 +582,7 @@ CREDENTIAL = rec("booting", step="fault hook: planted credential", result="ok")
 USAGE = rec("booting", step="fault hook: init usage", action="records", bytes=0, files=0)
 SWITCH_OFF = rec("booting", step="fault hook: switch", result="none")
 WRITER_BLOCK = rec("booting", step="fault hook: writer block", result="missing")
-SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, WRITER_BLOCK, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
+SERVICES = "\n".join([HEALTHY, BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, WRITER_BLOCK, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, *LAUNCHER_STEPS, READY, *SERVICES_BEFORE, PRESSED, *SERVICES_AFTER, SYNCED,
                       SERVICES_OFF, "[   12.0] reboot: Power down"])
 
 
@@ -971,6 +978,39 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertNotEqual(log, SERVICES)
         self.assertTrue(any("no 'unlisted name' record" in e for e in bi.verdict(log, "services")))
 
+    def test_a_launcher_that_came_up_despite_a_failed_step_fails(self):
+        up = rec("booting", service="probe-crash", step="fault hook: launcher step", action="launcher: setresuid",
+                 result="up")
+        log = SERVICES.replace(LAUNCHER_STEPS[7], up)
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("'launcher: setresuid' got up None, not stopped with ECANCELED" in e
+                            for e in bi.verdict(log, "services")))
+
+    def test_a_launcher_that_failed_another_step_fails(self):
+        other = rec("booting", service="probe-crash", step="fault hook: launcher step", action="launcher: read back",
+                    result="other step", error="EPERM")
+        log = SERVICES.replace(LAUNCHER_STEPS[11], other)
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("'launcher: read back' got other step EPERM" in e for e in bi.verdict(log, "services")))
+
+    def test_a_missing_launcher_step_record_fails(self):
+        log = SERVICES.replace(LAUNCHER_STEPS[-1] + "\n", "")
+        self.assertNotEqual(log, SERVICES)
+        self.assertTrue(any("no 'launcher: own sandbox' record" in e for e in bi.verdict(log, "services")))
+
+    def test_the_launcher_steps_are_the_inits(self):
+        root = pathlib.Path(__file__).resolve().parents[2] / "init/src"
+        launcher = (root / "launcher.rs").read_text()
+        drop = launcher[launcher.index("pub(crate) const DROP"):launcher.index("pub(crate) const SANDBOX")]
+        names = dict(re.findall(r'Step::(\w+) => "(launcher: [^"]+)"', launcher))
+        order = [names[s] for s in re.findall(r"Step::(\w+),", drop)]
+        sandbox = re.search(r"pub\(crate\) const SANDBOX: \[Step; 2\] = \[Step::(\w+), Step::(\w+)\]", launcher)
+        order += ["launcher: read back", *(names[s] for s in sandbox.groups())]
+        self.assertEqual(tuple(order), bi.LAUNCHER_STEPS)
+        fault = (root / "fault.rs").read_text()
+        self.assertIn("pub(crate) const STEP_FAILED: i32 = 125;", fault)
+        self.assertIn('125 => "ECANCELED"', (root / "record.rs").read_text())
+
     def test_a_crash_that_is_not_its_exit_code_fails(self):
         log = SERVICES.replace(svc("probe-crash", "exited", 3020, code=3), svc("probe-crash", "exited", 3020, signal=11))
         self.assertTrue(any("exit 1" in e for e in bi.verdict(log, "services")))
@@ -1247,6 +1287,32 @@ class Unsplice(unittest.TestCase):
         log = a[:ca] + m1 + "\n" + a[ca:] + "\n" + b[:cb] + m2 + "\n" + b[cb:]
         self.assertEqual(bi.lines(log), [a, m1, b, m2])
 
+    def test_two_messages_inside_one_record(self):
+        # probe-trace's two refused attaches, each landing in the same
+        # record a few characters apart: the record spans three lines.
+        r = rec("up", service="probe-nosys", state="exited", code=0)
+        m1 = 'ptrace attach of "/usr/lib/ninelives/init probe trace"[144] was attempted by "/usr/lib/ninelives/init probe trace"[101]'
+        m2 = 'ptrace attach of "/usr/lib/ninelives/init probe trace"[145] was attempted by "/usr/lib/ninelives/init probe trace"[101]'
+        c1 = len("ninelives-init {") + 10
+        c2 = r.index('"mono_ms":') + len('"mono_ms":') + 2
+        log = r[:c1] + m1 + "\n" + r[c1:c2] + m2 + "\n" + r[c2:]
+        self.assertEqual(bi.lines(log), [r, m1, m2])
+        self.assertEqual(bi.init_records(log), bi.init_records(r))
+        # And three, the most a record is joined across.
+        c3 = r.index('"state"')
+        m3 = "cgroup: fork rejected by pids controller in /ninelives/system/probe-orphans/run"
+        log = r[:c1] + m1 + "\n" + r[c1:c2] + m2 + "\n" + r[c2:c3] + m3 + "\n" + r[c3:]
+        self.assertEqual(bi.lines(log), [r, m1, m2, m3])
+
+    def test_a_message_inside_the_record_prefix(self):
+        r = rec("up", service="probe-cgroup", state="exited", code=0)
+        msg = 'ptrace traceme of "/usr/lib/ninelives/init probe trace"[468] was attempted by "/usr/lib/ninelives/init probe trace"[102]'
+        for at in (1, 2, len("ninelives-init")):
+            self.assertEqual(bi.lines(r[:at] + msg + "\n" + r[at:]), [r, msg], at)
+        # A kernel line that only starts like a record is left alone.
+        log = "nvme0: " + msg + "\n" + r
+        self.assertEqual(bi.lines(log), log.split("\n"))
+
     def test_a_timestamped_message_is_cut_whole(self):
         msg = "[    3.021000] Lockdown: init: unsafe use of perf is restricted; see man kernel_lockdown.7"
         self.assertEqual(bi.lines(self.REC[:50] + msg + "\n" + self.REC[50:]), [self.REC, msg])
@@ -1260,6 +1326,22 @@ class Unsplice(unittest.TestCase):
         msg = "cgroup: fork rejected by pids controller in /x"
         for log in (self.REC[:30], self.REC[:30] + msg + "\n[    3.0] something else", "ninelives-init {not json}\n" + self.REC):
             self.assertEqual(bi.lines(log), log.split("\n"), log)
+
+
+class OomReport(unittest.TestCase):
+    """The kernel's OOM report, printed whole when a boot fails."""
+
+    def test_the_report_runs_from_the_invoking_line(self):
+        log = "\n".join([READY, "init invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0",
+                         "memory: usage 65536kB, limit 65536kB, failcnt 9", "Tasks state (memory values in pages):\r"])
+        self.assertEqual(bi.oom_report(log), log.split("\n")[1:3] + ["Tasks state (memory values in pages):"])
+
+    def test_no_report_is_empty(self):
+        self.assertEqual(bi.oom_report(READY), [])
+
+    def test_it_stops_after_its_bound(self):
+        log = "\n".join(["x invoked oom-killer"] + ["line"] * (bi.OOM_LINES * 2))
+        self.assertEqual(len(bi.oom_report(log)), bi.OOM_LINES)
 
 
 class Lockdown(unittest.TestCase):
@@ -1460,7 +1542,7 @@ class Run(unittest.TestCase):
 
     def test_services_pass_when_the_probes_behave_and_the_vm_powers_off(self):
         after = [*SERVICES_AFTER, SYNCED, SERVICES_OFF, "[   12.0] reboot: Power down", "exit"]
-        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, WRITER_BLOCK, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, READY, *SERVICES_BEFORE,
+        code, out, _ = self.run_boot([*HEALTHY.split("\n"), BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, WRITER_BLOCK, DROP, *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, *LAUNCHER_STEPS, READY, *SERVICES_BEFORE,
                                       "await powerdown", PRESSED, *after], "--services")
         self.assertEqual(code, 0, out)
 

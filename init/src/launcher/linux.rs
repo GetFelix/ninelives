@@ -54,11 +54,21 @@ struct Linux<'a> {
     files: Option<Files>,
     /// Built, then applied to itself, and held for the starts.
     sandbox: Option<Built>,
+    /// The test image's throwaway launchers (`fault::FailAt`): the one
+    /// step this launcher is to fail, without making its call.
+    #[cfg(feature = "test-image")]
+    fail: Option<crate::fault::FailAt>,
 }
 
 /// The forked child's whole life. Never returns: it must not run any of
 /// PID 1's code after the fork.
-pub(crate) fn run(socket: OwnedFd, output: OwnedFd, service: &Service, data: &str) -> ! {
+pub(crate) fn run(
+    socket: OwnedFd,
+    output: OwnedFd,
+    service: &Service,
+    data: &str,
+    #[cfg(feature = "test-image")] fail: Option<crate::fault::FailAt>,
+) -> ! {
     // The parent's hook writes to PID 1's console fd, which this process
     // closes; the number may later name one of its own files.
     std::panic::set_hook(Box::new(|_| {}));
@@ -82,6 +92,8 @@ pub(crate) fn run(socket: OwnedFd, output: OwnedFd, service: &Service, data: &st
         service,
         files: None,
         sandbox: None,
+        #[cfg(feature = "test-image")]
+        fail,
     };
     let started = start(&mut ops, service);
     #[cfg(feature = "test-image")]
@@ -182,10 +194,18 @@ fn write_all(fd: impl AsFd, value: &[u8]) -> Result<(), Errno> {
 
 impl LauncherOps for Linux<'_> {
     fn apply(&mut self, step: Step, ids: Ids) -> Result<(), i32> {
+        #[cfg(feature = "test-image")]
+        if self.fail == Some(crate::fault::FailAt::Step(step)) {
+            return Err(crate::fault::STEP_FAILED);
+        }
         self.step(step, ids).map_err(Errno::raw_os_error)
     }
 
     fn read_back(&mut self) -> Result<State, i32> {
+        #[cfg(feature = "test-image")]
+        if self.fail == Some(crate::fault::FailAt::ReadBack) {
+            return Err(crate::fault::STEP_FAILED);
+        }
         read_back().map_err(Errno::raw_os_error)
     }
 }

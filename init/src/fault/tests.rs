@@ -550,3 +550,63 @@ fn the_fire_record_says_what_fires_and_whether_the_records_were_synced() {
         (Some("hang"), Some("error"), Some(5))
     );
 }
+
+#[test]
+fn every_launcher_step_is_failed_once_in_the_launchers_order() {
+    let all = FailAt::all();
+    assert_eq!(
+        all.len(),
+        launcher::DROP.len() + 1 + launcher::SANDBOX.len()
+    );
+    assert_eq!(all.first(), Some(&FailAt::Step(launcher::Step::CloseFds)));
+    assert_eq!(all.get(launcher::DROP.len()), Some(&FailAt::ReadBack));
+    assert_eq!(all.last(), Some(&FailAt::Step(launcher::Step::OwnSandbox)));
+    let names: Vec<&str> = all.iter().map(|a| a.name()).collect();
+    for (i, name) in names.iter().enumerate() {
+        assert!(!names[..i].contains(name), "{name} twice");
+        // Each must survive the trip through the launcher's reply.
+        assert!(
+            launcher::failure_code(name).is_some(),
+            "{name} not in FAILURES"
+        );
+    }
+}
+
+#[test]
+fn a_launcher_stopped_at_its_step_is_recorded_as_stopped() {
+    let at = FailAt::Step(launcher::Step::Uid);
+    let r = failed_step_record(
+        "probe-a",
+        at,
+        Some(Failure {
+            step: "launcher: setresuid",
+            errno: STEP_FAILED,
+        }),
+    );
+    assert_eq!(r.step, Some(LAUNCHER_STEP));
+    assert_eq!(r.service, Some("probe-a"));
+    assert_eq!(r.action, Some("launcher: setresuid"));
+    assert_eq!(r.result, Some("stopped"));
+    assert_eq!(r.error, Some(STEP_FAILED));
+}
+
+#[test]
+fn a_launcher_that_came_up_or_failed_elsewhere_is_not_stopped() {
+    let at = FailAt::ReadBack;
+    assert_eq!(failed_step_record("s", at, None).result, Some("up"));
+    let elsewhere = Failure {
+        step: "launcher: verify uid",
+        errno: 1,
+    };
+    let r = failed_step_record("s", at, Some(elsewhere));
+    assert_eq!(r.result, Some("other step"));
+    assert_eq!(r.error, Some(1));
+    let errno = Failure {
+        step: "launcher: read back",
+        errno: 1,
+    };
+    assert_eq!(
+        failed_step_record("s", at, Some(errno)).result,
+        Some("other error")
+    );
+}

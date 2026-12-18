@@ -98,8 +98,24 @@
 //! count going on. The fault test requires
 //! the next boot to find the block after an ordered shutdown, and not to
 //! find it after one with the sync skipped.
+//!
+//! The ninth checks I18 from a launcher's side: no service starts unless
+//! every step of its launcher's drop succeeded. Right after the bad starts,
+//! PID 1 forks one more throwaway launcher for the first service per step
+//! of its drop and sandbox, and one for the read-back between them
+//! ([`FailAt`]), each told to fail that one step: it returns
+//! [`STEP_FAILED`] without making the call. PID 1 takes each exactly as it
+//! takes any launcher at boot step 9. Each is one record (step
+//! [`LAUNCHER_STEP`], `action` the step's name, `result` `stopped` if the
+//! launcher reported that step with that errno and went no further, `up`
+//! if it reported `up`, `other step` or `other error` with the errno it
+//! reported). A launcher that reports a failure exits without serving a
+//! start, and PID 1 kills it and leaves it to the loop to reap, so
+//! `stopped` is the boot path a real launcher's failure takes.
 
 use crate::config::Service;
+use crate::launcher;
+use crate::machine::Failure;
 use crate::privilege::State;
 use crate::record::{MachineState, Record};
 
@@ -908,5 +924,65 @@ pub(crate) fn skip_sync_record(machine: MachineState) -> Record {
         step: Some(SKIP_SYNC_STEP),
         result: Some("skipped"),
         ..Record::new(machine)
+    }
+}
+
+/// The step of the records of the launchers told to fail a step.
+pub(crate) const LAUNCHER_STEP: &str = "fault hook: launcher step";
+/// What a step told to fail returns: Linux's `ECANCELED`, the same number
+/// on x86_64 and aarch64, which no call of a launcher's drop or sandbox
+/// returns by itself, so the record shows the failure was the one asked for.
+pub(crate) const STEP_FAILED: i32 = 125;
+
+/// The one step a throwaway launcher fails (I18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailAt {
+    /// One of [`launcher::DROP`] or [`launcher::SANDBOX`].
+    Step(launcher::Step),
+    /// The read-back between them, which the drop's check needs.
+    ReadBack,
+}
+
+impl FailAt {
+    /// Every step in the order a launcher takes them: its drop, the
+    /// read-back, then its sandbox.
+    pub(crate) fn all() -> Vec<FailAt> {
+        launcher::DROP
+            .iter()
+            .map(|s| FailAt::Step(*s))
+            .chain([FailAt::ReadBack])
+            .chain(launcher::SANDBOX.iter().map(|s| FailAt::Step(*s)))
+            .collect()
+    }
+
+    /// The step's name, as the launcher's failure reports it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            FailAt::Step(step) => step.name(),
+            FailAt::ReadBack => "launcher: read back",
+        }
+    }
+}
+
+/// The record of the throwaway launcher told to fail `at`: `None` is a
+/// launcher that reported `up`, `Some` the failure PID 1 took from it.
+pub(crate) fn failed_step_record(
+    service: &'static str,
+    at: FailAt,
+    failure: Option<Failure>,
+) -> Record {
+    let (result, error) = match failure {
+        None => ("up", None),
+        Some(f) if f.step != at.name() => ("other step", Some(f.errno)),
+        Some(f) if f.errno != STEP_FAILED => ("other error", Some(f.errno)),
+        Some(f) => ("stopped", Some(f.errno)),
+    };
+    Record {
+        service: Some(service),
+        step: Some(LAUNCHER_STEP),
+        action: Some(at.name()),
+        result: Some(result),
+        error,
+        ..Record::new(MachineState::Booting)
     }
 }

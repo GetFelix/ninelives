@@ -179,31 +179,78 @@ SPLICED = re.compile(r"(\[\s*\d+\.\d+\] )?(?:"
                      r"|cgroup: fork rejected by pids controller in \S+)")
 
 
+# The most lines one record is joined across: each SPLICED message that
+# lands inside it ends a line, and probe-trace's refused attaches can land
+# two or three to a record.
+MAX_SPLICES = 3
+RECORD_START = "ninelives-init {"
+
+
 def unsplice(raw: list[str]) -> list[str]:
     """The console's lines with each kernel message that landed inside an
     init record moved out of it. The kernel prints to the console while the
     init writes a record, so one of the SPLICED messages can start in the
     middle of a record and end the line there, leaving the rest of the
-    record on the next line. Such a line is joined to the next where cutting
-    out a whole SPLICED message leaves a record that parses, and the
-    message becomes a line of its own after the record. Only known messages
-    are cut, so a record is never rebuilt around text that was part of it;
-    anything else stays as it was and the record is lost, as before."""
+    record on the next line; more than one can land in the same record. A
+    line is joined to the next ones, up to MAX_SPLICES of them, where
+    cutting out a whole SPLICED message at the end of each leaves a record
+    that parses, and the messages become lines of their own after the
+    record, in order. A message can land even inside the record's
+    "ninelives-init {" itself, so a line that starts with part of it is
+    tried too. Only known messages are cut, so a record is never rebuilt
+    around text that was part of it; anything else stays as it was and the
+    record is lost, as before."""
     out = []
     i = 0
     while i < len(raw):
         line = raw[i]
-        nxt = raw[i + 1] if i + 1 < len(raw) else None
-        if line.startswith("ninelives-init {") and nxt is not None and not parses(line):
-            cut = next((c for c in range(len("ninelives-init {"), len(line))
-                        if SPLICED.fullmatch(line[c:]) and parses(line[:c] + nxt)), None)
-            if cut is not None:
-                out += [line[:cut] + nxt, line[cut:]]
-                i += 2
-                continue
+        joined = None
+        if line[:1] == RECORD_START[0] and not parses(line):
+            joined = rejoin(line, raw[i + 1:i + 1 + MAX_SPLICES])
+        if joined is not None:
+            record, messages = joined
+            out += [record, *messages]
+            i += 1 + len(messages)
+            continue
         out.append(line)
         i += 1
     return out
+
+
+def rejoin(line: str, after: list[str]) -> tuple[str, list[str]] | None:
+    """`line`, a record (or the start of one) cut short by a SPLICED message
+    at its end, joined to the lines in `after` until it parses: the record
+    and the messages cut out, or None if no such cuts make it parse."""
+    if not after:
+        return None
+    for cut in range(1, len(line)):
+        head = line[:cut]
+        if not (head.startswith(RECORD_START) or RECORD_START.startswith(head)):
+            continue
+        if not SPLICED.fullmatch(line[cut:]):
+            continue
+        joined = head + after[0]
+        if joined.startswith(RECORD_START) and parses(joined):
+            return joined, [line[cut:]]
+        if (rest := rejoin(joined, after[1:])) is not None:
+            return rest[0], [line[cut:], *rest[1]]
+    return None
+
+
+# The kernel's OOM report: from the line that says who invoked the killer
+# to its last kill, as many lines as a report of a service's group takes.
+OOM_START = "invoked oom-killer"
+OOM_LINES = 200
+
+
+def oom_report(log: str) -> list[str]:
+    """The serial console's lines from the kernel's first OOM report on, so
+    a failure shows its memory counts and task list, which the console's
+    tail cuts off. The init's records land among them, so this is for a
+    person to read and is never parsed; empty if the kernel reported none."""
+    raw = log.split("\n")
+    first = next((i for i, l in enumerate(raw) if OOM_START in l), None)
+    return [] if first is None else [l.rstrip("\r") for l in raw[first:first + OOM_LINES]]
 
 
 def ready_line(log: str) -> str | None:
@@ -708,6 +755,18 @@ WRITER_BLOCK = "fault hook: writer block"
 RECORDS_FILE_MAX = (4 << 20) - (64 << 10)
 OUTPUT_FILE_MAX = 16 << 20
 BAD_STARTS = ("unlisted name", "LD_PRELOAD", "binary value")
+# The throwaway launchers each told to fail one step of the drop, the
+# read-back or the sandbox (init/src/fault.rs, I18): each must report that
+# step with the hook's ECANCELED, so PID 1 takes it as any launcher's failure
+# and nothing is started. In the launcher's order; a unit test keeps these
+# the same as the init's.
+LAUNCHER_STEP = "fault hook: launcher step"
+LAUNCHER_STEPS = ("launcher: close_range", "launcher: open", "launcher: oom_score_adj",
+                  "launcher: securebits", "launcher: bounding set", "launcher: setgroups",
+                  "launcher: setresgid", "launcher: setresuid", "launcher: capset",
+                  "launcher: dumpable", "launcher: no_new_privs", "launcher: read back",
+                  "launcher: build sandbox", "launcher: own sandbox")
+STEP_FAILED = "ECANCELED"
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
 # The development image's shell (images/development/init.toml): its prompt,
@@ -937,7 +996,8 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
     launcher with EPERM, every launcher's drop read-back unprivileged and
-    its fds its own, every bad start refused, the link for probe-links and
+    its fds its own, every bad start refused, every launcher told to fail a
+    step stopped at it, the link for probe-links and
     the credential for probe-secret planted, no fault switch, $DATA/init
     within its bound as the boot found it, and probe-writer's block read
     back whole or not there; empty if they do."""
@@ -983,6 +1043,14 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         elif r.get("result") != "refused" or r.get("code") != 1:
             errors.append(f"{BAD_START}: {action!r} got {r.get('result')} "
                           f"(code {r.get('code')}, error {r.get('error')}), not refused with exit 1")
+    got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_STEP}
+    for action in LAUNCHER_STEPS:
+        r = got.get(action)
+        if r is None:
+            errors.append(f"{LAUNCHER_STEP}: no {action!r} record")
+        elif r.get("result") != "stopped" or r.get("error") != STEP_FAILED:
+            errors.append(f"{LAUNCHER_STEP}: {action!r} got {r.get('result')} {r.get('error')}, "
+                          f"not stopped with {STEP_FAILED}")
     plants = [r for r in recs if r.get("step") == PLANT]
     if not plants:
         errors.append(f"{PLANT}: no record")
@@ -1496,6 +1564,9 @@ def main() -> int:
     if errors:
         print("---- serial console, last 80 lines ----")
         print("\n".join(lines(text)[-80:]))
+        if report := oom_report(text):
+            print("---- the kernel's OOM report ----")
+            print("\n".join(report))
     return 0 if not errors else 1
 
 

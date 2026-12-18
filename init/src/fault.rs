@@ -111,7 +111,10 @@
 //! if it reported `up`, `other step` or `other error` with the errno it
 //! reported). A launcher that reports a failure exits without serving a
 //! start, and PID 1 kills it and leaves it to the loop to reap, so
-//! `stopped` is the boot path a real launcher's failure takes.
+//! `stopped` is the boot path a real launcher's failure takes. The switch
+//! word [`DROP_FAIL`] checks PID 1's side: its own drop fails at
+//! [`DROP_FAILS`] the same way ([`FailingDrop`]), and the boot must report
+//! that step, start nothing and power off.
 
 use crate::config::Service;
 use crate::launcher;
@@ -595,6 +598,13 @@ pub(crate) const LOOP_HANG: &str = "loop-hang";
 /// The switch's word for a shutdown that skips final step 4's `syncfs`
 /// and `sync`.
 pub(crate) const SKIP_SYNC: &str = "skip-sync";
+/// The switch's word for PID 1's own drop failing at [`DROP_FAILS`].
+pub(crate) const DROP_FAIL: &str = "drop-fail";
+/// The step of PID 1's drop the switch fails: its last, so PID 1 is
+/// already its own uid with only `CAP_KILL` and `CAP_SYS_BOOT` permitted,
+/// and still without `no_new_privs`, so its own filter cannot load either.
+/// The power-off must work from there.
+pub(crate) const DROP_FAILS: crate::privilege::Step = crate::privilege::Step::NoNewPrivs;
 
 /// What the fault switch asks of this boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -609,6 +619,8 @@ pub(crate) enum Switch {
     LoopHang,
     /// [`SKIP_SYNC`]: the shutdown leaves out its `syncfs` and `sync`.
     SkipSync,
+    /// [`DROP_FAIL`]: PID 1's drop fails at [`DROP_FAILS`].
+    DropFail,
     /// A switch disk whose word this init does not know: nothing is done,
     /// and the record says so, so a test that meant a fault sees it did not
     /// happen.
@@ -637,6 +649,11 @@ impl Switch {
     pub(crate) fn skip_sync(self) -> bool {
         self == Switch::SkipSync
     }
+
+    /// The step of PID 1's drop this boot fails, if any.
+    pub(crate) fn fail_drop(self) -> Option<crate::privilege::Step> {
+        (self == Switch::DropFail).then_some(DROP_FAILS)
+    }
 }
 
 /// Whether a block device's `serial` is the switch disk's. sysfs ends it
@@ -659,6 +676,8 @@ pub(crate) fn parse_switch(sector: &[u8]) -> Switch {
         Switch::LoopHang
     } else if word == SKIP_SYNC.as_bytes() {
         Switch::SkipSync
+    } else if word == DROP_FAIL.as_bytes() {
+        Switch::DropFail
     } else {
         Switch::Unknown
     }
@@ -711,6 +730,7 @@ pub(crate) fn switch_record(got: Result<Switch, i32>) -> Record {
         Ok(Switch::InitPanic) => (INIT_PANIC, None),
         Ok(Switch::LoopHang) => (LOOP_HANG, None),
         Ok(Switch::SkipSync) => (SKIP_SYNC, None),
+        Ok(Switch::DropFail) => (DROP_FAIL, None),
         Ok(Switch::Unknown) => ("unknown", None),
         Err(errno) => ("error", Some(errno)),
     };
@@ -924,6 +944,26 @@ pub(crate) fn skip_sync_record(machine: MachineState) -> Record {
         step: Some(SKIP_SYNC_STEP),
         result: Some("skipped"),
         ..Record::new(machine)
+    }
+}
+
+/// PID 1's drop with one step made to fail (I18): the step `at` returns
+/// [`STEP_FAILED`] without its call, and the rest is `ops` as it is.
+pub(crate) struct FailingDrop<'a, O> {
+    pub(crate) ops: &'a mut O,
+    pub(crate) at: Option<crate::privilege::Step>,
+}
+
+impl<O: crate::privilege::PrivilegeOps> crate::privilege::PrivilegeOps for FailingDrop<'_, O> {
+    fn apply(&mut self, step: crate::privilege::Step) -> Result<(), i32> {
+        if self.at == Some(step) {
+            return Err(STEP_FAILED);
+        }
+        self.ops.apply(step)
+    }
+
+    fn read_back(&mut self) -> Result<State, i32> {
+        self.ops.read_back()
     }
 }
 

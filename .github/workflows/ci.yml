@@ -1087,7 +1087,7 @@ jobs:
     needs: [kernel-changes, image-test]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    # Six faults, two boots each, under KVM; TCG would be about 15 min a boot.
+    # Eight faults, two boots each, under KVM; TCG would be about 15 min a boot.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

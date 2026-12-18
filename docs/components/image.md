@@ -645,7 +645,8 @@ it and `boot-test` boots it (`boot_image.py --services`), and
 during shutdown, a power-off, a power-off once `probe-fill` has filled
 its quota and one after a records flood and `probe-flood`'s 48 MiB of
 output, a panic in PID 1, a hang of its loop that the watchdog must
-reset and a shutdown whose `syncfs` and `sync` are skipped, each picked by
+reset, a shutdown whose `syncfs` and `sync` are skipped and a drop of
+PID 1's that fails at its last step, each picked by
 a read-only second disk (the fault switch), and checks what the next boot
 reads of the previous one, `probe-writer`'s unsynced block included (`fault_image.py`, init.md "Test plan"; x86_64, and daily). The
 test build's first fault hook is PID 1's own (I17): after the drop and again

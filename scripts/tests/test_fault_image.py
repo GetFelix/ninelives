@@ -65,6 +65,14 @@ PANIC_FIRST = [*boot(previous("none", 1), "init-panic"), fired("panic"), INIT_PA
 SKIPPED = rec("stopping", step=fi.SKIPPED, result="skipped")
 SKIP_FIRST = [*boot(previous("none", 1), "skip-sync"), "await powerdown", PRESSED, WRITER_EXITED, DEAF_KILLED, SHUTDOWN,
               SKIPPED, POWERED_OFF, POWER_DOWN, "exit"]
+# PID 1's drop failed at its last step: the filter it kept from loading is
+# recorded, the drop's own failure is the one reported, and the machine
+# powers off from boot.
+DROP_FAILED = rec("emergency", step=fi.DROP_FAILS, error=bi.STEP_FAILED)
+DROP_FAIL_FIRST = [*HEALTHY.split("\n"), BUTTON_FOUND, rec("booting", step=bi.SWITCH, result="drop-fail"),
+                   rec("booting", step=bi.WRITER_BLOCK, result="missing"), previous("none", 1),
+                   rec("booting", step="drop: seccomp", result="not loaded", error="EACCES"), DROP_FAILED,
+                   rec("stopping", step="shutdown", result="clean"), SYNCED, POWERED_OFF, POWER_DOWN, "exit"]
 HANG_FIRST = [*boot(previous("none", 1), "loop-hang"), fired("hang"), "[   70.0] softdog: Initiating system reboot",
               "exit"]
 
@@ -274,6 +282,9 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(fi.SWITCHES[fault].split(b"\n")[0], word.encode())
         self.assertIn(f'"{fi.FIRE}"', init)
         self.assertIn(f'"{fi.PANIC_MESSAGE}"', init)
+        self.assertIn("DROP_FAILS: crate::privilege::Step = crate::privilege::Step::NoNewPrivs;", init)
+        privilege = (SCRIPTS.parent / "init" / "src" / "privilege.rs").read_text()
+        self.assertIn(f'Step::NoNewPrivs => "{fi.DROP_FAILS}"', privilege)
         console = (SCRIPTS.parent / "init" / "src" / "console.rs").read_text()
         self.assertIn("PANIC_EXIT: i32 = 128 + 6;", console)
         self.assertEqual(fi.PANIC_EXIT, 128 + 6)
@@ -289,6 +300,25 @@ class Verdicts(unittest.TestCase):
         failed = rec("stopping", service="probe-writer", state="exited", code=2)
         errors = fi.first_boot_errors(log.replace(WRITER_EXITED, failed), "skip-sync", "powered off")
         self.assertTrue(any("it could not write the block" in e for e in errors), errors)
+
+    def test_a_failed_drop_is_reported_as_its_step_and_powers_off_with_nothing_started(self):
+        log = "\n".join(l for l in DROP_FAIL_FIRST if l != "exit")
+        self.assertEqual(fi.first_boot_errors(log, "drop-fail", "powered off"), [])
+        masked = log.replace(DROP_FAILED, rec("emergency", step="drop: seccomp", error="EACCES"))
+        errors = fi.first_boot_errors(masked, "drop-fail", "powered off")
+        self.assertTrue(any("failure reported is 'drop: seccomp' EACCES, not 'drop: no_new_privs' with ECANCELED"
+                            in e for e in errors), errors)
+        started = log.replace(DROP_FAILED, DROP_FAILED + "\n" + rec("booting", service="probe-crash", state="starting"))
+        errors = fi.first_boot_errors(started, "drop-fail", "powered off")
+        self.assertTrue(any("services started with PID 1's drop failed: probe-crash" in e for e in errors), errors)
+        up = log.replace(DROP_FAILED, DROP_FAILED + "\n" + READY)
+        self.assertTrue(any("came up" in e for e in fi.first_boot_errors(up, "drop-fail", "powered off")))
+        dropped = log.replace(DROP_FAILED, DROP)
+        errors = fi.first_boot_errors(dropped, "drop-fail", "powered off")
+        self.assertTrue(any("'drop root' ok record" in e for e in errors), errors)
+        self.assertTrue(any("no emergency record" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log, "drop-fail", "no power off")
+        self.assertTrue(any("no power-off (stopped: no power off)" in e for e in errors), errors)
 
     def test_a_first_boot_must_find_no_block_on_a_fresh_disk(self):
         log = "\n".join(l for l in OFF_FIRST if l not in ("await powerdown", "exit"))
@@ -438,6 +468,20 @@ class Run(unittest.TestCase):
         self.assertTrue(any("id=fault0" in a for a in args[0]))
         self.assertFalse(any("fault0" in a for a in args[1]))
 
+    def test_a_failed_drop_powers_off_and_the_next_boot_reads_clean(self):
+        status, results, args, _ = self.run_faults([DROP_FAIL_FIRST, second("clean", block="missing")],
+                                                   "--fault", "drop-fail")
+        self.assertEqual(status, 0, results)
+        self.assertEqual(results[0]["stopped"], ["powered off", "ready"])
+        self.assertTrue(any("id=fault0" in a for a in args[0]))
+        self.assertFalse(any("fault0" in a for a in args[1]))
+
+    def test_a_writer_block_after_a_failed_drop_fails(self):
+        status, results, _, _ = self.run_faults([DROP_FAIL_FIRST, second("clean", block="found")],
+                                                "--fault", "drop-fail")
+        self.assertEqual(status, 1)
+        self.assertTrue(any("the writer ran on a boot whose drop failed" in e for e in results[0]["errors"]), results)
+
     def test_a_block_that_survives_a_skipped_sync_fails(self):
         status, results, _, _ = self.run_faults([SKIP_FIRST, second("forced", block="found")], "--fault", "skip-sync")
         self.assertEqual(status, 1)
@@ -463,7 +507,7 @@ class Run(unittest.TestCase):
         self.assertEqual(len(args), 1)
 
     def test_the_switch_disk_names_the_flood_in_its_first_sector(self):
-        self.assertEqual(set(fi.SWITCHES), {"flood", "panic", "hang", "skip-sync"})
+        self.assertEqual(set(fi.SWITCHES), {"flood", "panic", "hang", "skip-sync", "drop-fail"})
         sector = fi.SWITCHES["flood"].ljust(512, b"\0")
         # What the test init reads: up to the first newline or NUL.
         self.assertEqual(sector.split(b"\n")[0].split(b"\0")[0], b"records-flood")

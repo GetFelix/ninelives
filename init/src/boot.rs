@@ -115,7 +115,14 @@ pub(crate) fn run() -> Booted {
 
     // Step 11. Before the worker thread starts, so it inherits the dropped
     // state. The drop happens in an emergency too: no root PID 1, ever (S24).
+    #[cfg(not(feature = "test-image"))]
     let dropped = privilege::drop_root(&mut Privilege);
+    // The test image's fault switch can make one step fail (`fault`).
+    #[cfg(feature = "test-image")]
+    let dropped = privilege::drop_root(&mut crate::fault::FailingDrop {
+        ops: &mut Privilege,
+        at: switch.fail_drop(),
+    });
     if let Ok(state) = &dropped {
         ops.console.write(&Record {
             step: Some("drop root"),

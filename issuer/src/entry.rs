@@ -2,9 +2,9 @@
 //! the join's record encoding, tag 1 the entry's type and the fields from
 //! tag 2 on.
 //!
-//! This slice has the entries the join, renewal and revocation need: types
-//! 1 to 10 and 16. RaftToken, Operators, KeyActive, Intermediate and
-//! BreakGlass (11 to 15) come with the Admin commands that write them, and
+//! This slice has the entries the join, renewal, revocation and Fetch
+//! need: types 1 to 11 and 16. Operators, KeyActive, Intermediate and
+//! BreakGlass (12 to 15) come with the Admin commands that write them, and
 //! until then a log holding one does not read.
 //!
 //! [`Entry::encode`] checks what it writes by reading it back, so an entry
@@ -304,6 +304,20 @@ pub enum Entry {
         /// When.
         time: u64,
     },
+    /// Type 11: the Raft peer token, encrypted to a core member's Raft
+    /// key, for Fetch to relay.
+    RaftToken {
+        /// The node id.
+        node: String,
+        /// The incarnation it is sealed to.
+        incarnation: Id,
+        /// The HPKE ciphertext, 1 to [`wire::MAX_CIPHERTEXT`] bytes.
+        ciphertext: Vec<u8>,
+        /// Who stored it.
+        operator: String,
+        /// When.
+        time: u64,
+    },
     /// Type 16.
     Alert {
         /// Which alert.
@@ -371,6 +385,7 @@ impl Entry {
             Entry::Renewed(_) => 8,
             Entry::NodeRevoked { .. } => 9,
             Entry::SerialRefused { .. } => 10,
+            Entry::RaftToken { .. } => 11,
             Entry::Alert { .. } => 16,
         }
     }
@@ -389,6 +404,7 @@ impl Entry {
             | Entry::Approved { time, .. }
             | Entry::NodeRevoked { time, .. }
             | Entry::SerialRefused { time, .. }
+            | Entry::RaftToken { time, .. }
             | Entry::Alert { time, .. } => *time,
         }
     }
@@ -510,6 +526,19 @@ impl Entry {
                 records::push(&mut out, 2, serial)?;
                 records::push(&mut out, 3, operator.as_bytes())?;
                 records::push(&mut out, 4, &time.to_be_bytes())?;
+            }
+            Entry::RaftToken {
+                node,
+                incarnation,
+                ciphertext,
+                operator,
+                time,
+            } => {
+                records::push(&mut out, 2, node.as_bytes())?;
+                records::push(&mut out, 3, incarnation)?;
+                records::push(&mut out, 4, ciphertext)?;
+                records::push(&mut out, 5, operator.as_bytes())?;
+                records::push(&mut out, 6, &time.to_be_bytes())?;
             }
             Entry::Alert {
                 kind,
@@ -694,6 +723,20 @@ impl Entry {
                     serial: serial(2, exact(2, f.one(2)?)?)?,
                     operator: operator(3, f.one(3)?)?,
                     time: time(4, f.one(4)?)?,
+                }
+            }
+            11 => {
+                f.last(6)?;
+                let ciphertext = f.one(4)?;
+                if !(1..=wire::MAX_CIPHERTEXT).contains(&ciphertext.len()) {
+                    return Err(EntryError::Field(4));
+                }
+                Entry::RaftToken {
+                    node: node(2, f.one(2)?)?,
+                    incarnation: exact(3, f.one(3)?)?,
+                    ciphertext: ciphertext.to_vec(),
+                    operator: operator(5, f.one(5)?)?,
+                    time: time(6, f.one(6)?)?,
                 }
             }
             16 => {

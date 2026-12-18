@@ -447,8 +447,19 @@ fn a_certified_connection_keeps_checks_1_and_3() {
     assert_eq!(refused(&link), Refusal::BadRequest);
     assert!(!lab.joined("node-2"));
     // Not served yet.
-    let fetch = Message::Fetch(ninelives_join::wire::Fetch::RaftToken);
-    let mut link = Script::new(peer(1), vec![message(&fetch)]).certified(&leaf);
+    // A Fetch reaches the Fetch checks: felixd's certificate is refused.
+    let raft_token = Message::Fetch(ninelives_join::wire::Fetch::RaftToken);
+    let mut link = Script::new(peer(1), vec![message(&raft_token)]).certified(&leaf);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Fetch(fetch::Note::Refused(fetch::Why::Kind))
+    ));
+    assert_eq!(refused(&link), Refusal::TokenRefused);
+    // A message no client sends first.
+    let hello = Message::Hello {
+        time: Duration::from_millis(NOW),
+    };
+    let mut link = Script::new(peer(1), vec![message(&hello)]).certified(&leaf);
     assert!(matches!(
         lab.handle(&mut link),
         Done::Turned(Turned::NotServed)
@@ -665,5 +676,8 @@ fn which_ends_are_failures() {
     assert!(Done::Assert(assertion::Note::Refused(assertion::Why::Kind)).failed());
     assert!(!Done::Assert(assertion::Note::Refused(assertion::Why::Limit)).failed());
     assert!(!Done::Assert(assertion::Note::Asserted).failed());
+    assert!(Done::Fetch(fetch::Note::Refused(fetch::Why::Kind)).failed());
+    assert!(!Done::Fetch(fetch::Note::Refused(fetch::Why::NotYet)).failed());
+    assert!(!Done::Fetch(fetch::Note::Fetched).failed());
     assert!(!Done::Dropped(io::ErrorKind::TimedOut).failed());
 }

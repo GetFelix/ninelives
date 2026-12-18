@@ -260,8 +260,8 @@ outage.
 Decided, for renewal:
 
 - A connection with a client certificate is a renewal connection. Join
-  there is out of turn (check 1). Assert is served there too; Fetch and
-  Admin get `bad_request` until they are.
+  there is out of turn (check 1). Assert and Fetch are served there too;
+  Admin gets `bad_request` until it is.
 - The client certificate must be one this issuer signed: its serial and
   key are the ones the registry recorded, and it verifies under the CA's
   active intermediate. Intermediates kept after a rotation join this check
@@ -374,6 +374,19 @@ P-256-only rule and needs no second key on the machine. The Raft key is a
 TLS key used for one more purpose. That is accepted because the token's only
 use is to be read by that member's control plane, which holds the key
 anyway. When felix#2802 lands, this command and the field go away.
+
+Decided, for Fetch:
+
+- The certificate is judged as for a renewal, and must be the node's Raft
+  certificate. Any other kind gets `token_refused`. A superseded one is
+  refused and raises `serial-superseded`.
+- The RaftToken entry is kept on the node with its incarnation, and only
+  for an active core node at that incarnation. A rejoin starts the node
+  with none, so a Fetch never returns a token sealed to a key the machine
+  no longer has. A second RaftToken for the same incarnation replaces the
+  first.
+- `retry` for nothing stored yet is not a failed request against the
+  source.
 
 ### The certificates it signs
 

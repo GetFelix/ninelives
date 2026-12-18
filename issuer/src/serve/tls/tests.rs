@@ -193,7 +193,7 @@ fn a_quiet_client_is_given_up_on_at_the_deadline() {
     let server = thread::spawn(move || {
         let (sock, _) = listener.accept().unwrap();
         let mut link = accept(sock, config).unwrap();
-        assert!(!link.client_certificate());
+        assert!(link.client_certificate().is_none());
         let started = Instant::now();
         let got = link.receive(Duration::from_millis(300));
         (got.map(|_| ()).map_err(|e| e.kind()), started.elapsed())

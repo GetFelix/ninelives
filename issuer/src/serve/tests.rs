@@ -9,7 +9,7 @@ use ninelives_join::answer::kinds_for;
 use ninelives_join::config::TokenSecret;
 use ninelives_join::keys::KeySet;
 use ninelives_join::state::Role;
-use ninelives_join::wire::{Issued, ProofEntry};
+use ninelives_join::wire::{Issued, Kind, ProofEntry, RenewEntry};
 use ring::rand::SystemRandom;
 use sha2::{Digest, Sha256};
 
@@ -21,6 +21,7 @@ use crate::join::Why;
 pub(crate) const NOW: u64 = NOW_S * 1000;
 const MINUTE: u64 = 60_000;
 const EXPORTER: [u8; 32] = [5; 32];
+const RENEW_EXPORTER: [u8; 32] = [6; 32];
 
 /// The registry's file in memory, shareable across threads.
 #[derive(Clone, Default)]
@@ -156,7 +157,7 @@ type Reply = Box<dyn FnMut(&[Message]) -> io::Result<Got>>;
 /// A connection that answers each read from what was sent so far.
 struct Script {
     peer: IpAddr,
-    certificate: bool,
+    certificate: Option<Vec<u8>>,
     replies: VecDeque<Reply>,
     sent: Vec<Message>,
     limits: Vec<Duration>,
@@ -166,15 +167,15 @@ impl Script {
     fn new(peer: IpAddr, replies: Vec<Reply>) -> Self {
         Self {
             peer,
-            certificate: false,
+            certificate: None,
             replies: replies.into(),
             sent: Vec::new(),
             limits: Vec::new(),
         }
     }
 
-    fn certified(mut self) -> Self {
-        self.certificate = true;
+    fn certified(mut self, leaf: &[u8]) -> Self {
+        self.certificate = Some(leaf.to_vec());
         self
     }
 }
@@ -184,12 +185,16 @@ impl Link for Script {
         self.peer
     }
 
-    fn client_certificate(&self) -> bool {
-        self.certificate
+    fn client_certificate(&self) -> Option<&[u8]> {
+        self.certificate.as_deref()
     }
 
     fn exporter(&self) -> [u8; 32] {
         EXPORTER
+    }
+
+    fn renew_exporter(&self) -> [u8; 32] {
+        RENEW_EXPORTER
     }
 
     fn send(&mut self, message: &Message) -> io::Result<()> {
@@ -327,34 +332,143 @@ fn a_clock_that_loses_its_sync_before_the_proof_commits_nothing() {
     assert!(!lab.joined("node-1"));
 }
 
-#[test]
-fn a_client_certificate_is_not_served_yet() {
-    let lab = Lab::new();
+/// Joins `node-1` as a storage machine: its keys and certificates.
+fn joined(lab: &Lab) -> (Arc<KeySet>, Issued) {
     lab.token(1, Role::Storage, "node-1");
+    let keys = storage_keys();
+    let mut link = Script::new(
+        peer(1),
+        vec![join_msg(1, secret(1)), proof(1, keys.clone())],
+    );
+    assert!(matches!(lab.handle(&mut link), Done::Join(Note::Issued)));
+    let Some(Message::Issued(issued)) = link.sent.pop() else {
+        panic!("not issued")
+    };
+    (keys, *issued)
+}
+
+/// felixd's client certificate, and a Renew of it signed over `exporter`.
+fn felixd_renewal(keys: &KeySet, issued: &Issued, exporter: &[u8; 32]) -> (Vec<u8>, Message) {
+    let kind = Kind::FelixdClient;
+    let cert = issued.certs.iter().find(|c| c.kind == kind).unwrap();
+    let serial = crate::cert::presented(&cert.leaf).unwrap().serial;
+    let current = keys.keys().iter().find(|k| k.kind() == kind).unwrap();
+    let new = KeySet::generate(&[kind]).unwrap();
+    let key = &new.keys()[0];
+    let spki = key.spki();
+    let entry = RenewEntry {
+        kind,
+        serial,
+        current_spki: current.spki(),
+        spki,
+        new_signature: new.sign_renew(key, exporter, &serial, &spki).unwrap(),
+        current_signature: keys.sign_renew(current, exporter, &serial, &spki).unwrap(),
+    };
+    (
+        cert.leaf.clone(),
+        Message::Renew {
+            entries: vec![entry],
+        },
+    )
+}
+
+#[test]
+fn a_certified_connection_renews() {
+    let lab = Lab::new();
+    let (keys, issued) = joined(&lab);
+    let (leaf, renew) = felixd_renewal(&keys, &issued, &RENEW_EXPORTER);
+    let mut link = Script::new(peer(1), vec![message(&renew)]).certified(&leaf);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Renew(renew::Note::Renewed)
+    ));
+    assert_eq!(link.sent.len(), 1);
+    let Message::Renewed { certs, time } = &link.sent[0] else {
+        panic!("{:?}", link.sent[0]);
+    };
+    assert_eq!(certs.len(), 1);
+    assert_eq!(*time, Duration::from_millis(NOW));
+    assert_eq!(link.limits, [FIRST_MESSAGE]);
+    // Signed over the join's exporter instead: refused.
+    let (leaf, renew) = felixd_renewal(&keys, &issued, &EXPORTER);
+    let mut link = Script::new(peer(1), vec![message(&renew)]).certified(&leaf);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Renew(renew::Note::Refused(renew::Why::BadSignature))
+    ));
+    assert_eq!(refused(&link), Refusal::TokenRefused);
+}
+
+#[test]
+fn a_certified_connection_keeps_checks_1_and_3() {
+    let lab = Lab::new();
+    let (keys, issued) = joined(&lab);
+    let (leaf, renew) = felixd_renewal(&keys, &issued, &RENEW_EXPORTER);
     // Check 1: a Join with a certificate is refused, and gets no Hello.
-    let mut link = Script::new(peer(1), vec![join_msg(1, secret(1))]).certified();
+    lab.token(2, Role::Storage, "node-2");
+    let mut link = Script::new(peer(1), vec![join_msg(2, secret(2))]).certified(&leaf);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Turned(Turned::OutOfTurn)
+    ));
+    assert_eq!(link.sent.len(), 1);
+    assert_eq!(refused(&link), Refusal::BadRequest);
+    assert!(!lab.joined("node-2"));
+    // Not served yet.
+    let mut link = Script::new(peer(1), vec![message(&Message::Assert)]).certified(&leaf);
     assert!(matches!(
         lab.handle(&mut link),
         Done::Turned(Turned::NotServed)
     ));
-    assert_eq!(link.sent.len(), 1);
     assert_eq!(refused(&link), Refusal::BadRequest);
-    assert!(!lab.joined("node-1"));
+    let mut link = Script::new(peer(1), vec![unreadable()]).certified(&leaf);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Turned(Turned::Unreadable)
+    ));
     // Check 3 holds for every request.
     lab.clock.sync(false);
-    let mut link = Script::new(peer(1), vec![unreadable()]).certified();
+    let mut link = Script::new(peer(1), vec![message(&renew)]).certified(&leaf);
     assert!(matches!(
         lab.handle(&mut link),
         Done::Turned(Turned::Unsynchronized)
     ));
     assert_eq!(refused(&link), retry());
     // Nothing read: nothing sent.
-    let mut link = Script::new(peer(1), vec![timeout()]).certified();
+    let mut link = Script::new(peer(1), vec![timeout()]).certified(&leaf);
     assert!(matches!(
         lab.handle(&mut link),
         Done::Dropped(io::ErrorKind::TimedOut)
     ));
     assert!(link.sent.is_empty());
+    assert_eq!(lab.in_flight(), 0);
+}
+
+#[test]
+fn failed_renewals_hold_off_a_source_too() {
+    let lab = Lab::new();
+    let (keys, issued) = joined(&lab);
+    for _ in 0..MAX_FAILURES {
+        let (leaf, bad) = felixd_renewal(&keys, &issued, &EXPORTER);
+        let mut link = Script::new(peer(9), vec![message(&bad)]).certified(&leaf);
+        assert!(matches!(
+            lab.handle(&mut link),
+            Done::Renew(renew::Note::Refused(_))
+        ));
+    }
+    let (leaf, good) = felixd_renewal(&keys, &issued, &RENEW_EXPORTER);
+    let mut link = Script::new(peer(9), vec![message(&good)]).certified(&leaf);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Turned(Turned::Limited)
+    ));
+    assert_eq!(refused(&link), retry());
+    // Another source is not held off.
+    let mut link = Script::new(peer(1), vec![message(&good)]).certified(&leaf);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Renew(renew::Note::Renewed)
+    ));
 }
 
 #[test]
@@ -512,5 +626,8 @@ fn which_ends_are_failures() {
     assert!(Done::Turned(Turned::OutOfTurn).failed());
     assert!(!Done::Turned(Turned::Unsynchronized).failed());
     assert!(!Done::Turned(Turned::NotServed).failed());
+    assert!(Done::Renew(renew::Note::Refused(renew::Why::Superseded)).failed());
+    assert!(!Done::Renew(renew::Note::Refused(renew::Why::Disk)).failed());
+    assert!(!Done::Renew(renew::Note::Renewed).failed());
     assert!(!Done::Dropped(io::ErrorKind::TimedOut).failed());
 }

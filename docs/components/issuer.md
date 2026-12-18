@@ -257,6 +257,32 @@ about to.
 a new incarnation, or it is renewed under break-glass after an issuer
 outage.
 
+Decided, for renewal:
+
+- A connection with a client certificate is a renewal connection. Join
+  there is out of turn (check 1). Assert and Fetch will be served there
+  too; until they are, they get `bad_request`.
+- The client certificate must be one this issuer signed: its serial and
+  key are the ones the registry recorded, and it verifies under the CA's
+  active intermediate. Intermediates kept after a rotation join this check
+  when rotation lands.
+- The client's own entry must renew the very certificate it presented,
+  the same serial and current key. A service cannot renew with another
+  service's certificate, or with an older one of its own.
+- Both signatures on every entry are checked before any alert is written,
+  so a stranger without the keys cannot raise one. The alert for a
+  superseded serial names the client's serial.
+- Re-delivery is judged by the time each certificate was signed, kept in
+  the folded state from the Joined or Renewed entry that recorded it. No
+  log format changes. A re-delivery writes nothing; it signs the same
+  serials, keys and validity again.
+- Failed renewals count against the source like failed joins, 10 a minute.
+  That also bounds how fast a source can make the issuer write alerts.
+  Renewals are not counted in flight.
+- Refusals are `token_refused`, except a full disk or an intermediate that
+  cannot sign, which are `retry`, since they clear without the machine
+  doing anything different.
+
 ### Which certificates are current
 
 A certificate is current when all of these hold:

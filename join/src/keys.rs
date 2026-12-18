@@ -32,6 +32,10 @@ pub const SIGNATURE_LEN: usize = 64;
 /// What every proof signs first, so a signature for anything else never
 /// reads as one.
 pub const PROOF_LABEL: &[u8; 17] = b"ninelives-join-v1";
+/// The label every Renew signature starts with (issuer.md, "Renewal").
+pub const RENEW_LABEL: &[u8; 18] = b"ninelives-renew-v1";
+/// The bytes both of a Renew entry's signatures sign.
+pub const RENEW_MESSAGE_LEN: usize = 18 + 32 + 1 + 16 + SPKI_LEN;
 
 /// The largest saved keys file: six keys of about 140 bytes.
 /// The most `join/pending/keys` may hold.
@@ -285,6 +289,31 @@ pub fn proof_message(
     m.extend_from_slice(token_id);
     m.push(kind.wire());
     m.extend_from_slice(spki);
+    m
+}
+
+/// What both of one Renew entry's signatures sign, 158 bytes, every part of
+/// a fixed length: the label, the TLS exporter output (label
+/// `EXPORTER-ninelives-renew`), the kind byte, the current serial and the
+/// new public key's SubjectPublicKeyInfo. The new key's signature proves it
+/// is held; the current key's, that the certificate being renewed is.
+#[must_use]
+pub fn renew_message(
+    exporter: &[u8; 32],
+    kind: Kind,
+    serial: &[u8; 16],
+    spki: &[u8; SPKI_LEN],
+) -> [u8; RENEW_MESSAGE_LEN] {
+    let mut m = [0u8; RENEW_MESSAGE_LEN];
+    let parts: [&[u8]; 5] = [RENEW_LABEL, exporter, &[kind.wire()], serial, spki];
+    let mut at = 0usize;
+    for part in parts {
+        let end = at.saturating_add(part.len());
+        if let Some(slot) = m.get_mut(at..end) {
+            slot.copy_from_slice(part);
+        }
+        at = end;
+    }
     m
 }
 

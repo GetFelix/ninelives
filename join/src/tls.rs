@@ -40,6 +40,9 @@ use crate::wire::{self, FrameError, Message};
 /// The exporter label the Proof's signatures bind (join.md, step 3).
 pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-ninelives-join";
 
+/// The exporter label a Renew's signatures bind (issuer.md, "Renewal").
+pub const RENEW_EXPORTER_LABEL: &[u8] = b"EXPORTER-ninelives-renew";
+
 /// Bytes of exporter output a Proof signs.
 pub const EXPORTER_LEN: usize = 32;
 

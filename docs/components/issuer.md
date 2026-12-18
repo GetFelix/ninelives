@@ -148,6 +148,13 @@ unsynchronized, every request gets Refused(`retry`).
 | Admin | 14 | Tag 2, the command, 1 byte. Tags 3 and up, its arguments, in [Admin commands](#admin-commands) |
 | AdminAnswer | 15 | Tag 2, the outcome, 1 byte: `1` done, `2` refused, `3` not found. Tags 3 and up, its results |
 
+Decided, for the wire: these messages live with the join's in the join
+crate's `wire` module, so `nl-renew` and the issuer share one parser. A
+Renew's tag 3 must hold exactly one signature per tag 2 entry. Renewed
+carries 1 to 3 kinds, since no service holds more, and only Renewed may
+repeat its tag 2. An assertion is visible ASCII only (`!` to `~`), which a
+JWT's base64url and dots always are.
+
 Refused, type 7, answers any of them, with the join's three codes. `retry`
 is for anything that clears by itself: the clock, a rate limit, a full
 registry disk. `token_refused` means the request was understood and is

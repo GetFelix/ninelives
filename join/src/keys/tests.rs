@@ -286,3 +286,33 @@ mod step_seven {
         assert!(!t.0.join(KEYS).exists());
     }
 }
+
+#[test]
+fn a_renew_message_is_its_parts_in_order() {
+    let keys = KeySet::generate(&[Kind::BrokerTls]).unwrap();
+    let spki = keys.keys()[0].spki();
+    let exporter = [0x11; 32];
+    let serial = [0x22; 16];
+    let m = renew_message(&exporter, Kind::BrokerTls, &serial, &spki);
+    assert_eq!(m.len(), 158);
+    let mut expected = Vec::new();
+    expected.extend_from_slice(b"ninelives-renew-v1");
+    expected.extend_from_slice(&exporter);
+    expected.push(2);
+    expected.extend_from_slice(&serial);
+    expected.extend_from_slice(&spki);
+    assert_eq!(m.as_slice(), expected.as_slice());
+    // Every part counts: another kind, serial or exporter is another message.
+    assert_ne!(
+        m,
+        renew_message(&exporter, Kind::BrokerInternal, &serial, &spki)
+    );
+    assert_ne!(
+        m,
+        renew_message(&exporter, Kind::BrokerTls, &[0x23; 16], &spki)
+    );
+    assert_ne!(
+        m,
+        renew_message(&[0x12; 32], Kind::BrokerTls, &serial, &spki)
+    );
+}

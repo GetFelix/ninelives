@@ -35,6 +35,25 @@ fn samples() -> Vec<Message> {
         Message::Refused(Refusal::TokenRefused),
         Message::Refused(Refusal::BadRequest),
         Message::Issued(Box::new(issued())),
+        Message::Renew {
+            entries: vec![
+                renew_entry(Kind::BrokerTls, 1),
+                renew_entry(Kind::BrokerInternal, 2),
+            ],
+        },
+        Message::Renewed {
+            certs: issued().certs,
+            time: Duration::from_millis(1_765_779_203_000),
+        },
+        Message::Assert,
+        Message::Assertion {
+            jwt: "eyJhbGciOiJFUzI1NiJ9.e30.c2ln".to_owned(),
+            time: Duration::from_millis(1_765_779_204_000),
+        },
+        Message::Fetch(Fetch::RaftToken),
+        Message::Fetched {
+            ciphertext: vec![0x77; 200],
+        },
     ]
 }
 
@@ -187,7 +206,7 @@ fn the_type_comes_first_and_must_be_known() {
         err(&records(&[(1, &[1, 1])])),
         MessageError::WrongLength { tag: 1, length: 2 }
     );
-    for ty in [0u8, 8, 255] {
+    for ty in [0u8, 14, 255] {
         assert_eq!(err(&records(&[(1, &[ty])])), MessageError::UnknownType(ty));
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
@@ -678,6 +697,290 @@ fn issued_needs_every_single_field_once() {
             err(&records(&doubled)),
             MessageError::Record(RecordError::Duplicate(tag)),
             "{tag}"
+        );
+    }
+}
+
+fn renew_entry(kind: Kind, fill: u8) -> RenewEntry {
+    let proof = entry(kind, fill);
+    RenewEntry {
+        kind,
+        serial: [fill.wrapping_add(0x40); 16],
+        spki: proof.spki,
+        new_signature: proof.signature,
+        current_signature: [fill.wrapping_add(0x80); SIGNATURE_LEN],
+    }
+}
+
+/// Renew's tag 2 and tag 3, written out by hand.
+fn renew_contents(entries: &[RenewEntry]) -> (Vec<u8>, Vec<u8>) {
+    let mut content = Vec::new();
+    let mut signatures = Vec::new();
+    for e in entries {
+        content.push(e.kind.wire());
+        content.extend_from_slice(&e.serial);
+        content.extend_from_slice(&e.spki);
+        content.extend_from_slice(&e.new_signature);
+        signatures.extend_from_slice(&e.current_signature);
+    }
+    (content, signatures)
+}
+
+fn renew_body(entries: &[RenewEntry]) -> Vec<u8> {
+    let (content, signatures) = renew_contents(entries);
+    records(&[(1, &[8]), (2, &content), (3, &signatures)])
+}
+
+#[test]
+fn renew_matches_the_hand_written_layout() {
+    let entries = vec![
+        renew_entry(Kind::BrokerTls, 1),
+        renew_entry(Kind::BrokerInternal, 2),
+        renew_entry(Kind::BrokerControlPlaneClient, 3),
+    ];
+    let m = Message::Renew {
+        entries: entries.clone(),
+    };
+    assert_eq!(body(&m), renew_body(&entries));
+    let (content, signatures) = renew_contents(&entries);
+    assert_eq!(content.len(), 3 * 172);
+    assert_eq!(signatures.len(), 3 * 64);
+    let Message::Renew { entries: back } = Message::decode(&renew_body(&entries)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(back, entries);
+}
+
+#[test]
+fn a_renew_names_one_to_three_kinds_in_order_with_a_signature_each() {
+    let a = renew_entry(Kind::BrokerTls, 1);
+    let b = renew_entry(Kind::BrokerInternal, 2);
+    let c = renew_entry(Kind::BrokerControlPlaneClient, 3);
+    let d = renew_entry(Kind::ControlPlaneApi, 4);
+    for bad in [vec![], vec![b, a], vec![a, a], vec![a, b, c, d]] {
+        assert!(
+            Message::Renew {
+                entries: bad.clone()
+            }
+            .encode()
+            .is_err(),
+            "{bad:?}"
+        );
+        assert!(Message::decode(&renew_body(&bad)).is_err(), "{bad:?}");
+    }
+    // A signature short, one missing, one too many.
+    let (content, signatures) = renew_contents(&[a, b]);
+    for sigs in [
+        signatures.get(..signatures.len() - 1).unwrap().to_vec(),
+        signatures.get(..64).unwrap().to_vec(),
+        [signatures.as_slice(), &[0; 64]].concat(),
+    ] {
+        assert!(matches!(
+            err(&records(&[(1, &[8]), (2, &content), (3, &sigs)])),
+            MessageError::WrongLength { tag: 3, .. }
+        ));
+    }
+    assert_eq!(
+        err(&records(&[(1, &[8]), (2, &content)])),
+        MessageError::Missing(3)
+    );
+    // An entry short; a key that is not P-256; an unknown kind.
+    let mut short = content.clone();
+    short.pop();
+    assert!(matches!(
+        err(&records(&[(1, &[8]), (2, &short), (3, &signatures)])),
+        MessageError::WrongLength { tag: 2, .. }
+    ));
+    let mut not_p256 = a;
+    *not_p256.spki.get_mut(20).unwrap() ^= 1;
+    assert_eq!(
+        Message::Renew {
+            entries: vec![not_p256]
+        }
+        .encode()
+        .unwrap_err(),
+        MessageError::BadKey
+    );
+    assert_eq!(err(&renew_body(&[not_p256])), MessageError::BadKey);
+    let (mut unknown, sig) = renew_contents(&[a]);
+    *unknown.first_mut().unwrap() = 9;
+    assert_eq!(
+        err(&records(&[(1, &[8]), (2, &unknown), (3, &sig)])),
+        MessageError::BadKind(9)
+    );
+}
+
+#[test]
+fn renewed_carries_each_kind_s_certificates_as_issued_does() {
+    let certs = issued().certs;
+    let m = Message::Renewed {
+        certs: certs.clone(),
+        time: Duration::from_millis(0x0102_0304_0506_0708),
+    };
+    let one = |c: &IssuedCert| {
+        let mut v = vec![c.kind.wire()];
+        v.extend_from_slice(&u16::try_from(c.leaf.len()).unwrap().to_be_bytes());
+        v.extend_from_slice(&c.leaf);
+        v.extend_from_slice(&c.intermediate);
+        v
+    };
+    let expected = records(&[
+        (1, &[9]),
+        (2, &one(&certs[0])),
+        (2, &one(&certs[1])),
+        (3, &[1, 2, 3, 4, 5, 6, 7, 8]),
+    ]);
+    assert_eq!(body(&m), expected);
+    // None, four, out of order, no time.
+    let cert = |kind| IssuedCert {
+        kind,
+        leaf: vec![0x30],
+        intermediate: vec![0x30],
+    };
+    let four: Vec<_> = Kind::ALL.iter().take(4).map(|&k| cert(k)).collect();
+    let backwards = vec![cert(Kind::BrokerInternal), cert(Kind::BrokerTls)];
+    for bad in [vec![], four.clone(), backwards.clone()] {
+        assert!(
+            Message::Renewed {
+                certs: bad,
+                time: Duration::ZERO
+            }
+            .encode()
+            .is_err()
+        );
+    }
+    let t: &[u8] = &[0; 8];
+    assert_eq!(
+        err(&records(&[(1, &[9]), (3, t)])),
+        MessageError::Missing(2)
+    );
+    let four_records: Vec<Vec<u8>> = four.iter().map(one).collect();
+    let mut list: Vec<(u16, &[u8])> = vec![(1, &[9])];
+    list.extend(four_records.iter().map(|r| (2, r.as_slice())));
+    list.push((3, t));
+    assert_eq!(err(&records(&list)), MessageError::TooManyKinds);
+    let back: Vec<Vec<u8>> = backwards.iter().map(one).collect();
+    assert_eq!(
+        err(&records(&[(1, &[9]), (2, &back[0]), (2, &back[1]), (3, t)])),
+        MessageError::KindsOutOfOrder
+    );
+    assert_eq!(
+        err(&records(&[(1, &[9]), (2, &one(&certs[0]))])),
+        MessageError::Missing(3)
+    );
+}
+
+#[test]
+fn only_renewed_repeats_its_tag_2() {
+    let t: &[u8] = &[0; 8];
+    let v: &[u8] = &[0, 1];
+    assert_eq!(
+        err(&records(&[(1, &[1]), (2, v), (2, v), (3, t)])),
+        MessageError::Record(RecordError::Duplicate(2))
+    );
+    assert_eq!(
+        err(&records(&[(1, &[12]), (2, &[1]), (2, &[1])])),
+        MessageError::Record(RecordError::Duplicate(2))
+    );
+    let (content, signatures) = renew_contents(&[renew_entry(Kind::BrokerTls, 1)]);
+    assert_eq!(
+        err(&records(&[
+            (1, &[8]),
+            (2, &content),
+            (2, &content),
+            (3, &signatures)
+        ])),
+        MessageError::Record(RecordError::Duplicate(2))
+    );
+}
+
+#[test]
+fn assert_and_fetch_take_only_their_own_fields() {
+    assert_eq!(body(&Message::Assert), records(&[(1, &[10])]));
+    assert_eq!(
+        err(&records(&[(1, &[10]), (2, &[1])])),
+        MessageError::UnexpectedTag {
+            message: 10,
+            tag: 2
+        }
+    );
+    assert_eq!(
+        body(&Message::Fetch(Fetch::RaftToken)),
+        records(&[(1, &[12]), (2, &[1])])
+    );
+    for other in [0u8, 2, 255] {
+        assert_eq!(
+            err(&records(&[(1, &[12]), (2, &[other])])),
+            MessageError::BadFetch(other)
+        );
+    }
+    assert_eq!(
+        err(&records(&[(1, &[12]), (2, &[1, 1])])),
+        MessageError::WrongLength { tag: 2, length: 2 }
+    );
+    assert_eq!(err(&records(&[(1, &[12])])), MessageError::Missing(2));
+}
+
+#[test]
+fn an_assertion_is_visible_ascii_within_its_bound() {
+    let t: &[u8] = &[0; 8];
+    let longest = "a".repeat(MAX_JWT);
+    let m = Message::Assertion {
+        jwt: longest.clone(),
+        time: Duration::ZERO,
+    };
+    assert_eq!(
+        body(&m),
+        records(&[(1, &[11]), (2, longest.as_bytes()), (3, t)])
+    );
+    for bad in [
+        String::new(),
+        "a".repeat(MAX_JWT + 1),
+        "a b".to_owned(),
+        "a\nb".to_owned(),
+        "é".to_owned(),
+    ] {
+        assert_eq!(
+            Message::Assertion {
+                jwt: bad.clone(),
+                time: Duration::ZERO
+            }
+            .encode()
+            .unwrap_err(),
+            MessageError::BadJwt
+        );
+        assert_eq!(
+            err(&records(&[(1, &[11]), (2, bad.as_bytes()), (3, t)])),
+            MessageError::BadJwt,
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        err(&records(&[(1, &[11]), (2, b"a.b.c")])),
+        MessageError::Missing(3)
+    );
+}
+
+#[test]
+fn fetched_holds_one_to_4096_bytes() {
+    for n in [1, MAX_CIPHERTEXT] {
+        let m = Message::Fetched {
+            ciphertext: vec![9; n],
+        };
+        assert_eq!(body(&m), records(&[(1, &[13]), (2, &vec![9; n])]));
+    }
+    for n in [0, MAX_CIPHERTEXT + 1] {
+        assert_eq!(
+            Message::Fetched {
+                ciphertext: vec![9; n]
+            }
+            .encode()
+            .unwrap_err(),
+            MessageError::Unencodable
+        );
+        assert_eq!(
+            err(&records(&[(1, &[13]), (2, &vec![9; n])])),
+            MessageError::WrongLength { tag: 2, length: n }
         );
     }
 }

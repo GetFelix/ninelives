@@ -52,6 +52,10 @@ const BUTTON_RECORDS: usize = 16;
 /// The longest `reboot(2)` waits for records held for the console: about
 /// 11 KiB at 115200 baud, more than a shutdown's last records.
 const CONSOLE_DRAIN: Duration = Duration::from_secs(1);
+/// How long the shutdown waits for the worker's read of the previous boot
+/// before its sync. The read is the worker's first job, handed over before
+/// the loop starts, so this only bounds a worker that never answers.
+const COUNT_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) struct LinuxOs {
     console: Console,
@@ -88,8 +92,10 @@ pub(crate) struct LinuxOs {
     fire_syncing: bool,
     /// This boot's `previous shutdown` record is written, so a sync now
     /// carries its count.
-    #[cfg(feature = "test-image")]
-    fire_counted: bool,
+    counted: bool,
+    /// Results taken from the worker outside the poll, by the shutdown's
+    /// wait for the count, for the next poll to handle.
+    early: Vec<Done>,
     /// The test image's skipped sync (`fault`): the shutdown leaves out
     /// final step 4.
     #[cfg(feature = "test-image")]
@@ -244,8 +250,8 @@ impl LinuxOs {
             fire: None,
             #[cfg(feature = "test-image")]
             fire_syncing: false,
-            #[cfg(feature = "test-image")]
-            fire_counted: false,
+            counted: false,
+            early: Vec::new(),
             #[cfg(feature = "test-image")]
             skip_sync: false,
         };
@@ -285,6 +291,51 @@ impl LinuxOs {
         self
     }
 
+    /// This boot's `previous shutdown` record, with its count.
+    fn write_count(&mut self, shutdown: &'static str, errno: Option<i32>, ledger: Option<Ledger>) {
+        self.console.write(&Record {
+            step: Some("previous shutdown"),
+            result: Some(shutdown),
+            error: errno,
+            boot_count: ledger.map(|l| l.count),
+            ..Record::new(self.machine)
+        });
+        self.counted = true;
+    }
+
+    /// Waits up to [`COUNT_WAIT`] for the worker's read of the previous
+    /// boot, if it has not been taken yet, and writes this boot's count.
+    /// Every result taken on the way, that one included, is kept for the
+    /// next poll, which handles them as it would have.
+    fn await_count(&mut self) {
+        if self.data.is_none() || self.counted {
+            return;
+        }
+        let Some(w) = &self.worker else {
+            return;
+        };
+        let start = std::time::Instant::now();
+        let mut found = None;
+        while found.is_none() {
+            let left = COUNT_WAIT.saturating_sub(start.elapsed());
+            let Ok(done) = w.results.recv_timeout(left) else {
+                break;
+            };
+            if let Done::Previous {
+                shutdown,
+                errno,
+                ledger,
+            } = &done
+            {
+                found = Some((*shutdown, *errno, *ledger));
+            }
+            self.early.push(done);
+        }
+        if let Some((shutdown, errno, ledger)) = found {
+            self.write_count(shutdown, errno, ledger);
+        }
+    }
+
     /// Once the machine is up, hands the worker the sync the fire waits
     /// for. A ring too full to hand over waits for the next round; any
     /// other error fires at once, with the errno on its record.
@@ -295,7 +346,7 @@ impl LinuxOs {
         if self.fire.is_none()
             || self.fire_syncing
             || self.machine != MachineState::Up
-            || (self.data.is_some() && !self.fire_counted)
+            || (self.data.is_some() && !self.counted)
         {
             return;
         }
@@ -933,10 +984,12 @@ impl Os for LinuxOs {
             && ready.next().is_some_and(|r| !r.is_empty())
         {
             let mut count = [0u8; 8];
-            if read(&**fd, &mut count).is_ok()
-                && let Some(w) = &self.worker
-            {
-                for done in w.results.try_iter() {
+            if read(&**fd, &mut count).is_ok() {
+                let mut got = std::mem::take(&mut self.early);
+                if let Some(w) = &self.worker {
+                    got.extend(w.results.try_iter());
+                }
+                for done in got {
                     match done {
                         Done::Sync { syncfs } => {
                             events.extend(syncfs.map(Event::SyncfsFailed));
@@ -949,19 +1002,12 @@ impl Os for LinuxOs {
                         } => {
                             // This boot's count goes out ahead of anything
                             // the machine does with the ledger, so a reboot
-                            // it allows is never in a boot without one.
-                            self.console.write(&Record {
-                                step: Some("previous shutdown"),
-                                result: Some(shutdown),
-                                error: errno,
-                                boot_count: ledger.map(|l| l.count),
-                                ..Record::new(self.machine)
-                            });
-                            events.extend(ledger.map(Event::Ledger));
-                            #[cfg(feature = "test-image")]
-                            {
-                                self.fire_counted = true;
+                            // it allows is never in a boot without one. The
+                            // shutdown's wait may have written it already.
+                            if !self.counted {
+                                self.write_count(shutdown, errno, ledger);
                             }
+                            events.extend(ledger.map(Event::Ledger));
                         }
                         Done::RecordsSynced(synced) => {
                             #[cfg(feature = "test-image")]
@@ -1128,6 +1174,12 @@ impl Os for LinuxOs {
     }
 
     fn start_sync(&mut self) -> Result<(), i32> {
+        // This boot's count first, so the sync carries it: a boot that
+        // stops as soon as it starts, as one whose drop failed, could
+        // otherwise power off with its `previous shutdown` record still a
+        // result the loop had not taken, and the next boot would read no
+        // count for it.
+        self.await_count();
         // Every record so far, whatever is waiting, so the sync covers
         // them.
         self.hand_records(usize::MAX);

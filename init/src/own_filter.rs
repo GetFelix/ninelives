@@ -12,6 +12,8 @@
 //! only `SIGTERM`, `reboot` only restarts or powers off, `prctl` only names
 //! the thread, and no mapping is ever made executable.
 
+use crate::machine::{BootOutcome, Failure};
+use crate::record::{MachineState, Record};
 use crate::sandbox::{AUDIT_ARCH, Insn, MAX_INSNS, RET_ALLOW};
 
 /// The step a failed load is recorded with, a step of the drop.
@@ -235,6 +237,39 @@ pub(crate) fn program() -> Option<Vec<Insn>> {
     }
     out.push(insn(RET, 0, 0, DENY));
     (out.len() <= MAX_INSNS).then_some(out)
+}
+
+/// The boot's outcome once the load was tried, and a record of the load
+/// to go out first, if one is owed. A failed load powers off, as any failed
+/// step of the drop does. But a boot already powering off keeps its own
+/// failure, most often a failed drop: a PID 1 still without
+/// `no_new_privs` or `CAP_SYS_ADMIN` cannot load a filter at all, and the
+/// record must name the step that failed first, not the load it then kept
+/// from working (I18). That load's failure is still recorded, before it.
+pub(crate) fn after_load(
+    boot: BootOutcome,
+    loaded: Result<(), i32>,
+) -> (BootOutcome, Option<Record>) {
+    match (boot, loaded) {
+        (boot, Ok(())) => (
+            boot,
+            Some(Record {
+                step: Some(STEP),
+                result: Some("loaded"),
+                ..Record::new(MachineState::Booting)
+            }),
+        ),
+        (BootOutcome::PowerOff(first), Err(errno)) => (
+            BootOutcome::PowerOff(first),
+            Some(Record {
+                step: Some(STEP),
+                result: Some("not loaded"),
+                error: Some(errno),
+                ..Record::new(MachineState::Booting)
+            }),
+        ),
+        (_, Err(errno)) => (BootOutcome::PowerOff(Failure { step: STEP, errno }), None),
+    }
 }
 
 #[cfg(all(target_os = "linux", not(test)))]

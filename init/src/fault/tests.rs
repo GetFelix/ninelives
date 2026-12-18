@@ -610,3 +610,63 @@ fn a_launcher_that_came_up_or_failed_elsewhere_is_not_stopped() {
         Some("other error")
     );
 }
+
+struct Drop {
+    applied: Vec<crate::privilege::Step>,
+}
+
+impl crate::privilege::PrivilegeOps for Drop {
+    fn apply(&mut self, step: crate::privilege::Step) -> Result<(), i32> {
+        self.applied.push(step);
+        Ok(())
+    }
+
+    fn read_back(&mut self) -> Result<State, i32> {
+        Err(5)
+    }
+}
+
+#[test]
+fn the_drop_fail_switch_fails_pid_1s_last_drop_step_without_its_call() {
+    assert_eq!(parse_switch(b"drop-fail\n"), Switch::DropFail);
+    assert_eq!(
+        switch_record(Ok(Switch::DropFail)).result,
+        Some("drop-fail")
+    );
+    assert_eq!(
+        Switch::DropFail.fail_drop(),
+        Some(crate::privilege::Step::NoNewPrivs)
+    );
+    assert_eq!(Switch::Off.fail_drop(), None);
+    assert_eq!(Switch::SkipSync.fail_drop(), None);
+    let mut ops = Drop {
+        applied: Vec::new(),
+    };
+    let got = crate::privilege::drop_root(&mut FailingDrop {
+        ops: &mut ops,
+        at: Switch::DropFail.fail_drop(),
+    });
+    assert_eq!(
+        got,
+        Err(Failure {
+            step: "drop: no_new_privs",
+            errno: STEP_FAILED
+        })
+    );
+    // Every step before it made its call; the failed one did not.
+    assert_eq!(ops.applied, crate::privilege::STEPS[..8].to_vec());
+}
+
+#[test]
+fn without_the_switch_the_drop_is_the_ops_own() {
+    let mut ops = Drop {
+        applied: Vec::new(),
+    };
+    let got = crate::privilege::drop_root(&mut FailingDrop {
+        ops: &mut ops,
+        at: None,
+    });
+    // The fake's read-back fails, so every step ran.
+    assert_eq!(got.unwrap_err().step, "drop: read back");
+    assert_eq!(ops.applied, crate::privilege::STEPS.to_vec());
+}

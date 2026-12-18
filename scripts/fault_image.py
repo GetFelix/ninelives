@@ -2,7 +2,7 @@
 """Inject faults into a booted image in qemu and read each verdict off the serial console (#50).
 
   fault_image.py --image X.raw --ovmf-code F --ovmf-vars F --out DIR
-                 [--fault power-cut|power-off|disk-full|flood|panic|hang|skip-sync]... [--cut-after SECONDS]
+                 [--fault power-cut|power-off|disk-full|flood|panic|hang|skip-sync|drop-fail]... [--cut-after SECONDS]
                  [--accel auto|kvm|tcg] [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
 Every fault boots a writable copy of the image twice, on one disk and one
@@ -83,10 +83,20 @@ from the watchdog's reset no sooner than half of `machine.watchdog_s`
 after the fire record, or something else reset it, and no later than
 `watchdog_s` plus RESET_SLACK.
 
+drop-fail (init.md, I18, PID 1's drop made to fail): the first boot has
+the switch saying `drop-fail`, so the test init's drop fails at its last
+step, `no_new_privs`, with the hook's ECANCELED and without the call. The
+machine must never come up: no ready line, no `drop root` record, the
+failure reported as that step with ECANCELED in an `emergency` record, no
+service starting, and qemu powering off by itself after the ordered
+shutdown, with no failure on the console. The second boot must read
+`clean`, nothing having been killed, with `boot_count` 2, and must find no
+probe-writer block, the writer never having run.
+
 One `fault-result:` line per fault goes to stdout, and each boot's console
 goes to DIR/serial-FAULT-N.log. Exit status 0 means every fault held.
 
-Every fault presses the button only once probe-deaf runs. The scheduled run
+Every fault that presses the button does so only once probe-deaf runs. The scheduled run
 passes `--cut-after random`, so over the days the cut lands at different
 points of the shutdown; the result line names the delay it drew.
 """
@@ -105,7 +115,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import boot_image as bi  # noqa: E402
 
-FAULTS = ("power-cut", "power-off", "disk-full", "flood", "panic", "hang", "skip-sync")
+FAULTS = ("power-cut", "power-off", "disk-full", "flood", "panic", "hang", "skip-sync", "drop-fail")
 # The kernel writes dirty pages back after 30 s (vm.dirty_expire_centisecs,
 # which the image leaves at its default) and its flusher wakes every 5 s.
 # What the init wrote before this wait is on the disk after it; what it
@@ -117,11 +127,12 @@ CUT_RANDOM = (0.0, 4.0)
 STOP_WAIT = 30  # seconds for the stop record to follow the button
 # What the second boot's `previous shutdown` record must say.
 PREVIOUS = {"power-cut": "unknown", "power-off": "forced", "disk-full": "forced", "flood": "forced",
-            "panic": "unknown", "hang": "unknown", "skip-sync": "forced"}
+            "panic": "unknown", "hang": "unknown", "skip-sync": "forced", "drop-fail": "clean"}
 # The second boot's `boot_count`: 2, the count going on, except after the
 # flood, which rotates the first boot's count out of the records, so the
 # count starts again at 1.
-COUNT = {"power-cut": 2, "power-off": 2, "disk-full": 2, "flood": 1, "panic": 2, "hang": 2, "skip-sync": 2}
+COUNT = {"power-cut": 2, "power-off": 2, "disk-full": 2, "flood": 1, "panic": 2, "hang": 2, "skip-sync": 2,
+         "drop-fail": 2}
 # The faults that let the ordered shutdown run to its power-off.
 POWERED_OFF = ("power-off", "disk-full", "flood", "skip-sync")
 # What the second boot's read of probe-writer's block must say: found after
@@ -134,7 +145,7 @@ SKIPPED = "fault hook: skip sync"
 # needs it for. The disk is 1 MiB of it padded with zeros; the test init
 # reads up to the first newline or NUL.
 SWITCHES = {"flood": b"records-flood\n", "panic": b"init-panic\n", "hang": b"loop-hang\n",
-            "skip-sync": b"skip-sync\n"}
+            "skip-sync": b"skip-sync\n", "drop-fail": b"drop-fail\n"}
 SWITCH_SIZE = 1 << 20
 FLOOD_DONE = "fault hook: records flood"
 # The faults PID 1 does to itself once the machine is up; the reset ends
@@ -147,7 +158,12 @@ PANIC_MESSAGE = "fault hook: init panic"
 PANIC_EXIT = 128 + 6
 PANIC_EXITCODE = f"exitcode=0x{PANIC_EXIT << 8:08x}"
 # What each fault's switch record must say.
-SWITCH_WORDS = {"flood": "records-flood", "panic": "init-panic", "hang": "loop-hang", "skip-sync": "skip-sync"}
+SWITCH_WORDS = {"flood": "records-flood", "panic": "init-panic", "hang": "loop-hang", "skip-sync": "skip-sync",
+                "drop-fail": "drop-fail"}
+# The step drop-fail fails, and what the hook makes it return
+# (init/src/fault.rs, DROP_FAILS and STEP_FAILED).
+DROP_FAILS = "drop: no_new_privs"
+DROP_RESULT = "drop root"
 FIRE_WAIT = 30  # seconds for the fire record to follow the ready line
 # The test image's `machine.watchdog_s` (images/init.toml).
 WATCHDOG_S = 60
@@ -329,6 +345,34 @@ def skip_errors(log: str) -> list[str]:
     return errors + bi.writer_errors(recs)
 
 
+def drop_fail_errors(log: str, why: str) -> list[str]:
+    """Why the first boot of drop-fail does not show PID 1's failed drop
+    reported as its own step, nothing started and the machine powered off
+    by itself; empty if it does."""
+    recs = bi.init_records(log)
+    errors = switch_errors(recs, "drop-fail")
+    errors += previous_errors(log, "none", 1)
+    if bi.ready_line(log) is not None:
+        errors.append("the machine came up with PID 1's drop failed")
+    if any(r.get("step") == DROP_RESULT and r.get("result") == "ok" for r in recs):
+        errors.append(f"a {DROP_RESULT!r} ok record: the drop was not failed")
+    emergencies = [r for r in recs if r.get("machine") == "emergency" and r.get("step")]
+    if not emergencies:
+        errors.append("no emergency record: the failed drop was not reported")
+    elif emergencies[0].get("step") != DROP_FAILS or emergencies[0].get("error") != bi.STEP_FAILED:
+        errors.append(f"the failure reported is {emergencies[0].get('step')!r} {emergencies[0].get('error')}, "
+                      f"not {DROP_FAILS!r} with {bi.STEP_FAILED}")
+    started = sorted({r["service"] for r in recs if r.get("service") and r.get("state") in ("starting", "running", "exited")})
+    if started:
+        errors.append(f"services started with PID 1's drop failed: {', '.join(started)}")
+    if shutdown_record(log) is None:
+        errors.append("no shutdown record: the power-off skipped the ordered shutdown")
+    errors += [f"{kind} on the console: {line}" for kind, line in bi.failures(log)]
+    if why != "powered off":
+        errors.append(f"no power-off (stopped: {why})")
+    return errors
+
+
 def writer_running(log: str) -> bool:
     return any(r.get("state") == "running" for r in bi.service_records(bi.init_records(log), bi.WRITER))
 
@@ -357,6 +401,8 @@ def first_boot_errors(log: str, fault: str, why: str, arch: str | None = None,
     power-off needs the whole ordered shutdown and the power-off.
     """
     errors = []
+    if fault == "drop-fail":
+        return [f"first boot: {e}" for e in drop_fail_errors(log, why)]
     if bi.ready_line(log) is None:
         errors.append("first boot: the init's ready line never appeared")
         return errors + [f"first boot: {kind} on the console: {line}" for kind, line in bi.failures(log)]
@@ -403,6 +449,9 @@ def second_boot_errors(log: str, fault: str, arch: str | None = None) -> list[st
         if fault in BLOCK_FOUND and block != "found":
             errors.append(f"second boot: probe-writer's block read {block!r}, not 'found': "
                           "the shutdown's sync did not keep what was written before it")
+        if fault == "drop-fail" and block != "missing":
+            errors.append(f"second boot: probe-writer's block read {block!r}, not 'missing': "
+                          "the writer ran on a boot whose drop failed")
         if fault == "skip-sync" and block not in ("missing", "wrong"):
             errors.append(f"second boot: probe-writer's block read {block!r} after a shutdown with its sync "
                           "skipped, not 'missing' or 'wrong': the block check cannot see a skipped sync")
@@ -438,6 +487,13 @@ def wait_reset(proc: subprocess.Popen, log: pathlib.Path, fault: str, timing: di
 def first_boot(proc: subprocess.Popen, log: pathlib.Path, fault: str, timeout: float,
                qmp: pathlib.Path, cut_after: float, timing: dict | None = None) -> str:
     """Drive the first boot to its fault; returns why it stopped."""
+    if fault == "drop-fail":
+        # Never up: the machine powers off by itself from boot.
+        try:
+            proc.wait(timeout)
+            return "powered off"
+        except subprocess.TimeoutExpired:
+            return "no power off"
     if fault in FIRED:
         # The fire follows the ready line at once, and its panic or reset
         # is the fault itself: no settling after the ready line.

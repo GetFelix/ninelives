@@ -1304,6 +1304,15 @@ class Unsplice(unittest.TestCase):
         log = r[:c1] + m1 + "\n" + r[c1:c2] + m2 + "\n" + r[c2:c3] + m3 + "\n" + r[c3:]
         self.assertEqual(bi.lines(log), [r, m1, m2, m3])
 
+    def test_a_message_inside_the_record_prefix(self):
+        r = rec("up", service="probe-cgroup", state="exited", code=0)
+        msg = 'ptrace traceme of "/usr/lib/ninelives/init probe trace"[468] was attempted by "/usr/lib/ninelives/init probe trace"[102]'
+        for at in (1, 2, len("ninelives-init")):
+            self.assertEqual(bi.lines(r[:at] + msg + "\n" + r[at:]), [r, msg], at)
+        # A kernel line that only starts like a record is left alone.
+        log = "nvme0: " + msg + "\n" + r
+        self.assertEqual(bi.lines(log), log.split("\n"))
+
     def test_a_timestamped_message_is_cut_whole(self):
         msg = "[    3.021000] Lockdown: init: unsafe use of perf is restricted; see man kernel_lockdown.7"
         self.assertEqual(bi.lines(self.REC[:50] + msg + "\n" + self.REC[50:]), [self.REC, msg])

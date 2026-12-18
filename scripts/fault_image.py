@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Inject faults into a booted image in qemu and read each verdict off the serial console (#50).
+
+  fault_image.py --image X.raw --ovmf-code F --ovmf-vars F --out DIR
+                 [--fault power-cut|power-off]... [--cut-after SECONDS]
+                 [--accel auto|kvm|tcg] [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
+
+Every fault boots a writable copy of the image twice, on one disk and one
+firmware variable store, so the second boot reads what the first left on the
+data partition. Each passes when the system does what the component designs
+say, not merely when nothing crashed. The image is the test image
+(images/test/): its probe-deaf ignores SIGTERM and is killed at its 5 s
+deadline, which holds every shutdown open long enough to cut it.
+
+power-cut (init.md, "Failure modes", power cut during shutdown): the first
+boot reaches the ready line and its `previous shutdown` record says `none`
+with `boot_count` 1, a fresh disk. After DURABLE_WAIT, long enough for the
+kernel to write back what the init wrote, the power button is pressed; once
+the init's stop record is on the console and --cut-after seconds have passed,
+qemu is killed. The init must not have written its shutdown record by then,
+or the cut missed the shutdown. The second boot must reach the ready line
+like any clean boot, and its `previous shutdown` record must say `unknown`
+with `boot_count` 2.
+
+power-off (init.md, "Ordered shutdown"): the first boot reaches the ready
+line, the power button is pressed, and the machine must power off after the
+init's ordered shutdown. probe-deaf is killed at its deadline, so the second
+boot's `previous shutdown` record must say `forced`, not `clean`, with
+`boot_count` 2: the shutdown record and its sync reached the disk.
+
+One `fault-result:` line per fault goes to stdout, and each boot's console
+goes to DIR/serial-FAULT-N.log. Exit status 0 means every fault held.
+
+Both faults press the button only once probe-deaf runs. The scheduled run
+passes `--cut-after random`, so over the days the cut lands at different
+points of the shutdown; the result line names the delay it drew.
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import boot_image as bi  # noqa: E402
+
+FAULTS = ("power-cut", "power-off")
+# The kernel writes dirty pages back after 30 s (vm.dirty_expire_centisecs,
+# which the image leaves at its default) and its flusher wakes every 5 s.
+# What the init wrote before this wait is on the disk after it; what it
+# writes once the button is pressed is not, as on a real power cut.
+DURABLE_WAIT = 40
+CUT_AFTER = 1.0  # seconds after the stop record; probe-deaf holds the shutdown for 5 s
+# `--cut-after random` draws from this range, a fresh point in the shutdown on each run.
+CUT_RANDOM = (0.0, 4.0)
+STOP_WAIT = 30  # seconds for the stop record to follow the button
+# What the second boot's `previous shutdown` record must say.
+PREVIOUS = {"power-cut": "unknown", "power-off": "forced"}
+
+
+def previous_records(log: str) -> list[dict]:
+    """The init's `previous shutdown` records on this console, in order."""
+    return [r for r in bi.init_records(log) if r.get("step") == "previous shutdown"]
+
+
+def previous_errors(log: str, want: str, count: int) -> list[str]:
+    """Why the console's `previous shutdown` record is not `want` with `boot_count` count; empty if it is."""
+    found = previous_records(log)
+    if not found:
+        return ["no 'previous shutdown' record: the init never read the data partition's records"]
+    if len(found) > 1:
+        return [f"{len(found)} 'previous shutdown' records; a boot writes one"]
+    rec, errors = found[0], []
+    if rec.get("result") != want:
+        errors.append(f"'previous shutdown' says {rec.get('result')!r}"
+                      + (f" ({rec['error']})" if rec.get("error") else "") + f", not {want!r}")
+    if rec.get("boot_count") != count:
+        errors.append(f"'previous shutdown' has boot_count {rec.get('boot_count')!r}, not {count}")
+    return errors
+
+
+def stop_record(log: str) -> dict | None:
+    """The power button's stop record, once the init took the press."""
+    for r in bi.init_records(log):
+        if r.get("step") == "power button" and r.get("machine") == "stopping" and "action" in r:
+            return r
+    return None
+
+
+def deaf_running(log: str) -> bool:
+    return any(r.get("state") == "running" for r in bi.service_records(bi.init_records(log), bi.DEAF))
+
+
+def shutdown_record(log: str) -> dict | None:
+    for r in bi.init_records(log):
+        if r.get("step") == "shutdown":
+            return r
+    return None
+
+
+def first_boot_errors(log: str, fault: str, why: str, arch: str | None = None) -> list[str]:
+    """Why the first boot of a fault is not what the fault needs; empty if it is.
+
+    Both faults need a fresh disk (`none`, count 1) and the button taken as a
+    stop. power-cut needs the cut to land before the shutdown record;
+    power-off needs the whole ordered shutdown and the power-off.
+    """
+    errors = []
+    if bi.ready_line(log) is None:
+        errors.append("first boot: the init's ready line never appeared")
+        return errors + [f"first boot: {kind} on the console: {line}" for kind, line in bi.failures(log)]
+    errors += [f"first boot: {e}" for e in previous_errors(log, "none", 1)]
+    if fault == "power-off":
+        errors += [f"first boot: {e}" for e in bi.verdict(log, "powerdown", arch)]
+        if why != "powered off":
+            errors.append(f"first boot: no power-off (stopped: {why})")
+        return errors
+    # The stop records the press leads to are the fault's own; any other failure is not.
+    errors += [f"first boot: {kind} on the console: {line}" for kind, line in bi.failures(log)
+               if not (kind == "init state" and bi.record_state(line) == "stopping" and '"error"' not in line)]
+    if stop_record(log) is None:
+        errors.append("first boot: no stop record from the power button, so nothing was cut")
+    elif shutdown_record(log) is not None:
+        errors.append("first boot: the shutdown record was written before the cut: the cut missed the shutdown")
+    if why != "cut":
+        errors.append(f"first boot: the power was not cut (stopped: {why})")
+    return errors
+
+
+def second_boot_errors(log: str, fault: str, arch: str | None = None) -> list[str]:
+    """Why the boot after the fault is not a clean boot that read the fault's outcome; empty if it is."""
+    errors = [f"second boot: {e}" for e in bi.verdict(log, "ready", arch)]
+    if bi.ready_line(log) is not None:
+        errors += [f"second boot: {e}" for e in previous_errors(log, PREVIOUS[fault], 2)]
+    return errors
+
+
+def wait_ready(proc: subprocess.Popen, log: pathlib.Path, timeout: float) -> str:
+    """The boot's answer: "ready", or why not."""
+    why, _ = bi.watch(proc, log, "ready", timeout)
+    return why
+
+
+def first_boot(proc: subprocess.Popen, log: pathlib.Path, fault: str, timeout: float,
+               qmp: pathlib.Path, cut_after: float) -> str:
+    """Drive the first boot to its fault; returns why it stopped."""
+    why = wait_ready(proc, log, timeout)
+    if why != "ready":
+        return why
+    # probe-deaf must be running when the button is pressed: it is what holds
+    # the shutdown open for the cut, and what makes a full one `forced`.
+    end = time.monotonic() + bi.SERVICES_WAIT
+    while not deaf_running(bi.read_log(log)):
+        if proc.poll() is not None:
+            return "qemu exited"
+        if time.monotonic() > end:
+            return f"{bi.DEAF} not running"
+        time.sleep(0.2)
+    if fault == "power-cut":
+        end = time.monotonic() + DURABLE_WAIT
+        while time.monotonic() < end:
+            if proc.poll() is not None:
+                return "qemu exited"
+            time.sleep(0.5)
+    if err := bi.qmp_powerdown(qmp):
+        return f"powerdown not sent ({err})"
+    if fault == "power-off":
+        try:
+            proc.wait(bi.POWERDOWN_WAIT)
+            return "powered off"
+        except subprocess.TimeoutExpired:
+            return "no power off"
+    end = time.monotonic() + STOP_WAIT
+    while stop_record(bi.read_log(log)) is None:
+        if proc.poll() is not None:
+            return "qemu exited"
+        if time.monotonic() > end:
+            return "no stop record"
+        time.sleep(0.1)
+    time.sleep(cut_after)
+    if proc.poll() is not None:
+        return "qemu exited"
+    # SIGKILL: qemu stops at once, as the machine would with its power cut.
+    proc.kill()
+    proc.wait()
+    return "cut"
+
+
+def run_fault(args: argparse.Namespace, fault: str, accel: str, timeout: float) -> dict:
+    """Both boots of one fault; the fault's result."""
+    start = time.monotonic()
+    cut_after = random.uniform(*CUT_RANDOM) if args.cut_after == "random" else float(args.cut_after)
+    logs = [args.out / f"serial-{fault}-{n}.log" for n in (1, 2)]
+    whys = []
+    with tempfile.TemporaryDirectory() as d:
+        work = pathlib.Path(d)
+        disk, vars_copy = work / "disk.raw", work / "vars.fd"
+        # Writable copies, shared by both boots: the second reads what the first left.
+        shutil.copyfile(args.image, disk)
+        shutil.copyfile(args.ovmf_vars, vars_copy)
+        for n, log in enumerate(logs, 1):
+            log.write_bytes(b"")
+            qmp = work / f"qmp-{n}.sock"
+            cmd = bi.qemu_command(args.qemu or bi.QEMU[args.arch], accel, disk, args.ovmf_code, vars_copy, log,
+                                  snapshot=False, arch=args.arch, qmp=qmp)
+            print(f"+ {fault} boot {n}:", " ".join(cmd), flush=True)
+            with (work / f"qemu-{n}.stderr").open("wb") as err:
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
+                try:
+                    if n == 1:
+                        whys.append(first_boot(proc, log, fault, timeout, qmp, cut_after))
+                    else:
+                        whys.append(wait_ready(proc, log, timeout))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait()
+            stderr = (work / f"qemu-{n}.stderr").read_text(errors="replace").strip()
+            if stderr:
+                print(f"qemu stderr, {fault} boot {n}:\n{stderr}")
+            if n == 1 and not ok_to_go_on(whys[0], fault):
+                break
+    texts = [bi.read_log(log) for log in logs]
+    errors = first_boot_errors(texts[0], fault, whys[0], args.arch)
+    if len(whys) > 1:
+        errors += second_boot_errors(texts[1], fault, args.arch)
+        if whys[1] != "ready":
+            errors.append(f"second boot: no ready line (stopped: {whys[1]})")
+    else:
+        errors.append("second boot: not started, the first boot did not reach its fault")
+    result = {"fault": fault, "arch": args.arch, "accel": accel, "stopped": whys}
+    if fault == "power-cut":
+        result["cut_after"] = round(cut_after, 2)
+    return {**result, "seconds": round(time.monotonic() - start, 1), "ok": not errors, "errors": errors}
+
+
+def ok_to_go_on(why: str, fault: str) -> bool:
+    """Whether the first boot got as far as its fault, so a second boot can read its outcome."""
+    return why == ("cut" if fault == "power-cut" else "powered off")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--image", type=pathlib.Path, required=True, help="the test image; it is copied, never written")
+    ap.add_argument("--ovmf-code", type=pathlib.Path, required=True)
+    ap.add_argument("--ovmf-vars", type=pathlib.Path, required=True, help="the firmware's variable store template; copied, never written")
+    ap.add_argument("--out", type=pathlib.Path, required=True, help="where each boot's serial console goes")
+    ap.add_argument("--fault", choices=FAULTS, action="append", help="default: every fault, in order")
+    ap.add_argument("--cut-after", default=str(CUT_AFTER),
+                    help="power-cut: seconds after the stop record to cut the power, under 5 (probe-deaf's deadline), "
+                         "or `random` for a fresh point in the shutdown each run (default %(default)s)")
+    ap.add_argument("--accel", choices=["auto", "kvm", "tcg"], default="auto")
+    ap.add_argument("--timeout", type=float, help="seconds for each boot to reach ready; default by accelerator")
+    ap.add_argument("--arch", choices=sorted(bi.MACHINES), default="x86_64")
+    ap.add_argument("--qemu", help="default: qemu-system-ARCH")
+    args = ap.parse_args()
+    if args.cut_after != "random":
+        try:
+            cut = float(args.cut_after)
+        except ValueError:
+            raise SystemExit("--cut-after takes seconds or random") from None
+        if not 0 <= cut < 5:
+            raise SystemExit("--cut-after must be under probe-deaf's 5 s deadline, or the shutdown may end before the cut")
+    accel = bi.pick_accel(args.accel, os.access("/dev/kvm", os.R_OK | os.W_OK))
+    timeout = args.timeout or bi.TIMEOUTS[args.arch][accel]
+    args.out.mkdir(parents=True, exist_ok=True)
+    ok = True
+    for fault in args.fault or FAULTS:
+        result = run_fault(args, fault, accel, timeout)
+        print("fault-result: " + json.dumps(result), flush=True)
+        if not result["ok"]:
+            ok = False
+            for n in (1, 2):
+                log = args.out / f"serial-{fault}-{n}.log"
+                if log.exists():
+                    print(f"---- {fault} boot {n}, serial console, last 40 lines ----")
+                    print("\n".join(bi.lines(bi.read_log(log))[-40:]))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

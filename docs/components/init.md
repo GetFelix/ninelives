@@ -2121,7 +2121,11 @@ processes add an `nl-inspect` service with no capabilities, which the
 production image lacks. Tests marked "test image" also add a service with
 `CAP_KILL` or `CAP_NET_ADMIN`, or build the init with a fault hook that
 production builds do not contain. Fault tests run on the schedule in
-[#50](https://github.com/GetFelix/ninelives/issues/50).
+[#50](https://github.com/GetFelix/ninelives/issues/50): `scripts/fault_image.py`
+boots a writable copy of the test image twice on one disk, injects the
+fault in the first boot and judges the second by what it records, in CI's
+`fault-test` job on every change to the image and daily, when the power cut
+lands at a random point of the shutdown.
 
 | Test | Kind | Proves |
 |---|---|---|
@@ -2195,7 +2199,8 @@ production builds do not contain. Fault tests run on the schedule in
 | qemu `system_powerdown` on x86_64 and aarch64 produces an ordered shutdown | qemu | power button |
 | Acknowledged records written under `Periodic` fsync up to the power-off request are all read back after the next boot; `felixctl data inspect segments` on the disk reports nothing to repair; `previous_shutdown: clean` | qemu | 0002's durability check |
 | A test writer that, on `SIGTERM`, writes a known block and exits without `fsync`: the block is there after the next boot; with a fault hook that skips `syncfs` and `sync` the test must fail, which shows it can see a skipped sync even though Felix may fsync on close | qemu, fault (test image) | I10, durability check is sensitive |
-| Power cut during shutdown, then boot: `previous_shutdown: unknown`, Felix starts | fault | power loss row |
+| Power cut during shutdown, then boot: `previous_shutdown: unknown`, Felix starts | fault. *Built so far:* `fault_image.py`'s `power-cut` (`fault-test`, x86_64): the first boot must read `none` with `boot_count` 1, a fresh disk; 40 s after its ready line, so the kernel has written back what the init wrote, and once `probe-deaf` runs, the power button is pressed and qemu is killed 1 s after the stop record (0 to 4 s on the daily run), before the shutdown record, which `probe-deaf`'s 5 s deadline holds back. The second boot must reach the ready line with no failure on the console and read `unknown` with `boot_count` 2. Decided: the cut is qemu killed with `SIGKILL`, which drops what the guest had not written, like a power cut; a cut that lands after the shutdown record, or a machine already off, fails the test as a fault that missed. Still to come: Felix starting, once the image has Felix | power loss row |
+| Power-off by the button, then boot: the shutdown that killed `probe-deaf` reads `forced`, and the count goes on | fault. *Built so far:* `fault_image.py`'s `power-off` (`fault-test`, x86_64): the first boot is held to the power-down boot's checks, and the second must read `forced` with `boot_count` 2, so the shutdown record and its `sync` reached the disk and were read back. Decided: the test image's shutdown is `forced`, not `clean`, because `probe-deaf` is killed at its deadline; a `clean` boot pair waits for an image whose services all stop on `SIGTERM` | I9, I10, `previous_shutdown` |
 
 ## Open questions
 

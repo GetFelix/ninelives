@@ -70,7 +70,10 @@
 //! [`FLOOD_RECORDS`] records to the records file alone, never the console,
 //! [`FLOOD_BATCH`] a round and none while the ring is half full, so the
 //! flood waits for the worker instead of dropping records, then one
-//! `done` record to both.
+//! `done` record to both. [`INIT_PANIC`] and [`LOOP_HANG`] name the panic
+//! and watchdog rows ([`Fire`]): once the machine is up, PID 1 syncs the
+//! records so far, records [`FIRE`] and then panics, or stops its loop
+//! for good so the watchdog resets the machine.
 //!
 //! The seventh reads I15's bound back: at boot step 5, before it makes
 //! `$DATA/init/output`, PID 1 counts the bytes and the files the earlier
@@ -554,6 +557,10 @@ pub(crate) const SWITCH_SERIAL: &str = "ninelives-fault";
 pub(crate) const SWITCH_READ: usize = 512;
 /// The word that turns on the records flood.
 pub(crate) const RECORDS_FLOOD: &str = "records-flood";
+/// The switch's word for a panic in PID 1 once the machine is up.
+pub(crate) const INIT_PANIC: &str = "init-panic";
+/// The switch's word for a loop that stops once the machine is up.
+pub(crate) const LOOP_HANG: &str = "loop-hang";
 
 /// What the fault switch asks of this boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,6 +569,10 @@ pub(crate) enum Switch {
     Off,
     /// [`RECORDS_FLOOD`]: the loop makes [`FLOOD_RECORDS`] records.
     RecordsFlood,
+    /// [`INIT_PANIC`]: PID 1 panics once the machine is up ([`Fire`]).
+    InitPanic,
+    /// [`LOOP_HANG`]: PID 1's loop stops once the machine is up ([`Fire`]).
+    LoopHang,
     /// A switch disk whose word this init does not know: nothing is done,
     /// and the record says so, so a test that meant a fault sees it did not
     /// happen.
@@ -573,7 +584,16 @@ impl Switch {
     pub(crate) fn flood(self) -> u64 {
         match self {
             Switch::RecordsFlood => FLOOD_RECORDS,
-            Switch::Off | Switch::Unknown => 0,
+            _ => 0,
+        }
+    }
+
+    /// What PID 1 does to itself once the machine is up, if anything.
+    pub(crate) fn fire(self) -> Option<Fire> {
+        match self {
+            Switch::InitPanic => Some(Fire::Panic),
+            Switch::LoopHang => Some(Fire::Hang),
+            _ => None,
         }
     }
 }
@@ -592,6 +612,10 @@ pub(crate) fn parse_switch(sector: &[u8]) -> Switch {
         .unwrap_or(&[]);
     if word == RECORDS_FLOOD.as_bytes() {
         Switch::RecordsFlood
+    } else if word == INIT_PANIC.as_bytes() {
+        Switch::InitPanic
+    } else if word == LOOP_HANG.as_bytes() {
+        Switch::LoopHang
     } else {
         Switch::Unknown
     }
@@ -641,6 +665,8 @@ pub(crate) fn switch_record(got: Result<Switch, i32>) -> Record {
     let (result, error) = match got {
         Ok(Switch::Off) => ("none", None),
         Ok(Switch::RecordsFlood) => (RECORDS_FLOOD, None),
+        Ok(Switch::InitPanic) => (INIT_PANIC, None),
+        Ok(Switch::LoopHang) => (LOOP_HANG, None),
         Ok(Switch::Unknown) => ("unknown", None),
         Err(errno) => ("error", Some(errno)),
     };
@@ -777,5 +803,46 @@ pub(crate) fn usage_error(errno: i32) -> Record {
         result: Some("error"),
         error: Some(errno),
         ..Record::new(MachineState::Booting)
+    }
+}
+
+/// The step of the record PID 1 writes just before it panics or hangs.
+pub(crate) const FIRE: &str = "fault hook: fire";
+/// The message of the panic, which the fault test looks for on the console.
+pub(crate) const PANIC_MESSAGE: &str = "fault hook: init panic";
+
+/// What PID 1 does to itself once the machine is up and the records so far
+/// are synced: the panic row and the watchdog row of the test plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fire {
+    /// `panic!`, once the console has had time to send what it holds, so
+    /// the kernel's panic line is not spliced into the records: the hook
+    /// puts the message on the console, the process aborts, the kernel
+    /// panics on the death of init and reboots.
+    Panic,
+    /// The loop stops for good, so nothing pets the watchdog again, and
+    /// the watchdog resets the machine.
+    Hang,
+}
+
+impl Fire {
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            Fire::Panic => "panic",
+            Fire::Hang => "hang",
+        }
+    }
+}
+
+/// The record just before the fire: its action, and whether the records
+/// before it were synced, `ok` or `error` with the errno. It fires either
+/// way: the next boot's count says whether they reached the disk.
+pub(crate) fn fire_record(machine: MachineState, fire: Fire, synced: Result<(), i32>) -> Record {
+    Record {
+        step: Some(FIRE),
+        action: Some(fire.action()),
+        result: Some(if synced.is_ok() { "ok" } else { "error" }),
+        error: synced.err(),
+        ..Record::new(machine)
     }
 }

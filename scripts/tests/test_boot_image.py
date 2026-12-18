@@ -109,6 +109,16 @@ class Verdicts(unittest.TestCase):
         log = HEALTHY + "\n" + READY + "\n[ 9.0] Kernel panic - not syncing: Attempted to kill init!"
         self.assertTrue(any(e.startswith("panic") for e in bi.verdict(log, "ready")))
 
+    def test_a_panic_inside_a_torn_record_is_found(self):
+        # PID 1 died with records still in the console; the kernel's panic cut into one.
+        torn = 'ninelives-init {"v":1,"mono_ms":4392,"machine":"up","service":"probe-crash'
+        panic = "Kernel panic - not syncing: Attempted to kill init! exitcode=0x00008600"
+        self.assertEqual(bi.failures(HEALTHY + "\n" + READY + "\n" + torn + panic), [("panic", panic)])
+        # A torn record alone is not a failure, nor is a whole one that names a panic in its text.
+        self.assertEqual(bi.failures(torn), [])
+        whole = 'ninelives-init {"v":1,"mono_ms":1,"machine":"up","step":"x","result":"Kernel panic - not syncing"}'
+        self.assertEqual(bi.failures(whole), [])
+
     def test_each_failure_kind_is_found(self):
         for kind, line in [
             ("verity", "[ 1.0] device-mapper: verity: 253:0: metadata block 3 is corrupted"),

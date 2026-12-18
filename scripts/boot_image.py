@@ -310,6 +310,18 @@ def cmdline_errors(log: str, arch: str | None, policy: pathlib.Path = POLICY) ->
     return errors
 
 
+def spliced_failure(record: str) -> tuple[str, str] | None:
+    """(kind, the kernel's text) where a failure landed inside a torn init
+    record. When PID 1 dies, the console can still hold records it wrote,
+    and the kernel's panic on the death of init cuts into one and ends the
+    line, with nothing after it to rejoin. A record that parses is never
+    searched, so the init's own text cannot read as a failure."""
+    for kind, rx in FAILURES:
+        if m := rx.search(record, len("ninelives-init {")):
+            return kind, record[m.start():]
+    return None
+
+
 def failures(log: str) -> list[tuple[str, str]]:
     """(kind, line) for every console line that is a failure, in log order."""
     out = []
@@ -320,6 +332,8 @@ def failures(log: str) -> list[tuple[str, str]]:
             # and a machine state other than up once it has been up.
             if '"panic"' in l:
                 out.append(("init panic", l))
+            elif not parses(l) and (found := spliced_failure(l)):
+                out.append(found)
             elif READY.match(l):
                 up = True
             elif up and (state := record_state(l)) not in (None, "up"):

@@ -50,6 +50,18 @@ FLOOD_FIRST = [*boot(previous("none", 1), "records-flood"), FLOOD_DONE, FLOODED,
                *OFF_FIRST[len(boot(previous("none", 1))):]]
 
 
+def fired(action: str, result: str = "ok") -> str:
+    return rec("up", step=fi.FIRE, action=action, result=result)
+
+
+INIT_PANIC = ('ninelives-init {"v":1,"mono_ms":9000,"panic":"panicked at src/host.rs:290:42:\\n'
+              + fi.PANIC_MESSAGE + '"}')
+KERNEL_PANIC = "[    9.1] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00008600"
+PANIC_FIRST = [*boot(previous("none", 1), "init-panic"), fired("panic"), INIT_PANIC, KERNEL_PANIC, "exit"]
+HANG_FIRST = [*boot(previous("none", 1), "loop-hang"), fired("hang"), "[   70.0] softdog: Initiating system reboot",
+              "exit"]
+
+
 def usage(action: str, files: int, size: int, service: str | None = None) -> str:
     fields = {"step": bi.USAGE, "action": action, "bytes": size, "files": files}
     if service:
@@ -208,6 +220,61 @@ class Verdicts(unittest.TestCase):
         errors = fi.second_boot_errors("\n".join(second("forced", 2, found=ROTATED)), "flood")
         self.assertTrue(any("boot_count 2, not 1" in e for e in errors), errors)
 
+    def test_a_panic_needs_its_fire_its_panic_lines_and_a_reset_in_time(self):
+        log = "\n".join(l for l in PANIC_FIRST if l != "exit")
+        self.assertEqual(fi.first_boot_errors(log, "panic", "reset", seconds=11.0), [])
+        errors = fi.first_boot_errors(log, "panic", "reset", seconds=16.0)
+        self.assertTrue(any("more than 15 s" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log.replace(INIT_PANIC, ""), "panic", "reset", seconds=11.0)
+        self.assertTrue(any("no panic line from the init" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log.replace(KERNEL_PANIC, ""), "panic", "reset", seconds=11.0)
+        self.assertTrue(any("no kernel panic" in e for e in errors), errors)
+        # The kernel's panic can cut into a record the console still held.
+        torn = 'ninelives-init {"v":1,"mono_ms":9000,"machine":"up","service":"probe-crash'
+        spliced = log.replace(KERNEL_PANIC, torn + KERNEL_PANIC.split("] ", 1)[1])
+        self.assertEqual(fi.first_boot_errors(spliced, "panic", "reset", seconds=11.0), [])
+        # An abort cannot end PID 1: it dies of a general protection fault.
+        aborted = log.replace(KERNEL_PANIC, "traps: init[1] general protection fault ip:7dc4b2c9c507 in libc.so.6\n"
+                              + KERNEL_PANIC.replace("0x00008600", "0x0000000b"))
+        errors = fi.first_boot_errors(aborted, "panic", "reset", seconds=11.0)
+        self.assertTrue(any("general protection fault" in e for e in errors), errors)
+        self.assertTrue(any("does not show the init's exit" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log.replace(fired("panic"), fired("panic", "error")), "panic", "reset", seconds=11.0)
+        self.assertTrue(any("records synced" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log, "panic", "no reset")
+        self.assertTrue(any("no reset" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log.replace('"result":"init-panic"', '"result":"unknown"'), "panic", "reset",
+                                      seconds=11.0)
+        self.assertTrue(any("switch read 'unknown', not 'init-panic'" in e for e in errors), errors)
+
+    def test_a_hang_must_be_reset_by_the_watchdog_and_nothing_else(self):
+        log = "\n".join(l for l in HANG_FIRST if l != "exit")
+        self.assertEqual(fi.first_boot_errors(log, "hang", "reset", seconds=61.0), [])
+        errors = fi.first_boot_errors(log, "hang", "reset", seconds=3.0)
+        self.assertTrue(any("something else reset" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log, "hang", "reset", seconds=fi.WATCHDOG_S + fi.RESET_SLACK + 1)
+        self.assertTrue(any("more than" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log + "\n" + KERNEL_PANIC, "hang", "reset", seconds=61.0)
+        self.assertTrue(any("only the watchdog should act" in e for e in errors), errors)
+        errors = fi.first_boot_errors(log.replace(fired("hang") + "\n", ""), "hang", "reset", seconds=61.0)
+        self.assertTrue(any("never fired" in e for e in errors), errors)
+
+    def test_the_fault_switch_words_are_the_test_inits(self):
+        init = (SCRIPTS.parent / "init" / "src" / "fault.rs").read_text()
+        for fault, word in fi.SWITCH_WORDS.items():
+            self.assertIn(f'"{word}"', init, fault)
+            self.assertEqual(fi.SWITCHES[fault].split(b"\n")[0], word.encode())
+        self.assertIn(f'"{fi.FIRE}"', init)
+        self.assertIn(f'"{fi.PANIC_MESSAGE}"', init)
+        console = (SCRIPTS.parent / "init" / "src" / "console.rs").read_text()
+        self.assertIn("PANIC_EXIT: i32 = 128 + 6;", console)
+        self.assertEqual(fi.PANIC_EXIT, 128 + 6)
+
+    def test_the_watchdog_bound_is_the_images(self):
+        import image_common as ic
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        self.assertEqual(config["machine"]["watchdog_s"], fi.WATCHDOG_S)
+
     def test_each_fault_names_what_the_next_boot_must_read(self):
         self.assertEqual(set(fi.PREVIOUS), set(fi.FAULTS))
         self.assertEqual(set(fi.COUNT), set(fi.FAULTS))
@@ -329,11 +396,33 @@ class Run(unittest.TestCase):
         self.assertEqual(len(args), 1)
 
     def test_the_switch_disk_names_the_flood_in_its_first_sector(self):
-        self.assertEqual(set(fi.SWITCHES), {"flood"})
+        self.assertEqual(set(fi.SWITCHES), {"flood", "panic", "hang"})
         sector = fi.SWITCHES["flood"].ljust(512, b"\0")
         # What the test init reads: up to the first newline or NUL.
         self.assertEqual(sector.split(b"\n")[0].split(b"\0")[0], b"records-flood")
         self.assertEqual(fi.SWITCH_SIZE % 512, 0)
+
+    def test_a_panic_resets_and_the_next_boot_reads_unknown(self):
+        status, results, args, _ = self.run_faults([PANIC_FIRST, second("unknown")], "--fault", "panic")
+        self.assertEqual(status, 0, results)
+        self.assertEqual(results[0]["stopped"], ["reset", "ready"])
+        self.assertLess(results[0]["reset_after"], fi.RESET_WAIT["panic"])
+        self.assertTrue(any("id=fault0" in a for a in args[0]))
+        self.assertFalse(any("fault0" in a for a in args[1]))
+
+    def test_a_hang_reset_too_soon_fails(self):
+        # The fake exits at once: no watchdog is that fast.
+        status, results, _, _ = self.run_faults([HANG_FIRST, second("unknown")], "--fault", "hang")
+        self.assertEqual(status, 1)
+        self.assertTrue(any("something else reset" in e for e in results[0]["errors"]), results)
+
+    def test_a_fire_that_never_comes_stops_the_fault(self):
+        never = [*boot(previous("none", 1), "init-panic"), "hang"]
+        with mock.patch.object(fi, "FIRE_WAIT", 1):
+            status, results, args, _ = self.run_faults([never], "--fault", "panic")
+        self.assertEqual(status, 1)
+        self.assertEqual(results[0]["stopped"], ["no fire record"])
+        self.assertEqual(len(args), 1)
 
     def test_a_first_boot_that_never_comes_up_starts_no_second(self):
         status, results, args, _ = self.run_faults([[*HEALTHY.split("\n"), "exit"]], "--fault", "power-off")

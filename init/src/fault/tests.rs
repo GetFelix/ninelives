@@ -464,3 +464,37 @@ fn usage_records_put_the_records_first_then_each_output() {
         (Some(USAGE), Some("error"), Some(13))
     );
 }
+
+#[test]
+fn the_switch_names_a_panic_and_a_hang() {
+    assert_eq!(parse_switch(b"init-panic\n"), Switch::InitPanic);
+    assert_eq!(parse_switch(b"loop-hang\0\0"), Switch::LoopHang);
+    assert_eq!(parse_switch(b"init-panicked\n"), Switch::Unknown);
+    assert_eq!(Switch::InitPanic.fire(), Some(Fire::Panic));
+    assert_eq!(Switch::LoopHang.fire(), Some(Fire::Hang));
+    for other in [Switch::Off, Switch::RecordsFlood, Switch::Unknown] {
+        assert_eq!(other.fire(), None);
+    }
+    // A panic or a hang floods nothing.
+    assert_eq!(Switch::InitPanic.flood(), 0);
+    assert_eq!(Switch::LoopHang.flood(), 0);
+    assert_eq!(
+        switch_record(Ok(Switch::InitPanic)).result,
+        Some(INIT_PANIC)
+    );
+    assert_eq!(switch_record(Ok(Switch::LoopHang)).result, Some(LOOP_HANG));
+}
+
+#[test]
+fn the_fire_record_says_what_fires_and_whether_the_records_were_synced() {
+    let r = fire_record(MachineState::Up, Fire::Panic, Ok(()));
+    assert_eq!(
+        (r.step, r.action, r.result, r.error),
+        (Some(FIRE), Some("panic"), Some("ok"), None)
+    );
+    let r = fire_record(MachineState::Up, Fire::Hang, Err(5));
+    assert_eq!(
+        (r.action, r.result, r.error),
+        (Some("hang"), Some("error"), Some(5))
+    );
+}

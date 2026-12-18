@@ -2,7 +2,7 @@
 """Inject faults into a booted image in qemu and read each verdict off the serial console (#50).
 
   fault_image.py --image X.raw --ovmf-code F --ovmf-vars F --out DIR
-                 [--fault power-cut|power-off|disk-full|flood]... [--cut-after SECONDS]
+                 [--fault power-cut|power-off|disk-full|flood|panic|hang]... [--cut-after SECONDS]
                  [--accel auto|kvm|tcg] [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
 Every fault boots a writable copy of the image twice, on one disk and one
@@ -54,6 +54,22 @@ probe-flood's output each in exactly two files, the current one and the
 one rotated out, each within its bound: the bound held, and the rotation
 is what held it.
 
+panic (init.md, "Failure modes", the init panics): the first boot has the
+switch saying `init-panic`. Once the machine is up, the test init syncs
+the records so far, records `fault hook: fire` and panics. Its panic line
+must be on the console with the fault's message, then the kernel's panic
+on the death of init, and qemu must exit within RESET_WAIT["panic"] of
+the fire record: `panic=10` reboots, and `-no-reboot` turns the reboot
+into an exit. The second boot must read `unknown`, no shutdown having
+been written, with `boot_count` 2, the count synced before the fire.
+
+hang (init.md, the watchdog row): as panic, with the switch saying
+`loop-hang`: after its fire record PID 1's loop stops for good, so
+nothing pets the watchdog again. No panic may follow, and qemu must exit
+from the watchdog's reset no sooner than half of `machine.watchdog_s`
+after the fire record, or something else reset it, and no later than
+`watchdog_s` plus RESET_SLACK.
+
 One `fault-result:` line per fault goes to stdout, and each boot's console
 goes to DIR/serial-FAULT-N.log. Exit status 0 means every fault held.
 
@@ -76,7 +92,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import boot_image as bi  # noqa: E402
 
-FAULTS = ("power-cut", "power-off", "disk-full", "flood")
+FAULTS = ("power-cut", "power-off", "disk-full", "flood", "panic", "hang")
 # The kernel writes dirty pages back after 30 s (vm.dirty_expire_centisecs,
 # which the image leaves at its default) and its flusher wakes every 5 s.
 # What the init wrote before this wait is on the disk after it; what it
@@ -87,19 +103,34 @@ CUT_AFTER = 1.0  # seconds after the stop record; probe-deaf holds the shutdown 
 CUT_RANDOM = (0.0, 4.0)
 STOP_WAIT = 30  # seconds for the stop record to follow the button
 # What the second boot's `previous shutdown` record must say.
-PREVIOUS = {"power-cut": "unknown", "power-off": "forced", "disk-full": "forced", "flood": "forced"}
+PREVIOUS = {"power-cut": "unknown", "power-off": "forced", "disk-full": "forced", "flood": "forced",
+            "panic": "unknown", "hang": "unknown"}
 # The second boot's `boot_count`: 2, the count going on, except after the
 # flood, which rotates the first boot's count out of the records, so the
 # count starts again at 1.
-COUNT = {"power-cut": 2, "power-off": 2, "disk-full": 2, "flood": 1}
+COUNT = {"power-cut": 2, "power-off": 2, "disk-full": 2, "flood": 1, "panic": 2, "hang": 2}
 # The faults that let the ordered shutdown run to its power-off.
 POWERED_OFF = ("power-off", "disk-full", "flood")
 # What the fault switch's first sector says, for the faults the first boot
 # needs it for. The disk is 1 MiB of it padded with zeros; the test init
 # reads up to the first newline or NUL.
-SWITCHES = {"flood": b"records-flood\n"}
+SWITCHES = {"flood": b"records-flood\n", "panic": b"init-panic\n", "hang": b"loop-hang\n"}
 SWITCH_SIZE = 1 << 20
 FLOOD_DONE = "fault hook: records flood"
+# The faults PID 1 does to itself once the machine is up; the reset ends
+# the first boot.
+FIRED = ("panic", "hang")
+FIRE = "fault hook: fire"
+PANIC_MESSAGE = "fault hook: init panic"
+# What each fault's switch record must say.
+SWITCH_WORDS = {"flood": "records-flood", "panic": "init-panic", "hang": "loop-hang"}
+FIRE_WAIT = 30  # seconds for the fire record to follow the ready line
+# The test image's `machine.watchdog_s` (images/init.toml).
+WATCHDOG_S = 60
+RESET_SLACK = 30
+# Seconds from the fire record to qemu's exit: the panic row's 15 s, and
+# the watchdog's timeout with room for the guest to get there.
+RESET_WAIT = {"panic": 15, "hang": WATCHDOG_S + RESET_SLACK}
 
 
 def previous_records(log: str) -> list[dict]:
@@ -156,6 +187,55 @@ def switch_result(recs: list[dict]) -> str | None:
     return None
 
 
+def switch_errors(recs: list[dict], fault: str) -> list[str]:
+    """Why the switch record is not the fault's word; empty if it is."""
+    want = SWITCH_WORDS.get(fault, "none")
+    got = switch_result(recs)
+    if got is None:
+        return ["no fault switch record"]
+    return [] if got == want else [f"the fault switch read {got!r}, not {want!r}"]
+
+
+def fire_record(log: str) -> dict | None:
+    for r in bi.init_records(log):
+        if r.get("step") == FIRE:
+            return r
+    return None
+
+
+def fire_errors(log: str, fault: str, why: str, seconds: float | None) -> list[str]:
+    """Why the first boot of a panic or a hang does not show the fire, its
+    own outcome on the console and the reset in time; empty if it does."""
+    recs = bi.init_records(log)
+    errors = switch_errors(recs, fault)
+    fired = fire_record(log)
+    action = "panic" if fault == "panic" else "hang"
+    if fired is None:
+        errors.append("no fire record: PID 1 never fired")
+    elif fired.get("action") != action or fired.get("result") != "ok":
+        errors.append(f"the fire record is {fired}, not {action!r} with its records synced")
+    panics = [line for kind, line in bi.failures(log) if kind == "init panic"]
+    kernel = [line for kind, line in bi.failures(log) if kind == "panic"]
+    other = [(kind, line) for kind, line in bi.failures(log) if kind not in ("init panic", "panic")]
+    errors += [f"{kind} on the console: {line}" for kind, line in other]
+    if fault == "panic":
+        if not any(PANIC_MESSAGE in line for line in panics):
+            errors.append(f"no panic line from the init with {PANIC_MESSAGE!r}")
+        if not kernel:
+            errors.append("no kernel panic on the death of init")
+    else:
+        errors += [f"a panic on the console, where only the watchdog should act: {line}" for line in panics + kernel]
+    if why != "reset":
+        errors.append(f"no reset (stopped: {why})")
+    elif seconds is not None:
+        if seconds > RESET_WAIT[fault]:
+            errors.append(f"the reset came {seconds:.1f} s after the fire, more than {RESET_WAIT[fault]} s")
+        if fault == "hang" and seconds < WATCHDOG_S / 2:
+            errors.append(f"the reset came {seconds:.1f} s after the fire, before the watchdog's "
+                          f"{WATCHDOG_S} s, so something else reset the machine")
+    return errors
+
+
 def flood_done(log: str) -> bool:
     return any(r.get("step") == FLOOD_DONE and r.get("result") == "done" for r in bi.init_records(log))
 
@@ -170,10 +250,7 @@ def flood_errors(log: str) -> list[str]:
     records still written; empty if it does."""
     recs = bi.init_records(log)
     errors = []
-    got = switch_result(recs)
-    if got != "records-flood":
-        errors.append(f"the fault switch read {got!r}, not 'records-flood'"
-                      if got is not None else "no fault switch record")
+    errors += switch_errors(recs, "flood")
     if not flood_done(log):
         errors.append("no done record from the records flood")
     exits = [r for r in bi.service_records(recs, bi.FLOOD) if r["state"] == "exited"]
@@ -219,7 +296,8 @@ def shutdown_record(log: str) -> dict | None:
     return None
 
 
-def first_boot_errors(log: str, fault: str, why: str, arch: str | None = None) -> list[str]:
+def first_boot_errors(log: str, fault: str, why: str, arch: str | None = None,
+                      seconds: float | None = None) -> list[str]:
     """Why the first boot of a fault is not what the fault needs; empty if it is.
 
     Every fault needs a fresh disk (`none`, count 1) and the button taken as a
@@ -235,6 +313,8 @@ def first_boot_errors(log: str, fault: str, why: str, arch: str | None = None) -
         errors += [f"first boot: {e}" for e in fill_errors(log)]
     if fault == "flood":
         errors += [f"first boot: {e}" for e in flood_errors(log)]
+    elif fault in FIRED:
+        return errors + [f"first boot: {e}" for e in fire_errors(log, fault, why, seconds)]
     elif switch_result(bi.init_records(log)) != "none":
         errors.append(f"first boot: the fault switch read {switch_result(bi.init_records(log))!r}, not 'none'")
     if fault in POWERED_OFF:
@@ -272,9 +352,40 @@ def wait_ready(proc: subprocess.Popen, log: pathlib.Path, timeout: float) -> str
     return why
 
 
+def wait_reset(proc: subprocess.Popen, log: pathlib.Path, fault: str, timing: dict) -> str:
+    """A panic's or a hang's first boot, from its ready line: wait for the
+    fire record, then for qemu to exit by itself. timing gets the seconds
+    from the fire record to the exit."""
+    end = time.monotonic() + FIRE_WAIT
+    while fire_record(bi.read_log(log)) is None:
+        if proc.poll() is not None:
+            return "qemu exited before the fire"
+        if time.monotonic() > end:
+            return "no fire record"
+        time.sleep(0.1)
+    fired = time.monotonic()
+    try:
+        proc.wait(RESET_WAIT[fault] + RESET_SLACK)
+    except subprocess.TimeoutExpired:
+        return "no reset"
+    timing["seconds"] = round(time.monotonic() - fired, 1)
+    return "reset"
+
+
 def first_boot(proc: subprocess.Popen, log: pathlib.Path, fault: str, timeout: float,
-               qmp: pathlib.Path, cut_after: float) -> str:
+               qmp: pathlib.Path, cut_after: float, timing: dict | None = None) -> str:
     """Drive the first boot to its fault; returns why it stopped."""
+    if fault in FIRED:
+        # The fire follows the ready line at once, and its panic or reset
+        # is the fault itself: no settling after the ready line.
+        end = time.monotonic() + timeout
+        while bi.ready_line(bi.read_log(log)) is None:
+            if proc.poll() is not None:
+                return "qemu exited"
+            if time.monotonic() > end:
+                return "timeout"
+            time.sleep(0.2)
+        return wait_reset(proc, log, fault, timing if timing is not None else {})
     why = wait_ready(proc, log, timeout)
     if why != "ready":
         return why
@@ -333,6 +444,7 @@ def run_fault(args: argparse.Namespace, fault: str, accel: str, timeout: float) 
     cut_after = random.uniform(*CUT_RANDOM) if args.cut_after == "random" else float(args.cut_after)
     logs = [args.out / f"serial-{fault}-{n}.log" for n in (1, 2)]
     whys = []
+    timing: dict = {}
     with tempfile.TemporaryDirectory() as d:
         work = pathlib.Path(d)
         disk, vars_copy = work / "disk.raw", work / "vars.fd"
@@ -354,7 +466,7 @@ def run_fault(args: argparse.Namespace, fault: str, accel: str, timeout: float) 
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
                 try:
                     if n == 1:
-                        whys.append(first_boot(proc, log, fault, timeout, qmp, cut_after))
+                        whys.append(first_boot(proc, log, fault, timeout, qmp, cut_after, timing))
                     else:
                         whys.append(wait_ready(proc, log, timeout))
                 finally:
@@ -367,7 +479,7 @@ def run_fault(args: argparse.Namespace, fault: str, accel: str, timeout: float) 
             if n == 1 and not ok_to_go_on(whys[0], fault):
                 break
     texts = [bi.read_log(log) for log in logs]
-    errors = first_boot_errors(texts[0], fault, whys[0], args.arch)
+    errors = first_boot_errors(texts[0], fault, whys[0], args.arch, timing.get("seconds"))
     if len(whys) > 1:
         errors += second_boot_errors(texts[1], fault, args.arch)
         if whys[1] != "ready":
@@ -377,11 +489,15 @@ def run_fault(args: argparse.Namespace, fault: str, accel: str, timeout: float) 
     result = {"fault": fault, "arch": args.arch, "accel": accel, "stopped": whys}
     if fault == "power-cut":
         result["cut_after"] = round(cut_after, 2)
+    if "seconds" in timing:
+        result["reset_after"] = timing["seconds"]
     return {**result, "seconds": round(time.monotonic() - start, 1), "ok": not errors, "errors": errors}
 
 
 def ok_to_go_on(why: str, fault: str) -> bool:
     """Whether the first boot got as far as its fault, so a second boot can read its outcome."""
+    if fault in FIRED:
+        return why == "reset"
     return why == ("cut" if fault == "power-cut" else "powered off")
 
 

@@ -316,8 +316,11 @@ makes it. Patterns that keep an actuator from acting twice:
   instead of reissuing at once.
 - **Device-side deduplication.** An actuator kind whose guarantee is
   *idempotent* or *fenced* (#71) has the device or its gateway remember recent
-  effect ids, or the highest epoch, and refuse repeats. A reissue after
-  `unknown` names the original id, so the device can tell.
+  idempotency keys, or the highest epoch, and refuse repeats. A reissue after
+  `unknown` names the original idempotency key, which the workload derives
+  from the device and its intent, so the device can tell. The effect id
+  cannot do this: a reissue is a new request with a new id
+  ([0013](decisions/0013-actuation-contract.md)).
 - **At-most-once kinds stop.** If the device cannot dedupe and cannot be read
   back, the kind is at-most-once: `unknown` becomes a recorded alarm for a
   person, not a retry.

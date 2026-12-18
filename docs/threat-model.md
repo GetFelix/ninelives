@@ -101,6 +101,7 @@ also has a kernel exploit.
 | B4 | **Felix tenant** | Tenants, and inside felixd's tenant the namespace and its `.sys` namespace | Felix tokens carry a tenant and permissions, checked by every broker; felixd's grants |
 | B5 | **Control plane** | Who may mint credentials, change RBAC and membership, and place shards, versus everyone else | Raft peer token plus mutual TLS between members (S10), though any Raft certificate can speak for any member ([felix#2802](https://github.com/GetFelix/felix/issues/2802)); `felix-controlplane` audience tokens over server-authenticated TLS, since Felix's API takes no client certificate; the join (S20) |
 | B6 | **Build pipeline** | Source and upstream inputs, and the bytes a machine boots | Pinned and verified inputs (S4, S21, S23), reproducible builds (S5), signatures and verified boot (S13), authenticated updates (S22) |
+| B7 | **Actuation** | The log and the world outside it: hypervisors, storage, network, BMCs and other services an effect or a driver calls | A fencing token on every call, checked at the target; callers authenticated by machine certificate and role; typed calls only; no secrets on the log (S26, [0013](decisions/0013-actuation-contract.md)). Not built: felixd serves only `time/now`, which acts on nothing |
 
 ```mermaid
 flowchart LR
@@ -421,9 +422,27 @@ mitigation, and what checks it. Rows are numbered so designs can cite them.
 |---|---|---|---|---|---|
 | T11 | Escape the Wasm sandbox into felixd, which holds the node token | X2 | B3 | felixd runs isolated, so an escape gets felixd's user and nothing else on the machine; the runtime is patched on deadline. An escape still gets the worker row above. | S6, S9; upstream gap ([felixd#74](https://github.com/GetFelix/felixd/issues/74)) |
 | T12 | Exhaust CPU or memory | X2 | B3, B2 | felixd's fuel and memory limits per workload; felixd's cgroup; Felix's reserved share on shared machines | S6, N4 |
-| T13 | Reach the network, files or clock | X2 | B3 | felixd 0.1 gives workloads no effects. Revisited when effects land ([felixd#71](https://github.com/GetFelix/felixd/issues/71)). | accepted: not possible in the pinned felixd |
+| T13 | Reach the network, files or clock | X2 | B3 | felixd 0.1 gives workloads no effects. When effects land ([felixd#71](https://github.com/GetFelix/felixd/issues/71)), a workload reaches the outside only through recorded requests for kinds its spec binds, under the contract in [0013](decisions/0013-actuation-contract.md); the threats are under [Effects and actuation](#effects-and-actuation). | accepted: not possible in the pinned felixd |
 | T14 | One submitter changes or stops another's workloads | X2 | B4 | felixd's shipped admission policy has no ownership rule; a policy that lists requesters narrows who may submit | upstream gap (felixd admission) |
 | T15 | Native programs with a full Linux interface | X2 | B3 | Not built ([felixd#75](https://github.com/GetFelix/felixd/issues/75)). This page is revised before NineLives ships them. | accepted: not shipped |
+
+### Effects and actuation
+
+None of this is reachable in the pinned felixd, which serves only `time/now`.
+These rows are here so the first hypervisor, storage, network or BMC
+integration is built against them
+([0013](decisions/0013-actuation-contract.md)).
+
+| # | Threat | X | B | Mitigation | Check |
+|---|---|---|---|---|---|
+| T75 | A lease holder frozen between deciding to act and acting (a pause, a `SIGSTOP`, a slow disk) wakes after the next holder took over and acts anyway: a second power-off, a second VM, a late write to a moved disk. It needs no attacker, and X4 can do it on purpose. | X4 | B7 | Every call carries a fencing token (workload or resource, epoch); the target refuses a lower epoch atomically; a new holder raises every bound target before it answers `unknown` or performs anything. The log's own fence only stops the stale answer, not the action. | gap: S26 |
+| T76 | Forge a request, or a response such as "powered off: ok", so an executor acts on a decision no controller made, or the log records something that did not happen and every replay repeats it | X4 | B4, B7 | Per-lease tokens limit who writes a workload's streams; a target acts only on calls from an authenticated executor of the kind, not on a record because it is on the log. Responses are not signed yet: a holder that is compromised can still record a false outcome. | upstream gap ([felixd#74](https://github.com/GetFelix/felixd/issues/74)); response signing open |
+| T77 | Confused deputy: a well-formed request for a resource its workload may not touch (another tenant's VM, a core machine's BMC) | X2 | B7 | Kinds and credentials are bound in the spec and admission allows none by default ([felixd#97](https://github.com/GetFelix/felixd/issues/97)); a target checks the call's resource against what the token's domain may touch, and takes only the kind's typed body, never a command line | S26 |
+| T78 | Fence out the real holder by raising a target with an invented high epoch, stalling the resource | X4 | B7 | Only authenticated callers whose role may run the kind can raise; a refused holder is visible in its outcomes and metrics. It is a stall, not a rollback or a second action. Checking the epoch against a Felix lease token needs the token to carry felixd's epoch. | accepted until Felix lease tokens carry the epoch |
+| T79 | Put a secret (a disk key, a BMC password, a tenant token) in a request or response, where the replicated log keeps it for good | X2 | B4 | A request names a credential (1 to 64 bytes of `a-z`, `0-9` and `-`); the executor resolves it. Kind bodies are typed, and no kind's type has a field for a secret. | felixd's credential name check; review of each kind's type |
+| T80 | Reissue after `unknown` under a new effect id, so a target that deduplicates cannot tell it is a repeat | X2 | B7 | A request carries an idempotency key the workload derives from the resource and its intent; a reissue names the same key | gap: S26 |
+| T81 | Hold a workload's executor with a slow or hung target, since it performs one request at a time | X4 | B7 | Every call has a deadline the target honours; outstanding requests are bounded per workload. An executor's own bound and parallel calls are not built. | gap: S26 for deadlines |
+| T82 | Compromise one executor and reach every kind of hardware through the credentials it holds | X3 | B2, B7 | Each kind's executor holds only that kind's credentials, and a machine's role decides which kinds it may serve, so a BMC executor cannot reach storage | open: executor isolation per kind is not designed |
 
 ### Services on one machine
 
@@ -526,6 +545,7 @@ Closed by new requirements on this repository:
 - **S23** ([#67](https://github.com/GetFelix/ninelives/issues/67)) independent rebuild of reproducible components (T34)
 - **S24** ([#68](https://github.com/GetFelix/ninelives/issues/68)) no root after early boot (T16, T67, T68, T70, T74)
 - **S25** ([#75](https://github.com/GetFelix/ninelives/issues/75)) a compromised machine is reprovisioned from outside and rejoins with new credentials; for a core machine, it leaves Raft membership first, then the Raft peer token and every tenant signing key are rotated (T19, T31)
+- **S26** every actuation is fenced at its target, and carries its resource, an idempotency key and a deadline (T75, T77, T80, T81), decided in [0013](decisions/0013-actuation-contract.md). The first fenced path is in felixd's executor; the request record's new fields are not built.
 - PID 1 does not parse the join config (T21), the join runs only on first boot (T71), and the image never grants node trims (T28): rules for the init and join designs.
 - The time client's `CAP_SYS_TIME` and the DHCP applier's `CAP_NET_ADMIN` are bounded from outside the helper (T69, T70), decided in [#69](https://github.com/GetFelix/ninelives/issues/69): PID 1 reboots on a clock change outside the policy, and the applier cannot get past the packet filter. Left for Felix: brokers rejecting a token whose `iat` is ahead of their clock.
 - Core brokers serve no tenant clients (T72): decided in [#77](https://github.com/GetFelix/ninelives/issues/77), designed in the [join design](components/join.md#core-machines-are-internal-only), not built. Core brokers set `FELIX_NODE_ROLE=internal`; T72 closes once the pinned Felix contains [felix#2841](https://github.com/GetFelix/felix/pull/2841).

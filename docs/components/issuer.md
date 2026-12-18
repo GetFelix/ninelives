@@ -494,7 +494,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Intermediate | 11 | The CA; a step: prepare (with the certificate), activate or retire | done; refused if out of 0008's order |
 | Break glass | 12 | The root-signed authorization | done; refused if it does not verify or has expired |
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
-| Remove operator | 14 | An operator's name | done; refused for the sending operator's own name |
+| Remove operator | 14 | An operator's name | done; not found if the name is not on the list or was removed already; refused for the sending operator's own name |
 
 Decided, for the Admin wire:
 
@@ -545,6 +545,31 @@ is on the current list, and it is used only for Admin.
   says otherwise. No command adds an operator without the root.
 - Every Admin command is recorded with the operator's name, so the log says
   who did what.
+
+Decided, for operators:
+
+- The list is records, as the wire's are: tag 1 the version, `1`; tag 2
+  the issuer root's SubjectPublicKeyInfo; tag 3 the issuer's DNS name;
+  tag 4 the sequence number and tag 5 the expiry in milliseconds, both
+  8 bytes; tag 6 once per operator, the key's 32-byte SHA-256 fingerprint
+  then the name; and last, tag 7, the root's 64-byte P-256 signature over
+  `ninelives operator list v1\0` and every byte before it.
+- The issuer reads a list only if tag 2 hashes to Start's issuer root and
+  tag 3 is Start's issuer name, so a list for another cluster never reads.
+- A list holds 1 to 64 operators, sorted by name, each name and key once.
+  Names follow the registry's operator-name rule.
+- A list's expiry must fall after the time it is written and at most
+  13 × 31 days after it. A newer list replaces the old one and clears the
+  removals made under it.
+- Once the list has expired its operators may still send the next list and
+  nothing else: every other command is refused until one arrives.
+- An Admin from a certificate that does not read, or whose key is not on
+  the list or was removed, is refused `token_refused` before its command
+  runs, and counts as a failed attempt against its source. A disk that
+  fails answers `retry`.
+- Commands 1 to 6 answer `bad_request` until their issuer side is served.
+  The port's TLS does not yet accept a listed operator's self-signed
+  certificate; that comes with the operator sign-in.
 
 Why not an operator CA: an intermediate on the issuer that signs operator
 certificates would let a compromised issuer mint operators. A signed list

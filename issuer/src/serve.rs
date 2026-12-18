@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use ninelives_join::wire::{Message, Refusal};
 use ring::rand::SecureRandom;
 
+use crate::admin;
 use crate::assertion::{self, Assertions};
 use crate::cert::Cas;
 use crate::fetch;
@@ -203,8 +204,7 @@ pub enum Turned {
     /// A message that was not the one expected next, a Join with a client
     /// certificate among them (check 1): `bad_request`.
     OutOfTurn,
-    /// Any other first message on a certified connection, Admin among
-    /// them until it is served: `bad_request`.
+    /// Any other first message on a certified connection: `bad_request`.
     NotServed,
 }
 
@@ -219,6 +219,8 @@ pub enum Done {
     Assert(assertion::Note),
     /// A Fetch answered it.
     Fetch(fetch::Note),
+    /// An Admin answered it.
+    Admin(admin::Note),
     /// It was refused before the join.
     Turned(Turned),
     /// It ended with no answer, or the answer could not be sent.
@@ -240,11 +242,14 @@ impl Done {
             Done::Assert(assertion::Note::Refused(why)) => *why != assertion::Why::Limit,
             // Nothing stored yet is a wait too.
             Done::Fetch(fetch::Note::Refused(why)) => *why != fetch::Why::NotYet,
+            // A disk that failed is a wait, not the operator's failure.
+            Done::Admin(admin::Note::Refused(why)) => *why != admin::Why::Disk,
             Done::Turned(Turned::Unreadable | Turned::OutOfTurn) => true,
             Done::Join(_)
             | Done::Renew(_)
             | Done::Assert(_)
             | Done::Fetch(_)
+            | Done::Admin(_)
             | Done::Turned(_)
             | Done::Dropped(_) => false,
         }
@@ -404,6 +409,16 @@ fn certified<D: Disk>(
             };
             match link.send(&message) {
                 Ok(()) => Done::Fetch(note),
+                Err(e) => Done::Dropped(e.kind()),
+            }
+        }
+        (Some(now), Got::Message(Message::Admin(command))) => {
+            let (message, note) = {
+                let mut registry = shared.registry()?;
+                admin::admin(&mut registry, client, &command, now)?
+            };
+            match link.send(&message) {
+                Ok(()) => Done::Admin(note),
                 Err(e) => Done::Dropped(e.kind()),
             }
         }

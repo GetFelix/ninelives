@@ -97,12 +97,21 @@ pub(crate) struct Lab {
 
 impl Lab {
     pub(crate) fn new() -> Self {
+        Self::with_issuer_root(None)
+    }
+
+    /// With `issuer` as the issuer root's key hash, so a list it signed
+    /// reads.
+    pub(crate) fn with_issuer_root(issuer: Option<crate::entry::Hash>) -> Self {
         let World {
             cluster,
-            start,
+            mut start,
             cas,
             ..
         } = World::new();
+        if let Some(issuer) = issuer {
+            start.roots.issuer = issuer;
+        }
         let roots = start.roots;
         let registry = Registry::create(SharedDisk::default(), start).unwrap();
         let clock = TestClock::new();
@@ -446,7 +455,6 @@ fn a_certified_connection_keeps_checks_1_and_3() {
     assert_eq!(link.sent.len(), 1);
     assert_eq!(refused(&link), Refusal::BadRequest);
     assert!(!lab.joined("node-2"));
-    // Not served yet.
     // A Fetch reaches the Fetch checks: felixd's certificate is refused.
     let raft_token = Message::Fetch(ninelives_join::wire::Fetch::RaftToken);
     let mut link = Script::new(peer(1), vec![message(&raft_token)]).certified(&leaf);
@@ -679,5 +687,59 @@ fn which_ends_are_failures() {
     assert!(Done::Fetch(fetch::Note::Refused(fetch::Why::Kind)).failed());
     assert!(!Done::Fetch(fetch::Note::Refused(fetch::Why::NotYet)).failed());
     assert!(!Done::Fetch(fetch::Note::Fetched).failed());
+    assert!(Done::Admin(admin::Note::Refused(admin::Why::Operator)).failed());
+    assert!(Done::Admin(admin::Note::Refused(admin::Why::NotServed)).failed());
+    assert!(!Done::Admin(admin::Note::Refused(admin::Why::Disk)).failed());
     assert!(!Done::Dropped(io::ErrorKind::TimedOut).failed());
+}
+
+#[test]
+fn a_listed_operator_s_admin_is_answered() {
+    use ninelives_join::wire::admin::{Command, Outcome};
+
+    use crate::cert::tests::TestCa;
+    use crate::entry::OperatorChange;
+    use crate::operators::tests::Root;
+    use crate::state::key_hash;
+
+    let root = Root::new();
+    let lab = Lab::with_issuer_root(Some(root.hash()));
+    let ana = TestCa::new("ana").root;
+    let bo = TestCa::new("bo").root;
+    let hash = |c: &[u8]| key_hash(ninelives_join::der::parse(c).unwrap().spki);
+    let list = root.list(
+        1,
+        NOW + 30 * 24 * 60 * MINUTE,
+        &[("ana", hash(&ana)), ("bo", hash(&bo))],
+    );
+    lab.shared
+        .registry()
+        .unwrap()
+        .commit(&Entry::Operators {
+            change: OperatorChange::List(list),
+            operator: "ceremony".into(),
+            time: NOW,
+        })
+        .unwrap();
+    let remove = Message::Admin(Command::RemoveOperator { name: "bo".into() });
+    let mut link = Script::new(peer(1), vec![message(&remove)]).certified(&ana);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Admin(admin::Note::Answered {
+            outcome: Outcome::Done,
+            ..
+        })
+    ));
+    assert!(matches!(
+        &link.sent[..],
+        [Message::AdminAnswer(a)] if a.outcome == Outcome::Done && a.config.is_none()
+    ));
+    assert_eq!(link.limits, [FIRST_MESSAGE]);
+    // bo is off the list now, so bo's certificate is no operator's.
+    let mut link = Script::new(peer(2), vec![message(&remove)]).certified(&bo);
+    assert!(matches!(
+        lab.handle(&mut link),
+        Done::Admin(admin::Note::Refused(admin::Why::Operator))
+    ));
+    assert_eq!(refused(&link), Refusal::TokenRefused);
 }

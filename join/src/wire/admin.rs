@@ -180,6 +180,23 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// The command's code on the wire.
+    #[must_use]
+    pub fn code(&self) -> u8 {
+        match self {
+            Command::MakeToken { .. } => MAKE_TOKEN,
+            Command::RevokeToken { .. } => REVOKE_TOKEN,
+            Command::Approve { .. } => APPROVE,
+            Command::RevokeNode { .. } => REVOKE_NODE,
+            Command::RefuseSerial { .. } => REFUSE_SERIAL,
+            Command::StoreRaftToken { .. } => STORE_RAFT_TOKEN,
+            Command::Operators { .. } => OPERATORS,
+            Command::RemoveOperator { .. } => REMOVE_OPERATOR,
+        }
+    }
+}
+
 impl fmt::Debug for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Everything but the ciphertext and the list is short enough to

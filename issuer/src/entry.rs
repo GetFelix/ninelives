@@ -2,9 +2,9 @@
 //! the join's record encoding, tag 1 the entry's type and the fields from
 //! tag 2 on.
 //!
-//! This slice has the entries the join, renewal, revocation and Fetch
-//! need: types 1 to 11 and 16. Operators, KeyActive, Intermediate and
-//! BreakGlass (12 to 15) come with the Admin commands that write them, and
+//! This slice has the entries the join, renewal, revocation, Fetch and the
+//! operator list need: types 1 to 12 and 16. KeyActive, Intermediate and
+//! BreakGlass (13 to 15) come with the Admin commands that write them, and
 //! until then a log holding one does not read.
 //!
 //! [`Entry::encode`] checks what it writes by reading it back, so an entry
@@ -16,6 +16,7 @@ use std::fmt;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::records::{self, Record, RecordError};
 use ninelives_join::state::Role;
+use ninelives_join::wire::admin::MAX_OPERATOR_LIST;
 use ninelives_join::wire::{self, Kind};
 
 /// A token id, a serial or an incarnation: 16 bytes.
@@ -239,6 +240,17 @@ impl AlertKind {
     }
 }
 
+/// What an Operators entry changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OperatorChange {
+    /// A new root-signed list ([`crate::operators`]), as sent: 1 to
+    /// [`MAX_OPERATOR_LIST`] bytes. It replaces the current list and every
+    /// removal.
+    List(Vec<u8>),
+    /// One operator removed from the current list, by name.
+    Removed(String),
+}
+
 /// One registry entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -318,6 +330,15 @@ pub enum Entry {
         /// When.
         time: u64,
     },
+    /// Type 12: a new operator list, or one operator removed.
+    Operators {
+        /// The list, or the name removed.
+        change: OperatorChange,
+        /// Who sent it: the provisioning step names the ceremony.
+        operator: String,
+        /// When.
+        time: u64,
+    },
     /// Type 16.
     Alert {
         /// Which alert.
@@ -386,6 +407,7 @@ impl Entry {
             Entry::NodeRevoked { .. } => 9,
             Entry::SerialRefused { .. } => 10,
             Entry::RaftToken { .. } => 11,
+            Entry::Operators { .. } => 12,
             Entry::Alert { .. } => 16,
         }
     }
@@ -405,6 +427,7 @@ impl Entry {
             | Entry::NodeRevoked { time, .. }
             | Entry::SerialRefused { time, .. }
             | Entry::RaftToken { time, .. }
+            | Entry::Operators { time, .. }
             | Entry::Alert { time, .. } => *time,
         }
     }
@@ -539,6 +562,18 @@ impl Entry {
                 records::push(&mut out, 4, ciphertext)?;
                 records::push(&mut out, 5, operator.as_bytes())?;
                 records::push(&mut out, 6, &time.to_be_bytes())?;
+            }
+            Entry::Operators {
+                change,
+                operator,
+                time,
+            } => {
+                match change {
+                    OperatorChange::List(list) => records::push(&mut out, 2, list)?,
+                    OperatorChange::Removed(name) => records::push(&mut out, 3, name.as_bytes())?,
+                }
+                records::push(&mut out, 4, operator.as_bytes())?;
+                records::push(&mut out, 5, &time.to_be_bytes())?;
             }
             Entry::Alert {
                 kind,
@@ -737,6 +772,24 @@ impl Entry {
                     ciphertext: ciphertext.to_vec(),
                     operator: operator(5, f.one(5)?)?,
                     time: time(6, f.one(6)?)?,
+                }
+            }
+            12 => {
+                f.last(5)?;
+                let change = match (f.opt(2)?, f.opt(3)?) {
+                    (Some(list), None) => {
+                        if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {
+                            return Err(EntryError::Field(2));
+                        }
+                        OperatorChange::List(list.to_vec())
+                    }
+                    (None, Some(name)) => OperatorChange::Removed(operator(3, name)?),
+                    _ => return Err(EntryError::Field(2)),
+                };
+                Entry::Operators {
+                    change,
+                    operator: operator(4, f.one(4)?)?,
+                    time: time(5, f.one(5)?)?,
                 }
             }
             16 => {

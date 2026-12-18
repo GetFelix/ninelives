@@ -478,8 +478,22 @@ impl Linux {
                 failure,
             ));
         }
+        // The boot's records come faster than the serial console takes
+        // them, and the backlog holds what waits only up to its cap. The
+        // throwaway launchers' records take the test image's boot past
+        // it: the later launchers' and PID 1's own drop records were
+        // dropped. Nothing else runs yet, so let the console catch up.
+        if let Some(w) = &mut self.watchdog {
+            w.pet(&mut self.console, MachineState::Booting);
+        }
+        self.console.drain(THROWAWAY_DRAIN);
     }
 }
+
+/// The test image's wait for the console after its throwaway launchers:
+/// about 11 KiB at 115200 baud, three times what their records add.
+#[cfg(feature = "test-image")]
+const THROWAWAY_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Forks a launcher for `service`, sends it `start` and waits up to
 /// `LAUNCHER_BOUND` for its answer, then reaps it. Its end of file with no

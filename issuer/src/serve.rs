@@ -5,8 +5,8 @@
 //! [`handle`] runs one connection over a [`Link`], so it is tested without
 //! sockets; [`tls`] is the real link, rustls over TCP, and the accept loop.
 //! A connection without a client certificate is a Join. One with a
-//! certificate may Renew or Assert; Fetch and Admin get `bad_request`
-//! until they are served.
+//! certificate may Renew, Assert or Fetch; Admin gets `bad_request` until
+//! it is served.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -19,6 +19,7 @@ use ring::rand::SecureRandom;
 
 use crate::assertion::{self, Assertions};
 use crate::cert::Cas;
+use crate::fetch;
 use crate::join::{self, Answer, Joins, Note, Policy, RETRY, Request, Stop};
 use crate::registry::{Disk, Registry};
 use crate::renew::{self, Renewals};
@@ -202,7 +203,8 @@ pub enum Turned {
     /// A message that was not the one expected next, a Join with a client
     /// certificate among them (check 1): `bad_request`.
     OutOfTurn,
-    /// Fetch or Admin, not served yet: `bad_request`.
+    /// Any other first message on a certified connection, Admin among
+    /// them until it is served: `bad_request`.
     NotServed,
 }
 
@@ -215,6 +217,8 @@ pub enum Done {
     Renew(renew::Note),
     /// An assertion answered it.
     Assert(assertion::Note),
+    /// A Fetch answered it.
+    Fetch(fetch::Note),
     /// It was refused before the join.
     Turned(Turned),
     /// It ended with no answer, or the answer could not be sent.
@@ -234,10 +238,13 @@ impl Done {
             }
             // Running out of assertions is a wait, not a failure.
             Done::Assert(assertion::Note::Refused(why)) => *why != assertion::Why::Limit,
+            // Nothing stored yet is a wait too.
+            Done::Fetch(fetch::Note::Refused(why)) => *why != fetch::Why::NotYet,
             Done::Turned(Turned::Unreadable | Turned::OutOfTurn) => true,
             Done::Join(_)
             | Done::Renew(_)
             | Done::Assert(_)
+            | Done::Fetch(_)
             | Done::Turned(_)
             | Done::Dropped(_) => false,
         }
@@ -387,6 +394,16 @@ fn certified<D: Disk>(
             let (message, note) = shared.assert(client, now)?;
             match link.send(&message) {
                 Ok(()) => Done::Assert(note),
+                Err(e) => Done::Dropped(e.kind()),
+            }
+        }
+        (Some(now), Got::Message(Message::Fetch(what))) => {
+            let (message, note) = {
+                let mut registry = shared.registry()?;
+                fetch::fetch(&mut registry, &shared.cas, client, what, now)?
+            };
+            match link.send(&message) {
+                Ok(()) => Done::Fetch(note),
                 Err(e) => Done::Dropped(e.kind()),
             }
         }

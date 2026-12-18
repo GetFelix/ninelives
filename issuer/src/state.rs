@@ -82,6 +82,9 @@ pub struct Node {
     /// When its Joined was written: the time its first certificates were
     /// signed at, so a re-delivery signs the same ones again.
     pub since: u64,
+    /// The Raft peer token stored for this incarnation, sealed to its Raft
+    /// key. A new incarnation starts without one.
+    pub raft_token: Option<Vec<u8>>,
 }
 
 impl Node {
@@ -157,6 +160,9 @@ pub enum Refusal {
     Serial,
     /// A key seen before (I7).
     Key,
+    /// A Raft token for a node that is not an active core node, or for an
+    /// incarnation it no longer has.
+    NotCore,
 }
 
 impl fmt::Display for Refusal {
@@ -176,6 +182,7 @@ impl fmt::Display for Refusal {
             Self::Kinds => "kinds are not the role's or one service's",
             Self::Serial => "serial seen before or not current",
             Self::Key => "public key seen before",
+            Self::NotCore => "not an active core node at that incarnation",
         };
         f.write_str(s)
     }
@@ -325,6 +332,19 @@ impl State {
                     return Err(Refusal::Serial);
                 }
             }
+            Entry::RaftToken {
+                node,
+                incarnation,
+                ciphertext,
+                time,
+                ..
+            } => {
+                let n = self.nodes.get_mut(node).ok_or(Refusal::NoNode)?;
+                if n.role != Role::Core || !n.active(*time) || n.incarnation != *incarnation {
+                    return Err(Refusal::NotCore);
+                }
+                n.raft_token = Some(ciphertext.clone());
+            }
             Entry::Alert { .. } => {}
         }
         Ok(())
@@ -462,6 +482,7 @@ impl State {
                 revoked: false,
                 certs,
                 since: j.time,
+                raft_token: None,
             },
         );
         Ok(())

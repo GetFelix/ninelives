@@ -447,3 +447,58 @@ fn the_held_fingerprint_is_the_joins() {
     }
     assert_eq!(held_fingerprint(&keys), key_hash(&bytes));
 }
+
+fn raft_token(node: &str, incarnation: Id, byte: u8, time: u64) -> Entry {
+    Entry::RaftToken {
+        node: node.into(),
+        incarnation,
+        ciphertext: vec![byte; 100],
+        operator: "ana".into(),
+        time,
+    }
+}
+
+#[test]
+fn a_raft_token_is_kept_for_an_active_core_incarnation() {
+    let mut s = with_core();
+    let inc = s.node("c1").unwrap().incarnation;
+    assert_eq!(s.node("c1").unwrap().raft_token, None);
+    s.apply(&raft_token("c1", inc, 1, NOW)).unwrap();
+    assert_eq!(s.node("c1").unwrap().raft_token, Some(vec![1; 100]));
+    // Stored again, as after a Raft token rotation: the newest stands.
+    s.apply(&raft_token("c1", inc, 2, NOW)).unwrap();
+    assert_eq!(s.node("c1").unwrap().raft_token, Some(vec![2; 100]));
+    assert_eq!(
+        refuse(&mut s, &raft_token("c2", inc, 3, NOW)),
+        Refusal::NoNode
+    );
+    assert_eq!(
+        refuse(&mut s, &raft_token("c1", id(5), 3, NOW)),
+        Refusal::NotCore
+    );
+    // Not while its certificates have all run out.
+    assert_eq!(
+        refuse(&mut s, &raft_token("c1", inc, 3, NOW + 2 * testutil::DAY)),
+        Refusal::NotCore
+    );
+    s.apply(&Entry::NodeRevoked {
+        node: "c1".into(),
+        operator: "ana".into(),
+        time: NOW,
+    })
+    .unwrap();
+    assert_eq!(
+        refuse(&mut s, &raft_token("c1", inc, 3, NOW)),
+        Refusal::NotCore
+    );
+}
+
+#[test]
+fn only_a_core_node_has_a_raft_token() {
+    let mut s = with_worker();
+    let inc = s.node("w1").unwrap().incarnation;
+    assert_eq!(
+        refuse(&mut s, &raft_token("w1", inc, 1, NOW)),
+        Refusal::NotCore
+    );
+}

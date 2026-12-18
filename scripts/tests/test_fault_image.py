@@ -229,6 +229,10 @@ class Verdicts(unittest.TestCase):
         self.assertTrue(any("no panic line from the init" in e for e in errors), errors)
         errors = fi.first_boot_errors(log.replace(KERNEL_PANIC, ""), "panic", "reset", seconds=11.0)
         self.assertTrue(any("no kernel panic" in e for e in errors), errors)
+        # The kernel's panic can cut into a record the console still held.
+        torn = 'ninelives-init {"v":1,"mono_ms":9000,"machine":"up","service":"probe-crash'
+        spliced = log.replace(KERNEL_PANIC, torn + KERNEL_PANIC.split("] ", 1)[1])
+        self.assertEqual(fi.first_boot_errors(spliced, "panic", "reset", seconds=11.0), [])
         # An abort cannot end PID 1: it dies of a general protection fault.
         aborted = log.replace(KERNEL_PANIC, "traps: init[1] general protection fault ip:7dc4b2c9c507 in libc.so.6\n"
                               + KERNEL_PANIC.replace("0x00008600", "0x0000000b"))

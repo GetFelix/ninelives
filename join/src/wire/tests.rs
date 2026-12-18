@@ -703,9 +703,11 @@ fn issued_needs_every_single_field_once() {
 
 fn renew_entry(kind: Kind, fill: u8) -> RenewEntry {
     let proof = entry(kind, fill);
+    let current = entry(kind, fill.wrapping_add(0x20));
     RenewEntry {
         kind,
         serial: [fill.wrapping_add(0x40); 16],
+        current_spki: current.spki,
         spki: proof.spki,
         new_signature: proof.signature,
         current_signature: [fill.wrapping_add(0x80); SIGNATURE_LEN],
@@ -719,6 +721,7 @@ fn renew_contents(entries: &[RenewEntry]) -> (Vec<u8>, Vec<u8>) {
     for e in entries {
         content.push(e.kind.wire());
         content.extend_from_slice(&e.serial);
+        content.extend_from_slice(&e.current_spki);
         content.extend_from_slice(&e.spki);
         content.extend_from_slice(&e.new_signature);
         signatures.extend_from_slice(&e.current_signature);
@@ -743,7 +746,7 @@ fn renew_matches_the_hand_written_layout() {
     };
     assert_eq!(body(&m), renew_body(&entries));
     let (content, signatures) = renew_contents(&entries);
-    assert_eq!(content.len(), 3 * 172);
+    assert_eq!(content.len(), 3 * 263);
     assert_eq!(signatures.len(), 3 * 64);
     let Message::Renew { entries: back } = Message::decode(&renew_body(&entries)).unwrap() else {
         panic!()
@@ -793,6 +796,18 @@ fn a_renew_names_one_to_three_kinds_in_order_with_a_signature_each() {
     ));
     let mut not_p256 = a;
     *not_p256.spki.get_mut(20).unwrap() ^= 1;
+    assert_eq!(
+        Message::Renew {
+            entries: vec![not_p256]
+        }
+        .encode()
+        .unwrap_err(),
+        MessageError::BadKey
+    );
+    assert_eq!(err(&renew_body(&[not_p256])), MessageError::BadKey);
+    // The current key is checked the same way.
+    let mut not_p256 = a;
+    *not_p256.current_spki.get_mut(20).unwrap() ^= 1;
     assert_eq!(
         Message::Renew {
             entries: vec![not_p256]

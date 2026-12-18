@@ -197,6 +197,10 @@ pub struct RenewEntry {
     pub kind: Kind,
     /// The serial of the certificate being renewed.
     pub serial: [u8; 16],
+    /// That certificate's public key, a P-256 SubjectPublicKeyInfo. The
+    /// issuer keeps only each key's hash, so it needs the key itself to
+    /// check the current key's signature.
+    pub current_spki: [u8; SPKI_LEN],
     /// The new public key, a P-256 SubjectPublicKeyInfo.
     pub spki: [u8; SPKI_LEN],
     /// The new key's signature over [`crate::keys::renew_message`].
@@ -207,7 +211,7 @@ pub struct RenewEntry {
 
 /// The bytes of one [`RenewEntry`] in Renew's tag 2; its current key's
 /// signature goes in tag 3.
-const RENEW_ENTRY_LEN: usize = 1 + 16 + SPKI_LEN + SIGNATURE_LEN;
+const RENEW_ENTRY_LEN: usize = 1 + 16 + SPKI_LEN + SPKI_LEN + SIGNATURE_LEN;
 
 /// What a Fetch asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -997,11 +1001,12 @@ fn encode_renew(body: &mut Vec<u8>, entries: &[RenewEntry]) -> Result<(), Messag
     let mut content = Vec::with_capacity(entries.len().saturating_mul(RENEW_ENTRY_LEN));
     let mut signatures = Vec::with_capacity(entries.len().saturating_mul(SIGNATURE_LEN));
     for e in entries {
-        if !e.spki.starts_with(&SPKI_PREFIX) {
+        if !e.current_spki.starts_with(&SPKI_PREFIX) || !e.spki.starts_with(&SPKI_PREFIX) {
             return Err(MessageError::BadKey);
         }
         content.push(e.kind.wire());
         content.extend_from_slice(&e.serial);
+        content.extend_from_slice(&e.current_spki);
         content.extend_from_slice(&e.spki);
         content.extend_from_slice(&e.new_signature);
         signatures.extend_from_slice(&e.current_signature);
@@ -1031,16 +1036,20 @@ fn decode_renew(content: &[u8], signatures: &[u8]) -> Result<Message, MessageErr
     for (chunk, current_signature) in chunks.iter().zip(sigs) {
         let (&kind, rest) = chunk.split_first().ok_or(MessageError::BadKey)?;
         let (serial, rest) = rest.split_first_chunk::<16>().ok_or(MessageError::BadKey)?;
+        let (current_spki, rest) = rest
+            .split_first_chunk::<SPKI_LEN>()
+            .ok_or(MessageError::BadKey)?;
         let (spki, new_signature) = rest
             .split_first_chunk::<SPKI_LEN>()
             .ok_or(MessageError::BadKey)?;
-        if !spki.starts_with(&SPKI_PREFIX) {
+        if !current_spki.starts_with(&SPKI_PREFIX) || !spki.starts_with(&SPKI_PREFIX) {
             return Err(MessageError::BadKey);
         }
         kinds.push(kind);
         entries.push(RenewEntry {
             kind: Kind::from_wire(kind).ok_or(MessageError::BadKind(kind))?,
             serial: *serial,
+            current_spki: *current_spki,
             spki: *spki,
             new_signature: new_signature.try_into().map_err(|_| MessageError::BadKey)?,
             current_signature: *current_signature,

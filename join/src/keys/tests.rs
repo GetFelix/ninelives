@@ -316,3 +316,35 @@ fn a_renew_message_is_its_parts_in_order() {
         renew_message(&[0x12; 32], Kind::BrokerTls, &serial, &spki)
     );
 }
+
+#[test]
+fn both_keys_of_a_renewal_sign_the_same_bytes() {
+    let current = KeySet::generate(&[Kind::FelixdClient]).unwrap();
+    let new = KeySet::generate(&[Kind::FelixdClient]).unwrap();
+    let (old_key, new_key) = (&current.keys()[0], &new.keys()[0]);
+    let exporter = [0x31; 32];
+    let serial = [0x32; 16];
+    let spki = new_key.spki();
+    let message = renew_message(&exporter, Kind::FelixdClient, &serial, &spki);
+    let verify = |key: &Key, sig: &[u8]| {
+        let k = key.spki();
+        UnparsedPublicKey::new(
+            &ECDSA_P256_SHA256_FIXED,
+            k.get(SPKI_PREFIX.len()..).unwrap(),
+        )
+        .verify(&message, sig)
+        .is_ok()
+    };
+    let by_new = new.sign_renew(new_key, &exporter, &serial, &spki).unwrap();
+    let by_old = current
+        .sign_renew(old_key, &exporter, &serial, &spki)
+        .unwrap();
+    assert!(verify(new_key, &by_new));
+    assert!(verify(old_key, &by_old));
+    // Each is its own key's, and only over this connection's bytes.
+    assert!(!verify(old_key, &by_new));
+    let other = new
+        .sign_renew(new_key, &[0x33; 32], &serial, &spki)
+        .unwrap();
+    assert!(!verify(new_key, &other));
+}

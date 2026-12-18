@@ -269,6 +269,28 @@ impl KeySet {
             .map_err(|_| KeyError::Sign)?;
         sig.as_ref().try_into().map_err(|_| KeyError::Sign)
     }
+
+    /// Signs one kind's renewal (see [`renew_message`]) with `key`, which is
+    /// either the new key or the current key of the certificate being
+    /// renewed: both sign the same bytes.
+    ///
+    /// # Errors
+    ///
+    /// Signing failed.
+    pub fn sign_renew(
+        &self,
+        key: &Key,
+        exporter: &[u8; 32],
+        serial: &[u8; 16],
+        new_spki: &[u8; SPKI_LEN],
+    ) -> Result<[u8; SIGNATURE_LEN], KeyError> {
+        let message = renew_message(exporter, key.kind, serial, new_spki);
+        let sig = key
+            .pair
+            .sign(&self.rng, &message)
+            .map_err(|_| KeyError::Sign)?;
+        sig.as_ref().try_into().map_err(|_| KeyError::Sign)
+    }
 }
 
 /// What one proof signs, every part of a fixed length: the label, the TLS

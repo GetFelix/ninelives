@@ -139,7 +139,7 @@ unsynchronized, every request gets Refused(`retry`).
 
 | Message | Type | Fields |
 |---|---|---|
-| Renew | 8 | Tag 2, 1 to 3 entries of 172 bytes, kinds strictly increasing: the kind, 1 byte; the current serial, 16 bytes; the new public key as a P-256 SubjectPublicKeyInfo, 91 bytes; the new key's signature `r ‖ s`, 64 bytes. Tag 3, the same number of 64-byte signatures by each current key, in the same order |
+| Renew | 8 | Tag 2, 1 to 3 entries of 263 bytes, kinds strictly increasing: the kind, 1 byte; the current serial, 16 bytes; the current public key as a P-256 SubjectPublicKeyInfo, 91 bytes; the new public key, 91 bytes; the new key's signature `r ‖ s`, 64 bytes. Tag 3, the same number of 64-byte signatures by each current key, in the same order |
 | Renewed | 9 | Tag 2, repeated once per kind as in Issued's tag 9. Tag 3, the issuer's time, 8 bytes |
 | Assert | 10 | No fields |
 | Assertion | 11 | Tag 2, the JWT, 1 to 2048 ASCII bytes. Tag 3, the issuer's time, 8 bytes |
@@ -153,7 +153,10 @@ crate's `wire` module, so `nl-renew` and the issuer share one parser. A
 Renew's tag 3 must hold exactly one signature per tag 2 entry. Renewed
 carries 1 to 3 kinds, since no service holds more, and only Renewed may
 repeat its tag 2. An assertion is visible ASCII only (`!` to `~`), which a
-JWT's base64url and dots always are.
+JWT's base64url and dots always are. A Renew entry carries the current
+public key as well as the new one: the registry keeps only each key's
+SHA-256, and the issuer cannot check a signature against a hash. It checks
+the key against the recorded hash, then the signature against the key.
 
 Refused, type 7, answers any of them, with the join's three codes. `retry`
 is for anything that clears by itself: the clock, a rate limit, a full
@@ -223,8 +226,9 @@ The issuer renews only if every one of these holds:
   out. A service's certificates renew together, so they never drift apart in
   age.
 - Each entry's serial is current for that node and kind, is not on the
-  refused list, and is unexpired. Its current key is the public key the
-  registry recorded for that serial, and both signatures verify.
+  refused list, and is unexpired. Its current key, which the entry
+  carries, hashes to the key the registry recorded for that serial, and
+  both signatures verify.
 - No new key has been seen before (join check 6), none equals another, and
   none equals a current key.
 - No new leaf would outlive its intermediate (join check 8).

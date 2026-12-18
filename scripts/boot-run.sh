@@ -11,6 +11,7 @@
 #   boot-run.sh all --work DIR --image FILE.raw --out DIR
 #   boot-run.sh services --work DIR --image FILE.raw --out DIR
 #   boot-run.sh shell --work DIR --image FILE.raw --out DIR
+#   boot-run.sh faults --work DIR --image FILE.raw --out DIR
 #   boot-run.sh console --work DIR --image FILE.raw --out DIR
 #
 # prepare needs the network. run writes serial-<case>.log and boot-<case>.txt
@@ -26,7 +27,10 @@
 # shell through the init's request FIFO (boot_image.py --shell). console
 # boots an image with its serial console on this terminal, for a person to
 # use the development image's shell (boot_image.py --console), and checks
-# nothing; the console is also kept as serial-console.log in --out.
+# nothing; the console is also kept as serial-console.log in --out. faults
+# is for the test image too: prepare, then each fault of fault_image.py, two
+# boots on one writable copy of the image (#50); NL_CUT_AFTER is its
+# --cut-after, seconds or random. Its output is faults.txt in --out.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -50,7 +54,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell|console --work DIR ..." >&2; exit 2; }
+[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell|faults|console --work DIR ..." >&2; exit 2; }
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 store=$work/store
@@ -179,6 +183,16 @@ case $cmd in
     prepare
     run_case shell shell
     ;;
+  faults)
+    [[ -f $image && -n $out ]] || { echo "faults needs --image and --out" >&2; exit 2; }
+    prepare
+    mkdir -p "$out"
+    trap 'chmod -R a+rX "$out"' EXIT
+    python3 -I "$repo/scripts/fault_image.py" --image "$image" \
+      --arch "$NL_ARCH" --qemu "$(boot_pin qemu)" \
+      --ovmf-code "$(boot_pin firmware_code)" --ovmf-vars "$(boot_pin firmware_vars)" \
+      --cut-after "${NL_CUT_AFTER:-1}" --out "$out" 2>&1 | tee "$out/faults.txt"
+    ;;
   console)
     [[ -f $image && -n $out ]] || { echo "console needs --image and --out" >&2; exit 2; }
     prepare
@@ -190,5 +204,5 @@ case $cmd in
       --ovmf-code "$(boot_pin firmware_code)" --ovmf-vars "$(boot_pin firmware_vars)" \
       --log "$out/serial-console.log" --console
     ;;
-  *) echo "usage: boot-run.sh prepare|run|all|services|shell|console --work DIR ..." >&2; exit 2 ;;
+  *) echo "usage: boot-run.sh prepare|run|all|services|shell|faults|console --work DIR ..." >&2; exit 2 ;;
 esac

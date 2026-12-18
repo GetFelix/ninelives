@@ -2,11 +2,13 @@
 # Boot a built qemu image on a Linux host, the way CI's boot job does:
 # the clean boot, then one byte flipped in the root and one in the hash tree.
 #
-#   NL_ARCH=x86_64|aarch64 tools/boot.sh --image FILE.raw --out DIR [--services | --shell | --console]
+#   NL_ARCH=x86_64|aarch64 tools/boot.sh --image FILE.raw --out DIR [--services | --faults [--cut-after S|random] | --shell | --console]
 #
 # FILE.raw is the image job's output. With --services, FILE.raw is the test
 # image (NL_VARIANT=test) and the one boot is the test image's: its probe
 # services, then the power button (scripts/boot_image.py --services). With
+# --faults, FILE.raw is the test image too, and each fault of
+# scripts/fault_image.py boots it twice on one disk (#50). With
 # --shell, FILE.raw is the development image (NL_VARIANT=development) and the
 # one boot powers off from its shell (scripts/boot_image.py --shell). With
 # --console, the image boots with its serial console on this terminal and
@@ -18,18 +20,20 @@
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 engine=$(command -v docker || command -v podman) || { echo "needs docker or podman" >&2; exit 1; }
-image="" out="" cmd=all
+image="" out="" cmd=all cut_after=1
 while [[ $# -gt 0 ]]; do
   case $1 in
     --image) image=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2 ;;
     --out) mkdir -p "$2"; out=$(cd "$2" && pwd); shift 2 ;;
     --services) cmd=services; shift ;;
+    --faults) cmd=faults; shift ;;
+    --cut-after) cut_after=$2; shift 2 ;;
     --shell) cmd=shell; shift ;;
     --console) cmd=console; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -f $image && -n $out ]] || { echo "usage: tools/boot.sh --image FILE.raw --out DIR [--services | --shell | --console]" >&2; exit 2; }
+[[ -f $image && -n $out ]] || { echo "usage: tools/boot.sh --image FILE.raw --out DIR [--services | --faults [--cut-after S|random] | --shell | --console]" >&2; exit 2; }
 container=$(sed -n 's/^image = "\(.*\)"/\1/p' "$repo/images/tools.toml")
 opts=()
 [[ -e /dev/kvm ]] && opts=(--device /dev/kvm)
@@ -38,6 +42,6 @@ if [[ $cmd == console ]]; then
   [[ -t 0 && -t 1 ]] || { echo "--console needs a terminal" >&2; exit 2; }
   opts+=(-it)
 fi
-exec "$engine" run --rm "${opts[@]}" -e NL_ARCH="${NL_ARCH:-x86_64}" \
+exec "$engine" run --rm "${opts[@]}" -e NL_ARCH="${NL_ARCH:-x86_64}" -e NL_CUT_AFTER="$cut_after" \
   -v "$repo":/src:ro -v "$image":/in/image.raw:ro -v "$out":/out \
   "$container" /src/scripts/boot-run.sh "$cmd" --work /tmp/work --image /in/image.raw --out /out

@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Daily, for the fault tests (#50): each run cuts the power at a fresh
+  # point of the shutdown. Every other job runs as on a push to main.
+  schedule:
+    - cron: "23 11 * * *"
 
 permissions: {}
 
@@ -284,7 +288,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # The checkout is the merge commit; its first parent is the base.
             if ! git diff --name-only HEAD^1 HEAD \
-              | grep -qE '^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)'; then
+              | grep -qE '^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)'; then
               run=false
             fi
           fi
@@ -1034,6 +1038,56 @@ jobs:
         with:
           name: boot-test-serial-logs
           path: ${{ runner.temp }}/boot/out/
+          if-no-files-found: warn
+
+  # Faults the init must survive (init.md, "Failure modes"; #50): each boots
+  # a writable copy of the test image twice, injects its fault in the first
+  # boot and reads the outcome the second boot records. On the daily run the
+  # power cut lands at a random point of the shutdown.
+  fault-test:
+    permissions:
+      contents: read
+    needs: [kernel-changes, image-test]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    # Two faults, two boots each, under KVM; TCG would be about 15 min a boot.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-test-qemu-x86_64
+          path: ${{ runner.temp }}/faults/image
+      - name: Inject faults into the test image
+        env:
+          CUT_AFTER: ${{ github.event_name == 'schedule' && 'random' || '1' }}
+        run: |
+          tools/boot.sh --faults --cut-after "$CUT_AFTER" --out "$RUNNER_TEMP/faults/out" \
+            --image "$(ls "$RUNNER_TEMP"/faults/image/*-test-x86_64.raw)"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Fault tests'
+            echo '```'
+            grep -h '^fault-result' "$RUNNER_TEMP/faults/out/faults.txt" || true
+            echo '```'
+            echo '### Previous shutdown, as each boot read it'
+            echo '```'
+            for log in "$RUNNER_TEMP"/faults/out/serial-*.log; do
+              [[ -e $log ]] || continue
+              printf '%s: ' "$(basename "$log")"
+              tr -d '\r' < "$log" | grep -E '"step":"previous shutdown"' || echo none
+            done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: fault-test-serial-logs
+          path: ${{ runner.temp }}/faults/out/
           if-no-files-found: warn
 
   # The development image (image.md, "Variants"; #98): the production
@@ -1860,7 +1914,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, fx, mission-control, join, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, image-development, boot-development, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64]
+    needs: [lint, python, init, fx, mission-control, join, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, image-development, boot-development, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64]
     runs-on: ubuntu-latest
     steps:
       - run: |

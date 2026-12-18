@@ -506,6 +506,32 @@ class Run:
             sh("ip", "link", "del", tap(n), check=False, capture_output=True)
         sh("ip", "link", "del", BRIDGE, check=False, capture_output=True)
 
+    # what went wrong, in the job's own log: the artifact has the whole of it
+
+    def network_report(self) -> None:
+        print("--- the test network, seen from the host", flush=True)
+        for cmd in (["ip", "-br", "link"], ["ip", "-br", "addr", "show", "dev", BRIDGE], ["ip", "neigh", "show", "dev", BRIDGE],
+                    ["bridge", "link"], ["iptables", "-S", "FORWARD"]):
+            p = sh(*cmd, check=False, capture_output=True, text=True)
+            print("$ " + " ".join(cmd) + "\n" + (p.stdout + p.stderr).rstrip(), flush=True)
+        for n in self.alive():
+            p = sh("ping", "-c", "1", "-W", "2", addr(n), check=False, capture_output=True, text=True)
+            print(f"ping {addr(n)}: {'answers' if p.returncode == 0 else 'no answer'}", flush=True)
+
+    def logs_report(self, lines: int = 40) -> None:
+        def tail(path: pathlib.Path, keep: int = lines) -> None:
+            text = path.read_text(errors="replace").splitlines() if path.is_file() else ["(missing)"]
+            print(f"--- {path.relative_to(self.out)}, last {keep} lines", flush=True)
+            print("\n".join(text[-keep:]), flush=True)
+
+        tail(self.out / "vms.log")
+        for n in MACHINES:
+            tail(self.out / f"qemu-{n}.stderr", 10)
+            tail(self.out / f"serial-{n}.log")
+            for f in sorted((self.out / f"machine-{n}").glob("*")):
+                if f.is_file() and ("network" in f.name or "smoke" in f.name):
+                    tail(f, 20)
+
     # machines
 
     def boot(self) -> subprocess.Popen:
@@ -593,10 +619,16 @@ class Run:
         if not (self.shared / "vms" / "started").exists():
             return "the machines did not start; see vms.log"
         log("machines started")
-        ready = lambda: all(  # noqa: E731
-            self.api("GET", n, f"/v1/tenants/{TENANT}/namespaces", "controlplane")[0] == 200 for n in MACHINES)
+        answers: dict[int, tuple[int, str]] = {}
+
+        def ready() -> bool:
+            for n in MACHINES:
+                answers[n] = self.api("GET", n, f"/v1/tenants/{TENANT}/namespaces", "controlplane")
+            return all(a[0] == 200 for a in answers.values())
+
         if not within(BOOT_TIMEOUT, ready, every=5):
-            return f"the control planes did not answer within {BOOT_TIMEOUT} s"
+            last = "; ".join(f"machine {n}: {code} {body.strip()[:160]}" for n, (code, body) in answers.items())
+            return f"the control planes did not answer within {BOOT_TIMEOUT} s ({last})"
         log("control planes answer on every machine")
         status, body = self.api("POST", 1, f"/v1/tenants/{TENANT}/namespaces", "controlplane",
                                 {"namespace": "default", "display_name": "default"})
@@ -648,6 +680,8 @@ class Run:
             log(f"the output grew to {self.output_records()}")
         finally:
             self.producing.clear()
+            if why is not None:
+                self.network_report()
             producer.join(BATCH_TIMEOUT + 5)
         log(f"producer stopped: {self.batches['ok']} batches published, {self.batches['failed']} failed")
         last = ""
@@ -686,6 +720,8 @@ class Run:
             why = f"{type(e).__name__}: {e}"
         finally:
             self.producing.clear()
+            if why is not None:
+                self.network_report()
             (self.shared / "vms").mkdir(parents=True, exist_ok=True)
             (self.shared / "vms" / "stop").write_text("")
             if vms is not None:
@@ -704,6 +740,8 @@ class Run:
             except (subprocess.CalledProcessError, OSError) as e:
                 print(f"machine {n}: could not read its service output: {e}", flush=True)
         os.system(f"chmod -R a+rX {self.out}")
+        if why is not None:
+            self.logs_report()
         result = {"ok": why is None, "seconds": round(time.monotonic() - start), "killed": sorted(self.dead),
                   "batches": self.batches, **({"error": why} if why else {})}
         print("smoke-result: " + json.dumps(result), flush=True)

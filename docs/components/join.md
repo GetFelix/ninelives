@@ -55,7 +55,7 @@ gets them later by presenting its certificate (see
 ## What it does not do
 
 - **No issuing.** The join never signs anything for anyone. The issuer
-  (`nl-issuer`) signs certificates; it gets its own design, which owns the
+  (`nl-issuer`) signs certificates; it has [its own design](issuer.md), which owns the
   registry, the token store, the admin interface and the ceremony tooling
   ([0008](../decisions/0008-ca-keys-and-machine-certificates.md#consequences)).
   This page fixes only what the issuer must check and return.
@@ -1105,7 +1105,7 @@ After the revocation above:
 | `init check` | The `first_boot` service's `exec` passes `--data` equal to `data_mount` and `--join-env` equal to the union of every service's `join_env` | Built |
 | [image design](image.md) | The config partition is written once more on the machine: zeroed by the join after a successful join | Updated in this change |
 | [image design](image.md) | The packet filter allows the join's uid TCP to the issuer port and, on cloud images, the metadata address, and nothing else | For the packet filter's ruleset (S18, [#62](https://github.com/GetFelix/ninelives/issues/62)) |
-| `nl-issuer` design | Every issuer check and message above; re-delivery; assertions for renewal helpers; inline assertion keys exported for formation | Not written |
+| `nl-issuer` design | Every issuer check and message above; re-delivery; assertions for renewal helpers; inline assertion keys exported for formation | Written: [issuer.md](issuer.md), in review |
 | `nl-renew` design | Assertion request, token exchange, felixd refresh until felixd#276; a new exchange when a refresh fails as revoked | Not written |
 | Operator tooling design | Who issues operator client certificates (`felix:principal:<operator>`) for the Felix revocation and grant steps and for `felixctl` under the API's client CA | Not written |
 | Formation design | Register the issuer with inline keys on the cluster tenant; grant `group:<iss>#felixd`; deliver the Raft peer token to a new core member | Not written |

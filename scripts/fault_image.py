@@ -45,7 +45,10 @@ rotation more than once, while probe-flood writes 48 MiB to its output,
 three times that output's bound. The button is pressed once the flood's
 done record is on the console and probe-flood has exited 0, and the
 machine must power off after the ordered shutdown. The second boot, with
-no switch, must read `forced` with `boot_count` 2, and its usage records,
+no switch, must read `forced` with `boot_count` 1: the flood rotated the
+first boot's own `previous shutdown` record, which held its count, out of
+both records files, so by the ledger's rule (init.md, "Reading the count")
+the count starts again. Its usage records,
 written as step 5 finds $DATA/init, must show the records and
 probe-flood's output each in exactly two files, the current one and the
 one rotated out, each within its bound: the bound held, and the rotation
@@ -85,6 +88,10 @@ CUT_RANDOM = (0.0, 4.0)
 STOP_WAIT = 30  # seconds for the stop record to follow the button
 # What the second boot's `previous shutdown` record must say.
 PREVIOUS = {"power-cut": "unknown", "power-off": "forced", "disk-full": "forced", "flood": "forced"}
+# The second boot's `boot_count`: 2, the count going on, except after the
+# flood, which rotates the first boot's count out of the records, so the
+# count starts again at 1.
+COUNT = {"power-cut": 2, "power-off": 2, "disk-full": 2, "flood": 1}
 # The faults that let the ordered shutdown run to its power-off.
 POWERED_OFF = ("power-off", "disk-full", "flood")
 # What the fault switch's first sector says, for the faults the first boot
@@ -251,7 +258,7 @@ def second_boot_errors(log: str, fault: str, arch: str | None = None) -> list[st
     """Why the boot after the fault is not a clean boot that read the fault's outcome; empty if it is."""
     errors = [f"second boot: {e}" for e in bi.verdict(log, "ready", arch)]
     if bi.ready_line(log) is not None:
-        errors += [f"second boot: {e}" for e in previous_errors(log, PREVIOUS[fault], 2)]
+        errors += [f"second boot: {e}" for e in previous_errors(log, PREVIOUS[fault], COUNT[fault])]
         if switch_result(bi.init_records(log)) != "none":
             errors.append(f"second boot: the fault switch read {switch_result(bi.init_records(log))!r}, not 'none'")
         if fault == "flood":

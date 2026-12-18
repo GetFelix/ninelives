@@ -18,7 +18,7 @@ use ninelives_join::wire::{Message, Refusal};
 use ring::rand::SecureRandom;
 
 use crate::admin;
-use crate::assertion::{self, Assertions};
+use crate::assertion::{self, Assertions, UnknownKey};
 use crate::cert::Cas;
 use crate::fetch;
 use crate::join::{self, Answer, Joins, Note, Policy, RETRY, Request, Stop};
@@ -278,8 +278,14 @@ impl<D: Disk> Shared<D> {
         clock: Box<dyn Clock>,
         rng: Box<dyn SecureRandom + Send + Sync>,
         maker: admin::Maker,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, UnknownKey> {
+        let mut assertions = assertions;
+        // An operator's Activate key outlives a restart: sign with the key
+        // the registry last made active, which the config must still hold.
+        if let Some(kid) = registry.state().active_key() {
+            assertions.activate(kid)?;
+        }
+        Ok(Self {
             registry: Mutex::new(registry),
             limits: Mutex::new(Limits::default()),
             assertions: Mutex::new(assertions),
@@ -288,7 +294,7 @@ impl<D: Disk> Shared<D> {
             clock,
             rng,
             maker,
-        }
+        })
     }
 
     /// The registry, for a reader such as a test or the admin commands.
@@ -424,6 +430,7 @@ fn certified<D: Disk>(
                         maker: &shared.maker,
                         rng: shared.rng.as_ref(),
                         cas: &shared.cas,
+                        assertions: &shared.assertions,
                     },
                     client,
                     &command,

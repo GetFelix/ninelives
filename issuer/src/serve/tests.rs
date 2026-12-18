@@ -132,7 +132,8 @@ impl Lab {
             Box::new(clock.clone()),
             Box::new(SystemRandom::new()),
             admin::Maker::new(vec!["192.0.2.1:7443".parse().unwrap()]).unwrap(),
-        );
+        )
+        .unwrap();
         Self {
             shared: Arc::new(shared),
             clock,
@@ -742,4 +743,50 @@ fn a_listed_operator_s_admin_is_answered() {
         Done::Admin(admin::Note::Refused(admin::Why::Operator))
     ));
     assert_eq!(refused(&link), Refusal::TokenRefused);
+}
+
+#[test]
+fn the_issuer_starts_signing_with_the_key_the_registry_made_active() {
+    let start = World::new().start;
+    let rng = SystemRandom::new();
+    let key = || {
+        let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &rng,
+        )
+        .unwrap();
+        assertion::Key::from_pkcs8(pkcs8.as_ref(), &rng).unwrap()
+    };
+    let (first, second) = (key(), key());
+    let (first_kid, second_kid) = (first.kid(), second.kid());
+    let names = || assertion::Names::new("issuer.lab.example", "cp.lab.example").unwrap();
+    let start_with = |active: [u8; 16], assertions: Assertions| {
+        let mut registry = Registry::create(SharedDisk::default(), start.clone()).unwrap();
+        registry
+            .commit(&Entry::KeyActive {
+                key: active,
+                operator: "ana".into(),
+                time: NOW,
+            })
+            .unwrap();
+        Shared::new(
+            registry,
+            assertions,
+            World::new().cas,
+            Policy::new(false, 7000, Vec::new()).unwrap(),
+            Box::new(TestClock::new()),
+            Box::new(SystemRandom::new()),
+            admin::Maker::new(vec!["192.0.2.1:7443".parse().unwrap()]).unwrap(),
+        )
+    };
+    let shared = start_with(second_kid, Assertions::new(names(), first, Some(second))).unwrap();
+    let a = shared.assertions.lock().unwrap();
+    assert_eq!(a.active().kid(), second_kid);
+    assert_eq!(a.standby().map(assertion::Key::kid), Some(first_kid));
+    drop(a);
+    // A key the config no longer holds stops the issuer at start.
+    assert!(matches!(
+        start_with([9; 16], Assertions::new(names(), key(), None)),
+        Err(UnknownKey)
+    ));
 }

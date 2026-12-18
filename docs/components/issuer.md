@@ -353,8 +353,10 @@ Decided, for assertions:
   whitespace. Every value is a DNS name, a node id, hex, digits or
   base64url, so nothing needs escaping; the issuer and audience names are
   checked for that when the issuer starts.
-- Until the KeyActive entry lands with the admin commands, the active key
-  is the one the issuer starts with.
+- An operator's Activate key writes KeyActive, so it outlives a restart:
+  the issuer signs with the key the registry last made active, and stops
+  at start if the config no longer holds that key. With no KeyActive, the
+  active key is the one the config names first.
 
 ### Fetch: the Raft peer token
 
@@ -491,8 +493,8 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Store Raft token | 6 | Node id; the ciphertext | done; not found; refused unless the node is an active core node |
 | List | 7 | What: tokens, nodes or intermediates; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
 | Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
-| Export keys | 9 | None | Both assertion public keys as JWKs, and which is active |
-| Activate key | 10 | Key id | done; refused if the key is not in `config` |
+| Export keys | 9 | None | Both assertion public keys, with their ids, and which is active |
+| Activate key | 10 | Key id | done, also if it is active already; refused if the key is not in `config` |
 | Intermediate | 11 | The CA; a step: prepare (with the certificate), activate or retire | done; refused if out of 0008's order |
 | Break glass | 12 | The root-signed authorization | done; refused if it does not verify or has expired |
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
@@ -542,6 +544,15 @@ Decided, for the Admin wire:
 - The registry keeps every alert with its entry's hash in memory, read
   back when it opens. Alerts are rare, and each is already an entry on
   disk.
+- Export keys answers a page of rows of kind 5, active key first: the
+  key's 16-byte id (the `kid` before base64url), its SubjectPublicKeyInfo,
+  and whether it is active. The operator tool writes the JWKs for Felix's
+  inline `jwks` from these, so no JSON crosses the wire.
+- Activate key takes the 16-byte id. Activating the key already active
+  answers `done` and writes nothing. Otherwise the KeyActive entry is
+  written first and the issuer switches keys only once it is on disk, so
+  a disk that fails answers `retry` and leaves the key as it was.
+- KeyActive is entry type 13: the key's id, the operator and the time.
 - The wire gains the other commands' codes with their issuer side. Until
   then they read as unknown, which closes the connection with
   `bad_request`.

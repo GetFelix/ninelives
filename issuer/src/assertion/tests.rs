@@ -350,3 +350,34 @@ fn an_expired_or_foreign_certificate_gets_nothing() {
     }
     assert!(lab.alerts().is_empty());
 }
+
+#[test]
+fn activate_swaps_in_the_standby_and_signs_with_it() {
+    let mut lab = Lab::new();
+    let mut a = assertions(&lab);
+    let first = a.active().kid();
+    let second = a.standby().unwrap().kid();
+    assert_eq!(
+        first.to_vec(),
+        Sha256::digest(a.active().spki().unwrap())[..16]
+    );
+    assert_eq!(a.active().id(), base64url(&first));
+    assert_eq!(a.activate(&[9; 16]), Err(UnknownKey));
+    assert_eq!(a.active().kid(), first);
+    assert_eq!(a.standby().unwrap().kid(), second);
+    a.activate(&first).unwrap();
+    assert_eq!(a.active().kid(), first);
+    a.activate(&second).unwrap();
+    assert_eq!(
+        (a.active().kid(), a.standby().unwrap().kid()),
+        (second, first)
+    );
+    let m = lab.join(1, "core-1", NOW);
+    let token = jwt(assert_as(&mut lab, &mut a, felixd(&m), NOW + 1_500));
+    let (header, _, signed) = open(&token, a.active());
+    assert!(signed);
+    assert!(
+        header.contains(&format!(r#""kid":"{}""#, base64url(&second))),
+        "{header}"
+    );
+}

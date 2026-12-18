@@ -8,11 +8,11 @@
 //! does not define.
 //!
 //! This slice has the commands that write the registry's existing entries,
-//! the two that keep the operator list, List and Alerts: Make token to
-//! Store Raft token (1 to 6), List (7), Alerts (8), Operators (13) and
-//! Remove operator (14). Export keys, Activate key, Intermediate and Break
-//! glass come with the issuer's side of them; until then their codes read
-//! as unknown.
+//! the two that keep the operator list, List, Alerts and the assertion keys:
+//! Make token to Store Raft token (1 to 6), List (7), Alerts (8), Export
+//! keys (9), Activate key (10), Operators (13) and Remove operator (14).
+//! Intermediate and Break glass come with the issuer's side of them; until
+//! then their codes read as unknown.
 //!
 //! What the arguments mean, such as whether a node id is free or an
 //! operator list verifies, is the issuer's to check. This module checks
@@ -23,6 +23,7 @@ use std::fmt;
 use zeroize::Zeroizing;
 
 use super::{MessageError, exact, role_from_wire, role_wire, valid_node_id};
+use crate::keys::{SPKI_LEN, SPKI_PREFIX};
 use crate::records;
 use crate::state::Role;
 
@@ -55,6 +56,8 @@ const REFUSE_SERIAL: u8 = 5;
 const STORE_RAFT_TOKEN: u8 = 6;
 const LIST: u8 = 7;
 const ALERTS: u8 = 8;
+const EXPORT_KEYS: u8 = 9;
+const ACTIVATE_KEY: u8 = 10;
 const OPERATORS: u8 = 13;
 const REMOVE_OPERATOR: u8 = 14;
 
@@ -193,6 +196,15 @@ pub enum Command {
         /// The last alert read.
         after: Option<[u8; 32]>,
     },
+    /// Code 9: the issuer's assertion public keys, and which is active. No
+    /// arguments.
+    ExportKeys,
+    /// Code 10: make the standby assertion key the active one. Tag 3 the
+    /// key's 16-byte id.
+    ActivateKey {
+        /// The key's id, the `kid` before base64url.
+        key: [u8; 16],
+    },
     /// Code 13: a new root-signed operator list. Tag 3 the list, 1 to
     /// [`MAX_OPERATOR_LIST`] bytes, read by the issuer.
     Operators {
@@ -220,6 +232,8 @@ impl Command {
             Command::StoreRaftToken { .. } => STORE_RAFT_TOKEN,
             Command::List { .. } => LIST,
             Command::Alerts { .. } => ALERTS,
+            Command::ExportKeys => EXPORT_KEYS,
+            Command::ActivateKey { .. } => ACTIVATE_KEY,
             Command::Operators { .. } => OPERATORS,
             Command::RemoveOperator { .. } => REMOVE_OPERATOR,
         }
@@ -269,6 +283,10 @@ impl fmt::Debug for Command {
                 .field("after", after)
                 .finish(),
             Command::Alerts { after } => f.debug_struct("Alerts").field("after", after).finish(),
+            Command::ExportKeys => f.write_str("ExportKeys"),
+            Command::ActivateKey { key } => {
+                f.debug_struct("ActivateKey").field("key", key).finish()
+            }
             Command::Operators { list } => f
                 .debug_struct("Operators")
                 .field("list_len", &list.len())
@@ -438,11 +456,22 @@ pub enum Row {
         /// When.
         time: u64,
     },
+    /// An assertion key, for Export keys: its id, its SubjectPublicKeyInfo,
+    /// and whether the issuer signs with it (`1`) or not (`0`).
+    Key {
+        /// The key's id, the `kid` before base64url.
+        key: [u8; 16],
+        /// Its P-256 SubjectPublicKeyInfo.
+        spki: [u8; SPKI_LEN],
+        /// The issuer signs with it.
+        active: bool,
+    },
 }
 
 /// A page's row kinds, which are their record tags in tag 4: the three List
-/// tables' codes, and 4 for an alert.
+/// tables' codes, 4 for an alert and 5 for a key.
 const ROW_ALERT: u16 = 4;
+const ROW_KEY: u16 = 5;
 
 impl Row {
     fn kind(&self) -> u16 {
@@ -451,6 +480,7 @@ impl Row {
             Row::Node { .. } => u16::from(Table::Nodes.code()),
             Row::Intermediate { .. } => u16::from(Table::Intermediates.code()),
             Row::Alert { .. } => ROW_ALERT,
+            Row::Key { .. } => ROW_KEY,
         }
     }
 
@@ -462,6 +492,7 @@ impl Row {
             Row::Node { node, .. } => node.as_bytes().to_vec(),
             Row::Intermediate { ca, .. } => vec![ca.code()],
             Row::Alert { entry, .. } => entry.to_vec(),
+            Row::Key { key, .. } => key.to_vec(),
         }
     }
 
@@ -523,6 +554,14 @@ impl Row {
                 records::push(&mut out, 3, subject)?;
                 records::push(&mut out, 4, &time.to_be_bytes())?;
             }
+            Row::Key { key, spki, active } => {
+                if !spki.starts_with(&SPKI_PREFIX) {
+                    return Err(MessageError::BadKey);
+                }
+                records::push(&mut out, 1, key)?;
+                records::push(&mut out, 2, spki)?;
+                records::push(&mut out, 3, &[u8::from(*active)])?;
+            }
         }
         Ok(out)
     }
@@ -562,6 +601,21 @@ impl Row {
                     code,
                     subject: subject.to_vec(),
                     time: time(at)?,
+                }
+            }
+            (None, [key, spki, active]) if kind == ROW_KEY => {
+                let spki: [u8; SPKI_LEN] = (*spki).try_into().map_err(bad)?;
+                if !spki.starts_with(&SPKI_PREFIX) {
+                    return Err(MessageError::BadRow);
+                }
+                Row::Key {
+                    key: (*key).try_into().map_err(bad)?,
+                    spki,
+                    active: match active {
+                        [0] => false,
+                        [1] => true,
+                        _ => return Err(MessageError::BadRow),
+                    },
                 }
             }
             (Some(Table::Tokens), [token, r, n, expiry, state]) => {
@@ -680,7 +734,8 @@ fn argument_tags(code: u8) -> Option<&'static [u16]> {
         MAKE_TOKEN => &[3, 4, 5, 6],
         REVOKE_TOKEN | REVOKE_NODE | REFUSE_SERIAL | OPERATORS | REMOVE_OPERATOR => &[3],
         APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
-        ALERTS => &[3],
+        ALERTS | ACTIVATE_KEY => &[3],
+        EXPORT_KEYS => &[],
         _ => return None,
     })
 }
@@ -759,6 +814,11 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
                 records::push(body, 3, after)?;
             }
         }
+        Command::ExportKeys => records::push(body, 2, &[EXPORT_KEYS])?,
+        Command::ActivateKey { key } => {
+            records::push(body, 2, &[ACTIVATE_KEY])?;
+            records::push(body, 3, key)?;
+        }
         Command::Operators { list } => {
             if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {
                 return Err(MessageError::Unencodable);
@@ -822,8 +882,8 @@ fn encode_page(body: &mut Vec<u8>, page: &Page) -> Result<(), MessageError> {
 }
 
 fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
-    let records =
-        records::split(rows, ROW_ALERT, &[1, 2, 3, ROW_ALERT]).map_err(|_| MessageError::BadRow)?;
+    let records = records::split(rows, ROW_KEY, &[1, 2, 3, ROW_ALERT, ROW_KEY])
+        .map_err(|_| MessageError::BadRow)?;
     if records.len() > MAX_LIST_ROWS {
         return Err(MessageError::BadRow);
     }
@@ -936,6 +996,10 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
                 Some(after) => Some(exact::<32>(3, after)?),
                 None => None,
             },
+        },
+        EXPORT_KEYS => Command::ExportKeys,
+        ACTIVATE_KEY => Command::ActivateKey {
+            key: exact::<16>(3, get(3)?)?,
         },
         OPERATORS => {
             let list = get(3)?;

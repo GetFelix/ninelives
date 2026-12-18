@@ -1,12 +1,14 @@
 //! Admin on the issuer's side (issuer.md, "Admin"): an operator's command,
 //! on a connection whose client certificate is on the operator list.
 //!
-//! It serves Make token, List, Alerts, the commands that keep the list itself
+//! It serves Make token, List, Alerts, Export keys, Activate key, the
+//! commands that keep the list itself
 //! (Operators, Remove operator), and the ones that act on the registry
 //! alone: Revoke token, Approve, Revoke node, Refuse serial and Store Raft
 //! token. The wire gains the other commands with their issuer side.
 
 use std::net::SocketAddr;
+use std::sync::Mutex;
 
 use ninelives_join::config::{self, ConfigError, JoinConfig, Roots, TokenSecret};
 use ninelives_join::der;
@@ -20,6 +22,7 @@ use ring::rand::SecureRandom;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::assertion::{Assertions, Key};
 use crate::cert::Cas;
 use crate::entry::{self, Entry, Hash, Id, OperatorChange, TokenMade};
 use crate::join::{RETRY, Stop};
@@ -99,7 +102,9 @@ impl Maker {
 }
 
 /// What the commands use besides the registry: Make token's addresses and
-/// random source, and the CAs List shows.
+/// random source, the CAs List shows, and the assertion keys. The caller
+/// holds the registry's lock, and the keys' lock is taken after it, as an
+/// Assert takes them.
 #[derive(Clone, Copy)]
 pub struct Tools<'a> {
     /// Make token's addresses.
@@ -108,6 +113,8 @@ pub struct Tools<'a> {
     pub rng: &'a dyn SecureRandom,
     /// The issuing CAs.
     pub cas: &'a Cas,
+    /// The assertion keys.
+    pub assertions: &'a Mutex<Assertions>,
 }
 
 /// The refusal the wire carries for `why`.
@@ -255,6 +262,46 @@ fn run<D: Disk>(
             lifetime,
             source,
         } => return make_token(registry, cx, *role, node, *lifetime, *source),
+        Command::ExportKeys => {
+            let assertions = cx.tools.assertions.lock().map_err(|_| Stop::Registry)?;
+            let keys = std::iter::once((assertions.active(), true))
+                .chain(assertions.standby().map(|k| (k, false)));
+            let rows = keys
+                .filter_map(|(key, active)| {
+                    Some(Row::Key {
+                        key: key.kid(),
+                        spki: key.spki()?,
+                        active,
+                    })
+                })
+                .collect();
+            return Ok(Some(Answer {
+                outcome: Outcome::Done,
+                config: None,
+                page: Some(Page { rows, next: None }),
+            }));
+        }
+        Command::ActivateKey { key } => {
+            let mut assertions = cx.tools.assertions.lock().map_err(|_| Stop::Registry)?;
+            if assertions.active().kid() == *key {
+                return bare(Outcome::Done);
+            }
+            if assertions.standby().map(Key::kid) != Some(*key) {
+                return bare(Outcome::Refused);
+            }
+            let entry = Entry::KeyActive {
+                key: *key,
+                operator: operator.to_owned(),
+                time: now,
+            };
+            let outcome = commit(registry, &entry)?;
+            if outcome == Some(Outcome::Done) {
+                // The registry holds it now, so the swap follows it; the
+                // standby was checked above.
+                assertions.activate(key).map_err(|_| Stop::Registry)?;
+            }
+            return Ok(outcome.map(Answer::bare));
+        }
         Command::Alerts { after } => {
             return Ok(Some(match alerts(registry, after.as_ref()) {
                 Some(page) => Answer {

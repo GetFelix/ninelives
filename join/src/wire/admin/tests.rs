@@ -53,6 +53,8 @@ fn commands() -> Vec<Command> {
             table: Table::Intermediates,
             after: Some(vec![1]),
         },
+        Command::ExportKeys,
+        Command::ActivateKey { key: [0x4b; 16] },
         Command::Alerts { after: None },
         Command::Alerts {
             after: Some([0x5a; 32]),
@@ -107,6 +109,16 @@ fn answers() -> Vec<Answer> {
             next: Some(vec![2; 32]),
         }),
     ]
+}
+
+fn key_row(n: u8, active: bool) -> Row {
+    let mut spki = [n; SPKI_LEN];
+    spki[..SPKI_PREFIX.len()].copy_from_slice(&SPKI_PREFIX);
+    Row::Key {
+        key: [n; 16],
+        spki,
+        active,
+    }
 }
 
 fn alert_row(n: u8, subject: &[u8]) -> Row {
@@ -284,7 +296,7 @@ fn a_token_config_is_not_printed() {
 
 #[test]
 fn an_unknown_command_or_outcome_is_refused() {
-    for code in [0u8, 9, 10, 11, 12, 15, 255] {
+    for code in [0u8, 11, 12, 15, 255] {
         let body = records(&[(1, &[14]), (2, &[code]), (3, &[0; 16])]);
         assert!(
             matches!(err(&body), MessageError::BadCommand(c) if c == code),
@@ -722,4 +734,69 @@ fn an_alert_row_has_a_code_and_a_subject() {
         err(&body),
         MessageError::WrongLength { tag: 3, length: 31 }
     ));
+}
+
+#[test]
+fn the_key_commands_match_the_hand_written_layout() {
+    let export = Message::Admin(Command::ExportKeys).encode().unwrap();
+    let expected: &[u8] = &[
+        0, 0, 0, 10, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 9, // command: Export keys
+    ];
+    assert_eq!(export.as_slice(), expected);
+    let activate = Message::Admin(Command::ActivateKey { key: [3; 16] })
+        .encode()
+        .unwrap();
+    let mut expected: Vec<u8> = vec![
+        0, 0, 0, 30, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 10, // command: Activate key
+        0, 3, 0, 16, // the key id
+    ];
+    expected.extend_from_slice(&[3; 16]);
+    assert_eq!(activate.as_slice(), expected.as_slice());
+    // Export keys takes no argument.
+    let body = records(&[(1, &[14]), (2, &[9]), (3, &[1])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 14,
+            tag: 3
+        }
+    ));
+}
+
+#[test]
+fn a_key_row_holds_a_p256_key() {
+    let Row::Key { mut spki, .. } = key_row(1, true) else {
+        panic!("not a key");
+    };
+    spki[0] ^= 1;
+    let bad = Row::Key {
+        key: [1; 16],
+        spki,
+        active: true,
+    };
+    assert!(matches!(
+        Message::AdminAnswer(page(Page {
+            rows: vec![bad],
+            next: None,
+        }))
+        .encode(),
+        Err(MessageError::BadKey)
+    ));
+    let read = |spki: &[u8], active: &[u8]| {
+        let mut rows = Vec::new();
+        let row = records(&[(1, &[1; 16]), (2, spki), (3, active)]);
+        records::push(&mut rows, 5, &row).unwrap();
+        Message::decode(&records(&[(1, &[15]), (2, &[1]), (4, &rows)]))
+    };
+    let Row::Key { spki: good, .. } = key_row(1, true) else {
+        panic!("not a key");
+    };
+    assert!(read(&good, &[1]).is_ok());
+    assert_eq!(read(&spki, &[1]).unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&good[..90], &[1]).unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&good, &[2]).unwrap_err(), MessageError::BadRow);
 }

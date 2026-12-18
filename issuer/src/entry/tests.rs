@@ -69,6 +69,11 @@ fn every_entry() -> Vec<Entry> {
             operator: "ana".into(),
             time: NOW,
         },
+        Entry::KeyActive {
+            key: id(8),
+            operator: "ana".into(),
+            time: NOW,
+        },
         Entry::Alert {
             kind: AlertKind::RegistryTorn,
             subject: testutil::alert_subject().to_vec(),
@@ -165,7 +170,7 @@ fn fields_are_held_to_their_types_rules() {
 
 #[test]
 fn types_this_version_does_not_read_are_refused() {
-    for ty in [0u8, 13, 14, 15, 17, 255] {
+    for ty in [0u8, 14, 15, 17, 255] {
         assert_eq!(
             Entry::decode(&body(&[(1, &[ty])])),
             Err(EntryError::Type),

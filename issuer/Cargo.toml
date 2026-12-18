@@ -8,8 +8,8 @@ description = "nl-issuer: a NineLives cluster's machine certificate issuer (docs
 publish = false
 
 # So far: the registry, its entries, the append-only log they are written to and the state folded
-# from it (issuer.md, "The registry"). The service, the certificates it signs and the requests on
-# its port come next (#73).
+# from it (issuer.md, "The registry"), and the certificates it signs. The service and the requests
+# on its port come next (#73).
 [lib]
 path = "src/lib.rs"
 
@@ -19,6 +19,19 @@ path = "src/lib.rs"
 ninelives-join = { path = "../join" }
 # The registry's hash chain (issuer.md, "The registry"). The join uses the same crate.
 sha2 = { version = "0.11.3", default-features = false }
+# Signs the certificates with each CA's intermediate key, and checks their signatures read back
+# (issuer.md I5). The join's crypto library, so both ends share one implementation.
+ring = { version = "0.17.14", default-features = false }
+# Checks each signed certificate's chain and names the way the join and every TLS peer will, before
+# it is sent (I5). The join's verifier, on ring.
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
+# The certificate and time types webpki takes.
+rustls-pki-types = { version = "1.16.0", default-features = false }
+
+# Not used directly: ring's randomness, for serials and signatures, with no /dev/urandom fallback,
+# as the join's.
+[target.'cfg(target_os = "linux")'.dependencies]
+getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"] }
 
 [lints]
 workspace = true

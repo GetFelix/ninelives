@@ -1,12 +1,14 @@
-//! Admin over the operator list: who may send it, and what the list and
-//! removal commands do to the registry.
+//! Admin: who may send it, and what each command does to the registry.
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::net::SocketAddr;
 use std::rc::Rc;
 
+use ninelives_join::config::{PARTITION_SIZE, Source as Parsed};
 use ninelives_join::state::Role;
+use ring::rand::SystemRandom;
 
 use super::*;
 use crate::cert::tests::TestCa;
@@ -68,8 +70,12 @@ impl Operator {
     }
 }
 
+/// Where the lab's issuer listens.
+const ADDRESSES: [&str; 2] = ["192.0.2.1:7443", "[2001:db8::1]:7443"];
+
 struct Lab {
     root: Root,
+    maker: Maker,
     registry: Registry<Disk>,
     disk: Disk,
     ana: Operator,
@@ -88,8 +94,10 @@ impl Lab {
             Operator::new("bo"),
             Operator::new("cy"),
         );
+        let addresses = ADDRESSES.iter().map(|a| a.parse().unwrap()).collect();
         let mut lab = Self {
             root,
+            maker: Maker::new(addresses).unwrap(),
             registry,
             disk,
             ana,
@@ -116,14 +124,20 @@ impl Lab {
     /// The answer's bytes on the wire (a Message is not comparable), and
     /// the note.
     fn send(&mut self, from: &str, command: &Command, now: u64) -> (Vec<u8>, Note) {
+        let (message, note) = self.run(from, command, now);
+        (message.encode().unwrap().to_vec(), note)
+    }
+
+    /// The answer itself, for one that carries a config.
+    fn run(&mut self, from: &str, command: &Command, now: u64) -> (Message, Note) {
         let cert = [&self.ana, &self.bo, &self.cy]
             .into_iter()
             .find(|o| o.name == from)
             .unwrap()
             .cert
             .clone();
-        let (message, note) = admin(&mut self.registry, &cert, command, now).unwrap();
-        (message.encode().unwrap().to_vec(), note)
+        let rng = SystemRandom::new();
+        admin(&mut self.registry, &self.maker, &rng, &cert, command, now).unwrap()
     }
 
     fn commit(&mut self, entry: &Entry) {
@@ -213,8 +227,11 @@ fn an_unlisted_certificate_is_refused_before_its_command() {
     let mut lab = Lab::new();
     let stranger = Operator::new("dee");
     let list = lab.list(2, NOW + DAY, &[&stranger]);
+    let rng = SystemRandom::new();
     let (message, note) = admin(
         &mut lab.registry,
+        &lab.maker,
+        &rng,
         &stranger.cert,
         &Command::Operators { list },
         NOW,
@@ -224,7 +241,15 @@ fn an_unlisted_certificate_is_refused_before_its_command() {
     assert_eq!(message, refused(Refusal::TokenRefused));
     assert_eq!(note, Note::Refused(Why::Operator));
     // A certificate that does not read is no operator either.
-    let (message, _) = admin(&mut lab.registry, b"junk", &remove("bo"), NOW).unwrap();
+    let (message, _) = admin(
+        &mut lab.registry,
+        &lab.maker,
+        &rng,
+        b"junk",
+        &remove("bo"),
+        NOW,
+    )
+    .unwrap();
     let message = message.encode().unwrap().to_vec();
     assert_eq!(message, refused(Refusal::TokenRefused));
     assert_eq!(lab.sequence(), 1);
@@ -235,7 +260,10 @@ fn no_list_means_no_operators() {
     let root = Root::new();
     let mut registry = Registry::create(Disk::default(), root.start()).unwrap();
     let ana = Operator::new("ana");
-    let (message, note) = admin(&mut registry, &ana.cert, &remove("bo"), NOW).unwrap();
+    let maker = Maker::new(vec!["192.0.2.1:7443".parse().unwrap()]).unwrap();
+    let rng = SystemRandom::new();
+    let (message, note) =
+        admin(&mut registry, &maker, &rng, &ana.cert, &remove("bo"), NOW).unwrap();
     let message = message.encode().unwrap().to_vec();
     assert_eq!(message, refused(Refusal::TokenRefused));
     assert_eq!(note, Note::Refused(Why::Operator));
@@ -429,18 +457,148 @@ fn a_raft_token_is_stored_for_an_active_core_node_only() {
     );
 }
 
-#[test]
-fn the_other_commands_are_not_served_yet() {
-    let mut lab = Lab::new();
-    let command = Command::MakeToken {
-        role: Role::Worker,
-        node: "node-1".into(),
-        lifetime: None,
-        source: None,
+fn make(
+    role: Role,
+    node: &str,
+    lifetime: Option<u8>,
+    source: Option<wire_admin::Source>,
+) -> Command {
+    Command::MakeToken {
+        role,
+        node: node.into(),
+        lifetime,
+        source,
+    }
+}
+
+/// The config a Make token answered, read back as the join reads it.
+fn made(message: Message) -> Box<JoinConfig> {
+    let Message::AdminAnswer(Answer {
+        outcome: Outcome::Done,
+        config: Some(config),
+    }) = message
+    else {
+        panic!("not a config");
     };
-    let (message, note) = lab.send("ana", &command, NOW);
-    assert_eq!(message, refused(Refusal::BadRequest));
-    assert_eq!(note, Note::Refused(Why::NotServed));
+    let mut partition = config.expose().to_vec();
+    assert!(partition.len() < 4200);
+    partition.resize(PARTITION_SIZE, 0);
+    match ninelives_join::config::parse(&partition).unwrap() {
+        Parsed::Config(config) => config,
+        Parsed::Empty => panic!("empty"),
+    }
+}
+
+#[test]
+fn make_token_answers_a_config_the_join_reads() {
+    let mut lab = Lab::new();
+    let source = wire_admin::Source::V4([10, 1, 0, 0], 16);
+    let (message, note) = lab.run("bo", &make(Role::Core, "core-2", None, Some(source)), NOW);
+    assert_eq!(
+        note,
+        Note::Answered {
+            command: 1,
+            operator: "bo".into(),
+            outcome: Outcome::Done,
+        }
+    );
+    let config = made(message);
+    let start = lab.root.start();
+    assert_eq!(config.issuer_name(), start.issuer);
+    let addresses: Vec<SocketAddr> = ADDRESSES.iter().map(|a| a.parse().unwrap()).collect();
+    assert_eq!(config.issuer_addresses(), &addresses[..]);
+    let roots = config.roots();
+    assert_eq!(
+        [roots.issuer, roots.cluster, roots.internal, roots.raft],
+        [
+            start.roots.issuer,
+            start.roots.cluster,
+            start.roots.internal,
+            start.roots.raft
+        ]
+    );
+    // The registry keeps the secret's hash, never the secret.
+    let token = lab.registry.state().token(config.token_id()).unwrap();
+    let hash: crate::entry::Hash = Sha256::digest(config.token_secret().expose()).into();
+    assert_eq!(token.secret_hash, hash);
+    assert_ne!(*config.token_secret().expose(), [0u8; 32]);
+    assert_eq!(token.role, Role::Core);
+    assert_eq!(token.node, "core-2");
+    assert_eq!(token.expiry, NOW + 60 * 60_000);
+    assert_eq!(token.source, Some(entry::Source::V4([10, 1, 0, 0], 16)));
+}
+
+#[test]
+fn each_token_is_new_and_lasts_its_role_s_default_or_what_was_asked() {
+    let mut lab = Lab::new();
+    let first = made(
+        lab.run("ana", &make(Role::Worker, "node-1", None, None), NOW)
+            .0,
+    );
+    let second = made(
+        lab.run("ana", &make(Role::Storage, "node-2", Some(5), None), NOW)
+            .0,
+    );
+    assert_ne!(first.token_id(), second.token_id());
+    assert_ne!(
+        first.token_secret().expose(),
+        second.token_secret().expose()
+    );
+    let state = lab.registry.state();
+    let first = state.token(first.token_id()).unwrap();
+    assert_eq!((first.expiry, first.source), (NOW + 15 * 60_000, None));
+    assert_eq!(
+        state.token(second.token_id()).unwrap().expiry,
+        NOW + 5 * 60_000
+    );
+}
+
+#[test]
+fn a_disk_that_fails_makes_no_token() {
+    let mut lab = Lab::new();
+    lab.disk.fail.set(true);
+    let (message, note) = lab.send("ana", &make(Role::Worker, "node-1", None, None), NOW);
+    assert_eq!(message, refused(Refusal::Retry(RETRY)));
+    assert_eq!(note, Note::Refused(Why::Disk));
+}
+
+#[test]
+fn the_maker_takes_the_addresses_a_config_can_carry() {
+    let one: SocketAddr = "192.0.2.1:7443".parse().unwrap();
+    assert!(Maker::new(vec![one]).is_ok());
+    assert!(Maker::new(vec![]).is_err());
+    assert!(Maker::new(vec![one, one]).is_err());
+    assert!(Maker::new(vec![one; 5]).is_err());
+}
+
+#[test]
+fn make_token_wants_a_node_id_that_never_joined() {
+    let mut lab = Lab::new();
+    lab.commit(&token_made(1, Role::Worker, "node-1"));
+    lab.commit(&joined(1, Role::Worker, "node-1", 10, 20));
+    lab.commit(&token_made(2, Role::Worker, "node-2"));
+    lab.commit(&joined(2, Role::Worker, "node-2", 30, 40));
+    lab.commit(&Entry::NodeRevoked {
+        node: "node-2".into(),
+        operator: "ana".into(),
+        time: NOW,
+    });
+    let before = lab.entries();
+    for node in ["node-1", "node-2"] {
+        assert_eq!(
+            lab.send("ana", &make(Role::Worker, node, None, None), NOW)
+                .0,
+            answered(Outcome::Refused)
+        );
+    }
+    assert_eq!(lab.entries(), before);
+    // A node id that only an unused token names is still free: whichever
+    // token joins first takes it.
+    lab.commit(&token_made(3, Role::Worker, "node-3"));
+    made(
+        lab.run("ana", &make(Role::Worker, "node-3", None, None), NOW)
+            .0,
+    );
 }
 
 #[test]
@@ -453,7 +611,14 @@ fn a_disk_that_fails_answers_retry_and_one_that_cannot_recover_stops() {
     assert!(lab.listed(&lab.bo));
     lab.disk.poison.set(true);
     assert!(matches!(
-        admin(&mut lab.registry, &lab.ana.cert, &remove("bo"), NOW),
+        admin(
+            &mut lab.registry,
+            &lab.maker,
+            &SystemRandom::new(),
+            &lab.ana.cert,
+            &remove("bo"),
+            NOW
+        ),
         Err(Stop::Registry)
     ));
 }

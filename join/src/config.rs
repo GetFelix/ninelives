@@ -570,7 +570,25 @@ pub fn encode(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
     encode_unchecked(config)
 }
 
+/// [`encode`]'s bytes without the zeros after the digest: the header, the
+/// body and the digest, at most 16 + [`MAX_BODY`] + 32 bytes. This is what
+/// the issuer's Make token sends; the operator tool pads it to the
+/// partition's size. Zeroed when dropped, as [`encode`]'s.
+///
+/// # Errors
+///
+/// As [`encode`].
+pub fn encode_unpadded(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
+    unpadded(config)
+}
+
 fn encode_unchecked(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
+    let mut out = unpadded(config)?;
+    out.resize(PARTITION_SIZE, 0);
+    Ok(out)
+}
+
+fn unpadded(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
     let mut body = Zeroizing::new(Vec::with_capacity(1024));
     let mut record = |tag: u16, content: &[u8]| -> Result<(), ConfigError> {
         records::push(&mut body, tag, content).map_err(|_| ConfigError::WrongLength {
@@ -601,7 +619,6 @@ fn encode_unchecked(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigErr
     out.extend_from_slice(&body);
     let digest = Sha256::digest(out.as_slice());
     out.extend_from_slice(digest.as_slice());
-    out.resize(PARTITION_SIZE, 0);
     Ok(out)
 }
 

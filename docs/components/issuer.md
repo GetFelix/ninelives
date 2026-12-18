@@ -520,7 +520,7 @@ Decided, for the Admin wire:
 **Make token** applies 0008's rules. The node id must be free: never active
 and never revoked (join check 5). The default lifetime is 15 minutes, or 60
 for a core role. `core-dev` is refused unless the issuer runs in development
-mode. A core or storage token also prints the Felix grant the operator tool
+mode. A core or storage token also needs the Felix grant the operator tool
 then writes: `node.manage` over `node:<id>` for `group:<iss>#node-<id>`
 (0009). The issuer does not write it.
 
@@ -569,7 +569,19 @@ Decided, for operators:
   the list or was removed, is refused `token_refused` before its command
   runs, and counts as a failed attempt against its source. A disk that
   fails answers `retry`.
-- Make token answers `bad_request` until its issuer side is served.
+- Make token draws a fresh 16-byte token id and 32-byte secret, writes
+  TokenMade with the secret's SHA-256, and answers the config: Start's
+  issuer name and roots, and the addresses the issuer was started with.
+  The secret is in the answer and nowhere else, and is wiped once it is
+  encoded. A random source that fails answers `retry`, as a disk does.
+- A node id is free if it never joined. One that only another, unused
+  token names is still free: whichever token joins first takes it, and the
+  join's own check refuses the other.
+- The join's roles have no `core-dev` yet, so Make token has none to
+  refuse. The rule applies once the role exists.
+- The answer carries the config and nothing else. The operator tool knows
+  the role and node id it sent, so it writes the Felix grant from those,
+  and the issuer prints nothing.
 - A revocation or refusal that already holds answers `done` and writes
   nothing, so the operator tool can repeat a step it is unsure of. A token
   that was used or blocked is not open, so revoking it is refused.

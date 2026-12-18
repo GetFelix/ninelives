@@ -131,6 +131,7 @@ impl Lab {
             policy,
             Box::new(clock.clone()),
             Box::new(SystemRandom::new()),
+            admin::Maker::new(vec!["192.0.2.1:7443".parse().unwrap()]).unwrap(),
         );
         Self {
             shared: Arc::new(shared),
@@ -688,7 +689,6 @@ fn which_ends_are_failures() {
     assert!(!Done::Fetch(fetch::Note::Refused(fetch::Why::NotYet)).failed());
     assert!(!Done::Fetch(fetch::Note::Fetched).failed());
     assert!(Done::Admin(admin::Note::Refused(admin::Why::Operator)).failed());
-    assert!(Done::Admin(admin::Note::Refused(admin::Why::NotServed)).failed());
     assert!(!Done::Admin(admin::Note::Refused(admin::Why::Disk)).failed());
     assert!(!Done::Dropped(io::ErrorKind::TimedOut).failed());
 }

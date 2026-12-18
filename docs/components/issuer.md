@@ -484,11 +484,11 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Command | Code | Arguments | Result |
 |---|---|---|---|
 | Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional | The join config blob, ready for the config partition |
-| Revoke token | 2 | Token id | done or not found |
-| Approve | 3 | Token id; the fingerprint the operator read on the console, 32 bytes | done; refused if no Held matches, if the token is Blocked, or if the fingerprint differs |
-| Revoke node | 4 | Node id | done. Its current serials are refused from then on |
-| Refuse serial | 5 | Serial | done |
-| Store Raft token | 6 | Node id; the ciphertext | done; refused unless the node is an active core node |
+| Revoke token | 2 | Token id | done, also if it was revoked already; not found; refused once the token is used or blocked |
+| Approve | 3 | Token id; the fingerprint the operator read on the console, 32 bytes | done; not found; refused if no Held matches, if the token is Blocked, or if the fingerprint differs |
+| Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
+| Refuse serial | 5 | Serial | done, also if it was refused already; not found if the issuer never signed it |
+| Store Raft token | 6 | Node id; the ciphertext | done; not found; refused unless the node is an active core node |
 | List | 7 | What: tokens, nodes or intermediates; a cursor | Up to 100 rows and the next cursor |
 | Alerts | 8 | A cursor: the hash of the last entry read | The alerts after it, up to 100, and the next cursor |
 | Export keys | 9 | None | Both assertion public keys as JWKs, and which is active |
@@ -569,7 +569,13 @@ Decided, for operators:
   the list or was removed, is refused `token_refused` before its command
   runs, and counts as a failed attempt against its source. A disk that
   fails answers `retry`.
-- Commands 1 to 6 answer `bad_request` until their issuer side is served.
+- Make token answers `bad_request` until its issuer side is served.
+- A revocation or refusal that already holds answers `done` and writes
+  nothing, so the operator tool can repeat a step it is unsure of. A token
+  that was used or blocked is not open, so revoking it is refused.
+- Store Raft token seals to the node's current incarnation, the one its
+  Raft certificate carries, so a ciphertext stored before a rejoin is
+  never relayed to the new incarnation.
 - The handshake does not read the operator list. It lets any lone
   self-signed P-256 certificate through to the request, and the request
   refuses one that is not a listed operator's, counting it against its

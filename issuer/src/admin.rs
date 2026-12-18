@@ -1,10 +1,10 @@
 //! Admin on the issuer's side (issuer.md, "Admin"): an operator's command,
 //! on a connection whose client certificate is on the operator list.
 //!
-//! This part serves the two commands that keep the list itself: a new
-//! signed list (Operators) and one name taken off it (Remove operator).
-//! The token, approval and revocation commands answer `bad_request`
-//! until they are served.
+//! It serves the commands that keep the list itself (Operators, Remove
+//! operator) and the ones that act on the registry alone: Revoke token,
+//! Approve, Revoke node, Refuse serial and Store Raft token. Make token
+//! answers `bad_request` until it is served.
 
 use ninelives_join::der;
 use ninelives_join::wire::admin::{Answer, Command, Outcome};
@@ -70,44 +70,18 @@ pub fn admin<D: Disk>(
     let Some((operator, expired)) = operator(registry, client, now) else {
         return refused(Why::Operator);
     };
-    let outcome = match command {
+    let outcome = if expired && !matches!(command, Command::Operators { .. }) {
         // A list that has run out still lets its operators send the next
         // one, and nothing else.
-        _ if expired && !matches!(command, Command::Operators { .. }) => Outcome::Refused,
-        Command::Operators { list } => {
-            let entry = Entry::Operators {
-                change: OperatorChange::List(list.clone()),
-                operator: operator.clone(),
-                time: now,
-            };
-            match commit(registry, &entry)? {
-                Some(outcome) => outcome,
-                None => return refused(Why::Disk),
-            }
+        Some(Outcome::Refused)
+    } else {
+        match run(registry, &operator, command, now)? {
+            Run::Answer(outcome) => outcome,
+            Run::NotServed => return refused(Why::NotServed),
         }
-        Command::RemoveOperator { name } => {
-            let listed = registry
-                .state()
-                .operators()
-                .and_then(|o| o.list.by_name(name).map(|_| !o.removed.contains(name)))
-                .unwrap_or(false);
-            if *name == operator {
-                Outcome::Refused
-            } else if !listed {
-                Outcome::NotFound
-            } else {
-                let entry = Entry::Operators {
-                    change: OperatorChange::Removed(name.clone()),
-                    operator: operator.clone(),
-                    time: now,
-                };
-                match commit(registry, &entry)? {
-                    Some(outcome) => outcome,
-                    None => return refused(Why::Disk),
-                }
-            }
-        }
-        _ => return refused(Why::NotServed),
+    };
+    let Some(outcome) = outcome else {
+        return refused(Why::Disk);
     };
     Ok((
         Message::AdminAnswer(Answer::bare(outcome)),
@@ -117,6 +91,106 @@ pub fn admin<D: Disk>(
             outcome,
         },
     ))
+}
+
+enum Run {
+    /// The outcome, or `None` when the disk failed.
+    Answer(Option<Outcome>),
+    /// A command this issuer does not serve yet.
+    NotServed,
+}
+
+/// Runs `command` for `operator`. Each command checks what it can before it
+/// writes, so a missing token, node or serial answers `not found` and a
+/// repeat of a revocation answers `done` with nothing written; anything
+/// else the registry refuses answers `refused`.
+fn run<D: Disk>(
+    registry: &mut Registry<D>,
+    operator: &str,
+    command: &Command,
+    now: u64,
+) -> Result<Run, Stop> {
+    let state = registry.state();
+    let entry = match command {
+        Command::Operators { list } => Entry::Operators {
+            change: OperatorChange::List(list.clone()),
+            operator: operator.to_owned(),
+            time: now,
+        },
+        Command::RemoveOperator { name } => {
+            let listed = state
+                .operators()
+                .and_then(|o| o.list.by_name(name).map(|_| !o.removed.contains(name)))
+                .unwrap_or(false);
+            if name == operator {
+                return Ok(Run::Answer(Some(Outcome::Refused)));
+            }
+            if !listed {
+                return Ok(Run::Answer(Some(Outcome::NotFound)));
+            }
+            Entry::Operators {
+                change: OperatorChange::Removed(name.clone()),
+                operator: operator.to_owned(),
+                time: now,
+            }
+        }
+        Command::RevokeToken { token } => match state.token(token) {
+            None => return Ok(Run::Answer(Some(Outcome::NotFound))),
+            Some(t) if t.revoked => return Ok(Run::Answer(Some(Outcome::Done))),
+            Some(_) => Entry::TokenRevoked {
+                token: *token,
+                operator: operator.to_owned(),
+                time: now,
+            },
+        },
+        Command::Approve { token, fingerprint } => {
+            if state.token(token).is_none() {
+                return Ok(Run::Answer(Some(Outcome::NotFound)));
+            }
+            Entry::Approved {
+                token: *token,
+                fingerprint: *fingerprint,
+                operator: operator.to_owned(),
+                time: now,
+            }
+        }
+        Command::RevokeNode { node } => match state.node(node) {
+            None => return Ok(Run::Answer(Some(Outcome::NotFound))),
+            Some(n) if n.revoked => return Ok(Run::Answer(Some(Outcome::Done))),
+            Some(_) => Entry::NodeRevoked {
+                node: node.clone(),
+                operator: operator.to_owned(),
+                time: now,
+            },
+        },
+        Command::RefuseSerial { serial } => {
+            if state.serial(serial).is_none() {
+                return Ok(Run::Answer(Some(Outcome::NotFound)));
+            }
+            if state.refused(serial) {
+                return Ok(Run::Answer(Some(Outcome::Done)));
+            }
+            Entry::SerialRefused {
+                serial: *serial,
+                operator: operator.to_owned(),
+                time: now,
+            }
+        }
+        Command::StoreRaftToken { node, ciphertext } => match state.node(node) {
+            None => return Ok(Run::Answer(Some(Outcome::NotFound))),
+            // Sealed to the node's current incarnation: the registry
+            // refuses it unless that is an active core node's.
+            Some(n) => Entry::RaftToken {
+                node: node.clone(),
+                incarnation: n.incarnation,
+                ciphertext: ciphertext.clone(),
+                operator: operator.to_owned(),
+                time: now,
+            },
+        },
+        Command::MakeToken { .. } => return Ok(Run::NotServed),
+    };
+    Ok(Run::Answer(commit(registry, &entry)?))
 }
 
 /// The operator `client` names, and whether the list has run out.

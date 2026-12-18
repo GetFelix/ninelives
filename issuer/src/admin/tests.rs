@@ -11,7 +11,8 @@ use ninelives_join::state::Role;
 use super::*;
 use crate::cert::tests::TestCa;
 use crate::operators::tests::Root;
-use crate::testutil::{DAY, NOW};
+use crate::state::held_fingerprint;
+use crate::testutil::{DAY, NOW, held, id, joined, token_made};
 
 /// The registry's file in memory; appends fail while `fail` is set, and
 /// cutting back fails too while `poison` is.
@@ -125,6 +126,14 @@ impl Lab {
         (message.encode().unwrap().to_vec(), note)
     }
 
+    fn commit(&mut self, entry: &Entry) {
+        self.registry.commit(entry).unwrap();
+    }
+
+    fn entries(&self) -> usize {
+        self.disk.bytes.borrow().len()
+    }
+
     fn sequence(&self) -> u64 {
         self.registry
             .state()
@@ -154,6 +163,14 @@ fn answered(outcome: Outcome) -> Vec<u8> {
 
 fn refused(refusal: Refusal) -> Vec<u8> {
     Message::Refused(refusal).encode().unwrap().to_vec()
+}
+
+/// The fingerprint an operator reads on the console for a Held.
+fn fingerprint_of(entry: &Entry) -> crate::entry::Hash {
+    match entry {
+        Entry::Held { keys, .. } => held_fingerprint(keys),
+        other => panic!("not a Held: {other:?}"),
+    }
 }
 
 fn remove(name: &str) -> Command {
@@ -278,6 +295,137 @@ fn an_expired_list_takes_only_the_next_list() {
     assert_eq!(
         lab.send("ana", &remove("bo"), late).0,
         answered(Outcome::Done)
+    );
+}
+
+#[test]
+fn revoke_token_closes_an_open_token_once() {
+    let mut lab = Lab::new();
+    lab.commit(&token_made(1, Role::Worker, "node-1"));
+    let revoke = Command::RevokeToken { token: id(1) };
+    assert_eq!(lab.send("ana", &revoke, NOW).0, answered(Outcome::Done));
+    assert!(lab.registry.state().token(&id(1)).unwrap().revoked);
+    // Again: done, and nothing more written.
+    let before = lab.entries();
+    assert_eq!(lab.send("ana", &revoke, NOW).0, answered(Outcome::Done));
+    assert_eq!(lab.entries(), before);
+    let other = Command::RevokeToken { token: id(2) };
+    assert_eq!(lab.send("ana", &other, NOW).0, answered(Outcome::NotFound));
+    // A token used for its join is not open to revoke.
+    lab.commit(&token_made(3, Role::Worker, "node-3"));
+    lab.commit(&joined(3, Role::Worker, "node-3", 100, 100));
+    let used = Command::RevokeToken { token: id(3) };
+    assert_eq!(lab.send("ana", &used, NOW).0, answered(Outcome::Refused));
+}
+
+#[test]
+fn approve_needs_the_held_keys_fingerprint() {
+    let mut lab = Lab::new();
+    lab.commit(&token_made(1, Role::Core, "core-1"));
+    let approve = |fingerprint| Command::Approve {
+        token: id(1),
+        fingerprint,
+    };
+    // Nothing held yet.
+    assert_eq!(
+        lab.send("ana", &approve([0; 32]), NOW).0,
+        answered(Outcome::Refused)
+    );
+    let held_entry = held(1, Role::Core, 10);
+    lab.commit(&held_entry);
+    let right = fingerprint_of(&held_entry);
+    let mut wrong = right;
+    wrong[0] ^= 1;
+    assert_eq!(
+        lab.send("ana", &approve(wrong), NOW).0,
+        answered(Outcome::Refused)
+    );
+    let (message, note) = lab.send("bo", &approve(right), NOW);
+    assert_eq!(message, answered(Outcome::Done));
+    assert_eq!(
+        note,
+        Note::Answered {
+            command: 3,
+            operator: "bo".into(),
+            outcome: Outcome::Done,
+        }
+    );
+    assert_eq!(
+        lab.registry.state().token(&id(1)).unwrap().approved,
+        Some(right)
+    );
+    let unknown = Command::Approve {
+        token: id(9),
+        fingerprint: right,
+    };
+    assert_eq!(
+        lab.send("ana", &unknown, NOW).0,
+        answered(Outcome::NotFound)
+    );
+}
+
+#[test]
+fn revoke_node_and_refuse_serial_hold_and_repeat_as_done() {
+    let mut lab = Lab::new();
+    lab.commit(&token_made(1, Role::Worker, "node-1"));
+    lab.commit(&joined(1, Role::Worker, "node-1", 100, 100));
+    let serial = Command::RefuseSerial { serial: id(100) };
+    assert_eq!(lab.send("ana", &serial, NOW).0, answered(Outcome::Done));
+    assert!(lab.registry.state().refused(&id(100)));
+    let before = lab.entries();
+    assert_eq!(lab.send("ana", &serial, NOW).0, answered(Outcome::Done));
+    assert_eq!(lab.entries(), before);
+    let unknown = Command::RefuseSerial { serial: id(999) };
+    assert_eq!(
+        lab.send("ana", &unknown, NOW).0,
+        answered(Outcome::NotFound)
+    );
+    let node = Command::RevokeNode {
+        node: "node-1".into(),
+    };
+    assert_eq!(lab.send("ana", &node, NOW).0, answered(Outcome::Done));
+    assert!(lab.registry.state().node("node-1").unwrap().revoked);
+    let before = lab.entries();
+    assert_eq!(lab.send("ana", &node, NOW).0, answered(Outcome::Done));
+    assert_eq!(lab.entries(), before);
+    let none = Command::RevokeNode {
+        node: "node-2".into(),
+    };
+    assert_eq!(lab.send("ana", &none, NOW).0, answered(Outcome::NotFound));
+}
+
+#[test]
+fn a_raft_token_is_stored_for_an_active_core_node_only() {
+    let mut lab = Lab::new();
+    lab.commit(&token_made(1, Role::Core, "core-1"));
+    let held_entry = held(1, Role::Core, 10);
+    lab.commit(&held_entry);
+    lab.commit(&Entry::Approved {
+        token: id(1),
+        fingerprint: fingerprint_of(&held_entry),
+        operator: "ana".into(),
+        time: NOW,
+    });
+    lab.commit(&joined(1, Role::Core, "core-1", 100, 10));
+    lab.commit(&token_made(2, Role::Worker, "node-2"));
+    lab.commit(&joined(2, Role::Worker, "node-2", 200, 200));
+    let store = |node: &str| Command::StoreRaftToken {
+        node: node.into(),
+        ciphertext: vec![7; 48],
+    };
+    assert_eq!(
+        lab.send("ana", &store("core-1"), NOW).0,
+        answered(Outcome::Done)
+    );
+    let core = lab.registry.state().node("core-1").unwrap();
+    assert_eq!(core.raft_token.as_deref(), Some(&[7u8; 48][..]));
+    assert_eq!(
+        lab.send("ana", &store("node-2"), NOW).0,
+        answered(Outcome::Refused)
+    );
+    assert_eq!(
+        lab.send("ana", &store("core-9"), NOW).0,
+        answered(Outcome::NotFound)
     );
 }
 

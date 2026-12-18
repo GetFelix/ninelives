@@ -292,7 +292,8 @@ class Variants(unittest.TestCase):
         self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret",
-                                 "probe-daemon", "probe-dump", "probe-nosys", "probe-trace"])
+                                 "probe-daemon", "probe-dump", "probe-nosys", "probe-trace",
+                                 "probe-fill"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
         groups = {g["gid"] for g in users["group"]}
@@ -418,6 +419,15 @@ class Variants(unittest.TestCase):
         # Its /proc/self/mem write is refused by Landlock as well as the kernel.
         self.assertNotIn("write", probe["landlock"])
         self.assertIn("/proc", probe["landlock"]["read"])
+
+    def test_probe_fill_fills_its_own_quota_and_writes_nowhere_else(self):
+        config = ic.tomllib.loads(ic.variant_init_config("test").decode())
+        probe = {s["name"]: s for s in config["service"]}["probe-fill"]
+        self.assertEqual(probe["exec"][2:], ["fill", "8"])
+        # The MiB it is told is its own quota, so it knows where EDQUOT must come.
+        self.assertEqual(probe["quota"], "8M")
+        self.assertEqual(probe["kind"], "once")
+        self.assertEqual(probe["landlock"]["write"], [f"/var/lib/ninelives/{probe['state_dir']}"])
 
     def test_the_test_config_may_hold_only_services(self):
         with tempfile.TemporaryDirectory() as d:

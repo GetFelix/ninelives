@@ -166,7 +166,7 @@ def plants(n: int, pki: pathlib.Path, tokens: pathlib.Path, peer_token: str) -> 
             "FELIX_RAFT_NODE_ID": str(n),
             "FELIX_RAFT_BIND_ADDR": f"{addr(n)}:{RAFT_PORT}",
             "FELIX_RAFT_PEER_TOKEN": peer_token,
-        }).encode())],
+        }).encode()), ("ca.pem", read(pki / "ca.pem"))],
         BROKER: [
             ("env", env_file({
                 "FELIX_NODE_ID": f"broker-{n}",

@@ -12,7 +12,8 @@
 //! that tries to leave its own `run/` and move its launcher into it
 //! (init.md, "cgroups"), and one that tries what every service's filter
 //! refuses on its launcher, its uid and its state directory (I22, quota
-//! escape). A production init has no `probe` and answers it
+//! escape), and one that starts a program with values its test host
+//! planted (#265). A production init has no `probe` and answers it
 //! with the usage line, as it does any other unknown command; the image
 //! check holds each variant to that.
 //!
@@ -30,6 +31,7 @@ mod limits;
 mod links;
 mod net;
 mod nosys;
+mod planted;
 mod process;
 mod secret;
 mod trace;
@@ -97,6 +99,11 @@ pub(crate) enum Probe {
     /// such NIC it changes nothing and waits too. Exits 1 if rtnetlink
     /// refuses, so the init restarts it with backoff.
     Net,
+    /// Start a program with the environment values a test host planted in
+    /// a file before the boot, the names the arguments list and nothing
+    /// else ([`planted`]); with no file, wait like a long-running service.
+    /// Exits 1 if the file is wrong or the `execve` fails.
+    Planted(planted::Planted),
     /// Check I11 from inside a service: its environment is exactly these
     /// names and values, its config's `env`, and it holds no fd but
     /// `/dev/null` on fd 0 and one pipe on fds 1 and 2. Exits 0 when all
@@ -284,7 +291,7 @@ pub(crate) const ZOMBIE_MS: u64 = 100;
 
 pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init probe fs | \
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
-     init probe sysctl | init probe net | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
+     init probe sysctl | init probe net | init probe planted <file> <NAME,...> <program> [arg ...] | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
      init probe dump | init probe nosys | init probe trace | init probe fill <1-1024> | init probe flood <1-1024>";
 
@@ -344,6 +351,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
                 .map(Probe::Flood)
         }
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
+        [what, rest @ ..] if what == "planted" => planted::parse(rest).map(Probe::Planted),
         [what, other] if what == "escalate" => other
             .to_str()
             .filter(|n| crate::config::valid_name(n))
@@ -561,6 +569,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Orphans(count) => orphans::run(count),
         Probe::Sysctl => sysctl::run(),
         Probe::Net => net::run(),
+        Probe::Planted(p) => planted::run(&p),
         Probe::Env(expected) => env::run(&expected),
         Probe::Cgroup(other) => cgroup::run(&other),
         Probe::Limits => limits::run(),

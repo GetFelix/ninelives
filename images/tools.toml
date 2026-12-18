@@ -184,3 +184,15 @@ version = "0.6.17.1"
 commit = "afc376f2a935994793343cfeb05953583cc30191"
 url = "https://codeload.github.com/a13xp0p0v/kernel-hardening-checker/tar.gz/afc376f2a935994793343cfeb05953583cc30191"
 sha256 = "3e5f3ea80c6e82afd5550211d240daabf0676e900ca651b3a207c6946e04521d"
+
+# The multi-machine smoke test (scripts/smoke_cluster.py, #265): what it runs
+# besides the image. felixd's counter workload is built from the source of
+# the felixd release the image ships (images/components.toml), at the
+# commit its tag names, the way felixd's own deploy/felixd.Dockerfile builds
+# it; a test keeps felixd_tag equal to the component's version. The producer
+# is Felix's CLI image of the Felix release the image ships.
+[smoke]
+felixd_tag = "v0.1.0"
+felixd_commit = "a376215e1fc76d4c3ffa04ca17f3a91f65878109"
+wasm_tools = "1.262.0"
+felixctl = "ghcr.io/getfelix/felixctl:0.8.0-preview.1@sha256:b210e68991875e3976ee7a245ea0e8c456df6a8847d23c1b8e46c683e5ee6d04"

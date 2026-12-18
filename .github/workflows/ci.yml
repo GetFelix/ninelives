@@ -1090,6 +1090,71 @@ jobs:
           path: ${{ runner.temp }}/faults/out/
           if-no-files-found: warn
 
+  # Three test-image machines on one network, each running a Felix control
+  # plane, a broker and a felixd agent (#265): felixd's counter workload must
+  # carry on, with no gap, duplicate or divergence in its output, when the
+  # machine that holds its lease is killed. It is the one test of the felixd
+  # and Felix releases the image ships, run together (#116).
+  smoke:
+    permissions:
+      contents: read
+    needs: [kernel-changes, image-test]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    # Building the workload, three boots under KVM and the failover.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-test-qemu-x86_64
+          path: ${{ runner.temp }}/smoke/image
+      - name: Felix and felixd, fetched and verified as the image build does
+        run: python3 -I scripts/fetch_image.py --out "$RUNNER_TEMP/smoke/store" --components
+      - name: felixd's counter workload, from the felixd source images/tools.toml pins
+        # As felixd's deploy/felixd.Dockerfile builds it; the toolchain is the
+        # one that commit's rust-toolchain.toml names.
+        run: |
+          read -r commit wasm_tools < <(python3 -I -c 'import tomllib; s = tomllib.load(open("images/tools.toml", "rb"))["smoke"]; print(s["felixd_commit"], s["wasm_tools"])')
+          src=$RUNNER_TEMP/smoke/felixd
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/GetFelix/felixd "$commit"
+          git -C "$src" checkout -q --detach FETCH_HEAD
+          cd "$src"
+          rustup toolchain install
+          cargo install wasm-tools --locked --version "$wasm_tools" --root "$RUNNER_TEMP/smoke/wasm-tools"
+          cd workloads
+          cargo build --release --locked --target wasm32-unknown-unknown --package counter
+          "$RUNNER_TEMP/smoke/wasm-tools/bin/wasm-tools" component new \
+            target/wasm32-unknown-unknown/release/counter.wasm -o "$RUNNER_TEMP/smoke/counter.wasm"
+      - name: Kill the lease holder's machine
+        run: |
+          set -o pipefail
+          if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
+          sudo python3 -I scripts/smoke_cluster.py run \
+            --image "$(ls "$RUNNER_TEMP"/smoke/image/*-test-x86_64.raw)" \
+            --components "$RUNNER_TEMP/smoke/store/components" --counter "$RUNNER_TEMP/smoke/counter.wasm" \
+            --work "$RUNNER_TEMP/smoke/work" --out "$RUNNER_TEMP/smoke/out" 2>&1 | tee "$RUNNER_TEMP/smoke/smoke.txt"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Smoke test: three machines, the lease holder killed'
+            echo '```'
+            grep -h -E '^\[|^smoke-result|^wl\.' "$RUNNER_TEMP/smoke/smoke.txt" || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo rm -rf "$RUNNER_TEMP/smoke/work"
+          cp "$RUNNER_TEMP/smoke/smoke.txt" "$RUNNER_TEMP/smoke/out/" 2>/dev/null || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: smoke-test-logs
+          path: ${{ runner.temp }}/smoke/out/
+          if-no-files-found: warn
+
   # The development image (image.md, "Variants"; #98): the production
   # image's build and init with images/development/'s console shell, held to
   # the same checks but for the one shell it is allowed. It is never
@@ -1914,7 +1979,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, fx, mission-control, join, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, image-development, boot-development, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64]
+    needs: [lint, python, init, fx, mission-control, join, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64]
     runs-on: ubuntu-latest
     steps:
       - run: |

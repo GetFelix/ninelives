@@ -144,6 +144,9 @@ REBOOT_WAIT = 40  # panic=10 reboots after 10 s; the rest is slack for TCG
 # The init's sync bound is 30 s (init/src/machine.rs); the rest is slack for TCG.
 POWERDOWN_WAIT = 90
 QMP_TIMEOUT = 10  # seconds for each QMP exchange
+# The MAC prefix of the NICs the test image's network service configures
+# (init/src/probe/net.rs, MAC_PREFIX).
+NIC_MAC_PREFIX = "52:54:00:4e:4c:"
 
 
 # What dm-verity prints with panic_on_corruption: the block, then this panic.
@@ -492,6 +495,9 @@ DUMP_BITS = [(8, "it was not dumpable, so its crash showed nothing"),
 # The network service's stand-in (images/test/init.toml): long-running, with
 # no NIC under its MAC prefix in a single-machine boot it changes nothing.
 NETWORK = "network"
+# The smoke test's Felix services (images/test/init.toml; #265): with
+# nothing planted they wait idle, as any long-running service.
+SMOKE_CP, SMOKE_BROKER, SMOKE_FELIXD = "smoke-controlplane", "smoke-broker", "smoke-felixd"
 # How many orphans probe-orphans leaves PID 1 (images/test/init.toml).
 ORPHAN_COUNT = 1000
 # The probes that check and exit, and a bit of their exit code for each part
@@ -636,7 +642,8 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             LINKS: (1912, 1912), SECRET: (1913, 1913),
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
             TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919),
-            NETWORK: (1930, 1930)}
+            NETWORK: (1930, 1930), SMOKE_CP: (1931, 1931), SMOKE_BROKER: (1932, 1932),
+            SMOKE_FELIXD: (1933, 1933)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).
@@ -1045,7 +1052,8 @@ def pick_accel(requested: str, kvm_ok: bool) -> str:
 def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path, vars_: pathlib.Path,
                  log: pathlib.Path, snapshot: bool, arch: str = "x86_64", qmp: pathlib.Path | None = None,
                  display: bool = False, serial: pathlib.Path | None = None, stdio: bool = False,
-                 fault_switch: pathlib.Path | None = None) -> list[str]:
+                 fault_switch: pathlib.Path | None = None, nic: tuple[str, int] | None = None,
+                 memory_mib: int = 1024) -> list[str]:
     machine, cpu_kvm, cpu_tcg = MACHINES[arch]
     # QMP only for the power-down and splash cases, on a socket in the run's own directory.
     control = ["-qmp", f"unix:{qmp},server=on,wait=off"] if qmp else []
@@ -1065,12 +1073,17 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
     # the test init looks for at boot, and whose first sector names the fault.
     switch = (["-drive", f"file={fault_switch},if=none,id=fault0,format=raw,readonly=on",
                "-device", f"virtio-blk-pci,drive=fault0,serial={SWITCH_SERIAL}"] if fault_switch else [])
+    # A NIC on a host tap (smoke_cluster.py, #265): its MAC ends in the
+    # machine's host byte, which the test image's network service turns into
+    # its address on the test network (init/src/probe/net.rs).
+    net = (["-netdev", f"tap,id=net0,ifname={nic[0]},script=no,downscript=no",
+            "-device", f"virtio-net-pci,netdev=net0,mac={NIC_MAC_PREFIX}{nic[1]:02x}"] if nic else [])
     console = (["-chardev", f"socket,id=ser0,path={serial},server=on,wait=off,logfile={log}", "-serial", "chardev:ser0"]
                if serial else ["-chardev", f"stdio,id=ser0,signal=off,logfile={log}", "-serial", "chardev:ser0"]
                if stdio else ["-serial", f"file:{log}"])
     return [
         qemu, "-machine", f"{machine},accel={accel}", "-cpu", cpu_kvm if accel == "kvm" else cpu_tcg,
-        "-smp", "2", "-m", "1024", "-nodefaults", "-display", "none", "-monitor", "none",
+        "-smp", "2", "-m", str(memory_mib), "-nodefaults", "-display", "none", "-monitor", "none",
         # A reboot ends the run: a panic's reboot is the signal, and a loop is not wanted.
         "-no-reboot",
         *console,
@@ -1084,6 +1097,7 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
         # default backend is qemu's own getrandom.
         "-device", "virtio-rng-pci",
         *switch,
+        *net,
         *video,
         *control,
     ]

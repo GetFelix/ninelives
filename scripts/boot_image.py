@@ -183,6 +183,7 @@ SPLICED = re.compile(r"(\[\s*\d+\.\d+\] )?(?:"
 # lands inside it ends a line, and probe-trace's refused attaches can land
 # two or three to a record.
 MAX_SPLICES = 3
+RECORD_START = "ninelives-init {"
 
 
 def unsplice(raw: list[str]) -> list[str]:
@@ -194,15 +195,17 @@ def unsplice(raw: list[str]) -> list[str]:
     line is joined to the next ones, up to MAX_SPLICES of them, where
     cutting out a whole SPLICED message at the end of each leaves a record
     that parses, and the messages become lines of their own after the
-    record, in order. Only known messages are cut, so a record is never
-    rebuilt around text that was part of it; anything else stays as it was
-    and the record is lost, as before."""
+    record, in order. A message can land even inside the record's
+    "ninelives-init {" itself, so a line that starts with part of it is
+    tried too. Only known messages are cut, so a record is never rebuilt
+    around text that was part of it; anything else stays as it was and the
+    record is lost, as before."""
     out = []
     i = 0
     while i < len(raw):
         line = raw[i]
         joined = None
-        if line.startswith("ninelives-init {") and not parses(line):
+        if line[:1] == RECORD_START[0] and not parses(line):
             joined = rejoin(line, raw[i + 1:i + 1 + MAX_SPLICES])
         if joined is not None:
             record, messages = joined
@@ -215,16 +218,19 @@ def unsplice(raw: list[str]) -> list[str]:
 
 
 def rejoin(line: str, after: list[str]) -> tuple[str, list[str]] | None:
-    """`line`, a record cut short by a SPLICED message at its end, joined to
-    the lines in `after` until it parses: the record and the messages cut
-    out, or None if no such cuts make it parse."""
+    """`line`, a record (or the start of one) cut short by a SPLICED message
+    at its end, joined to the lines in `after` until it parses: the record
+    and the messages cut out, or None if no such cuts make it parse."""
     if not after:
         return None
-    for cut in range(len("ninelives-init {"), len(line)):
+    for cut in range(1, len(line)):
+        head = line[:cut]
+        if not (head.startswith(RECORD_START) or RECORD_START.startswith(head)):
+            continue
         if not SPLICED.fullmatch(line[cut:]):
             continue
-        joined = line[:cut] + after[0]
-        if parses(joined):
+        joined = head + after[0]
+        if joined.startswith(RECORD_START) and parses(joined):
             return joined, [line[cut:]]
         if (rest := rejoin(joined, after[1:])) is not None:
             return rest[0], [line[cut:], *rest[1]]

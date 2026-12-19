@@ -337,6 +337,102 @@ fn firewall_print_shows_the_ruleset_for_a_scope() {
     }
 }
 
+/// An issuer machine (issuer.md, "Where it runs"): the image fixes its
+/// role, and it runs provisioning and the issuer, and no join.
+const ISSUER: &str = r#"
+version = 1
+
+[machine]
+init_uid = 900
+init_gid = 900
+data_partition = "ninelives-data"
+data_fstype = "ext4"
+data_mount = "/var/lib/ninelives"
+data_wait_s = 60
+hostname = "issuer"
+watchdog_s = 60
+shutdown_budget_s = 0
+metadata = []
+role = "issuer"
+
+[[service]]
+name = "issuer-provision"
+roles = ["issuer"]
+phase = 2
+kind = "once"
+config_partition = "issuer/registry"
+exec = ["/usr/lib/ninelives/nl-issuer", "provision", "--data", "/var/lib/ninelives"]
+uid = 1010
+gid = 1010
+state_dir = "issuer"
+quota = "64M"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.write = ["/var/lib/ninelives/issuer"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+
+[[service]]
+name = "issuer-serve"
+roles = ["issuer"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-issuer", "serve", "--data", "/var/lib/ninelives"]
+uid = 1011
+gid = 1011
+listen = ["tcp/7443"]
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.write = ["/var/lib/ninelives/issuer"]
+stop_timeout_s = 10
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }
+"#;
+
+#[test]
+fn an_issuer_config_passes_and_opens_only_the_issuer_port() {
+    let dir = tempdir("an_issuer_config_passes_and_opens_only_the_issuer_port");
+    let path = write(&dir, "issuer.toml", ISSUER);
+    let out = Command::new(INIT).arg("check").arg(&path).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 2 services"));
+    let out = Command::new(INIT)
+        .args([
+            "firewall".as_ref(),
+            "print".as_ref(),
+            path.as_os_str(),
+            "issuer".as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text.matches("dport").count(), 1, "{text}");
+    assert!(text.contains("tcp dport 7443 accept"), "{text}");
+
+    // Without the fixed role the issuer's services name a role no join
+    // gives, and nothing would ever start them.
+    let unfixed = write(
+        &dir,
+        "unfixed.toml",
+        &ISSUER.replace("role = \"issuer\"\n", ""),
+    );
+    let out = Command::new(INIT)
+        .arg("check")
+        .arg(&unfixed)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("is never given by the join"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn firewall_refuses_an_invalid_config_and_bad_usage() {
     let dir = tempdir("firewall_refuses_an_invalid_config_and_bad_usage");

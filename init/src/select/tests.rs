@@ -27,6 +27,9 @@ fn anything_else_in_the_role_file_is_refused() {
     assert_eq!(parse_role(b"\n"), Err("unknown role"));
     assert_eq!(parse_role(b"edge"), Err("unknown role"));
     assert_eq!(parse_role(b"Core"), Err("unknown role"));
+    // The join never gives the issuer role; only the image can fix it.
+    assert_eq!(parse_role(b"issuer"), Err("unknown role"));
+    assert_eq!(parse_role(b"issuer\n"), Err("unknown role"));
     assert_eq!(parse_role(b"core\n\n"), Err("role file not printable"));
     assert_eq!(parse_role(b" core"), Err("role file not printable"));
     assert_eq!(parse_role(b"core\0"), Err("role file not printable"));
@@ -150,6 +153,52 @@ fn a_provisioning_service_runs_and_names_its_state_dir() {
     assert_eq!(provisions, [None, Some("issuer")]);
     let (specs, _) = services(valid(), RoleFile::Absent);
     assert!(specs.iter().all(|s| s.provisions.is_none()));
+}
+
+// ------------------------------------------------------------ a fixed role
+
+fn fixed_issuer() -> &'static Config {
+    Box::leak(Box::new(
+        config::load(config::tests::fixed_issuer().as_bytes()).expect("the issuer loads"),
+    ))
+}
+
+/// The image fixes the role: the file is never read, whatever it would say.
+#[test]
+fn a_fixed_role_is_the_configs_and_the_file_is_not_read() {
+    let read = || panic!("the role file was read");
+    assert_eq!(
+        role(Some(fixed_issuer()), read),
+        RoleFile::Fixed(Role::Issuer)
+    );
+    assert_eq!(
+        role(Some(valid()), || RoleFile::Read(Ok(Role::Core))),
+        RoleFile::Read(Ok(Role::Core))
+    );
+    assert_eq!(role(None, || RoleFile::Absent), RoleFile::Absent);
+}
+
+#[test]
+fn a_fixed_role_runs_its_services_from_the_start() {
+    let (specs, role) = services(fixed_issuer(), RoleFile::Fixed(Role::Issuer));
+    assert_eq!(names(&specs), ["time", "issuer-provision", "issuer-serve"]);
+    assert_eq!(role, phases::Role::Settled);
+    // The provisioning service still names the directory of its block.
+    let provisions: Vec<_> = specs.iter().map(|s| s.provisions).collect();
+    assert_eq!(provisions, [None, Some("issuer"), None]);
+    // A joined role's config, if one were ever paired with a fixed role,
+    // runs only what lists it: nothing here.
+    let (specs, role) = services(valid(), RoleFile::Fixed(Role::Issuer));
+    assert!(specs.is_empty());
+    assert_eq!(role, phases::Role::Settled);
+}
+
+#[test]
+fn a_fixed_role_machine_needs_no_join_env() {
+    assert_eq!(
+        parse_env(fixed_issuer(), Some(Role::Issuer), None),
+        Ok(JoinEnv::new())
+    );
 }
 
 // ------------------------------------------------------- without the data partition

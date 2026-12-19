@@ -113,17 +113,24 @@ pub(crate) enum Role {
     Core,
     Storage,
     Worker,
+    /// The issuer machine's (issuer.md, "Where it runs"): fixed by the
+    /// image's `machine.role`, never by the join, which does not assign it.
+    Issuer,
 }
 
+/// The roles the join assigns, which `$DATA/join/role` may name. A service
+/// that lists all of them runs on every joined machine whatever its role.
 pub(crate) const ALL_ROLES: [Role; 3] = [Role::Core, Role::Storage, Role::Worker];
 
 impl Role {
-    /// The role as `init.toml` and `$DATA/join/role` name it.
+    /// The role as `init.toml` names it. `$DATA/join/role` may name only
+    /// [`ALL_ROLES`] (`select::parse_role`).
     pub(crate) fn from_name(name: &str) -> Option<Role> {
         match name {
             "core" => Some(Role::Core),
             "storage" => Some(Role::Storage),
             "worker" => Some(Role::Worker),
+            "issuer" => Some(Role::Issuer),
             _ => None,
         }
     }
@@ -132,7 +139,12 @@ impl Role {
             Role::Core => "core",
             Role::Storage => "storage",
             Role::Worker => "worker",
+            Role::Issuer => "issuer",
         }
+    }
+    /// Whether the join assigns it.
+    pub(crate) fn joined(self) -> bool {
+        ALL_ROLES.contains(&self)
     }
 }
 
@@ -195,6 +207,10 @@ pub(crate) struct Machine {
     /// has none. Only the service with `metadata = true` reaches them
     /// (S18).
     pub(crate) metadata: Vec<IpAddr>,
+    /// `role`: the machine's role when the image fixes it, so PID 1 never
+    /// reads `$DATA/join/role` and runs no join. Only `issuer` (issuer.md,
+    /// "Where it runs"); `None` on a machine the join gives its role.
+    pub(crate) role: Option<Role>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -501,6 +517,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
             "watchdog_s",
             "shutdown_budget_s",
             "metadata",
+            "role",
         ],
         p,
     );
@@ -515,6 +532,17 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
     let watchdog_s = f.int("watchdog_s", true, p);
     let shutdown_budget_s = f.int("shutdown_budget_s", true, p);
     let metadata = parse_addresses(&f, "metadata", p);
+    let role = match f.string("role", false, p).as_deref() {
+        None => Some(None),
+        Some("issuer") => Some(Some(Role::Issuer)),
+        Some(other) => {
+            p.add(
+                "machine.role",
+                format!("`{other}` cannot be fixed: only `issuer`, which the join never gives"),
+            );
+            None
+        }
+    };
     Some(Machine {
         init_uid: init_uid?,
         init_gid: init_gid?,
@@ -526,6 +554,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
         watchdog_s: watchdog_s?,
         shutdown_budget_s: shutdown_budget_s?,
         metadata: metadata?,
+        role: role?,
     })
 }
 
@@ -919,7 +948,10 @@ fn check(c: &Config, p: &mut Problems) {
     }
     check_ids(c, p);
     check_projects(c, p);
-    check_join_and_roles(c, p);
+    match c.machine.role {
+        Some(role) => check_fixed_role(c, role, p),
+        None => check_join_and_roles(c, p),
+    }
     check_network(c, p);
 }
 
@@ -1530,9 +1562,59 @@ fn check_projects(c: &Config, p: &mut Problems) {
     }
 }
 
+/// A machine whose image fixes its role (`machine.role`, the issuer) has no
+/// join: every service runs on exactly that role, and nothing may wait on
+/// what the join writes. PID 1 never reads `$DATA/join/role` there, so the
+/// role is known before phase 0 and I24 holds without a join.
+fn check_fixed_role(c: &Config, role: Role, p: &mut Problems) {
+    for s in &c.services {
+        let at = format!("service {}", s.name);
+        if s.roles != [role] {
+            p.add(
+                &at,
+                format!(
+                    "`machine.role` is `{}`, so every service runs on exactly that role",
+                    role.name()
+                ),
+            );
+        }
+        if s.first_boot {
+            p.add(
+                &at,
+                "`first_boot` is refused: a fixed-role machine has no join",
+            );
+        }
+        if !s.join_env.is_empty() {
+            p.add(
+                &at,
+                "`join_env` is refused: a fixed-role machine has no join to write it",
+            );
+        }
+        if s.renews.is_some() {
+            p.add(
+                &at,
+                "`renews` is refused: a fixed-role machine has no join to write the certificate",
+            );
+        }
+    }
+}
+
 /// The role comes from `$DATA/join/role`, which the join writes, so a
 /// role-gated service must start in a later phase than the join (I24).
+/// Only the roles the join gives are allowed here.
 fn check_join_and_roles(c: &Config, p: &mut Problems) {
+    for s in &c.services {
+        if let Some(r) = s.roles.iter().find(|r| !r.joined()) {
+            p.add(
+                &format!("service {}", s.name),
+                format!(
+                    "`{}` is never given by the join; it needs `machine.role = \"{}\"`",
+                    r.name(),
+                    r.name()
+                ),
+            );
+        }
+    }
     let joins: Vec<&Service> = c.services.iter().filter(|s| s.first_boot).collect();
     if joins.len() > 1 {
         p.add("services", "more than one `first_boot` service");

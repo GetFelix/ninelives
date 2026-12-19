@@ -59,7 +59,8 @@ An issuer machine has a fifth role, `issuer`, that the join never assigns.
 The issuer machine is provisioned at the ceremony, not joined (see
 [Provisioning](#provisioning-an-issuer)). The init runs two services on it:
 chrony in phase 1 and `nl-issuer` in phase 3. There is no join, no Felix and
-no felixd.
+no felixd. The image fixes the role, `machine.role = "issuer"` in its init
+config, so PID 1 reads no role file ([init design](init.md#a-fixed-role)).
 
 On a development or test image, a `core-dev` machine also runs `nl-issuer`.
 It runs as its own service, at its own uid, started in phase 1 before the
@@ -853,7 +854,8 @@ offline, signs files and talks to no network.
 
 | Where | Change | Status |
 |---|---|---|
-| [init design](init.md) | An `issuer` role with chrony, `nl-issuer provision` (one-shot, after chrony) and `nl-issuer serve` (long-running, after provisioning exits 0), and no join; on development and test images, both started in phase 1 on `core-dev`, before the join | With the issuer's code |
+| [init design](init.md) | An `issuer` role with chrony, `nl-issuer provision` (one-shot, after chrony) and `nl-issuer serve` (long-running, after provisioning exits 0), and no join | Built: `machine.role = "issuer"` fixes the role in the image, so PID 1 reads no role file and runs no join ([A fixed role](init.md#a-fixed-role)). The services themselves come with the image row |
+| [init design](init.md) | On development and test images, provisioning and the issuer started in phase 1 on `core-dev`, before the join | Not built: decided with the development image |
 | [init design](init.md) | Boot step 4 opens `ninelives-config` for `nl-issuer provision` as it does for the join, when `$DATA/issuer/registry` is absent, with the same size and overlap checks; the launcher passes it as fd 3 and closes it once provisioning exits 0. I11 and I20 name this second exception | Built, as the service option `config_partition = "issuer/registry"` ([init design](init.md#the-config-partition-for-provisioning)); a config has it or a join, not both |
 | [init design](init.md) | After each exit 75 of `nl-issuer provision`, the worker thread reads `$DATA/issuer/block` as it reads `join/fingerprint` (at most 1 KiB) and shows it only in its exact form: the header line, base64url lines of 64 characters, and `fingerprint` with eight groups of four hex digits. Anything else is recorded as malformed and never shown | Built, read from the service's `state_dir` (`issuer/block`) and shown a record a line ([init design](init.md#the-provisioning-block-on-the-console)) |
 | This design, `nl-issuer provision` | Once the registry exists the init gives provisioning no fd 3, so it looks for the registry before it reads the partition, and an answer left on the partition by a power cut after the registry was made is not zeroed by a later run | Not built |

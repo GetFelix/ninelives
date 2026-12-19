@@ -29,13 +29,15 @@ pub(crate) fn services(config: &Config) -> impl Iterator<Item = (usize, &Service
 
 /// The scope the firewall is loaded for (firewall.md, "First boot"): the
 /// role read and checked from `$DATA/join/role`, or `first-boot` when there
-/// is none. Without a valid role no role-gated service starts and the join
-/// does not run again, and without the data partition only time and
-/// network do, so the first-boot ruleset, which covers every service, is
-/// the one that still covers whatever runs.
+/// is none, or the role the image's config fixes. Without a valid role no
+/// role-gated service starts and the join does not run again, and without
+/// the data partition only time and network do, so the first-boot ruleset,
+/// which covers every service, is the one that still covers whatever runs.
+/// On a fixed-role machine every service is for that role, so its ruleset
+/// is the same either way.
 pub(crate) fn scope(role: Option<RoleFile>) -> Scope {
     match role {
-        Some(RoleFile::Read(Ok(role))) => Scope::Role(role),
+        Some(RoleFile::Read(Ok(role)) | RoleFile::Fixed(role)) => Scope::Role(role),
         _ => Scope::FirstBoot,
     }
 }

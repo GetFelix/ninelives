@@ -33,7 +33,7 @@ use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
 use crate::record::{self, MachineState, Record};
 use crate::runtime;
-use crate::select::{JoinEnv, RoleFile};
+use crate::select::{self, JoinEnv, RoleFile};
 use crate::sys::{self, Forked};
 use crate::watchdog::{self, linux::Watchdog};
 
@@ -56,7 +56,8 @@ pub(crate) struct Booted {
     pub(crate) launchers: Vec<Option<Launcher>>,
     /// The config, once it is read and checked.
     pub(crate) config: Option<&'static Config>,
-    /// `$DATA/join/role`, read before phase 0, or `None` without `$DATA`.
+    /// `$DATA/join/role`, read before phase 0, or the config's fixed role;
+    /// `None` without `$DATA`.
     pub(crate) role: Option<RoleFile>,
     /// `$DATA/join/env`, read with the role on a boot after the join, or
     /// `None` on a first boot or without `$DATA`.
@@ -101,8 +102,12 @@ pub(crate) fn run() -> Booted {
     // never runs again (T71), so only root can have written the file; it
     // is still read beneath `$DATA` without links or mount crossings, the
     // partition is `nodev`, and what comes of it is a role or a fixed
-    // reason, never the file's bytes.
-    let role = ops.data.as_ref().map(data::linux::read_role);
+    // reason, never the file's bytes. A machine whose image fixes its role
+    // (the issuer) has no join and reads no file.
+    let role = ops
+        .data
+        .as_ref()
+        .map(|data| select::role(planned.config, || data::linux::read_role(data)));
     // The test image's fault switch (`fault`), as root, once the disks the
     // data partition's scan waited for are there: what this boot's loop is
     // to do besides its work.

@@ -146,6 +146,7 @@ hostname = "ninelives"
 watchdog_s = 60
 shutdown_budget_s = 0               # 0 = no platform limit; set per target
 metadata = []                       # cloud metadata addresses; firewall.md
+# role = "issuer"                   # only on an issuer image: a fixed role, no join
 
 [[mount]]                           # anything beyond the fixed early mounts
 target = "/tmp"
@@ -296,6 +297,13 @@ What each part is for:
   `first_boot = true`, which makes PID 1 skip it once `$DATA/join/role`
   exists. The join's exit 78 means a permanent failure: PID 1 marks it
   `failed` and does not restart it.
+- `machine.role` fixes the machine's role in the image instead of the
+  join, and only `issuer` may be fixed: the join never assigns it, and an
+  issuer is provisioned, not joined
+  ([issuer design](issuer.md#where-it-runs)). On such a machine PID 1 never reads
+  `$DATA/join/role`; the role is known before phase 0, the firewall is
+  loaded for it, and every service starts in its phase with no join to
+  wait for ([A fixed role](#a-fixed-role)).
 - `config_partition = "<file>"` gives the config partition to a service
   other than the join: an issuer's `nl-issuer provision`
   ([issuer design](issuer.md#provisioning-an-issuer)), which holds it on
@@ -1715,6 +1723,42 @@ already holds this machine's keys, so that gains it nothing. Every retry
 shows the line again, so an operator who opens the console late still
 finds it.
 
+#### A fixed role
+
+An issuer machine has no join to write `$DATA/join/role`, so its image
+says what it is: `machine.role = "issuer"`. With it:
+
+- PID 1 never opens `$DATA/join/role`. The role is the config's from the
+  first boot on, phase 0 loads the firewall for it (the launcher's scope
+  byte 5, `issuer`), and phases 1 up run every service that lists it.
+- `init check` requires every service to list exactly that role, and
+  refuses a `first_boot` service, `join_env` and `renews`, since each
+  waits on something only the join writes. The rule that a role-gated
+  service must start after the join does not apply: there is no join, and
+  the role is already known.
+- Without `machine.role`, a service that lists `issuer` is refused, and
+  `issuer` in `$DATA/join/role` is an unknown role: a join that wrote it
+  starts nothing role-gated (I24), so a joined machine can never take the
+  issuer's services.
+
+Decided: the fixed role is the image's, not the data partition's. The
+image is verified (S13) and the data partition is not, and an issuer's
+role is set when its image is chosen, at the ceremony; nothing on the
+machine should be able to turn a cluster machine into an issuer or the
+reverse. Decided: `issuer` is not one of the joined roles, so a service
+that lists core, storage and worker still runs on every joined machine
+and never on an issuer, and the two kinds of config cannot share a
+service by accident. Decided: only `issuer` can be fixed for now.
+issuer.md's development image runs the issuer beside the join on
+`core-dev`, which needs the join's role and the issuer's together; that is
+decided with the development image.
+
+Not built: an issuer's provisioning and serving services both act as
+`nl-issuer` on `$DATA/issuer/` (issuer.md, the files table), and
+`init check` gives every service but a renewal helper its own uid. The
+image that ships them settles that, either as one service or with a rule
+like `renews`.
+
 #### The config partition for provisioning
 
 An issuer is provisioned, not joined: `nl-issuer provision` reads the
@@ -1914,7 +1958,8 @@ fingerprint against its own reading refuses.
 - **I24.** No role-gated service starts before PID 1 has read a valid role
   from `$DATA/join/role`, and on first boot not before the join has exited
   0. A missing or invalid role starts no role-gated service and never
-  causes a reboot.
+  causes a reboot. On a machine whose image fixes its role
+  (`machine.role`), the role is the config's and the file is never read.
 - **I25.** Nothing that needs a capability is forked from PID 1 after its drop.
   Every launcher is forked in step 9, before the drop, and is never re-forked
   (a lost launcher is not replaced). PID 1's securebits, which include
@@ -2286,6 +2331,8 @@ lands at a random point of the shutdown.
 | A test service clears project inheritance on its state directory and tries to change its project id: both ioctls refused; a test-image service without those filter rules moves a file into project 0 and hits project 0's quota | qemu (test image). *Built so far:* `probe-limits` clears project inheritance on its state directory with `FS_IOC_SETFLAGS` and asks for project `u32::MAX` with `FS_IOC_FSSETXATTR` and with `file_setattr`: each must fail with `EKEYREJECTED`. The second half waits: the launcher now puts these rules in front of every service's program, so no test service runs without them | quota escape |
 | First-boot traces: the renewal helpers and Felix services start only after the join exits 0 and the role is read; with the role file missing, oversized, a FIFO or naming an unknown role, none starts, the machine is `degraded` and no reboot is issued; `init check` rejects a role-gated service in phase 1 or 2 | unit | I24 |
 | A first boot in qemu: `renew-felixd` is running after the join, and on the second boot it starts without the join | qemu | I24 |
+| A fixed role: with `machine.role = "issuer"` the role file is never read, phase 0's scope is `issuer`, every issuer service runs from the first boot and nothing waits on a join; `init check` refuses any other fixed role, a joined role's service, `first_boot`, `join_env` or `renews` beside it, and `issuer` without it; `issuer` in `$DATA/join/role` is an unknown role; `init firewall print` for `issuer` opens only the issuer's port. *Built:* unit tests (config, select, phase 0, launch) and `tests/check.rs` | unit | I24 |
+| An issuer image boots, provisions and serves with no join | qemu | I24 |
 | The join exits 75: `$DATA/join/fingerprint` is read and shown as an `approval` record with its `fingerprint`; a malformed file is recorded and not shown, no file records nothing, and the join's other exits and another service's 75 read nothing. *Built:* unit tests of the form check, the record, the machine and the loop; the file read is the one `join/role` uses | unit | join.md J16 |
 | After the join: `$DATA/join/env` has group init, and each credential file has its service's group and mode 0640; a second boot does not start the join | qemu | setgid directories, first boot only |
 | felixd connects with its client certificate. Gated on [felixd#275](https://github.com/GetFelix/felixd/issues/275); until then the test checks the files are in place | qemu | mTLS handoff |

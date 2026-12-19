@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crate::approval::Fingerprint;
 use crate::privilege::State;
+use crate::provisioning;
 
 /// Starts every line the init writes to the console.
 pub(crate) const PREFIX: &[u8] = b"ninelives-init ";
@@ -67,6 +68,9 @@ pub(crate) struct Record {
     pub(crate) files: Option<u64>,
     /// A core join's key fingerprint, for the operator who approves it.
     pub(crate) fingerprint: Option<Fingerprint>,
+    /// One line of an issuer's provisioning block, for the ceremony, and
+    /// its place in the block.
+    pub(crate) block: Option<provisioning::Line>,
     /// What the kernel reported after the privilege drop.
     pub(crate) privilege: Option<State>,
 }
@@ -89,6 +93,7 @@ impl Record {
             bytes: None,
             files: None,
             fingerprint: None,
+            block: None,
             privilege: None,
         }
     }
@@ -328,6 +333,12 @@ pub(crate) fn encode_json(out: &mut impl Out, header: &Header<'_>, record: &Reco
     if let Some(f) = &record.fingerprint {
         out.put(b",\"fingerprint\":");
         put_str(out, f.as_bytes());
+    }
+    if let Some(line) = &record.block {
+        out.put(b",\"line\":");
+        put_u64(out, u64::from(line.number()));
+        out.put(b",\"block\":");
+        put_str(out, line.as_bytes());
     }
     if let Some(p) = &record.privilege {
         put_privilege(out, p);

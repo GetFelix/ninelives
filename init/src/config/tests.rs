@@ -1499,3 +1499,152 @@ fn a_test_image_init_takes_exactly_the_sysctl_probe() {
         );
     }
 }
+
+// The config partition for provisioning.
+
+/// An issuer's services (issuer.md, "Where it runs"): VALID's machine,
+/// firewall and time, then `nl-issuer provision` with the config
+/// partition, and no join.
+pub(crate) fn issuer(provision: &str) -> String {
+    let join = VALID.find("[[service]]\nname = \"join\"").unwrap();
+    format!("{}{provision}", VALID.get(..join).unwrap())
+}
+
+pub(crate) const PROVISION: &str = r#"[[service]]
+name = "issuer-provision"
+roles = ["core", "storage", "worker"]
+phase = 2
+kind = "once"
+config_partition = "issuer/registry"
+exec = ["/usr/lib/ninelives/nl-issuer", "provision", "--data", "/var/lib/ninelives"]
+uid = 1010
+gid = 1010
+state_dir = "issuer"
+quota = "64M"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.write = ["/var/lib/ninelives/issuer"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+"#;
+
+/// `PROVISION` with one exact substring replaced.
+fn provision_with(from: &str, to: &str) -> String {
+    assert_eq!(PROVISION.matches(from).count(), 1, "`{from}` in PROVISION");
+    issuer(&PROVISION.replacen(from, to, 1))
+}
+
+#[test]
+fn a_provisioning_service_holds_the_config_partition_until_its_file() {
+    let c = load(issuer(PROVISION).as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let provision = c.services.last().unwrap();
+    assert_eq!(
+        provision.config_partition.as_deref(),
+        Some("issuer/registry")
+    );
+    assert!(provision.holds_config_partition());
+    assert!(
+        c.services
+            .iter()
+            .filter(|s| s.holds_config_partition())
+            .count()
+            == 1
+    );
+    assert_eq!(c.config_partition_gate(), Some("issuer/registry"));
+    // On a cluster machine, the join holds it until its role.
+    let c = load(VALID.as_bytes()).unwrap();
+    assert_eq!(c.config_partition_gate(), Some(ROLE_FILE));
+    let holders: Vec<&str> = c
+        .services
+        .iter()
+        .filter(|s| s.holds_config_partition())
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(holders, ["join"]);
+    // Without either, nothing opens it.
+    let c = load(issuer("").as_bytes()).unwrap();
+    assert_eq!(c.config_partition_gate(), None);
+}
+
+#[test]
+fn one_config_partition_service_and_never_beside_the_join() {
+    let second = PROVISION
+        .replace("issuer-provision", "issuer-provision-2")
+        .replace("1010", "1011")
+        .replace("issuer/registry", "issuer2/registry")
+        .replace("state_dir = \"issuer\"", "state_dir = \"issuer2\"")
+        .replace("ninelives/issuer\"", "ninelives/issuer2\"");
+    refused(
+        &issuer(&format!("{PROVISION}\n{second}")),
+        "more than one `config_partition` service",
+    );
+    refused(
+        &format!("{VALID}\n{PROVISION}"),
+        "a `config_partition` service and a `first_boot` service would share one partition",
+    );
+}
+
+#[test]
+fn the_config_partition_service_is_a_plain_once_service() {
+    refused(
+        &provision_with("kind = \"once\"", "kind = \"long-running\"")
+            .replace("run_timeout_s = 300\n", ""),
+        "`config_partition` is only for a `once` service",
+    );
+    refused(
+        &provision_with("phase = 2", "phase = 0"),
+        "`config_partition` is refused on phase 0",
+    );
+    refused(
+        &provision_with("kind = \"once\"", "kind = \"once\"\nfirst_boot = true"),
+        "`config_partition` is refused on the join",
+    );
+    for extra in [
+        "ambient = [\"CAP_NET_ADMIN\"]",
+        "join_env = [\"FELIX_BROKERS\"]",
+        "console = true",
+    ] {
+        refused(
+            &provision_with("kind = \"once\"", &format!("kind = \"once\"\n{extra}")),
+            "`config_partition` is refused with `ambient`, `join_env` or `console`",
+        );
+    }
+}
+
+#[test]
+fn the_config_partition_file_is_in_the_services_state_dir() {
+    refused(
+        &provision_with("state_dir = \"issuer\"\nquota = \"64M\"\n", ""),
+        "`config_partition` needs a `state_dir` for its file",
+    );
+    for file in [
+        "/var/lib/ninelives/issuer/registry",
+        "/issuer/registry",
+        "../issuer/registry",
+        "issuer/../join/role",
+        "issuer/./registry",
+        "issuer/../issuer/registry",
+        "issuer",
+        "issuer/",
+        "issuer//registry",
+        "issuer/registry/",
+        "issuerx/registry",
+        "time/registry",
+        "join/role",
+        "",
+    ] {
+        refused(
+            &provision_with(
+                "config_partition = \"issuer/registry\"",
+                &format!("config_partition = \"{file}\""),
+            ),
+            &format!("`config_partition` `{file}` is not a plain relative path under `issuer/`"),
+        );
+    }
+    // Deeper is fine.
+    let deeper = provision_with(
+        "config_partition = \"issuer/registry\"",
+        "config_partition = \"issuer/done/registry\"",
+    );
+    assert!(load(deeper.as_bytes()).is_ok());
+}

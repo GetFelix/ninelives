@@ -38,6 +38,7 @@ mod power;
 mod privilege;
 #[cfg(feature = "test-image")]
 mod probe;
+mod provisioning;
 mod record;
 mod request;
 mod runtime;

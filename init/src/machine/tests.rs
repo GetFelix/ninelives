@@ -500,6 +500,7 @@ mod with_services {
             join_env: false,
             reboot_on_loss: false,
             first_boot: false,
+            provisions: None,
         }
     }
 
@@ -553,6 +554,7 @@ mod with_services {
                 join_env: false,
                 reboot_on_loss: false,
                 first_boot: true,
+                provisions: None,
             },
             Spec {
                 name: "felix-controlplane",
@@ -564,6 +566,7 @@ mod with_services {
                 join_env,
                 reboot_on_loss: false,
                 first_boot: false,
+                provisions: None,
             },
         ];
         let phases = Phases::new(specs, 0).with_role(phases::Role::AfterJoin(0));
@@ -598,6 +601,7 @@ mod with_services {
                     join_env: false,
                     reboot_on_loss: false,
                     first_boot: true,
+                    provisions: None,
                 }],
                 0,
             )
@@ -627,6 +631,7 @@ mod with_services {
             Phases::new(
                 vec![Spec {
                     first_boot: true,
+                    provisions: None,
                     kind: Kind::Once,
                     ..spec(0, 5)
                 }],
@@ -664,6 +669,162 @@ mod with_services {
         );
     }
 
+    /// An issuer's provisioning service, `config_partition` with its
+    /// `state_dir` `issuer`, alone in phase 0.
+    fn provisioning() -> Machine {
+        let specs = vec![Spec {
+            name: "issuer-provision",
+            kind: Kind::Once,
+            run_timeout_s: Some(300),
+            provisions: Some("issuer"),
+            ..spec(0, 5)
+        }];
+        let (mut m, _) = Machine::with_services(BootOutcome::Up, Phases::new(specs, 0), T0);
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        m
+    }
+
+    fn reads_block(actions: &[Action]) -> bool {
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::ReadBlock { .. }))
+    }
+
+    #[test]
+    fn a_provisioning_service_that_exits_75_has_its_block_read() {
+        let mut m = provisioning();
+        let actions = join_exits(&mut m, 75);
+        let want = Action::ReadBlock {
+            service: "issuer-provision",
+            dir: "issuer",
+        };
+        let read = actions.iter().position(|a| *a == want).unwrap();
+        // After its exit's record, so the block follows the exit.
+        assert!(actions[..read].iter().any(|a| matches!(
+            a,
+            Action::Record(r) if r.service == Some("issuer-provision") && r.code == Some(75)
+        )));
+        // It is not the join: no fingerprint.
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, Action::ReadFingerprint(_)))
+        );
+    }
+
+    #[test]
+    fn only_the_provisioning_service_s_75_reads_a_block() {
+        // Its other exits.
+        for code in [0, 1, 78] {
+            let mut m = provisioning();
+            assert!(!reads_block(&join_exits(&mut m, code)), "{code}");
+        }
+        // The join's 75, and another `once` service's.
+        for first_boot in [true, false] {
+            let mut m = Machine::with_services(
+                BootOutcome::Up,
+                Phases::new(
+                    vec![Spec {
+                        first_boot,
+                        kind: Kind::Once,
+                        ..spec(0, 5)
+                    }],
+                    0,
+                ),
+                T0,
+            )
+            .0;
+            m.handle(T0, Event::Service(0, service::Event::Ready));
+            assert!(!reads_block(&join_exits(&mut m, 75)), "{first_boot}");
+        }
+    }
+
+    /// Like the join, the provisioning service lets go of the config
+    /// partition only once it is done after exit 0, and once.
+    #[test]
+    fn the_provisioning_service_done_releases_its_launcher_once() {
+        let mut m = provisioning();
+        let mut actions = join_exits(&mut m, 75);
+        actions.extend(m.handle(
+            secs(1),
+            Event::Service(0, service::Event::Emptied { random: 0 }),
+        ));
+        assert_eq!(releases(&actions), 0);
+        let mut actions = Vec::new();
+        for s in 2..120 {
+            actions.extend(m.handle(secs(s), Event::Tick));
+            if actions.contains(&Action::Service(0, service::Action::Start)) {
+                break;
+            }
+        }
+        assert!(actions.contains(&Action::Service(0, service::Action::Start)));
+        m.handle(secs(130), Event::Service(0, service::Event::Ready));
+        let exited = m.handle(
+            secs(131),
+            Event::Service(0, service::Event::Exited(Exit::Code(0))),
+        );
+        assert_eq!(releases(&exited), 0);
+        let emptied = m.handle(
+            secs(131),
+            Event::Service(0, service::Event::Emptied { random: 0 }),
+        );
+        assert_eq!(releases(&emptied), 1);
+        assert!(emptied.contains(&Action::Service(0, service::Action::Release)));
+        let mut rest = m.handle(secs(132), Event::Tick);
+        rest.extend(m.handle(secs(133), Event::Request(StopKind::PowerOff)));
+        assert_eq!(releases(&rest), 0);
+    }
+
+    /// Each line the worker sends is one record, in the order sent; a
+    /// block that cannot be shown is one record with the reason.
+    #[test]
+    fn the_block_is_recorded_line_by_line_for_the_console() {
+        let mut m = provisioning();
+        let text = format!(
+            "nl-issuer provisioning block v1\n{}\nAAAA\nfingerprint 0a1b-2c3d-4e5f-6789-abcd-ef01-2345-6789\n",
+            "A".repeat(64)
+        );
+        let block = crate::provisioning::parse(text.as_bytes()).unwrap();
+        let mut shown = Vec::new();
+        for line in block.lines() {
+            shown.extend(m.handle(
+                secs(1),
+                Event::Block {
+                    service: "issuer-provision",
+                    read: Ok(*line),
+                },
+            ));
+        }
+        let want: Vec<Record> = block
+            .lines()
+            .iter()
+            .map(|line| Record {
+                service: Some("issuer-provision"),
+                step: Some("provisioning"),
+                block: Some(*line),
+                ..Record::new(MachineState::Up)
+            })
+            .collect();
+        assert_eq!(records(&shown), want);
+        let bad = m.handle(
+            secs(1),
+            Event::Block {
+                service: "issuer-provision",
+                read: Err("block malformed"),
+            },
+        );
+        assert_eq!(
+            records(&bad),
+            [Record {
+                service: Some("issuer-provision"),
+                step: Some("provisioning"),
+                result: Some("block malformed"),
+                ..Record::new(MachineState::Up)
+            }]
+        );
+        assert_eq!(m.state(), MachineState::Up);
+    }
+
     fn releases(actions: &[Action]) -> usize {
         actions
             .iter()
@@ -685,6 +846,7 @@ mod with_services {
             join_env: false,
             reboot_on_loss: false,
             first_boot: true,
+            provisions: None,
         }];
         let phases = Phases::new(specs, 0).with_role(phases::Role::AfterJoin(0));
         let (mut m, _) = Machine::with_services(BootOutcome::Up, phases, T0);

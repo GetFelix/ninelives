@@ -302,6 +302,8 @@ pub(crate) fn dir_step(dir: &Dir, stage: Stage) -> &'static str {
     String::leak(format!("data {what} /{}", dir.path))
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod beneath;
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
 

@@ -134,6 +134,24 @@ fn a_spec_carries_what_the_config_gives() {
     assert!(!join.role_gated());
 }
 
+/// An issuer's provisioning service runs on every boot, like any service
+/// without a role, and its spec carries the `state_dir` its block is read
+/// from; no other spec does.
+#[test]
+fn a_provisioning_service_runs_and_names_its_state_dir() {
+    let text = config::tests::issuer(config::tests::PROVISION);
+    let config: &'static Config = Box::leak(Box::new(
+        config::load(text.as_bytes()).expect("the issuer's config loads"),
+    ));
+    let (specs, role) = services(config, RoleFile::Absent);
+    assert_eq!(names(&specs), ["time", "issuer-provision"]);
+    assert_eq!(role, phases::Role::Settled);
+    let provisions: Vec<_> = specs.iter().map(|s| s.provisions).collect();
+    assert_eq!(provisions, [None, Some("issuer")]);
+    let (specs, _) = services(valid(), RoleFile::Absent);
+    assert!(specs.iter().all(|s| s.provisions.is_none()));
+}
+
 // ------------------------------------------------------- without the data partition
 
 #[test]

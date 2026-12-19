@@ -56,6 +56,10 @@ pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
 /// (init.md and join.md), so no service may take one as its `state_dir`.
 const RESERVED_STATE_DIRS: [&str; 4] = ["init", "join", "credentials", "trust"];
 
+/// The join's role file, beneath `$DATA` (I24): its absence is a first
+/// boot, which also opens the config partition for the join.
+pub(crate) const ROLE_FILE: &str = "join/role";
+
 /// Names the cgroup tree and the init use for themselves (init.md,
 /// "cgroups"), and the kernel log's file beside the services' output.
 const RESERVED_NAMES: [&str; 6] = ["init", "system", "felix", "launcher", "run", "kernel"];
@@ -240,6 +244,11 @@ pub(crate) struct Service {
     pub(crate) cgroup: Cgroup,
     pub(crate) quota: Option<u64>,
     pub(crate) first_boot: bool,
+    /// `config_partition = "<file>"`: the service, not the join, that gets
+    /// the config partition on fd 3 while `$DATA/<file>` is absent
+    /// (init.md, "The config partition for provisioning"). The file is
+    /// in its own `state_dir`.
+    pub(crate) config_partition: Option<String>,
     pub(crate) renews: Option<String>,
     /// Where the service may open connections to (S18).
     pub(crate) connect: Vec<Port>,
@@ -260,6 +269,29 @@ impl Service {
     /// only the join provides.
     pub(crate) fn role_gated(&self) -> bool {
         ALL_ROLES.iter().any(|r| !self.roles.contains(r))
+    }
+
+    /// Whether its launcher gets the config partition when boot opens it:
+    /// the join, or the `config_partition` service. `init check` allows
+    /// one of them in a config.
+    pub(crate) fn holds_config_partition(&self) -> bool {
+        self.first_boot || self.config_partition.is_some()
+    }
+}
+
+impl Config {
+    /// The file beneath `$DATA` whose absence makes boot open the config
+    /// partition, for the one service that holds it: `join/role` for the
+    /// join, or the `config_partition` service's file. `None` when no
+    /// service holds it.
+    pub(crate) fn config_partition_gate(&self) -> Option<&str> {
+        self.services.iter().find_map(|s| {
+            if s.first_boot {
+                Some(ROLE_FILE)
+            } else {
+                s.config_partition.as_deref()
+            }
+        })
     }
 }
 
@@ -514,7 +546,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 26] = [
+const SERVICE_KEYS: [&str; 27] = [
     "name",
     "roles",
     "phase",
@@ -535,6 +567,7 @@ const SERVICE_KEYS: [&str; 26] = [
     "cgroup",
     "quota",
     "first_boot",
+    "config_partition",
     "renews",
     "connect",
     "listen",
@@ -590,6 +623,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         .string("quota", false, p)
         .and_then(|q| parse_size(&q, &f.at("quota"), p));
     let first_boot = f.boolean("first_boot", p).unwrap_or(false);
+    let config_partition = f.string("config_partition", false, p);
     let renews = f.string("renews", false, p);
     let connect = parse_ports(&f, "connect", p);
     let listen = parse_ports(&f, "listen", p);
@@ -628,6 +662,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         cgroup: cgroup?,
         quota,
         first_boot,
+        config_partition,
         renews,
         connect: connect?,
         listen: listen?,
@@ -865,6 +900,22 @@ fn check(c: &Config, p: &mut Problems) {
     }
     if c.services.iter().filter(|s| s.console).count() > 1 {
         p.add("services", "more than one `console` service");
+    }
+    // One partition, one holder: the join on a cluster machine, or the
+    // provisioning service on an issuer.
+    let partitions = c
+        .services
+        .iter()
+        .filter(|s| s.config_partition.is_some())
+        .count();
+    if partitions > 1 {
+        p.add("services", "more than one `config_partition` service");
+    }
+    if partitions > 0 && c.services.iter().any(|s| s.first_boot) {
+        p.add(
+            "services",
+            "a `config_partition` service and a `first_boot` service would share one partition",
+        );
     }
     check_ids(c, p);
     check_projects(c, p);
@@ -1167,6 +1218,58 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if s.console {
         check_console(s, at, p);
     }
+    if let Some(file) = &s.config_partition {
+        check_config_partition(s, file, at, p);
+    }
+}
+
+/// The config partition is the one block device a service gets, so only a
+/// one-shot step with nothing else that matters to the machine holds it,
+/// the way the join does: no capability, no value from writable state, not
+/// the console's shell, and not in phase 0, where the firewall runs. The
+/// file that closes it lies in the service's own `state_dir`, so only that
+/// service and the init can make or remove it.
+fn check_config_partition(s: &Service, file: &str, at: &str, p: &mut Problems) {
+    if s.kind != Kind::Once {
+        p.add(at, "`config_partition` is only for a `once` service");
+    }
+    if s.phase == 0 {
+        p.add(at, "`config_partition` is refused on phase 0");
+    }
+    if s.first_boot {
+        p.add(
+            at,
+            "`config_partition` is refused on the join, which `first_boot` gives the partition",
+        );
+    }
+    if !s.ambient.is_empty() || !s.join_env.is_empty() || s.console {
+        p.add(
+            at,
+            "`config_partition` is refused with `ambient`, `join_env` or `console`",
+        );
+    }
+    match &s.state_dir {
+        None => p.add(at, "`config_partition` needs a `state_dir` for its file"),
+        Some(dir) if !in_state_dir(file, dir) => p.add(
+            at,
+            format!("`config_partition` `{file}` is not a plain relative path under `{dir}/`"),
+        ),
+        Some(_) => {}
+    }
+}
+
+/// `file` is `<dir>/` then one or more plain components: relative, no
+/// empty, `.` or `..` component, no trailing slash. (Strings never hold
+/// NUL: the parser refuses it.)
+fn in_state_dir(file: &str, dir: &str) -> bool {
+    file.len() <= MAX_PATH
+        && file
+            .strip_prefix(dir)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|rest| {
+                rest.split('/')
+                    .all(|c| !c.is_empty() && c != "." && c != "..")
+            })
 }
 
 /// The console service is a person's shell on the serial console, so it

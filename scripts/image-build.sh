@@ -33,7 +33,7 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 export PYTHONDONTWRITEBYTECODE=1
 # shellcheck source=scripts/arch.sh
 . "$repo/scripts/arch.sh"
-kernel_dir="" init_bin="" out="" work=/work
+kernel_dir="" init_bin="" out="" work=/work felixd_args=()
 variant=${NL_VARIANT:-production}
 [[ $variant == production || $variant == test || $variant == development ]] || { echo "NL_VARIANT must be production, test or development, not $variant" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
@@ -42,6 +42,9 @@ while [[ $# -gt 0 ]]; do
     --init) init_bin=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
     --work) work=$2; shift 2 ;;
+    # felixd from its main branch for the nightly test (#51; tools/image.sh).
+    --felixd) felixd_args+=(--felixd "$2"); shift 2 ;;
+    --felixd-commit) felixd_args+=(--felixd-commit "$2"); shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -254,7 +257,7 @@ PYTHONPATH=$mkosi_dir python3 -B -m mkosi \
 root=$work/mkosi-out/ninelives
 
 python3 -I "$repo/scripts/image_stage.py" --root "$root" --store "$store" --init "$init_bin" \
-  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --meta "$meta" --variant "$variant"
+  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --meta "$meta" --variant "$variant" "${felixd_args[@]}"
 
 name=ninelives-dev-${COMMIT:0:12}-$variant-$NL_ARCH
 kernel_version=$(toml "$repo/kernel/VERSION" version)

@@ -1162,15 +1162,8 @@ fn a_service_that_floods_its_output_cannot_stall_the_init() {
     // I14: with the pipe still full, no iteration of the loop has taken
     // 100 ms, as the state snapshot reports it.
     std::thread::sleep(std::time::Duration::from_secs(1));
-    let out = init.nsenter("cat /run/ninelives/init/state.json");
-    let snapshot = String::from_utf8_lossy(&out.stdout).into_owned();
-    let longest: u64 = snapshot
-        .split(r#""longest_iteration_us":"#)
-        .nth(1)
-        .and_then(|rest| rest.split(',').next())
-        .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("no longest iteration in {snapshot:?}"));
-    assert!(longest < 100_000, "{snapshot}");
+    let longest = longest_iteration_us(&init);
+    assert!(longest < 100_000, "longest iteration {longest} us");
     init.signal("USR2");
     init.expect(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"stopped""#));
     assert!(powered_off(init.wait()));
@@ -1197,6 +1190,18 @@ fn number(line: &str, key: &str) -> u64 {
         .1;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().unwrap_or_else(|_| panic!("{key} in {line}"))
+}
+
+/// The state snapshot's longest loop iteration so far, in microseconds.
+fn longest_iteration_us(init: &Pid1) -> u64 {
+    let out = init.nsenter("cat /run/ninelives/init/state.json");
+    let snapshot = String::from_utf8_lossy(&out.stdout).into_owned();
+    snapshot
+        .split(r#""longest_iteration_us":"#)
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no longest iteration in {snapshot:?}"))
 }
 
 /// Whether `line` is `name`'s record in `state`.
@@ -1226,6 +1231,7 @@ fn a_crashed_service_restarts_with_backoff_and_not_after_the_stop() {
     assert_ne!(crash, TIME_SERVICE);
     let config = format!("{}{crash}", image_config());
     let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    let mut waits = Vec::new();
     for (n, (low, high)) in [(750, 1250), (1500, 2500)].into_iter().enumerate() {
         let exited = init.expect(|l| service_in(l, "time", "exited"));
         let killed_at_birth = n > 0
@@ -1245,11 +1251,20 @@ fn a_crashed_service_restarts_with_backoff_and_not_after_the_stop() {
             "restart {n}: {delay} ms outside {low} to {high}: {backoff}"
         );
         let started = init.expect(|l| service_in(l, "time", "starting"));
-        // Both times are whole milliseconds, so allow one for the rounding.
         let waited = number(&started, "mono_ms").saturating_sub(number(&exited, "mono_ms"));
+        waits.push((n, waited, delay));
+    }
+    // A record is stamped when it is written, not when the loop read its
+    // clock. The backoff counts from the iteration's clock reading, which
+    // comes before the `exited` record's stamp by at most that iteration's
+    // own work, and the state snapshot keeps the longest. Allow that, and
+    // one more millisecond for the rounding of both stamps.
+    let longest_ms = longest_iteration_us(&init).div_ceil(1000);
+    for (n, waited, delay) in waits {
         assert!(
-            waited.saturating_add(1) >= delay,
-            "restart {n}: started {waited} ms after the exit, wanted {delay}"
+            waited.saturating_add(1).saturating_add(longest_ms) >= delay,
+            "restart {n}: started {waited} ms after the exit, wanted {delay} \
+             less the longest iteration, {longest_ms} ms"
         );
     }
     // The third exit waits about 4 s, the stop comes inside that wait.

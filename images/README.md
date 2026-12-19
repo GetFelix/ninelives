@@ -23,6 +23,16 @@ Nothing built this way is signed or published. The `boot` job boots the image
 in qemu; `tools/boot.sh --image <the .raw> --out <dir>` does the same on a
 Linux host.
 
+`image-issuer` builds the `issuer` variant (`NL_VARIANT=issuer`), an issuer
+machine's image: the production init, `nl-issuer` (`scripts/init-build.sh
+build --work <dir> --issuer`, passed as `tools/image.sh --issuer <file>`)
+and [`issuer/`](issuer/)'s provisioning and serving services and their
+user, with the machine's role fixed to `issuer`. `boot-issuer` boots it
+with `tools/boot.sh --issuer`, which checks that provisioning gets the
+config partition, exits 75 and is started again (there is no time client
+yet, so it waits at the clock), that serving never starts, and that the
+power button powers it off. x86_64 only so far.
+
 `image-test` and `image-test-aarch64` build the `test` variant the same way, with
 `NL_VARIANT=test` and the test image's init (`scripts/init-build.sh build
 --work <dir> --test-image`, the `test-image` feature, which adds `init

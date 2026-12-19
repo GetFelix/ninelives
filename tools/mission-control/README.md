@@ -54,6 +54,11 @@ chips and tabs, smooth area charts with a Max label, and the sidebar's
 magenta group headings with a violet current page. Change a colour in the
 shared file, not here.
 
+The top bar shows the brand's horizontal lockup, the 9 mark and the
+"ninelives" wordmark, on the bar itself. `assets/logo-dark.svg` and
+`assets/logo-light.svg` are byte copies of `docs/brand/horizontal-dark.svg`
+and `horizontal-light.svg`; change those first.
+
 ## Building
 
 Needs the toolchain `rust-toolchain.toml` pins, the `wasm32-unknown-unknown`

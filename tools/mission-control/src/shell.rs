@@ -10,7 +10,7 @@ use crate::audit::{Outcome, Source};
 use crate::data::{self, Role};
 use crate::teams::{self, Session};
 use crate::view::View;
-use crate::{MARK, Moment, Route};
+use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Icon {
@@ -283,10 +283,18 @@ pub(crate) fn Shell() -> Element {
                     "Resources"
                 }
                 Link { class: "brand", to: Route::Overview {},
-                    span { class: "brand-dot",
-                        img { src: MARK, alt: "", width: "18", height: "18" }
+                    img {
+                        class: "logo logo-dark",
+                        src: LOGO_DARK,
+                        alt: "NineLives",
+                        height: "30",
                     }
-                    span { class: "name", "NineLives" }
+                    img {
+                        class: "logo logo-light",
+                        src: LOGO_LIGHT,
+                        alt: "NineLives",
+                        height: "30",
+                    }
                 }
                 div { class: "scope",
                     span { class: "chip", title: "Cluster", "lab-west" }

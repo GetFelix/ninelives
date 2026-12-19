@@ -28,9 +28,12 @@ button,input{font:inherit;color:inherit}
 /* console: top bar across, resource tree on the left, the page, the request strip */
 .console{display:grid;grid-template-columns:var(--sidebar-width) minmax(0,1fr);grid-template-rows:var(--topbar-height) minmax(0,1fr) auto;grid-template-areas:"top top" "tree page" "tree strip";height:100vh;overflow:hidden}
 .top{grid-area:top;z-index:3;display:flex;align-items:center;gap:var(--space-3);padding:0 var(--space-4);background:var(--panel);border-bottom:1px solid var(--line)}
-.brand{display:flex;align-items:center;gap:var(--space-2);flex:none;color:var(--text);font:var(--weight-bold) var(--text-lg)/1 var(--font-sans)}
+.brand{display:flex;align-items:center;flex:none;height:100%}
 .brand:hover{text-decoration:none}
-.brand-dot{width:28px;height:28px;border-radius:var(--radius-md);background:var(--brand-mark);display:inline-flex;align-items:center;justify-content:center}
+/* the brand's horizontal lockup (docs/brand), on the bar itself: no chip behind it */
+.logo{display:block;height:30px;width:auto}
+.logo-light{display:none}
+:root[data-theme='light'] .logo-dark{display:none}:root[data-theme='light'] .logo-light{display:block}
 .scope{display:flex;align-items:center;gap:var(--space-2);flex:none}
 .select-chip select,.who-role{height:var(--control-sm);padding:0 var(--space-2);border-radius:var(--radius-pill);border:1px solid var(--card-line);background:var(--inset);color:var(--text);font:var(--weight-medium) var(--text-xs)/1 var(--font-sans);cursor:pointer}
 .who-role{height:auto;padding:0;border:0;background:none;color:var(--muted)}
@@ -190,7 +193,8 @@ kbd{font:var(--weight-regular) var(--text-xs) var(--font-mono);border:1px solid 
   .tree{position:fixed;z-index:5;top:var(--topbar-height);bottom:0;left:0;width:min(86vw,var(--sidebar-width));transform:translateX(-100%);transition:transform var(--speed);box-shadow:var(--shadow)}
   .console[data-tree=open] .tree{transform:none}
   .tree-toggle{display:inline-flex;height:var(--control-sm);font-size:var(--text-xs)}
-  .brand .name,.who-text,.view-link{display:none}
+  .logo{height:26px}
+  .who-text,.view-link{display:none}
   .top{padding:0 var(--space-3)}
   .table .opt{display:none}
 }

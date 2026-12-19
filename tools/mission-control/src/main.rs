@@ -24,7 +24,10 @@ use view::View;
 const TOKENS: Asset = asset!("/assets/tokens.css");
 const APP_CSS: Asset = asset!("/assets/app.css");
 const INTER: Asset = asset!("/assets/inter-latin.woff2");
-pub(crate) const MARK: Asset = asset!("/assets/mark.svg");
+/// The brand's horizontal lockup, the 9 mark and the "ninelives" wordmark,
+/// copied from docs/brand: one for dark themes, one for light.
+pub(crate) const LOGO_DARK: Asset = asset!("/assets/logo-dark.svg");
+pub(crate) const LOGO_LIGHT: Asset = asset!("/assets/logo-light.svg");
 
 /// Every page, inside the console (top bar, resource tree, request strip).
 #[derive(Routable, Clone, PartialEq, Debug)]

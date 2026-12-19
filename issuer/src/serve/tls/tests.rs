@@ -326,3 +326,83 @@ fn only_a_lone_self_signed_p256_certificate_is_an_operator_s() {
     assert!(!self_signed_p256(&ana.intermediate));
     assert!(!self_signed_p256(b"junk"));
 }
+
+/// A root, an intermediate and a leaf with the dates given, as seconds
+/// from the real clock: the client side of the verifier.
+fn chain(intermediate_ends: i64, leaf_ends: i64) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let at = |d: i64| now.checked_add_signed(d).unwrap();
+    let (root_key, inter_key, leaf_key) = (Key::new(), Key::new(), Key::new());
+    let root = ca_cert(&CaSpec {
+        subject: "cluster root",
+        key: &root_key,
+        issuer: "cluster root",
+        signer: &root_key,
+        not_before: now - 30 * DAY,
+        not_after: now + 365 * DAY,
+        ski: Some(&[1; 20]),
+        ca: true,
+    });
+    let intermediate = ca_cert(&CaSpec {
+        subject: "cluster intermediate",
+        key: &inter_key,
+        issuer: "cluster root",
+        signer: &root_key,
+        not_before: now - 30 * DAY,
+        not_after: at(intermediate_ends),
+        ski: Some(&[2; 20]),
+        ca: true,
+    });
+    let leaf = ca_cert(&CaSpec {
+        subject: "core-1",
+        key: &leaf_key,
+        issuer: "cluster intermediate",
+        signer: &inter_key,
+        not_before: now - 3 * DAY,
+        not_after: at(leaf_ends),
+        ski: None,
+        ca: false,
+    });
+    (root, intermediate, leaf)
+}
+
+fn verify(root: &[u8], intermediate: &[u8], leaf: &[u8]) -> bool {
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots.add(root.to_vec().into()).unwrap();
+    let inner = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+        .allow_unauthenticated()
+        .build()
+        .unwrap();
+    let verifier = OperatorAware(inner);
+    let now = UnixTime::since_unix_epoch(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap(),
+    );
+    verifier
+        .verify_client_cert(&leaf.to_vec().into(), &[intermediate.to_vec().into()], now)
+        .is_ok()
+}
+
+#[test]
+fn an_expired_cluster_certificate_passes_the_handshake_if_it_chained_at_its_end() {
+    let day = DAY as i64;
+    let (root, intermediate, leaf) = chain(365 * day, day);
+    assert!(verify(&root, &intermediate, &leaf));
+    // Expired a day ago, under an intermediate still valid then: the
+    // request decides, and only break-glass renewal takes it.
+    let (root, intermediate, leaf) = chain(365 * day, -day);
+    assert!(verify(&root, &intermediate, &leaf));
+    // Its intermediate had run out before it did: it never chained then.
+    let (root, intermediate, leaf) = chain(-2 * day, -day);
+    assert!(!verify(&root, &intermediate, &leaf));
+    // Under another root it fails however its dates fall.
+    let (other, _, _) = chain(365 * day, day);
+    let (_, intermediate, leaf) = chain(365 * day, -day);
+    assert!(!verify(&other, &intermediate, &leaf));
+}

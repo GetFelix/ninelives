@@ -19,6 +19,7 @@ use ninelives_join::state::Role;
 use ninelives_join::wire::Kind;
 use sha2::{Digest, Sha256};
 
+use crate::break_glass::{Authorization, Window};
 use crate::entry::{
     Entry, Hash, HeldKey, Id, Joined, OperatorChange, Renewed, Source, Start, TokenMade,
 };
@@ -202,6 +203,9 @@ pub enum Refusal {
     /// A removal with no current list, of a name not on it or already
     /// removed, or of the sender's own name.
     Operator,
+    /// A break-glass authorization that does not read, is not this
+    /// cluster's or had closed when it was written.
+    BreakGlass,
 }
 
 impl fmt::Display for Refusal {
@@ -224,6 +228,7 @@ impl fmt::Display for Refusal {
             Self::NotCore => "not an active core node at that incarnation",
             Self::OperatorList => "operator list not valid, not this cluster's or not newer",
             Self::Operator => "no such operator to remove, or the sender's own name",
+            Self::BreakGlass => "break-glass authorization not valid, not this cluster's or closed",
         };
         f.write_str(s)
     }
@@ -243,6 +248,7 @@ pub struct State {
     keys: BTreeMap<Hash, Owner>,
     operators: Option<Operators>,
     active_key: Option<Id>,
+    break_glass: Vec<Window>,
 }
 
 /// SHA-256 of a SubjectPublicKeyInfo: how the registry names a key.
@@ -318,6 +324,13 @@ impl State {
     #[must_use]
     pub fn operators(&self) -> Option<&Operators> {
         self.operators.as_ref()
+    }
+
+    /// Whether a break-glass window is open at `now` (0008): renewal may
+    /// then take a certificate past its expiry.
+    #[must_use]
+    pub fn break_glass_open(&self, now: u64) -> bool {
+        self.break_glass.iter().any(|w| w.contains(now))
     }
 
     /// The assertion key an operator last made active, by id. `None` until
@@ -421,6 +434,19 @@ impl State {
                 time,
             } => self.change_operators(change, operator, *time)?,
             Entry::KeyActive { key, .. } => self.active_key = Some(*key),
+            Entry::BreakGlass {
+                authorization,
+                time,
+                ..
+            } => {
+                let start = self.start.as_ref().ok_or(Refusal::Start)?;
+                let a = Authorization::read(authorization).map_err(|_| Refusal::BreakGlass)?;
+                a.check(start).map_err(|_| Refusal::BreakGlass)?;
+                if a.contents.window.closes <= *time {
+                    return Err(Refusal::BreakGlass);
+                }
+                self.break_glass.push(a.contents.window);
+            }
             Entry::Alert { .. } => {}
         }
         Ok(())

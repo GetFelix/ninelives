@@ -10,9 +10,9 @@
 //! This slice has the commands that write the registry's existing entries,
 //! the two that keep the operator list, List, Alerts and the assertion keys:
 //! Make token to Store Raft token (1 to 6), List (7), Alerts (8), Export
-//! keys (9), Activate key (10), Operators (13) and Remove operator (14).
-//! Intermediate and Break glass come with the issuer's side of them; until
-//! then their codes read as unknown.
+//! keys (9), Activate key (10), Break glass (12), Operators (13) and
+//! Remove operator (14). Intermediate comes with the issuer's side of it;
+//! until then its code reads as unknown.
 //!
 //! What the arguments mean, such as whether a node id is free or an
 //! operator list verifies, is the issuer's to check. This module checks
@@ -35,6 +35,10 @@ pub const MAX_OPERATOR_NAME: usize = 64;
 /// each a name and a 32-byte fingerprint, so 16 KiB is far more than enough
 /// and still well inside a frame.
 pub const MAX_OPERATOR_LIST: usize = 16 * 1024;
+/// The longest break-glass authorization. One is a few fixed fields, the
+/// issuer root's key and the issuer's name, about 300 bytes, so 1 KiB is
+/// room to spare.
+pub const MAX_BREAK_GLASS: usize = 1024;
 /// The longest join config a Make token returns: the config's 16-byte
 /// header, its largest body ([`crate::config::MAX_BODY`]) and its 32-byte
 /// digest. The operator tool pads it with zeros to the partition's size.
@@ -58,6 +62,7 @@ const LIST: u8 = 7;
 const ALERTS: u8 = 8;
 const EXPORT_KEYS: u8 = 9;
 const ACTIVATE_KEY: u8 = 10;
+const BREAK_GLASS: u8 = 12;
 const OPERATORS: u8 = 13;
 const REMOVE_OPERATOR: u8 = 14;
 
@@ -205,6 +210,13 @@ pub enum Command {
         /// The key's id, the `kid` before base64url.
         key: [u8; 16],
     },
+    /// Code 12: open a break-glass window with a root-signed
+    /// authorization. Tag 3 the authorization, 1 to [`MAX_BREAK_GLASS`]
+    /// bytes, read by the issuer.
+    BreakGlass {
+        /// The signed authorization, as the ceremony tool wrote it.
+        authorization: Vec<u8>,
+    },
     /// Code 13: a new root-signed operator list. Tag 3 the list, 1 to
     /// [`MAX_OPERATOR_LIST`] bytes, read by the issuer.
     Operators {
@@ -234,6 +246,7 @@ impl Command {
             Command::Alerts { .. } => ALERTS,
             Command::ExportKeys => EXPORT_KEYS,
             Command::ActivateKey { .. } => ACTIVATE_KEY,
+            Command::BreakGlass { .. } => BREAK_GLASS,
             Command::Operators { .. } => OPERATORS,
             Command::RemoveOperator { .. } => REMOVE_OPERATOR,
         }
@@ -287,6 +300,10 @@ impl fmt::Debug for Command {
             Command::ActivateKey { key } => {
                 f.debug_struct("ActivateKey").field("key", key).finish()
             }
+            Command::BreakGlass { authorization } => f
+                .debug_struct("BreakGlass")
+                .field("authorization_len", &authorization.len())
+                .finish(),
             Command::Operators { list } => f
                 .debug_struct("Operators")
                 .field("list_len", &list.len())
@@ -732,7 +749,9 @@ impl Answer {
 fn argument_tags(code: u8) -> Option<&'static [u16]> {
     Some(match code {
         MAKE_TOKEN => &[3, 4, 5, 6],
-        REVOKE_TOKEN | REVOKE_NODE | REFUSE_SERIAL | OPERATORS | REMOVE_OPERATOR => &[3],
+        REVOKE_TOKEN | REVOKE_NODE | REFUSE_SERIAL | BREAK_GLASS | OPERATORS | REMOVE_OPERATOR => {
+            &[3]
+        }
         APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
         ALERTS | ACTIVATE_KEY => &[3],
         EXPORT_KEYS => &[],
@@ -818,6 +837,13 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
         Command::ActivateKey { key } => {
             records::push(body, 2, &[ACTIVATE_KEY])?;
             records::push(body, 3, key)?;
+        }
+        Command::BreakGlass { authorization } => {
+            if !(1..=MAX_BREAK_GLASS).contains(&authorization.len()) {
+                return Err(MessageError::Unencodable);
+            }
+            records::push(body, 2, &[BREAK_GLASS])?;
+            records::push(body, 3, authorization)?;
         }
         Command::Operators { list } => {
             if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {
@@ -1001,6 +1027,18 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
         ACTIVATE_KEY => Command::ActivateKey {
             key: exact::<16>(3, get(3)?)?,
         },
+        BREAK_GLASS => {
+            let authorization = get(3)?;
+            if !(1..=MAX_BREAK_GLASS).contains(&authorization.len()) {
+                return Err(MessageError::WrongLength {
+                    tag: 3,
+                    length: authorization.len(),
+                });
+            }
+            Command::BreakGlass {
+                authorization: authorization.to_vec(),
+            }
+        }
         OPERATORS => {
             let list = get(3)?;
             if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {

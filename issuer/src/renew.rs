@@ -111,6 +111,21 @@ pub(crate) struct Client {
     pub(crate) serial: Id,
     /// The serial that replaced it, if it is superseded.
     pub(crate) superseded_by: Option<Id>,
+    /// It has expired, and was taken only because a break-glass window is
+    /// open and its caller allowed that.
+    pub(crate) expired: bool,
+}
+
+/// Whether a presented certificate may be past its expiry: only for a
+/// renewal of current serials while a break-glass window is open (0008).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Expiry {
+    /// It must not have expired: Assert, Fetch, and renewal outside a
+    /// window.
+    Refuse,
+    /// A break-glass window is open: renewal may take it past its expiry,
+    /// if its serial is current.
+    BreakGlass,
 }
 
 /// One certificate to sign.
@@ -221,7 +236,12 @@ impl<D: Disk> Renewals<'_, D> {
     }
 
     fn client(&mut self, der: &[u8], p: &Presented, req: &Request) -> Result<Client, Fail> {
-        check_client(self.registry, self.cas, der, p, req.now)
+        let expiry = if self.registry.state().break_glass_open(req.now) {
+            Expiry::BreakGlass
+        } else {
+            Expiry::Refuse
+        };
+        check_client(self.registry, self.cas, der, p, req.now, expiry)
     }
 
     /// A renewal of current serials: each must be the node's current one for
@@ -268,6 +288,16 @@ impl<D: Disk> Renewals<'_, D> {
             certs,
             time: req.now,
         }))?;
+        // Past expiry only under break-glass: every such renewal is
+        // alerted, by node (0008).
+        let late = node.certs.values().any(|c| {
+            entries
+                .iter()
+                .any(|e| e.serial == c.serial && c.not_after <= req.now)
+        });
+        if who.expired || late {
+            self.alert(AlertKind::BreakGlass, who.node.as_bytes().to_vec(), req.now)?;
+        }
         let certs = self.sign(&who.node, node, now, &signing)?;
         Ok((
             Message::Renewed {
@@ -306,7 +336,7 @@ impl<D: Disk> Renewals<'_, D> {
         if recorded.serial != e.serial || recorded.key != key_hash(&e.current_spki) {
             return Err(Why::Serial.into());
         }
-        if recorded.not_after <= req.now {
+        if recorded.not_after <= req.now && !self.registry.state().break_glass_open(req.now) {
             return Err(Why::Expired.into());
         }
         Ok(())
@@ -449,6 +479,7 @@ pub(crate) fn check_client<D: Disk>(
     der: &[u8],
     p: &Presented,
     now: u64,
+    expiry: Expiry,
 ) -> Result<Client, Fail> {
     let (status, refused, incarnation) = {
         let state = registry.state();
@@ -473,19 +504,23 @@ pub(crate) fn check_client<D: Disk>(
     if incarnation != p.incarnation {
         return Err(Why::NotCurrent.into());
     }
-    if p.not_after.saturating_mul(1000) <= now {
-        return Err(Why::Expired.into());
-    }
+    let expired = p.not_after.saturating_mul(1000) <= now;
     let superseded_by = match status {
         Serial::Current { .. } => None,
         Serial::Superseded { by, .. } => Some(by),
         Serial::Retired { .. } => return Err(Why::NotCurrent.into()),
     };
+    // Break-glass renews only the current serial: a superseded one past
+    // its expiry has nothing left to re-deliver.
+    if expired && (expiry == Expiry::Refuse || superseded_by.is_some()) {
+        return Err(Why::Expired.into());
+    }
     Ok(Client {
         node: p.node.clone(),
         kind: kind_of(status),
         serial: p.serial,
         superseded_by,
+        expired,
     })
 }
 

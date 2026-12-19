@@ -59,6 +59,9 @@ fn commands() -> Vec<Command> {
         Command::Alerts {
             after: Some([0x5a; 32]),
         },
+        Command::BreakGlass {
+            authorization: vec![0x67; MAX_BREAK_GLASS],
+        },
         Command::Operators {
             list: vec![0x66; MAX_OPERATOR_LIST],
         },
@@ -296,7 +299,7 @@ fn a_token_config_is_not_printed() {
 
 #[test]
 fn an_unknown_command_or_outcome_is_refused() {
-    for code in [0u8, 11, 12, 15, 255] {
+    for code in [0u8, 11, 15, 255] {
         let body = records(&[(1, &[14]), (2, &[code]), (3, &[0; 16])]);
         assert!(
             matches!(err(&body), MessageError::BadCommand(c) if c == code),
@@ -481,6 +484,16 @@ fn ciphertexts_and_lists_have_bounds() {
             MessageError::WrongLength { tag: 3, .. }
         ));
         let encoded = Message::Admin(Command::Operators { list }).encode();
+        assert!(matches!(encoded, Err(MessageError::Unencodable)));
+    }
+    for len in [0, MAX_BREAK_GLASS + 1] {
+        let authorization = vec![1; len];
+        let body = records(&[(1, &[14]), (2, &[12]), (3, &authorization)]);
+        assert!(matches!(
+            err(&body),
+            MessageError::WrongLength { tag: 3, .. }
+        ));
+        let encoded = Message::Admin(Command::BreakGlass { authorization }).encode();
         assert!(matches!(encoded, Err(MessageError::Unencodable)));
     }
     let config = vec![1; MAX_TOKEN_CONFIG + 1];

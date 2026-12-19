@@ -4,23 +4,32 @@
 
 #![deny(unsafe_code)]
 
+mod access;
+mod audit;
 mod chart;
 mod data;
 mod pages;
+mod plan;
 mod shell;
+mod teams;
 mod ui;
+mod view;
 
 use dioxus::prelude::*;
 
-use pages::{Capacity, Cluster, Overview, Run, Stats, Why, Workloads};
+use pages::{Access, Audit, Capacity, Cluster, Machines, Overview, Run, Stats, Why, Workloads};
 use shell::Shell;
+use view::View;
 
 const TOKENS: Asset = asset!("/assets/tokens.css");
 const APP_CSS: Asset = asset!("/assets/app.css");
 const INTER: Asset = asset!("/assets/inter-latin.woff2");
-pub(crate) const MARK: Asset = asset!("/assets/mark.svg");
+/// The brand's horizontal lockup, the 9 mark and the "ninelives" wordmark,
+/// copied from docs/brand: one for dark themes, one for light.
+pub(crate) const LOGO_DARK: Asset = asset!("/assets/logo-dark.svg");
+pub(crate) const LOGO_LIGHT: Asset = asset!("/assets/logo-light.svg");
 
-/// The seven pages, all inside the shell (sidebar and top bar).
+/// Every page, inside the console (top bar, resource tree, request strip).
 #[derive(Routable, Clone, PartialEq, Debug)]
 #[rustfmt::skip]
 pub(crate) enum Route {
@@ -39,6 +48,14 @@ pub(crate) enum Route {
         Run {},
         #[route("/stats")]
         Stats {},
+        // The view is the table's filter, sort, columns and grouping, so a
+        // view is a link (I11).
+        #[route("/machines?:view")]
+        Machines { view: View },
+        #[route("/access")]
+        Access {},
+        #[route("/audit")]
+        Audit {},
 }
 
 /// What every page reads: the moment on the timeline, and the workload picked
@@ -80,6 +97,8 @@ fn App() -> Element {
     let at = use_signal(|| data::SPAN_S);
     let workload = use_signal(|| Some("temp-alerts".to_string()));
     use_context_provider(|| Moment { at, workload });
+    let session = use_signal(teams::Session::new);
+    use_context_provider(|| session);
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );

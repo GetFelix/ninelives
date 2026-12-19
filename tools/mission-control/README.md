@@ -10,6 +10,18 @@ This first build reads no cluster. It shows a fixed sample cluster
 nothing in it sends a request: Submit on Run and Stop on a workload show the
 request they would write and are switched off.
 
+## Layout
+
+An admin console in four parts (design: "Layout"): a top bar with the cluster,
+the tenant (switching signs in to that tenant), search, the replay position
+and the signed-in person; a resource tree on the left, grouped by machine,
+state or tenant; the page; and a strip of the tenant's latest requests and
+admission's answers at the bottom. On a phone the tree is a drawer.
+
+The sample signs in as gabriel@getfelix.dev. The role menu under the name
+previews what each role template sees (decision 0016); a real build reads
+the token instead.
+
 ## Pages
 
 | Page | Answers |
@@ -21,6 +33,12 @@ request they would write and are switched off.
 | Why | What caused a record, step by step (the walk `fx why` does) |
 | Run | Start new work: plan it against admission, then submit |
 | Stats | How the last hour, day or week went |
+| Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set |
+| Access | The tenant's roles and who holds them, what you can do and which grant you lack, and how sign-in works |
+| Audit | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read |
+
+The Machines table's filter, sort, columns and grouping are in its address,
+so a view is a link.
 
 The moment is shared: move Cluster's timeline, or pick a step in Why, and
 every page shows that moment. `[` and `]` step 30 seconds, `L` returns to
@@ -35,6 +53,11 @@ design language's dark specimen: gradient hero cards, raised panels, pill
 chips and tabs, smooth area charts with a Max label, and the sidebar's
 magenta group headings with a violet current page. Change a colour in the
 shared file, not here.
+
+The top bar shows the brand's horizontal lockup, the 9 mark and the
+"ninelives" wordmark, on the bar itself. `assets/logo-dark.svg` and
+`assets/logo-light.svg` are byte copies of `docs/brand/horizontal-dark.svg`
+and `horizontal-light.svg`; change those first.
 
 ## Building
 
@@ -59,8 +82,14 @@ Xcode and has not been built yet.
 ## Layout
 
 - `src/main.rs`: routes, the shared moment, the desktop window.
-- `src/shell.rs`: sidebar, top bar, keys and search.
+- `src/shell.rs`: top bar, resource tree, request strip, keys and search.
 - `src/pages/`: one file per page.
 - `src/ui.rs`: cards, panels, gauges, donut, area chart.
 - `src/chart.rs`: chart geometry as strings, tested without a renderer.
 - `src/data.rs`: the sample cluster.
+- `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.
+- `src/access.rs`: grants, Felix's matching rules, what each control needs,
+  and the role templates.
+- `src/audit.rs`: the merged timeline, its filter and the export.
+- `src/plan.rs`: a bulk machine action planned as admission would.
+- `src/view.rs`: a table view as an address.

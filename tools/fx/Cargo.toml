@@ -11,11 +11,12 @@ publish = false
 name = "fx"
 path = "src/main.rs"
 
-# felix-client at the version the pinned felixd release uses (docs/felixd-contract.md).
+# felix-client at the version the newest felixd fx reads uses (0.2.0-preview.1;
+# docs/felixd-contract.md): a 0.8 broker refuses a 0.7 client.
 # No felixd crate: fx decodes felixd's records itself (decision 0011).
 [dependencies]
 anyhow = "1.0.100"
-felix-client = "=0.7.2"
+felix-client = "=0.8.0-preview.4"
 # Spec records are JSON. Read as values, so no derive and no proc-macro crates.
 serde_json = { version = "1.0.145", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"] }

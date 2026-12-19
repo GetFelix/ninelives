@@ -481,6 +481,46 @@ class Variants(unittest.TestCase):
             self.assertEqual(ic.variant_shells(variant, target), (set(), set()))
             self.assertEqual(ic.variant_packages(variant), ic.load_toml(ic.IMAGES / "packages.toml")["package"])
 
+    def test_the_issuer_variant_fixes_the_role_and_adds_nl_issuer(self):
+        config = ic.tomllib.loads(ic.variant_init_config("issuer").decode())
+        base = ic.load_toml(ic.IMAGES / "init.toml")["machine"]
+        self.assertEqual(config["machine"], {**base, "role": "issuer"})
+        services = {s["name"]: s for s in config["service"]}
+        self.assertEqual(sorted(services), ["nl-issuer", "nl-issuer-serve"])
+        provision, serve = services["nl-issuer"], services["nl-issuer-serve"]
+        self.assertEqual(provision["kind"], "once")
+        self.assertEqual(provision["config_partition"], "issuer/registry")
+        self.assertEqual(provision["exec"][:2], [ic.ISSUER_BIN, "provision"])
+        self.assertEqual(serve["exec"][:2], [ic.ISSUER_BIN, "serve"])
+        self.assertEqual(serve["state_of"], "nl-issuer")
+        self.assertEqual((serve["uid"], serve["gid"]), (provision["uid"], provision["gid"]))
+        self.assertGreater(serve["phase"], provision["phase"])
+        self.assertEqual(serve["listen"], ["tcp/7443"])
+        for s in services.values():
+            self.assertEqual(s["roles"], ["issuer"])
+            self.assertEqual(s["seccomp"], ic.ISSUER_SECCOMP)
+        users = ic.variant_users("issuer")
+        self.assertIn(("nl-issuer", provision["uid"], provision["gid"]),
+                      {(u["name"], u["uid"], u["gid"]) for u in users["user"]})
+        self.assertEqual(ic.variant_files("issuer"), {ic.ISSUER_SECCOMP: ic.ALLOW_ALL})
+        target = {"triplet": "x86_64-linux-gnu", "ld_so": "ld-linux-x86-64.so.2"}
+        paths = [e["path"] for e in ic.variant_executables("issuer", target)]
+        self.assertEqual(paths, [e["path"] for e in ic.variant_executables("production", target)] + [ic.ISSUER_BIN])
+        # No package and no shell of its own.
+        self.assertEqual(ic.variant_packages("issuer"), ic.variant_packages("production"))
+        self.assertEqual(ic.variant_shells("issuer", target), (set(), set()))
+        # Only the issuer variant's machine has a role.
+        for variant in ("production", "test", "development"):
+            self.assertNotIn("role", ic.tomllib.loads(ic.variant_init_config(variant).decode())["machine"])
+
+    def test_the_issuer_role_goes_into_the_one_machine_table(self):
+        self.assertEqual(ic.fix_issuer_role(b"version = 1\n\n[machine]\nhostname = \"x\"\n"),
+                         b"version = 1\n\n[machine]\nrole = \"issuer\"\nhostname = \"x\"\n")
+        with self.assertRaisesRegex(ValueError, "already has a role"):
+            ic.fix_issuer_role(b'[machine]\nrole = "core"\n')
+        with self.assertRaisesRegex(ValueError, "0 \\[machine\\] tables"):
+            ic.fix_issuer_role(b"version = 1\n")
+
     def test_only_the_development_variant_may_mark_a_shell(self):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)

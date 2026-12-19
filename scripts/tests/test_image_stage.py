@@ -253,3 +253,22 @@ class FelixdFromMain(unittest.TestCase):
 
     def test_refused_without_its_commit(self):
         self.assertIn("--felixd-commit", self.run_main("--variant", "test", "--felixd", "/bin/true"))
+
+
+class IssuerBinary(unittest.TestCase):
+    """--issuer is the issuer variant's nl-issuer: that variant needs it,
+    and no other takes it."""
+
+    def run_main(self, *extra: str) -> str:
+        argv = ["image_stage.py", "--root", "/nonexistent", "--store", "/nonexistent", "--init", "/nonexistent",
+                "--commit", "c", "--source-date-epoch", "0", "--meta", "/nonexistent", *extra]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as caught:
+            st.main()
+        return str(caught.exception)
+
+    def test_the_issuer_variant_needs_it(self):
+        self.assertIn("issuer variant", self.run_main("--variant", "issuer"))
+
+    def test_no_other_variant_takes_it(self):
+        for variant in ("production", "test", "development"):
+            self.assertIn("issuer variant", self.run_main("--variant", variant, "--issuer", "/bin/true"))

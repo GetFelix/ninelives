@@ -7,7 +7,7 @@ and mission control's resource and node pages
 ([#334](https://github.com/GetFelix/ninelives/issues/334),
 [#335](https://github.com/GetFelix/ninelives/issues/335)) depend on it.
 Builds on [0013](0013-actuation-contract.md) and on
-[0014](https://github.com/GetFelix/ninelives/pull/324) (proposed). The
+[0014](0014-mission-control-manages-machines.md) (proposed). The
 design is [plugins.md](../plugins.md).
 
 ## Context

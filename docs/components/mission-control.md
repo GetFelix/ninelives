@@ -119,14 +119,16 @@ plugin never changes a role by itself.
 - It reads no cluster yet. The first build shows a fixed sample cluster and
   says so on every page.
 - It never runs on a NineLives machine and is never served by one (S1, S7).
-- It does not administer machines: no join, revoke, reboot or replace. Those
-  are operator tooling, which is not designed.
+- It does not manage machines in this build. Drain, reboot, power, join
+  tokens and revocation are designed in
+  [0014](../decisions/0014-mission-control-manages-machines.md) and are not
+  built.
 - It keeps nothing of its own. Every figure comes from records or the
   metrics a reader is allowed to see, and nothing it shows is cached past the
   page.
-- It does not write anything but the two requests fx can make: `fx run`'s
-  spec through intake, and a stop request for one workload. In this build
-  neither is wired up.
+- It does not write anything fx cannot: `fx run`'s spec through intake, a
+  stop request for one workload, and the machine operations in 0014. In this
+  build none is wired up.
 - It does not invent a look. Colours, type, spacing and radii are the shared
   tokens; the specimen sets the component shapes.
 - It has no users, groups, roles, passwords, second factors or sessions of

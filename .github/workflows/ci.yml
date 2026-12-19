@@ -507,6 +507,10 @@ jobs:
       # the same pins with the test-image feature, for the test image only.
       - name: Build the test image's init
         run: scripts/init-build.sh build --work /__w/_temp/init --test-image
+      # The same toolchain and the crates of issuer/Cargo.lock, which
+      # prepare fetched with the init's: nl-issuer, for the issuer image.
+      - name: Build nl-issuer
+        run: scripts/init-build.sh build --work /__w/_temp/init --issuer
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -517,6 +521,11 @@ jobs:
         with:
           name: init-test-x86_64
           path: /__w/_temp/init/out/init-test
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issuer-x86_64
+          path: /__w/_temp/init/out/nl-issuer
           if-no-files-found: error
 
   # Build B of the kernel (image.md, "Reproducibility"): the x86_64 kernel again
@@ -1471,6 +1480,100 @@ jobs:
           path: ${{ runner.temp }}/boot/out/
           if-no-files-found: warn
 
+  # The issuer image (image.md, "Variants"; issuer.md, "Where it runs"):
+  # the production root with nl-issuer, its provisioning and serving
+  # services and the fixed issuer role. x86_64 only for now.
+  image-issuer:
+    permissions:
+      contents: read
+    needs: [kernel-changes, kernel, init-binary]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-x86_64
+          path: ${{ runner.temp }}/image/kernel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: init-x86_64
+          path: ${{ runner.temp }}/image/init
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: issuer-x86_64
+          path: ${{ runner.temp }}/image/issuer
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and check the issuer image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+          NL_VARIANT: issuer
+        run: |
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer"
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
+            --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+      - name: Hand the build's files to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: image-issuer-qemu-x86_64
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: image-issuer-qemu-x86_64-FAILED-checks
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: ignore
+
+  # The issuer image in qemu: the init opens the config partition for
+  # provisioning, `nl-issuer provision` exits 75 and is started again (no
+  # time client yet, so it waits at the clock), serving never starts, and
+  # the power button powers the machine off.
+  boot-issuer:
+    permissions:
+      contents: read
+    needs: [kernel-changes, image-issuer]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    # One boot, at most 15 min under TCG, and the power-off after it.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-issuer-qemu-x86_64
+          path: ${{ runner.temp }}/boot/image
+      - name: Boot the issuer image and watch provisioning wait
+        run: |
+          tools/boot.sh --issuer --out "$RUNNER_TEMP/boot/out" \
+            --image "$(ls "$RUNNER_TEMP"/boot/image/*-issuer-x86_64.raw)"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Issuer image boot'
+            echo '```'
+            grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boot-issuer-serial-logs
+          path: ${{ runner.temp }}/boot/out/
+          if-no-files-found: warn
+
   # The aarch64 image, built and booted the way the x86_64 one is. Image and
   # init builds run natively on GitHub's arm64 runners, in the same pinned
   # container, so the root's maintainer scripts run on the machine they are
@@ -2206,7 +2309,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, fx, mission-control, join, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64]
+    needs: [lint, python, init, fx, mission-control, join, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64]
     runs-on: ubuntu-latest
     steps:
       - run: |

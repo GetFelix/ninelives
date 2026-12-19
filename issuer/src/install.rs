@@ -45,6 +45,12 @@ pub const REGISTRY: &str = "issuer/registry";
 /// Who the provisioning's Operators entry names.
 pub const CEREMONY: &str = "ceremony";
 
+/// The block, while provisioning waits for the answer, in the exact form
+/// [`Block::text`] gives, for the init to show on the console.
+pub const BLOCK: &str = "issuer/block";
+/// The most the init reads of [`BLOCK`]. The keys' types are fixed, so the
+/// block is always the same size, 755 bytes.
+pub const MAX_BLOCK: usize = 1024;
 const REQUEST: &str = "issuer/request";
 const CA_PEM: &str = "issuer/ca.pem";
 const CONFIG: &str = "issuer/config";
@@ -272,6 +278,7 @@ pub fn step<D: Disk>(
         if magic == Some(ANSWER_MAGIC.as_slice()) {
             partition::wipe(device)?;
         }
+        data.remove(BLOCK)?;
         return Ok(Step::Provisioned);
     }
     let pending = pending(data)?;
@@ -292,7 +299,7 @@ pub fn step<D: Disk>(
         if kept != request {
             return Err(InstallError::OtherRequest);
         }
-        return Ok(Step::Waiting(Box::new(made.block(&request.code)?)));
+        return waiting(data, &made, &request);
     }
     let Some((request, made)) = pending else {
         return Err(if magic == Some(ANSWER_MAGIC.as_slice()) {
@@ -303,7 +310,7 @@ pub fn step<D: Disk>(
     };
     if magic != Some(ANSWER_MAGIC.as_slice()) {
         // Nothing new: the answer has not been written yet.
-        return Ok(Step::Waiting(Box::new(made.block(&request.code)?)));
+        return waiting(data, &made, &request);
     }
     let answer = Answer::read(&part)?;
     let checked = answer.check(&request, &made, now)?;
@@ -340,9 +347,17 @@ pub fn step<D: Disk>(
     publish()?;
     drop(checked);
     data.remove(REQUEST)?;
+    data.remove(BLOCK)?;
     data.sync()?;
     partition::wipe(device)?;
     Ok(Step::Provisioned)
+}
+
+/// Writes the block to [`BLOCK`] for the console and returns it.
+fn waiting(data: &impl Data, made: &Made, request: &Request) -> Result<Step, InstallError> {
+    let block = made.block(&request.code)?;
+    data.write(BLOCK, block.text().as_bytes(), FILE_MODE)?;
+    Ok(Step::Waiting(Box::new(block)))
 }
 
 fn make_dirs(data: &impl Data) -> io::Result<()> {

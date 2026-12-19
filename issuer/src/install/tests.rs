@@ -146,6 +146,12 @@ fn a_request_then_its_answer_provision_the_issuer() {
     let issuer = Issuer::with(c.request.write().unwrap());
     let block = issuer.block();
     assert_eq!(block.code, c.request.code);
+    // The console's copy is the block's exact text, within the init's bound.
+    assert!(block.text().len() <= MAX_BLOCK);
+    assert_eq!(
+        *issuer.data.read(BLOCK, 4096).unwrap(),
+        block.text().into_bytes()
+    );
     // Seen again, the same keys and block: nothing is made twice.
     let keys = issuer.data.0.borrow().clone();
     assert_eq!(issuer.block(), block);
@@ -158,6 +164,7 @@ fn a_request_then_its_answer_provision_the_issuer() {
     assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
     assert!(issuer.device.zeroed());
     assert!(!issuer.data.exists("issuer/request").unwrap());
+    assert!(!issuer.data.exists(BLOCK).unwrap());
 
     let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
     let start = registry.state().start().unwrap().clone();

@@ -70,7 +70,7 @@ cannot start an issuer on a core machine.
 | Path | Mode | Holds |
 |---|---|---|
 | `$DATA/credentials/issuer/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the intermediates' keys), `assert-<kid>.key` (one or two assertion keys) |
-| `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` while a provisioning awaits its answer |
+| `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
 Decided: the issuer port is **TCP 7443**, on S7's list for the `issuer` role
@@ -779,6 +779,26 @@ Decided, for provisioning:
   the assertion key ids, one or two, the first signed with until an
   operator activates the other. Keys are PKCS#8 in PEM, mode 0600;
   `assert-<kid>.key` names an assertion key by its id in hex.
+- The program has two commands, run as two services of the `issuer`
+  role. `nl-issuer provision --data PATH` gets the config partition on fd 3
+  and runs that one step: exit 0 once the registry exists, 75 while it
+  waits for the answer, 78 when the partition is refused. `nl-issuer serve
+  --data PATH [--listen ADDR]` (default `[::]:7443`) opens the registry,
+  checks the files against its Start, and serves until a stop; a restart
+  cannot clear a stop, so it exits 78. Both exit 75 while the clock is not
+  synchronized, since provisioning checks dates and the registry's times
+  are real.
+- While it waits, provisioning writes the block's exact text to
+  `$DATA/issuer/block` and removes it once provisioned. Its output goes to
+  its file like any service's, so the init shows that file on the console
+  as it shows the join's fingerprint: a fixed form, read after each exit 75.
+
+Decided, for the binary: provisioning is a step that exits rather than a
+loop that polls, so it is retried, logged and shown with the machinery the
+join already has (the partition fd, exit 75, a fixed-form file for the
+console), and `serve` never holds the partition. The registry is created as
+`registry.new`, removed first if an earlier attempt left one, and renamed
+into place with the directory synced.
 
 A development image runs the same steps with `nl-ceremony --dev` on the
 developer's machine, which also makes throwaway roots. The tool writes both
@@ -793,7 +813,9 @@ offline, signs files and talks to no network.
 
 | Where | Change | Status |
 |---|---|---|
-| [init design](init.md) | An `issuer` role with two services, chrony and `nl-issuer`, and no join; on development and test images, `nl-issuer` started in phase 1 on `core-dev`, before the join | With the issuer's code |
+| [init design](init.md) | An `issuer` role with chrony, `nl-issuer provision` (one-shot, after chrony) and `nl-issuer serve` (long-running, after provisioning exits 0), and no join; on development and test images, both started in phase 1 on `core-dev`, before the join | With the issuer's code |
+| [init design](init.md) | Boot step 4 opens `ninelives-config` for `nl-issuer provision` as it does for the join, when `$DATA/issuer/registry` is absent, with the same size and overlap checks; the launcher passes it as fd 3 and closes it once provisioning exits 0. I11 and I20 name this second exception | Not built |
+| [init design](init.md) | After each exit 75 of `nl-issuer provision`, the worker thread reads `$DATA/issuer/block` as it reads `join/fingerprint` (at most 1 KiB) and shows it only in its exact form: the header line, base64url lines of 64 characters, and `fingerprint` with eight groups of four hex digits. Anything else is recorded as malformed and never shown | Not built |
 | [image design](image.md) | An issuer image, or the `issuer` role in the production image, with `nl-issuer` and `nl-ceremony`'s provisioning formats | With the issuer's code |
 | S7's port list, [packet filter](firewall.md) | TCP 7443 inbound on `issuer` (and `core-dev` on development images); outbound TCP 7443 for the join's and every `nl-renew`'s uid | With the issuer's code |
 | [join design](join.md) | The `nl-issuer` design row of its own table points here | This change |

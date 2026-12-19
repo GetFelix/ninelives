@@ -707,8 +707,6 @@ class Run:
             log(f"the output grew to {self.output_records()}")
         finally:
             self.producing.clear()
-            if why is not None:
-                self.network_report()
             producer.join(BATCH_TIMEOUT + 5)
         log(f"producer stopped: {self.batches['ok']} batches published, {self.batches['failed']} failed")
         last = ""

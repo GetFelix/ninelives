@@ -190,6 +190,18 @@ def plants(n: int, pki: pathlib.Path, tokens: pathlib.Path, peer_token: str) -> 
     }
 
 
+def fleet_ready(f: dict | None) -> bool:
+    """Whether every broker is serving and has reported its features."""
+    if f and "unreadable" in f:
+        return True  # the operator token may not view nodes: finalize as before
+    # `supported` is what every serving broker reported and is not yet
+    # finalized: empty while any broker's record lacks its features. From
+    # Felix 0.8.0-preview.4 a new cluster finalizes all of them on the first
+    # registration, so `enabled` holds them and `supported` stays empty.
+    reported = bool(f) and bool(f.get("supported") or f.get("enabled"))
+    return reported and f.get("serving_nodes", 0) >= len(MACHINES)
+
+
 def holder(ps: str) -> str | None:
     """The agent holding the workload's lease in `felixd ps` output, or None."""
     for line in ps.splitlines():
@@ -574,12 +586,7 @@ class Run:
             return None
 
     def fleet_ready(self) -> bool:
-        f = self.fleet()
-        if f and "unreadable" in f:
-            return True  # the operator token may not view nodes: finalize as before
-        # `supported` is what every serving broker reported: empty while
-        # any broker's record lacks its features.
-        return bool(f) and f.get("serving_nodes", 0) >= len(MACHINES) and bool(f.get("supported"))
+        return fleet_ready(self.fleet())
 
     def client_env(self, n: int) -> dict[str, str]:
         return {

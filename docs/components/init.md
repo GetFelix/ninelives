@@ -1885,6 +1885,34 @@ block is whole. As with the fingerprint, a hostile service can at worst put
 a wrong block on the console, which the ceremony's check of the
 fingerprint against its own reading refuses.
 
+### Child pools
+
+Not built. Proposed in [0017](../decisions/0017-jailed-child-pools.md)
+([#344](https://github.com/GetFelix/ninelives/issues/344)), and built only
+after [#272](https://github.com/GetFelix/ninelives/issues/272)'s first two
+items (Felix, felixd and the join under their own profiles; filters
+compiled at build time).
+
+A service may declare `[service.children]`: a uid range reserved in
+`users.toml`, the pool's group, one program, the most arguments and fds a
+start may pass, a fixed profile (seccomp, Landlock, rlimits,
+`oom_score_adj`) and a ceiling. Before the drop PID 1 makes
+`<service>/children/<slot>/{launcher,run}/` for every slot, with
+`children/`'s limit files holding the ceiling and staying root's and each
+slot's limit files the service's, and forks one slot launcher per slot at
+that slot's uid, set up as a service's launcher is. The service asks its
+own launcher, on one more socket, to start a child in a slot; the launcher
+checks the slot, the arguments and every fd's kind, and the slot's launcher
+clones the child into `<slot>/run/` with `CLONE_INTO_CGROUP`, applies the
+pool's profile and execs the pool's program. No group is created and no
+capability or uid is gained after the drop. Children are the service's to
+stop (`<slot>/run/cgroup.kill`), survive a restart of their service, and are
+taken by `<service>/`'s `cgroup.kill` at its shutdown deadline (I9).
+
+When built, I3, I11 and I20 name the pool, and a new invariant says no
+process runs at a pool uid outside its slot's `run/` group or runs any
+program but the pool's.
+
 ### Implementation constraints
 
 - One thread runs the event loop (`signalfd`, the pipes, `/dev/kmsg`, the
@@ -2436,6 +2464,7 @@ lands at a random point of the shutdown.
 | Power cut during shutdown, then boot: `previous_shutdown: unknown`, Felix starts | fault. *Built so far:* `fault_image.py`'s `power-cut` (`fault-test`, x86_64): the first boot must read `none` with `boot_count` 1, a fresh disk; 40 s after its ready line, so the kernel has written back what the init wrote, and once `probe-deaf` runs, the power button is pressed and qemu is killed 1 s after the stop record (0 to 4 s on the daily run), before the shutdown record, which `probe-deaf`'s 5 s deadline holds back. The second boot must reach the ready line with no failure on the console and read `unknown` with `boot_count` 2. Decided: the cut is qemu killed with `SIGKILL`, which drops what the guest had not written, like a power cut; a cut that lands after the shutdown record, or a machine already off, fails the test as a fault that missed. Still to come: Felix starting, once the image has Felix | power loss row |
 | Power-off by the button, then boot: the shutdown that killed `probe-deaf` reads `forced`, and the count goes on | fault. *Built so far:* `fault_image.py`'s `power-off` (`fault-test`, x86_64): the first boot is held to the power-down boot's checks, and the second must read `forced` with `boot_count` 2, so the shutdown record and its `sync` reached the disk and were read back. Decided: the test image's shutdown is `forced`, not `clean`, because `probe-deaf` is killed at its deadline; a `clean` boot pair waits for an image whose services all stop on `SIGTERM` | I9, I10, `previous_shutdown` |
 | Three machines run Felix and felixd as services; the machine whose felixd agent holds a workload's lease is killed, and another agent takes the workload over with nothing lost or repeated | qemu (test image), three machines. *Built so far:* `scripts/smoke_cluster.py` (CI's `smoke` job, x86_64, #265) boots three copies of the test image on one host bridge, each running `smoke-controlplane`, `smoke-broker` and `smoke-felixd`, the Felix 0.8.0-preview.1 and felixd 0.1.0 the image ships, at uids 1931 to 1933. Each starts through `init probe planted`, which adds the per-machine values (node id, advertised addresses, Raft peer token) from a file the host wrote into its state directory before the first boot and execs the program; a missing file leaves it idle. The host forms the control plane's Raft group in a network namespace at the machines' addresses, initializes a development tenant, mints its tokens and copies each member's data onto its machine's disk with a CA and certificates, since Felix mints development tokens only on a loopback listener. It then submits felixd's counter workload with a producer, kills the holder's qemu with `SIGKILL`, and passes once another agent holds the lease, the output has grown by 30 and `felixd check --complete` finds no gap, duplicate or divergence. Decided: no join, and development credentials, as #265 asks: the control-plane API is plain HTTP on the test network and Raft peers authenticate by token alone; the services' names are the smoke test's own, so the base config can take the real ones; the producer runs each batch of 10 as a fresh `felixctl pub`, killed after 15 s, because a long-lived one stops publishing and never exits once the broker that owns its stream dies. The same failover also runs daily, and on a manual run with `felixd_main`, against felixd's main branch (CI's `felixd-main` jobs, #51): felixd and its counter workload are built from main, `tools/image.sh --felixd` puts that felixd in the test image in place of the release's (test variant only, never published, listed in the image's inventory as `main@COMMIT`), and a failure opens or comments on one tracking issue; those jobs are not part of CI ok | felixd and Felix together (#116) |
+| A test-image service with a pool of four slots starts children running `init probe child`; no child can write its slot's or the pool's limit files or another `cgroup.procs`, leave `<slot>/run/`, signal, ptrace or `prlimit` another child or a slot launcher, run outside the range or gain a capability, call `unshare`, `setns`, `mount` or a namespace `clone3`, or open a path outside its rules; a busy slot, a seventeenth fd, an unlisted fd kind and oversized arguments are refused with nothing started; an exit frees the slot; a restarted service finds its children in `slots`; `reset` empties a slot's directory | qemu (test image). Not built ([0017](../decisions/0017-jailed-child-pools.md), [#344](https://github.com/GetFelix/ninelives/issues/344)) | Child pools |
 
 ## Open questions
 

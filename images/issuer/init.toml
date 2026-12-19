@@ -1,0 +1,63 @@
+# The issuer image's services (docs/components/issuer.md, "Where it runs";
+# image.md, "Variants"), appended to images/init.toml in the issuer image
+# only, which may only gain [[service]] tables. The build also writes
+# `role = "issuer"` into the base config's [machine] table
+# (scripts/image_common.py, fix_issuer_role): an issuer is provisioned at
+# the ceremony, never joined, so its image fixes the role (init.md, "A
+# fixed role") and no service here waits on a join.
+#
+# Provisioning, then serving (issuer.md, "Provisioning an issuer"):
+#
+# - `nl-issuer` runs `nl-issuer provision` once a boot. While
+#   $DATA/issuer/registry is absent the init hands it the config partition
+#   on fd 3 (init.md, "The config partition for provisioning"); it exits 75
+#   while it waits for the ceremony's answer, with the block the ceremony
+#   needs in $DATA/issuer/block, which the init shows on the console, and 0
+#   once the registry exists. Phase 2 waits for its exit 0 (I6).
+# - `nl-issuer-serve` runs `nl-issuer serve` on TCP 7443 from phase 3, in
+#   the same directory and as the same user: `state_of` (init.md, "Serving
+#   the provisioned state").
+#
+# Phase 1 is left for chrony (issuer.md: chrony in phase 1). Without a time
+# client the kernel's clock stays unsynchronized, and `nl-issuer provision`
+# exits 75 ("clock: not synchronized yet") before it reads the partition,
+# so this image waits there; chrony comes with its own pins pull request.
+#
+# The seccomp program is allow-all, as every service's is until the filters
+# are compiled at build time (#272). Landlock reads $DATA itself because
+# `nl-issuer` opens it to work beneath it (ninelives_join::data::DataDir),
+# and opening a directory is Landlock's READ_DIR; its other directories
+# are each their owner's, 0700, so ownership keeps them closed.
+
+[[service]]
+name = "nl-issuer"
+roles = ["issuer"]
+phase = 2
+kind = "once"
+config_partition = "issuer/registry"
+exec = ["/usr/lib/ninelives/nl-issuer", "provision", "--data", "/var/lib/ninelives"]
+uid = 1201
+gid = 1201
+state_dir = "issuer"
+quota = "64M"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock = { read = ["/usr", "/etc", "/var/lib/ninelives"], write = ["/var/lib/ninelives/issuer"], execute = ["/usr"] }
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+
+[[service]]
+name = "nl-issuer-serve"
+roles = ["issuer"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-issuer", "serve", "--data", "/var/lib/ninelives"]
+uid = 1201
+gid = 1201
+state_of = "nl-issuer"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock = { read = ["/usr", "/etc", "/var/lib/ninelives"], write = ["/var/lib/ninelives/issuer"], execute = ["/usr"] }
+listen = ["tcp/7443"]
+stop_timeout_s = 10
+rlimits = { nofile = 1024 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 300 }

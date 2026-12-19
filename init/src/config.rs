@@ -266,6 +266,11 @@ pub(crate) struct Service {
     /// in its own `state_dir`.
     pub(crate) config_partition: Option<String>,
     pub(crate) renews: Option<String>,
+    /// `state_of = "<service>"`: a long-running service that works in the
+    /// `config_partition` service's `state_dir`, at its uid and gid, once
+    /// that service has provisioned (init.md, "The config partition for
+    /// provisioning"). It has no `state_dir` of its own.
+    pub(crate) state_of: Option<String>,
     /// Where the service may open connections to (S18).
     pub(crate) connect: Vec<Port>,
     /// What the service accepts from other machines (S7).
@@ -575,7 +580,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 27] = [
+const SERVICE_KEYS: [&str; 28] = [
     "name",
     "roles",
     "phase",
@@ -598,6 +603,7 @@ const SERVICE_KEYS: [&str; 27] = [
     "first_boot",
     "config_partition",
     "renews",
+    "state_of",
     "connect",
     "listen",
     "metadata",
@@ -654,6 +660,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let first_boot = f.boolean("first_boot", p).unwrap_or(false);
     let config_partition = f.string("config_partition", false, p);
     let renews = f.string("renews", false, p);
+    let state_of = f.string("state_of", false, p);
     let connect = parse_ports(&f, "connect", p);
     let listen = parse_ports(&f, "listen", p);
     let metadata = f.boolean("metadata", p).unwrap_or(false);
@@ -693,6 +700,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         first_boot,
         config_partition,
         renews,
+        state_of,
         connect: connect?,
         listen: listen?,
         metadata,
@@ -1253,6 +1261,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if let Some(file) = &s.config_partition {
         check_config_partition(s, file, at, p);
     }
+    if let Some(target) = &s.state_of {
+        check_state_of(c, s, target, at, p);
+    }
 }
 
 /// The config partition is the one block device a service gets, so only a
@@ -1496,8 +1507,82 @@ fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Proble
     }
 }
 
+/// A `state_of` service is the one long-running service that takes over the
+/// `config_partition` service's state once it has provisioned (issuer.md:
+/// `nl-issuer serve` after `nl-issuer provision`). It runs at that
+/// service's uid and gid, on its roles, in a later phase, so it starts only
+/// after provisioning has exited 0 (I6), and it gets nothing the
+/// provisioning service is refused: no partition, no capability, no value
+/// from writable state, not the console. Its own `state_dir` would be a
+/// second directory for the same files, so it has none. At most one service
+/// takes any one service's state.
+fn check_state_of(c: &Config, s: &Service, target: &str, at: &str, p: &mut Problems) {
+    match c.services.iter().find(|t| t.name == target) {
+        None => p.add(at, format!("`state_of` `{target}` is not a service")),
+        Some(t) => {
+            if t.config_partition.is_none() || t.name == s.name {
+                p.add(
+                    at,
+                    format!("`state_of` `{target}` is not the `config_partition` service"),
+                );
+            }
+            if s.uid != t.uid || s.gid != t.gid {
+                p.add(
+                    at,
+                    format!("a `state_of` service runs at {target}'s uid and gid"),
+                );
+            }
+            if s.roles != t.roles {
+                p.add(
+                    at,
+                    format!("a `state_of` service runs on exactly {target}'s roles"),
+                );
+            }
+            if s.phase <= t.phase {
+                p.add(
+                    at,
+                    format!(
+                        "a `state_of` service starts in a later phase than {target} ({})",
+                        t.phase
+                    ),
+                );
+            }
+        }
+    }
+    if c.services
+        .iter()
+        .filter(|o| o.state_of.as_deref() == Some(target))
+        .count()
+        > 1
+    {
+        p.add(
+            at,
+            format!("more than one service takes `{target}`'s state"),
+        );
+    }
+    if s.kind != Kind::LongRunning {
+        p.add(at, "a `state_of` service is long-running");
+    }
+    if s.state_dir.is_some() {
+        p.add(at, "a `state_of` service has no `state_dir` of its own");
+    }
+    if s.config_partition.is_some()
+        || s.first_boot
+        || s.renews.is_some()
+        || s.console
+        || !s.ambient.is_empty()
+        || !s.join_env.is_empty()
+    {
+        p.add(
+            at,
+            "`state_of` is refused with `config_partition`, `first_boot`, `renews`, `console`, `ambient` or `join_env`",
+        );
+    }
+}
+
 /// No service uid or gid may be 0, the init's, or another service's, except
-/// a renewal helper's, which is its service's.
+/// a renewal helper's, which is its service's, and a `state_of` service's,
+/// which is its provisioning service's.
 fn check_ids(c: &Config, p: &mut Problems) {
     let mut uids: BTreeMap<u32, &str> = BTreeMap::new();
     let mut gids: BTreeMap<u32, &str> = BTreeMap::new();
@@ -1532,7 +1617,7 @@ fn check_ids(c: &Config, p: &mut Problems) {
                 ),
             );
         }
-        if s.renews.is_some() {
+        if s.renews.is_some() || s.state_of.is_some() {
             continue;
         }
         if let Some(other) = uids.insert(s.uid, &s.name) {

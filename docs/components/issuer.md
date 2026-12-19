@@ -71,7 +71,7 @@ cannot start an issuer on a core machine.
 | Path | Mode | Holds |
 |---|---|---|
 | `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys) |
-| `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
+| `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
 Decided: the issuer port is **TCP 7443**, on S7's list for the `issuer` role
@@ -863,12 +863,12 @@ offline, signs files and talks to no network.
 
 | Where | Change | Status |
 |---|---|---|
-| [init design](init.md) | An `issuer` role with chrony, `nl-issuer provision` (one-shot, after chrony) and `nl-issuer serve` (long-running, after provisioning exits 0), and no join | Built: `machine.role = "issuer"` fixes the role in the image, so PID 1 reads no role file and runs no join ([A fixed role](init.md#a-fixed-role)). The services themselves come with the image row |
+| [init design](init.md) | An `issuer` role with chrony, `nl-issuer provision` (one-shot, after chrony) and `nl-issuer serve` (long-running, after provisioning exits 0), and no join | Built: `machine.role = "issuer"` fixes the role in the image, so PID 1 reads no role file and runs no join ([A fixed role](init.md#a-fixed-role)); the issuer image runs `nl-issuer provision` as `nl-issuer` (phase 2, `once`) and `nl-issuer serve` as `nl-issuer-serve` (phase 3, `state_of = "nl-issuer"`, the same uid: [Serving the provisioned state](init.md#serving-the-provisioned-state)). Not built: chrony, which needs its own lock change |
 | [init design](init.md) | On development and test images, provisioning and the issuer started in phase 1 on `core-dev`, before the join | Not built: decided with the development image |
 | [init design](init.md) | Boot step 4 opens `ninelives-config` for `nl-issuer provision` as it does for the join, when `$DATA/issuer/registry` is absent, with the same size and overlap checks; the launcher passes it as fd 3 and closes it once provisioning exits 0. I11 and I20 name this second exception | Built, as the service option `config_partition = "issuer/registry"` ([init design](init.md#the-config-partition-for-provisioning)); a config has it or a join, not both |
 | [init design](init.md) | After each exit 75 of `nl-issuer provision`, the worker thread reads `$DATA/issuer/block` as it reads `join/fingerprint` (at most 1 KiB) and shows it only in its exact form: the header line, base64url lines of 64 characters, and `fingerprint` with eight groups of four hex digits. Anything else is recorded as malformed and never shown | Built, read from the service's `state_dir` (`issuer/block`) and shown a record a line ([init design](init.md#the-provisioning-block-on-the-console)) |
 | This design, `nl-issuer provision` | Once the registry exists the init gives provisioning no fd 3, so it looks for the registry before it reads the partition, and an answer left on the partition by a power cut after the registry was made is not zeroed by a later run | Not built |
-| [image design](image.md) | An issuer image, or the `issuer` role in the production image, with `nl-issuer` and `nl-ceremony`'s provisioning formats | With the issuer's code |
+| [image design](image.md) | An issuer image, or the `issuer` role in the production image, with `nl-issuer` and `nl-ceremony`'s provisioning formats | Built, x86_64: the `issuer` variant (`NL_VARIANT=issuer`, `images/issuer/`), with `nl-issuer` built from the commit by the init's pinned toolchain, built by `image-issuer` and booted by `boot-issuer`, which checks that provisioning holds the partition, exits 75 and is retried, and that serving waits ([image design](image.md#building-the-root), "Variants"). Not built: aarch64, a second build of `nl-issuer` for the reproducibility check, chrony; until chrony, provisioning waits at the clock |
 | S7's port list, [packet filter](firewall.md) | TCP 7443 inbound on `issuer` (and `core-dev` on development images); outbound TCP 7443 for the join's and every `nl-renew`'s uid | With the issuer's code |
 | [join design](join.md) | The `nl-issuer` design row of its own table points here | This change |
 | `nl-renew` design | Renew, Assert and Fetch as fixed here; `renew/pending.key`; which certificate each service presents | Not written |
@@ -931,6 +931,16 @@ and nothing else; a seccomp filter with no `execve`, no `ptrace` and no
 socket family but `AF_INET` and `AF_INET6`. The packet filter accepts TCP 7443 from the
 network, and lets the issuer's uid make no outbound connection at all (S7,
 S18).
+
+The issuer image ships a looser sandbox for now, each point to tighten as
+its piece lands: Landlock reads `$DATA` itself, because `nl-issuer` opens
+`$DATA` to work beneath it and opening a directory is Landlock's
+`READ_DIR` (the other directories there are each their owner's, 0700);
+the seccomp program is allow-all until the filters are compiled at build
+time ([#272](https://github.com/GetFelix/ninelives/issues/272)); and no
+image loads a packet filter yet, so TCP 7443 and the empty outbound list
+are in the config (`listen`, no `connect`) but enforced only once the
+firewall service ships.
 
 **What it holds.** The intermediates' keys can mint any machine's identity,
 and the assertion key any of the issuer's groups' Felix grants (0009). So an

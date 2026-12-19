@@ -11,6 +11,7 @@
 #   boot-run.sh all --work DIR --image FILE.raw --out DIR
 #   boot-run.sh services --work DIR --image FILE.raw --out DIR
 #   boot-run.sh shell --work DIR --image FILE.raw --out DIR
+#   boot-run.sh issuer --work DIR --image FILE.raw --out DIR
 #   boot-run.sh faults --work DIR --image FILE.raw --out DIR
 #   boot-run.sh console --work DIR --image FILE.raw --out DIR
 #   boot-run.sh cluster --work DIR --disks DIR --out DIR
@@ -25,7 +26,10 @@
 # (images/test/): prepare, then one power-down boot that watches its probe
 # services (boot_image.py --services). shell is for the development image
 # (images/development/): prepare, then one boot that powers off from its
-# shell through the init's request FIFO (boot_image.py --shell). console
+# shell through the init's request FIFO (boot_image.py --shell). issuer is
+# for the issuer image (images/issuer/): prepare, then one power-down boot
+# that watches provisioning wait and retry with serving never started
+# (boot_image.py --issuer). console
 # boots an image with its serial console on this terminal, for a person to
 # use the development image's shell (boot_image.py --console), and checks
 # nothing; the console is also kept as serial-console.log in --out. faults
@@ -60,7 +64,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell|faults|console|cluster --work DIR ..." >&2; exit 2; }
+[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell|issuer|faults|console|cluster --work DIR ..." >&2; exit 2; }
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 store=$work/store
@@ -131,13 +135,14 @@ SRC
   return 0
 }
 
-run_case() { # run_case NAME [root|hash|powerdown|services|shell|splash] [boot_image.py ARGS...]
+run_case() { # run_case NAME [root|hash|powerdown|services|shell|issuer|splash] [boot_image.py ARGS...]
   local name=$1 args=()
   case ${2:-} in
     "") ;;
     powerdown) args=(--powerdown) ;;
     services) args=(--services) ;;
     shell) args=(--shell) ;;
+    issuer) args=(--issuer) ;;
     splash) args=(--splash "$out/splash-screendump.png") ;;
     root|hash) args=(--corrupt "$2") ;;
     *) echo "run_case: unknown case $2" >&2; return 2 ;;
@@ -189,6 +194,11 @@ case $cmd in
     prepare
     run_case shell shell
     ;;
+  issuer)
+    [[ -f $image && -n $out ]] || { echo "issuer needs --image and --out" >&2; exit 2; }
+    prepare
+    run_case issuer issuer
+    ;;
   faults)
     [[ -f $image && -n $out ]] || { echo "faults needs --image and --out" >&2; exit 2; }
     prepare
@@ -219,5 +229,5 @@ case $cmd in
       --arch "$NL_ARCH" --qemu "$(boot_pin qemu)" \
       --ovmf-code "$(boot_pin firmware_code)" --ovmf-vars "$(boot_pin firmware_vars)"
     ;;
-  *) echo "usage: boot-run.sh prepare|run|all|services|shell|faults|console|cluster --work DIR ..." >&2; exit 2 ;;
+  *) echo "usage: boot-run.sh prepare|run|all|services|shell|issuer|faults|console|cluster --work DIR ..." >&2; exit 2 ;;
 esac

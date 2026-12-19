@@ -40,10 +40,25 @@ def load_toml(path: pathlib.Path) -> dict:
 # appended to the init's config, their users, and the seccomp program they
 # name. The development variant adds images/development/'s serial shell: one
 # `console` service, its user, its seccomp program, and the shell's package
-# and executable, the only shell any image may hold (S24).
-VARIANTS = ("production", "test", "development")
+# and executable, the only shell any image may hold (S24). The issuer
+# variant is an issuer machine's image (issuer.md, "Where it runs"):
+# images/issuer/'s provisioning and serving services, their user, the
+# nl-issuer binary, and `machine.role = "issuer"`, which the build writes
+# into the base config's [machine] table, since a variant's own init.toml
+# holds only services.
+VARIANTS = ("production", "test", "development", "issuer")
 TEST_DIR = IMAGES / "test"
 DEV_DIR = IMAGES / "development"
+ISSUER_DIR = IMAGES / "issuer"
+# Where the issuer variant installs nl-issuer; images/issuer/init.toml and
+# executables.toml name the same path.
+ISSUER_BIN = "/usr/lib/ninelives/nl-issuer"
+# The issuer's seccomp program: allow-all, as every service's is until the
+# filters are compiled at build time (#272). Its user, Landlock and its
+# empty capability set are what hold it until then.
+ISSUER_SECCOMP = "/usr/lib/ninelives/seccomp/issuer.bpf"
+# The one line the issuer variant adds to [machine] (init.md, "A fixed role").
+ISSUER_ROLE = b'role = "issuer"\n'
 # One classic BPF instruction, BPF_RET | BPF_K with SECCOMP_RET_ALLOW: the
 # program the test image's probe services name.
 ALLOW_ALL = bytes([0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x7F])
@@ -76,13 +91,30 @@ def variant_dir(variant: str, images: pathlib.Path = IMAGES) -> pathlib.Path | N
     return None if variant == "production" else images / variant
 
 
+def fix_issuer_role(config: bytes) -> bytes:
+    """config with `role = "issuer"` as the first key of its [machine]
+    table, which must hold no role already: the issuer variant's fixed role
+    (init.md, "A fixed role")."""
+    lines = config.splitlines(keepends=True)
+    heads = [i for i, line in enumerate(lines) if line.strip() == b"[machine]"]
+    if len(heads) != 1:
+        raise ValueError(f"images/init.toml has {len(heads)} [machine] tables, not one")
+    if "role" in tomllib.loads(config.decode("utf-8"))["machine"]:
+        raise ValueError("images/init.toml's [machine] already has a role")
+    lines.insert(heads[0] + 1, ISSUER_ROLE)
+    return b"".join(lines)
+
+
 def variant_init_config(variant: str, images: pathlib.Path = IMAGES) -> bytes:
-    """The init's config for a variant: images/init.toml, and for the test
-    and development variants their own init.toml after it, which may hold
-    only services. Only the development variant may have a `console`
-    service, and it must have exactly one."""
+    """The init's config for a variant: images/init.toml, and for the test,
+    development and issuer variants their own init.toml after it, which may
+    hold only services. Only the development variant may have a `console`
+    service, and it must have exactly one. The issuer variant's machine
+    also has the fixed role `issuer`."""
     extra_dir = variant_dir(variant, images)
     config = (images / "init.toml").read_bytes()
+    if variant == "issuer":
+        config = fix_issuer_role(config)
     if extra_dir is not None:
         extra = (extra_dir / "init.toml").read_bytes()
         keys = set(tomllib.loads(extra.decode("utf-8")))
@@ -100,7 +132,7 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES) -> bytes:
 
 
 def variant_users(variant: str, images: pathlib.Path = IMAGES) -> dict:
-    """images/users.toml, and for the test and development variants their
+    """images/users.toml, and for the other variants their
     own users.toml's users and groups after its own."""
     extra_dir = variant_dir(variant, images)
     users = load_toml(images / "users.toml")
@@ -124,7 +156,7 @@ def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path 
         config = resolved / f"qemu-{arch}.config"
         return {TEST_SECCOMP: ALLOW_ALL, TEST_KERNEL_CONFIG: config.read_bytes(),
                 TEST_SYSCTLS: policy_sysctls(arch)}
-    return {"development": {DEV_SECCOMP: ALLOW_ALL}}.get(variant, {})
+    return {"development": {DEV_SECCOMP: ALLOW_ALL}, "issuer": {ISSUER_SECCOMP: ALLOW_ALL}}.get(variant, {})
 
 
 def policy_sysctls(arch: str, policy: pathlib.Path = POLICY) -> bytes:
@@ -138,17 +170,18 @@ def policy_sysctls(arch: str, policy: pathlib.Path = POLICY) -> bytes:
 
 
 def _variant_list(variant: str, name: str, table: str, images: pathlib.Path, target: dict | None) -> list[dict]:
-    """A list from images/NAME, then the development variant's own NAME's,
-    each filled in for the target if one is given. Only the development
-    variant adds packages and executables: the test image's services run the
-    init itself."""
+    """A list from images/NAME, then the development or issuer variant's own
+    NAME's, if it has one, each filled in for the target if one is given.
+    Only those two add packages and executables: the development shell, and
+    nl-issuer, which is no package; the test image's services run the init
+    itself."""
     check_variant(variant)
     load = (lambda p: load_for_target(p, target)) if target is not None else load_toml
     out = load(images / name).get(table, []) if (images / name).exists() else []
-    if variant == "development":
-        extra = load(images / "development" / name)
+    if variant in ("development", "issuer") and (images / variant / name).exists():
+        extra = load(images / variant / name)
         if set(extra) - {table}:
-            raise ValueError(f"images/development/{name} may hold only [[{table}]] tables")
+            raise ValueError(f"images/{variant}/{name} may hold only [[{table}]] tables")
         out = out + extra.get(table, [])
     return out
 

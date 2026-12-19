@@ -236,3 +236,49 @@ fn the_program_is_well_formed_and_every_jump_lands_inside_it() {
     nrs.dedup();
     assert_eq!(nrs.len(), calls().len());
 }
+
+#[test]
+fn a_loaded_filter_keeps_the_outcome_and_says_so() {
+    let (outcome, record) = after_load(BootOutcome::Up, Ok(()));
+    assert_eq!(outcome, BootOutcome::Up);
+    let record = record.unwrap();
+    assert_eq!(record.step, Some(STEP));
+    assert_eq!(record.result, Some("loaded"));
+}
+
+#[test]
+fn a_failed_load_powers_off_a_boot_that_was_coming_up() {
+    let failed = Failure {
+        step: "phase 0",
+        errno: 5,
+    };
+    for boot in [
+        BootOutcome::Up,
+        BootOutcome::Emergency(failed),
+        BootOutcome::Degraded(failed),
+    ] {
+        let (outcome, record) = after_load(boot, Err(13));
+        assert_eq!(
+            outcome,
+            BootOutcome::PowerOff(Failure {
+                step: STEP,
+                errno: 13
+            })
+        );
+        assert_eq!(record, None);
+    }
+}
+
+#[test]
+fn a_failed_drop_stays_the_reported_failure_when_the_load_then_fails() {
+    let drop = Failure {
+        step: "drop: no_new_privs",
+        errno: 125,
+    };
+    let (outcome, record) = after_load(BootOutcome::PowerOff(drop), Err(13));
+    assert_eq!(outcome, BootOutcome::PowerOff(drop));
+    let record = record.unwrap();
+    assert_eq!(record.step, Some(STEP));
+    assert_eq!(record.result, Some("not loaded"));
+    assert_eq!(record.error, Some(13));
+}

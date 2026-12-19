@@ -8,8 +8,11 @@
 //! is authenticated before any frame is read, but it is still another
 //! machine, so a frame is read as hostile: a wrong one is refused whole.
 //!
-//! Every message is here. This module reads and writes their layout only;
-//! what an Issued answer must hold to be accepted is [`crate::answer`]'s.
+//! Every message is here, the join's, the later ones a joined machine
+//! sends the issuer, and an operator's Admin ([`admin`]) (issuer.md,
+//! "Frames and records"). This module reads and
+//! writes their layout only; what an Issued answer must hold to be accepted
+//! is [`crate::answer`]'s.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -22,6 +25,8 @@ use crate::keys::{SIGNATURE_LEN, SPKI_LEN, SPKI_PREFIX};
 use crate::records::{self, RecordError};
 use crate::state::Role;
 
+pub mod admin;
+
 /// The protocol version in Hello and Join.
 pub const PROTOCOL_VERSION: u16 = 1;
 /// The largest frame body.
@@ -33,6 +38,8 @@ const LAST_TAG: u16 = 10;
 /// env value.
 const TAG_CERTS: u16 = 9;
 const TAG_ENV: u16 = 10;
+/// Renewed's one repeatable tag: one record per kind's certificates.
+const TAG_RENEWED_CERTS: u16 = 2;
 
 /// The longest certificate, in DER, that Issued may carry.
 pub const MAX_CERT: usize = 4096;
@@ -45,6 +52,13 @@ pub const MAX_ENV_NAME: usize = 64;
 pub const MAX_ENV_VALUE: usize = 1023;
 /// The longest node id: one DNS label.
 pub const MAX_NODE_ID: usize = 63;
+/// The most kinds one service holds, so the most one Renew or Renewed
+/// carries: the broker's three.
+pub const MAX_RENEW_KINDS: usize = 3;
+/// The longest assertion, in bytes.
+pub const MAX_JWT: usize = 2048;
+/// The longest Fetched ciphertext.
+pub const MAX_CIPHERTEXT: usize = 4096;
 
 const TYPE_HELLO: u8 = 1;
 const TYPE_JOIN: u8 = 2;
@@ -53,6 +67,16 @@ const TYPE_PROOF: u8 = 4;
 const TYPE_ISSUED: u8 = 5;
 const TYPE_AWAITING_APPROVAL: u8 = 6;
 const TYPE_REFUSED: u8 = 7;
+const TYPE_RENEW: u8 = 8;
+const TYPE_RENEWED: u8 = 9;
+const TYPE_ASSERT: u8 = 10;
+const TYPE_ASSERTION: u8 = 11;
+const TYPE_FETCH: u8 = 12;
+const TYPE_FETCHED: u8 = 13;
+const TYPE_ADMIN: u8 = 14;
+const TYPE_ADMIN_ANSWER: u8 = 15;
+
+const FETCH_RAFT_TOKEN: u8 = 1;
 
 const CODE_RETRY: u8 = 1;
 const CODE_TOKEN_REFUSED: u8 = 2;
@@ -171,6 +195,37 @@ pub struct Issued {
 /// The bytes of one [`ProofEntry`] on the wire.
 const ENTRY_LEN: usize = 1 + SPKI_LEN + SIGNATURE_LEN;
 
+/// One kind's renewal in a Renew message (issuer.md, "Renewal").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenewEntry {
+    /// The kind.
+    pub kind: Kind,
+    /// The serial of the certificate being renewed.
+    pub serial: [u8; 16],
+    /// That certificate's public key, a P-256 SubjectPublicKeyInfo. The
+    /// issuer keeps only each key's hash, so it needs the key itself to
+    /// check the current key's signature.
+    pub current_spki: [u8; SPKI_LEN],
+    /// The new public key, a P-256 SubjectPublicKeyInfo.
+    pub spki: [u8; SPKI_LEN],
+    /// The new key's signature over [`crate::keys::renew_message`].
+    pub new_signature: [u8; SIGNATURE_LEN],
+    /// The current key's signature over the same bytes.
+    pub current_signature: [u8; SIGNATURE_LEN],
+}
+
+/// The bytes of one [`RenewEntry`] in Renew's tag 2; its current key's
+/// signature goes in tag 3.
+const RENEW_ENTRY_LEN: usize = 1 + 16 + SPKI_LEN + SPKI_LEN + SIGNATURE_LEN;
+
+/// What a Fetch asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fetch {
+    /// The Raft peer token, encrypted to the Raft key (issuer.md, "Fetch:
+    /// the Raft peer token").
+    RaftToken,
+}
+
 /// A message, either way. Not comparable: a Join holds the secret, which is
 /// never compared outside constant time.
 #[derive(Debug)]
@@ -210,6 +265,39 @@ pub enum Message {
     },
     /// Issuer to machine.
     Refused(Refusal),
+    /// Joined machine to issuer: renew every certificate of one service.
+    Renew {
+        /// One per kind the service holds, in kind order.
+        entries: Vec<RenewEntry>,
+    },
+    /// Issuer to machine: the renewed certificates.
+    Renewed {
+        /// One per kind renewed, kinds strictly increasing.
+        certs: Vec<IssuedCert>,
+        /// The issuer's clock.
+        time: Duration,
+    },
+    /// Joined machine to issuer: a Felix assertion for the certificate's
+    /// principal.
+    Assert,
+    /// Issuer to machine: the assertion.
+    Assertion {
+        /// The JWT: visible ASCII, 1 to [`MAX_JWT`] bytes.
+        jwt: String,
+        /// The issuer's clock.
+        time: Duration,
+    },
+    /// Joined machine to issuer: a value stored for this node.
+    Fetch(Fetch),
+    /// Issuer to machine: the stored value.
+    Fetched {
+        /// The ciphertext, 1 to [`MAX_CIPHERTEXT`] bytes.
+        ciphertext: Vec<u8>,
+    },
+    /// Operator to issuer: a command ([`admin`]).
+    Admin(admin::Command),
+    /// Issuer to operator: what came of it.
+    AdminAnswer(admin::Answer),
 }
 
 /// Why a frame could not be read.
@@ -292,6 +380,24 @@ pub enum MessageError {
     BadEnv,
     /// A delay this side cannot encode.
     Unencodable,
+    /// An assertion that is empty, too long, or not visible ASCII.
+    BadJwt,
+    /// A Renewed with more certificates than one service holds.
+    TooManyKinds,
+    /// A Fetch for something this protocol does not define.
+    BadFetch(u8),
+    /// An Admin command this protocol does not define.
+    BadCommand(u8),
+    /// An AdminAnswer outcome this protocol does not define.
+    BadOutcome(u8),
+    /// A token lifetime outside 1 to 60 minutes.
+    BadLifetime(u8),
+    /// A source range that is not a prefix of its family.
+    BadSource,
+    /// An operator name that is not 1 to 64 visible ASCII bytes.
+    BadOperator,
+    /// A List table, or a row in a List's answer, that does not read.
+    BadRow,
 }
 
 impl fmt::Display for MessageError {
@@ -320,6 +426,21 @@ impl fmt::Display for MessageError {
             Self::BadCert => f.write_str("a certificate record that does not read"),
             Self::BadEnv => f.write_str("an env value that does not read"),
             Self::Unencodable => f.write_str("a value that cannot be encoded"),
+            Self::TooManyKinds => write!(f, "more than {MAX_RENEW_KINDS} kinds"),
+            Self::BadJwt => f.write_str("an assertion that is not 1 to 2048 visible ASCII bytes"),
+            Self::BadFetch(w) => write!(f, "unknown fetch {w}"),
+            Self::BadCommand(c) => write!(f, "unknown admin command {c}"),
+            Self::BadOutcome(o) => write!(f, "unknown admin outcome {o}"),
+            Self::BadLifetime(m) => write!(
+                f,
+                "token lifetime {m} minutes, not 1..={}",
+                admin::MAX_LIFETIME_MINUTES
+            ),
+            Self::BadSource => f.write_str("a source range with host bits or a bad length"),
+            Self::BadOperator => {
+                f.write_str("an operator name that is not 1 to 64 visible ASCII bytes")
+            }
+            Self::BadRow => f.write_str("a list table or row that does not read"),
         }
     }
 }
@@ -390,6 +511,14 @@ impl Message {
             Message::Issued(_) => TYPE_ISSUED,
             Message::AwaitingApproval { .. } => TYPE_AWAITING_APPROVAL,
             Message::Refused(_) => TYPE_REFUSED,
+            Message::Renew { .. } => TYPE_RENEW,
+            Message::Renewed { .. } => TYPE_RENEWED,
+            Message::Assert => TYPE_ASSERT,
+            Message::Assertion { .. } => TYPE_ASSERTION,
+            Message::Fetch(_) => TYPE_FETCH,
+            Message::Fetched { .. } => TYPE_FETCHED,
+            Message::Admin(_) => TYPE_ADMIN,
+            Message::AdminAnswer(_) => TYPE_ADMIN_ANSWER,
         }
     }
 
@@ -401,9 +530,18 @@ impl Message {
     /// A value the layout cannot hold: kinds out of order, a delay out of
     /// range, a time past what 8 bytes of milliseconds hold.
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, MessageError> {
-        // Every message so far is under 128 bytes; the capacity is fixed so
-        // the secret is never left behind in a buffer that grew.
-        let mut body = Zeroizing::new(Vec::with_capacity(256));
+        // The capacity is fixed up front so a secret is never left behind
+        // in a buffer that grew: a Join's token secret fits in 256 bytes,
+        // and a Make token's answer reserves room for its config. Nothing
+        // else secret is sent.
+        let secret_len = match self {
+            Message::AdminAnswer(admin::Answer {
+                config: Some(config),
+                ..
+            }) => config.expose().len(),
+            _ => 0,
+        };
+        let mut body = Zeroizing::new(Vec::with_capacity(secret_len.saturating_add(256)));
         records::push(&mut body, TAG_TYPE, &[self.type_byte()])?;
         match self {
             Message::Hello { time } => {
@@ -458,6 +596,36 @@ impl Message {
                 Refusal::TokenRefused => records::push(&mut body, 2, &[CODE_TOKEN_REFUSED])?,
                 Refusal::BadRequest => records::push(&mut body, 2, &[CODE_BAD_REQUEST])?,
             },
+            Message::Renew { entries } => encode_renew(&mut body, entries)?,
+            Message::Renewed { certs, time } => {
+                if !(1..=MAX_RENEW_KINDS).contains(&certs.len()) {
+                    return Err(MessageError::Unencodable);
+                }
+                check_kinds(&certs.iter().map(|c| c.kind.wire()).collect::<Vec<_>>())?;
+                for c in certs {
+                    records::push(&mut body, TAG_RENEWED_CERTS, &cert_content(c)?)?;
+                }
+                records::push(&mut body, 3, &time_bytes(*time)?)?;
+            }
+            Message::Assert => {}
+            Message::Assertion { jwt, time } => {
+                if !valid_jwt(jwt.as_bytes()) {
+                    return Err(MessageError::BadJwt);
+                }
+                records::push(&mut body, 2, jwt.as_bytes())?;
+                records::push(&mut body, 3, &time_bytes(*time)?)?;
+            }
+            Message::Fetch(Fetch::RaftToken) => {
+                records::push(&mut body, 2, &[FETCH_RAFT_TOKEN])?;
+            }
+            Message::Fetched { ciphertext } => {
+                if !(1..=MAX_CIPHERTEXT).contains(&ciphertext.len()) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(&mut body, 2, ciphertext)?;
+            }
+            Message::Admin(command) => admin::encode_command(&mut body, command)?,
+            Message::AdminAnswer(answer) => admin::encode_answer(&mut body, answer)?,
         }
         let length = u32::try_from(body.len()).map_err(|_| MessageError::Unencodable)?;
         let mut frame = Zeroizing::new(Vec::with_capacity(body.len().saturating_add(4)));
@@ -472,8 +640,8 @@ impl Message {
     ///
     /// See [`MessageError`].
     pub fn decode(body: &[u8]) -> Result<Message, MessageError> {
-        let records = records::split(body, LAST_TAG, &[TAG_CERTS, TAG_ENV])?;
-        let mut fields: [Option<&[u8]>; 5] = [None; 5];
+        let records = records::split(body, LAST_TAG, &[TAG_RENEWED_CERTS, TAG_CERTS, TAG_ENV])?;
+        let mut fields: [Option<&[u8]>; 7] = [None; 7];
         for r in &records {
             if let Some(slot) = fields.get_mut(usize::from(r.tag)) {
                 *slot = Some(r.content);
@@ -497,8 +665,23 @@ impl Message {
             TYPE_PROOF | TYPE_AWAITING_APPROVAL => &[2],
             TYPE_REFUSED => &[2, 3],
             TYPE_ISSUED => &[2, 3, 4, 5, 6, 7, 8, 9, 10],
+            TYPE_RENEW | TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
+            TYPE_ASSERT => &[],
+            TYPE_FETCH | TYPE_FETCHED => &[2],
+            TYPE_ADMIN => &[2, 3, 4, 5, 6],
+            TYPE_ADMIN_ANSWER => &[2, 3, 4, 5],
             _ => return Err(MessageError::UnknownType(ty)),
         };
+        // Only Renewed's tag 2 repeats: `split` let it through for any type.
+        if ty != TYPE_RENEWED
+            && records.windows(2).any(
+                |w| matches!(w, [a, b] if a.tag == TAG_RENEWED_CERTS && b.tag == TAG_RENEWED_CERTS),
+            )
+        {
+            return Err(MessageError::Record(RecordError::Duplicate(
+                TAG_RENEWED_CERTS,
+            )));
+        }
         if let Some(r) = records.iter().skip(1).find(|r| !allowed.contains(&r.tag)) {
             return Err(MessageError::UnexpectedTag {
                 message: ty,
@@ -515,6 +698,9 @@ impl Message {
 
         if ty == TYPE_ISSUED {
             return decode_issued(records.get(1..).unwrap_or_default());
+        }
+        if ty == TYPE_RENEWED {
+            return decode_renewed(records.get(1..).unwrap_or_default());
         }
         match ty {
             TYPE_HELLO => {
@@ -553,6 +739,36 @@ impl Message {
             TYPE_AWAITING_APPROVAL => Ok(Message::AwaitingApproval {
                 fingerprint: exact::<32>(2, get(2)?)?,
             }),
+            TYPE_RENEW => decode_renew(get(2)?, get(3)?),
+            TYPE_ASSERT => Ok(Message::Assert),
+            TYPE_ASSERTION => {
+                let jwt = get(2)?;
+                if !valid_jwt(jwt) {
+                    return Err(MessageError::BadJwt);
+                }
+                Ok(Message::Assertion {
+                    jwt: String::from_utf8(jwt.to_vec()).map_err(|_| MessageError::BadJwt)?,
+                    time: time(exact::<8>(3, get(3)?)?),
+                })
+            }
+            TYPE_FETCH => match exact::<1>(2, get(2)?)? {
+                [FETCH_RAFT_TOKEN] => Ok(Message::Fetch(Fetch::RaftToken)),
+                [other] => Err(MessageError::BadFetch(other)),
+            },
+            TYPE_FETCHED => {
+                let ciphertext = get(2)?;
+                if !(1..=MAX_CIPHERTEXT).contains(&ciphertext.len()) {
+                    return Err(MessageError::WrongLength {
+                        tag: 2,
+                        length: ciphertext.len(),
+                    });
+                }
+                Ok(Message::Fetched {
+                    ciphertext: ciphertext.to_vec(),
+                })
+            }
+            TYPE_ADMIN => Ok(Message::Admin(admin::decode_command(&fields)?)),
+            TYPE_ADMIN_ANSWER => Ok(Message::AdminAnswer(admin::decode_answer(&fields)?)),
             _ => {
                 let [code] = exact::<1>(2, get(2)?)?;
                 let delay = fields.get(3).copied().flatten();
@@ -683,21 +899,7 @@ fn encode_issued(body: &mut Vec<u8>, issued: &Issued) -> Result<(), MessageError
     }
     check_kinds(&kinds)?;
     for c in &issued.certs {
-        if !cert_len_ok(&c.leaf) || !cert_len_ok(&c.intermediate) {
-            return Err(MessageError::BadCert);
-        }
-        let leaf_len = u16::try_from(c.leaf.len()).map_err(|_| MessageError::BadCert)?;
-        let mut content = Vec::with_capacity(
-            c.leaf
-                .len()
-                .saturating_add(c.intermediate.len())
-                .saturating_add(3),
-        );
-        content.push(c.kind.wire());
-        content.extend_from_slice(&leaf_len.to_be_bytes());
-        content.extend_from_slice(&c.leaf);
-        content.extend_from_slice(&c.intermediate);
-        records::push(body, TAG_CERTS, &content)?;
+        records::push(body, TAG_CERTS, &cert_content(c)?)?;
     }
     check_env(issued.env.iter().map(|(n, v)| (n.as_str(), v.as_str())))?;
     for (name, value) in &issued.env {
@@ -753,28 +955,10 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
     };
     let (cluster_root, internal_root, raft_root) = (root(6)?, root(7)?, root(8)?);
 
-    let mut certs = Vec::new();
-    let mut kinds = Vec::new();
-    for r in records.iter().filter(|r| r.tag == TAG_CERTS) {
-        let (&kind, rest) = r.content.split_first().ok_or(MessageError::BadCert)?;
-        let (leaf_len, rest) = rest.split_first_chunk::<2>().ok_or(MessageError::BadCert)?;
-        let (leaf, intermediate) = rest
-            .split_at_checked(usize::from(u16::from_be_bytes(*leaf_len)))
-            .ok_or(MessageError::BadCert)?;
-        if !cert_len_ok(leaf) || !cert_len_ok(intermediate) {
-            return Err(MessageError::BadCert);
-        }
-        kinds.push(kind);
-        certs.push(IssuedCert {
-            kind: Kind::from_wire(kind).ok_or(MessageError::BadKind(kind))?,
-            leaf: leaf.to_vec(),
-            intermediate: intermediate.to_vec(),
-        });
-    }
+    let certs = read_certs(records, TAG_CERTS)?;
     if certs.is_empty() {
         return Err(MessageError::Missing(TAG_CERTS));
     }
-    check_kinds(&kinds)?;
 
     let mut env = Vec::new();
     for r in records.iter().filter(|r| r.tag == TAG_ENV) {
@@ -795,6 +979,140 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         certs,
         env,
     })))
+}
+
+/// One kind's certificates as Issued's tag 9 and Renewed's tag 2 carry
+/// them: the kind, the leaf's length in 2 bytes, the leaf, the intermediate.
+fn cert_content(c: &IssuedCert) -> Result<Vec<u8>, MessageError> {
+    if !cert_len_ok(&c.leaf) || !cert_len_ok(&c.intermediate) {
+        return Err(MessageError::BadCert);
+    }
+    let leaf_len = u16::try_from(c.leaf.len()).map_err(|_| MessageError::BadCert)?;
+    let mut content = Vec::with_capacity(
+        c.leaf
+            .len()
+            .saturating_add(c.intermediate.len())
+            .saturating_add(3),
+    );
+    content.push(c.kind.wire());
+    content.extend_from_slice(&leaf_len.to_be_bytes());
+    content.extend_from_slice(&c.leaf);
+    content.extend_from_slice(&c.intermediate);
+    Ok(content)
+}
+
+/// Every `tag` record as one kind's certificates, kinds strictly increasing.
+fn read_certs(records: &[records::Record<'_>], tag: u16) -> Result<Vec<IssuedCert>, MessageError> {
+    let mut certs = Vec::new();
+    let mut kinds = Vec::new();
+    for r in records.iter().filter(|r| r.tag == tag) {
+        let (&kind, rest) = r.content.split_first().ok_or(MessageError::BadCert)?;
+        let (leaf_len, rest) = rest.split_first_chunk::<2>().ok_or(MessageError::BadCert)?;
+        let (leaf, intermediate) = rest
+            .split_at_checked(usize::from(u16::from_be_bytes(*leaf_len)))
+            .ok_or(MessageError::BadCert)?;
+        if !cert_len_ok(leaf) || !cert_len_ok(intermediate) {
+            return Err(MessageError::BadCert);
+        }
+        kinds.push(kind);
+        certs.push(IssuedCert {
+            kind: Kind::from_wire(kind).ok_or(MessageError::BadKind(kind))?,
+            leaf: leaf.to_vec(),
+            intermediate: intermediate.to_vec(),
+        });
+    }
+    check_kinds(&kinds)?;
+    Ok(certs)
+}
+
+fn decode_renewed(records: &[records::Record<'_>]) -> Result<Message, MessageError> {
+    let certs = read_certs(records, TAG_RENEWED_CERTS)?;
+    if certs.is_empty() {
+        return Err(MessageError::Missing(TAG_RENEWED_CERTS));
+    }
+    if certs.len() > MAX_RENEW_KINDS {
+        return Err(MessageError::TooManyKinds);
+    }
+    let time = records
+        .iter()
+        .find(|r| r.tag == 3)
+        .ok_or(MessageError::Missing(3))?;
+    Ok(Message::Renewed {
+        certs,
+        time: self::time(exact::<8>(3, time.content)?),
+    })
+}
+
+fn encode_renew(body: &mut Vec<u8>, entries: &[RenewEntry]) -> Result<(), MessageError> {
+    if !(1..=MAX_RENEW_KINDS).contains(&entries.len()) {
+        return Err(MessageError::Unencodable);
+    }
+    check_kinds(&entries.iter().map(|e| e.kind.wire()).collect::<Vec<_>>())?;
+    let mut content = Vec::with_capacity(entries.len().saturating_mul(RENEW_ENTRY_LEN));
+    let mut signatures = Vec::with_capacity(entries.len().saturating_mul(SIGNATURE_LEN));
+    for e in entries {
+        if !e.current_spki.starts_with(&SPKI_PREFIX) || !e.spki.starts_with(&SPKI_PREFIX) {
+            return Err(MessageError::BadKey);
+        }
+        content.push(e.kind.wire());
+        content.extend_from_slice(&e.serial);
+        content.extend_from_slice(&e.current_spki);
+        content.extend_from_slice(&e.spki);
+        content.extend_from_slice(&e.new_signature);
+        signatures.extend_from_slice(&e.current_signature);
+    }
+    records::push(body, 2, &content)?;
+    records::push(body, 3, &signatures)?;
+    Ok(())
+}
+
+fn decode_renew(content: &[u8], signatures: &[u8]) -> Result<Message, MessageError> {
+    let (chunks, rest) = content.as_chunks::<RENEW_ENTRY_LEN>();
+    if !rest.is_empty() || !(1..=MAX_RENEW_KINDS).contains(&chunks.len()) {
+        return Err(MessageError::WrongLength {
+            tag: 2,
+            length: content.len(),
+        });
+    }
+    let (sigs, rest) = signatures.as_chunks::<SIGNATURE_LEN>();
+    if !rest.is_empty() || sigs.len() != chunks.len() {
+        return Err(MessageError::WrongLength {
+            tag: 3,
+            length: signatures.len(),
+        });
+    }
+    let mut entries = Vec::with_capacity(chunks.len());
+    let mut kinds = Vec::with_capacity(chunks.len());
+    for (chunk, current_signature) in chunks.iter().zip(sigs) {
+        let (&kind, rest) = chunk.split_first().ok_or(MessageError::BadKey)?;
+        let (serial, rest) = rest.split_first_chunk::<16>().ok_or(MessageError::BadKey)?;
+        let (current_spki, rest) = rest
+            .split_first_chunk::<SPKI_LEN>()
+            .ok_or(MessageError::BadKey)?;
+        let (spki, new_signature) = rest
+            .split_first_chunk::<SPKI_LEN>()
+            .ok_or(MessageError::BadKey)?;
+        if !current_spki.starts_with(&SPKI_PREFIX) || !spki.starts_with(&SPKI_PREFIX) {
+            return Err(MessageError::BadKey);
+        }
+        kinds.push(kind);
+        entries.push(RenewEntry {
+            kind: Kind::from_wire(kind).ok_or(MessageError::BadKind(kind))?,
+            serial: *serial,
+            current_spki: *current_spki,
+            spki: *spki,
+            new_signature: new_signature.try_into().map_err(|_| MessageError::BadKey)?,
+            current_signature: *current_signature,
+        });
+    }
+    check_kinds(&kinds)?;
+    Ok(Message::Renew { entries })
+}
+
+/// An assertion as the wire carries it: 1 to [`MAX_JWT`] bytes of visible
+/// ASCII. A JWT is base64url and dots, so nothing else need pass.
+fn valid_jwt(jwt: &[u8]) -> bool {
+    (1..=MAX_JWT).contains(&jwt.len()) && jwt.iter().all(u8::is_ascii_graphic)
 }
 
 fn exact<const N: usize>(tag: u16, content: &[u8]) -> Result<[u8; N], MessageError> {

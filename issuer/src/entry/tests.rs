@@ -1,0 +1,396 @@
+use super::*;
+use crate::testutil::{self, NOW, id, spki};
+
+fn every_entry() -> Vec<Entry> {
+    let mut made = match testutil::token_made(1, Role::Worker, "w1") {
+        Entry::TokenMade(t) => t,
+        _ => panic!(),
+    };
+    made.source = Some(Source::V6(
+        [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        32,
+    ));
+    vec![
+        testutil::start(),
+        Entry::TokenMade(made),
+        testutil::token_made(2, Role::Core, "c1"),
+        Entry::TokenRevoked {
+            token: id(1),
+            operator: "ana@lab.example".into(),
+            time: NOW,
+        },
+        testutil::held(2, Role::Core, 10),
+        Entry::Blocked {
+            token: id(2),
+            time: NOW,
+        },
+        Entry::Approved {
+            token: id(2),
+            fingerprint: [5; 32],
+            operator: "ana".into(),
+            time: NOW,
+        },
+        testutil::joined(2, Role::Core, "c1", 100, 10),
+        Entry::Renewed(Renewed {
+            node: "c1".into(),
+            certs: vec![RenewedCert {
+                kind: Kind::FelixdClient,
+                old: id(100),
+                new: id(200),
+                key: [6; 32],
+                not_after: NOW,
+            }],
+            time: NOW,
+        }),
+        Entry::NodeRevoked {
+            node: "c1".into(),
+            operator: "ana".into(),
+            time: NOW,
+        },
+        Entry::SerialRefused {
+            serial: id(100),
+            operator: "ana".into(),
+            time: NOW,
+        },
+        Entry::RaftToken {
+            node: "c1".into(),
+            incarnation: id(7),
+            ciphertext: vec![9; 200],
+            operator: "ana".into(),
+            time: NOW,
+        },
+        Entry::Operators {
+            change: OperatorChange::List(vec![3; 300]),
+            operator: "ceremony".into(),
+            time: NOW,
+        },
+        Entry::Operators {
+            change: OperatorChange::Removed("bo".into()),
+            operator: "ana".into(),
+            time: NOW,
+        },
+        Entry::KeyActive {
+            key: id(8),
+            operator: "ana".into(),
+            time: NOW,
+        },
+        Entry::Alert {
+            kind: AlertKind::RegistryTorn,
+            subject: testutil::alert_subject().to_vec(),
+            time: NOW,
+        },
+    ]
+}
+
+#[test]
+fn every_entry_reads_back_as_written() {
+    for entry in every_entry() {
+        let body = entry.encode().unwrap();
+        assert_eq!(Entry::decode(&body).unwrap(), entry);
+        assert_eq!(body[..5], [0, 1, 0, 1, entry.type_code()]);
+    }
+}
+
+#[test]
+fn record_sizes_are_the_designs() {
+    // issuer.md, "The registry": a held key is its kind and SPKI, a joined
+    // certificate its kind, serial, key hash and notAfter, a renewed one adds
+    // the old serial.
+    assert_eq!(HELD_KEY_LEN, 92);
+    assert_eq!(JOINED_CERT_LEN, 57);
+    assert_eq!(RENEWED_CERT_LEN, 73);
+}
+
+#[test]
+fn alert_codes_and_names_are_one_to_one() {
+    for a in AlertKind::ALL {
+        assert_eq!(AlertKind::from_code(a.code()), Some(a));
+    }
+    assert_eq!(AlertKind::from_code(0), None);
+    assert_eq!(AlertKind::from_code(11), None);
+    let names: Vec<&str> = AlertKind::ALL.iter().map(|a| a.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "token-reuse",
+            "wrong-secret",
+            "token-blocked",
+            "serial-superseded",
+            "serial-refused",
+            "assertions",
+            "intermediate-expiry",
+            "operators-expiry",
+            "registry-torn",
+            "break-glass",
+        ]
+    );
+}
+
+fn body(records: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (tag, content) in records {
+        records::push(&mut out, *tag, content).unwrap();
+    }
+    out
+}
+
+fn blocked_body(extra: &[(u16, &[u8])]) -> Vec<u8> {
+    let token = id(1);
+    let time = NOW.to_be_bytes();
+    let mut all: Vec<(u16, &[u8])> = vec![(1, &[5]), (2, &token), (3, &time)];
+    all.extend_from_slice(extra);
+    body(&all)
+}
+
+#[test]
+fn fields_are_held_to_their_types_rules() {
+    assert!(Entry::decode(&blocked_body(&[])).is_ok());
+    // A tag past Blocked's last.
+    assert_eq!(
+        Entry::decode(&blocked_body(&[(4, b"x")])),
+        Err(EntryError::Field(4))
+    );
+    // A missing field.
+    assert_eq!(
+        Entry::decode(&body(&[(1, &[5]), (2, &id(1))])),
+        Err(EntryError::Field(3))
+    );
+    // A repeatable tag repeated where this type does not allow it.
+    let t = NOW.to_be_bytes();
+    assert_eq!(
+        Entry::decode(&body(&[(1, &[5]), (2, &id(1)), (3, &t), (3, &t)])),
+        Err(EntryError::Field(3))
+    );
+    // A wrong length.
+    assert_eq!(
+        Entry::decode(&body(&[(1, &[5]), (2, &[1; 15]), (3, &t)])),
+        Err(EntryError::Field(2))
+    );
+}
+
+#[test]
+fn types_this_version_does_not_read_are_refused() {
+    for ty in [0u8, 14, 15, 17, 255] {
+        assert_eq!(
+            Entry::decode(&body(&[(1, &[ty])])),
+            Err(EntryError::Type),
+            "{ty}"
+        );
+    }
+    assert_eq!(Entry::decode(&body(&[(1, &[5, 0])])), Err(EntryError::Type));
+    assert_eq!(Entry::decode(&body(&[(2, &[5])])), Err(EntryError::Type));
+    assert_eq!(Entry::decode(&[]), Err(EntryError::Type));
+}
+
+#[test]
+fn repeated_kinds_must_strictly_increase() {
+    let Entry::Joined(mut j) = testutil::joined(1, Role::Storage, "s1", 1, 1) else {
+        panic!()
+    };
+    j.certs.swap(0, 1);
+    assert_eq!(Entry::Joined(j.clone()).encode(), Err(EntryError::Field(6)));
+    j.certs.swap(0, 1);
+    let dup = j.certs[0];
+    j.certs.insert(1, dup);
+    assert_eq!(Entry::Joined(j).encode(), Err(EntryError::Field(6)));
+}
+
+#[test]
+fn invalid_values_are_refused_on_write_as_on_read() {
+    let Entry::TokenMade(good) = testutil::token_made(1, Role::Worker, "w1") else {
+        panic!()
+    };
+    let cases: Vec<(TokenMade, u16)> = vec![
+        (
+            TokenMade {
+                node: "Bad".into(),
+                ..good.clone()
+            },
+            5,
+        ),
+        (
+            TokenMade {
+                operator: "has space".into(),
+                ..good.clone()
+            },
+            8,
+        ),
+        (
+            TokenMade {
+                operator: String::new(),
+                ..good.clone()
+            },
+            8,
+        ),
+        (
+            TokenMade {
+                expiry: good.time,
+                ..good.clone()
+            },
+            6,
+        ),
+        (
+            TokenMade {
+                expiry: good.time + MAX_TOKEN_LIFETIME + 1,
+                ..good.clone()
+            },
+            6,
+        ),
+        (
+            TokenMade {
+                source: Some(Source::V4([10, 0, 0, 1], 24)),
+                ..good.clone()
+            },
+            7,
+        ),
+        (
+            TokenMade {
+                source: Some(Source::V4([10, 0, 0, 0], 33)),
+                ..good.clone()
+            },
+            7,
+        ),
+    ];
+    for (made, tag) in cases {
+        assert_eq!(Entry::TokenMade(made).encode(), Err(EntryError::Field(tag)));
+    }
+    assert!(
+        Entry::TokenMade(TokenMade {
+            expiry: good.time + MAX_TOKEN_LIFETIME,
+            source: Some(Source::V4([10, 0, 0, 0], 24)),
+            ..good
+        })
+        .encode()
+        .is_ok()
+    );
+}
+
+#[test]
+fn serials_are_positive_sixteen_byte_integers() {
+    assert!(valid_serial(&id(1)));
+    assert!(!valid_serial(&[0; 16]));
+    let mut high = id(1);
+    high[0] = 0x80;
+    assert!(!valid_serial(&high));
+    assert_eq!(
+        Entry::SerialRefused {
+            serial: high,
+            operator: "ana".into(),
+            time: NOW,
+        }
+        .encode(),
+        Err(EntryError::Field(2))
+    );
+}
+
+#[test]
+fn a_held_key_must_be_a_p256_spki() {
+    let Entry::Held {
+        token,
+        mut keys,
+        time,
+    } = testutil::held(1, Role::Worker, 1)
+    else {
+        panic!()
+    };
+    keys[0].spki = [0; SPKI_LEN];
+    assert_eq!(
+        Entry::Held { token, keys, time }.encode(),
+        Err(EntryError::Field(3))
+    );
+    assert!(spki(3).starts_with(&SPKI_PREFIX));
+}
+
+#[test]
+fn names_follow_their_rules() {
+    assert!(valid_dns_name("issuer.lab.example"));
+    assert!(!valid_dns_name("issuer..example"));
+    assert!(!valid_dns_name("Issuer.example"));
+    assert!(!valid_dns_name(""));
+    assert!(!valid_dns_name(&"a.".repeat(127)));
+    assert!(valid_operator("ana.b-c_d@lab.example"));
+    assert!(!valid_operator(&"a".repeat(65)));
+    assert!(!valid_operator("Ana"));
+}
+
+#[test]
+fn source_ranges_have_no_host_bits() {
+    assert!(valid_source(Source::V4([0, 0, 0, 0], 0)));
+    assert!(valid_source(Source::V4([192, 168, 1, 128], 25)));
+    assert!(!valid_source(Source::V4([192, 168, 1, 129], 25)));
+    assert!(valid_source(Source::V4([192, 168, 1, 129], 32)));
+    let mut a = [0u8; 16];
+    a[15] = 1;
+    assert!(valid_source(Source::V6(a, 128)));
+    assert!(!valid_source(Source::V6(a, 127)));
+}
+
+#[test]
+fn an_alert_subject_is_one_to_sixty_four_bytes() {
+    for (len, ok) in [(0, false), (1, true), (64, true), (65, false)] {
+        let e = Entry::Alert {
+            kind: AlertKind::WrongSecret,
+            subject: vec![1; len],
+            time: NOW,
+        };
+        assert_eq!(e.encode().is_ok(), ok, "{len}");
+    }
+}
+
+#[test]
+fn a_raft_token_is_one_to_the_wire_s_most_bytes() {
+    let token = |len: usize| Entry::RaftToken {
+        node: "c1".into(),
+        incarnation: id(7),
+        ciphertext: vec![1; len],
+        operator: "ana".into(),
+        time: NOW,
+    };
+    for len in [1, wire::MAX_CIPHERTEXT] {
+        let entry = token(len);
+        assert_eq!(Entry::decode(&entry.encode().unwrap()).unwrap(), entry);
+    }
+    for len in [0, wire::MAX_CIPHERTEXT + 1] {
+        assert_eq!(token(len).encode(), Err(EntryError::Field(4)), "{len}");
+    }
+    let short = body(&[
+        (1, &[11]),
+        (2, b"c1"),
+        (3, &[7; 15]),
+        (4, &[1]),
+        (5, b"ana"),
+        (6, &NOW.to_be_bytes()),
+    ]);
+    assert_eq!(Entry::decode(&short), Err(EntryError::Field(3)));
+}
+
+#[test]
+fn an_operators_entry_is_a_list_or_a_removal() {
+    let list = |len: usize| Entry::Operators {
+        change: OperatorChange::List(vec![1; len]),
+        operator: "ana".into(),
+        time: NOW,
+    };
+    for len in [1, MAX_OPERATOR_LIST] {
+        let entry = list(len);
+        assert_eq!(Entry::decode(&entry.encode().unwrap()).unwrap(), entry);
+    }
+    for len in [0, MAX_OPERATOR_LIST + 1] {
+        assert_eq!(list(len).encode(), Err(EntryError::Field(2)), "{len}");
+    }
+    let removed = |name: &str| Entry::Operators {
+        change: OperatorChange::Removed(name.into()),
+        operator: "ana".into(),
+        time: NOW,
+    };
+    assert_eq!(removed("Bo").encode(), Err(EntryError::Field(3)));
+    assert_eq!(removed("").encode(), Err(EntryError::Field(3)));
+    let t = NOW.to_be_bytes();
+    // Both a list and a name, or neither.
+    let both = body(&[(1, &[12]), (2, &[1]), (3, b"bo"), (4, b"ana"), (5, &t)]);
+    assert_eq!(Entry::decode(&both), Err(EntryError::Field(2)));
+    let neither = body(&[(1, &[12]), (4, b"ana"), (5, &t)]);
+    assert_eq!(Entry::decode(&neither), Err(EntryError::Field(2)));
+    let past = body(&[(1, &[12]), (3, b"bo"), (4, b"ana"), (5, &t), (6, &[0])]);
+    assert_eq!(Entry::decode(&past), Err(EntryError::Field(6)));
+}

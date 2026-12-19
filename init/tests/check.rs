@@ -115,7 +115,7 @@ fn the_test_images_config_passes() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 20 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 21 services"));
 }
 
 /// A production init refuses the test image's config, and only for the

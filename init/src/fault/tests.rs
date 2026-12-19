@@ -317,6 +317,57 @@ fn the_switch_word_is_its_first_line() {
     assert_eq!(parse_switch(b" records-flood\n"), Switch::Unknown);
     assert_eq!(parse_switch(b""), Switch::Unknown);
     assert_eq!(parse_switch(&[0; SWITCH_READ]), Switch::Unknown);
+    assert_eq!(parse_switch(b"skip-sync\n"), Switch::SkipSync);
+    assert_eq!(parse_switch(b"skip-syncs\n"), Switch::Unknown);
+}
+
+#[test]
+fn only_the_skip_sync_word_skips_the_sync() {
+    assert!(Switch::SkipSync.skip_sync());
+    for other in [
+        Switch::Off,
+        Switch::RecordsFlood,
+        Switch::InitPanic,
+        Switch::LoopHang,
+        Switch::Unknown,
+    ] {
+        assert!(!other.skip_sync(), "{other:?}");
+    }
+    assert_eq!(Switch::SkipSync.fire(), None);
+    assert_eq!(Switch::SkipSync.flood(), 0);
+}
+
+#[test]
+fn the_writer_record_says_what_the_last_shutdown_left() {
+    use crate::probe::writer::{BLOCK, block};
+    let r = writer_record(Ok(Some(block())));
+    assert_eq!(
+        (r.step, r.result, r.bytes, r.error),
+        (Some(WRITER), Some("found"), Some(BLOCK as u64), None)
+    );
+    let r = writer_record(Ok(None));
+    assert_eq!((r.result, r.bytes), (Some("missing"), None));
+    let r = writer_record(Ok(Some(Vec::new())));
+    assert_eq!((r.result, r.bytes), (Some("wrong"), Some(0)));
+    let mut short = block();
+    short.truncate(BLOCK / 2);
+    assert_eq!(writer_record(Ok(Some(short))).result, Some("wrong"));
+    let mut long = block();
+    long.push(b'x');
+    assert_eq!(writer_record(Ok(Some(long))).result, Some("wrong"));
+    let mut zeroed = block();
+    if let Some(b) = zeroed.get_mut(100) {
+        *b = 0;
+    }
+    assert_eq!(writer_record(Ok(Some(zeroed))).result, Some("wrong"));
+    let r = writer_record(Err(13));
+    assert_eq!((r.result, r.error), (Some("error"), Some(13)));
+}
+
+#[test]
+fn the_skip_record_says_the_sync_was_skipped() {
+    let r = skip_sync_record(MachineState::Stopping);
+    assert_eq!((r.step, r.result), (Some(SKIP_SYNC_STEP), Some("skipped")));
 }
 
 #[test]
@@ -338,6 +389,7 @@ fn the_switch_record_says_what_was_read() {
         Some(RECORDS_FLOOD)
     );
     assert_eq!(switch_record(Ok(Switch::Unknown)).result, Some("unknown"));
+    assert_eq!(switch_record(Ok(Switch::SkipSync)).result, Some(SKIP_SYNC));
     let r = switch_record(Err(5));
     assert_eq!((r.result, r.error), (Some("error"), Some(5)));
 }
@@ -463,4 +515,158 @@ fn usage_records_put_the_records_first_then_each_output() {
         (e.step, e.result, e.error),
         (Some(USAGE), Some("error"), Some(13))
     );
+}
+
+#[test]
+fn the_switch_names_a_panic_and_a_hang() {
+    assert_eq!(parse_switch(b"init-panic\n"), Switch::InitPanic);
+    assert_eq!(parse_switch(b"loop-hang\0\0"), Switch::LoopHang);
+    assert_eq!(parse_switch(b"init-panicked\n"), Switch::Unknown);
+    assert_eq!(Switch::InitPanic.fire(), Some(Fire::Panic));
+    assert_eq!(Switch::LoopHang.fire(), Some(Fire::Hang));
+    for other in [Switch::Off, Switch::RecordsFlood, Switch::Unknown] {
+        assert_eq!(other.fire(), None);
+    }
+    // A panic or a hang floods nothing.
+    assert_eq!(Switch::InitPanic.flood(), 0);
+    assert_eq!(Switch::LoopHang.flood(), 0);
+    assert_eq!(
+        switch_record(Ok(Switch::InitPanic)).result,
+        Some(INIT_PANIC)
+    );
+    assert_eq!(switch_record(Ok(Switch::LoopHang)).result, Some(LOOP_HANG));
+}
+
+#[test]
+fn the_fire_record_says_what_fires_and_whether_the_records_were_synced() {
+    let r = fire_record(MachineState::Up, Fire::Panic, Ok(()));
+    assert_eq!(
+        (r.step, r.action, r.result, r.error),
+        (Some(FIRE), Some("panic"), Some("ok"), None)
+    );
+    let r = fire_record(MachineState::Up, Fire::Hang, Err(5));
+    assert_eq!(
+        (r.action, r.result, r.error),
+        (Some("hang"), Some("error"), Some(5))
+    );
+}
+
+#[test]
+fn every_launcher_step_is_failed_once_in_the_launchers_order() {
+    let all = FailAt::all();
+    assert_eq!(
+        all.len(),
+        launcher::DROP.len() + 1 + launcher::SANDBOX.len()
+    );
+    assert_eq!(all.first(), Some(&FailAt::Step(launcher::Step::CloseFds)));
+    assert_eq!(all.get(launcher::DROP.len()), Some(&FailAt::ReadBack));
+    assert_eq!(all.last(), Some(&FailAt::Step(launcher::Step::OwnSandbox)));
+    let names: Vec<&str> = all.iter().map(|a| a.name()).collect();
+    for (i, name) in names.iter().enumerate() {
+        assert!(!names[..i].contains(name), "{name} twice");
+        // Each must survive the trip through the launcher's reply.
+        assert!(
+            launcher::failure_code(name).is_some(),
+            "{name} not in FAILURES"
+        );
+    }
+}
+
+#[test]
+fn a_launcher_stopped_at_its_step_is_recorded_as_stopped() {
+    let at = FailAt::Step(launcher::Step::Uid);
+    let r = failed_step_record(
+        "probe-a",
+        at,
+        Some(Failure {
+            step: "launcher: setresuid",
+            errno: STEP_FAILED,
+        }),
+    );
+    assert_eq!(r.step, Some(LAUNCHER_STEP));
+    assert_eq!(r.service, Some("probe-a"));
+    assert_eq!(r.action, Some("launcher: setresuid"));
+    assert_eq!(r.result, Some("stopped"));
+    assert_eq!(r.error, Some(STEP_FAILED));
+}
+
+#[test]
+fn a_launcher_that_came_up_or_failed_elsewhere_is_not_stopped() {
+    let at = FailAt::ReadBack;
+    assert_eq!(failed_step_record("s", at, None).result, Some("up"));
+    let elsewhere = Failure {
+        step: "launcher: verify uid",
+        errno: 1,
+    };
+    let r = failed_step_record("s", at, Some(elsewhere));
+    assert_eq!(r.result, Some("other step"));
+    assert_eq!(r.error, Some(1));
+    let errno = Failure {
+        step: "launcher: read back",
+        errno: 1,
+    };
+    assert_eq!(
+        failed_step_record("s", at, Some(errno)).result,
+        Some("other error")
+    );
+}
+
+struct Drop {
+    applied: Vec<crate::privilege::Step>,
+}
+
+impl crate::privilege::PrivilegeOps for Drop {
+    fn apply(&mut self, step: crate::privilege::Step) -> Result<(), i32> {
+        self.applied.push(step);
+        Ok(())
+    }
+
+    fn read_back(&mut self) -> Result<State, i32> {
+        Err(5)
+    }
+}
+
+#[test]
+fn the_drop_fail_switch_fails_pid_1s_last_drop_step_without_its_call() {
+    assert_eq!(parse_switch(b"drop-fail\n"), Switch::DropFail);
+    assert_eq!(
+        switch_record(Ok(Switch::DropFail)).result,
+        Some("drop-fail")
+    );
+    assert_eq!(
+        Switch::DropFail.fail_drop(),
+        Some(crate::privilege::Step::NoNewPrivs)
+    );
+    assert_eq!(Switch::Off.fail_drop(), None);
+    assert_eq!(Switch::SkipSync.fail_drop(), None);
+    let mut ops = Drop {
+        applied: Vec::new(),
+    };
+    let got = crate::privilege::drop_root(&mut FailingDrop {
+        ops: &mut ops,
+        at: Switch::DropFail.fail_drop(),
+    });
+    assert_eq!(
+        got,
+        Err(Failure {
+            step: "drop: no_new_privs",
+            errno: STEP_FAILED
+        })
+    );
+    // Every step before it made its call; the failed one did not.
+    assert_eq!(ops.applied, crate::privilege::STEPS[..8].to_vec());
+}
+
+#[test]
+fn without_the_switch_the_drop_is_the_ops_own() {
+    let mut ops = Drop {
+        applied: Vec::new(),
+    };
+    let got = crate::privilege::drop_root(&mut FailingDrop {
+        ops: &mut ops,
+        at: None,
+    });
+    // The fake's read-back fails, so every step ran.
+    assert_eq!(got.unwrap_err().step, "drop: read back");
+    assert_eq!(ops.applied, crate::privilege::STEPS.to_vec());
 }

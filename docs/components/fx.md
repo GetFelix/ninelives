@@ -65,11 +65,28 @@ refused. A path names exactly one stream.
 | `fx why <path>@<offset>` | The record, the claim of its epoch, the spec record that claim names, the merge log entry for a step with several inputs, and the same for each upstream workload | Nothing | 1 |
 | `fx at <time\|offset> <path> inspect` | The workload's spec, nearest snapshot and inputs, as `felixd replay --to` does | Nothing | 2 |
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
+| `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 
 `fx at` and `fx run` reuse felixd's replay and submit code at the pinned
 release once they can be linked without a yanked dependency
 ([0011](../decisions/0011-fx-is-a-client.md#options-considered)); their
 slices settle how, and update this page first.
+
+`fx what-if <module> /proc/<id>` answers "what would this change have decided
+over that history" ([#263](https://github.com/GetFelix/ninelives/issues/263)).
+It runs `<module>`, a changed scheduler, policy or workload, over the
+workload's recorded inputs and prints every decision that comes out
+differently: outputs, rejections and effect requests, decoded both ways and
+counted by output name. It is `felixd replay --what-if`
+([felixd#370](https://github.com/GetFelix/felixd/pull/370), design in
+[felixd#367](https://github.com/GetFelix/felixd/pull/367)) with paths for
+names, so it ships with the felixd release that has it and reuses its code
+the way `fx at` does. Executors are record-only: a recorded response reaches
+the module only when it asked the same request, and a request history never
+answered is listed as unanswered, never sent. Like `fx at` it needs no lease
+and writes nothing. It starts with the scheduler (`fx what-if policy.wasm
+/proc/scheduler`), which already runs on felixd; `felixd replay --placements`
+gives the same history as node moves.
 
 ### The `why` walk
 
@@ -267,5 +284,5 @@ answered by I2.
 |---|---|---|
 | Who issues users' tokens and client certificates | The operator tooling design (not written, [join.md](join.md)) | Before fx is used against a production cluster |
 | A read-only role in felixd for the grants above | felixd | Slice 2 |
-| How `fx at` and `fx run` reuse felixd's replay and submit code | This page, updated in their slices | Slice 2 |
+| How `fx at`, `fx run` and `fx what-if` reuse felixd's replay and submit code | This page, updated in their slices | Slice 2 |
 | Whether fx is published as a release binary, and how | NineLives maintainers | First published image (S12) |

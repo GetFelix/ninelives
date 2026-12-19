@@ -1,0 +1,77 @@
+[package]
+name = "ninelives-issuer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "nl-issuer: a NineLives cluster's machine certificate issuer (docs/components/issuer.md)"
+publish = false
+
+# So far: the registry, its entries, the append-only log they are written to and the state folded
+# from it (issuer.md, "The registry"), the certificates it signs, the join's exchange and the port
+# that serves it. Renew, Assert, Fetch and admin come next (#73).
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# The join's record encoding, kinds, roles and node-id rule, so the registry and the wire share one
+# small reader with the join (issuer.md, "Frames and records").
+ninelives-join = { path = "../join" }
+# The registry's hash chain (issuer.md, "The registry"). The join uses the same crate.
+sha2 = { version = "0.11.3", default-features = false }
+# Signs the certificates with each CA's intermediate key, and checks their signatures read back
+# (issuer.md I5). The join's crypto library, so both ends share one implementation.
+ring = { version = "0.17.14", default-features = false }
+# Checks each signed certificate's chain and names the way the join and every TLS peer will, before
+# it is sent (I5). The join's verifier, on ring.
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
+# The certificate and time types webpki takes.
+rustls-pki-types = { version = "1.16.0", default-features = false }
+# The issuer's port (issuer.md, "The connection"): TLS 1.3 on ring, the join's TLS library and
+# version, so the issuer adds no crate to the lockfile.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+# Wipes a made token's secret once its config is encoded (issuer.md I12), and the type the join's
+# config and Data trait return. The join's version, so nothing new enters the lockfile.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+# Not used directly: ring's randomness, for serials and signatures, with no /dev/urandom fallback,
+# as the join's.
+[target.'cfg(target_os = "linux")'.dependencies]
+getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+# As the join's. The issuer's port takes input from any machine on the network, and a joining
+# machine has no certificate yet, so no indexing, unwrapping or unchecked arithmetic.
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+overflow-checks = true

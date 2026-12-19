@@ -115,7 +115,14 @@ pub(crate) fn run() -> Booted {
 
     // Step 11. Before the worker thread starts, so it inherits the dropped
     // state. The drop happens in an emergency too: no root PID 1, ever (S24).
+    #[cfg(not(feature = "test-image"))]
     let dropped = privilege::drop_root(&mut Privilege);
+    // The test image's fault switch can make one step fail (`fault`).
+    #[cfg(feature = "test-image")]
+    let dropped = privilege::drop_root(&mut crate::fault::FailingDrop {
+        ops: &mut Privilege,
+        at: switch.fail_drop(),
+    });
     if let Ok(state) = &dropped {
         ops.console.write(&Record {
             step: Some("drop root"),
@@ -263,6 +270,14 @@ impl BootOps for Linux {
                 self.console.write(r);
             }
         }
+        // The test image's writer block (`fault`, init.md, the durability
+        // check is sensitive): what the last shutdown kept of it, before
+        // `probe-writer` can start and remove it.
+        #[cfg(feature = "test-image")]
+        if dir.path == crate::fault::WRITER_DIR {
+            let got = data::linux::writer_block(data).map_err(Errno::raw_os_error);
+            self.console.write(&crate::fault::writer_record(got));
+        }
         let made = data::linux::make_dir(data, dir).map_err(|(stage, e)| (stage, e.raw_os_error()));
         // The test image's planted credential (`fault`, init.md, I13 and S8),
         // once its directory is made as the join would find it.
@@ -388,7 +403,7 @@ impl BootOps for Linux {
         #[cfg(feature = "test-image")]
         let launcher = {
             let mut report = None;
-            let launcher = fork_launcher(service, data, &mut report);
+            let launcher = fork_launcher(service, data, &mut report, None);
             for record in report
                 .map(|r| crate::fault::launcher_records(service.name.as_str(), r))
                 .unwrap_or_default()
@@ -396,9 +411,10 @@ impl BootOps for Linux {
                 self.console.write(&record);
             }
             // The first service's launcher also stands in for the bad
-            // starts' throwaway ones.
+            // starts' throwaway ones, and for those told to fail a step.
             if self.launchers.is_empty() && launcher.is_ok() {
                 self.bad_starts(service, data);
+                self.failed_steps(service, data);
             }
             launcher
         };
@@ -432,6 +448,53 @@ impl Linux {
     }
 }
 
+#[cfg(feature = "test-image")]
+impl Linux {
+    /// The test image's launchers told to fail one step each (`fault`):
+    /// each forked as a launcher for `service` is, its failure taken as
+    /// PID 1 takes any launcher's, and recorded under `service`'s name.
+    fn failed_steps(&mut self, service: &'static Service, data: &'static str) {
+        for at in crate::fault::FailAt::all() {
+            if let Some(w) = &mut self.watchdog {
+                w.pet(&mut self.console, MachineState::Booting);
+            }
+            // Its own fault hook's report, sent only by a launcher that
+            // reached its sandbox, is dropped as the bad starts' is.
+            let mut report = None;
+            let failure = match fork_launcher(service, data, &mut report, Some(at)) {
+                // It reported `up`, so it would have served starts: the
+                // record says so, and it is killed; the loop reaps it.
+                Ok(launcher) => {
+                    let _ = kill_process(launcher.pid, Signal::KILL);
+                    None
+                }
+                // Killed and left to the loop to reap, as any launcher
+                // that failed.
+                Err(f) => Some(f),
+            };
+            self.console.write(&crate::fault::failed_step_record(
+                service.name.as_str(),
+                at,
+                failure,
+            ));
+        }
+        // The boot's records come faster than the serial console takes
+        // them, and the backlog holds what waits only up to its cap. The
+        // throwaway launchers' records take the test image's boot past
+        // it: the later launchers' and PID 1's own drop records were
+        // dropped. Nothing else runs yet, so let the console catch up.
+        if let Some(w) = &mut self.watchdog {
+            w.pet(&mut self.console, MachineState::Booting);
+        }
+        self.console.drain(THROWAWAY_DRAIN);
+    }
+}
+
+/// The test image's wait for the console after its throwaway launchers:
+/// about 11 KiB at 115200 baud, three times what their records add.
+#[cfg(feature = "test-image")]
+const THROWAWAY_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Forks a launcher for `service`, sends it `start` and waits up to
 /// `LAUNCHER_BOUND` for its answer, then reaps it. Its end of file with no
 /// reply is the refusal; any reply is a start it took, and it is killed.
@@ -447,7 +510,7 @@ fn bad_start(
 
     // Its own fault hook's report is the first service's again: dropped.
     let mut report = None;
-    let launcher = match fork_launcher(service, data, &mut report) {
+    let launcher = match fork_launcher(service, data, &mut report, None) {
         Ok(launcher) => launcher,
         Err(f) => return Answer::Error(f.errno),
     };
@@ -475,6 +538,7 @@ fn fork_launcher(
     service: &'static Service,
     data: &'static str,
     #[cfg(feature = "test-image")] report: &mut Option<crate::fault::Report>,
+    #[cfg(feature = "test-image")] fail: Option<crate::fault::FailAt>,
 ) -> Result<Launcher, Failure> {
     let (ours, theirs) = socketpair(
         AddressFamily::UNIX,
@@ -491,7 +555,14 @@ fn fork_launcher(
         errno: e.raw_os_error(),
     })?;
     let pid = match sys::fork() {
-        Ok(Forked::Child) => launcher::linux::run(theirs, output_theirs, service, data),
+        Ok(Forked::Child) => launcher::linux::run(
+            theirs,
+            output_theirs,
+            service,
+            data,
+            #[cfg(feature = "test-image")]
+            fail,
+        ),
         Ok(Forked::Parent(pid)) => pid,
         Err(e) => {
             return Err(Failure {

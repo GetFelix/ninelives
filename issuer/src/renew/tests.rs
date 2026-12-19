@@ -1,0 +1,563 @@
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr};
+use std::rc::Rc;
+
+use ninelives_join::answer::kinds_for;
+use ninelives_join::keys::KeySet;
+use ninelives_join::state::Role;
+use ninelives_join::wire::{Issued, ProofEntry};
+use ring::rand::SystemRandom;
+use sha2::{Digest, Sha256};
+
+use super::*;
+use crate::cert::tests::{NOW as NOW_S, World};
+use crate::entry::TokenMade;
+use crate::join::{self, Answer, Joins, Policy};
+use crate::log;
+
+pub(crate) const NOW: u64 = NOW_S * 1000;
+pub(crate) const HOUR_MS: u64 = 3_600_000;
+const HALF_LIFE: u64 = 12 * HOUR_MS;
+pub(crate) const EXPORTER: [u8; 32] = [7; 32];
+const OTHER: [u8; 32] = [8; 32];
+
+/// The registry's file in memory; appends fail while `fail` is set.
+#[derive(Clone, Default)]
+pub(crate) struct MemDisk {
+    bytes: Rc<RefCell<Vec<u8>>>,
+    fail: Rc<Cell<bool>>,
+}
+
+impl Disk for MemDisk {
+    fn read_all(&mut self) -> io::Result<Vec<u8>> {
+        Ok(self.bytes.borrow().clone())
+    }
+
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.bytes.borrow_mut().truncate(len as usize);
+        Ok(())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.fail.get() {
+            return Err(io::Error::other("full"));
+        }
+        self.bytes.borrow_mut().extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn keep(&mut self, _tail: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One machine as `nl-renew` sees it: a key and a certificate per kind.
+pub(crate) struct Machine {
+    keys: BTreeMap<Kind, (Rc<KeySet>, usize)>,
+    leaves: BTreeMap<Kind, Vec<u8>>,
+}
+
+impl Machine {
+    pub(crate) fn leaf(&self, kind: Kind) -> &[u8] {
+        &self.leaves[&kind]
+    }
+
+    pub(crate) fn serial(&self, kind: Kind) -> Id {
+        cert::presented(self.leaf(kind)).unwrap().serial
+    }
+
+    /// The certificate `nl-renew` connects with for `service`.
+    pub(crate) fn client(&self, service: Service) -> &[u8] {
+        self.leaf(match service {
+            Service::Felixd => Kind::FelixdClient,
+            Service::Broker => Kind::BrokerInternal,
+            Service::ControlPlane => Kind::ControlPlaneRaft,
+        })
+    }
+
+    /// The entries renewing to `new`, signed over `exporter`.
+    pub(crate) fn entries(&self, new: &KeySet, exporter: &[u8; 32]) -> Vec<RenewEntry> {
+        new.keys()
+            .iter()
+            .map(|k| {
+                let serial = self.serial(k.kind());
+                let spki = k.spki();
+                let (current, i) = &self.keys[&k.kind()];
+                let current_key = &current.keys()[*i];
+                RenewEntry {
+                    kind: k.kind(),
+                    serial,
+                    current_spki: current_key.spki(),
+                    spki,
+                    new_signature: new.sign_renew(k, exporter, &serial, &spki).unwrap(),
+                    current_signature: current
+                        .sign_renew(current_key, exporter, &serial, &spki)
+                        .unwrap(),
+                }
+            })
+            .collect()
+    }
+
+    /// Takes the new keys and certificates, as `nl-renew` does.
+    pub(crate) fn adopt(&mut self, new: &Rc<KeySet>, certs: &[IssuedCert]) {
+        for (i, k) in new.keys().iter().enumerate() {
+            self.keys.insert(k.kind(), (new.clone(), i));
+        }
+        for c in certs {
+            self.leaves.insert(c.kind, c.leaf.clone());
+        }
+    }
+}
+
+pub(crate) struct Lab {
+    pub(crate) w: World,
+    pub(crate) disk: MemDisk,
+    pub(crate) reg: Registry<MemDisk>,
+    pub(crate) rng: SystemRandom,
+}
+
+impl Lab {
+    pub(crate) fn new() -> Self {
+        let w = World::new();
+        let disk = MemDisk::default();
+        let reg = Registry::create(disk.clone(), w.start.clone()).unwrap();
+        Self {
+            w,
+            disk,
+            reg,
+            rng: SystemRandom::new(),
+        }
+    }
+
+    /// Joins `node` as a core machine, which holds all three services,
+    /// with token `n` at `now`.
+    pub(crate) fn join(&mut self, n: u8, node: &str, now: u64) -> Machine {
+        self.reg
+            .commit(&Entry::TokenMade(TokenMade {
+                token: [n; 16],
+                secret_hash: Sha256::digest([n; 32]).into(),
+                role: Role::Core,
+                node: node.into(),
+                expiry: now + HOUR_MS,
+                source: None,
+                operator: "ana".into(),
+                time: now,
+            }))
+            .unwrap();
+        let policy = Policy::new(false, 7000, Vec::new()).unwrap();
+        let req = join::Request {
+            now,
+            peer: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            exporter: EXPORTER,
+        };
+        let mut joins = Joins {
+            registry: &mut self.reg,
+            cas: &self.w.cas,
+            policy: &policy,
+            rng: &self.rng,
+        };
+        let Answer::Challenge(ch, Message::Challenge { nonce, .. }) =
+            joins.join(&[n; 16], &[n; 32], &req).unwrap()
+        else {
+            panic!("no challenge")
+        };
+        let keys = Rc::new(KeySet::generate(kinds_for(Role::Core)).unwrap());
+        let entries: Vec<ProofEntry> = keys
+            .keys()
+            .iter()
+            .map(|k| ProofEntry {
+                kind: k.kind(),
+                spki: k.spki(),
+                signature: keys.sign(k, &EXPORTER, &nonce, &[n; 16]).unwrap(),
+            })
+            .collect();
+        let (Message::Issued(issued), _) = joins.proof(&ch, &entries, &req).unwrap() else {
+            panic!("not issued")
+        };
+        let issued: Issued = *issued;
+        let mut m = Machine {
+            keys: BTreeMap::new(),
+            leaves: BTreeMap::new(),
+        };
+        m.adopt(&keys, &issued.certs);
+        m
+    }
+
+    fn renewals(&mut self) -> Renewals<'_, MemDisk> {
+        Renewals {
+            registry: &mut self.reg,
+            cas: &self.w.cas,
+            rng: &self.rng,
+        }
+    }
+
+    fn renew_over(
+        &mut self,
+        client: &[u8],
+        entries: &[RenewEntry],
+        now: u64,
+        exporter: [u8; 32],
+    ) -> (Message, Note) {
+        let req = Request { now, exporter };
+        self.renewals().renew(client, entries, &req).unwrap()
+    }
+
+    fn renew(&mut self, client: &[u8], entries: &[RenewEntry], now: u64) -> (Message, Note) {
+        self.renew_over(client, entries, now, EXPORTER)
+    }
+
+    /// Renews `service` with fresh keys at `now`.
+    pub(crate) fn renew_service(
+        &mut self,
+        m: &Machine,
+        service: Service,
+        now: u64,
+    ) -> (Rc<KeySet>, (Message, Note)) {
+        let new = Rc::new(KeySet::generate(service.kinds()).unwrap());
+        let answer = self.renew(m.client(service), &m.entries(&new, &EXPORTER), now);
+        (new, answer)
+    }
+
+    pub(crate) fn alerts(&self) -> Vec<(AlertKind, Vec<u8>)> {
+        log::read(&self.disk.bytes.borrow())
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter_map(|(e, _)| match e {
+                Entry::Alert { kind, subject, .. } => Some((kind, subject)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn written(&self) -> usize {
+        log::read(&self.disk.bytes.borrow()).unwrap().entries.len()
+    }
+}
+
+fn renewed(answer: (Message, Note), note: Note) -> Vec<IssuedCert> {
+    match answer {
+        (Message::Renewed { certs, .. }, n) if n == note => certs,
+        other => panic!("not {note:?}: {other:?}"),
+    }
+}
+
+fn refused(answer: (Message, Note)) -> (Refusal, Why) {
+    match answer {
+        (Message::Refused(r), Note::Refused(why)) => (r, why),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn token_refused(why: Why) -> (Refusal, Why) {
+    (Refusal::TokenRefused, why)
+}
+
+#[test]
+fn a_service_renews_together_under_the_same_names() {
+    let mut lab = Lab::new();
+    let mut m = lab.join(1, "core-1", NOW);
+    let old = m.serial(Kind::BrokerTls);
+    let at = NOW + HALF_LIFE;
+    let (new, answer) = lab.renew_service(&m, Service::Broker, at);
+    let certs = renewed(answer, Note::Renewed);
+    assert_eq!(
+        certs.iter().map(|c| c.kind).collect::<Vec<_>>(),
+        Service::Broker.kinds()
+    );
+    let state = lab.reg.state();
+    let node = state.node("core-1").unwrap();
+    for (c, k) in certs.iter().zip(new.keys()) {
+        let p = cert::presented(&c.leaf).unwrap();
+        // The same node and incarnation; the new key under a new serial.
+        assert_eq!(p.node, "core-1");
+        assert_eq!(p.incarnation, node.incarnation);
+        assert_eq!(p.spki, k.spki());
+        assert_eq!(p.not_after, at / 1000 + cert::LIFETIME);
+        assert!(lab.w.cas.for_kind(c.kind).signed(&c.leaf));
+        assert_eq!(c.intermediate, lab.w.cas.for_kind(c.kind).intermediate());
+        assert_eq!(node.certs[&c.kind].serial, p.serial);
+        assert_eq!(node.certs[&c.kind].signed, at);
+        assert!(state.is_current(&p.serial));
+    }
+    assert_eq!(
+        state.serial(&old),
+        Some((
+            "core-1",
+            Serial::Superseded {
+                kind: Kind::BrokerTls,
+                by: cert::presented(&certs[0].leaf).unwrap().serial,
+            }
+        ))
+    );
+    // The other services are untouched.
+    assert!(state.is_current(&m.serial(Kind::FelixdClient)));
+    assert!(state.is_current(&m.serial(Kind::ControlPlaneApi)));
+    assert!(lab.alerts().is_empty());
+    // The renewed certificates renew in turn.
+    m.adopt(&new, &certs);
+    let (_, answer) = lab.renew_service(&m, Service::Broker, at + HALF_LIFE);
+    renewed(answer, Note::Renewed);
+}
+
+#[test]
+fn a_lost_renewed_is_delivered_again_with_the_same_keys() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let at = NOW + HALF_LIFE;
+    let (new, answer) = lab.renew_service(&m, Service::ControlPlane, at);
+    let first = renewed(answer, Note::Renewed);
+    let written = lab.written();
+    // The answer was lost: nl-renew tries again from the old certificate,
+    // with the saved keys, on a new connection.
+    let again = lab.renew_over(
+        m.client(Service::ControlPlane),
+        &m.entries(&new, &OTHER),
+        at + HOUR_MS,
+        OTHER,
+    );
+    let again = renewed(again, Note::Redelivered);
+    assert_eq!(first.len(), again.len());
+    for (a, b) in first.iter().zip(&again) {
+        assert_eq!(
+            cert::presented(&a.leaf).unwrap(),
+            cert::presented(&b.leaf).unwrap()
+        );
+    }
+    assert_eq!(lab.written(), written);
+    assert!(lab.alerts().is_empty());
+}
+
+#[test]
+fn a_superseded_serial_is_refused_and_alerted_outside_redelivery() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    // Early, so the old certificate outlives the new one's half life.
+    let at = NOW + HOUR_MS;
+    let (new, answer) = lab.renew_service(&m, Service::Felixd, at);
+    renewed(answer, Note::Renewed);
+    let old = m.serial(Kind::FelixdClient);
+    // Other keys: a second holder of the old certificate.
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, at + HOUR_MS);
+    assert_eq!(refused(answer), token_refused(Why::Superseded));
+    assert_eq!(lab.alerts(), [(AlertKind::SerialSuperseded, old.to_vec())]);
+    // The same keys, once the new certificate is at its half life.
+    let answer = lab.renew(
+        m.client(Service::Felixd),
+        &m.entries(&new, &EXPORTER),
+        at + HALF_LIFE,
+    );
+    assert_eq!(refused(answer), token_refused(Why::Superseded));
+    assert_eq!(lab.alerts().len(), 2);
+}
+
+#[test]
+fn a_refused_serial_or_revoked_node_is_refused_and_alerted() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let serial = m.serial(Kind::FelixdClient);
+    lab.reg
+        .commit(&Entry::SerialRefused {
+            serial,
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, NOW + HALF_LIFE);
+    assert_eq!(refused(answer), token_refused(Why::Refused));
+    assert_eq!(lab.alerts(), [(AlertKind::SerialRefused, serial.to_vec())]);
+
+    // A refused serial among the entries, under a current certificate.
+    let raft = m.serial(Kind::ControlPlaneApi);
+    lab.reg
+        .commit(&Entry::SerialRefused {
+            serial: raft,
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    let (_, answer) = lab.renew_service(&m, Service::ControlPlane, NOW + HALF_LIFE);
+    assert_eq!(refused(answer), token_refused(Why::Refused));
+    assert_eq!(lab.alerts()[1], (AlertKind::SerialRefused, raft.to_vec()));
+
+    lab.reg
+        .commit(&Entry::NodeRevoked {
+            node: "core-1".into(),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    let (_, answer) = lab.renew_service(&m, Service::Broker, NOW + HALF_LIFE);
+    assert_eq!(refused(answer), token_refused(Why::Refused));
+    assert_eq!(lab.alerts().len(), 3);
+}
+
+#[test]
+fn an_expired_or_retired_certificate_is_not_current() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, NOW + 24 * HOUR_MS);
+    assert_eq!(refused(answer), token_refused(Why::Expired));
+    // Every certificate has run out, so the node joins again as a new
+    // incarnation, and the old serials are retired.
+    let later = NOW + 25 * HOUR_MS;
+    lab.join(2, "core-1", later);
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, later);
+    assert_eq!(refused(answer), token_refused(Why::NotCurrent));
+    assert!(lab.alerts().is_empty());
+}
+
+#[test]
+fn the_entries_are_exactly_the_client_s_service() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let at = NOW + HALF_LIFE;
+    let broker = KeySet::generate(Service::Broker.kinds()).unwrap();
+    let entries = m.entries(&broker, &EXPORTER);
+    // A kind left out.
+    let answer = lab.renew(m.client(Service::Broker), &entries[..2], at);
+    assert_eq!(refused(answer), token_refused(Why::Kinds));
+    // Another service's kinds, under felixd's certificate.
+    let answer = lab.renew(m.client(Service::Felixd), &entries, at);
+    assert_eq!(refused(answer), token_refused(Why::Kinds));
+    renewed(
+        lab.renew(m.client(Service::Broker), &entries, at),
+        Note::Renewed,
+    );
+}
+
+#[test]
+fn each_serial_and_current_key_is_the_recorded_one() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let other = lab.join(2, "core-2", NOW);
+    let at = NOW + HALF_LIFE;
+    let new = KeySet::generate(Service::Broker.kinds()).unwrap();
+    // Another node's serial and key, signed properly.
+    let mut entries = m.entries(&new, &EXPORTER);
+    entries[0] = other.entries(&new, &EXPORTER)[0];
+    let answer = lab.renew(m.client(Service::Broker), &entries, at);
+    assert_eq!(refused(answer), token_refused(Why::Serial));
+    // The client's own entry naming another machine's certificate.
+    let felixd = KeySet::generate(Service::Felixd.kinds()).unwrap();
+    let answer = lab.renew(
+        m.client(Service::Felixd),
+        &other.entries(&felixd, &EXPORTER),
+        at,
+    );
+    assert_eq!(refused(answer), token_refused(Why::Serial));
+    assert!(lab.alerts().is_empty());
+}
+
+#[test]
+fn both_signatures_verify_over_this_connection() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let at = NOW + HALF_LIFE;
+    let new = KeySet::generate(Service::Broker.kinds()).unwrap();
+    let client = m.client(Service::Broker);
+    // Signed for another connection.
+    let answer = lab.renew(client, &m.entries(&new, &OTHER), at);
+    assert_eq!(refused(answer), token_refused(Why::BadSignature));
+    // Each signature by the other key.
+    let good = m.entries(&new, &EXPORTER);
+    let mut swapped = good.clone();
+    swapped[1].current_signature = swapped[1].new_signature;
+    let answer = lab.renew(client, &swapped, at);
+    assert_eq!(refused(answer), token_refused(Why::BadSignature));
+    let mut swapped = good.clone();
+    swapped[2].new_signature = swapped[2].current_signature;
+    let answer = lab.renew(client, &swapped, at);
+    assert_eq!(refused(answer), token_refused(Why::BadSignature));
+    renewed(lab.renew(client, &good, at), Note::Renewed);
+}
+
+#[test]
+fn a_new_key_is_one_never_seen() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let at = NOW + HALF_LIFE;
+    // Keeping the current key.
+    let (current, i) = &m.keys[&Kind::FelixdClient];
+    let serial = m.serial(Kind::FelixdClient);
+    let key = &current.keys()[*i];
+    let spki = key.spki();
+    let sig = current.sign_renew(key, &EXPORTER, &serial, &spki).unwrap();
+    let kept = RenewEntry {
+        kind: Kind::FelixdClient,
+        serial,
+        current_spki: spki,
+        spki,
+        new_signature: sig,
+        current_signature: sig,
+    };
+    let answer = lab.renew(m.client(Service::Felixd), &[kept], at);
+    assert_eq!(refused(answer), token_refused(Why::KeySeen));
+    // A key another machine already holds.
+    let other = lab.join(2, "core-2", NOW);
+    let (theirs, j) = &other.keys[&Kind::FelixdClient];
+    let theirs = &theirs.keys()[*j];
+    let (current, i) = &m.keys[&Kind::FelixdClient];
+    let spki = theirs.spki();
+    let entry = RenewEntry {
+        kind: Kind::FelixdClient,
+        serial,
+        current_spki: current.keys()[*i].spki(),
+        spki,
+        new_signature: other.keys[&Kind::FelixdClient]
+            .0
+            .sign_renew(theirs, &EXPORTER, &serial, &spki)
+            .unwrap(),
+        current_signature: current
+            .sign_renew(&current.keys()[*i], &EXPORTER, &serial, &spki)
+            .unwrap(),
+    };
+    let answer = lab.renew(m.client(Service::Felixd), &[entry], at);
+    assert_eq!(refused(answer), token_refused(Why::KeySeen));
+}
+
+#[test]
+fn a_certificate_from_elsewhere_is_not_the_issuer_s() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let at = NOW + HALF_LIFE;
+    let new = KeySet::generate(Service::Felixd.kinds()).unwrap();
+    let entries = m.entries(&new, &EXPORTER);
+    // Another issuer's certificate for the same node id.
+    let mut elsewhere = Lab::new();
+    let theirs = elsewhere.join(1, "core-1", NOW);
+    for client in [
+        b"not a certificate".as_slice(),
+        theirs.client(Service::Felixd),
+    ] {
+        let answer = lab.renew(client, &entries, at);
+        assert_eq!(refused(answer), token_refused(Why::Certificate));
+    }
+    assert!(lab.alerts().is_empty());
+}
+
+#[test]
+fn a_full_disk_is_a_retry_and_signs_nothing() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    lab.disk.fail.set(true);
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, NOW + HALF_LIFE);
+    assert_eq!(refused(answer), (Refusal::Retry(RETRY), Why::Disk));
+    lab.disk.fail.set(false);
+    assert!(lab.reg.state().is_current(&m.serial(Kind::FelixdClient)));
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, NOW + HALF_LIFE);
+    renewed(answer, Note::Renewed);
+}
+
+#[test]
+fn refusals_are_retry_only_for_what_clears() {
+    assert_eq!(refusal(Why::Disk), Refusal::Retry(RETRY));
+    assert_eq!(refusal(Why::Intermediate), Refusal::Retry(RETRY));
+    for why in [Why::Certificate, Why::Superseded, Why::Kinds, Why::KeySeen] {
+        assert_eq!(refusal(why), Refusal::TokenRefused);
+    }
+}

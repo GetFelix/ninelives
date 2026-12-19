@@ -88,39 +88,33 @@ fn entry() -> ! {
     .with_kernel_log(booted.kernel_log);
     #[cfg(feature = "test-image")]
     {
-        os = os.with_flood(booted.switch.flood());
+        os = os
+            .with_flood(booted.switch.flood())
+            .with_fire(booted.switch.fire())
+            .with_skip_sync(booted.switch.skip_sync());
     }
     // The drop's step 6, once the worker thread runs, so one load covers
     // it too: from here on PID 1 makes only the calls its loop needs. A
-    // failed load powers off, as any failed step of the drop does.
-    let outcome = match own_filter::linux::load() {
-        Ok(()) => {
-            event_loop::Os::record(
-                &mut os,
-                &record::Record {
-                    step: Some(own_filter::STEP),
-                    result: Some("loaded"),
-                    ..record::Record::new(record::MachineState::Booting)
-                },
-            );
-            // The same attempts again, now refused by the filter too.
-            #[cfg(feature = "test-image")]
-            {
-                let uid = booted
-                    .config
-                    .and_then(|c| c.services.first())
-                    .map(|s| s.uid);
-                for r in fault::run(fault::AFTER_FILTER, uid) {
-                    event_loop::Os::record(&mut os, &r);
-                }
-            }
-            booted.outcome
+    // failed load powers off, as any failed step of the drop does, unless
+    // the boot is powering off already for its own failure.
+    let loaded = own_filter::linux::load();
+    #[cfg(feature = "test-image")]
+    let filtered = loaded.is_ok();
+    let (outcome, record) = own_filter::after_load(booted.outcome, loaded);
+    if let Some(r) = &record {
+        event_loop::Os::record(&mut os, r);
+    }
+    // The same attempts again, now refused by the filter too.
+    #[cfg(feature = "test-image")]
+    if filtered {
+        let uid = booted
+            .config
+            .and_then(|c| c.services.first())
+            .map(|s| s.uid);
+        for r in fault::run(fault::AFTER_FILTER, uid) {
+            event_loop::Os::record(&mut os, &r);
         }
-        Err(errno) => machine::BootOutcome::PowerOff(machine::Failure {
-            step: own_filter::STEP,
-            errno,
-        }),
-    };
+    }
     let now = event_loop::Os::now(&os);
     let (mut machine, first) = machine::Machine::with_services(outcome, phases, now);
     event_loop::run(&mut os, &mut machine, first)

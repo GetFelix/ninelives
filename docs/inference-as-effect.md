@@ -239,8 +239,14 @@ differs. With inference in the loop there are three cases:
   stands.
 - **The code changes and issues different requests** (a new prompt, a new
   threshold for asking). There is no recorded response for a request that was
-  never made. The proposal: replay stops at the first such request and reports
-  it as a divergence of requests, not of outputs. It never calls an executor.
+  never made. `felixd replay --what-if`
+  ([felixd#370](https://github.com/GetFelix/felixd/pull/370)) runs
+  record-only: a recorded response reaches the module only when it asked the
+  identical request, a new or changed request is listed as unanswered, a
+  recorded response no request matches is withheld, and the decisions after
+  the first such gap are still compared but marked, since the module may be
+  deciding without an answer. It never calls an executor. Stopping at the
+  first new request was the earlier proposal; it hid every later decision.
 - **The model changes.** Every request now names a different hash, so no
   recorded response applies. Comparing models is not a replay. It is a
   **shadow evaluation**: send the recorded requests, with the new model, to an
@@ -316,8 +322,11 @@ makes it. Patterns that keep an actuator from acting twice:
   instead of reissuing at once.
 - **Device-side deduplication.** An actuator kind whose guarantee is
   *idempotent* or *fenced* (#71) has the device or its gateway remember recent
-  effect ids, or the highest epoch, and refuse repeats. A reissue after
-  `unknown` names the original id, so the device can tell.
+  idempotency keys, or the highest epoch, and refuse repeats. A reissue after
+  `unknown` names the original idempotency key, which the workload derives
+  from the device and its intent, so the device can tell. The effect id
+  cannot do this: a reissue is a new request with a new id
+  ([0013](decisions/0013-actuation-contract.md)).
 - **At-most-once kinds stop.** If the device cannot dedupe and cannot be read
   back, the kind is at-most-once: `unknown` becomes a recorded alarm for a
   person, not a retry.

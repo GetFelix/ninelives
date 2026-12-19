@@ -66,7 +66,9 @@ stay running: it exits otherwise if it found its run/ holding anything but
 itself as it started (I4). probe-dump must die by SIGABRT exactly once before
 the stop, and its next instance must start and stay running: it exits
 otherwise if it was not dumpable or its crash left a file beside its note
-(K13). With --shell, for the development
+(K13). probe-writer must be running at the press and must exit 0 on its own
+after the stop, having written its block on SIGTERM; the boot's writer-block
+record must say the block is found or missing, never wrong (#50). With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
@@ -177,31 +179,78 @@ SPLICED = re.compile(r"(\[\s*\d+\.\d+\] )?(?:"
                      r"|cgroup: fork rejected by pids controller in \S+)")
 
 
+# The most lines one record is joined across: each SPLICED message that
+# lands inside it ends a line, and probe-trace's refused attaches can land
+# two or three to a record.
+MAX_SPLICES = 3
+RECORD_START = "ninelives-init {"
+
+
 def unsplice(raw: list[str]) -> list[str]:
     """The console's lines with each kernel message that landed inside an
     init record moved out of it. The kernel prints to the console while the
     init writes a record, so one of the SPLICED messages can start in the
     middle of a record and end the line there, leaving the rest of the
-    record on the next line. Such a line is joined to the next where cutting
-    out a whole SPLICED message leaves a record that parses, and the
-    message becomes a line of its own after the record. Only known messages
-    are cut, so a record is never rebuilt around text that was part of it;
-    anything else stays as it was and the record is lost, as before."""
+    record on the next line; more than one can land in the same record. A
+    line is joined to the next ones, up to MAX_SPLICES of them, where
+    cutting out a whole SPLICED message at the end of each leaves a record
+    that parses, and the messages become lines of their own after the
+    record, in order. A message can land even inside the record's
+    "ninelives-init {" itself, so a line that starts with part of it is
+    tried too. Only known messages are cut, so a record is never rebuilt
+    around text that was part of it; anything else stays as it was and the
+    record is lost, as before."""
     out = []
     i = 0
     while i < len(raw):
         line = raw[i]
-        nxt = raw[i + 1] if i + 1 < len(raw) else None
-        if line.startswith("ninelives-init {") and nxt is not None and not parses(line):
-            cut = next((c for c in range(len("ninelives-init {"), len(line))
-                        if SPLICED.fullmatch(line[c:]) and parses(line[:c] + nxt)), None)
-            if cut is not None:
-                out += [line[:cut] + nxt, line[cut:]]
-                i += 2
-                continue
+        joined = None
+        if line[:1] == RECORD_START[0] and not parses(line):
+            joined = rejoin(line, raw[i + 1:i + 1 + MAX_SPLICES])
+        if joined is not None:
+            record, messages = joined
+            out += [record, *messages]
+            i += 1 + len(messages)
+            continue
         out.append(line)
         i += 1
     return out
+
+
+def rejoin(line: str, after: list[str]) -> tuple[str, list[str]] | None:
+    """`line`, a record (or the start of one) cut short by a SPLICED message
+    at its end, joined to the lines in `after` until it parses: the record
+    and the messages cut out, or None if no such cuts make it parse."""
+    if not after:
+        return None
+    for cut in range(1, len(line)):
+        head = line[:cut]
+        if not (head.startswith(RECORD_START) or RECORD_START.startswith(head)):
+            continue
+        if not SPLICED.fullmatch(line[cut:]):
+            continue
+        joined = head + after[0]
+        if joined.startswith(RECORD_START) and parses(joined):
+            return joined, [line[cut:]]
+        if (rest := rejoin(joined, after[1:])) is not None:
+            return rest[0], [line[cut:], *rest[1]]
+    return None
+
+
+# The kernel's OOM report: from the line that says who invoked the killer
+# to its last kill, as many lines as a report of a service's group takes.
+OOM_START = "invoked oom-killer"
+OOM_LINES = 200
+
+
+def oom_report(log: str) -> list[str]:
+    """The serial console's lines from the kernel's first OOM report on, so
+    a failure shows its memory counts and task list, which the console's
+    tail cuts off. The init's records land among them, so this is for a
+    person to read and is never parsed; empty if the kernel reported none."""
+    raw = log.split("\n")
+    first = next((i for i, l in enumerate(raw) if OOM_START in l), None)
+    return [] if first is None else [l.rstrip("\r") for l in raw[first:first + OOM_LINES]]
 
 
 def ready_line(log: str) -> str | None:
@@ -310,6 +359,18 @@ def cmdline_errors(log: str, arch: str | None, policy: pathlib.Path = POLICY) ->
     return errors
 
 
+def spliced_failure(record: str) -> tuple[str, str] | None:
+    """(kind, the kernel's text) where a failure landed inside a torn init
+    record. When PID 1 dies, the console can still hold records it wrote,
+    and the kernel's panic on the death of init cuts into one and ends the
+    line, with nothing after it to rejoin. A record that parses is never
+    searched, so the init's own text cannot read as a failure."""
+    for kind, rx in FAILURES:
+        if m := rx.search(record, len("ninelives-init {")):
+            return kind, record[m.start():]
+    return None
+
+
 def failures(log: str) -> list[tuple[str, str]]:
     """(kind, line) for every console line that is a failure, in log order."""
     out = []
@@ -320,6 +381,8 @@ def failures(log: str) -> list[tuple[str, str]]:
             # and a machine state other than up once it has been up.
             if '"panic"' in l:
                 out.append(("init panic", l))
+            elif not parses(l) and (found := spliced_failure(l)):
+                out.append(found)
             elif READY.match(l):
                 up = True
             elif up and (state := record_state(l)) not in (None, "up"):
@@ -484,6 +547,12 @@ DAEMON_BITS = [(8, "its run/ held another process when it started"),
                (64, "it could not write its note")]
 # Aborts once, dumpable; its next instance checks the crash wrote nothing (K13).
 DUMP = "probe-dump"
+# Writes a known block on SIGTERM and exits 0 without fsync; the next boot
+# reads it back (init.md, the durability check is sensitive; #50).
+WRITER = "probe-writer"
+WRITER_BITS = [(1, "it could not remove the old block, sync its directory or block signals"),
+               (2, "it could not write the block"),
+               (4, "reading its signals failed")]
 SIGABRT = 6
 DUMP_BITS = [(8, "it was not dumpable, so its crash showed nothing"),
              (16, "its crash left a file beside its note"),
@@ -636,6 +705,7 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             LINKS: (1912, 1912), SECRET: (1913, 1913),
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
             TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919),
+            WRITER: (1920, 1920),
             NETWORK: (1930, 1930)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
@@ -683,9 +753,24 @@ SWITCH_SERIAL = "ninelives-fault"
 # than twice that: 8 MiB of records and 32 MiB per service (I15). A unit test
 # keeps these the same as the init's.
 USAGE = "fault hook: init usage"
+# The test init's read of probe-writer's block (init/src/fault.rs), at step 5
+# before the writer starts: found, missing, wrong or error.
+WRITER_BLOCK = "fault hook: writer block"
 RECORDS_FILE_MAX = (4 << 20) - (64 << 10)
 OUTPUT_FILE_MAX = 16 << 20
 BAD_STARTS = ("unlisted name", "LD_PRELOAD", "binary value")
+# The throwaway launchers each told to fail one step of the drop, the
+# read-back or the sandbox (init/src/fault.rs, I18): each must report that
+# step with the hook's ECANCELED, so PID 1 takes it as any launcher's failure
+# and nothing is started. In the launcher's order; a unit test keeps these
+# the same as the init's.
+LAUNCHER_STEP = "fault hook: launcher step"
+LAUNCHER_STEPS = ("launcher: close_range", "launcher: open", "launcher: oom_score_adj",
+                  "launcher: securebits", "launcher: bounding set", "launcher: setgroups",
+                  "launcher: setresgid", "launcher: setresuid", "launcher: capset",
+                  "launcher: dumpable", "launcher: no_new_privs", "launcher: read back",
+                  "launcher: build sandbox", "launcher: own sandbox")
+STEP_FAILED = "ECANCELED"
 # Seconds after the ready line for both probes to be where the test presses the button.
 SERVICES_WAIT = 120
 # The development image's shell (images/development/init.toml): its prompt,
@@ -739,8 +824,9 @@ def services_settled(log: str) -> bool:
         first = states.index("exited") if "exited" in states else len(states)
         rest = states[first + 1:]
         return "running" in rest or "exited" in rest
+    writer = [r["state"] for r in service_records(recs, WRITER)]
     return (crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf and checked
-            and once_done(DAEMON) and once_done(DUMP))
+            and once_done(DAEMON) and once_done(DUMP) and "running" in writer)
 
 
 def dropped_restarts(recs: list[dict]) -> int:
@@ -825,6 +911,7 @@ def services_errors(log: str) -> list[str]:
 
     errors += daemon_errors(recs)
     errors += dump_errors(recs)
+    errors += writer_errors(recs)
     errors += fault_hook_errors(recs)
     if CREDENTIAL_VALUE in log:
         errors.append(f"the credential planted for {SECRET} is on the console")
@@ -858,6 +945,33 @@ def daemon_errors(recs: list[dict]) -> list[str]:
     return errors
 
 
+def writer_errors(recs: list[dict]) -> list[str]:
+    """Why probe-writer's records do not show it running until the stop and
+    then exiting 0 by itself, its block written; empty if they do."""
+    writer = service_records(recs, WRITER)
+    states = ", ".join(r["state"] for r in writer) or "none"
+    before = [r for r in writer if r.get("machine") != "stopping"]
+    after = [r for r in writer if r.get("machine") == "stopping"]
+    errors = []
+    if not any(r["state"] == "running" for r in before):
+        errors.append(f"{WRITER}: never running before the stop (states: {states})")
+    for r in before:
+        if r["state"] == "exited":
+            code = r.get("code")
+            why = [text for bit, text in WRITER_BITS if isinstance(code, int) and code & bit]
+            errors.append(f"{WRITER}: exited before the stop {r}: {'; '.join(why) or 'not its own exit'}")
+    exits = [r for r in after if r["state"] == "exited"]
+    if any(r["state"] == "killed-at-deadline" for r in after):
+        errors.append(f"{WRITER}: killed at its deadline, so it never wrote its block")
+    elif not exits:
+        errors.append(f"{WRITER}: never exited after the stop (states: {states})")
+    elif exits[0].get("code") != 0:
+        code = exits[0].get("code")
+        why = [text for bit, text in WRITER_BITS if isinstance(code, int) and code & bit]
+        errors.append(f"{WRITER}: exited {exits[0]} after the stop, not code 0: {'; '.join(why) or 'not its own exit'}")
+    return errors
+
+
 def dump_errors(recs: list[dict]) -> list[str]:
     """Why probe-dump's records before the stop do not show one death by
     SIGABRT and then the next instance running; empty if they do."""
@@ -886,9 +1000,11 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
     launcher with EPERM, every launcher's drop read-back unprivileged and
-    its fds its own, every bad start refused, the link for probe-links and
-    the credential for probe-secret planted, no fault switch, and $DATA/init
-    within its bound as the boot found it; empty if they do."""
+    its fds its own, every bad start refused, every launcher told to fail a
+    step stopped at it, the link for probe-links and
+    the credential for probe-secret planted, no fault switch, $DATA/init
+    within its bound as the boot found it, and probe-writer's block read
+    back whole or not there; empty if they do."""
     errors = []
     for step, errno in FAULT_HOOKS.items():
         got = {r.get("action"): r for r in recs if r.get("step") == step}
@@ -898,7 +1014,7 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
                 errors.append(f"{step}: no {action!r} record")
             elif r.get("result") != "refused" or r.get("error") != errno:
                 errors.append(f"{step}: {action!r} got {r.get('result')} {r.get('error')}, not refused with {errno}")
-    for name in (CRASH, DEAF, *CHECKS, DAEMON, DUMP):
+    for name in (CRASH, DEAF, *CHECKS, DAEMON, DUMP, WRITER):
         got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_FAULT and r.get("service") == name}
         for action in LAUNCHER_ACTIONS:
             r = got.get(action)
@@ -931,6 +1047,14 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         elif r.get("result") != "refused" or r.get("code") != 1:
             errors.append(f"{BAD_START}: {action!r} got {r.get('result')} "
                           f"(code {r.get('code')}, error {r.get('error')}), not refused with exit 1")
+    got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_STEP}
+    for action in LAUNCHER_STEPS:
+        r = got.get(action)
+        if r is None:
+            errors.append(f"{LAUNCHER_STEP}: no {action!r} record")
+        elif r.get("result") != "stopped" or r.get("error") != STEP_FAILED:
+            errors.append(f"{LAUNCHER_STEP}: {action!r} got {r.get('result')} {r.get('error')}, "
+                          f"not stopped with {STEP_FAILED}")
     plants = [r for r in recs if r.get("step") == PLANT]
     if not plants:
         errors.append(f"{PLANT}: no record")
@@ -948,6 +1072,12 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         errors.append(f"{SWITCH}: {switches[-1].get('result')} {switches[-1].get('error')}, "
                       "not none on a boot with no switch disk")
     errors += usage_errors(recs)
+    blocks = [r for r in recs if r.get("step") == WRITER_BLOCK]
+    if not blocks:
+        errors.append(f"{WRITER_BLOCK}: no record")
+    elif blocks[-1].get("result") not in ("found", "missing"):
+        errors.append(f"{WRITER_BLOCK}: {blocks[-1].get('result')} "
+                      f"({blocks[-1].get('bytes', blocks[-1].get('error'))}), not found or missing")
     return errors
 
 
@@ -1438,6 +1568,9 @@ def main() -> int:
     if errors:
         print("---- serial console, last 80 lines ----")
         print("\n".join(lines(text)[-80:]))
+        if report := oom_report(text):
+            print("---- the kernel's OOM report ----")
+            print("\n".join(report))
     return 0 if not errors else 1
 
 

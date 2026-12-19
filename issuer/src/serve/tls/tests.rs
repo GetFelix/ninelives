@@ -1,0 +1,328 @@
+//! The issuer's port over loopback TLS, with the join's own client on the
+//! other end.
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::SystemTime;
+
+use ninelives_join::config::{JoinConfig, Roots, TokenSecret};
+use ninelives_join::exchange::{Local, Outcome, exchange};
+use ninelives_join::state::{Data, ISSUED, Reason, Role, Stop as JoinStop};
+use ninelives_join::tls as join_tls;
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+use super::*;
+use ninelives_join::wire::Refusal;
+use ninelives_join::wire::admin::{Command as AdminCommand, Outcome as AdminOutcome};
+
+use crate::cert::tests::{CaSpec, DAY, Key, NOW as NOW_S, TestCa, ca_cert, server_leaf};
+use crate::entry::{Entry, OperatorChange};
+use crate::join::RETRY;
+use crate::operators::tests::Root;
+use crate::serve::tests::{Lab, secret, token_id};
+use crate::state::key_hash;
+
+const NAME: &str = "issuer.lab.example";
+
+/// `$DATA` in memory, for the join's side.
+#[derive(Default)]
+struct MemData(RefCell<BTreeMap<String, Vec<u8>>>);
+
+impl Data for MemData {
+    fn exists(&self, path: &str) -> io::Result<bool> {
+        Ok(self.0.borrow().contains_key(path))
+    }
+
+    fn read(&self, path: &str, limit: usize) -> io::Result<Zeroizing<Vec<u8>>> {
+        match self.0.borrow().get(path) {
+            Some(b) if b.len() <= limit => Ok(Zeroizing::new(b.clone())),
+            Some(_) => Err(io::Error::from(io::ErrorKind::FileTooLarge)),
+            None => Err(io::Error::from(io::ErrorKind::NotFound)),
+        }
+    }
+
+    fn write(&self, path: &str, bytes: &[u8], _mode: u32) -> io::Result<()> {
+        self.0.borrow_mut().insert(path.into(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.0.borrow_mut().remove(path);
+        Ok(())
+    }
+
+    fn make_dir(&self, _path: &str, _mode: u32) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn remove_dir(&self, _path: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn list(&self, _path: &str) -> io::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn sync(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The issuer's TLS identity: its root's pin and `server.pem`'s settings.
+/// TLS checks certificates against the real clock, so these are valid
+/// now, whatever the registry's clock says.
+fn identity(lab: &Lab) -> ([u8; 32], Arc<ServerConfig>) {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let root_key = Key::new();
+    let root_name = "issuer root";
+    let root = ca_cert(&CaSpec {
+        subject: root_name,
+        key: &root_key,
+        issuer: root_name,
+        signer: &root_key,
+        not_before: now - DAY,
+        not_after: now + 365 * DAY,
+        ski: Some(&[9; 20]),
+        ca: true,
+    });
+    let server_key = Key::new();
+    let leaf = server_leaf(
+        root_name,
+        &root_key,
+        &server_key,
+        NAME,
+        now - DAY,
+        now + DAY,
+    );
+    let config = server_config(
+        vec![leaf.into(), root.into()],
+        PrivateKeyDer::Pkcs8(server_key.pkcs8.clone().into()),
+        &[lab.cluster_root.clone().into()],
+    )
+    .unwrap();
+    (Sha256::digest(&root_key.spki).into(), Arc::new(config))
+}
+
+/// Serves `lab` on a loopback port.
+fn serving(lab: &Lab, config: Arc<ServerConfig>) -> SocketAddr {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shared = lab.shared.clone();
+    let log: Arc<Log> = Arc::new(|_, _| {});
+    thread::spawn(move || run(shared, listener, config, log));
+    addr
+}
+
+fn join_config(lab: &Lab, n: u8, s: [u8; 32], pin: [u8; 32]) -> Box<JoinConfig> {
+    JoinConfig::new(
+        token_id(n),
+        TokenSecret::new(s),
+        // Not dialled: the test connects to the loopback port itself.
+        vec!["192.0.2.1:7443".parse().unwrap()],
+        NAME.into(),
+        Roots {
+            issuer: pin,
+            cluster: lab.roots.cluster,
+            internal: lab.roots.internal,
+            raft: lab.roots.raft,
+        },
+    )
+    .unwrap()
+}
+
+fn join(
+    addr: SocketAddr,
+    pin: [u8; 32],
+    config: &JoinConfig,
+    data: &MemData,
+) -> Result<Outcome, JoinStop> {
+    let client = Arc::new(join_tls::client_config(NAME, pin).unwrap());
+    let mut session = join_tls::connect(&[addr], client, NAME)?;
+    let now = || Duration::from_secs(NOW_S);
+    let local = Local {
+        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS"],
+        now: &now,
+    };
+    exchange(&mut session, data, config, &local)
+}
+
+#[test]
+fn the_join_s_own_client_joins_over_tls() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    let data = MemData::default();
+    let outcome = join(addr, pin, &join_config(&lab, 1, secret(1), pin), &data).unwrap();
+    assert!(matches!(outcome, Outcome::Saved), "{outcome:?}");
+    assert!(data.exists(ISSUED).unwrap());
+    assert!(lab.joined("node-1"));
+}
+
+#[test]
+fn a_wrong_secret_is_refused_for_good_over_tls() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    let data = MemData::default();
+    let stop = join(addr, pin, &join_config(&lab, 1, secret(2), pin), &data).unwrap_err();
+    assert_eq!(stop, JoinStop::Permanent(Reason::TokenRefused));
+    assert!(!lab.joined("node-1"));
+}
+
+#[test]
+fn an_unsynchronized_issuer_asks_the_join_to_retry() {
+    let lab = Lab::new();
+    lab.token(1, Role::Storage, "node-1");
+    lab.clock.sync(false);
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    let data = MemData::default();
+    let outcome = join(addr, pin, &join_config(&lab, 1, secret(1), pin), &data).unwrap();
+    assert!(matches!(outcome, Outcome::RetryAfter(d) if d == RETRY));
+    assert!(!lab.joined("node-1"));
+}
+
+#[test]
+fn a_quiet_client_is_given_up_on_at_the_deadline() {
+    let lab = Lab::new();
+    let (pin, config) = identity(&lab);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (sock, _) = listener.accept().unwrap();
+        let mut link = accept(sock, config).unwrap();
+        assert!(link.client_certificate().is_none());
+        let started = Instant::now();
+        let got = link.receive(Duration::from_millis(300));
+        (got.map(|_| ()).map_err(|e| e.kind()), started.elapsed())
+    });
+    let client = Arc::new(join_tls::client_config(NAME, pin).unwrap());
+    // Handshakes, then sends nothing.
+    let session = join_tls::connect(&[addr], client, NAME).unwrap();
+    let (got, took) = server.join().unwrap();
+    assert_eq!(got, Err(io::ErrorKind::TimedOut));
+    assert!(took >= Duration::from_millis(300) && took < Duration::from_secs(5));
+    drop(session);
+}
+
+/// A lab whose registry lists ana and bo, signed by `root`, with their
+/// self-signed certificates.
+fn operators_lab() -> (Lab, TestCa, TestCa) {
+    let root = Root::new();
+    let lab = Lab::with_issuer_root(Some(root.hash()));
+    let (ana, bo) = (TestCa::new("ana"), TestCa::new("bo"));
+    let hash = |c: &TestCa| key_hash(ninelives_join::der::parse(&c.root).unwrap().spki);
+    let list = root.list(
+        1,
+        NOW_S * 1000 + 30 * DAY * 1000,
+        &[("ana", hash(&ana)), ("bo", hash(&bo))],
+    );
+    lab.shared
+        .registry()
+        .unwrap()
+        .commit(&Entry::Operators {
+            change: OperatorChange::List(list),
+            operator: "ceremony".into(),
+            time: NOW_S * 1000,
+        })
+        .unwrap();
+    (lab, ana, bo)
+}
+
+/// One Admin over TLS as the holder of `cert` and `key`: the answer, or
+/// the join's stop when the handshake or the read fails.
+fn admin(
+    addr: SocketAddr,
+    pin: [u8; 32],
+    cert: &[u8],
+    key: &Key,
+    command: AdminCommand,
+) -> Result<Message, JoinStop> {
+    let client = join_tls::client_config_as(
+        NAME,
+        pin,
+        cert.to_vec().into(),
+        PrivateKeyDer::Pkcs8(key.pkcs8.clone().into()),
+    )
+    .unwrap();
+    let mut session = join_tls::connect(&[addr], Arc::new(client), NAME)?;
+    session.send(&Message::Admin(command))?;
+    session.receive()
+}
+
+fn remove(name: &str) -> AdminCommand {
+    AdminCommand::RemoveOperator { name: name.into() }
+}
+
+#[test]
+fn a_listed_operator_signs_in_with_a_self_signed_certificate() {
+    let (lab, ana, bo) = operators_lab();
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    let answer = admin(addr, pin, &ana.root, &ana.root_key, remove("bo")).unwrap();
+    assert!(
+        matches!(&answer, Message::AdminAnswer(a) if a.outcome == AdminOutcome::Done),
+        "{answer:?}"
+    );
+    // bo is off the list: the handshake still passes, the Admin does not.
+    let answer = admin(addr, pin, &bo.root, &bo.root_key, remove("ana")).unwrap();
+    assert!(
+        matches!(answer, Message::Refused(Refusal::TokenRefused)),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_stranger_s_self_signed_certificate_is_refused_at_the_admin() {
+    let (lab, _, _) = operators_lab();
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    let dee = TestCa::new("dee");
+    let answer = admin(addr, pin, &dee.root, &dee.root_key, remove("bo")).unwrap();
+    assert!(
+        matches!(answer, Message::Refused(Refusal::TokenRefused)),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_certificate_its_own_key_did_not_sign_fails_the_handshake() {
+    let (lab, ana, _) = operators_lab();
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    // The same key and name, but a signature that is not over these bytes.
+    let mut forged = ana.root.clone();
+    let last = forged.len() - 1;
+    forged[last] ^= 1;
+    assert!(!self_signed_p256(&forged));
+    assert!(admin(addr, pin, &forged, &ana.root_key, remove("bo")).is_err());
+    assert!(
+        lab.shared
+            .registry()
+            .unwrap()
+            .state()
+            .operators()
+            .unwrap()
+            .name(&key_hash(
+                ninelives_join::der::parse(&ana.root).unwrap().spki
+            ))
+            .is_some()
+    );
+}
+
+#[test]
+fn only_a_lone_self_signed_p256_certificate_is_an_operator_s() {
+    let ana = TestCa::new("ana");
+    assert!(self_signed_p256(&ana.root));
+    // An intermediate is signed by its root, not by itself.
+    assert!(!self_signed_p256(&ana.intermediate));
+    assert!(!self_signed_p256(b"junk"));
+}

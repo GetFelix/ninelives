@@ -1,0 +1,1083 @@
+//! Admin and AdminAnswer (issuer.md, "Admin commands"): an operator's
+//! command to the issuer, and the issuer's answer.
+//!
+//! An Admin message is tag 2, the command's code, then the command's
+//! arguments from tag 3 on. An AdminAnswer is tag 2, the outcome, then the
+//! command's results from tag 3 on. Both follow every rule of the other
+//! messages: each tag once, in order, every length exact, nothing a command
+//! does not define.
+//!
+//! This slice has the commands that write the registry's existing entries,
+//! the two that keep the operator list, List, Alerts and the assertion keys:
+//! Make token to Store Raft token (1 to 6), List (7), Alerts (8), Export
+//! keys (9), Activate key (10), Operators (13) and Remove operator (14).
+//! Intermediate and Break glass come with the issuer's side of them; until
+//! then their codes read as unknown.
+//!
+//! What the arguments mean, such as whether a node id is free or an
+//! operator list verifies, is the issuer's to check. This module checks
+//! only what the layout itself fixes: lengths, ranges and codes.
+
+use std::fmt;
+
+use zeroize::Zeroizing;
+
+use super::{MessageError, exact, role_from_wire, role_wire, valid_node_id};
+use crate::keys::{SPKI_LEN, SPKI_PREFIX};
+use crate::records;
+use crate::state::Role;
+
+/// The longest token lifetime a Make token may ask for, in minutes (0008).
+pub const MAX_LIFETIME_MINUTES: u8 = 60;
+/// The longest operator name.
+pub const MAX_OPERATOR_NAME: usize = 64;
+/// The longest operator list. A list names at most a few dozen operators,
+/// each a name and a 32-byte fingerprint, so 16 KiB is far more than enough
+/// and still well inside a frame.
+pub const MAX_OPERATOR_LIST: usize = 16 * 1024;
+/// The longest join config a Make token returns: the config's 16-byte
+/// header, its largest body ([`crate::config::MAX_BODY`]) and its 32-byte
+/// digest. The operator tool pads it with zeros to the partition's size.
+pub const MAX_TOKEN_CONFIG: usize = 16 + crate::config::MAX_BODY + 32;
+/// The most rows one List or Alerts answers. The largest row, an alert's
+/// with the longest subject, is 125 bytes on the wire, so a full page is
+/// about 12 KiB.
+pub const MAX_LIST_ROWS: usize = 100;
+/// The longest List cursor: the key of the last row read, at most a node id.
+pub const MAX_CURSOR: usize = super::MAX_NODE_ID;
+/// The longest alert subject: a token id, node id, serial or entry hash.
+pub const MAX_ALERT_SUBJECT: usize = 64;
+
+const MAKE_TOKEN: u8 = 1;
+const REVOKE_TOKEN: u8 = 2;
+const APPROVE: u8 = 3;
+const REVOKE_NODE: u8 = 4;
+const REFUSE_SERIAL: u8 = 5;
+const STORE_RAFT_TOKEN: u8 = 6;
+const LIST: u8 = 7;
+const ALERTS: u8 = 8;
+const EXPORT_KEYS: u8 = 9;
+const ACTIVATE_KEY: u8 = 10;
+const OPERATORS: u8 = 13;
+const REMOVE_OPERATOR: u8 = 14;
+
+const OUTCOME_DONE: u8 = 1;
+const OUTCOME_REFUSED: u8 = 2;
+const OUTCOME_NOT_FOUND: u8 = 3;
+
+const FAMILY_V4: u8 = 4;
+const FAMILY_V6: u8 = 6;
+
+/// Where a token may be redeemed from: an IPv4 or IPv6 prefix with no host
+/// bits set. On the wire it is the family (4 or 6), the address, then the
+/// prefix length, the same bytes the registry's TokenMade keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// An IPv4 prefix: address, length 0 to 32.
+    V4([u8; 4], u8),
+    /// An IPv6 prefix: address, length 0 to 128.
+    V6([u8; 16], u8),
+}
+
+impl Source {
+    /// Whether the prefix length fits the family and no host bit is set.
+    #[must_use]
+    pub fn valid(self) -> bool {
+        match self {
+            Source::V4(addr, len) => len <= 32 && no_host_bits(&addr, len),
+            Source::V6(addr, len) => len <= 128 && no_host_bits(&addr, len),
+        }
+    }
+
+    /// The wire and registry bytes: family, address, prefix length.
+    #[must_use]
+    pub fn encode(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(18);
+        match self {
+            Source::V4(addr, len) => {
+                out.push(FAMILY_V4);
+                out.extend_from_slice(&addr);
+                out.push(len);
+            }
+            Source::V6(addr, len) => {
+                out.push(FAMILY_V6);
+                out.extend_from_slice(&addr);
+                out.push(len);
+            }
+        }
+        out
+    }
+
+    /// Reads [`Source::encode`]'s bytes, refusing any that are not
+    /// [`Source::valid`].
+    #[must_use]
+    pub fn decode(content: &[u8]) -> Option<Source> {
+        let (family, rest) = content.split_first()?;
+        let (len, addr) = rest.split_last()?;
+        let source = match *family {
+            FAMILY_V4 => Source::V4(addr.try_into().ok()?, *len),
+            FAMILY_V6 => Source::V6(addr.try_into().ok()?, *len),
+            _ => return None,
+        };
+        source.valid().then_some(source)
+    }
+}
+
+fn no_host_bits(addr: &[u8], len: u8) -> bool {
+    let mut prefix_left = u32::from(len);
+    addr.iter().all(|b| {
+        let keep = prefix_left.min(8);
+        prefix_left = prefix_left.saturating_sub(8);
+        let mask = u8::MAX.checked_shr(keep).unwrap_or(0);
+        b & mask == 0
+    })
+}
+
+/// An operator's command.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Code 1: make a join token. Tag 3 the role, 1 byte as in Issued;
+    /// tag 4 the node id; tag 5, optional, the lifetime in minutes, 1 byte,
+    /// `1..=60`; tag 6, optional, the source range as [`Source::encode`].
+    MakeToken {
+        /// The role it joins as.
+        role: Role,
+        /// The node id it joins as.
+        node: String,
+        /// Its lifetime in minutes, if not the issuer's default.
+        lifetime: Option<u8>,
+        /// Where it may be redeemed from, if limited.
+        source: Option<Source>,
+    },
+    /// Code 2: revoke a token. Tag 3 the token id.
+    RevokeToken {
+        /// The token id.
+        token: [u8; 16],
+    },
+    /// Code 3: approve a held core join. Tag 3 the token id; tag 4 the
+    /// fingerprint the operator read on the machine's console.
+    Approve {
+        /// The token id.
+        token: [u8; 16],
+        /// The fingerprint, as the console showed it.
+        fingerprint: [u8; 32],
+    },
+    /// Code 4: revoke a node. Tag 3 the node id.
+    RevokeNode {
+        /// The node id.
+        node: String,
+    },
+    /// Code 5: refuse a serial. Tag 3 the serial.
+    RefuseSerial {
+        /// The serial.
+        serial: [u8; 16],
+    },
+    /// Code 6: store the Raft peer token for a core node. Tag 3 the node
+    /// id; tag 4 the ciphertext, 1 to [`super::MAX_CIPHERTEXT`] bytes.
+    StoreRaftToken {
+        /// The node id.
+        node: String,
+        /// The ciphertext Fetch relays.
+        ciphertext: Vec<u8>,
+    },
+    /// Code 7: a page of one table. Tag 3 the table, 1 byte; tag 4,
+    /// optional, the cursor: the key of the last row read, 1 to
+    /// [`MAX_CURSOR`] bytes. Without it the page starts at the first row.
+    List {
+        /// The table.
+        table: Table,
+        /// Where the last page ended.
+        after: Option<Vec<u8>>,
+    },
+    /// Code 8: the alerts after a cursor. Tag 3, optional, the 32-byte hash
+    /// of the last alert's entry read. Without it the page starts at the
+    /// first alert.
+    Alerts {
+        /// The last alert read.
+        after: Option<[u8; 32]>,
+    },
+    /// Code 9: the issuer's assertion public keys, and which is active. No
+    /// arguments.
+    ExportKeys,
+    /// Code 10: make the standby assertion key the active one. Tag 3 the
+    /// key's 16-byte id.
+    ActivateKey {
+        /// The key's id, the `kid` before base64url.
+        key: [u8; 16],
+    },
+    /// Code 13: a new root-signed operator list. Tag 3 the list, 1 to
+    /// [`MAX_OPERATOR_LIST`] bytes, read by the issuer.
+    Operators {
+        /// The signed list, as the ceremony tool wrote it.
+        list: Vec<u8>,
+    },
+    /// Code 14: remove an operator. Tag 3 the operator's name, 1 to
+    /// [`MAX_OPERATOR_NAME`] bytes of visible ASCII.
+    RemoveOperator {
+        /// The name, as the list has it.
+        name: String,
+    },
+}
+
+impl Command {
+    /// The command's code on the wire.
+    #[must_use]
+    pub fn code(&self) -> u8 {
+        match self {
+            Command::MakeToken { .. } => MAKE_TOKEN,
+            Command::RevokeToken { .. } => REVOKE_TOKEN,
+            Command::Approve { .. } => APPROVE,
+            Command::RevokeNode { .. } => REVOKE_NODE,
+            Command::RefuseSerial { .. } => REFUSE_SERIAL,
+            Command::StoreRaftToken { .. } => STORE_RAFT_TOKEN,
+            Command::List { .. } => LIST,
+            Command::Alerts { .. } => ALERTS,
+            Command::ExportKeys => EXPORT_KEYS,
+            Command::ActivateKey { .. } => ACTIVATE_KEY,
+            Command::Operators { .. } => OPERATORS,
+            Command::RemoveOperator { .. } => REMOVE_OPERATOR,
+        }
+    }
+}
+
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Everything but the ciphertext and the list is short enough to
+        // print; those two are printed by length.
+        match self {
+            Command::MakeToken {
+                role,
+                node,
+                lifetime,
+                source,
+            } => f
+                .debug_struct("MakeToken")
+                .field("role", role)
+                .field("node", node)
+                .field("lifetime", lifetime)
+                .field("source", source)
+                .finish(),
+            Command::RevokeToken { token } => {
+                f.debug_struct("RevokeToken").field("token", token).finish()
+            }
+            Command::Approve { token, fingerprint } => f
+                .debug_struct("Approve")
+                .field("token", token)
+                .field("fingerprint", fingerprint)
+                .finish(),
+            Command::RevokeNode { node } => {
+                f.debug_struct("RevokeNode").field("node", node).finish()
+            }
+            Command::RefuseSerial { serial } => f
+                .debug_struct("RefuseSerial")
+                .field("serial", serial)
+                .finish(),
+            Command::StoreRaftToken { node, ciphertext } => f
+                .debug_struct("StoreRaftToken")
+                .field("node", node)
+                .field("ciphertext_len", &ciphertext.len())
+                .finish(),
+            Command::List { table, after } => f
+                .debug_struct("List")
+                .field("table", table)
+                .field("after", after)
+                .finish(),
+            Command::Alerts { after } => f.debug_struct("Alerts").field("after", after).finish(),
+            Command::ExportKeys => f.write_str("ExportKeys"),
+            Command::ActivateKey { key } => {
+                f.debug_struct("ActivateKey").field("key", key).finish()
+            }
+            Command::Operators { list } => f
+                .debug_struct("Operators")
+                .field("list_len", &list.len())
+                .finish(),
+            Command::RemoveOperator { name } => f
+                .debug_struct("RemoveOperator")
+                .field("name", name)
+                .finish(),
+        }
+    }
+}
+
+/// What the issuer did with a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// `1`: done.
+    Done,
+    /// `2`: refused. What the command asked is not allowed, or not now.
+    Refused,
+    /// `3`: not found. What the command names does not exist.
+    NotFound,
+}
+
+/// The tables List reads, each in its key's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Table {
+    /// `1`: join tokens, by token id.
+    Tokens,
+    /// `2`: nodes, by node id.
+    Nodes,
+    /// `3`: the issuing CAs' intermediates, cluster, internal then Raft.
+    Intermediates,
+}
+
+impl Table {
+    const ALL: [Table; 3] = [Table::Tokens, Table::Nodes, Table::Intermediates];
+
+    fn code(self) -> u8 {
+        match self {
+            Table::Tokens => 1,
+            Table::Nodes => 2,
+            Table::Intermediates => 3,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Table> {
+        Table::ALL.into_iter().find(|t| t.code() == code)
+    }
+}
+
+/// Where a token stands, as List shows it. A token is in the first state
+/// that holds, in this order: revoked, blocked, joined, approved, held,
+/// open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenState {
+    /// `1`: unused; a Join may still redeem it until it expires.
+    Open,
+    /// `2`: a core redemption waits for an operator's approval.
+    Held,
+    /// `3`: approved; the held redemption may finish.
+    Approved,
+    /// `4`: redeemed.
+    Joined,
+    /// `5`: revoked by an operator.
+    Revoked,
+    /// `6`: a second key set reached the held redemption.
+    Blocked,
+}
+
+impl TokenState {
+    const ALL: [TokenState; 6] = [
+        TokenState::Open,
+        TokenState::Held,
+        TokenState::Approved,
+        TokenState::Joined,
+        TokenState::Revoked,
+        TokenState::Blocked,
+    ];
+
+    fn code(self) -> u8 {
+        match self {
+            TokenState::Open => 1,
+            TokenState::Held => 2,
+            TokenState::Approved => 3,
+            TokenState::Joined => 4,
+            TokenState::Revoked => 5,
+            TokenState::Blocked => 6,
+        }
+    }
+}
+
+/// An issuing CA, as List names its intermediate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ca {
+    /// `1`: the cluster CA.
+    Cluster,
+    /// `2`: the internal CA.
+    Internal,
+    /// `3`: the Raft CA.
+    Raft,
+}
+
+impl Ca {
+    const ALL: [Ca; 3] = [Ca::Cluster, Ca::Internal, Ca::Raft];
+
+    /// The byte List carries, which is also the intermediates table's key.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Ca::Cluster => 1,
+            Ca::Internal => 2,
+            Ca::Raft => 3,
+        }
+    }
+}
+
+/// One row of a List page. Its fields are records inside the row, from
+/// tag 1, in the order given here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// A join token: id, role, node id, expiry in milliseconds, state.
+    Token {
+        /// The token id, the table's key.
+        token: [u8; 16],
+        /// The role it joins as.
+        role: Role,
+        /// The node id it joins as.
+        node: String,
+        /// When it stops being redeemable.
+        expiry: u64,
+        /// Where it stands.
+        state: TokenState,
+    },
+    /// A node: id, role, current incarnation, the latest `notAfter` of its
+    /// current certificates, and whether it was revoked (`1`) or not (`0`).
+    Node {
+        /// The node id, the table's key.
+        node: String,
+        /// Its role.
+        role: Role,
+        /// Its current incarnation.
+        incarnation: [u8; 16],
+        /// When its last current certificate runs out.
+        not_after: u64,
+        /// Revoked by an operator.
+        revoked: bool,
+    },
+    /// An intermediate: its CA, the SHA-256 of its certificate, its
+    /// `notAfter`.
+    Intermediate {
+        /// The CA, the table's key.
+        ca: Ca,
+        /// SHA-256 of the intermediate's DER.
+        fingerprint: [u8; 32],
+        /// When it runs out.
+        not_after: u64,
+    },
+    /// An alert, for Alerts: the hash of its registry entry, its code, its
+    /// subject and when it was raised.
+    Alert {
+        /// The entry's hash, the cursor after it.
+        entry: [u8; 32],
+        /// The alert's code (issuer.md, "Alerts"), not 0.
+        code: u8,
+        /// What it is about: 1 to [`MAX_ALERT_SUBJECT`] bytes.
+        subject: Vec<u8>,
+        /// When.
+        time: u64,
+    },
+    /// An assertion key, for Export keys: its id, its SubjectPublicKeyInfo,
+    /// and whether the issuer signs with it (`1`) or not (`0`).
+    Key {
+        /// The key's id, the `kid` before base64url.
+        key: [u8; 16],
+        /// Its P-256 SubjectPublicKeyInfo.
+        spki: [u8; SPKI_LEN],
+        /// The issuer signs with it.
+        active: bool,
+    },
+}
+
+/// A page's row kinds, which are their record tags in tag 4: the three List
+/// tables' codes, 4 for an alert and 5 for a key.
+const ROW_ALERT: u16 = 4;
+const ROW_KEY: u16 = 5;
+
+impl Row {
+    fn kind(&self) -> u16 {
+        match self {
+            Row::Token { .. } => u16::from(Table::Tokens.code()),
+            Row::Node { .. } => u16::from(Table::Nodes.code()),
+            Row::Intermediate { .. } => u16::from(Table::Intermediates.code()),
+            Row::Alert { .. } => ROW_ALERT,
+            Row::Key { .. } => ROW_KEY,
+        }
+    }
+
+    /// The row's key, which is the cursor that continues after it.
+    #[must_use]
+    pub fn key(&self) -> Vec<u8> {
+        match self {
+            Row::Token { token, .. } => token.to_vec(),
+            Row::Node { node, .. } => node.as_bytes().to_vec(),
+            Row::Intermediate { ca, .. } => vec![ca.code()],
+            Row::Alert { entry, .. } => entry.to_vec(),
+            Row::Key { key, .. } => key.to_vec(),
+        }
+    }
+
+    fn encode(&self) -> Result<Vec<u8>, MessageError> {
+        let mut out = Vec::new();
+        match self {
+            Row::Token {
+                token,
+                role,
+                node,
+                expiry,
+                state,
+            } => {
+                if !valid_node_id(node) {
+                    return Err(MessageError::BadNodeId);
+                }
+                records::push(&mut out, 1, token)?;
+                records::push(&mut out, 2, &[role_wire(*role)])?;
+                records::push(&mut out, 3, node.as_bytes())?;
+                records::push(&mut out, 4, &expiry.to_be_bytes())?;
+                records::push(&mut out, 5, &[state.code()])?;
+            }
+            Row::Node {
+                node,
+                role,
+                incarnation,
+                not_after,
+                revoked,
+            } => {
+                if !valid_node_id(node) {
+                    return Err(MessageError::BadNodeId);
+                }
+                records::push(&mut out, 1, node.as_bytes())?;
+                records::push(&mut out, 2, &[role_wire(*role)])?;
+                records::push(&mut out, 3, incarnation)?;
+                records::push(&mut out, 4, &not_after.to_be_bytes())?;
+                records::push(&mut out, 5, &[u8::from(*revoked)])?;
+            }
+            Row::Intermediate {
+                ca,
+                fingerprint,
+                not_after,
+            } => {
+                records::push(&mut out, 1, &[ca.code()])?;
+                records::push(&mut out, 2, fingerprint)?;
+                records::push(&mut out, 3, &not_after.to_be_bytes())?;
+            }
+            Row::Alert {
+                entry,
+                code,
+                subject,
+                time,
+            } => {
+                if *code == 0 || !(1..=MAX_ALERT_SUBJECT).contains(&subject.len()) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(&mut out, 1, entry)?;
+                records::push(&mut out, 2, &[*code])?;
+                records::push(&mut out, 3, subject)?;
+                records::push(&mut out, 4, &time.to_be_bytes())?;
+            }
+            Row::Key { key, spki, active } => {
+                if !spki.starts_with(&SPKI_PREFIX) {
+                    return Err(MessageError::BadKey);
+                }
+                records::push(&mut out, 1, key)?;
+                records::push(&mut out, 2, spki)?;
+                records::push(&mut out, 3, &[u8::from(*active)])?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn decode(kind: u16, content: &[u8]) -> Result<Row, MessageError> {
+        let bad = |_| MessageError::BadRow;
+        let fields: Vec<&[u8]> = records::split(content, 5, &[])
+            .map_err(|_| MessageError::BadRow)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| (usize::from(r.tag) == i.saturating_add(1)).then_some(r.content))
+            .collect::<Option<_>>()
+            .ok_or(MessageError::BadRow)?;
+        let node = |bytes: &[u8]| -> Result<String, MessageError> {
+            let node = std::str::from_utf8(bytes).map_err(|_| MessageError::BadRow)?;
+            if !valid_node_id(node) {
+                return Err(MessageError::BadRow);
+            }
+            Ok(node.to_owned())
+        };
+        let role = |bytes: &[u8]| -> Result<Role, MessageError> {
+            let [code] = bytes.try_into().map_err(bad)?;
+            role_from_wire(code).map_err(|_| MessageError::BadRow)
+        };
+        let time = |bytes: &[u8]| -> Result<u64, MessageError> {
+            Ok(u64::from_be_bytes(bytes.try_into().map_err(bad)?))
+        };
+        let table = u8::try_from(kind).ok().and_then(Table::from_code);
+        Ok(match (table, fields.as_slice()) {
+            (None, [entry, code, subject, at]) if kind == ROW_ALERT => {
+                let [code] = (*code).try_into().map_err(bad)?;
+                if code == 0 || !(1..=MAX_ALERT_SUBJECT).contains(&subject.len()) {
+                    return Err(MessageError::BadRow);
+                }
+                Row::Alert {
+                    entry: (*entry).try_into().map_err(bad)?,
+                    code,
+                    subject: subject.to_vec(),
+                    time: time(at)?,
+                }
+            }
+            (None, [key, spki, active]) if kind == ROW_KEY => {
+                let spki: [u8; SPKI_LEN] = (*spki).try_into().map_err(bad)?;
+                if !spki.starts_with(&SPKI_PREFIX) {
+                    return Err(MessageError::BadRow);
+                }
+                Row::Key {
+                    key: (*key).try_into().map_err(bad)?,
+                    spki,
+                    active: match active {
+                        [0] => false,
+                        [1] => true,
+                        _ => return Err(MessageError::BadRow),
+                    },
+                }
+            }
+            (Some(Table::Tokens), [token, r, n, expiry, state]) => {
+                let [code] = (*state).try_into().map_err(bad)?;
+                Row::Token {
+                    token: (*token).try_into().map_err(bad)?,
+                    role: role(r)?,
+                    node: node(n)?,
+                    expiry: time(expiry)?,
+                    state: TokenState::ALL
+                        .into_iter()
+                        .find(|s| s.code() == code)
+                        .ok_or(MessageError::BadRow)?,
+                }
+            }
+            (Some(Table::Nodes), [n, r, incarnation, not_after, revoked]) => Row::Node {
+                node: node(n)?,
+                role: role(r)?,
+                incarnation: (*incarnation).try_into().map_err(bad)?,
+                not_after: time(not_after)?,
+                revoked: match revoked {
+                    [0] => false,
+                    [1] => true,
+                    _ => return Err(MessageError::BadRow),
+                },
+            },
+            (Some(Table::Intermediates), [ca, fingerprint, not_after]) => {
+                let [code] = (*ca).try_into().map_err(bad)?;
+                Row::Intermediate {
+                    ca: Ca::ALL
+                        .into_iter()
+                        .find(|c| c.code() == code)
+                        .ok_or(MessageError::BadRow)?,
+                    fingerprint: (*fingerprint).try_into().map_err(bad)?,
+                    not_after: time(not_after)?,
+                }
+            }
+            _ => return Err(MessageError::BadRow),
+        })
+    }
+}
+
+/// A List's or Alerts' results: up to [`MAX_LIST_ROWS`] rows of one kind
+/// in key order, and the cursor for the next page if there is more. On the
+/// wire, AdminAnswer tag 4 holds the rows, each a record whose tag is its
+/// kind (a List table's code, or 4 for an alert), and tag 5 the cursor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    /// The rows.
+    pub rows: Vec<Row>,
+    /// The last row's key, when more rows follow it.
+    pub next: Option<Vec<u8>>,
+}
+
+/// A Make token's join config: the config partition's header, body and
+/// digest, holding the token secret. Zeroed when dropped, and never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TokenConfig(Zeroizing<Vec<u8>>);
+
+impl TokenConfig {
+    /// Wraps a config, 1 to [`MAX_TOKEN_CONFIG`] bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`MessageError::Unencodable`] for any other length.
+    pub fn new(bytes: Zeroizing<Vec<u8>>) -> Result<TokenConfig, MessageError> {
+        if (1..=MAX_TOKEN_CONFIG).contains(&bytes.len()) {
+            Ok(TokenConfig(bytes))
+        } else {
+            Err(MessageError::Unencodable)
+        }
+    }
+
+    /// The bytes.
+    #[must_use]
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for TokenConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TokenConfig({} bytes)", self.0.len())
+    }
+}
+
+/// The issuer's answer to an Admin message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    /// Tag 2.
+    pub outcome: Outcome,
+    /// Tag 3, only with [`Outcome::Done`] and only for Make token: the
+    /// new token's join config.
+    pub config: Option<TokenConfig>,
+    /// Tags 4 and 5, only with [`Outcome::Done`] and only for List and
+    /// Alerts.
+    pub page: Option<Page>,
+}
+
+impl Answer {
+    /// An answer with no results.
+    #[must_use]
+    pub fn bare(outcome: Outcome) -> Answer {
+        Answer {
+            outcome,
+            config: None,
+            page: None,
+        }
+    }
+}
+
+/// The tags `code`'s arguments may use, or `None` for a code this slice
+/// does not read.
+fn argument_tags(code: u8) -> Option<&'static [u16]> {
+    Some(match code {
+        MAKE_TOKEN => &[3, 4, 5, 6],
+        REVOKE_TOKEN | REVOKE_NODE | REFUSE_SERIAL | OPERATORS | REMOVE_OPERATOR => &[3],
+        APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
+        ALERTS | ACTIVATE_KEY => &[3],
+        EXPORT_KEYS => &[],
+        _ => return None,
+    })
+}
+
+pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<(), MessageError> {
+    match command {
+        Command::MakeToken {
+            role,
+            node,
+            lifetime,
+            source,
+        } => {
+            if !valid_node_id(node) {
+                return Err(MessageError::BadNodeId);
+            }
+            records::push(body, 2, &[MAKE_TOKEN])?;
+            records::push(body, 3, &[role_wire(*role)])?;
+            records::push(body, 4, node.as_bytes())?;
+            if let Some(minutes) = lifetime {
+                if !(1..=MAX_LIFETIME_MINUTES).contains(minutes) {
+                    return Err(MessageError::BadLifetime(*minutes));
+                }
+                records::push(body, 5, &[*minutes])?;
+            }
+            if let Some(source) = source {
+                if !source.valid() {
+                    return Err(MessageError::BadSource);
+                }
+                records::push(body, 6, &source.encode())?;
+            }
+        }
+        Command::RevokeToken { token } => {
+            records::push(body, 2, &[REVOKE_TOKEN])?;
+            records::push(body, 3, token)?;
+        }
+        Command::Approve { token, fingerprint } => {
+            records::push(body, 2, &[APPROVE])?;
+            records::push(body, 3, token)?;
+            records::push(body, 4, fingerprint)?;
+        }
+        Command::RevokeNode { node } => {
+            if !valid_node_id(node) {
+                return Err(MessageError::BadNodeId);
+            }
+            records::push(body, 2, &[REVOKE_NODE])?;
+            records::push(body, 3, node.as_bytes())?;
+        }
+        Command::RefuseSerial { serial } => {
+            records::push(body, 2, &[REFUSE_SERIAL])?;
+            records::push(body, 3, serial)?;
+        }
+        Command::StoreRaftToken { node, ciphertext } => {
+            if !valid_node_id(node) {
+                return Err(MessageError::BadNodeId);
+            }
+            if !(1..=super::MAX_CIPHERTEXT).contains(&ciphertext.len()) {
+                return Err(MessageError::Unencodable);
+            }
+            records::push(body, 2, &[STORE_RAFT_TOKEN])?;
+            records::push(body, 3, node.as_bytes())?;
+            records::push(body, 4, ciphertext)?;
+        }
+        Command::List { table, after } => {
+            records::push(body, 2, &[LIST])?;
+            records::push(body, 3, &[table.code()])?;
+            if let Some(after) = after {
+                if !(1..=MAX_CURSOR).contains(&after.len()) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(body, 4, after)?;
+            }
+        }
+        Command::Alerts { after } => {
+            records::push(body, 2, &[ALERTS])?;
+            if let Some(after) = after {
+                records::push(body, 3, after)?;
+            }
+        }
+        Command::ExportKeys => records::push(body, 2, &[EXPORT_KEYS])?,
+        Command::ActivateKey { key } => {
+            records::push(body, 2, &[ACTIVATE_KEY])?;
+            records::push(body, 3, key)?;
+        }
+        Command::Operators { list } => {
+            if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {
+                return Err(MessageError::Unencodable);
+            }
+            records::push(body, 2, &[OPERATORS])?;
+            records::push(body, 3, list)?;
+        }
+        Command::RemoveOperator { name } => {
+            if !valid_operator_name(name.as_bytes()) {
+                return Err(MessageError::BadOperator);
+            }
+            records::push(body, 2, &[REMOVE_OPERATOR])?;
+            records::push(body, 3, name.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn encode_answer(body: &mut Vec<u8>, answer: &Answer) -> Result<(), MessageError> {
+    let code = match answer.outcome {
+        Outcome::Done => OUTCOME_DONE,
+        Outcome::Refused => OUTCOME_REFUSED,
+        Outcome::NotFound => OUTCOME_NOT_FOUND,
+    };
+    records::push(body, 2, &[code])?;
+    if let Some(config) = &answer.config {
+        if answer.outcome != Outcome::Done {
+            return Err(MessageError::Unencodable);
+        }
+        records::push(body, 3, config.expose())?;
+    }
+    if let Some(page) = &answer.page {
+        if answer.outcome != Outcome::Done || answer.config.is_some() {
+            return Err(MessageError::Unencodable);
+        }
+        encode_page(body, page)?;
+    }
+    Ok(())
+}
+
+fn encode_page(body: &mut Vec<u8>, page: &Page) -> Result<(), MessageError> {
+    if page.rows.len() > MAX_LIST_ROWS {
+        return Err(MessageError::Unencodable);
+    }
+    let kind = page.rows.first().map(Row::kind);
+    let mut rows = Vec::new();
+    for row in &page.rows {
+        if Some(row.kind()) != kind {
+            return Err(MessageError::Unencodable);
+        }
+        records::push(&mut rows, row.kind(), &row.encode()?)?;
+    }
+    records::push(body, 4, &rows)?;
+    if let Some(next) = &page.next {
+        if page.rows.last().map(Row::key).as_ref() != Some(next) {
+            return Err(MessageError::Unencodable);
+        }
+        records::push(body, 5, next)?;
+    }
+    Ok(())
+}
+
+fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
+    let records = records::split(rows, ROW_KEY, &[1, 2, 3, ROW_ALERT, ROW_KEY])
+        .map_err(|_| MessageError::BadRow)?;
+    if records.len() > MAX_LIST_ROWS {
+        return Err(MessageError::BadRow);
+    }
+    let rows = records
+        .iter()
+        .map(|r| {
+            // One kind per page: split let a higher tag follow a lower.
+            if records.first().map(|f| f.tag) != Some(r.tag) {
+                return Err(MessageError::BadRow);
+            }
+            Row::decode(r.tag, r.content)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let next = match next {
+        Some(next) if rows.last().map(Row::key).as_deref() == Some(next) => Some(next.to_vec()),
+        Some(_) => return Err(MessageError::BadRow),
+        None => None,
+    };
+    Ok(Page { rows, next })
+}
+
+/// Reads an Admin message's fields, indexed by tag. Tags past 6 were
+/// refused by the caller.
+pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, MessageError> {
+    let field = |tag: u16| fields.get(usize::from(tag)).copied().flatten();
+    let get = |tag: u16| field(tag).ok_or(MessageError::Missing(tag));
+    let [code] = exact::<1>(2, get(2)?)?;
+    let allowed = argument_tags(code).ok_or(MessageError::BadCommand(code))?;
+    if let Some(tag) = (3..=6).find(|t| field(*t).is_some() && !allowed.contains(t)) {
+        return Err(MessageError::UnexpectedTag {
+            message: super::TYPE_ADMIN,
+            tag,
+        });
+    }
+    let node = |tag: u16| -> Result<String, MessageError> {
+        let bytes = get(tag)?;
+        let node = std::str::from_utf8(bytes).map_err(|_| MessageError::BadNodeId)?;
+        if !valid_node_id(node) {
+            return Err(MessageError::BadNodeId);
+        }
+        Ok(node.to_owned())
+    };
+    Ok(match code {
+        MAKE_TOKEN => {
+            let [role] = exact::<1>(3, get(3)?)?;
+            let lifetime = match field(5) {
+                Some(content) => {
+                    let [minutes] = exact::<1>(5, content)?;
+                    if !(1..=MAX_LIFETIME_MINUTES).contains(&minutes) {
+                        return Err(MessageError::BadLifetime(minutes));
+                    }
+                    Some(minutes)
+                }
+                None => None,
+            };
+            let source = match field(6) {
+                Some(content) => Some(Source::decode(content).ok_or(MessageError::BadSource)?),
+                None => None,
+            };
+            Command::MakeToken {
+                role: role_from_wire(role)?,
+                node: node(4)?,
+                lifetime,
+                source,
+            }
+        }
+        REVOKE_TOKEN => Command::RevokeToken {
+            token: exact::<16>(3, get(3)?)?,
+        },
+        APPROVE => Command::Approve {
+            token: exact::<16>(3, get(3)?)?,
+            fingerprint: exact::<32>(4, get(4)?)?,
+        },
+        REVOKE_NODE => Command::RevokeNode { node: node(3)? },
+        REFUSE_SERIAL => Command::RefuseSerial {
+            serial: exact::<16>(3, get(3)?)?,
+        },
+        STORE_RAFT_TOKEN => {
+            let ciphertext = get(4)?;
+            if !(1..=super::MAX_CIPHERTEXT).contains(&ciphertext.len()) {
+                return Err(MessageError::WrongLength {
+                    tag: 4,
+                    length: ciphertext.len(),
+                });
+            }
+            Command::StoreRaftToken {
+                node: node(3)?,
+                ciphertext: ciphertext.to_vec(),
+            }
+        }
+        LIST => {
+            let [code] = exact::<1>(3, get(3)?)?;
+            let after = match field(4) {
+                Some(after) if (1..=MAX_CURSOR).contains(&after.len()) => Some(after.to_vec()),
+                Some(after) => {
+                    return Err(MessageError::WrongLength {
+                        tag: 4,
+                        length: after.len(),
+                    });
+                }
+                None => None,
+            };
+            Command::List {
+                table: Table::from_code(code).ok_or(MessageError::BadRow)?,
+                after,
+            }
+        }
+        ALERTS => Command::Alerts {
+            after: match field(3) {
+                Some(after) => Some(exact::<32>(3, after)?),
+                None => None,
+            },
+        },
+        EXPORT_KEYS => Command::ExportKeys,
+        ACTIVATE_KEY => Command::ActivateKey {
+            key: exact::<16>(3, get(3)?)?,
+        },
+        OPERATORS => {
+            let list = get(3)?;
+            if !(1..=MAX_OPERATOR_LIST).contains(&list.len()) {
+                return Err(MessageError::WrongLength {
+                    tag: 3,
+                    length: list.len(),
+                });
+            }
+            Command::Operators {
+                list: list.to_vec(),
+            }
+        }
+        _ => {
+            // REMOVE_OPERATOR: argument_tags knows no other code.
+            let name = get(3)?;
+            if !valid_operator_name(name) {
+                return Err(MessageError::BadOperator);
+            }
+            Command::RemoveOperator {
+                name: String::from_utf8(name.to_vec()).map_err(|_| MessageError::BadOperator)?,
+            }
+        }
+    })
+}
+
+/// Reads an AdminAnswer's fields, indexed by tag. Tags past 5 were refused
+/// by the caller.
+pub(super) fn decode_answer(fields: &[Option<&[u8]>]) -> Result<Answer, MessageError> {
+    let field = |tag: u16| fields.get(usize::from(tag)).copied().flatten();
+    let [code] = exact::<1>(2, field(2).ok_or(MessageError::Missing(2))?)?;
+    let outcome = match code {
+        OUTCOME_DONE => Outcome::Done,
+        OUTCOME_REFUSED => Outcome::Refused,
+        OUTCOME_NOT_FOUND => Outcome::NotFound,
+        other => return Err(MessageError::BadOutcome(other)),
+    };
+    let config = match field(3) {
+        Some(_) if outcome != Outcome::Done => {
+            return Err(MessageError::UnexpectedTag {
+                message: super::TYPE_ADMIN_ANSWER,
+                tag: 3,
+            });
+        }
+        Some(content) => {
+            if !(1..=MAX_TOKEN_CONFIG).contains(&content.len()) {
+                return Err(MessageError::WrongLength {
+                    tag: 3,
+                    length: content.len(),
+                });
+            }
+            Some(TokenConfig(Zeroizing::new(content.to_vec())))
+        }
+        None => None,
+    };
+    let page = match (field(4), field(5)) {
+        (Some(_), _) | (None, Some(_)) if outcome != Outcome::Done || config.is_some() => {
+            return Err(MessageError::UnexpectedTag {
+                message: super::TYPE_ADMIN_ANSWER,
+                tag: if field(4).is_some() { 4 } else { 5 },
+            });
+        }
+        (Some(rows), next) => Some(decode_page(rows, next)?),
+        (None, Some(_)) => return Err(MessageError::Missing(4)),
+        (None, None) => None,
+    };
+    Ok(Answer {
+        outcome,
+        config,
+        page,
+    })
+}
+
+/// An operator name as the wire carries it: 1 to [`MAX_OPERATOR_NAME`]
+/// bytes of visible ASCII. Which names a list may hold is the issuer's.
+fn valid_operator_name(name: &[u8]) -> bool {
+    (1..=MAX_OPERATOR_NAME).contains(&name.len()) && name.iter().all(u8::is_ascii_graphic)
+}
+
+#[cfg(test)]
+mod tests;

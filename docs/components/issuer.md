@@ -725,6 +725,41 @@ custody rule: an intermediate's key is online only on its issuer.
    was told to trust, writes them, writes the Start and Operators entries,
    zeroes the partition and starts serving.
 
+Decided, for provisioning:
+
+- Both partitions use the join config's raw layout (8-byte magic, 2-byte
+  version `1`, 2 bytes of flags `0`, 4-byte body length, the body, the
+  SHA-256 of all before it, zeros to the 1 MiB end), with their own magic
+  and limit: the request is `NLISSU01` with a body of at most 4 KiB, the
+  answer `NLISSA01` with a body of at most 64 KiB, room for eight
+  certificates and a 16 KiB operator list. A flipped byte anywhere,
+  padding included, refuses the whole partition.
+- The request's records: tag 1 the issuer name, 2 the broker name, 3 the
+  control-plane name (DNS names); 4 to 7 the issuer, cluster, internal and
+  Raft roots' SHA-256 fingerprints; 8 the 16-byte one-time code; 9 the
+  storage brokers' Felix client port; 10 development, `0` or `1`; 11,
+  repeated, `NAME=value` for the env every machine gets, by the join
+  policy's rules. These are what `config` holds, so the ceremony sets them
+  and nothing on the machine can.
+- The block's records: tag 1 the code, then the SubjectPublicKeyInfos of
+  the server key (2), the cluster, internal and Raft intermediate keys (3
+  to 5) and the first assertion key (6). The console shows a first line,
+  `nl-issuer provisioning block v1`, the records in base64url at 64
+  characters to a line, and `fingerprint` with the first 16 bytes of the
+  records' SHA-256 in eight groups of four hex digits. The fingerprint
+  covers the code, so a block from another provisioning never matches.
+- The answer's records: tag 1 the code; 2 the server leaf; 3 the issuer
+  root's certificate; 4 and 5 the cluster intermediate and root; 6 and 7
+  the internal pair; 8 and 9 the Raft pair; 10 the first operator list.
+- The issuer refuses an answer whose code is not the request's, any
+  certificate that is not for a key it made, a root whose key is not the
+  fingerprint the request pins, an issuer certificate not valid now or
+  valid for more than 400 days (0008's year and a month for a late
+  ceremony), a server leaf that is not a server certificate for the
+  issuer's name under the issuer root, and an operator list that is not
+  this cluster's or not valid now. The intermediates go through the same
+  check the issuer makes at every start.
+
 A development image runs the same steps with `nl-ceremony --dev` on the
 developer's machine, which also makes throwaway roots. The tool writes both
 the issuer's provisioning answer and the dev machine's join config before

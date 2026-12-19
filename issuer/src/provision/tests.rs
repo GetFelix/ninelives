@@ -1,0 +1,292 @@
+//! Provisioning: the request and answer layouts, the block, and the
+//! answer's check against the request and the keys made for it.
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use ring::rand::SystemRandom;
+
+use super::*;
+use crate::cert::tests::{CaSpec, DAY, Key, NOW, ca_cert, server_leaf};
+use crate::operators::tests::Root;
+
+const NAME: &str = "issuer.lab.example";
+
+/// The ceremony's side: the four roots, and the request it writes.
+struct Ceremony {
+    issuer: Root,
+    cluster: Key,
+    internal: Key,
+    raft: Key,
+    request: Request,
+}
+
+fn root_cert(name: &str, key: &Key) -> Vec<u8> {
+    ca_cert(&CaSpec {
+        subject: name,
+        key,
+        issuer: name,
+        signer: key,
+        not_before: NOW - 30 * DAY,
+        not_after: NOW + 3650 * DAY,
+        ski: Some(&[1; 20]),
+        ca: true,
+    })
+}
+
+/// A public key alone, as the block hands it to the ceremony.
+fn public(spki: &[u8]) -> Key {
+    Key {
+        pkcs8: Vec::new(),
+        spki: spki.to_vec(),
+    }
+}
+
+impl Ceremony {
+    fn new() -> Self {
+        let issuer = Root::new();
+        let (cluster, internal, raft) = (Key::new(), Key::new(), Key::new());
+        let request = Request {
+            issuer: NAME.into(),
+            broker: "broker.lab.example".into(),
+            control_plane: "cp.lab.example".into(),
+            roots: Roots {
+                issuer: issuer.hash(),
+                cluster: cluster.fingerprint(),
+                internal: internal.fingerprint(),
+                raft: raft.fingerprint(),
+            },
+            code: [0xc0; 16],
+            broker_port: 7000,
+            development: false,
+            env: vec![("FELIX_TENANT".into(), "lab".into())],
+        };
+        Self {
+            issuer,
+            cluster,
+            internal,
+            raft,
+            request,
+        }
+    }
+
+    fn intermediate(
+        &self,
+        label: &str,
+        root: &Key,
+        key: &[u8],
+        not_after: u64,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let root_name = format!("{label} root");
+        let cert = ca_cert(&CaSpec {
+            subject: &format!("{label} intermediate"),
+            key: &public(key),
+            issuer: &root_name,
+            signer: root,
+            not_before: NOW - DAY,
+            not_after,
+            ski: Some(&[2; 20]),
+            ca: true,
+        });
+        (cert, root_cert(&root_name, root))
+    }
+
+    /// What the ceremony signs for `block`.
+    fn answer(&self, block: &Block) -> Answer {
+        let issuer_key = self.issuer.cert_key();
+        let year = NOW + 365 * DAY;
+        Answer {
+            code: block.code,
+            server: server_leaf(
+                "issuer root",
+                &issuer_key,
+                &public(&block.server),
+                NAME,
+                NOW - DAY,
+                year,
+            ),
+            issuer_root: root_cert("issuer root", &issuer_key),
+            cluster: self.intermediate("cluster", &self.cluster, &block.cluster, year),
+            internal: self.intermediate("internal", &self.internal, &block.internal, year),
+            raft: self.intermediate("raft", &self.raft, &block.raft, year),
+            operators: self
+                .issuer
+                .list(1, (NOW + 300 * DAY) * 1000, &[("ana", [5; 32])]),
+        }
+    }
+}
+
+fn made() -> Made {
+    Made::generate(&SystemRandom::new()).unwrap()
+}
+
+#[test]
+fn a_request_reads_back_as_written() {
+    let c = Ceremony::new();
+    let partition = c.request.write().unwrap();
+    assert_eq!(partition.len(), PARTITION_SIZE);
+    assert_eq!(&partition[..8], b"NLISSU01");
+    assert_eq!(Request::read(&partition).unwrap(), c.request);
+    // The answer's magic is not the request's.
+    assert_eq!(Answer::read(&partition), Err(ProvisionError::Layout));
+}
+
+#[test]
+fn a_damaged_partition_is_refused_as_a_whole() {
+    let c = Ceremony::new();
+    let good = c.request.write().unwrap();
+    // A byte of the body, the digest, the padding, the version, the flags.
+    let body = u32::from_be_bytes(good[12..16].try_into().unwrap()) as usize;
+    for at in [20, 16 + body + 3, PARTITION_SIZE - 1, 9, 11] {
+        let mut bad = good.clone();
+        bad[at] ^= 1;
+        assert_eq!(Request::read(&bad), Err(ProvisionError::Layout), "{at}");
+    }
+    assert_eq!(
+        Request::read(&good[..PARTITION_SIZE - 1]),
+        Err(ProvisionError::Layout)
+    );
+}
+
+#[test]
+fn a_request_field_out_of_its_rules_is_refused() {
+    let base = Ceremony::new().request;
+    let mut bad = base.clone();
+    bad.issuer = "Not A Name".into();
+    assert_eq!(bad.write(), Err(ProvisionError::Field(tag::ISSUER)));
+    let mut bad = base.clone();
+    bad.broker_port = 0;
+    assert_eq!(bad.write(), Err(ProvisionError::Field(tag::BROKER_PORT)));
+    // The join's own variables are the issuer's to set.
+    let mut bad = base.clone();
+    bad.env = vec![("FELIXD_NODE_ID".into(), "x".into())];
+    assert_eq!(bad.write(), Err(ProvisionError::Field(tag::ENV)));
+    let mut bad = base;
+    bad.env = vec![("B".into(), "1".into()), ("A".into(), "2".into())];
+    assert_eq!(bad.write(), Err(ProvisionError::Field(tag::ENV)));
+}
+
+#[test]
+fn the_block_shows_every_public_key_and_a_fingerprint() {
+    let m = made();
+    let code = [7; 16];
+    let block = m.block(&code).unwrap();
+    assert_eq!(block, m.block(&code).unwrap());
+    let text = block.text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], BLOCK_HEADER);
+    assert!(lines[1..lines.len() - 1].iter().all(|l| l.len() <= 64));
+    assert_eq!(
+        *lines.last().unwrap(),
+        format!("fingerprint {}", block.fingerprint())
+    );
+    // Eight groups of four hex digits.
+    assert_eq!(block.fingerprint().len(), 8 * 4 + 7);
+    // Another code, or another key, is another fingerprint.
+    assert_ne!(
+        block.fingerprint(),
+        m.block(&[8; 16]).unwrap().fingerprint()
+    );
+    assert_ne!(
+        block.fingerprint(),
+        made().block(&code).unwrap().fingerprint()
+    );
+}
+
+#[test]
+fn an_answer_for_the_made_keys_checks_and_reads_back() {
+    let c = Ceremony::new();
+    let m = made();
+    let answer = c.answer(&m.block(&c.request.code).unwrap());
+    let partition = answer.write().unwrap();
+    assert_eq!(&partition[..8], b"NLISSA01");
+    let read = Answer::read(&partition).unwrap();
+    assert_eq!(read, answer);
+    let checked = read.check(&c.request, &m, NOW).unwrap();
+    assert_eq!(checked.operators.contents.sequence, 1);
+    assert_eq!(checked.cas.cluster.root(), answer.cluster.1.as_slice());
+}
+
+#[test]
+fn an_answer_for_another_request_or_other_keys_is_refused() {
+    let c = Ceremony::new();
+    let m = made();
+    let mut answer = c.answer(&m.block(&c.request.code).unwrap());
+    answer.code = [1; 16];
+    assert!(matches!(
+        answer.check(&c.request, &m, NOW),
+        Err(ProvisionError::Code)
+    ));
+    // Signed for keys this issuer did not make.
+    let answer = c.answer(&made().block(&c.request.code).unwrap());
+    assert!(matches!(
+        answer.check(&c.request, &m, NOW),
+        Err(ProvisionError::Certificate(answer_tag::SERVER))
+    ));
+}
+
+#[test]
+fn an_answer_under_a_root_the_request_does_not_pin_is_refused() {
+    let c = Ceremony::new();
+    let m = made();
+    let block = m.block(&c.request.code).unwrap();
+    let year = NOW + 365 * DAY;
+    let mut answer = c.answer(&block);
+    answer.cluster = c.intermediate("cluster", &Key::new(), &block.cluster, year);
+    assert!(matches!(
+        answer.check(&c.request, &m, NOW),
+        Err(ProvisionError::Certificate(answer_tag::CLUSTER_ROOT))
+    ));
+    // The cluster intermediate signed for the internal CA's key.
+    let mut answer = c.answer(&block);
+    answer.cluster = c.intermediate("cluster", &c.cluster, &block.internal, year);
+    assert!(matches!(
+        answer.check(&c.request, &m, NOW),
+        Err(ProvisionError::Certificate(
+            answer_tag::CLUSTER_INTERMEDIATE
+        ))
+    ));
+    // Another issuer root signs the server leaf and the list.
+    let other = Ceremony::new();
+    let mut answer = other.answer(&block);
+    answer.code = c.request.code;
+    assert!(matches!(
+        answer.check(&c.request, &m, NOW),
+        Err(ProvisionError::Certificate(answer_tag::ISSUER_ROOT))
+    ));
+}
+
+#[test]
+fn an_intermediate_past_a_year_or_not_valid_now_is_refused() {
+    let c = Ceremony::new();
+    let m = made();
+    let block = m.block(&c.request.code).unwrap();
+    for not_after in [NOW + 500 * DAY, NOW - 1] {
+        let mut answer = c.answer(&block);
+        answer.raft = c.intermediate("raft", &c.raft, &block.raft, not_after);
+        assert!(
+            matches!(
+                answer.check(&c.request, &m, NOW),
+                Err(ProvisionError::Certificate(answer_tag::RAFT_INTERMEDIATE))
+            ),
+            "{not_after}"
+        );
+    }
+}
+
+#[test]
+fn the_operator_list_must_be_this_cluster_s_and_unexpired() {
+    let c = Ceremony::new();
+    let m = made();
+    let block = m.block(&c.request.code).unwrap();
+    let mut answer = c.answer(&block);
+    answer.operators = Root::new().list(1, (NOW + DAY) * 1000, &[("ana", [5; 32])]);
+    assert!(matches!(
+        answer.check(&c.request, &m, NOW),
+        Err(ProvisionError::Operators(ListError::WrongRoot))
+    ));
+    let mut answer = c.answer(&block);
+    answer.operators = c.issuer.list(1, NOW * 1000, &[("ana", [5; 32])]);
+    assert!(matches!(
+        answer.check(&c.request, &m, NOW),
+        Err(ProvisionError::Operators(_))
+    ));
+}

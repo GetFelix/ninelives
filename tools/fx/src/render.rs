@@ -86,6 +86,10 @@ pub(crate) fn text(walk: &Walk) -> String {
     let _ = match &walk.end {
         End::Source => writeln!(out, "reached a record no workload wrote"),
         End::Marker => writeln!(out, "reached a record felixd wrote itself"),
+        End::Response => writeln!(
+            out,
+            "reached an effect's answer, which felixd's executor brought in from outside the log"
+        ),
         End::Stopped { at: Some(at), why } => writeln!(out, "stopped at {at}: {why}"),
         End::Stopped { at: None, why } => writeln!(out, "stopped: {why}"),
     };
@@ -128,6 +132,32 @@ fn hop_text(out: &mut String, hop: &Hop) {
             );
             let _ = writeln!(out, "  {}", appended(&hop.meta));
         }
+        What::Response {
+            workload,
+            epoch,
+            request,
+            outcome,
+            code,
+            body,
+        } => {
+            let (step, index, request_epoch) = request;
+            let detail = match (outcome.as_str(), code) {
+                ("ok", _) => format!(", {} bytes: {}", body.len, preview(body, TEXT_BYTES)),
+                (_, Some(code)) => format!(" {code}: {}", preview(body, TEXT_BYTES)),
+                _ => String::new(),
+            };
+            let _ = writeln!(
+                out,
+                "{}  response {outcome}{detail} by felixd's executor for workload {workload}, epoch {epoch}",
+                hop.at
+            );
+            let _ = writeln!(
+                out,
+                "  it answers the effect request of step {step}, output {index}, epoch {request_epoch}, on {}",
+                crate::path::output_stream(workload)
+            );
+            let _ = writeln!(out, "  {}", appended(&hop.meta));
+        }
         What::Step(step) => step_text(out, &hop.at.to_string(), &hop.meta, step),
     }
 }
@@ -158,6 +188,30 @@ fn step_text(out: &mut String, at: &str, meta: &Meta, step: &Step) {
             step.workload,
             preview(detail, TEXT_BYTES)
         ),
+        StepResult::Request {
+            index,
+            kind,
+            credential,
+            held,
+            body,
+        } => {
+            let credential = credential
+                .as_ref()
+                .map(|c| format!(" with credential {c}"))
+                .unwrap_or_default();
+            let held = if *held {
+                ", held at the bound on outstanding requests"
+            } else {
+                ""
+            };
+            format!(
+                "effect request {index} {kind}{credential}{held} of step {} by workload {}, {} bytes: {}",
+                step.step,
+                step.workload,
+                body.len,
+                preview(body, TEXT_BYTES)
+            )
+        }
     };
     let _ = writeln!(out, "{at}  {what}");
     let _ = writeln!(out, "  {}, epoch {}", appended(meta), step.epoch);
@@ -245,6 +299,7 @@ pub(crate) fn json(walk: &Walk) -> String {
     let end = match &walk.end {
         End::Source => json!({ "reached": "source" }),
         End::Marker => json!({ "reached": "felixd-record" }),
+        End::Response => json!({ "reached": "effect-response" }),
         End::Stopped { at, why } => json!({
             "stopped": escape(why.to_string().as_bytes()),
             "at": at.as_ref().map(ToString::to_string),
@@ -270,6 +325,18 @@ fn hop_json(hop: &Hop) -> Value {
         } => {
             json!({ "felixd": { "workload": workload, "epoch": epoch, "kind": kind, "body": bytes_json(body) } })
         }
+        What::Response {
+            workload,
+            epoch,
+            request,
+            outcome,
+            code,
+            body,
+        } => json!({ "response": {
+            "workload": workload, "epoch": epoch,
+            "request": { "step": request.0, "index": request.1, "epoch": request.2 },
+            "outcome": outcome, "code": code, "body": bytes_json(body),
+        }}),
         What::Step(step) => json!({ "step": step_json(step) }),
     };
     json!({ "at": hop.at.to_string(), "record": meta_json(&hop.meta), "is": what })
@@ -290,6 +357,16 @@ fn step_json(step: &Step) -> Value {
         StepResult::Rejection { code, detail } => {
             json!({ "rejection": { "code": code, "detail": bytes_json(detail) } })
         }
+        StepResult::Request {
+            index,
+            kind,
+            credential,
+            held,
+            body,
+        } => json!({ "request": {
+            "index": index, "kind": kind, "credential": credential,
+            "held": held, "body": bytes_json(body),
+        }}),
     };
     let claim = step.claim.as_ref().map(|c| {
         json!({

@@ -1,5 +1,6 @@
 //! Prints the records fx's decoders are tested against, as written by this
-//! felixd-core. Run from a checkout of felixd at the pinned tag:
+//! felixd-core. Run from a checkout of felixd at v0.1.0, copied in as
+//! crates/core/examples/fx_vectors.rs:
 //! `cargo run --locked -p felixd-core --example fx_vectors`.
 
 use felixd_core::class::{ErrorClass, OperatorReason};

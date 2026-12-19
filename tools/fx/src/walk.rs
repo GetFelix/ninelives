@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::path::{At, StreamRef, merge_stream};
-use crate::records::{self, MergeRecord, OutRecord, Spec};
+use crate::records::{self, MergeRecord, OutRecord, ResponseRecord, Spec};
 
 /// The most bytes of a payload the walk keeps. Text output shows fewer.
 pub(crate) const KEEP_BYTES: usize = 4096;
@@ -126,6 +126,19 @@ pub(crate) enum What {
     },
     /// A record no workload wrote.
     Source { payload: Bytes },
+    /// felixd's executor's answer to one of the workload's effect requests:
+    /// what came back from outside, which the workload then stepped.
+    Response {
+        workload: String,
+        epoch: u64,
+        /// The request's step, its index among that step's outputs, and the
+        /// epoch that wrote it, on the workload's output stream.
+        request: (u64, u32, u64),
+        outcome: String,
+        /// The result for `ok`, the code and detail for `error`.
+        code: Option<u32>,
+        body: Bytes,
+    },
 }
 
 /// What a step wrote, and how it came to.
@@ -134,7 +147,7 @@ pub(crate) struct Step {
     pub(crate) workload: String,
     pub(crate) epoch: u64,
     /// The step's offset: on the input for one input, on the merge log for
-    /// several.
+    /// several or for a workload that binds effects.
     pub(crate) step: u64,
     pub(crate) result: StepResult,
     pub(crate) claim: Option<Claim>,
@@ -153,6 +166,14 @@ pub(crate) enum StepResult {
     Rejection {
         code: u32,
         detail: Bytes,
+    },
+    /// An effect request, which is one of the step's outputs.
+    Request {
+        index: u32,
+        kind: String,
+        credential: Option<String>,
+        held: bool,
+        body: Bytes,
     },
 }
 
@@ -189,7 +210,8 @@ pub(crate) struct SpecFound {
 pub(crate) enum Via {
     /// One input: the input at the step's offset.
     Single { input: At },
-    /// Several: the merge log entry at the step's offset names one.
+    /// Several, or effects: the merge log entry at the step's offset names
+    /// one of the workload's sources, its response stream last.
     Merge {
         entry: At,
         index: u16,
@@ -205,6 +227,8 @@ pub(crate) enum End {
     Source,
     /// At a record felixd wrote itself.
     Marker,
+    /// At the answer to an effect request, from outside the log.
+    Response,
     /// Before either, for a reason.
     Stopped { at: Option<At>, why: Stop },
 }
@@ -212,7 +236,7 @@ pub(crate) enum End {
 impl End {
     /// Whether the walk answered the question all the way.
     pub(crate) fn complete(&self) -> bool {
-        matches!(self, Self::Source | Self::Marker)
+        matches!(self, Self::Source | Self::Marker | Self::Response)
     }
 }
 
@@ -314,6 +338,9 @@ async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Pa
         .await
         .map_err(|why| Box::new((None, why)))?;
     let meta = Meta::of(&rec);
+    if let Some(workload) = at.stream.response_of() {
+        return response_hop(at, meta, workload, &rec.payload).map_err(|why| Box::new((None, why)));
+    }
     let Some(workload) = at.stream.output_of() else {
         let hop = Hop {
             at: at.clone(),
@@ -362,6 +389,25 @@ async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Pa
             StepResult::Rejection {
                 code,
                 detail: Bytes::of(detail),
+            },
+        ),
+        OutRecord::Request {
+            epoch,
+            input_offset,
+            index,
+            kind,
+            credential,
+            body,
+            held,
+        } => (
+            epoch,
+            input_offset,
+            StepResult::Request {
+                index,
+                kind: kind.to_owned(),
+                credential: credential.map(str::to_owned),
+                held,
+                body: Bytes::of(body),
             },
         ),
         OutRecord::Claim { epoch, node, .. } => {
@@ -425,8 +471,9 @@ async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Pa
         admitted: spec.1.admitted,
     });
 
-    let via = match spec.1.inputs.as_slice() {
-        [one] => Via::Single {
+    let sources = spec.1.sources(&found.workload);
+    let via = match sources.as_slice() {
+        [one] if !spec.1.merged() => Via::Single {
             input: At {
                 stream: StreamRef::named(one),
                 offset: step,
@@ -454,7 +501,7 @@ async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Pa
             };
             let Some(input) = inputs.get(usize::from(index)) else {
                 let why = Stop::BadMerge(format!(
-                    "{entry} names input {index}, the spec has {}",
+                    "{entry} names input {index}, the spec steps {}",
                     inputs.len()
                 ));
                 return Err(Box::new((partial(&found), why)));
@@ -480,6 +527,71 @@ async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Pa
         what: What::Step(Box::new(found)),
     };
     Ok((hop, Next::Upstream(next)))
+}
+
+/// A hop at a record on a workload's response stream: an answer ends the
+/// walk, since it came from outside the log; a claim or a start is felixd's
+/// own record.
+fn response_hop(at: &At, meta: Meta, workload: &str, payload: &[u8]) -> Result<(Hop, Next), Stop> {
+    let record = records::response(payload).map_err(|e| {
+        if e.is_unknown() {
+            Stop::Unknown(e.to_string())
+        } else {
+            Stop::Malformed(format!("the record could not be read: {e}"))
+        }
+    })?;
+    let workload = workload.to_owned();
+    let (what, end) = match record {
+        ResponseRecord::Response {
+            epoch,
+            request,
+            outcome,
+        } => {
+            let (code, body) = match &outcome {
+                records::Outcome::Ok(result) => (None, Bytes::of(result)),
+                records::Outcome::Error { code, detail } => {
+                    (Some(*code), Bytes::of(detail.as_bytes()))
+                }
+                _ => (None, Bytes::of(b"")),
+            };
+            let what = What::Response {
+                workload,
+                epoch,
+                request: (request.input_offset, request.index, request.epoch),
+                outcome: outcome.describe().to_owned(),
+                code,
+                body,
+            };
+            (what, End::Response)
+        }
+        ResponseRecord::Claim { epoch, node } => (
+            What::Marker {
+                workload,
+                epoch,
+                kind: "an executor's claim".to_owned(),
+                body: Bytes::of(node),
+            },
+            End::Marker,
+        ),
+        ResponseRecord::Start { epoch, request } => (
+            What::Marker {
+                workload,
+                epoch,
+                kind: format!(
+                    "an executor's start of the request of step {}, output {}, epoch {}",
+                    request.input_offset, request.index, request.epoch
+                ),
+                body: Bytes::of(b""),
+            },
+            End::Marker,
+        ),
+    };
+    let hop = Hop {
+        at: at.clone(),
+        meta,
+        what,
+    };
+    Ok((hop, Next::Done(end)))
 }
 
 /// The record at `at`.
@@ -604,7 +716,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::path::parse_at;
-    use crate::records::tests::fixture;
+    use crate::records::tests::{fixture, fixture_new};
 
     /// A log in memory: streams by name, a trim floor each, and the cache.
     #[derive(Default)]
@@ -1055,5 +1167,132 @@ pub(crate) mod tests {
         let w = walk(&log, "/stream/sensors.temp@7");
         assert_eq!(w.end, End::Source);
         assert_eq!(w.hops.len(), 1);
+    }
+
+    /// `weather` reads sensors.temp and binds an effect, so its steps are
+    /// numbered on its merge log: input 0 is sensors.temp, input 1 its
+    /// response stream. Step 3 was the response to its request at step 30.
+    fn effects_pipeline() -> MemLog {
+        let mut log = pipeline();
+        let bound = format!(
+            r#"{{"format":1,"id":"weather","spec":{{"module":"{}","input":"sensors.temp","output":"wl.weather.out","effects":{{"kinds":["felixd:http/fetch@0.1.0"]}}}}}}"#,
+            module('a')
+        );
+        log.put("sys.specs", 12, bound.into_bytes());
+        log.put("wl.weather.out", 0, claim(6, Some(12), "node-c"));
+        // The fixture's request: epoch 6, step 30, output 1.
+        log.put("wl.weather.out", 1, fixture_new("effect-request"));
+        log.put("wl.weather.out", 2, output(6, 3, b"21.5 at the station"));
+        log.put("wl.weather.merge", 30, entry(6, 0, 7));
+        log.put("wl.weather.merge", 3, entry(6, 1, 2));
+        log.put("wl.weather.resp", 0, fixture_new("response-claim"));
+        log.put("wl.weather.resp", 1, fixture_new("response-start"));
+        log.put("wl.weather.resp", 2, fixture_new("response-ok"));
+        log
+    }
+
+    #[test]
+    fn a_step_at_a_response_ends_at_the_effects_answer() {
+        let log = effects_pipeline();
+        let w = walk(&log, "/proc/weather@2");
+        assert_eq!(w.end, End::Response);
+        assert!(w.end.complete());
+        assert_eq!(w.hops.len(), 2);
+        match &step(&w.hops[0]).via {
+            Some(Via::Merge { index, input, .. }) => {
+                assert_eq!(*index, 1);
+                assert_eq!(input.to_string(), "wl.weather.resp@2");
+            }
+            other => panic!("{other:?}"),
+        }
+        match &w.hops[1].what {
+            What::Response {
+                workload,
+                request,
+                outcome,
+                body,
+                ..
+            } => {
+                assert_eq!(workload, "weather");
+                assert_eq!(*request, (30, 1, 6));
+                assert_eq!(outcome, "ok");
+                assert_eq!(body.kept, b"{\"temp\":21.5}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let text = crate::render::text(&w);
+        assert!(text.contains("response ok"), "{text}");
+        assert!(
+            text.contains("effect request of step 30, output 1, epoch 6, on wl.weather.out"),
+            "{text}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&crate::render::json(&w)).unwrap();
+        assert_eq!(json["end"]["reached"], "effect-response");
+        assert_eq!(json["hops"][1]["is"]["response"]["request"]["step"], 30);
+    }
+
+    #[test]
+    fn an_effect_request_is_walked_to_the_input_that_asked_for_it() {
+        let log = effects_pipeline();
+        let w = walk(&log, "/proc/weather@1");
+        assert_eq!(w.end, End::Source);
+        let first = step(&w.hops[0]);
+        assert!(matches!(
+            &first.result,
+            StepResult::Request { index: 1, held: false, kind, credential: Some(c), .. }
+                if kind == "felixd:http/fetch@0.1.0" && c == "weather-api"
+        ));
+        assert_eq!(w.hops[1].at.to_string(), "sensors.temp@7");
+        let text = crate::render::text(&w);
+        assert!(
+            text.contains("effect request 1 felixd:http/fetch@0.1.0 with credential weather-api"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_executors_own_records_and_host_traps_are_felixds() {
+        let mut log = effects_pipeline();
+        log.put("wl.weather.out", 3, fixture_new("host-trap"));
+        assert_eq!(walk(&log, "/proc/weather@3").end, End::Marker);
+        assert_eq!(walk(&log, "/stream/wl.weather.resp@0").end, End::Marker);
+        assert_eq!(walk(&log, "/stream/wl.weather.resp@1").end, End::Marker);
+        assert_eq!(walk(&log, "/stream/wl.weather.resp@2").end, End::Response);
+    }
+
+    #[test]
+    fn a_merge_entry_past_the_response_stream_is_refused() {
+        let mut log = effects_pipeline();
+        log.streams.remove("wl.weather.merge");
+        log.put("wl.weather.merge", 3, entry(6, 2, 2));
+        let w = walk(&log, "/proc/weather@2");
+        match &w.end {
+            End::Stopped {
+                why: Stop::BadMerge(why),
+                ..
+            } => assert!(why.contains("names input 2, the spec steps 2"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_response_outcome_stops_as_too_new() {
+        let mut log = effects_pipeline();
+        let mut answer = fixture_new("response-held");
+        let last = answer.len() - 1;
+        answer[last] = 9;
+        log.streams.remove("wl.weather.resp");
+        log.put("wl.weather.resp", 2, answer);
+        let w = walk(&log, "/proc/weather@2");
+        match &w.end {
+            End::Stopped {
+                why: Stop::Unknown(why),
+                ..
+            } => assert!(
+                why.contains("felixd formats up to 0.2.0-preview.1"),
+                "{why}"
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 }

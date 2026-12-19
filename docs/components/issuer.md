@@ -70,7 +70,7 @@ cannot start an issuer on a core machine.
 | Path | Mode | Holds |
 |---|---|---|
 | `$DATA/credentials/issuer/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the intermediates' keys), `assert-<kid>.key` (one or two assertion keys) |
-| `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (the three intermediates), `registry`, `state`, `config` |
+| `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
 Decided: the issuer port is **TCP 7443**, on S7's list for the `issuer` role
@@ -761,6 +761,24 @@ Decided, for provisioning:
   issuer's name under the issuer root, and an operator list that is not
   this cluster's or not valid now. The intermediates go through the same
   check the issuer makes at every start.
+
+- On the issuer, provisioning is one step run over whatever the
+  partition holds. A request makes the keys once, writes them, then keeps
+  the request in `$DATA/issuer/request`, whose presence means the keys are
+  all there; the same request again shows the same block, and another one
+  is refused until `$DATA` is emptied. A zeroed partition while a request
+  is kept shows the block again. The answer, checked, writes `server.pem`,
+  `ca.pem` and `config`, then the registry with its Start and its first
+  Operators entry (operator `ceremony`) under a new name, renamed into
+  place, so the registry never exists without its operator list. Then the
+  request goes and the partition is zeroed. A registry on disk means
+  provisioned; a partition still holding the answer then (a power cut
+  before the zeroing) is zeroed and nothing else changes.
+- `config` is records, as everything else the issuer keeps: the version
+  `1`, the brokers' client port, development, the env, the addresses, and
+  the assertion key ids, one or two, the first signed with until an
+  operator activates the other. Keys are PKCS#8 in PEM, mode 0600;
+  `assert-<kid>.key` names an assertion key by its id in hex.
 
 A development image runs the same steps with `nl-ceremony --dev` on the
 developer's machine, which also makes throwaway roots. The tool writes both

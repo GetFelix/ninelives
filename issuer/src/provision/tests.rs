@@ -11,12 +11,12 @@ use crate::operators::tests::Root;
 const NAME: &str = "issuer.lab.example";
 
 /// The ceremony's side: the four roots, and the request it writes.
-struct Ceremony {
-    issuer: Root,
+pub(crate) struct Ceremony {
+    pub(crate) issuer: Root,
     cluster: Key,
     internal: Key,
     raft: Key,
-    request: Request,
+    pub(crate) request: Request,
 }
 
 fn root_cert(name: &str, key: &Key) -> Vec<u8> {
@@ -41,7 +41,7 @@ fn public(spki: &[u8]) -> Key {
 }
 
 impl Ceremony {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let issuer = Root::new();
         let (cluster, internal, raft) = (Key::new(), Key::new(), Key::new());
         let request = Request {
@@ -94,7 +94,7 @@ impl Ceremony {
     }
 
     /// What the ceremony signs for `block`.
-    fn answer(&self, block: &Block) -> Answer {
+    pub(crate) fn answer(&self, block: &Block) -> Answer {
         let issuer_key = self.issuer.cert_key();
         let year = NOW + 365 * DAY;
         Answer {

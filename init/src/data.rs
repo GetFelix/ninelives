@@ -148,7 +148,7 @@ pub(crate) fn parse_uevent(bytes: &[u8]) -> Option<Block> {
 
 /// ASCII letters, digits, `-` and `_`, at most 32 bytes: every name the
 /// kernel gives a disk or partition, and nothing that could leave `/dev`.
-fn plain_name(name: &[u8]) -> bool {
+pub(crate) fn plain_name(name: &[u8]) -> bool {
     !name.is_empty()
         && name.len() <= 32
         && name

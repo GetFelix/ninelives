@@ -4,7 +4,9 @@
   image_lock.py generate   resolve the package sets against the pinned snapshot
                            and rewrite the lock of NL_ARCH; with --mirror DIR it
                            reads the InRelease files and indexes a verified
-                           store already holds, and keeps what it downloads there
+                           store already holds, and keeps what it downloads there;
+                           with --sources, or when the lock already holds them, it
+                           also records the root's source packages
   image_lock.py check      check every architecture's lock: its shape and its
                            consistency with images/tools.toml and
                            images/packages.toml, offline
@@ -22,7 +24,9 @@ The lock holds, for the root, the build tools, the boot test's tools, the
 comparison's tools, libfaketime, the bootstrap packages and the init's build tools
 (scripts/bootstrap.sh installs the last two into the base container) separately, every
 package by name, version, SHA-256 and pool path, plus the SHA-256 of each
-suite's InRelease. Resolution follows apt's rules closely enough for a
+suite's InRelease. For the root it can also hold one entry per source package
+(S12): the source's name and version, its pool directory and the SHA-256 of
+its `.dsc`, taken from the signed `Sources` index. Resolution follows apt's rules closely enough for a
 reviewed set; the fetch phase then fails if apt wants anything the lock does
 not name.
 """
@@ -41,6 +45,9 @@ NAME = re.compile(r"[a-z0-9][a-z0-9+.-]*")
 PRIORITY = {"required": 0, "important": 1, "standard": 2, "optional": 3, "extra": 4}
 ARCHIVE_URL = "http://snapshot.debian.org/archive"
 SETS = ("root", "tools", "boot", "compare", "faketime", "bootstrap", "build")
+SOURCES = "main/source/Sources.xz"
+DIRECTORY = re.compile(r"pool/(?:updates/)?main/[a-z0-9+.-]+/[a-z0-9+.-]+")
+VERSION = re.compile(r"(?:\d+:)?[0-9][A-Za-z0-9.+~-]*")
 
 
 def suites_for(release: str) -> list[tuple[str, str]]:
@@ -57,6 +64,36 @@ def suite_url(snapshot: str, archive: str, suite: str, path: str) -> str:
     return f"{ARCHIVE_URL}/{archive}/{snapshot}/dists/{suite}/{path}"
 
 
+def suite_files(snapshot: str, archive: str, suite: str, work: pathlib.Path, mirror: pathlib.Path | None,
+                keys: pathlib.Path, fprs: set[str]) -> tuple[pathlib.Path, str, str]:
+    """A suite's directory, its verified InRelease text and that file's SHA-256."""
+    base = (mirror / "archive" / archive / snapshot / "dists" / suite) if mirror else (work / archive / suite)
+    path = base / "InRelease"
+    if mirror is None or not path.exists():
+        ic.download(suite_url(snapshot, archive, suite, "InRelease"), path)
+    return base, ic.verify_inrelease(path, keys, fprs), ic.sha256_file(path)
+
+
+def suite_index(snapshot: str, archive: str, suite: str, base: pathlib.Path, text: str, rel: str,
+                local: pathlib.Path, mirror: pathlib.Path | None) -> bytes:
+    """One index the verified InRelease `text` lists, checked against its signed hash."""
+    want, _size = ic.release_hashes(text)[rel]
+    path = (base / rel) if mirror else local
+    if mirror is None or not path.exists():
+        ic.download(suite_url(snapshot, archive, suite, rel), path)
+    if ic.sha256_file(path) != want:
+        raise SystemExit(f"{archive}/{suite}: {rel} does not match InRelease")
+    return lzma.decompress(path.read_bytes())
+
+
+def debian_keys() -> tuple[pathlib.Path, set[str]]:
+    keys = ic.IMAGES / "keys" / "debian"
+    fprs, errors = ic.load_fingerprints(keys / "fingerprints")
+    if errors:
+        raise SystemExit("\n".join(errors))
+    return keys, fprs
+
+
 def load_universe(snapshot: str, arch: str, release: str, work: pathlib.Path, mirror: pathlib.Path | None = None):
     """name -> stanza (highest version across the release's suites), and each suite's InRelease hash.
 
@@ -64,31 +101,72 @@ def load_universe(snapshot: str, arch: str, release: str, work: pathlib.Path, mi
     out), an InRelease or index already there is read instead of downloaded,
     and one that is missing is downloaded into it. Either way it is checked
     the same: gpgv for the InRelease, its signed hash for the index."""
-    keys = ic.IMAGES / "keys" / "debian"
-    fprs, errors = ic.load_fingerprints(keys / "fingerprints")
-    if errors:
-        raise SystemExit("\n".join(errors))
+    keys, fprs = debian_keys()
     universe: dict[str, dict] = {}
     inrelease = {}
     for archive, suite in suites_for(release):
-        base = (mirror / "archive" / archive / snapshot / "dists" / suite) if mirror else (work / archive / suite)
-        path = base / "InRelease"
-        if mirror is None or not path.exists():
-            ic.download(suite_url(snapshot, archive, suite, "InRelease"), path)
-        text = ic.verify_inrelease(path, keys, fprs)
-        inrelease[(archive, suite)] = ic.sha256_file(path)
+        base, text, digest = suite_files(snapshot, archive, suite, work, mirror, keys, fprs)
+        inrelease[(archive, suite)] = digest
         rel = f"main/binary-{arch}/Packages.xz"
-        want, size = ic.release_hashes(text)[rel]
-        pkgs = (base / rel) if mirror else (base / "Packages.xz")
-        if mirror is None or not pkgs.exists():
-            ic.download(suite_url(snapshot, archive, suite, rel), pkgs)
-        if ic.sha256_file(pkgs) != want:
-            raise SystemExit(f"{archive}/{suite}: {rel} does not match InRelease")
-        for name, st in ic.parse_packages(lzma.decompress(pkgs.read_bytes()).decode("utf-8")).items():
+        index = suite_index(snapshot, archive, suite, base, text, rel, base / "Packages.xz", mirror)
+        for name, st in ic.parse_packages(index.decode("utf-8")).items():
             st["_archive"] = archive
             if name not in universe or ic.vercmp(st["Version"], universe[name]["Version"]) > 0:
                 universe[name] = st
     return universe, inrelease
+
+
+def load_sources(snapshot: str, release: str, work: pathlib.Path, mirror: pathlib.Path | None = None) -> dict:
+    """(name, version) -> stanza for every source package in the release's
+    suites, from each suite's `Sources` index, checked as `load_universe`
+    checks `Packages`."""
+    keys, fprs = debian_keys()
+    sources: dict[tuple[str, str], dict] = {}
+    for archive, suite in suites_for(release):
+        base, text, _digest = suite_files(snapshot, archive, suite, work, mirror, keys, fprs)
+        index = suite_index(snapshot, archive, suite, base, text, SOURCES, base / "Sources.xz", mirror)
+        for st in ic.parse_deb822(index.decode("utf-8")):
+            st["_archive"] = archive
+            sources.setdefault((st["Package"], st["Version"]), st)
+    return sources
+
+
+def source_of(stanza: dict) -> tuple[str, str]:
+    """A binary package's source package: the `Source` field's name, and its
+    version in parentheses when it differs from the binary's (a binNMU)."""
+    field = stanza.get("Source") or stanza["Package"]
+    m = re.fullmatch(r"(\S+)(?:\s+\((\S+)\))?", field.strip())
+    if not m:
+        raise SystemExit(f"{stanza['Package']}: unreadable Source field {field!r}")
+    return m.group(1), m.group(2) or stanza["Version"]
+
+
+def dsc_sha256(stanza: dict) -> str:
+    """The `.dsc`'s SHA-256 from a Sources stanza's Checksums-Sha256."""
+    found = [line.split()[0] for line in stanza.get("Checksums-Sha256", "").split("\n")
+             if len(line.split()) == 3 and line.split()[2].endswith(".dsc")]
+    if len(found) != 1 or not ic.SHA256.fullmatch(found[0]):
+        raise SystemExit(f"source {stanza['Package']} {stanza['Version']}: no single .dsc SHA-256")
+    return found[0]
+
+
+def source_entries(universe: dict, names: list[str], sources: dict) -> list[dict]:
+    """One entry per distinct source package of `names`, sorted. A source the
+    index does not list fails the generation: the lock would not hold it."""
+    wanted = sorted({source_of(universe[n]) for n in names})
+    out = []
+    for name, version in wanted:
+        st = sources.get((name, version))
+        if st is None:
+            raise SystemExit(f"source {name} {version}: not in the snapshot's Sources")
+        out.append({
+            "name": name,
+            "version": version,
+            "archive": st["_archive"],
+            "directory": st["Directory"],
+            "dsc_sha256": dsc_sha256(st),
+        })
+    return out
 
 
 def closure(universe: dict, roots: list[str], include_essential: bool) -> list[str]:
@@ -171,6 +249,8 @@ def render(snapshot: str, arch: str, sets: dict) -> str:
             lines += ["", f"[[{which}.suite]]", f"archive = {q(archive)}", f"name = {q(suite)}", f"inrelease_sha256 = {q(digest)}"]
         for e in s["packages"]:
             lines += ["", f"[[{which}.package]]"] + [f"{k} = {q(e[k])}" for k in ("name", "version", "sha256", "archive", "filename", "architecture", "source")]
+        for e in s.get("sources", []):
+            lines += ["", f"[[{which}.source]]"] + [f"{k} = {q(e[k])}" for k in ("name", "version", "archive", "directory", "dsc_sha256")]
     return "\n".join(lines) + "\n"
 
 
@@ -178,8 +258,16 @@ def set_packages(tools: dict, which: str, target: str) -> list[str]:
     return ic.arch_section(tools[which], target)["packages"]
 
 
-def generate(output: pathlib.Path | None = None, mirror: pathlib.Path | None = None) -> None:
+def holds_sources(path: pathlib.Path) -> bool:
+    """Whether the committed lock already records the root's source packages."""
+    return path.exists() and bool(ic.load_toml(path).get("root", {}).get("source"))
+
+
+def generate(output: pathlib.Path | None = None, mirror: pathlib.Path | None = None, sources: bool = False) -> None:
     target = ic.target_arch()
+    # A regeneration keeps the lock's shape, so CI's comparison matches both
+    # before and after the source entries are first written.
+    sources = sources or holds_sources(ic.lock_path(target))
     output = output or ic.lock_path(target)
     pins = load_pins()
     tools = pins["tools"]
@@ -193,6 +281,9 @@ def generate(output: pathlib.Path | None = None, mirror: pathlib.Path | None = N
             universe, inrelease = load_universe(snapshot, arch, release, work / which, mirror)
             names = closure(universe, ["base-files", *roots] if essential else roots, essential)
             sets[which] = {"release": release, "inrelease": inrelease, "packages": entries(universe, names)}
+            if which == "root" and sources:
+                found = load_sources(snapshot, release, work / which, mirror)
+                sets[which]["sources"] = source_entries(universe, names, found)
     output.write_text(render(snapshot, arch, sets), encoding="utf-8")
 
 
@@ -236,6 +327,9 @@ def check_lock(target: str, tools: dict, keep: list[dict]) -> list[str]:
             errors.append(f"{name}: {which} packages are not sorted and unique")
         if not names:
             errors.append(f"{name}: {which} has no packages")
+        if which != "root" and "source" in part:
+            errors.append(f"{name}: {which} has source entries; only the root's sources are kept")
+    errors += check_sources(name, lock.get("root", {}))
     root = {p["name"] for p in lock.get("root", {}).get("package", [])}
     for p in keep:
         if p["name"] not in root:
@@ -245,6 +339,40 @@ def check_lock(target: str, tools: dict, keep: list[dict]) -> list[str]:
         for n in set_packages(tools, which, target):
             if n not in in_lock:
                 errors.append(f"tools.toml: {which} package {n} is not in {name}'s {which} set")
+    return errors
+
+
+def check_sources(name: str, root: dict) -> list[str]:
+    """The root's source entries, when the lock holds them: well formed,
+    sorted and unique, and exactly the sources of the root's packages."""
+    if "source" not in root:
+        return []
+    errors = []
+    keys = []
+    for s in root["source"]:
+        where = f"{name}: root source {s.get('name')!r}"
+        keys.append((s.get("name", ""), s.get("version", "")))
+        if not NAME.fullmatch(s.get("name", "")):
+            errors.append(f"{where}: bad name")
+        if not VERSION.fullmatch(s.get("version", "")):
+            errors.append(f"{where}: bad version")
+        if s.get("archive") not in ("debian", "debian-security"):
+            errors.append(f"{where}: bad archive")
+        if not DIRECTORY.fullmatch(s.get("directory", "")):
+            errors.append(f"{where}: bad pool directory {s.get('directory')!r}")
+        if not ic.SHA256.fullmatch(s.get("dsc_sha256", "")):
+            errors.append(f"{where}: dsc_sha256 is not 64 lowercase hex digits")
+        extra = set(s) - {"name", "version", "archive", "directory", "dsc_sha256"}
+        if extra:
+            errors.append(f"{where}: unknown keys {sorted(extra)}")
+    if keys != sorted(keys) or len(keys) != len(set(keys)):
+        errors.append(f"{name}: root sources are not sorted and unique")
+    listed = {k[0] for k in keys}
+    used = {p.get("source") for p in root.get("package", [])}
+    for missing in sorted(used - listed):
+        errors.append(f"{name}: root package source {missing!r} has no source entry")
+    for unused in sorted(listed - used):
+        errors.append(f"{name}: root source {unused!r} is no root package's source")
     return errors
 
 
@@ -271,9 +399,11 @@ def main() -> int:
     parser.add_argument("target", nargs="?", type=pathlib.Path, help="generate: the file to write; keyring: the keyring file; boot-pin: the key")
     parser.add_argument("--mirror", type=pathlib.Path, default=None,
                         help="generate: read InRelease and indexes from this verified store mirror where present, and keep what is downloaded there")
+    parser.add_argument("--sources", action="store_true",
+                        help="generate: record the root's source packages even if the lock does not hold them yet")
     args = parser.parse_args()
     if args.command == "generate":
-        generate(args.target, args.mirror)
+        generate(args.target, args.mirror, args.sources)
         return 0
     if args.command in ("tools", "boot", "compare"):
         lock = ic.load_toml(ic.lock_path())

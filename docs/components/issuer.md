@@ -69,7 +69,7 @@ cannot start an issuer on a core machine.
 
 | Path | Mode | Holds |
 |---|---|---|
-| `$DATA/credentials/issuer/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys) |
+| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys) |
 | `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
@@ -589,7 +589,7 @@ Intermediate:
   retire names the superseded certificate, the provisioned one from
   `ca.pem` included. The issuer changes its CAs only once the entry is on
   disk.
-- Keys after provisioning are `<ca>-<hash>.key` in `credentials/issuer/`,
+- Keys after provisioning are `<ca>-<hash>.key` in `issuer/keys/`,
   the hash the first 8 bytes of the SHA-256 of the public key in hex. At
   start the issuer loads the CAs the registry describes and deletes the key
   of any intermediate that was retired, so a retire whose delete did not
@@ -828,6 +828,15 @@ Decided, for provisioning:
   cannot clear a stop, so it exits 78. Both exit 75 while the clock is not
   synchronized, since provisioning checks dates and the registry's times
   are real.
+- Once the registry exists the init passes no partition, and `provision`
+  exits 0 at once, so `serve` starts on every later boot. An answer a
+  power cut left on the partition after the registry was made then stays
+  there unzeroed. It holds only certificates and the operator list, all
+  public, and nothing reads the partition again.
+- The keys live in `$DATA/issuer/keys/`, inside the issuer's own
+  directory, not under `$DATA/credentials/`: that directory is the init's
+  and the join's, and on a machine without a join the init makes it
+  root's, so the issuer could not write there.
 - While it waits, provisioning writes the block's exact text to
   `$DATA/issuer/block` and removes it once provisioned. Its output goes to
   its file like any service's, so the init shows that file on the console
@@ -888,7 +897,7 @@ offline, signs files and talks to no network.
 - **I11.** The issuer answers nothing but Refused(`retry`) while the kernel
   says its clock is unsynchronized.
 - **I12.** No private key and no join token secret is ever written to the
-  registry, the output or any file outside `$DATA/credentials/issuer/`.
+  registry, the output or any file outside `$DATA/issuer/keys/`.
 - **I13.** Only Admin makes or revokes tokens, approves, revokes nodes,
   refuses serials, or changes operators, intermediates or the active
   assertion key. A Join, Renew, Assert or Fetch never does.
@@ -914,7 +923,7 @@ offline, signs files and talks to no network.
 **Runs as** `nl-issuer`, its own uid and gid, with no capabilities, in the
 sandbox the init's launcher builds from the image's init config
 ([init design](init.md#launchers)): Landlock read-write on
-`$DATA/credentials/issuer/` and `$DATA/issuer/`, read-only on `$DATA/trust/`,
+`$DATA/issuer/`, read-only on `$DATA/trust/`,
 and nothing else; a seccomp filter with no `execve`, no `ptrace` and no
 socket family but `AF_INET` and `AF_INET6`. The packet filter accepts TCP 7443 from the
 network, and lets the issuer's uid make no outbound connection at all (S7,

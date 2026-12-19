@@ -234,9 +234,11 @@ boot:
    exists, PID 1 opens nothing.
 
 This is the one exception to the init's rule that a service inherits only
-fds 0, 1 and 2 (I11) and that a launcher holds only its listed fds (I20). It
-has to be in the init design before code; see
-[Changes this design needs elsewhere](#changes-this-design-needs-elsewhere).
+fds 0, 1 and 2 (I11) and that a launcher holds only its listed fds (I20),
+and both name it ([init design](init.md#boot-as-root), step 4). The init
+checks "within the GPT's usable LBAs" as at or after LBA 34 and before the
+disk's last 33 sectors, since it does not parse the GPT header; init.md
+records why.
 
 The fd is read-write because the join zeroes the partition after a
 successful join. The join's seccomp filter allows `pread64` and `pwrite64`
@@ -1095,7 +1097,7 @@ After the revocation above:
 
 | Where | Change | Status |
 |---|---|---|
-| [init design](init.md) | Boot step 4 opens `ninelives-config` read-write on first boot only, after checking its size is exactly 2048 sectors and it overlaps no other partition; the join's launcher keeps that fd, passes it as fd 3 and closes it once the join exits 0; I11 and I20 name this one exception; the join's `run_timeout_s` is 300 | The timeout is already in init.md (300 s); the rest is listed as an init open question in this change |
+| [init design](init.md) | Boot step 4 opens `ninelives-config` read-write on first boot only, after checking its size is exactly 2048 sectors and it overlaps no other partition; the join's launcher keeps that fd, passes it as fd 3 and closes it once the join exits 0; I11 and I20 name this one exception; the join's `run_timeout_s` is 300 | Built |
 | [init design](init.md) | Trust roots in `$DATA/trust/`, read-only to every service and helper, as 0008 step 5 says; `FELIX_CA_FILE` points there | Updated in this change |
 | Time client config | chrony runs with `rtcsync`, so it clears `STA_UNSYNC` ([Time](#time)) | For #59 |
 | [topology.md](../topology.md), S7's port list | Core machines are internal-only: the core role has no broker client port, and a cluster that serves clients has storage machines. The cluster size table changes | With the formation design |

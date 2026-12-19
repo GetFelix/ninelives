@@ -116,6 +116,8 @@ pub(crate) struct Phases {
     /// The highest phase whose services have been started.
     started: Option<u8>,
     shutdown: Option<Shutdown>,
+    /// Whether the join's launcher has been released.
+    released: bool,
 }
 
 impl Phases {
@@ -136,6 +138,7 @@ impl Phases {
             dropped,
             started: None,
             shutdown: None,
+            released: false,
         }
     }
 
@@ -228,9 +231,17 @@ impl Phases {
         event: service::Event,
         actions: &mut Vec<Action>,
     ) {
+        let join = self.is_join(index);
         if let Some(service) = self.services.get_mut(index) {
             let done = service.handle(now, event);
             actions.extend(done.into_iter().map(|a| Action::Service(index, a)));
+            // The join has exited 0 and its group is empty: its launcher,
+            // the only holder of the config partition after PID 1, is let
+            // go, once.
+            if !self.released && join && service.done() {
+                self.released = true;
+                actions.push(Action::Service(index, service::Action::Release));
+            }
         }
     }
 

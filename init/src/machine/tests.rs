@@ -664,6 +664,86 @@ mod with_services {
         );
     }
 
+    fn releases(actions: &[Action]) -> usize {
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::Service(_, service::Action::Release)))
+            .count()
+    }
+
+    /// The join's exit 0, once its group is empty, lets its launcher go, so
+    /// the launcher closes the config partition; nothing else does.
+    #[test]
+    fn the_join_done_releases_its_launcher_once() {
+        let specs = vec![Spec {
+            name: "join",
+            phase: 0,
+            kind: Kind::Once,
+            stop_timeout_s: 5,
+            run_timeout_s: Some(300),
+            roles: &crate::config::ALL_ROLES,
+            join_env: false,
+            reboot_on_loss: false,
+            first_boot: true,
+        }];
+        let phases = Phases::new(specs, 0).with_role(phases::Role::AfterJoin(0));
+        let (mut m, _) = Machine::with_services(BootOutcome::Up, phases, T0);
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        // A 75 is a retry: the launcher is kept for the next start.
+        let mut actions = join_exits(&mut m, 75);
+        actions.extend(m.handle(
+            secs(1),
+            Event::Service(0, service::Event::Emptied { random: 0 }),
+        ));
+        assert_eq!(releases(&actions), 0);
+        // The retry starts once its backoff is over, and exits 0.
+        let mut actions = Vec::new();
+        for s in 2..120 {
+            actions.extend(m.handle(secs(s), Event::Tick));
+            if actions.contains(&Action::Service(0, service::Action::Start)) {
+                break;
+            }
+        }
+        assert!(actions.contains(&Action::Service(0, service::Action::Start)));
+        m.handle(secs(130), Event::Service(0, service::Event::Ready));
+        let exited = m.handle(
+            secs(131),
+            Event::Service(0, service::Event::Exited(Exit::Code(0))),
+        );
+        // Not until the group is empty.
+        assert_eq!(releases(&exited), 0);
+        let emptied = m.handle(
+            secs(131),
+            Event::Service(0, service::Event::Emptied { random: 0 }),
+        );
+        assert_eq!(releases(&emptied), 1);
+        assert!(emptied.contains(&Action::Service(0, service::Action::Release)));
+        // And never again, through the stop either.
+        let mut rest = m.handle(secs(132), Event::Tick);
+        rest.extend(m.handle(secs(133), Event::Request(StopKind::PowerOff)));
+        assert_eq!(releases(&rest), 0);
+    }
+
+    /// A `once` service that is not the join keeps its launcher.
+    #[test]
+    fn only_the_join_is_released() {
+        let mut m = Machine::with_services(
+            BootOutcome::Up,
+            Phases::new(
+                vec![Spec {
+                    kind: Kind::Once,
+                    ..spec(0, 5)
+                }],
+                0,
+            ),
+            T0,
+        )
+        .0;
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        let actions = gone(&mut m, secs(1), 0);
+        assert_eq!(releases(&actions), 0);
+    }
+
     #[test]
     fn the_fingerprint_read_is_recorded_for_the_console() {
         let mut m = first_boot();

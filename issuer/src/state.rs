@@ -1,0 +1,686 @@
+//! What the registry says, folded from its entries: tokens, nodes, which
+//! serial is current for each node and kind, and every key ever seen.
+//!
+//! [`State::apply`] checks an entry against everything before it and only
+//! then changes anything, so a refused entry leaves the state as it was. It
+//! holds the invariants that do not depend on the clock: I2 (one current
+//! serial per node and kind, one incarnation per node), I3 (one Joined per
+//! token), I7 (no key twice) and I8 (a revoked node or refused serial stays
+//! so). What does depend on the clock, such as a token's expiry or whether a
+//! node's certificates have all run out, is checked by the request that
+//! writes the entry, which knows the time.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::ops::Bound;
+
+use ninelives_join::answer::kinds_for;
+use ninelives_join::state::Role;
+use ninelives_join::wire::Kind;
+use sha2::{Digest, Sha256};
+
+use crate::entry::{
+    Entry, Hash, HeldKey, Id, Joined, OperatorChange, Renewed, Source, Start, TokenMade,
+};
+use crate::operators::{self, List};
+use crate::service::Service;
+
+/// A token, as made and as used since.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    /// SHA-256 of its secret.
+    pub secret_hash: Hash,
+    /// The role it joins as.
+    pub role: Role,
+    /// The node id it joins as.
+    pub node: String,
+    /// When it stops being redeemable.
+    pub expiry: u64,
+    /// Where it may be redeemed from.
+    pub source: Option<Source>,
+    /// Revoked by an operator.
+    pub revoked: bool,
+    /// The keys a held redemption proved, if one is held.
+    pub held: Option<Vec<HeldKey>>,
+    /// A second key set reached the held redemption.
+    pub blocked: bool,
+    /// The fingerprint an operator approved.
+    pub approved: Option<Hash>,
+    /// Redeemed: its Joined is written.
+    pub joined: bool,
+}
+
+impl Token {
+    /// Whether a Join may still use it, the clock aside.
+    #[must_use]
+    pub fn open(&self) -> bool {
+        !self.revoked && !self.blocked && !self.joined
+    }
+}
+
+/// One current certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cert {
+    /// Its serial.
+    pub serial: Id,
+    /// SHA-256 of its public key.
+    pub key: Hash,
+    /// Its `notAfter`.
+    pub not_after: u64,
+    /// When the entry that recorded it was written: the time it was signed
+    /// at, so a re-delivery signs the same certificate again.
+    pub signed: u64,
+}
+
+/// A node and its current incarnation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    /// Its role.
+    pub role: Role,
+    /// Its current incarnation.
+    pub incarnation: Id,
+    /// Revoked by an operator: nothing of it is current again (I8).
+    pub revoked: bool,
+    /// The current certificate for each of its role's kinds.
+    pub certs: BTreeMap<Kind, Cert>,
+    /// When its Joined was written: the time its first certificates were
+    /// signed at, so a re-delivery signs the same ones again.
+    pub since: u64,
+    /// The Raft peer token stored for this incarnation, sealed to its Raft
+    /// key. A new incarnation starts without one.
+    pub raft_token: Option<Vec<u8>>,
+}
+
+impl Node {
+    /// Whether the node is active at `now`: not revoked, and holding a
+    /// certificate that has not run out. A node whose certificates have all
+    /// run out may join again as a new incarnation (0008).
+    #[must_use]
+    pub fn active(&self, now: u64) -> bool {
+        !self.revoked && self.certs.values().any(|c| c.not_after > now)
+    }
+}
+
+/// What became of a serial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Serial {
+    /// The current one for its node and kind.
+    Current {
+        /// The kind.
+        kind: Kind,
+    },
+    /// Replaced by a renewal.
+    Superseded {
+        /// The kind.
+        kind: Kind,
+        /// The serial that replaced it.
+        by: Id,
+    },
+    /// Its node joined again as a new incarnation.
+    Retired {
+        /// The kind.
+        kind: Kind,
+    },
+}
+
+/// Who a public key belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// A held redemption of this token.
+    Held(Id),
+    /// The certificate with this serial.
+    Cert(Id),
+}
+
+/// Who may send Admin: the current root-signed list, less the operators
+/// removed since it was accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operators {
+    /// The current list.
+    pub list: List,
+    /// Names removed from it.
+    pub removed: BTreeSet<String>,
+}
+
+impl Operators {
+    /// The name of the operator whose key hashes to `key`, if it is on the
+    /// list and not removed. The list's expiry is the caller's to check.
+    #[must_use]
+    pub fn name(&self, key: &Hash) -> Option<&str> {
+        self.list
+            .by_key(key)
+            .map(|o| o.name.as_str())
+            .filter(|n| !self.removed.contains(*n))
+    }
+
+    /// Whether the list has run out at `now`.
+    #[must_use]
+    pub fn expired(&self, now: u64) -> bool {
+        now >= self.list.contents.expiry
+    }
+}
+
+/// Why an entry does not follow from the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The first entry is not Start, or Start comes twice.
+    Start,
+    /// A token id made twice.
+    TokenExists,
+    /// No such token.
+    NoToken,
+    /// The token is revoked, blocked or used.
+    TokenClosed,
+    /// Held or Approved out of turn: a second Held, Blocked or Approved
+    /// without a Held, a second Approved.
+    NotHeld,
+    /// Approved with a fingerprint that is not the held keys'.
+    Fingerprint,
+    /// A held token's Joined without approval, or with other keys.
+    NotApproved,
+    /// Joined for another node or role than the token's.
+    TokenMismatch,
+    /// A node id revoked, or made a token for after revocation.
+    NodeRevoked,
+    /// No such node.
+    NoNode,
+    /// An incarnation seen before.
+    Incarnation,
+    /// The kinds are not exactly the role's, or not one service's.
+    Kinds,
+    /// A serial seen before, or a renewed serial that is not current.
+    Serial,
+    /// A key seen before (I7).
+    Key,
+    /// A Raft token for a node that is not an active core node, or for an
+    /// incarnation it no longer has.
+    NotCore,
+    /// An operator list that does not read or verify, is not this
+    /// cluster's, is not newer than the current one, or has run out or
+    /// runs longer than 13 months from the entry's time.
+    OperatorList,
+    /// A removal with no current list, of a name not on it or already
+    /// removed, or of the sender's own name.
+    Operator,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            Self::Start => "start entry missing or repeated",
+            Self::TokenExists => "token id already made",
+            Self::NoToken => "no such token",
+            Self::TokenClosed => "token revoked, blocked or used",
+            Self::NotHeld => "no held redemption in that state",
+            Self::Fingerprint => "fingerprint is not the held keys'",
+            Self::NotApproved => "held redemption not approved for these keys",
+            Self::TokenMismatch => "node or role is not the token's",
+            Self::NodeRevoked => "node revoked",
+            Self::NoNode => "no such node",
+            Self::Incarnation => "incarnation seen before",
+            Self::Kinds => "kinds are not the role's or one service's",
+            Self::Serial => "serial seen before or not current",
+            Self::Key => "public key seen before",
+            Self::NotCore => "not an active core node at that incarnation",
+            Self::OperatorList => "operator list not valid, not this cluster's or not newer",
+            Self::Operator => "no such operator to remove, or the sender's own name",
+        };
+        f.write_str(s)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// The folded registry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    start: Option<Start>,
+    tokens: BTreeMap<Id, Token>,
+    nodes: BTreeMap<String, Node>,
+    incarnations: BTreeSet<Id>,
+    serials: BTreeMap<Id, (String, Serial)>,
+    refused: BTreeSet<Id>,
+    keys: BTreeMap<Hash, Owner>,
+    operators: Option<Operators>,
+    active_key: Option<Id>,
+}
+
+/// SHA-256 of a SubjectPublicKeyInfo: how the registry names a key.
+#[must_use]
+pub fn key_hash(spki: &[u8]) -> Hash {
+    Sha256::digest(spki).into()
+}
+
+/// SHA-256 over each held key's kind and SubjectPublicKeyInfo, in kind
+/// order: what the console shows and an operator approves (the join's
+/// `KeySet::fingerprint`).
+#[must_use]
+pub fn held_fingerprint(keys: &[HeldKey]) -> Hash {
+    let mut h = Sha256::new();
+    for k in keys {
+        h.update([k.kind.wire()]);
+        h.update(k.spki);
+    }
+    h.finalize().into()
+}
+
+impl State {
+    /// The Start entry, once applied.
+    #[must_use]
+    pub fn start(&self) -> Option<&Start> {
+        self.start.as_ref()
+    }
+
+    /// A token.
+    #[must_use]
+    pub fn token(&self, id: &Id) -> Option<&Token> {
+        self.tokens.get(id)
+    }
+
+    /// The tokens after `after`, or from the first, ids in order.
+    pub fn tokens_after(&self, after: Option<&Id>) -> impl Iterator<Item = (&Id, &Token)> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.tokens.range::<Id, _>((from, Bound::Unbounded))
+    }
+
+    /// The nodes after `after`, or from the first, ids in order.
+    pub fn nodes_after(&self, after: Option<&str>) -> impl Iterator<Item = (&str, &Node)> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.nodes
+            .range::<str, _>((from, Bound::Unbounded))
+            .map(|(id, n)| (id.as_str(), n))
+    }
+
+    /// A node.
+    #[must_use]
+    pub fn node(&self, id: &str) -> Option<&Node> {
+        self.nodes.get(id)
+    }
+
+    /// Every node, ids in order.
+    pub fn nodes(&self) -> impl Iterator<Item = (&str, &Node)> {
+        self.nodes.iter().map(|(id, n)| (id.as_str(), n))
+    }
+
+    /// A serial's node and what became of it.
+    #[must_use]
+    pub fn serial(&self, serial: &Id) -> Option<(&str, Serial)> {
+        self.serials.get(serial).map(|(n, s)| (n.as_str(), *s))
+    }
+
+    /// Whether an operator refused this serial.
+    #[must_use]
+    pub fn refused(&self, serial: &Id) -> bool {
+        self.refused.contains(serial)
+    }
+
+    /// The operator list and its removals, once a list is accepted.
+    #[must_use]
+    pub fn operators(&self) -> Option<&Operators> {
+        self.operators.as_ref()
+    }
+
+    /// The assertion key an operator last made active, by id. `None` until
+    /// one is: the issuer signs with the key it starts with.
+    #[must_use]
+    pub fn active_key(&self) -> Option<&Id> {
+        self.active_key.as_ref()
+    }
+
+    /// Who a key belongs to, by its hash.
+    #[must_use]
+    pub fn key(&self, hash: &Hash) -> Option<Owner> {
+        self.keys.get(hash).copied()
+    }
+
+    /// Whether a serial is current, the clock and the chain aside: the
+    /// current one for its kind on a node that is not revoked, and not
+    /// refused (issuer.md, "Which certificates are current").
+    #[must_use]
+    pub fn is_current(&self, serial: &Id) -> bool {
+        match self.serials.get(serial) {
+            Some((node, Serial::Current { .. })) => {
+                !self.refused.contains(serial) && self.nodes.get(node).is_some_and(|n| !n.revoked)
+            }
+            _ => false,
+        }
+    }
+
+    /// Applies one entry, or refuses it and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The entry does not follow from the ones before it.
+    pub fn apply(&mut self, entry: &Entry) -> Result<(), Refusal> {
+        if self.start.is_none() != matches!(entry, Entry::Start(_)) {
+            return Err(Refusal::Start);
+        }
+        match entry {
+            Entry::Start(s) => {
+                self.start = Some(s.clone());
+            }
+            Entry::TokenMade(t) => self.token_made(t)?,
+            Entry::TokenRevoked { token, .. } => {
+                let t = self.open_token(token)?;
+                t.revoked = true;
+            }
+            Entry::Held { token, keys, .. } => self.held(token, keys)?,
+            Entry::Blocked { token, .. } => {
+                let t = self.open_token(token)?;
+                if t.held.is_none() {
+                    return Err(Refusal::NotHeld);
+                }
+                t.blocked = true;
+            }
+            Entry::Approved {
+                token, fingerprint, ..
+            } => {
+                let t = self.open_token(token)?;
+                let held = t.held.as_deref().ok_or(Refusal::NotHeld)?;
+                if t.approved.is_some() {
+                    return Err(Refusal::NotHeld);
+                }
+                if held_fingerprint(held) != *fingerprint {
+                    return Err(Refusal::Fingerprint);
+                }
+                t.approved = Some(*fingerprint);
+            }
+            Entry::Joined(j) => self.joined(j)?,
+            Entry::Renewed(r) => self.renewed(r)?,
+            Entry::NodeRevoked { node, .. } => {
+                let n = self.nodes.get_mut(node).ok_or(Refusal::NoNode)?;
+                if n.revoked {
+                    return Err(Refusal::NodeRevoked);
+                }
+                n.revoked = true;
+            }
+            Entry::SerialRefused { serial, .. } => {
+                if !self.serials.contains_key(serial) {
+                    return Err(Refusal::Serial);
+                }
+                if !self.refused.insert(*serial) {
+                    return Err(Refusal::Serial);
+                }
+            }
+            Entry::RaftToken {
+                node,
+                incarnation,
+                ciphertext,
+                time,
+                ..
+            } => {
+                let n = self.nodes.get_mut(node).ok_or(Refusal::NoNode)?;
+                if n.role != Role::Core || !n.active(*time) || n.incarnation != *incarnation {
+                    return Err(Refusal::NotCore);
+                }
+                n.raft_token = Some(ciphertext.clone());
+            }
+            Entry::Operators {
+                change,
+                operator,
+                time,
+            } => self.change_operators(change, operator, *time)?,
+            Entry::KeyActive { key, .. } => self.active_key = Some(*key),
+            Entry::Alert { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn change_operators(
+        &mut self,
+        change: &OperatorChange,
+        sender: &str,
+        time: u64,
+    ) -> Result<(), Refusal> {
+        match change {
+            OperatorChange::List(bytes) => {
+                let start = self.start.as_ref().ok_or(Refusal::Start)?;
+                let list = List::read(bytes).map_err(|_| Refusal::OperatorList)?;
+                list.check(start).map_err(|_| Refusal::OperatorList)?;
+                let c = &list.contents;
+                let newer = self
+                    .operators
+                    .as_ref()
+                    .is_none_or(|o| c.sequence > o.list.contents.sequence);
+                let longest = time.saturating_add(operators::MAX_LIFETIME);
+                if !newer || c.expiry <= time || c.expiry > longest {
+                    return Err(Refusal::OperatorList);
+                }
+                self.operators = Some(Operators {
+                    list,
+                    removed: BTreeSet::new(),
+                });
+            }
+            OperatorChange::Removed(name) => {
+                let o = self.operators.as_mut().ok_or(Refusal::Operator)?;
+                if name == sender
+                    || o.list.by_name(name).is_none()
+                    || !o.removed.insert(name.clone())
+                {
+                    return Err(Refusal::Operator);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn open_token(&mut self, id: &Id) -> Result<&mut Token, Refusal> {
+        let t = self.tokens.get_mut(id).ok_or(Refusal::NoToken)?;
+        if !t.open() {
+            return Err(Refusal::TokenClosed);
+        }
+        Ok(t)
+    }
+
+    fn token_made(&mut self, t: &TokenMade) -> Result<(), Refusal> {
+        if self.tokens.contains_key(&t.token) {
+            return Err(Refusal::TokenExists);
+        }
+        if self.nodes.get(&t.node).is_some_and(|n| n.revoked) {
+            return Err(Refusal::NodeRevoked);
+        }
+        self.tokens.insert(
+            t.token,
+            Token {
+                secret_hash: t.secret_hash,
+                role: t.role,
+                node: t.node.clone(),
+                expiry: t.expiry,
+                source: t.source,
+                revoked: false,
+                held: None,
+                blocked: false,
+                approved: None,
+                joined: false,
+            },
+        );
+        Ok(())
+    }
+
+    fn held(&mut self, token: &Id, keys: &[HeldKey]) -> Result<(), Refusal> {
+        let t = self.tokens.get(token).ok_or(Refusal::NoToken)?;
+        if !t.open() {
+            return Err(Refusal::TokenClosed);
+        }
+        if t.held.is_some() {
+            return Err(Refusal::NotHeld);
+        }
+        let kinds: Vec<Kind> = keys.iter().map(|k| k.kind).collect();
+        if kinds != kinds_for(t.role) {
+            return Err(Refusal::Kinds);
+        }
+        let hashes: Vec<Hash> = keys.iter().map(|k| key_hash(&k.spki)).collect();
+        self.unseen_keys(&hashes)?;
+        for h in hashes {
+            self.keys.insert(h, Owner::Held(*token));
+        }
+        if let Some(t) = self.tokens.get_mut(token) {
+            t.held = Some(keys.to_vec());
+        }
+        Ok(())
+    }
+
+    fn joined(&mut self, j: &Joined) -> Result<(), Refusal> {
+        let t = self.tokens.get(&j.token).ok_or(Refusal::NoToken)?;
+        if !t.open() {
+            return Err(Refusal::TokenClosed);
+        }
+        if t.node != j.node || t.role != j.role {
+            return Err(Refusal::TokenMismatch);
+        }
+        if let Some(held) = &t.held {
+            let held_hashes: Vec<(Kind, Hash)> =
+                held.iter().map(|k| (k.kind, key_hash(&k.spki))).collect();
+            let joined: Vec<(Kind, Hash)> = j.certs.iter().map(|c| (c.kind, c.key)).collect();
+            if t.approved.is_none() || held_hashes != joined {
+                return Err(Refusal::NotApproved);
+            }
+        }
+        let old = self.nodes.get(&j.node);
+        if old.is_some_and(|n| n.revoked) {
+            return Err(Refusal::NodeRevoked);
+        }
+        if self.incarnations.contains(&j.incarnation) {
+            return Err(Refusal::Incarnation);
+        }
+        let kinds: Vec<Kind> = j.certs.iter().map(|c| c.kind).collect();
+        if kinds != kinds_for(j.role) {
+            return Err(Refusal::Kinds);
+        }
+        let serials: Vec<Id> = j.certs.iter().map(|c| c.serial).collect();
+        self.unseen_serials(&serials)?;
+        for c in &j.certs {
+            match self.keys.get(&c.key) {
+                None => {}
+                Some(Owner::Held(id)) if *id == j.token => {}
+                Some(_) => return Err(Refusal::Key),
+            }
+        }
+        if !distinct(j.certs.iter().map(|c| c.key)) {
+            return Err(Refusal::Key);
+        }
+
+        // Checked; now change.
+        let retiring: Vec<(Kind, Id)> = old
+            .map(|n| n.certs.iter().map(|(k, c)| (*k, c.serial)).collect())
+            .unwrap_or_default();
+        for (kind, serial) in retiring {
+            if let Some(entry) = self.serials.get_mut(&serial) {
+                entry.1 = Serial::Retired { kind };
+            }
+        }
+        if let Some(t) = self.tokens.get_mut(&j.token) {
+            t.joined = true;
+        }
+        self.incarnations.insert(j.incarnation);
+        let mut certs = BTreeMap::new();
+        for c in &j.certs {
+            self.serials
+                .insert(c.serial, (j.node.clone(), Serial::Current { kind: c.kind }));
+            self.keys.insert(c.key, Owner::Cert(c.serial));
+            certs.insert(
+                c.kind,
+                Cert {
+                    serial: c.serial,
+                    key: c.key,
+                    not_after: c.not_after,
+                    signed: j.time,
+                },
+            );
+        }
+        self.nodes.insert(
+            j.node.clone(),
+            Node {
+                role: j.role,
+                incarnation: j.incarnation,
+                revoked: false,
+                certs,
+                since: j.time,
+                raft_token: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn renewed(&mut self, r: &Renewed) -> Result<(), Refusal> {
+        let n = self.nodes.get(&r.node).ok_or(Refusal::NoNode)?;
+        if n.revoked {
+            return Err(Refusal::NodeRevoked);
+        }
+        let kinds: Vec<Kind> = r.certs.iter().map(|c| c.kind).collect();
+        let service = kinds
+            .first()
+            .map(|k| Service::of(*k))
+            .ok_or(Refusal::Kinds)?;
+        if kinds != service.kinds() || !kinds.iter().all(|k| n.certs.contains_key(k)) {
+            return Err(Refusal::Kinds);
+        }
+        for c in &r.certs {
+            let current = n.certs.get(&c.kind).map(|cert| cert.serial);
+            if current != Some(c.old) || self.refused.contains(&c.old) {
+                return Err(Refusal::Serial);
+            }
+        }
+        let new: Vec<Id> = r.certs.iter().map(|c| c.new).collect();
+        self.unseen_serials(&new)?;
+        let keys: Vec<Hash> = r.certs.iter().map(|c| c.key).collect();
+        self.unseen_keys(&keys)?;
+
+        // Checked; now change.
+        for c in &r.certs {
+            self.serials.insert(
+                c.old,
+                (
+                    r.node.clone(),
+                    Serial::Superseded {
+                        kind: c.kind,
+                        by: c.new,
+                    },
+                ),
+            );
+            self.serials
+                .insert(c.new, (r.node.clone(), Serial::Current { kind: c.kind }));
+            self.keys.insert(c.key, Owner::Cert(c.new));
+        }
+        if let Some(n) = self.nodes.get_mut(&r.node) {
+            for c in &r.certs {
+                n.certs.insert(
+                    c.kind,
+                    Cert {
+                        serial: c.new,
+                        key: c.key,
+                        not_after: c.not_after,
+                        signed: r.time,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn unseen_keys(&self, hashes: &[Hash]) -> Result<(), Refusal> {
+        if hashes.iter().any(|h| self.keys.contains_key(h)) || !distinct(hashes.iter().copied()) {
+            return Err(Refusal::Key);
+        }
+        Ok(())
+    }
+
+    fn unseen_serials(&self, serials: &[Id]) -> Result<(), Refusal> {
+        if serials
+            .iter()
+            .any(|s| self.serials.contains_key(s) || self.refused.contains(s))
+            || !distinct(serials.iter().copied())
+        {
+            return Err(Refusal::Serial);
+        }
+        Ok(())
+    }
+}
+
+fn distinct<T: Ord>(items: impl Iterator<Item = T>) -> bool {
+    let mut seen = BTreeSet::new();
+    items.into_iter().all(|i| seen.insert(i))
+}
+
+#[cfg(test)]
+mod tests;

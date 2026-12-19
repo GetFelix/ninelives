@@ -153,8 +153,13 @@ What this does not cover yet:
 
 - **Native programs.** Only Wasm workloads fail over with exactly-once output
   ([felixd#75](https://github.com/GetFelix/felixd/issues/75)).
-- **Effects.** A workload cannot reach the network, files or clocks
-  ([felixd#71](https://github.com/GetFelix/felixd/issues/71)).
+- **Effects.** In the pinned felixd a workload cannot reach the network,
+  files or clocks ([felixd#71](https://github.com/GetFelix/felixd/issues/71)).
+  felixd main serves one kind, the time. Anything that acts on hardware waits
+  for the actuation contract
+  ([0013](decisions/0013-actuation-contract.md)): a fencing token every
+  target checks, so a frozen lease holder cannot act after the next one took
+  over.
 - **Speed when a core machine is lost.** Felix failover still waits on the
   control plane's lease
   ([felix#1009](https://github.com/GetFelix/felix/issues/1009),

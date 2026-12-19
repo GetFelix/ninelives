@@ -70,7 +70,10 @@
 //! [`FLOOD_RECORDS`] records to the records file alone, never the console,
 //! [`FLOOD_BATCH`] a round and none while the ring is half full, so the
 //! flood waits for the worker instead of dropping records, then one
-//! `done` record to both.
+//! `done` record to both. [`INIT_PANIC`] and [`LOOP_HANG`] name the panic
+//! and watchdog rows ([`Fire`]): once the machine is up, PID 1 syncs the
+//! records so far, records [`FIRE`] and then panics, or stops its loop
+//! for good so the watchdog resets the machine.
 //!
 //! The seventh reads I15's bound back: at boot step 5, before it makes
 //! `$DATA/init/output`, PID 1 counts the bytes and the files the earlier
@@ -80,8 +83,42 @@
 //! summed in one record with no service). The services test holds each to
 //! two files within its bound; after the flood, the fault test also
 //! requires two, so the bound is what rotation kept.
+//!
+//! The eighth shows the durability check can see a skipped sync (init.md,
+//! the durability check is sensitive; I10). The test image's
+//! `probe-writer` writes a known block into its state directory on
+//! `SIGTERM` and exits without `fsync`. At boot step 5, before it makes
+//! that directory and so before the writer starts, PID 1 reads the block
+//! the last shutdown left (step [`WRITER`], `result` `found`, `missing`,
+//! `wrong` with the `bytes` read, or `error` with the errno). The switch
+//! word [`SKIP_SYNC`] makes the shutdown's final step 4 skip its `syncfs`
+//! and `sync`, and the `synced` line that only a good `syncfs` earns, with
+//! one record ([`SKIP_SYNC_STEP`]) when it does. The records file alone
+//! keeps its own `fsync`, so the next boot still reads `forced` with the
+//! count going on. The fault test requires
+//! the next boot to find the block after an ordered shutdown, and not to
+//! find it after one with the sync skipped.
+//!
+//! The ninth checks I18 from a launcher's side: no service starts unless
+//! every step of its launcher's drop succeeded. Right after the bad starts,
+//! PID 1 forks one more throwaway launcher for the first service per step
+//! of its drop and sandbox, and one for the read-back between them
+//! ([`FailAt`]), each told to fail that one step: it returns
+//! [`STEP_FAILED`] without making the call. PID 1 takes each exactly as it
+//! takes any launcher at boot step 9. Each is one record (step
+//! [`LAUNCHER_STEP`], `action` the step's name, `result` `stopped` if the
+//! launcher reported that step with that errno and went no further, `up`
+//! if it reported `up`, `other step` or `other error` with the errno it
+//! reported). A launcher that reports a failure exits without serving a
+//! start, and PID 1 kills it and leaves it to the loop to reap, so
+//! `stopped` is the boot path a real launcher's failure takes. The switch
+//! word [`DROP_FAIL`] checks PID 1's side: its own drop fails at
+//! [`DROP_FAILS`] the same way ([`FailingDrop`]), and the boot must report
+//! that step, start nothing and power off.
 
 use crate::config::Service;
+use crate::launcher;
+use crate::machine::Failure;
 use crate::privilege::State;
 use crate::record::{MachineState, Record};
 
@@ -554,6 +591,20 @@ pub(crate) const SWITCH_SERIAL: &str = "ninelives-fault";
 pub(crate) const SWITCH_READ: usize = 512;
 /// The word that turns on the records flood.
 pub(crate) const RECORDS_FLOOD: &str = "records-flood";
+/// The switch's word for a panic in PID 1 once the machine is up.
+pub(crate) const INIT_PANIC: &str = "init-panic";
+/// The switch's word for a loop that stops once the machine is up.
+pub(crate) const LOOP_HANG: &str = "loop-hang";
+/// The switch's word for a shutdown that skips final step 4's `syncfs`
+/// and `sync`.
+pub(crate) const SKIP_SYNC: &str = "skip-sync";
+/// The switch's word for PID 1's own drop failing at [`DROP_FAILS`].
+pub(crate) const DROP_FAIL: &str = "drop-fail";
+/// The step of PID 1's drop the switch fails: its last, so PID 1 is
+/// already its own uid with only `CAP_KILL` and `CAP_SYS_BOOT` permitted,
+/// and still without `no_new_privs`, so its own filter cannot load either.
+/// The power-off must work from there.
+pub(crate) const DROP_FAILS: crate::privilege::Step = crate::privilege::Step::NoNewPrivs;
 
 /// What the fault switch asks of this boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,6 +613,14 @@ pub(crate) enum Switch {
     Off,
     /// [`RECORDS_FLOOD`]: the loop makes [`FLOOD_RECORDS`] records.
     RecordsFlood,
+    /// [`INIT_PANIC`]: PID 1 panics once the machine is up ([`Fire`]).
+    InitPanic,
+    /// [`LOOP_HANG`]: PID 1's loop stops once the machine is up ([`Fire`]).
+    LoopHang,
+    /// [`SKIP_SYNC`]: the shutdown leaves out its `syncfs` and `sync`.
+    SkipSync,
+    /// [`DROP_FAIL`]: PID 1's drop fails at [`DROP_FAILS`].
+    DropFail,
     /// A switch disk whose word this init does not know: nothing is done,
     /// and the record says so, so a test that meant a fault sees it did not
     /// happen.
@@ -573,8 +632,27 @@ impl Switch {
     pub(crate) fn flood(self) -> u64 {
         match self {
             Switch::RecordsFlood => FLOOD_RECORDS,
-            Switch::Off | Switch::Unknown => 0,
+            _ => 0,
         }
+    }
+
+    /// What PID 1 does to itself once the machine is up, if anything.
+    pub(crate) fn fire(self) -> Option<Fire> {
+        match self {
+            Switch::InitPanic => Some(Fire::Panic),
+            Switch::LoopHang => Some(Fire::Hang),
+            _ => None,
+        }
+    }
+
+    /// Whether the shutdown is to skip final step 4.
+    pub(crate) fn skip_sync(self) -> bool {
+        self == Switch::SkipSync
+    }
+
+    /// The step of PID 1's drop this boot fails, if any.
+    pub(crate) fn fail_drop(self) -> Option<crate::privilege::Step> {
+        (self == Switch::DropFail).then_some(DROP_FAILS)
     }
 }
 
@@ -592,6 +670,14 @@ pub(crate) fn parse_switch(sector: &[u8]) -> Switch {
         .unwrap_or(&[]);
     if word == RECORDS_FLOOD.as_bytes() {
         Switch::RecordsFlood
+    } else if word == INIT_PANIC.as_bytes() {
+        Switch::InitPanic
+    } else if word == LOOP_HANG.as_bytes() {
+        Switch::LoopHang
+    } else if word == SKIP_SYNC.as_bytes() {
+        Switch::SkipSync
+    } else if word == DROP_FAIL.as_bytes() {
+        Switch::DropFail
     } else {
         Switch::Unknown
     }
@@ -641,6 +727,10 @@ pub(crate) fn switch_record(got: Result<Switch, i32>) -> Record {
     let (result, error) = match got {
         Ok(Switch::Off) => ("none", None),
         Ok(Switch::RecordsFlood) => (RECORDS_FLOOD, None),
+        Ok(Switch::InitPanic) => (INIT_PANIC, None),
+        Ok(Switch::LoopHang) => (LOOP_HANG, None),
+        Ok(Switch::SkipSync) => (SKIP_SYNC, None),
+        Ok(Switch::DropFail) => (DROP_FAIL, None),
         Ok(Switch::Unknown) => ("unknown", None),
         Err(errno) => ("error", Some(errno)),
     };
@@ -776,6 +866,163 @@ pub(crate) fn usage_error(errno: i32) -> Record {
         step: Some(USAGE),
         result: Some("error"),
         error: Some(errno),
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+/// The step of the record PID 1 writes just before it panics or hangs.
+pub(crate) const FIRE: &str = "fault hook: fire";
+/// The message of the panic, which the fault test looks for on the console.
+pub(crate) const PANIC_MESSAGE: &str = "fault hook: init panic";
+
+/// What PID 1 does to itself once the machine is up and the records so far
+/// are synced: the panic row and the watchdog row of the test plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fire {
+    /// `panic!`, once the console has had time to send what it holds, so
+    /// the kernel's panic line is not spliced into the records: the hook
+    /// puts the message on the console, PID 1 exits with
+    /// `console::PANIC_EXIT`, the kernel panics on the death of init and
+    /// reboots.
+    Panic,
+    /// The loop stops for good, so nothing pets the watchdog again, and
+    /// the watchdog resets the machine.
+    Hang,
+}
+
+impl Fire {
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            Fire::Panic => "panic",
+            Fire::Hang => "hang",
+        }
+    }
+}
+
+/// The record just before the fire: its action, and whether the records
+/// before it were synced, `ok` or `error` with the errno. It fires either
+/// way: the next boot's count says whether they reached the disk.
+pub(crate) fn fire_record(machine: MachineState, fire: Fire, synced: Result<(), i32>) -> Record {
+    Record {
+        step: Some(FIRE),
+        action: Some(fire.action()),
+        result: Some(if synced.is_ok() { "ok" } else { "error" }),
+        error: synced.err(),
+        ..Record::new(machine)
+    }
+}
+
+/// The step of the record of the writer's block.
+pub(crate) const WRITER: &str = "fault hook: writer block";
+/// `probe-writer`'s state directory, under `$DATA`.
+pub(crate) const WRITER_DIR: &str = "probe-writer";
+/// The step of the record of a skipped sync.
+pub(crate) const SKIP_SYNC_STEP: &str = "fault hook: skip sync";
+
+/// What the last shutdown left of the writer's block: `Ok(None)` with no
+/// file (or no directory), `Ok(Some(bytes))` with what the file holds, up
+/// to one byte past the block, or the errno.
+pub(crate) fn writer_record(got: Result<Option<Vec<u8>>, i32>) -> Record {
+    let (result, bytes, error) = match got {
+        Ok(None) => ("missing", None, None),
+        Ok(Some(b)) if b == crate::probe::writer::block() => ("found", Some(b.len()), None),
+        Ok(Some(b)) => ("wrong", Some(b.len()), None),
+        Err(errno) => ("error", None, Some(errno)),
+    };
+    Record {
+        step: Some(WRITER),
+        result: Some(result),
+        bytes: bytes.and_then(|n| u64::try_from(n).ok()),
+        error,
+        ..Record::new(MachineState::Booting)
+    }
+}
+
+/// The record of a shutdown whose `syncfs` and `sync` the switch skipped.
+pub(crate) fn skip_sync_record(machine: MachineState) -> Record {
+    Record {
+        step: Some(SKIP_SYNC_STEP),
+        result: Some("skipped"),
+        ..Record::new(machine)
+    }
+}
+
+/// PID 1's drop with one step made to fail (I18): the step `at` returns
+/// [`STEP_FAILED`] without its call, and the rest is `ops` as it is.
+pub(crate) struct FailingDrop<'a, O> {
+    pub(crate) ops: &'a mut O,
+    pub(crate) at: Option<crate::privilege::Step>,
+}
+
+impl<O: crate::privilege::PrivilegeOps> crate::privilege::PrivilegeOps for FailingDrop<'_, O> {
+    fn apply(&mut self, step: crate::privilege::Step) -> Result<(), i32> {
+        if self.at == Some(step) {
+            return Err(STEP_FAILED);
+        }
+        self.ops.apply(step)
+    }
+
+    fn read_back(&mut self) -> Result<State, i32> {
+        self.ops.read_back()
+    }
+}
+
+/// The step of the records of the launchers told to fail a step.
+pub(crate) const LAUNCHER_STEP: &str = "fault hook: launcher step";
+/// What a step told to fail returns: Linux's `ECANCELED`, the same number
+/// on x86_64 and aarch64, which no call of a launcher's drop or sandbox
+/// returns by itself, so the record shows the failure was the one asked for.
+pub(crate) const STEP_FAILED: i32 = 125;
+
+/// The one step a throwaway launcher fails (I18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailAt {
+    /// One of [`launcher::DROP`] or [`launcher::SANDBOX`].
+    Step(launcher::Step),
+    /// The read-back between them, which the drop's check needs.
+    ReadBack,
+}
+
+impl FailAt {
+    /// Every step in the order a launcher takes them: its drop, the
+    /// read-back, then its sandbox.
+    pub(crate) fn all() -> Vec<FailAt> {
+        launcher::DROP
+            .iter()
+            .map(|s| FailAt::Step(*s))
+            .chain([FailAt::ReadBack])
+            .chain(launcher::SANDBOX.iter().map(|s| FailAt::Step(*s)))
+            .collect()
+    }
+
+    /// The step's name, as the launcher's failure reports it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            FailAt::Step(step) => step.name(),
+            FailAt::ReadBack => "launcher: read back",
+        }
+    }
+}
+
+/// The record of the throwaway launcher told to fail `at`: `None` is a
+/// launcher that reported `up`, `Some` the failure PID 1 took from it.
+pub(crate) fn failed_step_record(
+    service: &'static str,
+    at: FailAt,
+    failure: Option<Failure>,
+) -> Record {
+    let (result, error) = match failure {
+        None => ("up", None),
+        Some(f) if f.step != at.name() => ("other step", Some(f.errno)),
+        Some(f) if f.errno != STEP_FAILED => ("other error", Some(f.errno)),
+        Some(f) => ("stopped", Some(f.errno)),
+    };
+    Record {
+        service: Some(service),
+        step: Some(LAUNCHER_STEP),
+        action: Some(at.name()),
+        result: Some(result),
+        error,
         ..Record::new(MachineState::Booting)
     }
 }

@@ -191,6 +191,7 @@ fn errno_names_match_the_target() {
         (libc::EOPNOTSUPP, "EOPNOTSUPP"),
         (libc::ETIMEDOUT, "ETIMEDOUT"),
         (libc::EDQUOT, "EDQUOT"),
+        (libc::ECANCELED, "ECANCELED"),
     ] {
         assert_eq!(errno_name(n), Some(name));
     }

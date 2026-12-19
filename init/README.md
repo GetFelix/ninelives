@@ -182,7 +182,8 @@ never hear a stop request, so it reports that and powers off.
 PID 1 never exits (I1): the entry point has type `!`, the loop's only way
 out is `reboot(2)`, a failed `reboot(2)` is recorded and retried, and the
 build sets `panic = "abort"` with a hook that puts the message on the
-console first. The one `exit` is for a binary started as anything but
+console first and then ends PID 1 with `_exit(134)`, since the kernel
+drops init's own `SIGABRT`. The one `exit` is for a binary started as anything but
 PID 1, which refuses to run rather than mount over a host's `/dev`.
 
 ### The ready line

@@ -520,3 +520,25 @@ seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+# Waits for SIGTERM, then writes one known block into its state directory and
+# exits without fsync (#50; init.md, the durability check is sensitive, I10).
+# Only the init's syncfs and sync at final step 4 can keep the block: the next
+# boot's test init reads it back at step 5, before this starts again, and
+# fault_image.py requires it after an ordered shutdown and requires it gone
+# after a shutdown whose sync the fault switch skipped. It removes the old
+# block at its start.
+[[service]]
+name = "probe-writer"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "probe", "writer"]
+uid = 1920
+gid = 1920
+state_dir = "probe-writer"
+quota = "1M"
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/var/lib/ninelives/probe-writer"], execute = ["/usr"], write = ["/var/lib/ninelives/probe-writer"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }

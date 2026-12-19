@@ -227,6 +227,18 @@ name = "probe-flood"
 gid = 1919
 
 [[user]]
+name = "probe-writer"
+uid = 1920
+gid = 1920
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-writer service (the durability check is sensitive, #50)"
+
+[[group]]
+name = "probe-writer"
+gid = 1920
+
+[[user]]
 name = "network"
 uid = 1930
 gid = 1930

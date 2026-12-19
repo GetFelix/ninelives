@@ -35,6 +35,7 @@ mod planted;
 mod process;
 mod secret;
 mod trace;
+pub(crate) mod writer;
 
 /// What the probe was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,6 +192,13 @@ pub(crate) enum Probe {
     /// service writes. Exits 0 when every byte was written, otherwise
     /// [`flood::FLOOD_WRITE`].
     Flood(u64),
+    /// Wait for `SIGTERM`, then write a known block into the state
+    /// directory and exit without `fsync` (init.md, the durability check is
+    /// sensitive; I10; #50): the next boot reads it back only if the init's
+    /// shutdown sync ran. Exits 0 once the block is written, otherwise
+    /// with a bit for each part that failed ([`writer::WRITER_SETUP`] to
+    /// [`writer::WRITER_SIGNAL`]).
+    Writer,
 }
 
 /// `init probe fs`: a file could be made on the root, or the error was not `EROFS`.
@@ -293,7 +301,7 @@ pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe net | init probe planted <file> <NAME,...> <program> [arg ...] | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
-     init probe dump | init probe nosys | init probe trace | init probe fill <1-1024> | init probe flood <1-1024>";
+     init probe dump | init probe nosys | init probe trace | init probe fill <1-1024> | init probe flood <1-1024> | init probe writer";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -308,6 +316,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
             code.parse().ok().map(Probe::Exit)
         }
         [what] if what == "deaf" => Some(Probe::Deaf),
+        [what] if what == "writer" => Some(Probe::Writer),
         [what] if what == "fs" => Some(Probe::Fs),
         [what] if what == "inspect" => Some(Probe::Inspect),
         [what, count] if what == "orphans" => {
@@ -582,6 +591,7 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Trace => trace::run(),
         Probe::Fill(mib) => fill::run(mib),
         Probe::Flood(mib) => flood::run(mib),
+        Probe::Writer => writer::run(),
     }
 }
 

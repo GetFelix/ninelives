@@ -23,8 +23,13 @@ on:
 
 permissions: {}
 
+# A pull request keeps one run, the newest. Anything else (a push to main,
+# the daily run, a run by hand) gets a group of its own commit: GitHub keeps
+# only one waiting run per group and cancels the rest, so with a shared group
+# a burst of merges left every commit but the first and the last cancelled,
+# which shows on main as a red cross with no failed job.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

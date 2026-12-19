@@ -24,6 +24,7 @@ use crate::entry::{
     Entry, Hash, HeldKey, Id, Joined, OperatorChange, Renewed, Source, Start, TokenMade,
 };
 use crate::operators::{self, List};
+use crate::rotation::Rotations;
 use crate::service::Service;
 
 /// A token, as made and as used since.
@@ -206,6 +207,9 @@ pub enum Refusal {
     /// A break-glass authorization that does not read, is not this
     /// cluster's or had closed when it was written.
     BreakGlass,
+    /// An intermediate step out of 0008's order, or a certificate that does
+    /// not read or whose key was used before.
+    Intermediate,
 }
 
 impl fmt::Display for Refusal {
@@ -229,6 +233,7 @@ impl fmt::Display for Refusal {
             Self::OperatorList => "operator list not valid, not this cluster's or not newer",
             Self::Operator => "no such operator to remove, or the sender's own name",
             Self::BreakGlass => "break-glass authorization not valid, not this cluster's or closed",
+            Self::Intermediate => "intermediate step out of order, or its certificate not valid",
         };
         f.write_str(s)
     }
@@ -249,6 +254,7 @@ pub struct State {
     operators: Option<Operators>,
     active_key: Option<Id>,
     break_glass: Vec<Window>,
+    rotations: Rotations,
 }
 
 /// SHA-256 of a SubjectPublicKeyInfo: how the registry names a key.
@@ -331,6 +337,12 @@ impl State {
     #[must_use]
     pub fn break_glass_open(&self, now: u64) -> bool {
         self.break_glass.iter().any(|w| w.contains(now))
+    }
+
+    /// Each CA's intermediates, as the Intermediate entries leave them.
+    #[must_use]
+    pub fn rotations(&self) -> &Rotations {
+        &self.rotations
     }
 
     /// The assertion key an operator last made active, by id. `None` until
@@ -447,6 +459,16 @@ impl State {
                 }
                 self.break_glass.push(a.contents.window);
             }
+            Entry::Intermediate {
+                ca,
+                certificate,
+                stage,
+                time,
+                ..
+            } => self
+                .rotations
+                .apply(*ca, certificate, *stage, *time)
+                .map_err(|_| Refusal::Intermediate)?,
             Entry::Alert { .. } => {}
         }
         Ok(())

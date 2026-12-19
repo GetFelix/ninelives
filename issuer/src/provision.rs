@@ -391,7 +391,7 @@ impl fmt::Debug for Made {
 }
 
 /// A P-256 public key as a SubjectPublicKeyInfo.
-fn spki(
+pub(crate) fn spki(
     pkcs8: &[u8],
     alg: &'static ring::signature::EcdsaSigningAlgorithm,
 ) -> Option<[u8; SPKI_LEN]> {
@@ -635,26 +635,26 @@ impl Answer {
                 _ => ProvisionError::Certificate(tags.0),
             })
         };
-        let cas = crate::cert::Cas {
-            cluster: ca(
+        let cas = crate::cert::Cas::new(
+            ca(
                 &self.cluster,
                 &request.roots.cluster,
                 &made.cluster,
                 (t::CLUSTER_INTERMEDIATE, t::CLUSTER_ROOT),
             )?,
-            internal: ca(
+            ca(
                 &self.internal,
                 &request.roots.internal,
                 &made.internal,
                 (t::INTERNAL_INTERMEDIATE, t::INTERNAL_ROOT),
             )?,
-            raft: ca(
+            ca(
                 &self.raft,
                 &request.roots.raft,
                 &made.raft,
                 (t::RAFT_INTERMEDIATE, t::RAFT_ROOT),
             )?,
-        };
+        );
         let list = List::read(&self.operators).map_err(ProvisionError::Operators)?;
         list.check(&request.start(now.saturating_mul(1000)))
             .map_err(ProvisionError::Operators)?;
@@ -686,7 +686,7 @@ fn check_root(der: &[u8], pin: &Hash, tag: u16) -> Result<(), ProvisionError> {
 }
 
 /// Valid at `now` and for no longer than [`MAX_ISSUER_LIFETIME`].
-fn check_dates(der: &[u8], now: u64, tag: u16) -> Result<(), ProvisionError> {
+pub(crate) fn check_dates(der: &[u8], now: u64, tag: u16) -> Result<(), ProvisionError> {
     let c = join_der::parse(der).map_err(|_| ProvisionError::Certificate(tag))?;
     if !(c.not_before..c.not_after).contains(&now)
         || c.not_after.saturating_sub(c.not_before) > MAX_ISSUER_LIFETIME

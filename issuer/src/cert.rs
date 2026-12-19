@@ -12,6 +12,7 @@ use ninelives_join::der::{self as join_der, Cert, ECDSA_WITH_SHA256};
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::state::Role;
 use ninelives_join::wire::Kind;
+use ninelives_join::wire::admin::Ca as AdminCa;
 use ring::rand::SecureRandom;
 use ring::signature::{
     ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair,
@@ -342,7 +343,9 @@ fn unhex(text: &[u8]) -> Result<Id, DerError> {
     Ok(out)
 }
 
-/// The three CAs' active intermediates.
+/// The three CAs' intermediates: the active one of each, which signs, and
+/// any a rotation keeps beside it (issuer.md, "Replacing an
+/// intermediate").
 #[derive(Debug)]
 pub struct Cas {
     /// The cluster CA.
@@ -351,9 +354,34 @@ pub struct Cas {
     pub internal: CaKey,
     /// The Raft CA.
     pub raft: CaKey,
+    /// Each CA's superseded intermediate, until it is retired: its leaves
+    /// stay current until they expire.
+    superseded: [Option<CaKey>; 3],
+    /// Each CA's prepared intermediate, unused until it is activated.
+    prepared: [Option<CaKey>; 3],
+}
+
+fn slot(ca: AdminCa) -> usize {
+    match ca {
+        AdminCa::Cluster => 0,
+        AdminCa::Internal => 1,
+        AdminCa::Raft => 2,
+    }
 }
 
 impl Cas {
+    /// The three active intermediates, with nothing kept beside them.
+    #[must_use]
+    pub fn new(cluster: CaKey, internal: CaKey, raft: CaKey) -> Self {
+        Self {
+            cluster,
+            internal,
+            raft,
+            superseded: [None, None, None],
+            prepared: [None, None, None],
+        }
+    }
+
     /// The CA that signs `kind`.
     #[must_use]
     pub fn for_kind(&self, kind: Kind) -> &CaKey {
@@ -361,6 +389,86 @@ impl Cas {
             Ca::Cluster => &self.cluster,
             Ca::Internal => &self.internal,
             Ca::Raft => &self.raft,
+        }
+    }
+
+    /// A CA's active intermediate.
+    #[must_use]
+    pub fn get(&self, ca: AdminCa) -> &CaKey {
+        match ca {
+            AdminCa::Cluster => &self.cluster,
+            AdminCa::Internal => &self.internal,
+            AdminCa::Raft => &self.raft,
+        }
+    }
+
+    fn get_mut(&mut self, ca: AdminCa) -> &mut CaKey {
+        match ca {
+            AdminCa::Cluster => &mut self.cluster,
+            AdminCa::Internal => &mut self.internal,
+            AdminCa::Raft => &mut self.raft,
+        }
+    }
+
+    /// A CA's superseded intermediate, until it is retired.
+    #[must_use]
+    pub fn superseded(&self, ca: AdminCa) -> Option<&CaKey> {
+        self.superseded.get(slot(ca)).and_then(Option::as_ref)
+    }
+
+    /// A CA's prepared intermediate, until it is activated.
+    #[must_use]
+    pub fn prepared(&self, ca: AdminCa) -> Option<&CaKey> {
+        self.prepared.get(slot(ca)).and_then(Option::as_ref)
+    }
+
+    /// Whether `cert`, a leaf of `kind`, was signed by its CA's active
+    /// intermediate or by the one that superseded intermediate before it,
+    /// whose leaves stay current until they expire (0008's taint step).
+    #[must_use]
+    pub fn signed(&self, kind: Kind, cert: &[u8]) -> bool {
+        let ca = crate::rotation::wire_ca(ca_for(kind));
+        self.get(ca).signed(cert) || self.superseded(ca).is_some_and(|k| k.signed(cert))
+    }
+
+    /// Keeps `key` as the CA's prepared intermediate.
+    pub(crate) fn prepare(&mut self, ca: AdminCa, key: CaKey) {
+        if let Some(p) = self.prepared.get_mut(slot(ca)) {
+            *p = Some(key);
+        }
+    }
+
+    /// Makes the prepared intermediate the active one, keeping the old one
+    /// as superseded. Nothing prepared changes nothing.
+    pub(crate) fn activate(&mut self, ca: AdminCa) {
+        let Some(next) = self.prepared.get_mut(slot(ca)).and_then(Option::take) else {
+            return;
+        };
+        let old = std::mem::replace(self.get_mut(ca), next);
+        if let Some(s) = self.superseded.get_mut(slot(ca)) {
+            *s = Some(old);
+        }
+    }
+
+    /// Drops the superseded intermediate.
+    pub(crate) fn retire(&mut self, ca: AdminCa) {
+        if let Some(s) = self.superseded.get_mut(slot(ca)) {
+            *s = None;
+        }
+    }
+
+    /// Puts back what the registry says a CA keeps beside its active one.
+    pub(crate) fn restore(
+        &mut self,
+        ca: AdminCa,
+        superseded: Option<CaKey>,
+        prepared: Option<CaKey>,
+    ) {
+        if let Some(s) = self.superseded.get_mut(slot(ca)) {
+            *s = superseded;
+        }
+        if let Some(p) = self.prepared.get_mut(slot(ca)) {
+            *p = prepared;
         }
     }
 }

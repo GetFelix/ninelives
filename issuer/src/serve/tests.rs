@@ -128,6 +128,7 @@ impl Lab {
             registry,
             Assertions::new(names, key, None),
             cas,
+            mem_keys(),
             policy,
             Box::new(clock.clone()),
             Box::new(SystemRandom::new()),
@@ -773,6 +774,7 @@ fn the_issuer_starts_signing_with_the_key_the_registry_made_active() {
             registry,
             assertions,
             World::new().cas,
+            mem_keys(),
             Policy::new(false, 7000, Vec::new()).unwrap(),
             Box::new(TestClock::new()),
             Box::new(SystemRandom::new()),
@@ -789,4 +791,10 @@ fn the_issuer_starts_signing_with_the_key_the_registry_made_active() {
         start_with([9; 16], Assertions::new(names(), key(), None)),
         Err(UnknownKey)
     ));
+}
+
+fn mem_keys() -> Box<dyn crate::rotation::Keys> {
+    Box::new(crate::rotation::DataKeys(
+        crate::install::tests::MemData::default(),
+    ))
 }

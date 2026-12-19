@@ -29,12 +29,14 @@ use ninelives_join::state::Data;
 use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
-use crate::entry::{Entry, OperatorChange, Start};
+use crate::entry::{Entry, OperatorChange};
 use crate::provision::{
     ANSWER_MAGIC, Answer, Block, MAX_REQUEST, Made, ProvisionError, REQUEST_MAGIC, Request, frame,
     unframe,
 };
 use crate::registry::{CommitError, Disk, Registry};
+use crate::rotation::{self, Keys, Provisioned};
+use crate::state::State;
 
 /// The keys' directory, beneath `$DATA`.
 pub const CREDENTIALS: &str = "credentials/issuer";
@@ -476,13 +478,15 @@ impl fmt::Debug for Loaded {
     }
 }
 
-/// Reads the issuer's files for `start`, whose roots each CA's root must
-/// match.
+/// Reads the issuer's files for the registry's `state`: its Start, whose
+/// roots each CA's root must match, and its intermediate rotations, which
+/// say which intermediates the CAs hold, their keys from `keys`.
 ///
 /// # Errors
 ///
 /// A file is missing or does not read: [`InstallError`].
-pub fn load(data: &impl Data, start: &Start) -> Result<Loaded, InstallError> {
+pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, InstallError> {
+    let start = state.start().ok_or(InstallError::Config)?;
     let server_chain = certificates(&data.read(SERVER_PEM, MAX_FILE)?)?;
     if server_chain.len() != 2 {
         return Err(InstallError::Config);
@@ -491,15 +495,24 @@ pub fn load(data: &impl Data, start: &Start) -> Result<Loaded, InstallError> {
     let [ci, cr, ii, ir, ri, rr] = ca.as_slice() else {
         return Err(InstallError::Config);
     };
-    let key = |p| read_key(data, p);
-    let ca_key = |pin, root: &Vec<u8>, inter: &Vec<u8>, path| {
-        crate::cert::CaKey::new(pin, root, inter, &key(path)?).map_err(|_| InstallError::Config)
+    let provisioned = |intermediate: &Vec<u8>, root: &Vec<u8>| Provisioned {
+        intermediate: intermediate.clone(),
+        root: root.clone(),
     };
-    let cas = crate::cert::Cas {
-        cluster: ca_key(&start.roots.cluster, cr, ci, CLUSTER_KEY)?,
-        internal: ca_key(&start.roots.internal, ir, ii, INTERNAL_KEY)?,
-        raft: ca_key(&start.roots.raft, rr, ri, RAFT_KEY)?,
-    };
+    let cas = rotation::load(
+        keys,
+        start,
+        state.rotations(),
+        [
+            provisioned(ci, cr),
+            provisioned(ii, ir),
+            provisioned(ri, rr),
+        ],
+    )
+    .map_err(|e| match e {
+        rotation::LoadError::Io(e) => InstallError::Io(e),
+        _ => InstallError::Config,
+    })?;
     let config = Config::decode(&data.read(CONFIG, MAX_FILE)?)?;
     let assertion_keys = config
         .assertion_keys
@@ -508,7 +521,7 @@ pub fn load(data: &impl Data, start: &Start) -> Result<Loaded, InstallError> {
         .collect::<Result<Vec<_>, InstallError>>()?;
     Ok(Loaded {
         server_chain,
-        server_key: key(SERVER_KEY)?,
+        server_key: read_key(data, SERVER_KEY)?,
         cas,
         client_roots: vec![cr.clone(), ir.clone(), rr.clone()],
         config,
@@ -520,4 +533,4 @@ pub fn load(data: &impl Data, start: &Start) -> Result<Loaded, InstallError> {
 pub const PARTITION: usize = PARTITION_SIZE;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

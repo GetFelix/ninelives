@@ -390,6 +390,10 @@ pub enum MessageError {
     BadCommand(u8),
     /// An AdminAnswer outcome this protocol does not define.
     BadOutcome(u8),
+    /// An Intermediate's CA that is not cluster, internal or Raft.
+    BadCa(u8),
+    /// An Intermediate's step this protocol does not define.
+    BadStep(u8),
     /// A token lifetime outside 1 to 60 minutes.
     BadLifetime(u8),
     /// A source range that is not a prefix of its family.
@@ -431,6 +435,8 @@ impl fmt::Display for MessageError {
             Self::BadFetch(w) => write!(f, "unknown fetch {w}"),
             Self::BadCommand(c) => write!(f, "unknown admin command {c}"),
             Self::BadOutcome(o) => write!(f, "unknown admin outcome {o}"),
+            Self::BadCa(c) => write!(f, "unknown CA {c}"),
+            Self::BadStep(s) => write!(f, "unknown intermediate step {s}"),
             Self::BadLifetime(m) => write!(
                 f,
                 "token lifetime {m} minutes, not 1..={}",

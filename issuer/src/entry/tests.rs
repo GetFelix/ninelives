@@ -74,6 +74,13 @@ fn every_entry() -> Vec<Entry> {
             operator: "ana".into(),
             time: NOW,
         },
+        Entry::Intermediate {
+            ca: Ca::Internal,
+            certificate: vec![0x30; 500],
+            stage: Stage::Active,
+            operator: "ana".into(),
+            time: NOW,
+        },
         Entry::BreakGlass {
             authorization: vec![4; 300],
             operator: "ana".into(),
@@ -175,7 +182,7 @@ fn fields_are_held_to_their_types_rules() {
 
 #[test]
 fn types_this_version_does_not_read_are_refused() {
-    for ty in [0u8, 14, 17, 255] {
+    for ty in [0u8, 17, 255] {
         assert_eq!(
             Entry::decode(&body(&[(1, &[ty])])),
             Err(EntryError::Type),
@@ -410,4 +417,30 @@ fn a_break_glass_authorization_is_1_to_its_wire_limit() {
             Err(EntryError::Field(2))
         );
     }
+}
+
+#[test]
+fn an_intermediate_entry_names_a_ca_a_certificate_and_a_stage() {
+    let t = NOW.to_be_bytes();
+    let read = |ca: &[u8], cert: &[u8], stage: &[u8]| {
+        Entry::decode(&body(&[
+            (1, &[14]),
+            (2, ca),
+            (3, cert),
+            (4, stage),
+            (5, b"ana"),
+            (6, &t),
+        ]))
+    };
+    assert!(read(&[1], &[0x30], &[1]).is_ok());
+    assert!(read(&[3], &[0x30; MAX_INTERMEDIATE], &[3]).is_ok());
+    assert_eq!(read(&[0], &[0x30], &[1]), Err(EntryError::Field(2)));
+    assert_eq!(read(&[4], &[0x30], &[1]), Err(EntryError::Field(2)));
+    assert_eq!(read(&[1], &[], &[1]), Err(EntryError::Field(3)));
+    assert_eq!(
+        read(&[1], &[0x30; MAX_INTERMEDIATE + 1], &[1]),
+        Err(EntryError::Field(3))
+    );
+    assert_eq!(read(&[1], &[0x30], &[0]), Err(EntryError::Field(4)));
+    assert_eq!(read(&[1], &[0x30], &[4]), Err(EntryError::Field(4)));
 }

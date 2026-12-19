@@ -7,12 +7,10 @@
 //! messages: each tag once, in order, every length exact, nothing a command
 //! does not define.
 //!
-//! This slice has the commands that write the registry's existing entries,
-//! the two that keep the operator list, List, Alerts and the assertion keys:
-//! Make token to Store Raft token (1 to 6), List (7), Alerts (8), Export
-//! keys (9), Activate key (10), Break glass (12), Operators (13) and
-//! Remove operator (14). Intermediate comes with the issuer's side of it;
-//! until then its code reads as unknown.
+//! Every command in the table is here: Make token to Store Raft token (1
+//! to 6), List (7), Alerts (8), Export keys (9), Activate key (10),
+//! Intermediate (11), Break glass (12), Operators (13) and Remove operator
+//! (14).
 //!
 //! What the arguments mean, such as whether a node id is free or an
 //! operator list verifies, is the issuer's to check. This module checks
@@ -39,6 +37,10 @@ pub const MAX_OPERATOR_LIST: usize = 16 * 1024;
 /// issuer root's key and the issuer's name, about 300 bytes, so 1 KiB is
 /// room to spare.
 pub const MAX_BREAK_GLASS: usize = 1024;
+/// The longest intermediate certificate an Intermediate's prepare step
+/// carries. A P-256 CA certificate in the profile 0008 fixes is about 500
+/// bytes, so 2 KiB is room to spare.
+pub const MAX_INTERMEDIATE: usize = 2048;
 /// The longest join config a Make token returns: the config's 16-byte
 /// header, its largest body ([`crate::config::MAX_BODY`]) and its 32-byte
 /// digest. The operator tool pads it with zeros to the partition's size.
@@ -62,6 +64,7 @@ const LIST: u8 = 7;
 const ALERTS: u8 = 8;
 const EXPORT_KEYS: u8 = 9;
 const ACTIVATE_KEY: u8 = 10;
+const INTERMEDIATE: u8 = 11;
 const BREAK_GLASS: u8 = 12;
 const OPERATORS: u8 = 13;
 const REMOVE_OPERATOR: u8 = 14;
@@ -210,6 +213,17 @@ pub enum Command {
         /// The key's id, the `kid` before base64url.
         key: [u8; 16],
     },
+    /// Code 11: one step of replacing a CA's intermediate (0008). Tag 3 the
+    /// CA, 1 byte as List has it; tag 4 the step, 1 byte as
+    /// [`IntermediateStep::code`]; tag 5, only with prepare, the new
+    /// intermediate's certificate, 1 to [`MAX_INTERMEDIATE`] bytes, read by
+    /// the issuer.
+    Intermediate {
+        /// The CA.
+        ca: Ca,
+        /// The step.
+        step: IntermediateStep,
+    },
     /// Code 12: open a break-glass window with a root-signed
     /// authorization. Tag 3 the authorization, 1 to [`MAX_BREAK_GLASS`]
     /// bytes, read by the issuer.
@@ -246,6 +260,7 @@ impl Command {
             Command::Alerts { .. } => ALERTS,
             Command::ExportKeys => EXPORT_KEYS,
             Command::ActivateKey { .. } => ACTIVATE_KEY,
+            Command::Intermediate { .. } => INTERMEDIATE,
             Command::BreakGlass { .. } => BREAK_GLASS,
             Command::Operators { .. } => OPERATORS,
             Command::RemoveOperator { .. } => REMOVE_OPERATOR,
@@ -300,6 +315,11 @@ impl fmt::Debug for Command {
             Command::ActivateKey { key } => {
                 f.debug_struct("ActivateKey").field("key", key).finish()
             }
+            Command::Intermediate { ca, step } => f
+                .debug_struct("Intermediate")
+                .field("ca", ca)
+                .field("step", step)
+                .finish(),
             Command::BreakGlass { authorization } => f
                 .debug_struct("BreakGlass")
                 .field("authorization_len", &authorization.len())
@@ -312,6 +332,50 @@ impl fmt::Debug for Command {
                 .debug_struct("RemoveOperator")
                 .field("name", name)
                 .finish(),
+        }
+    }
+}
+
+/// A step of replacing an intermediate, in 0008's order.
+#[derive(Clone, PartialEq, Eq)]
+pub enum IntermediateStep {
+    /// `1`: the issuer's next key for the CA, made once and kept until a
+    /// prepare uses it. The answer is a page of one [`Row::NextKey`].
+    Key,
+    /// `2`: install the root-signed certificate for that key, unused.
+    Prepare {
+        /// The new intermediate's DER.
+        certificate: Vec<u8>,
+    },
+    /// `3`: sign new leaves only under the prepared intermediate.
+    Activate,
+    /// `4`: delete the superseded intermediate's key.
+    Retire,
+}
+
+impl IntermediateStep {
+    /// The step's byte on the wire.
+    #[must_use]
+    pub fn code(&self) -> u8 {
+        match self {
+            IntermediateStep::Key => 1,
+            IntermediateStep::Prepare { .. } => 2,
+            IntermediateStep::Activate => 3,
+            IntermediateStep::Retire => 4,
+        }
+    }
+}
+
+impl fmt::Debug for IntermediateStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IntermediateStep::Key => f.write_str("Key"),
+            IntermediateStep::Prepare { certificate } => f
+                .debug_struct("Prepare")
+                .field("certificate_len", &certificate.len())
+                .finish(),
+            IntermediateStep::Activate => f.write_str("Activate"),
+            IntermediateStep::Retire => f.write_str("Retire"),
         }
     }
 }
@@ -418,6 +482,12 @@ impl Ca {
             Ca::Raft => 3,
         }
     }
+
+    /// The CA [`Ca::code`] names.
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<Ca> {
+        Ca::ALL.into_iter().find(|c| c.code() == code)
+    }
 }
 
 /// One row of a List page. Its fields are records inside the row, from
@@ -483,12 +553,22 @@ pub enum Row {
         /// The issuer signs with it.
         active: bool,
     },
+    /// The next intermediate key for a CA, for an Intermediate's key step:
+    /// the CA and the key's SubjectPublicKeyInfo.
+    NextKey {
+        /// The CA.
+        ca: Ca,
+        /// Its P-256 SubjectPublicKeyInfo.
+        spki: [u8; SPKI_LEN],
+    },
 }
 
 /// A page's row kinds, which are their record tags in tag 4: the three List
-/// tables' codes, 4 for an alert and 5 for a key.
+/// tables' codes, 4 for an alert, 5 for a key and 6 for a next intermediate
+/// key.
 const ROW_ALERT: u16 = 4;
 const ROW_KEY: u16 = 5;
+const ROW_NEXT_KEY: u16 = 6;
 
 impl Row {
     fn kind(&self) -> u16 {
@@ -498,6 +578,7 @@ impl Row {
             Row::Intermediate { .. } => u16::from(Table::Intermediates.code()),
             Row::Alert { .. } => ROW_ALERT,
             Row::Key { .. } => ROW_KEY,
+            Row::NextKey { .. } => ROW_NEXT_KEY,
         }
     }
 
@@ -510,6 +591,7 @@ impl Row {
             Row::Intermediate { ca, .. } => vec![ca.code()],
             Row::Alert { entry, .. } => entry.to_vec(),
             Row::Key { key, .. } => key.to_vec(),
+            Row::NextKey { ca, .. } => vec![ca.code()],
         }
     }
 
@@ -579,6 +661,13 @@ impl Row {
                 records::push(&mut out, 2, spki)?;
                 records::push(&mut out, 3, &[u8::from(*active)])?;
             }
+            Row::NextKey { ca, spki } => {
+                if !spki.starts_with(&SPKI_PREFIX) {
+                    return Err(MessageError::BadKey);
+                }
+                records::push(&mut out, 1, &[ca.code()])?;
+                records::push(&mut out, 2, spki)?;
+            }
         }
         Ok(out)
     }
@@ -633,6 +722,17 @@ impl Row {
                         [1] => true,
                         _ => return Err(MessageError::BadRow),
                     },
+                }
+            }
+            (None, [ca, spki]) if kind == ROW_NEXT_KEY => {
+                let [code] = (*ca).try_into().map_err(bad)?;
+                let spki: [u8; SPKI_LEN] = (*spki).try_into().map_err(bad)?;
+                if !spki.starts_with(&SPKI_PREFIX) {
+                    return Err(MessageError::BadRow);
+                }
+                Row::NextKey {
+                    ca: Ca::from_code(code).ok_or(MessageError::BadRow)?,
+                    spki,
                 }
             }
             (Some(Table::Tokens), [token, r, n, expiry, state]) => {
@@ -754,6 +854,7 @@ fn argument_tags(code: u8) -> Option<&'static [u16]> {
         }
         APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
         ALERTS | ACTIVATE_KEY => &[3],
+        INTERMEDIATE => &[3, 4, 5],
         EXPORT_KEYS => &[],
         _ => return None,
     })
@@ -838,6 +939,17 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             records::push(body, 2, &[ACTIVATE_KEY])?;
             records::push(body, 3, key)?;
         }
+        Command::Intermediate { ca, step } => {
+            records::push(body, 2, &[INTERMEDIATE])?;
+            records::push(body, 3, &[ca.code()])?;
+            records::push(body, 4, &[step.code()])?;
+            if let IntermediateStep::Prepare { certificate } = step {
+                if !(1..=MAX_INTERMEDIATE).contains(&certificate.len()) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(body, 5, certificate)?;
+            }
+        }
         Command::BreakGlass { authorization } => {
             if !(1..=MAX_BREAK_GLASS).contains(&authorization.len()) {
                 return Err(MessageError::Unencodable);
@@ -908,8 +1020,12 @@ fn encode_page(body: &mut Vec<u8>, page: &Page) -> Result<(), MessageError> {
 }
 
 fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
-    let records = records::split(rows, ROW_KEY, &[1, 2, 3, ROW_ALERT, ROW_KEY])
-        .map_err(|_| MessageError::BadRow)?;
+    let records = records::split(
+        rows,
+        ROW_NEXT_KEY,
+        &[1, 2, 3, ROW_ALERT, ROW_KEY, ROW_NEXT_KEY],
+    )
+    .map_err(|_| MessageError::BadRow)?;
     if records.len() > MAX_LIST_ROWS {
         return Err(MessageError::BadRow);
     }
@@ -1027,6 +1143,36 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
         ACTIVATE_KEY => Command::ActivateKey {
             key: exact::<16>(3, get(3)?)?,
         },
+        INTERMEDIATE => {
+            let [ca] = exact::<1>(3, get(3)?)?;
+            let [step] = exact::<1>(4, get(4)?)?;
+            let ca = Ca::from_code(ca).ok_or(MessageError::BadCa(ca))?;
+            let step = match (step, field(5)) {
+                (1, None) => IntermediateStep::Key,
+                (2, Some(certificate)) => {
+                    if !(1..=MAX_INTERMEDIATE).contains(&certificate.len()) {
+                        return Err(MessageError::WrongLength {
+                            tag: 5,
+                            length: certificate.len(),
+                        });
+                    }
+                    IntermediateStep::Prepare {
+                        certificate: certificate.to_vec(),
+                    }
+                }
+                (2, None) => return Err(MessageError::Missing(5)),
+                (3, None) => IntermediateStep::Activate,
+                (4, None) => IntermediateStep::Retire,
+                (1 | 3 | 4, Some(_)) => {
+                    return Err(MessageError::UnexpectedTag {
+                        message: super::TYPE_ADMIN,
+                        tag: 5,
+                    });
+                }
+                (other, _) => return Err(MessageError::BadStep(other)),
+            };
+            Command::Intermediate { ca, step }
+        }
         BREAK_GLASS => {
             let authorization = get(3)?;
             if !(1..=MAX_BREAK_GLASS).contains(&authorization.len()) {

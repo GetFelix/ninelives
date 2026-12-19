@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use ring::rand::SystemRandom;
 
@@ -52,17 +53,23 @@ impl Device for MemDevice {
     }
 }
 
-/// `$DATA` in memory.
-#[derive(Default)]
-struct MemData(RefCell<BTreeMap<String, Vec<u8>>>);
+/// `$DATA` in memory; clones share it.
+#[derive(Clone, Default)]
+pub(crate) struct MemData(pub(crate) Arc<Mutex<BTreeMap<String, Vec<u8>>>>);
+
+impl MemData {
+    fn files(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
+        self.0.lock().unwrap()
+    }
+}
 
 impl Data for MemData {
     fn exists(&self, path: &str) -> io::Result<bool> {
-        Ok(self.0.borrow().contains_key(path))
+        Ok(self.files().contains_key(path))
     }
 
     fn read(&self, path: &str, limit: usize) -> io::Result<Zeroizing<Vec<u8>>> {
-        match self.0.borrow().get(path) {
+        match self.files().get(path) {
             Some(b) if b.len() <= limit => Ok(Zeroizing::new(b.clone())),
             Some(_) => Err(io::Error::from(io::ErrorKind::FileTooLarge)),
             None => Err(io::Error::from(io::ErrorKind::NotFound)),
@@ -70,12 +77,12 @@ impl Data for MemData {
     }
 
     fn write(&self, path: &str, bytes: &[u8], _mode: u32) -> io::Result<()> {
-        self.0.borrow_mut().insert(path.into(), bytes.to_vec());
+        self.files().insert(path.into(), bytes.to_vec());
         Ok(())
     }
 
     fn remove(&self, path: &str) -> io::Result<()> {
-        self.0.borrow_mut().remove(path);
+        self.files().remove(path);
         Ok(())
     }
 
@@ -90,8 +97,7 @@ impl Data for MemData {
     fn list(&self, path: &str) -> io::Result<Vec<String>> {
         let prefix = format!("{path}/");
         Ok(self
-            .0
-            .borrow()
+            .files()
             .keys()
             .filter_map(|k| k.strip_prefix(&prefix))
             .filter(|k| !k.contains('/'))
@@ -153,9 +159,9 @@ fn a_request_then_its_answer_provision_the_issuer() {
         block.text().into_bytes()
     );
     // Seen again, the same keys and block: nothing is made twice.
-    let keys = issuer.data.0.borrow().clone();
+    let keys = issuer.data.files().clone();
     assert_eq!(issuer.block(), block);
-    assert_eq!(*issuer.data.0.borrow(), keys);
+    assert_eq!(*issuer.data.files(), keys);
     // A zeroed partition, before the answer is written, waits the same.
     issuer.device.put(vec![0; PARTITION]);
     assert_eq!(issuer.block(), block);
@@ -173,7 +179,8 @@ fn a_request_then_its_answer_provision_the_issuer() {
         registry.state().operators().unwrap().list.contents.sequence,
         1
     );
-    let loaded = load(&issuer.data, &start).unwrap();
+    let keys = crate::rotation::DataKeys(issuer.data.clone());
+    let loaded = load(&issuer.data, &keys, registry.state()).unwrap();
     assert_eq!(loaded.server_chain.len(), 2);
     assert_eq!(loaded.client_roots.len(), 3);
     assert_eq!(loaded.config.broker_port, c.request.broker_port);
@@ -189,12 +196,12 @@ fn once_provisioned_a_left_answer_is_zeroed_and_nothing_else_happens() {
     let answer = c.answer(&block).write().unwrap();
     issuer.device.put(answer.clone());
     issuer.step().unwrap();
-    let files = issuer.data.0.borrow().clone();
+    let files = issuer.data.files().clone();
     // A power cut before the zeroing left the answer in place.
     issuer.device.put(answer);
     assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
     assert!(issuer.device.zeroed());
-    assert_eq!(*issuer.data.0.borrow(), files);
+    assert_eq!(*issuer.data.files(), files);
 }
 
 #[test]

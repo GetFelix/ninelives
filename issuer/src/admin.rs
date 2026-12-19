@@ -1,14 +1,14 @@
 //! Admin on the issuer's side (issuer.md, "Admin"): an operator's command,
 //! on a connection whose client certificate is on the operator list.
 //!
-//! It serves Make token, List, Alerts, Export keys, Activate key, the
-//! commands that keep the list itself
-//! (Operators, Remove operator), and the ones that act on the registry
-//! alone: Revoke token, Approve, Revoke node, Refuse serial and Store Raft
-//! token. The wire gains the other commands with their issuer side.
+//! It serves every command: Make token, List, Alerts, Export keys, Activate
+//! key, Intermediate ([`crate::rotation`]), Break glass, the commands that
+//! keep the list itself (Operators, Remove operator), and the ones that act
+//! on the registry alone: Revoke token, Approve, Revoke node, Refuse serial
+//! and Store Raft token.
 
 use std::net::SocketAddr;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 use ninelives_join::config::{self, ConfigError, JoinConfig, Roots, TokenSecret};
 use ninelives_join::der;
@@ -27,6 +27,7 @@ use crate::cert::Cas;
 use crate::entry::{self, Entry, Hash, Id, OperatorChange, TokenMade};
 use crate::join::{RETRY, Stop};
 use crate::registry::{CommitError, Disk, Registry};
+use crate::rotation::{self, Keys, Plan};
 use crate::state::{State, Token, key_hash};
 
 /// What happened, for the issuer's log line.
@@ -102,9 +103,10 @@ impl Maker {
 }
 
 /// What the commands use besides the registry: Make token's addresses and
-/// random source, the CAs List shows, and the assertion keys. The caller
-/// holds the registry's lock, and the keys' lock is taken after it, as an
-/// Assert takes them.
+/// random source, the CAs List shows and Intermediate changes, the
+/// intermediates' keys, and the assertion keys. The caller holds the
+/// registry's lock, and the CAs' and assertion keys' locks are taken after
+/// it, as every other request takes them.
 #[derive(Clone, Copy)]
 pub struct Tools<'a> {
     /// Make token's addresses.
@@ -112,7 +114,9 @@ pub struct Tools<'a> {
     /// The issuer's random source.
     pub rng: &'a dyn SecureRandom,
     /// The issuing CAs.
-    pub cas: &'a Cas,
+    pub cas: &'a RwLock<Cas>,
+    /// The intermediates' keys.
+    pub keys: &'a dyn Keys,
     /// The assertion keys.
     pub assertions: &'a Mutex<Assertions>,
 }
@@ -319,8 +323,12 @@ fn run<D: Disk>(
                 None => Answer::bare(Outcome::NotFound),
             }));
         }
+        Command::Intermediate { ca, step } => {
+            return intermediate(registry, cx, *ca, step);
+        }
         Command::List { table, after } => {
-            let page = list(state, cx.tools.cas, *table, after.as_deref());
+            let cas = cx.tools.cas.read().map_err(|_| Stop::Registry)?;
+            let page = list(state, &cas, *table, after.as_deref());
             return Ok(Some(match page {
                 Some(page) => Answer {
                     outcome: Outcome::Done,
@@ -409,6 +417,46 @@ fn make_token<D: Disk>(
         },
         _ => Answer::bare(outcome),
     }))
+}
+
+/// Intermediate: one of 0008's steps, planned against the registry's
+/// rotation for the CA, written, and only then applied to the CAs.
+fn intermediate<D: Disk>(
+    registry: &mut Registry<D>,
+    cx: &Context<'_>,
+    ca: Ca,
+    step: &wire_admin::IntermediateStep,
+) -> Result<Option<Answer>, Stop> {
+    let state = registry.state();
+    let Some(start) = state.start().cloned() else {
+        return Ok(Some(Answer::bare(Outcome::Refused)));
+    };
+    let rotation = state.rotations().get(ca).clone();
+    let mut cas = cx.tools.cas.write().map_err(|_| Stop::Registry)?;
+    let plan = rotation::plan(
+        ca,
+        step,
+        cx.operator,
+        &rotation::Tools {
+            start: &start,
+            rotation: &rotation,
+            cas: &cas,
+            keys: cx.tools.keys,
+            rng: cx.tools.rng,
+            now: cx.now,
+        },
+    );
+    match plan {
+        Plan::Answer(answer) => Ok(Some(answer)),
+        Plan::Retry => Ok(None),
+        Plan::Write(entry, pending) => {
+            let outcome = commit(registry, &entry)?;
+            if outcome == Some(Outcome::Done) {
+                rotation::finish(ca, pending, &mut cas, cx.tools.keys);
+            }
+            Ok(outcome.map(Answer::bare))
+        }
+    }
 }
 
 /// The operator `client` names, and whether the list has run out.

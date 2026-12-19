@@ -69,7 +69,7 @@ cannot start an issuer on a core machine.
 
 | Path | Mode | Holds |
 |---|---|---|
-| `$DATA/credentials/issuer/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the intermediates' keys), `assert-<kid>.key` (one or two assertion keys) |
+| `$DATA/credentials/issuer/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys) |
 | `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
@@ -266,8 +266,8 @@ Decided, for renewal:
   Admin gets `bad_request` until it is.
 - The client certificate must be one this issuer signed: its serial and
   key are the ones the registry recorded, and it verifies under the CA's
-  active intermediate. Intermediates kept after a rotation join this check
-  when rotation lands.
+  active intermediate, or under the intermediate an activation superseded
+  until it is retired.
 - The client's own entry must renew the very certificate it presented,
   the same serial and current key. A service cannot renew with another
   service's certificate, or with an older one of its own.
@@ -495,7 +495,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
 | Export keys | 9 | None | Both assertion public keys, with their ids, and which is active |
 | Activate key | 10 | Key id | done, also if it is active already; refused if the key is not in `config` |
-| Intermediate | 11 | The CA; a step: prepare (with the certificate), activate or retire | done; refused if out of 0008's order |
+| Intermediate | 11 | The CA; a step: key, prepare (with the certificate), activate or retire | key: the CA's next key; done; refused if out of 0008's order |
 | Break glass | 12 | The root-signed authorization | done; refused if it does not verify or has expired |
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
 | Remove operator | 14 | An operator's name | done; not found if the name is not on the list or was removed already; refused for the sending operator's own name |
@@ -553,9 +553,49 @@ Decided, for the Admin wire:
   written first and the issuer switches keys only once it is on disk, so
   a disk that fails answers `retry` and leaves the key as it was.
 - KeyActive is entry type 13: the key's id, the operator and the time.
-- The wire gains the other commands' codes with their issuer side. Until
-  then they read as unknown, which closes the connection with
-  `bad_request`.
+
+**Replacing an intermediate** runs 0008's prepare, activate, taint and
+revoke as the Intermediate command's steps, one CA at a time. Decided, for
+Intermediate:
+
+- The intermediate's key is made on the issuer, as at provisioning, so the
+  ceremony needs its public key first. That is a fourth step, `key`, before
+  prepare: it makes the CA's next key once, keeps it, and answers a page of
+  one row of kind 6, the CA and the key's SubjectPublicKeyInfo. Asking again
+  shows the same key until a prepare uses it. Writing a key changes nothing
+  the cluster relies on, so the step writes no entry.
+- On the wire: tag 3 the CA (`1` cluster, `2` internal, `3` Raft, as List);
+  tag 4 the step (`1` key, `2` prepare, `3` activate, `4` retire); tag 5, only
+  with prepare, the certificate, 1 to 2 KiB.
+- Prepare takes the certificate only for the next key, under the root Start
+  pins for that CA, a CA with a key id, valid now and for no longer than 400
+  days: the same checks provisioning makes. It is kept unused.
+- Activate makes the prepared intermediate the one that signs. The one it
+  supersedes is kept: its leaves stay current until they expire, and
+  Renew accepts them, so every machine moves to the new intermediate at its
+  next renewal (0008's taint step).
+- Retire deletes the superseded intermediate's key. It is refused until 24
+  hours and 5 minutes after the activation, past the end of any leaf the
+  old one signed, so no current leaf is left under it. That makes
+  0008's taint step a rule the issuer keeps, not a wait the operator has to
+  remember.
+- The steps run in order and one rotation at a time per CA: prepare is
+  refused while one is prepared or a superseded one is not retired,
+  activate without a prepared one, retire without a superseded one. A
+  key is never used twice: the registry keeps the hash of every prepared
+  key and refuses one seen before.
+- Intermediate is entry type 14: the CA, the certificate, its stage
+  (`1` prepared, `2` active, `3` retired), the operator and the time. A
+  retire names the superseded certificate, the provisioned one from
+  `ca.pem` included. The issuer changes its CAs only once the entry is on
+  disk.
+- Keys after provisioning are `<ca>-<hash>.key` in `credentials/issuer/`,
+  the hash the first 8 bytes of the SHA-256 of the public key in hex. At
+  start the issuer loads the CAs the registry describes and deletes the key
+  of any intermediate that was retired, so a retire whose delete did not
+  happen is finished then.
+- List still shows each CA's active intermediate. Each Intermediate entry
+  records the steps, with who sent them, for an audit.
 
 **Break glass** opens 0008's window for renewing certificates that
 expired while every issuer was down. Decided, for break-glass:
@@ -932,6 +972,7 @@ admin commands.
 | Search the registry, output and data partition for a planted token secret and every private key | qemu | I12, S8 |
 | Fuzz every message the issuer parses (the shared frame and record parser, Renew, Admin, the operator list) | CI and scheduled fuzzing | Hostile input |
 | Provisioning: a request and answer through the config partition give a serving issuer; an answer with a certificate for a key the issuer did not make is refused | unit and qemu | Provisioning |
+| Replacing an intermediate: the steps out of order, a certificate for another key or root, a reused key, a retire before the taint ends; a leaf under the superseded intermediate renews under the new one; a restart loads what the registry says | unit | 0008's rotation |
 | The issuer's process holds no capability, makes no outbound connection, and cannot open a file outside its directories | qemu (test image) | Security |
 
 ## Open questions

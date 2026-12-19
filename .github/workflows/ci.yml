@@ -1343,12 +1343,13 @@ jobs:
 
   # One open issue tracks felixd main breaking the NineLives tests: a failed
   # run opens it, or comments on it when it is already open; a passing run
-  # comments on an open one, which a person then closes.
+  # comments on an open one, which a person then closes. Only runs of main
+  # report, so a manual run on a branch files nothing.
   felixd-main-report:
     permissions:
       issues: write
     needs: [felixd-main, image-test-felixd-main, smoke-felixd-main]
-    if: always() && needs.felixd-main.result != 'skipped'
+    if: always() && needs.felixd-main.result != 'skipped' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - env:

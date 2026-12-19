@@ -224,7 +224,7 @@ build for profiles that carry it:
 | `components.toml` | Its own binaries, by hash and signature | S4, 0004 |
 | `packages.toml` | Debian packages (QEMU, OVMF, `thin-provisioning-tools`) from the pinned snapshot | S4, 0006 |
 | `executables.toml` | Every executable those bring | S1 |
-| `users.toml` | One user per service, and per-VM users for QEMU | S6, S24 |
+| `users.toml` | One user per service, and a reserved uid range for QEMU's child pool ([0017](decisions/0017-jailed-child-pools.md)) | S6, S24 |
 | `init.toml` | Its services, their profiles, start order and the plugin they belong to | S6 |
 | Kernel fragment | Options from its `[host].kernel`, built in (no modules) | S2, 0007 |
 | Ports and outbound | Rows for S7 and S18 | S7, S18 |
@@ -702,5 +702,7 @@ New work this design needs, in order:
 - Whether `nl-sandbox` and `nl-egress` run on every worker that names a
   sandboxed plugin, or only on machines with an `egress` label, so the
   wider S18 row stays on a few machines.
-- How the init starts QEMU under a per-VM uid: a launcher allowed a reserved
-  uid range, or a fixed pool of VM users declared in `users.toml`.
+- How the init starts QEMU under a per-VM uid. Proposed in
+  [0017](decisions/0017-jailed-child-pools.md): a child pool, a uid range
+  reserved in `users.toml` with one slot launcher per uid forked before the
+  drop.

@@ -23,6 +23,7 @@ the system does. These files say why it is built the way it is.
 | [0014](0014-mission-control-manages-machines.md) | Mission control manages machines through recorded requests, never its own authority | Proposed | Until the operator tooling design |
 | [0015](0015-plugins.md) | Everything beyond running workloads is a plugin: any kinds, interfaces and screens; host parts by image profile, control and sandboxed parts through admission | Proposed | Until per-profile images cost more to build than run-time extensions |
 | [0016](0016-mission-control-for-teams.md) | Mission control for teams uses Felix's roles, tenants, OIDC sign-in and audit log, and runs no server of its own | Proposed | When the browser credential decision chooses a gateway, or Felix gains per-tenant audit or step-up sign-in |
+| [0017](0017-jailed-child-pools.md) | A service starts jailed children from a pool of uids its launcher holds: slot launchers forked before the drop, limits delegated inside a root-fixed ceiling, no new groups or capabilities after boot | Proposed | Until pool code passes 2.5k lines, needs a capability after the drop, or M4 moves children's lifecycle onto the log |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

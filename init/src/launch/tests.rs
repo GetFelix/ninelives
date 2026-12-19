@@ -46,6 +46,7 @@ fn the_scope_round_trips_for_the_phase_0_service_only() {
         Scope::Role(Role::Core),
         Scope::Role(Role::Storage),
         Scope::Role(Role::Worker),
+        Scope::Role(Role::Issuer),
     ] {
         let bytes = encode_start_with(3, &[], Some(scope)).unwrap();
         let command = decode_command(&bytes).unwrap();
@@ -61,7 +62,7 @@ fn the_scope_round_trips_for_the_phase_0_service_only() {
 #[test]
 fn a_scope_byte_that_names_no_scope_is_refused() {
     let mut bytes = encode_start(3, &[]).unwrap();
-    for code in [5u8, 9, 0xff] {
+    for code in [6u8, 9, 0xff] {
         if let Some(last) = bytes.last_mut() {
             *last = code;
         }

@@ -128,6 +128,7 @@ fn parse_scope(s: &OsString) -> Option<Scope> {
         "core" => Scope::Role(Role::Core),
         "storage" => Scope::Role(Role::Storage),
         "worker" => Scope::Role(Role::Worker),
+        "issuer" => Scope::Role(Role::Issuer),
         _ => return None,
     })
 }

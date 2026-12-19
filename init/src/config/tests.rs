@@ -1648,3 +1648,121 @@ fn the_config_partition_file_is_in_the_services_state_dir() {
     );
     assert!(load(deeper.as_bytes()).is_ok());
 }
+
+// ------------------------------------------------------- a fixed role
+
+/// The issuer's long-running service, beside `PROVISION`.
+pub(crate) const SERVE: &str = r#"[[service]]
+name = "issuer-serve"
+roles = ["core", "storage", "worker"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-issuer", "serve", "--data", "/var/lib/ninelives"]
+uid = 1011
+gid = 1011
+listen = ["tcp/7443"]
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.write = ["/var/lib/ninelives/issuer"]
+stop_timeout_s = 10
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }
+"#;
+
+const JOINED_ROLES: &str = r#"roles = ["core", "storage", "worker"]"#;
+
+/// An issuer machine: `machine.role = "issuer"`, its firewall and time,
+/// provisioning and the issuer, each on the issuer role alone, no join.
+pub(crate) fn fixed_issuer() -> String {
+    issuer(&format!("{PROVISION}\n{SERVE}"))
+        .replace(JOINED_ROLES, r#"roles = ["issuer"]"#)
+        .replacen(
+            "shutdown_budget_s = 0\n",
+            "shutdown_budget_s = 0\nrole = \"issuer\"\n",
+            1,
+        )
+}
+
+#[test]
+fn an_issuer_machine_fixes_its_role_and_needs_no_join() {
+    let c = load(fixed_issuer().as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(c.machine.role, Some(Role::Issuer));
+    assert!(c.services.iter().all(|s| s.roles == [Role::Issuer]));
+    assert!(c.services.iter().all(|s| !s.first_boot));
+    // Its provisioning still gets the partition until the registry exists.
+    assert_eq!(c.config_partition_gate(), Some("issuer/registry"));
+    // A machine the join gives its role has none fixed.
+    assert_eq!(load(VALID.as_bytes()).unwrap().machine.role, None);
+}
+
+#[test]
+fn only_the_issuer_role_can_be_fixed() {
+    for role in ["core", "storage", "worker", "core-dev", "Issuer", ""] {
+        refused(
+            &fixed_issuer().replace("role = \"issuer\"", &format!("role = \"{role}\"")),
+            &format!("`{role}` cannot be fixed: only `issuer`"),
+        );
+    }
+    refused(
+        &fixed_issuer().replace("role = \"issuer\"", "role = 1"),
+        "machine.role: must be a string",
+    );
+}
+
+#[test]
+fn every_service_of_a_fixed_role_machine_runs_on_that_role_alone() {
+    let want = "`machine.role` is `issuer`, so every service runs on exactly that role";
+    let both = fixed_issuer().replacen(r#"roles = ["issuer"]"#, r#"roles = ["core", "issuer"]"#, 1);
+    refused(&both, want);
+    let joined = fixed_issuer().replacen(r#"roles = ["issuer"]"#, JOINED_ROLES, 1);
+    refused(&joined, want);
+}
+
+#[test]
+fn a_fixed_role_machine_has_nothing_that_waits_on_a_join() {
+    let fixed = fixed_issuer();
+    // The join itself, on the issuer role.
+    let at = VALID.find("[[service]]\nname = \"join\"").unwrap();
+    let join = &VALID[at..];
+    let join = &join[..join.find("\n[[service]]").unwrap()];
+    refused(
+        &format!(
+            "{fixed}\n{}",
+            join.replace(JOINED_ROLES, r#"roles = ["issuer"]"#)
+        ),
+        "`first_boot` is refused: a fixed-role machine has no join",
+    );
+    // Values from the join.
+    let with = |extra: &str| {
+        fixed.replacen(
+            "listen = [\"tcp/7443\"]",
+            &format!("listen = [\"tcp/7443\"]\n{extra}"),
+            1,
+        )
+    };
+    refused(
+        &with("join_env = [\"FELIX_BROKERS\"]"),
+        "`join_env` is refused: a fixed-role machine has no join to write it",
+    );
+    // A certificate the join writes.
+    refused(
+        &with("renews = \"issuer-provision\""),
+        "`renews` is refused: a fixed-role machine has no join to write the certificate",
+    );
+}
+
+#[test]
+fn the_issuer_role_needs_the_machine_to_fix_it() {
+    let text = fixed_issuer().replace("role = \"issuer\"\n", "");
+    refused(
+        &text,
+        "`issuer` is never given by the join; it needs `machine.role = \"issuer\"`",
+    );
+    // Beside the join's roles too.
+    refused(
+        &VALID.replacen(
+            JOINED_ROLES,
+            r#"roles = ["core", "storage", "worker", "issuer"]"#,
+            1,
+        ),
+        "`issuer` is never given by the join",
+    );
+}

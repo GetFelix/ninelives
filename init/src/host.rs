@@ -833,6 +833,10 @@ impl Worker {
                         Job::Role => {
                             let role = match data.as_deref().map(data::linux::read_role) {
                                 Some(RoleFile::Read(role)) => role,
+                                // The file reader never answers a fixed
+                                // role, and a fixed-role machine has no
+                                // join to ask for one.
+                                Some(RoleFile::Fixed(role)) => Ok(role),
                                 Some(RoleFile::Absent) => Err("join wrote no role"),
                                 None => Err("no data partition"),
                             };

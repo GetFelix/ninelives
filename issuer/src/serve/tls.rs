@@ -18,8 +18,8 @@ use rustls::client::danger::HandshakeSignatureValid;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::{NoServerSessionStorage, WebPkiClientVerifier};
 use rustls::{
-    DigitallySignedStruct, DistinguishedName, RootCertStore, ServerConfig, ServerConnection,
-    SignatureScheme,
+    CertificateError, DigitallySignedStruct, DistinguishedName, RootCertStore, ServerConfig,
+    ServerConnection, SignatureScheme,
 };
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 
@@ -43,9 +43,10 @@ impl std::error::Error for ConfigError {}
 /// and no early data. It presents `chain` (`server.pem`: its leaf, then
 /// the issuer root) with `key`. A client certificate is optional; one that
 /// is sent must chain to one of `client_roots` (the cluster, internal and
-/// Raft roots) and be valid now, or be a lone self-signed P-256
-/// certificate, as an operator's is. The issuer checks
-/// either against the registry before acting on it.
+/// Raft roots) and be valid now or have been valid at its own end, or be a
+/// lone self-signed P-256 certificate, as an operator's is. The issuer
+/// checks either against the registry before acting on it, and takes an
+/// expired one only for a break-glass renewal.
 ///
 /// # Errors
 ///
@@ -91,6 +92,13 @@ pub fn server_config(
 /// its source. The certificate's dates are not checked: an operator makes
 /// their own, and the list's expiry and removals are what bound them.
 /// TLS still has the client prove it holds the key.
+///
+/// A cluster certificate that has expired is checked again as of its last
+/// valid second, so it still has to chain to a root through an
+/// intermediate valid then. The handshake cannot see whether a
+/// break-glass window is open, so the request does: every request but a
+/// renewal under break-glass refuses a certificate past its `notAfter`
+/// (0008).
 #[derive(Debug)]
 struct OperatorAware(Arc<dyn ClientCertVerifier>);
 
@@ -115,6 +123,11 @@ impl ClientCertVerifier for OperatorAware {
     ) -> Result<ClientCertVerified, rustls::Error> {
         match self.0.verify_client_cert(end_entity, intermediates, now) {
             Ok(verified) => Ok(verified),
+            Err(rustls::Error::InvalidCertificate(
+                CertificateError::Expired | CertificateError::ExpiredContext { .. },
+            )) if expired_but_chains(&*self.0, end_entity, intermediates) => {
+                Ok(ClientCertVerified::assertion())
+            }
             Err(_) if intermediates.is_empty() && self_signed_p256(end_entity) => {
                 Ok(ClientCertVerified::assertion())
             }
@@ -143,6 +156,28 @@ impl ClientCertVerifier for OperatorAware {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.supported_verify_schemes()
     }
+}
+
+/// Whether an expired certificate verifies as of its own last valid
+/// second: everything else about it holds, and only time ran out.
+fn expired_but_chains(
+    inner: &dyn ClientCertVerifier,
+    end_entity: &CertificateDer<'_>,
+    intermediates: &[CertificateDer<'_>],
+) -> bool {
+    let Ok(cert) = join_der::parse(end_entity) else {
+        return false;
+    };
+    let Some(last) = cert.not_after.checked_sub(1) else {
+        return false;
+    };
+    inner
+        .verify_client_cert(
+            end_entity,
+            intermediates,
+            UnixTime::since_unix_epoch(Duration::from_secs(last)),
+        )
+        .is_ok()
 }
 
 /// Whether `der` reads as a certificate whose issuer is its subject and

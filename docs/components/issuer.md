@@ -557,6 +557,40 @@ Decided, for the Admin wire:
   then they read as unknown, which closes the connection with
   `bad_request`.
 
+**Break glass** opens 0008's window for renewing certificates that
+expired while every issuer was down. Decided, for break-glass:
+
+- An authorization is records, as an operator list is: tag 1 the version,
+  `1`; tag 2 the issuer root's SubjectPublicKeyInfo; tag 3 the issuer's DNS
+  name; tag 4 when the window opens and tag 5 when it closes, both
+  milliseconds in 8 bytes; and last, tag 6, the root's 64-byte P-256
+  signature over `ninelives break-glass v1\0` and every byte before it. The
+  distinct domain keeps a signed operator list from reading as one, and the
+  other way round. On the wire it is 1 to 1 KiB; a real one is under 300
+  bytes.
+- A window closes after it opens and lasts at most 72 hours: time to bring
+  an issuer back and let every machine renew once, and short enough that a
+  window nobody closes closes itself. It needs no sequence number: an old
+  authorization replayed is refused once its window has closed, and one
+  still open does nothing a second time.
+- The issuer reads one only if tag 2 hashes to Start's issuer root and tag 3
+  is Start's issuer name. One that does not verify, is another cluster's,
+  or has closed by the time it arrives is `refused`. One accepted is
+  BreakGlass, entry type 15: the authorization as sent, the operator and the
+  time. Windows add up: renewal past expiry is open while any accepted
+  window holds the time.
+- While a window is open, Renew takes a presented certificate past its
+  `notAfter` if everything else about it is current: it chains, its serial
+  and incarnation are the node's current ones, the node is not revoked and
+  the serial is not refused. A superseded serial past its expiry is still
+  refused, so re-delivery gains nothing. The new certificates are ordinary
+  ones. Each such renewal writes a `break-glass` alert naming the node.
+- Assert and Fetch never take an expired certificate, window or not.
+- TLS checks a cluster certificate that has expired again as of its last
+  valid second, so it must still chain through an intermediate that was
+  valid then. The handshake cannot see the window; the request refuses it
+  outside one.
+
 **Make token** applies 0008's rules. The node id must be free: never active
 and never revoked (join check 5). The default lifetime is 15 minutes, or 60
 for a core role. `core-dev` is refused unless the issuer runs in development

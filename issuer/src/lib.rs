@@ -30,6 +30,7 @@ pub mod operators;
 pub mod provision;
 pub mod registry;
 pub mod renew;
+pub mod rotation;
 pub mod serve;
 pub mod service;
 pub mod state;

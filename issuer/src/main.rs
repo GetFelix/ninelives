@@ -42,6 +42,7 @@ mod linux {
     use ninelives_issuer::install::{self, InstallError, REGISTRY, Step};
     use ninelives_issuer::join::Policy;
     use ninelives_issuer::registry::{FileDisk, Registry};
+    use ninelives_issuer::rotation::DataKeys;
     use ninelives_issuer::serve::tls::{self, Log};
     use ninelives_issuer::serve::{Clock, Shared, SystemClock};
     use ninelives_join::data::DataDir;
@@ -191,8 +192,13 @@ mod linux {
             .start()
             .cloned()
             .ok_or_else(|| fail("registry", PERMANENT, "no Start entry"))?;
-        let loaded =
-            install::load(&data, &start).map_err(|e| fail("issuer files", PERMANENT, e))?;
+        // The intermediates' keys stay with the CAs, which an operator's
+        // Intermediate changes while the issuer serves.
+        let store = DataKeys(data);
+        let loaded = install::load(&store.0, &store, registry.state()).map_err(|e| match e {
+            InstallError::Io(_) => fail("issuer files", TEMPORARY, e),
+            _ => fail("issuer files", PERMANENT, e),
+        })?;
         let rng = SystemRandom::new();
         let mut keys = loaded
             .assertion_keys
@@ -229,6 +235,7 @@ mod linux {
             registry,
             assertions,
             loaded.cas,
+            Box::new(store),
             policy,
             Box::new(SystemClock),
             Box::new(SystemRandom::new()),

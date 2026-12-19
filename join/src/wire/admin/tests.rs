@@ -59,6 +59,24 @@ fn commands() -> Vec<Command> {
         Command::Alerts {
             after: Some([0x5a; 32]),
         },
+        Command::Intermediate {
+            ca: Ca::Cluster,
+            step: IntermediateStep::Key,
+        },
+        Command::Intermediate {
+            ca: Ca::Internal,
+            step: IntermediateStep::Prepare {
+                certificate: vec![0x30; MAX_INTERMEDIATE],
+            },
+        },
+        Command::Intermediate {
+            ca: Ca::Raft,
+            step: IntermediateStep::Activate,
+        },
+        Command::Intermediate {
+            ca: Ca::Raft,
+            step: IntermediateStep::Retire,
+        },
         Command::BreakGlass {
             authorization: vec![0x67; MAX_BREAK_GLASS],
         },
@@ -105,6 +123,10 @@ fn answers() -> Vec<Answer> {
             next: Some(vec![3]),
         }),
         page(Page {
+            rows: vec![next_key_row(Ca::Internal)],
+            next: None,
+        }),
+        page(Page {
             rows: vec![
                 alert_row(1, b"node-1"),
                 alert_row(2, &[0; MAX_ALERT_SUBJECT]),
@@ -122,6 +144,12 @@ fn key_row(n: u8, active: bool) -> Row {
         spki,
         active,
     }
+}
+
+fn next_key_row(ca: Ca) -> Row {
+    let mut spki = [ca.code(); SPKI_LEN];
+    spki[..SPKI_PREFIX.len()].copy_from_slice(&SPKI_PREFIX);
+    Row::NextKey { ca, spki }
 }
 
 fn alert_row(n: u8, subject: &[u8]) -> Row {
@@ -299,7 +327,7 @@ fn a_token_config_is_not_printed() {
 
 #[test]
 fn an_unknown_command_or_outcome_is_refused() {
-    for code in [0u8, 11, 15, 255] {
+    for code in [0u8, 15, 255] {
         let body = records(&[(1, &[14]), (2, &[code]), (3, &[0; 16])]);
         assert!(
             matches!(err(&body), MessageError::BadCommand(c) if c == code),
@@ -812,4 +840,124 @@ fn a_key_row_holds_a_p256_key() {
     assert_eq!(read(&spki, &[1]).unwrap_err(), MessageError::BadRow);
     assert_eq!(read(&good[..90], &[1]).unwrap_err(), MessageError::BadRow);
     assert_eq!(read(&good, &[2]).unwrap_err(), MessageError::BadRow);
+}
+
+#[test]
+fn intermediate_matches_the_hand_written_layout() {
+    let activate = Message::Admin(Command::Intermediate {
+        ca: Ca::Internal,
+        step: IntermediateStep::Activate,
+    })
+    .encode()
+    .unwrap();
+    let expected: &[u8] = &[
+        0, 0, 0, 20, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 11, // command: Intermediate
+        0, 3, 0, 1, 2, // the CA: internal
+        0, 4, 0, 1, 3, // the step: activate
+    ];
+    assert_eq!(activate.as_slice(), expected);
+    let prepare = body(&Message::Admin(Command::Intermediate {
+        ca: Ca::Cluster,
+        step: IntermediateStep::Prepare {
+            certificate: vec![0x30, 0x82],
+        },
+    }));
+    assert_eq!(
+        prepare,
+        records(&[
+            (1, &[14]),
+            (2, &[11]),
+            (3, &[1]),
+            (4, &[2]),
+            (5, &[0x30, 0x82])
+        ])
+    );
+}
+
+#[test]
+fn an_intermediate_step_takes_a_certificate_only_to_prepare() {
+    let cmd = |ca: u8, step: u8, cert: Option<&[u8]>| {
+        let mut list: Vec<(u16, &[u8])> = vec![(1, &[14]), (2, &[11])];
+        let (ca, step) = ([ca], [step]);
+        list.push((3, &ca));
+        list.push((4, &step));
+        if let Some(cert) = cert {
+            list.push((5, cert));
+        }
+        Message::decode(&records(&list))
+    };
+    assert!(cmd(1, 1, None).is_ok());
+    assert!(cmd(3, 2, Some(&[1; MAX_INTERMEDIATE])).is_ok());
+    assert_eq!(cmd(1, 2, None).unwrap_err(), MessageError::Missing(5));
+    for step in [1, 3, 4] {
+        assert_eq!(
+            cmd(1, step, Some(&[1])).unwrap_err(),
+            MessageError::UnexpectedTag {
+                message: 14,
+                tag: 5
+            }
+        );
+    }
+    assert_eq!(cmd(0, 1, None).unwrap_err(), MessageError::BadCa(0));
+    assert_eq!(cmd(4, 1, None).unwrap_err(), MessageError::BadCa(4));
+    assert_eq!(cmd(1, 0, None).unwrap_err(), MessageError::BadStep(0));
+    assert_eq!(cmd(1, 5, None).unwrap_err(), MessageError::BadStep(5));
+    assert!(matches!(
+        cmd(1, 2, Some(&[1; MAX_INTERMEDIATE + 1])).unwrap_err(),
+        MessageError::WrongLength { tag: 5, .. }
+    ));
+    for certificate in [Vec::new(), vec![1; MAX_INTERMEDIATE + 1]] {
+        assert!(matches!(
+            Message::Admin(Command::Intermediate {
+                ca: Ca::Raft,
+                step: IntermediateStep::Prepare { certificate },
+            })
+            .encode(),
+            Err(MessageError::Unencodable)
+        ));
+    }
+    // A certificate is printed by its length.
+    let text = format!(
+        "{:?}",
+        Command::Intermediate {
+            ca: Ca::Raft,
+            step: IntermediateStep::Prepare {
+                certificate: vec![0x99; 7],
+            },
+        }
+    );
+    assert!(text.contains("certificate_len: 7"), "{text}");
+}
+
+#[test]
+fn a_next_key_row_holds_a_ca_and_a_p256_key() {
+    let read = |ca: &[u8], spki: &[u8]| {
+        let mut rows = Vec::new();
+        let row = records(&[(1, ca), (2, spki)]);
+        records::push(&mut rows, 6, &row).unwrap();
+        Message::decode(&records(&[(1, &[15]), (2, &[1]), (4, &rows)]))
+    };
+    let Row::NextKey { spki, .. } = next_key_row(Ca::Raft) else {
+        panic!("not a next key");
+    };
+    assert!(read(&[3], &spki).is_ok());
+    assert_eq!(read(&[4], &spki).unwrap_err(), MessageError::BadRow);
+    let mut bad = spki;
+    bad[0] ^= 1;
+    assert_eq!(read(&[3], &bad).unwrap_err(), MessageError::BadRow);
+    assert_eq!(read(&[3], &spki[..90]).unwrap_err(), MessageError::BadRow);
+    assert!(matches!(
+        Message::AdminAnswer(page(Page {
+            rows: vec![Row::NextKey {
+                ca: Ca::Raft,
+                spki: bad
+            }],
+            next: None,
+        }))
+        .encode(),
+        Err(MessageError::BadKey)
+    ));
+    assert_eq!(next_key_row(Ca::Raft).key(), vec![3]);
 }

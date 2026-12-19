@@ -367,8 +367,14 @@ fn waiting(data: &impl Data, made: &Made, request: &Request) -> Result<Step, Ins
     Ok(Step::Waiting(Box::new(block)))
 }
 
+/// Makes `issuer/` only where it is not there. Under the init it is the
+/// provisioning service's state directory, made 2750 with group init so PID
+/// 1 can read `block`, and making it here would set its mode to 0700 (the
+/// real `make_dir` sets the mode of one already there).
 fn make_dirs(data: &impl Data) -> io::Result<()> {
-    data.make_dir(ISSUER, DIR_MODE)?;
+    if !data.exists(ISSUER)? {
+        data.make_dir(ISSUER, DIR_MODE)?;
+    }
     data.make_dir(CREDENTIALS, DIR_MODE)
 }
 

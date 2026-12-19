@@ -216,12 +216,12 @@ pub trait Keys: Send + Sync {
     fn remove(&self, name: &str) -> io::Result<()>;
 }
 
-const CREDENTIALS: &str = "credentials/issuer";
+const CREDENTIALS: &str = crate::install::CREDENTIALS;
 const KEY_LABEL: &str = "PRIVATE KEY";
 const FILE_MODE: u32 = 0o600;
 const MAX_KEY_FILE: usize = 4096;
 
-/// [`Keys`] in `$DATA/credentials/issuer`, PEM, mode 0600.
+/// [`Keys`] in `$DATA/issuer/keys`, PEM, mode 0600.
 pub struct DataKeys<D>(pub D);
 
 impl<D> fmt::Debug for DataKeys<D> {

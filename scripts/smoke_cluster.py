@@ -559,6 +559,22 @@ class Run:
         jwt = (self.tokens / f"{token}.jwt").read_text().strip()
         return http(method, f"http://{addr(n)}:{API_PORT}{path}", body, {"Authorization": f"Bearer {jwt}"})
 
+    def fleet(self) -> dict | None:
+        status, body = self.api("GET", 1, "/v1/fleet/features", "operator")
+        if status in (401, 403):
+            return {"unreadable": status, "body": body[:200]}
+        try:
+            return json.loads(body) if status == 200 else None
+        except ValueError:
+            return None
+
+    def fleet_ready(self) -> bool:
+        f = self.fleet()
+        if f and "unreadable" in f:
+            return True  # the operator token may not view nodes: finalize as before
+        return bool(f) and f.get("serving_nodes", 0) >= len(MACHINES) and \
+            all(x in f.get("supported", ()) or x in f.get("enabled", ()) for x in FEATURES)
+
     def client_env(self, n: int) -> dict[str, str]:
         return {
             "PATH": "/usr/bin:/bin", "NO_COLOR": "1",
@@ -634,10 +650,18 @@ class Run:
                                 {"namespace": "default", "display_name": "default"})
         if status not in (200, 201, 409):
             return f"creating the namespace: {status} {body}"
+        # Every broker counted and reporting what it supports before any
+        # finalize: the control plane refuses one while a serving broker's
+        # record lacks the feature.
+        if not within(180, lambda: self.fleet_ready(), every=2):
+            return f"the brokers did not all report their features: {self.fleet()}"
         for feature in FEATURES:
+            if feature in (self.fleet() or {}).get("enabled", ()):
+                continue
             done = lambda: self.api("POST", 1, f"/v1/fleet/features/{feature}/finalize", "operator")[0] in (200, 204)  # noqa: E731,B023
             if not within(180, done, every=2):
-                return f"finalizing {feature}: {self.api('POST', 1, f'/v1/fleet/features/{feature}/finalize', 'operator')}"
+                return (f"finalizing {feature}: {self.api('POST', 1, f'/v1/fleet/features/{feature}/finalize', 'operator')}"
+                        f"; fleet: {self.fleet()}")
         log("brokers registered, features finalized")
         time.sleep(8)
         stream = {"stream": STREAM, "kind": "Stream", "shards": 1, "replication_factor": 3,

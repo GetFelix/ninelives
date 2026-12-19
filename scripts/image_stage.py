@@ -23,8 +23,15 @@ copyright file in its verified .deb, for the inventory and the SBOM.
 
   image_stage.py --root DIR --store DIR --init FILE --commit SHA \
       --source-date-epoch N --meta DIR [--variant production|test|development]
+      [--felixd FILE --felixd-commit SHA]
+
+--felixd (test variant only; #51) installs FILE, a felixd built from its
+main branch, in place of the pinned release's, for the nightly test against
+felixd main. stage.json then lists felixd at that commit, with its source
+and the binary's digest, so the inventory and SBOM say what the image holds.
 """
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -210,7 +217,11 @@ def main() -> int:
     ap.add_argument("--variant", default="production", choices=ic.VARIANTS)
     ap.add_argument("--source-date-epoch", type=int, required=True)
     ap.add_argument("--meta", type=pathlib.Path, required=True)
+    ap.add_argument("--felixd", type=pathlib.Path, help="test variant only: this felixd instead of the release's")
+    ap.add_argument("--felixd-commit", help="the felixd commit --felixd was built from")
     args = ap.parse_args()
+    if args.felixd is not None and (args.variant != "test" or not args.felixd_commit):
+        raise SystemExit("--felixd is for the test variant and needs --felixd-commit")
     root, store = args.root, args.store
 
     arch = ic.target_arch()
@@ -269,6 +280,15 @@ def main() -> int:
         art = c["artifacts"].get(arch)
         if art is None:
             continue
+        if c["name"] == "felixd" and args.felixd is not None:
+            data = args.felixd.read_bytes()
+            (dest,) = install["felixd"].values()
+            write_file(root, dest, data, INSTALL_MODE)
+            digest = hashlib.sha256(data).hexdigest()
+            origins[dest] = {"type": "file", "mode": INSTALL_MODE, "sha256": digest, "origin": "component", "package": "felixd"}
+            comp_inv.append({"name": "felixd", "version": f"main@{args.felixd_commit}", "sha256": digest,
+                             "license": c["license"], "source": f"{c['source']}/commit/{args.felixd_commit}"})
+            continue
         archive = store / "components" / art["url"].rsplit("/", 1)[1]
         if ic.sha256_file(archive) != art["sha256"]:
             raise SystemExit(f"{archive.name} is not the pinned file")
@@ -279,7 +299,6 @@ def main() -> int:
 
     init_data = args.init.read_bytes()
     write_file(root, "/usr/lib/ninelives/init", init_data, INSTALL_MODE)
-    import hashlib
     origins["/usr/lib/ninelives/init"] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(init_data).hexdigest(),
                                          "origin": "generated", "package": "ninelives-init"}
     # The init's config (docs/components/init.md, "The config"). The init

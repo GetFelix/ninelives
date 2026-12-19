@@ -7,6 +7,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -234,3 +235,21 @@ class Licenses(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FelixdFromMain(unittest.TestCase):
+    """--felixd (#51) is for the test variant and names its commit."""
+
+    def run_main(self, *extra: str) -> str:
+        argv = ["image_stage.py", "--root", "/nonexistent", "--store", "/nonexistent", "--init", "/nonexistent",
+                "--commit", "c", "--source-date-epoch", "0", "--meta", "/nonexistent", *extra]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as caught:
+            st.main()
+        return str(caught.exception)
+
+    def test_refused_outside_the_test_variant(self):
+        self.assertIn("test variant", self.run_main("--variant", "production", "--felixd", "/bin/true",
+                                                    "--felixd-commit", "abc"))
+
+    def test_refused_without_its_commit(self):
+        self.assertIn("--felixd-commit", self.run_main("--variant", "test", "--felixd", "/bin/true"))

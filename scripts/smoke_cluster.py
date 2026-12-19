@@ -408,7 +408,12 @@ class Run:
         felix = next(comps.glob("felix-v*-linux-x86_64.tar.gz"))
         felixd = next(comps.glob("felixd-v*-x86_64-unknown-linux-gnu.tar.gz"))
         image_stage.safe_unpack(felix, {"felix-controlplane": "/felix-controlplane"}, self.bin)
-        image_stage.safe_unpack(felixd, {"felixd": "/felixd"}, self.bin)
+        if self.args.felixd is not None:
+            # The nightly against felixd's main branch (#51): the CLI from the
+            # same build as the image's felixd.
+            shutil.copyfile(self.args.felixd, self.bin / "felixd")
+        else:
+            image_stage.safe_unpack(felixd, {"felixd": "/felixd"}, self.bin)
         for f in self.bin.iterdir():
             f.chmod(0o755)
 
@@ -783,6 +788,8 @@ def main() -> int:
     r.add_argument("--felixctl", default=pins()["felixctl"], help="default: images/tools.toml's [smoke] felixctl")
     r.add_argument("--out", type=pathlib.Path, required=True)
     r.add_argument("--work", type=pathlib.Path)
+    r.add_argument("--felixd", type=pathlib.Path,
+                   help="a felixd binary to run on the host instead of the release's (#51)")
     f = sub.add_parser("form")
     f.add_argument("--bin", type=pathlib.Path, required=True)
     f.add_argument("--work", type=pathlib.Path, required=True)
@@ -806,6 +813,8 @@ def main() -> int:
     args.counter = args.counter.resolve()
     args.image = args.image.resolve()
     args.components = args.components.resolve()
+    if args.felixd is not None:
+        args.felixd = args.felixd.resolve()
     if args.work is None:
         args.work = pathlib.Path(tempfile.mkdtemp(prefix="ninelives-smoke-"))
     args.work = args.work.resolve()

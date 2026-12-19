@@ -28,6 +28,11 @@
 # needs the test image's init), NL_FAKETIME_DAYS, NL_BUILD_UID, TZ, USER,
 # LOGNAME, HOME. NL_CPUS=0 pins the container to that CPU list (docker --cpuset-cpus).
 #
+# --felixd FILE (test variant only; #51): install FILE, a felixd built from
+# its main branch, in place of the pinned release's, for the nightly test
+# against felixd main. FELIXD_COMMIT names the commit it was built from. Such
+# an image is never signed or published, and its inventory says what it holds.
+#
 # The verified store (#102): a build leaves it in WORK/store, and CI keeps it
 # as the image-store-qemu-ARCH artifact. --store DIR copies such a store in
 # before the fetch phase, which then reads what it holds instead of
@@ -45,7 +50,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 engine=$(command -v docker || command -v podman) || { echo "needs docker or podman" >&2; exit 1; }
-kernel="" init="" out="" work="" store="" base="" offline=0 fetch_only=0
+kernel="" init="" out="" work="" store="" base="" felixd="" offline=0 fetch_only=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --kernel) kernel=$(cd "$2" && pwd); shift 2 ;;
@@ -53,13 +58,18 @@ while [[ $# -gt 0 ]]; do
     --out) mkdir -p "$2"; out=$(cd "$2" && pwd); shift 2 ;;
     --work) mkdir -p "$2"; work=$(cd "$2" && pwd); shift 2 ;;
     --store) store=$(cd "$2" && pwd); shift 2 ;;
+    --felixd) felixd=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2 ;;
     --base) mkdir -p "$2"; base=$(cd "$2" && pwd); shift 2 ;;
     --offline) offline=1; shift ;;
     --fetch-only) fetch_only=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--base DIR] [--offline] [--fetch-only]" >&2; exit 2; }
+[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--base DIR] [--felixd FILE] [--offline] [--fetch-only]" >&2; exit 2; }
+if [[ -n $felixd ]]; then
+  [[ ${NL_VARIANT:-} == test ]] || { echo "--felixd builds only the test variant" >&2; exit 2; }
+  [[ -f $felixd && -n ${FELIXD_COMMIT:-} ]] || { echo "--felixd needs the binary and FELIXD_COMMIT" >&2; exit 2; }
+fi
 if [[ -z $work ]]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/ninelives-work.XXXXXX")
 fi
@@ -82,6 +92,10 @@ build_home=${HOME:-}
 if [[ -z $build_home || $build_home == / || $build_home == /root ]]; then build_home=$work/home; fi
 mounts=(-v "$repo:$repo:ro" -v "$kernel:$kernel:ro" -v "$(dirname "$init"):$(dirname "$init"):ro" -v "$work:$work")
 args=("$repo/scripts/image-build.sh" --kernel "$kernel" --init "$init" --out "$work/out" --work "$work")
+if [[ -n $felixd ]]; then
+  mounts+=(-v "$(dirname "$felixd"):$(dirname "$felixd"):ro")
+  args+=(--felixd "$felixd" --felixd-commit "$FELIXD_COMMIT")
+fi
 tag=ninelives-build-$$
 cid=""
 # shellcheck disable=SC2329  # run by the EXIT trap

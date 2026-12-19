@@ -14,6 +14,15 @@
 //! a long-running service, so a boot whose host planted nothing, as every
 //! other qemu test's, sees an idle service and no failure.
 //!
+//! A service whose config sets [`WAIT_VAR`] to a comma-separated list of
+//! `address:port` first waits until each accepts a TCP connection, then
+//! [`SETTLE`] more, and starts the program without that variable. The smoke
+//! test's brokers wait so for every control-plane member's Raft port: a
+//! Felix 0.8 control plane that has not yet heard from every member since it
+//! started stores a registering broker without its fleet features, and the
+//! broker reports them again only when it next registers, so the features
+//! could not be finalized.
+//!
 //! The rules are here, where they are unit tested; [`run`] reads the file
 //! and `execve`s.
 
@@ -21,6 +30,23 @@ use std::ffi::OsString;
 
 /// The most a planted file may hold: a few short lines.
 pub(crate) const MAX_BYTES: usize = 4096;
+
+/// The config's variable naming the addresses to wait for before starting.
+pub(crate) const WAIT_VAR: &str = "NL_PLANTED_WAIT_TCP";
+
+/// How long to wait once every address in [`WAIT_VAR`] accepts.
+pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The addresses in a [`WAIT_VAR`] value, or None if any is not an
+/// `address:port`. An empty value waits for nothing.
+pub(crate) fn wait_list(value: &str) -> Option<Vec<std::net::SocketAddr>> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(|a| a.parse().ok())
+        .collect()
+}
 
 /// The probe's arguments: the planted file, the names it may set, and the
 /// program and its arguments.
@@ -149,6 +175,32 @@ pub(crate) fn run(p: &Planted) -> i32 {
     let Some((program, args)) = p.program.split_first() else {
         return 1;
     };
+    if let Some(raw) = std::env::var_os(WAIT_VAR) {
+        let Some(addrs) = raw.to_str().and_then(wait_list) else {
+            println!("init probe planted: {WAIT_VAR} is not a list of address:port");
+            return 1;
+        };
+        let mut said = false;
+        for addr in &addrs {
+            while std::net::TcpStream::connect_timeout(addr, std::time::Duration::from_secs(1))
+                .is_err()
+            {
+                if !said {
+                    println!("init probe planted: waiting for {addr}");
+                    said = true;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        if !addrs.is_empty() {
+            println!(
+                "init probe planted: {} answer; starting in {} s",
+                addrs.len(),
+                SETTLE.as_secs()
+            );
+            std::thread::sleep(SETTLE);
+        }
+    }
     let names: Vec<&str> = vars.iter().map(|(n, _)| n.as_str()).collect();
     println!(
         "init probe planted: starting {program} with {}",
@@ -161,6 +213,7 @@ pub(crate) fn run(p: &Planted) -> i32 {
     let e = std::process::Command::new(program)
         .args(args)
         .envs(vars)
+        .env_remove(WAIT_VAR)
         .exec();
     println!("init probe planted: execve {program}: {e}");
     1

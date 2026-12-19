@@ -526,8 +526,8 @@ pub(crate) fn Shell() -> Element {
                 }
                 Outlet::<Route> {}
             }
-            footer { class: "strip", "aria-label": "Requests",
-                div { class: "strip-head",
+            footer { class: "reqs", "aria-label": "Requests",
+                div { class: "reqs-head",
                     button {
                         class: "btn",
                         "aria-expanded": strip_open(),
@@ -544,7 +544,7 @@ pub(crate) fn Shell() -> Element {
                         span { class: "bad", "{refused} refused" }
                         " · each request and admission's answer is a record"
                     }
-                    Link { class: "xs strip-all", to: Route::Audit {}, "All in Audit" }
+                    Link { class: "xs reqs-all", to: Route::Audit {}, "All in Audit" }
                 }
                 if strip_open() {
                     div { class: "scroll",

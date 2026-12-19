@@ -340,6 +340,8 @@ fn an_expired_or_foreign_certificate_gets_nothing() {
     let mut lab = Lab::new();
     let m = lab.join(1, "core-1", NOW);
     let mut a = assertions(&lab);
+    // A break-glass window opens renewal past expiry, nothing else.
+    lab.break_glass(NOW, NOW + 48 * HOUR_MS, NOW);
     let answer = assert_as(&mut lab, &mut a, felixd(&m), NOW + 24 * HOUR_MS);
     assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Expired));
     let mut elsewhere = Lab::new();

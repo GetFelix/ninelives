@@ -140,6 +140,12 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 # hidepid shows it, and exits 0 when every orphan was made and none stayed
 # a zombie for 100 ms (I2, init.md "Test plan"). pids_max bounds how many
 # unreaped zombies it can pile up before its forks wait for PID 1.
+# memory_max is not part of the check. A KVM guest frees an exited
+# process's page tables only after an RCU grace period, and they stay
+# charged to this group until then: about 28 KiB for each of the 2000
+# processes, 56 MiB if grace periods fall behind the forks, which a stall
+# at service start once made them do. 256M keeps the kernel from killing
+# the probe, and its OOM report from splicing into the boot's records.
 [[service]]
 name = "probe-orphans"
 roles = ["core", "storage", "worker"]
@@ -152,7 +158,7 @@ gid = 1906
 seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
 stop_timeout_s = 5
-cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 64 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }
 
 # Holds CAP_NET_ADMIN, the most any service holds over sysctls, and opens
 # every file under /proc/sys for writing without writing a byte: each open

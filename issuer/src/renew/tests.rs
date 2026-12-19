@@ -561,3 +561,94 @@ fn refusals_are_retry_only_for_what_clears() {
         assert_eq!(refusal(why), Refusal::TokenRefused);
     }
 }
+
+impl Lab {
+    /// Opens a break-glass window from `opens` to `closes`, as an
+    /// operator's Admin would.
+    pub(crate) fn break_glass(&mut self, opens: u64, closes: u64, at: u64) {
+        let authorization = self
+            .w
+            .issuer_root
+            .break_glass(&crate::break_glass::Unsigned {
+                issuer: self.w.start.issuer.clone(),
+                window: crate::break_glass::Window { opens, closes },
+            })
+            .unwrap();
+        self.reg
+            .commit(&Entry::BreakGlass {
+                authorization,
+                operator: "ana".into(),
+                time: at,
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn break_glass_renews_an_expired_current_certificate_and_alerts() {
+    let mut lab = Lab::new();
+    let mut m = lab.join(1, "core-1", NOW);
+    // Every issuer was down: the certificates ran out an hour ago.
+    let late = NOW + 25 * HOUR_MS;
+    lab.break_glass(late - HOUR_MS, late + 48 * HOUR_MS, late);
+    let (new, answer) = lab.renew_service(&m, Service::Felixd, late);
+    let certs = renewed(answer, Note::Renewed);
+    assert_eq!(
+        lab.alerts(),
+        vec![(AlertKind::BreakGlass, b"core-1".to_vec())]
+    );
+    // The new certificate is an ordinary one: it renews as usual, and
+    // inside the window still alerts only when one had run out.
+    m.adopt(&new, &certs);
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, late + 13 * HOUR_MS);
+    renewed(answer, Note::Renewed);
+    assert_eq!(lab.alerts().len(), 1);
+}
+
+#[test]
+fn outside_its_window_an_expired_certificate_is_still_refused() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let late = NOW + 25 * HOUR_MS;
+    // Not yet open, then closed.
+    lab.break_glass(late + HOUR_MS, late + 2 * HOUR_MS, late);
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, late);
+    assert_eq!(refused(answer), token_refused(Why::Expired));
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, late + 2 * HOUR_MS);
+    assert_eq!(refused(answer), token_refused(Why::Expired));
+    assert!(lab.alerts().is_empty());
+}
+
+#[test]
+fn break_glass_renews_only_current_serials_of_members() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let (new, answer) = lab.renew_service(&m, Service::Felixd, NOW + HALF_LIFE);
+    let certs = renewed(answer, Note::Renewed);
+    let late = NOW + 50 * HOUR_MS;
+    lab.break_glass(late - HOUR_MS, late + HOUR_MS, late);
+    // The superseded certificate, long expired, is not renewed again.
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, late);
+    assert_eq!(refused(answer), token_refused(Why::Expired));
+    // A revoked node's current certificate is refused, and alerted as a
+    // refused serial, not a break-glass renewal.
+    let mut m2 = Machine {
+        keys: m.keys.clone(),
+        leaves: m.leaves.clone(),
+    };
+    m2.adopt(&new, &certs);
+    lab.reg
+        .commit(&Entry::NodeRevoked {
+            node: "core-1".into(),
+            operator: "ana".into(),
+            time: late,
+        })
+        .unwrap();
+    let (_, answer) = lab.renew_service(&m2, Service::Felixd, late);
+    assert_eq!(refused(answer), token_refused(Why::Refused));
+    assert!(
+        lab.alerts()
+            .iter()
+            .all(|(k, _)| *k == AlertKind::SerialRefused)
+    );
+}

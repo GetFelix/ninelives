@@ -185,6 +185,13 @@ fn run<D: Disk>(
             operator: operator.to_owned(),
             time: now,
         },
+        // The registry reads and checks it: one that does not verify, is
+        // not this cluster's or has closed is refused there.
+        Command::BreakGlass { authorization } => Entry::BreakGlass {
+            authorization: authorization.clone(),
+            operator: operator.to_owned(),
+            time: now,
+        },
         Command::RemoveOperator { name } => {
             let listed = state
                 .operators()

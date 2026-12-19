@@ -74,6 +74,11 @@ fn every_entry() -> Vec<Entry> {
             operator: "ana".into(),
             time: NOW,
         },
+        Entry::BreakGlass {
+            authorization: vec![4; 300],
+            operator: "ana".into(),
+            time: NOW,
+        },
         Entry::Alert {
             kind: AlertKind::RegistryTorn,
             subject: testutil::alert_subject().to_vec(),
@@ -170,7 +175,7 @@ fn fields_are_held_to_their_types_rules() {
 
 #[test]
 fn types_this_version_does_not_read_are_refused() {
-    for ty in [0u8, 14, 15, 17, 255] {
+    for ty in [0u8, 14, 17, 255] {
         assert_eq!(
             Entry::decode(&body(&[(1, &[ty])])),
             Err(EntryError::Type),
@@ -393,4 +398,16 @@ fn an_operators_entry_is_a_list_or_a_removal() {
     assert_eq!(Entry::decode(&neither), Err(EntryError::Field(2)));
     let past = body(&[(1, &[12]), (3, b"bo"), (4, b"ana"), (5, &t), (6, &[0])]);
     assert_eq!(Entry::decode(&past), Err(EntryError::Field(6)));
+}
+
+#[test]
+fn a_break_glass_authorization_is_1_to_its_wire_limit() {
+    let t = NOW.to_be_bytes();
+    for len in [0, ninelives_join::wire::admin::MAX_BREAK_GLASS + 1] {
+        let a = vec![4; len];
+        assert_eq!(
+            Entry::decode(&body(&[(1, &[15]), (2, &a), (3, b"ana"), (4, &t)])),
+            Err(EntryError::Field(2))
+        );
+    }
 }

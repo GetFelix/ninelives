@@ -970,3 +970,55 @@ fn a_disk_that_fails_leaves_the_active_key_as_it_was() {
     assert_eq!(lab.assertions.lock().unwrap().active().kid(), first);
     assert_eq!(lab.registry.state().active_key(), None);
 }
+
+fn break_glass(root: &Root, opens: u64, closes: u64) -> Command {
+    Command::BreakGlass {
+        authorization: root
+            .break_glass(&crate::break_glass::Unsigned {
+                issuer: "issuer.lab.example".into(),
+                window: crate::break_glass::Window { opens, closes },
+            })
+            .unwrap(),
+    }
+}
+
+#[test]
+fn break_glass_opens_its_window_once_it_verifies() {
+    let mut lab = Lab::new();
+    let before = lab.entries();
+    let command = break_glass(&lab.root, NOW, NOW + 2 * DAY);
+    let (message, note) = lab.send("ana", &command, NOW + DAY);
+    assert_eq!(message, answered(Outcome::Done));
+    assert_eq!(
+        note,
+        Note::Answered {
+            command: 12,
+            operator: "ana".into(),
+            outcome: Outcome::Done,
+        }
+    );
+    assert!(lab.entries() > before);
+    let state = lab.registry.state();
+    assert!(state.break_glass_open(NOW + DAY));
+    assert!(!state.break_glass_open(NOW + 2 * DAY));
+}
+
+#[test]
+fn break_glass_that_has_closed_or_is_not_this_cluster_s_is_refused() {
+    let mut lab = Lab::new();
+    let before = lab.entries();
+    for command in [
+        // Closed by the time it arrives.
+        break_glass(&lab.root, NOW, NOW + DAY),
+        // Signed by another root.
+        break_glass(&Root::new(), NOW, NOW + 2 * DAY),
+        Command::BreakGlass {
+            authorization: b"not an authorization".to_vec(),
+        },
+    ] {
+        let (message, _) = lab.send("ana", &command, NOW + DAY);
+        assert_eq!(message, answered(Outcome::Refused));
+    }
+    assert_eq!(lab.entries(), before);
+    assert!(!lab.registry.state().break_glass_open(NOW + DAY));
+}

@@ -18,6 +18,7 @@
 
 pub mod admin;
 pub mod assertion;
+pub mod break_glass;
 pub mod cert;
 mod der;
 pub mod entry;

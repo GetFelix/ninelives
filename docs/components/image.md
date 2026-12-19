@@ -440,7 +440,11 @@ that served other bytes fails the build. `build` unpacks the archives with their
 installer, lays the crates out as a cargo directory source and runs
 `cargo build --release --locked --offline`. It stops unless `rustc` is the
 pinned version at the path it installed. `build --issuer` does the same in
-`issuer/` for the issuer image's `nl-issuer`.
+`issuer/` for the issuer image's `nl-issuer`, from a copy of `issuer/` and
+`join/` at the fixed path `/build`: `ninelives-join` is a path dependency
+outside `issuer/`'s workspace, and cargo puts such a dependency's absolute path
+into its crate hash and so into every symbol after it, which made two
+checkout paths give two binaries.
 
 Builds are native, so each architecture pins its own host archives and builds
 for its own target. The two builds of the reproducibility check differ in

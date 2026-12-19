@@ -1,0 +1,256 @@
+//! Provisioning over a partition and a `$DATA` in memory, and loading what
+//! it wrote.
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use ring::rand::SystemRandom;
+
+use super::*;
+use crate::cert::tests::NOW;
+use crate::provision::tests::Ceremony;
+use crate::renew::tests::MemDisk;
+
+/// The config partition in memory.
+struct MemDevice(RefCell<Vec<u8>>);
+
+impl MemDevice {
+    fn holding(bytes: Vec<u8>) -> Self {
+        assert_eq!(bytes.len(), PARTITION);
+        Self(RefCell::new(bytes))
+    }
+
+    fn zeroed(&self) -> bool {
+        self.0.borrow().iter().all(|&b| b == 0)
+    }
+
+    fn put(&self, bytes: Vec<u8>) {
+        *self.0.borrow_mut() = bytes;
+    }
+}
+
+impl Device for MemDevice {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let d = self.0.borrow();
+        let at = (offset as usize).min(d.len());
+        let n = buf.len().min(d.len() - at);
+        buf[..n].copy_from_slice(&d[at..at + n]);
+        Ok(n)
+    }
+
+    fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<usize> {
+        let mut d = self.0.borrow_mut();
+        let at = offset as usize;
+        let n = buf.len().min(d.len().saturating_sub(at));
+        d[at..at + n].copy_from_slice(&buf[..n]);
+        Ok(n)
+    }
+
+    fn sync_data(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `$DATA` in memory; clones share it.
+#[derive(Clone, Default)]
+pub(crate) struct MemData(pub(crate) Arc<Mutex<BTreeMap<String, Vec<u8>>>>);
+
+impl MemData {
+    fn files(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl Data for MemData {
+    fn exists(&self, path: &str) -> io::Result<bool> {
+        Ok(self.files().contains_key(path))
+    }
+
+    fn read(&self, path: &str, limit: usize) -> io::Result<Zeroizing<Vec<u8>>> {
+        match self.files().get(path) {
+            Some(b) if b.len() <= limit => Ok(Zeroizing::new(b.clone())),
+            Some(_) => Err(io::Error::from(io::ErrorKind::FileTooLarge)),
+            None => Err(io::Error::from(io::ErrorKind::NotFound)),
+        }
+    }
+
+    fn write(&self, path: &str, bytes: &[u8], _mode: u32) -> io::Result<()> {
+        self.files().insert(path.into(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.files().remove(path);
+        Ok(())
+    }
+
+    fn make_dir(&self, _path: &str, _mode: u32) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn remove_dir(&self, _path: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn list(&self, path: &str) -> io::Result<Vec<String>> {
+        let prefix = format!("{path}/");
+        Ok(self
+            .files()
+            .keys()
+            .filter_map(|k| k.strip_prefix(&prefix))
+            .filter(|k| !k.contains('/'))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn sync(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Issuer {
+    device: MemDevice,
+    data: MemData,
+    disk: MemDisk,
+}
+
+impl Issuer {
+    fn with(partition: Vec<u8>) -> Self {
+        Self {
+            device: MemDevice::holding(partition),
+            data: MemData::default(),
+            disk: MemDisk::default(),
+        }
+    }
+
+    fn step(&self) -> Result<Step, InstallError> {
+        let disk = self.disk.clone();
+        step(
+            &self.device,
+            &self.data,
+            &SystemRandom::new(),
+            NOW,
+            || Ok(disk),
+            // Stands for the rename into place.
+            || self.data.write(REGISTRY, b"", FILE_MODE),
+        )
+    }
+
+    fn block(&self) -> Block {
+        match self.step().unwrap() {
+            Step::Waiting(b) => *b,
+            other => panic!("not waiting: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_request_then_its_answer_provision_the_issuer() {
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    let block = issuer.block();
+    assert_eq!(block.code, c.request.code);
+    // The console's copy is the block's exact text, within the init's bound.
+    assert!(block.text().len() <= MAX_BLOCK);
+    assert_eq!(
+        *issuer.data.read(BLOCK, 4096).unwrap(),
+        block.text().into_bytes()
+    );
+    // Seen again, the same keys and block: nothing is made twice.
+    let keys = issuer.data.files().clone();
+    assert_eq!(issuer.block(), block);
+    assert_eq!(*issuer.data.files(), keys);
+    // A zeroed partition, before the answer is written, waits the same.
+    issuer.device.put(vec![0; PARTITION]);
+    assert_eq!(issuer.block(), block);
+
+    issuer.device.put(c.answer(&block).write().unwrap());
+    assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
+    assert!(issuer.device.zeroed());
+    assert!(!issuer.data.exists("issuer/request").unwrap());
+    assert!(!issuer.data.exists(BLOCK).unwrap());
+
+    let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
+    let start = registry.state().start().unwrap().clone();
+    assert_eq!(start, c.request.start(NOW * 1000));
+    assert_eq!(
+        registry.state().operators().unwrap().list.contents.sequence,
+        1
+    );
+    let keys = crate::rotation::DataKeys(issuer.data.clone());
+    let loaded = load(&issuer.data, &keys, registry.state()).unwrap();
+    assert_eq!(loaded.server_chain.len(), 2);
+    assert_eq!(loaded.client_roots.len(), 3);
+    assert_eq!(loaded.config.broker_port, c.request.broker_port);
+    assert_eq!(loaded.config.addresses, c.request.addresses);
+    assert_eq!(loaded.assertion_keys.len(), 1);
+}
+
+#[test]
+fn once_provisioned_a_left_answer_is_zeroed_and_nothing_else_happens() {
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    let block = issuer.block();
+    let answer = c.answer(&block).write().unwrap();
+    issuer.device.put(answer.clone());
+    issuer.step().unwrap();
+    let files = issuer.data.files().clone();
+    // A power cut before the zeroing left the answer in place.
+    issuer.device.put(answer);
+    assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
+    assert!(issuer.device.zeroed());
+    assert_eq!(*issuer.data.files(), files);
+}
+
+#[test]
+fn another_request_or_an_answer_with_nothing_under_way_is_refused() {
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    issuer.block();
+    let other = Ceremony::new();
+    issuer.device.put(other.request.write().unwrap());
+    assert!(matches!(issuer.step(), Err(InstallError::OtherRequest)));
+
+    let fresh = Issuer::with(vec![0; PARTITION]);
+    assert!(matches!(fresh.step(), Err(InstallError::NoRequest)));
+    let block = Issuer::with(c.request.write().unwrap()).block();
+    fresh.device.put(c.answer(&block).write().unwrap());
+    assert!(matches!(fresh.step(), Err(InstallError::NoPending)));
+}
+
+#[test]
+fn an_answer_for_other_keys_installs_nothing() {
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    issuer.block();
+    let elsewhere = Issuer::with(c.request.write().unwrap()).block();
+    issuer.device.put(c.answer(&elsewhere).write().unwrap());
+    assert!(matches!(
+        issuer.step(),
+        Err(InstallError::Provision(ProvisionError::Certificate(_)))
+    ));
+    assert!(!issuer.data.exists(REGISTRY).unwrap());
+    assert!(!issuer.device.zeroed());
+    assert!(issuer.data.exists("issuer/request").unwrap());
+}
+
+#[test]
+fn the_config_reads_back_and_refuses_what_it_did_not_write() {
+    let config = Config {
+        broker_port: 7000,
+        development: true,
+        env: vec![("FELIX_TENANT".into(), "lab".into())],
+        addresses: vec!["10.0.0.2:7443".parse().unwrap()],
+        assertion_keys: vec![[3; 16], [4; 16]],
+    };
+    assert_eq!(Config::decode(&config.encode().unwrap()).unwrap(), config);
+    let mut none = config.clone();
+    none.assertion_keys.clear();
+    assert!(matches!(
+        Config::decode(&none.encode().unwrap()),
+        Err(InstallError::Config)
+    ));
+    assert!(matches!(Config::decode(b"junk"), Err(InstallError::Config)));
+}

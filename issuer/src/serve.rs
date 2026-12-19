@@ -11,7 +11,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::IpAddr;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use ninelives_join::wire::{Message, Refusal};
@@ -24,6 +24,7 @@ use crate::fetch;
 use crate::join::{self, Answer, Joins, Note, Policy, RETRY, Request, Stop};
 use crate::registry::{Disk, Registry};
 use crate::renew::{self, Renewals};
+use crate::rotation::Keys;
 
 pub mod tls;
 
@@ -261,7 +262,8 @@ pub struct Shared<D: Disk> {
     registry: Mutex<Registry<D>>,
     limits: Mutex<Limits>,
     assertions: Mutex<Assertions>,
-    cas: Cas,
+    cas: RwLock<Cas>,
+    keys: Box<dyn Keys>,
     policy: Policy,
     clock: Box<dyn Clock>,
     rng: Box<dyn SecureRandom + Send + Sync>,
@@ -270,10 +272,16 @@ pub struct Shared<D: Disk> {
 
 impl<D: Disk> Shared<D> {
     /// The issuer's state for its connections.
+    ///
+    /// # Errors
+    ///
+    /// The key the registry last made active is not in `assertions`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         registry: Registry<D>,
         assertions: Assertions,
         cas: Cas,
+        keys: Box<dyn Keys>,
         policy: Policy,
         clock: Box<dyn Clock>,
         rng: Box<dyn SecureRandom + Send + Sync>,
@@ -289,7 +297,8 @@ impl<D: Disk> Shared<D> {
             registry: Mutex::new(registry),
             limits: Mutex::new(Limits::default()),
             assertions: Mutex::new(assertions),
-            cas,
+            cas: RwLock::new(cas),
+            keys,
             policy,
             clock,
             rng,
@@ -307,6 +316,11 @@ impl<D: Disk> Shared<D> {
         self.registry.lock().map_err(|_| Stop::Registry)
     }
 
+    /// The CAs, read. Taken after the registry, as everywhere.
+    fn cas(&self) -> Result<RwLockReadGuard<'_, Cas>, Stop> {
+        self.cas.read().map_err(|_| Stop::Registry)
+    }
+
     fn limits(&self) -> Result<MutexGuard<'_, Limits>, Stop> {
         self.limits.lock().map_err(|_| Stop::Registry)
     }
@@ -318,9 +332,10 @@ impl<D: Disk> Shared<D> {
         step: impl FnOnce(&mut Joins<'_, D>) -> Result<T, Stop>,
     ) -> Result<T, Stop> {
         let mut registry = self.registry()?;
+        let cas = self.cas()?;
         let mut joins = Joins {
             registry: &mut registry,
-            cas: &self.cas,
+            cas: &cas,
             policy: &self.policy,
             rng: &*self.rng,
         };
@@ -333,9 +348,10 @@ impl<D: Disk> Shared<D> {
         step: impl FnOnce(&mut Renewals<'_, D>) -> Result<T, Stop>,
     ) -> Result<T, Stop> {
         let mut registry = self.registry()?;
+        let cas = self.cas()?;
         let mut renewals = Renewals {
             registry: &mut registry,
-            cas: &self.cas,
+            cas: &cas,
             rng: &*self.rng,
         };
         step(&mut renewals)
@@ -345,8 +361,9 @@ impl<D: Disk> Shared<D> {
     /// first, as everywhere, then the counts.
     fn assert(&self, client: &[u8], now: u64) -> Result<(Message, assertion::Note), Stop> {
         let mut registry = self.registry()?;
+        let cas = self.cas()?;
         let mut assertions = self.assertions.lock().map_err(|_| Stop::Registry)?;
-        assertions.assert(&mut registry, &self.cas, &*self.rng, client, now)
+        assertions.assert(&mut registry, &cas, &*self.rng, client, now)
     }
 }
 
@@ -414,7 +431,8 @@ fn certified<D: Disk>(
         (Some(now), Got::Message(Message::Fetch(what))) => {
             let (message, note) = {
                 let mut registry = shared.registry()?;
-                fetch::fetch(&mut registry, &shared.cas, client, what, now)?
+                let cas = shared.cas()?;
+                fetch::fetch(&mut registry, &cas, client, what, now)?
             };
             match link.send(&message) {
                 Ok(()) => Done::Fetch(note),
@@ -430,6 +448,7 @@ fn certified<D: Disk>(
                         maker: &shared.maker,
                         rng: shared.rng.as_ref(),
                         cas: &shared.cas,
+                        keys: shared.keys.as_ref(),
                         assertions: &shared.assertions,
                     },
                     client,

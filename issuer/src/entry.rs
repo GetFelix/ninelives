@@ -2,10 +2,7 @@
 //! the join's record encoding, tag 1 the entry's type and the fields from
 //! tag 2 on.
 //!
-//! This slice has the entries the join, renewal, revocation, Fetch, the
-//! operator list, the assertion keys and break-glass need: types 1 to 13,
-//! 15 and 16. Intermediate (14) comes with the Admin command that writes
-//! it, and until then a log holding one does not read.
+//! Every type in the design's table is here, 1 to 16.
 //!
 //! [`Entry::encode`] checks what it writes by reading it back, so an entry
 //! this module writes always reads, and one it reads always writes the same
@@ -16,7 +13,7 @@ use std::fmt;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::records::{self, Record, RecordError};
 use ninelives_join::state::Role;
-use ninelives_join::wire::admin::{MAX_BREAK_GLASS, MAX_OPERATOR_LIST};
+use ninelives_join::wire::admin::{Ca, MAX_BREAK_GLASS, MAX_INTERMEDIATE, MAX_OPERATOR_LIST};
 use ninelives_join::wire::{self, Kind};
 
 /// A token id, a serial or an incarnation: 16 bytes.
@@ -350,6 +347,20 @@ pub enum Entry {
         /// When.
         time: u64,
     },
+    /// Type 14: one step of replacing a CA's intermediate (0008).
+    Intermediate {
+        /// The CA.
+        ca: Ca,
+        /// The intermediate the step is about: 1 to [`MAX_INTERMEDIATE`]
+        /// bytes of DER.
+        certificate: Vec<u8>,
+        /// Where the step leaves it.
+        stage: Stage,
+        /// Who.
+        operator: String,
+        /// When.
+        time: u64,
+    },
     /// Type 15: an operator opened a break-glass window.
     BreakGlass {
         /// The root-signed authorization ([`crate::break_glass`]), as
@@ -369,6 +380,35 @@ pub enum Entry {
         /// When.
         time: u64,
     },
+}
+
+/// Where an Intermediate entry leaves its certificate, in 0008's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// `1`: installed, unused.
+    Prepared,
+    /// `2`: signs every new leaf of its CA; the one before is superseded.
+    Active,
+    /// `3`: superseded, and its key deleted.
+    Retired,
+}
+
+impl Stage {
+    /// The byte the entry holds.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Stage::Prepared => 1,
+            Stage::Active => 2,
+            Stage::Retired => 3,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Stage> {
+        [Stage::Prepared, Stage::Active, Stage::Retired]
+            .into_iter()
+            .find(|s| s.code() == code)
+    }
 }
 
 /// Why bytes are not an entry this version reads.
@@ -430,6 +470,7 @@ impl Entry {
             Entry::RaftToken { .. } => 11,
             Entry::Operators { .. } => 12,
             Entry::KeyActive { .. } => 13,
+            Entry::Intermediate { .. } => 14,
             Entry::BreakGlass { .. } => 15,
             Entry::Alert { .. } => 16,
         }
@@ -452,6 +493,7 @@ impl Entry {
             | Entry::RaftToken { time, .. }
             | Entry::Operators { time, .. }
             | Entry::KeyActive { time, .. }
+            | Entry::Intermediate { time, .. }
             | Entry::BreakGlass { time, .. }
             | Entry::Alert { time, .. } => *time,
         }
@@ -608,6 +650,19 @@ impl Entry {
                 records::push(&mut out, 2, key)?;
                 records::push(&mut out, 3, operator.as_bytes())?;
                 records::push(&mut out, 4, &time.to_be_bytes())?;
+            }
+            Entry::Intermediate {
+                ca,
+                certificate,
+                stage,
+                operator,
+                time,
+            } => {
+                records::push(&mut out, 2, &[ca.code()])?;
+                records::push(&mut out, 3, certificate)?;
+                records::push(&mut out, 4, &[stage.code()])?;
+                records::push(&mut out, 5, operator.as_bytes())?;
+                records::push(&mut out, 6, &time.to_be_bytes())?;
             }
             Entry::BreakGlass {
                 authorization,
@@ -841,6 +896,22 @@ impl Entry {
                     key: exact(2, f.one(2)?)?,
                     operator: operator(3, f.one(3)?)?,
                     time: time(4, f.one(4)?)?,
+                }
+            }
+            14 => {
+                f.last(6)?;
+                let [ca] = exact::<1>(2, f.one(2)?)?;
+                let certificate = f.one(3)?;
+                if !(1..=MAX_INTERMEDIATE).contains(&certificate.len()) {
+                    return Err(EntryError::Field(3));
+                }
+                let [stage] = exact::<1>(4, f.one(4)?)?;
+                Entry::Intermediate {
+                    ca: Ca::from_code(ca).ok_or(EntryError::Field(2))?,
+                    certificate: certificate.to_vec(),
+                    stage: Stage::from_code(stage).ok_or(EntryError::Field(4))?,
+                    operator: operator(5, f.one(5)?)?,
+                    time: time(6, f.one(6)?)?,
                 }
             }
             15 => {

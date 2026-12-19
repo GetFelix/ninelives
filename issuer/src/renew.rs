@@ -486,7 +486,7 @@ pub(crate) fn check_client<D: Disk>(
         let (owner, status) = state.serial(&p.serial).ok_or(Why::Certificate)?;
         if owner != p.node
             || state.key(&key_hash(&p.spki)) != Some(Owner::Cert(p.serial))
-            || !cas.for_kind(kind_of(status)).signed(der)
+            || !cas.signed(kind_of(status), der)
         {
             return Err(Why::Certificate.into());
         }

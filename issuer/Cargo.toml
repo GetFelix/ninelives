@@ -13,6 +13,12 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+# The program the init runs on an issuer machine: nl-issuer --data PATH [--listen ADDR], with the
+# config partition on fd 3. It provisions from the partition, then serves.
+[[bin]]
+name = "nl-issuer"
+path = "src/main.rs"
+
 [dependencies]
 # The join's record encoding, kinds, roles and node-id rule, so the registry and the wire share one
 # small reader with the join (issuer.md, "Frames and records").

@@ -95,7 +95,8 @@ struct Lab {
     root: Root,
     maker: Maker,
     rng: SystemRandom,
-    cas: Cas,
+    cas: RwLock<Cas>,
+    keys: crate::rotation::DataKeys<crate::install::tests::MemData>,
     assertions: Mutex<Assertions>,
     registry: Registry<Disk>,
     disk: Disk,
@@ -120,7 +121,8 @@ impl Lab {
             root,
             maker: Maker::new(addresses).unwrap(),
             rng: SystemRandom::new(),
-            cas: World::new().cas,
+            cas: RwLock::new(World::new().cas),
+            keys: crate::rotation::DataKeys(crate::install::tests::MemData::default()),
             assertions: Mutex::new(assertions(true)),
             registry,
             disk,
@@ -169,6 +171,7 @@ impl Lab {
             maker: &self.maker,
             rng: &self.rng,
             cas: &self.cas,
+            keys: &self.keys,
             assertions: &self.assertions,
         };
         admin(&mut self.registry, tools, cert, command, now)
@@ -280,12 +283,14 @@ fn no_list_means_no_operators() {
     let mut registry = Registry::create(Disk::default(), root.start()).unwrap();
     let ana = Operator::new("ana");
     let maker = Maker::new(vec!["192.0.2.1:7443".parse().unwrap()]).unwrap();
-    let (rng, cas) = (SystemRandom::new(), World::new().cas);
+    let (rng, cas) = (SystemRandom::new(), RwLock::new(World::new().cas));
+    let keys = crate::rotation::DataKeys(crate::install::tests::MemData::default());
     let assertions = Mutex::new(self::assertions(false));
     let tools = Tools {
         maker: &maker,
         rng: &rng,
         cas: &cas,
+        keys: &keys,
         assertions: &assertions,
     };
     let (message, note) = admin(&mut registry, tools, &ana.cert, &remove("bo"), NOW).unwrap();
@@ -780,16 +785,18 @@ fn list_shows_nodes_by_id_with_their_last_certificate_s_end() {
 fn list_shows_the_three_intermediates() {
     let mut lab = Lab::new();
     let rows = page(lab.run("ana", &list(Table::Intermediates, None), NOW).0).rows;
-    let cas = [&lab.cas.cluster, &lab.cas.internal, &lab.cas.raft];
-    let expected: Vec<Row> = [Ca::Cluster, Ca::Internal, Ca::Raft]
-        .into_iter()
-        .zip(cas)
-        .map(|(ca, key)| Row::Intermediate {
-            ca,
-            fingerprint: Sha256::digest(key.intermediate()).into(),
-            not_after: key.not_after() * 1000,
-        })
-        .collect();
+    let expected: Vec<Row> = {
+        let cas = lab.cas.read().unwrap();
+        [Ca::Cluster, Ca::Internal, Ca::Raft]
+            .into_iter()
+            .zip([&cas.cluster, &cas.internal, &cas.raft])
+            .map(|(ca, key)| Row::Intermediate {
+                ca,
+                fingerprint: Sha256::digest(key.intermediate()).into(),
+                not_after: key.not_after() * 1000,
+            })
+            .collect()
+    };
     assert_eq!(rows, expected);
     let after = lab
         .run("ana", &list(Table::Intermediates, Some(&[2])), NOW)

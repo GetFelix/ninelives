@@ -69,8 +69,8 @@ cannot start an issuer on a core machine.
 
 | Path | Mode | Holds |
 |---|---|---|
-| `$DATA/credentials/issuer/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the intermediates' keys), `assert-<kid>.key` (one or two assertion keys) |
-| `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (the three intermediates), `registry`, `state`, `config` |
+| `$DATA/credentials/issuer/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys) |
+| `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
 Decided: the issuer port is **TCP 7443**, on S7's list for the `issuer` role
@@ -266,8 +266,8 @@ Decided, for renewal:
   Admin gets `bad_request` until it is.
 - The client certificate must be one this issuer signed: its serial and
   key are the ones the registry recorded, and it verifies under the CA's
-  active intermediate. Intermediates kept after a rotation join this check
-  when rotation lands.
+  active intermediate, or under the intermediate an activation superseded
+  until it is retired.
 - The client's own entry must renew the very certificate it presented,
   the same serial and current key. A service cannot renew with another
   service's certificate, or with an older one of its own.
@@ -495,7 +495,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
 | Export keys | 9 | None | Both assertion public keys, with their ids, and which is active |
 | Activate key | 10 | Key id | done, also if it is active already; refused if the key is not in `config` |
-| Intermediate | 11 | The CA; a step: prepare (with the certificate), activate or retire | done; refused if out of 0008's order |
+| Intermediate | 11 | The CA; a step: key, prepare (with the certificate), activate or retire | key: the CA's next key; done; refused if out of 0008's order |
 | Break glass | 12 | The root-signed authorization | done; refused if it does not verify or has expired |
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
 | Remove operator | 14 | An operator's name | done; not found if the name is not on the list or was removed already; refused for the sending operator's own name |
@@ -553,9 +553,49 @@ Decided, for the Admin wire:
   written first and the issuer switches keys only once it is on disk, so
   a disk that fails answers `retry` and leaves the key as it was.
 - KeyActive is entry type 13: the key's id, the operator and the time.
-- The wire gains the other commands' codes with their issuer side. Until
-  then they read as unknown, which closes the connection with
-  `bad_request`.
+
+**Replacing an intermediate** runs 0008's prepare, activate, taint and
+revoke as the Intermediate command's steps, one CA at a time. Decided, for
+Intermediate:
+
+- The intermediate's key is made on the issuer, as at provisioning, so the
+  ceremony needs its public key first. That is a fourth step, `key`, before
+  prepare: it makes the CA's next key once, keeps it, and answers a page of
+  one row of kind 6, the CA and the key's SubjectPublicKeyInfo. Asking again
+  shows the same key until a prepare uses it. Writing a key changes nothing
+  the cluster relies on, so the step writes no entry.
+- On the wire: tag 3 the CA (`1` cluster, `2` internal, `3` Raft, as List);
+  tag 4 the step (`1` key, `2` prepare, `3` activate, `4` retire); tag 5, only
+  with prepare, the certificate, 1 to 2 KiB.
+- Prepare takes the certificate only for the next key, under the root Start
+  pins for that CA, a CA with a key id, valid now and for no longer than 400
+  days: the same checks provisioning makes. It is kept unused.
+- Activate makes the prepared intermediate the one that signs. The one it
+  supersedes is kept: its leaves stay current until they expire, and
+  Renew accepts them, so every machine moves to the new intermediate at its
+  next renewal (0008's taint step).
+- Retire deletes the superseded intermediate's key. It is refused until 24
+  hours and 5 minutes after the activation, past the end of any leaf the
+  old one signed, so no current leaf is left under it. That makes
+  0008's taint step a rule the issuer keeps, not a wait the operator has to
+  remember.
+- The steps run in order and one rotation at a time per CA: prepare is
+  refused while one is prepared or a superseded one is not retired,
+  activate without a prepared one, retire without a superseded one. A
+  key is never used twice: the registry keeps the hash of every prepared
+  key and refuses one seen before.
+- Intermediate is entry type 14: the CA, the certificate, its stage
+  (`1` prepared, `2` active, `3` retired), the operator and the time. A
+  retire names the superseded certificate, the provisioned one from
+  `ca.pem` included. The issuer changes its CAs only once the entry is on
+  disk.
+- Keys after provisioning are `<ca>-<hash>.key` in `credentials/issuer/`,
+  the hash the first 8 bytes of the SHA-256 of the public key in hex. At
+  start the issuer loads the CAs the registry describes and deletes the key
+  of any intermediate that was retired, so a retire whose delete did not
+  happen is finished then.
+- List still shows each CA's active intermediate. Each Intermediate entry
+  records the steps, with who sent them, for an audit.
 
 **Break glass** opens 0008's window for renewing certificates that
 expired while every issuer was down. Decided, for break-glass:
@@ -725,6 +765,81 @@ custody rule: an intermediate's key is online only on its issuer.
    was told to trust, writes them, writes the Start and Operators entries,
    zeroes the partition and starts serving.
 
+Decided, for provisioning:
+
+- Both partitions use the join config's raw layout (8-byte magic, 2-byte
+  version `1`, 2 bytes of flags `0`, 4-byte body length, the body, the
+  SHA-256 of all before it, zeros to the 1 MiB end), with their own magic
+  and limit: the request is `NLISSU01` with a body of at most 4 KiB, the
+  answer `NLISSA01` with a body of at most 64 KiB, room for eight
+  certificates and a 16 KiB operator list. A flipped byte anywhere,
+  padding included, refuses the whole partition.
+- The request's records: tag 1 the issuer name, 2 the broker name, 3 the
+  control-plane name (DNS names); 4 to 7 the issuer, cluster, internal and
+  Raft roots' SHA-256 fingerprints; 8 the 16-byte one-time code; 9 the
+  storage brokers' Felix client port; 10 development, `0` or `1`; 11,
+  repeated, `NAME=value` for the env every machine gets, by the join
+  policy's rules; 12, repeated one to four times, the addresses machines
+  reach the issuer at, written and checked as a join config's. These are
+  what `config` holds, so the ceremony sets them and nothing on the
+  machine can.
+- The block's records: tag 1 the code, then the SubjectPublicKeyInfos of
+  the server key (2), the cluster, internal and Raft intermediate keys (3
+  to 5) and the first assertion key (6). The console shows a first line,
+  `nl-issuer provisioning block v1`, the records in base64url at 64
+  characters to a line, and `fingerprint` with the first 16 bytes of the
+  records' SHA-256 in eight groups of four hex digits. The fingerprint
+  covers the code, so a block from another provisioning never matches.
+- The answer's records: tag 1 the code; 2 the server leaf; 3 the issuer
+  root's certificate; 4 and 5 the cluster intermediate and root; 6 and 7
+  the internal pair; 8 and 9 the Raft pair; 10 the first operator list.
+- The issuer refuses an answer whose code is not the request's, any
+  certificate that is not for a key it made, a root whose key is not the
+  fingerprint the request pins, an issuer certificate not valid now or
+  valid for more than 400 days (0008's year and a month for a late
+  ceremony), a server leaf that is not a server certificate for the
+  issuer's name under the issuer root, and an operator list that is not
+  this cluster's or not valid now. The intermediates go through the same
+  check the issuer makes at every start.
+
+- On the issuer, provisioning is one step run over whatever the
+  partition holds. A request makes the keys once, writes them, then keeps
+  the request in `$DATA/issuer/request`, whose presence means the keys are
+  all there; the same request again shows the same block, and another one
+  is refused until `$DATA` is emptied. A zeroed partition while a request
+  is kept shows the block again. The answer, checked, writes `server.pem`,
+  `ca.pem` and `config`, then the registry with its Start and its first
+  Operators entry (operator `ceremony`) under a new name, renamed into
+  place, so the registry never exists without its operator list. Then the
+  request goes and the partition is zeroed. A registry on disk means
+  provisioned; a partition still holding the answer then (a power cut
+  before the zeroing) is zeroed and nothing else changes.
+- `config` is records, as everything else the issuer keeps: the version
+  `1`, the brokers' client port, development, the env, the addresses, and
+  the assertion key ids, one or two, the first signed with until an
+  operator activates the other. Keys are PKCS#8 in PEM, mode 0600;
+  `assert-<kid>.key` names an assertion key by its id in hex.
+- The program has two commands, run as two services of the `issuer`
+  role. `nl-issuer provision --data PATH` gets the config partition on fd 3
+  and runs that one step: exit 0 once the registry exists, 75 while it
+  waits for the answer, 78 when the partition is refused. `nl-issuer serve
+  --data PATH [--listen ADDR]` (default `[::]:7443`) opens the registry,
+  checks the files against its Start, and serves until a stop; a restart
+  cannot clear a stop, so it exits 78. Both exit 75 while the clock is not
+  synchronized, since provisioning checks dates and the registry's times
+  are real.
+- While it waits, provisioning writes the block's exact text to
+  `$DATA/issuer/block` and removes it once provisioned. Its output goes to
+  its file like any service's, so the init shows that file on the console
+  as it shows the join's fingerprint: a fixed form, read after each exit 75.
+
+Decided, for the binary: provisioning is a step that exits rather than a
+loop that polls, so it is retried, logged and shown with the machinery the
+join already has (the partition fd, exit 75, a fixed-form file for the
+console), and `serve` never holds the partition. The registry is created as
+`registry.new`, removed first if an earlier attempt left one, and renamed
+into place with the directory synced.
+
 A development image runs the same steps with `nl-ceremony --dev` on the
 developer's machine, which also makes throwaway roots. The tool writes both
 the issuer's provisioning answer and the dev machine's join config before
@@ -738,7 +853,9 @@ offline, signs files and talks to no network.
 
 | Where | Change | Status |
 |---|---|---|
-| [init design](init.md) | An `issuer` role with two services, chrony and `nl-issuer`, and no join; on development and test images, `nl-issuer` started in phase 1 on `core-dev`, before the join | With the issuer's code |
+| [init design](init.md) | An `issuer` role with chrony, `nl-issuer provision` (one-shot, after chrony) and `nl-issuer serve` (long-running, after provisioning exits 0), and no join; on development and test images, both started in phase 1 on `core-dev`, before the join | With the issuer's code |
+| [init design](init.md) | Boot step 4 opens `ninelives-config` for `nl-issuer provision` as it does for the join, when `$DATA/issuer/registry` is absent, with the same size and overlap checks; the launcher passes it as fd 3 and closes it once provisioning exits 0. I11 and I20 name this second exception | Not built |
+| [init design](init.md) | After each exit 75 of `nl-issuer provision`, the worker thread reads `$DATA/issuer/block` as it reads `join/fingerprint` (at most 1 KiB) and shows it only in its exact form: the header line, base64url lines of 64 characters, and `fingerprint` with eight groups of four hex digits. Anything else is recorded as malformed and never shown | Not built |
 | [image design](image.md) | An issuer image, or the `issuer` role in the production image, with `nl-issuer` and `nl-ceremony`'s provisioning formats | With the issuer's code |
 | S7's port list, [packet filter](firewall.md) | TCP 7443 inbound on `issuer` (and `core-dev` on development images); outbound TCP 7443 for the join's and every `nl-renew`'s uid | With the issuer's code |
 | [join design](join.md) | The `nl-issuer` design row of its own table points here | This change |
@@ -855,6 +972,7 @@ admin commands.
 | Search the registry, output and data partition for a planted token secret and every private key | qemu | I12, S8 |
 | Fuzz every message the issuer parses (the shared frame and record parser, Renew, Admin, the operator list) | CI and scheduled fuzzing | Hostile input |
 | Provisioning: a request and answer through the config partition give a serving issuer; an answer with a certificate for a key the issuer did not make is refused | unit and qemu | Provisioning |
+| Replacing an intermediate: the steps out of order, a certificate for another key or root, a reused key, a retire before the taint ends; a leaf under the superseded intermediate renews under the new one; a restart loads what the registry says | unit | 0008's rotation |
 | The issuer's process holds no capability, makes no outbound connection, and cannot open a file outside its directories | qemu (test image) | Security |
 
 ## Open questions

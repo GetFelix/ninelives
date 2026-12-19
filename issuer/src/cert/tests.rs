@@ -249,11 +249,7 @@ impl World {
             },
             time: NOW * 1000,
         };
-        let cas = Cas {
-            cluster: cluster.ca_key(),
-            internal: internal.ca_key(),
-            raft: raft.ca_key(),
-        };
+        let cas = Cas::new(cluster.ca_key(), internal.ca_key(), raft.ca_key());
         Self {
             cluster,
             internal,

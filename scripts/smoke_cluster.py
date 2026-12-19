@@ -408,7 +408,12 @@ class Run:
         felix = next(comps.glob("felix-v*-linux-x86_64.tar.gz"))
         felixd = next(comps.glob("felixd-v*-x86_64-unknown-linux-gnu.tar.gz"))
         image_stage.safe_unpack(felix, {"felix-controlplane": "/felix-controlplane"}, self.bin)
-        image_stage.safe_unpack(felixd, {"felixd": "/felixd"}, self.bin)
+        if self.args.felixd is not None:
+            # The nightly against felixd's main branch (#51): the CLI from the
+            # same build as the image's felixd.
+            shutil.copyfile(self.args.felixd, self.bin / "felixd")
+        else:
+            image_stage.safe_unpack(felixd, {"felixd": "/felixd"}, self.bin)
         for f in self.bin.iterdir():
             f.chmod(0o755)
 
@@ -572,8 +577,9 @@ class Run:
         f = self.fleet()
         if f and "unreadable" in f:
             return True  # the operator token may not view nodes: finalize as before
-        return bool(f) and f.get("serving_nodes", 0) >= len(MACHINES) and \
-            all(x in f.get("supported", ()) or x in f.get("enabled", ()) for x in FEATURES)
+        # `supported` is what every serving broker reported: empty while
+        # any broker's record lacks its features.
+        return bool(f) and f.get("serving_nodes", 0) >= len(MACHINES) and bool(f.get("supported"))
 
     def client_env(self, n: int) -> dict[str, str]:
         return {
@@ -655,8 +661,16 @@ class Run:
         # record lacks the feature.
         if not within(180, lambda: self.fleet_ready(), every=2):
             return f"the brokers did not all report their features: {self.fleet()}"
+        fleet = self.fleet() or {}
         for feature in FEATURES:
-            if feature in (self.fleet() or {}).get("enabled", ()):
+            if feature in fleet.get("enabled", ()):
+                continue
+            if "supported" in fleet and feature not in fleet["supported"]:
+                # Not offered by the Felix release the image pins: a new
+                # cluster finalizes what its release needs on the first
+                # registration, and a feature a later release drops or
+                # renames has nothing to finalize.
+                log(f"{feature}: not offered by this Felix, left as it is")
                 continue
             done = lambda: self.api("POST", 1, f"/v1/fleet/features/{feature}/finalize", "operator")[0] in (200, 204)  # noqa: E731,B023
             if not within(180, done, every=2):
@@ -783,6 +797,8 @@ def main() -> int:
     r.add_argument("--felixctl", default=pins()["felixctl"], help="default: images/tools.toml's [smoke] felixctl")
     r.add_argument("--out", type=pathlib.Path, required=True)
     r.add_argument("--work", type=pathlib.Path)
+    r.add_argument("--felixd", type=pathlib.Path,
+                   help="a felixd binary to run on the host instead of the release's (#51)")
     f = sub.add_parser("form")
     f.add_argument("--bin", type=pathlib.Path, required=True)
     f.add_argument("--work", type=pathlib.Path, required=True)
@@ -806,6 +822,8 @@ def main() -> int:
     args.counter = args.counter.resolve()
     args.image = args.image.resolve()
     args.components = args.components.resolve()
+    if args.felixd is not None:
+        args.felixd = args.felixd.resolve()
     if args.work is None:
         args.work = pathlib.Path(tempfile.mkdtemp(prefix="ninelives-smoke-"))
     args.work = args.work.resolve()

@@ -83,3 +83,13 @@ fn refuses_unlisted_repeated_and_configured_names() {
     let big = format!("FELIXD_NODE_ID={}", "x".repeat(super::MAX_BYTES));
     assert!(values(&big, &allowed, |_| false).is_err());
 }
+
+#[test]
+fn the_wait_list_takes_addresses_and_ports_only() {
+    let addrs = super::wait_list("10.77.0.11:9444, 10.77.0.12:9444,").expect("a list");
+    assert_eq!(addrs.len(), 2);
+    assert_eq!(addrs[0].port(), 9444);
+    assert_eq!(super::wait_list("").map(|a| a.len()), Some(0));
+    assert!(super::wait_list("10.77.0.11").is_none());
+    assert!(super::wait_list("broker-1:9444").is_none());
+}

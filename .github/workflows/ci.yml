@@ -8,6 +8,18 @@ on:
   # point of the shutdown. Every other job runs as on a push to main.
   schedule:
     - cron: "23 11 * * *"
+  # By hand, as on the daily run; felixd_main also tests felixd's main branch
+  # in the test image (#51), as the daily run always does.
+  workflow_dispatch:
+    inputs:
+      felixd_main:
+        description: Also test felixd's main branch in the test image
+        type: boolean
+        default: true
+      felixd_ref:
+        description: The felixd branch or commit to test with felixd_main
+        type: string
+        default: main
 
 permissions: {}
 
@@ -1191,6 +1203,184 @@ jobs:
           name: smoke-test-logs
           path: ${{ runner.temp }}/smoke/out/
           if-no-files-found: warn
+
+  # felixd's main branch in the test image (#51; decision 0004): the daily
+  # run, or a manual one with felixd_main, builds felixd from its main
+  # branch, puts it in the test image in place of the pinned release and runs
+  # the smoke test on it, so a break shows before felixd releases. Nothing
+  # here is published, and none of it is in CI ok: a break on felixd's main
+  # is felixd's to fix and holds up no NineLives change. A failure opens or
+  # updates one tracking issue.
+  felixd-main:
+    permissions:
+      contents: read
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.felixd_main)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      commit: ${{ steps.build.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: felixd and its counter workload from felixd's main branch
+        id: build
+        # As felixd's scripts/release-build.sh and deploy/felixd.Dockerfile
+        # build them; the toolchain is the one main's rust-toolchain.toml names.
+        env:
+          FELIXD_REF: ${{ inputs.felixd_ref || 'main' }}
+        run: |
+          wasm_tools=$(python3 -I -c 'import tomllib; print(tomllib.load(open("images/tools.toml", "rb"))["smoke"]["wasm_tools"])')
+          src=$RUNNER_TEMP/felixd
+          out=$RUNNER_TEMP/felixd-main
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/GetFelix/felixd "$FELIXD_REF"
+          git -C "$src" checkout -q --detach FETCH_HEAD
+          commit=$(git -C "$src" rev-parse HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "felixd $FELIXD_REF is $commit"
+          cd "$src"
+          rustup toolchain install
+          cargo build --release --locked -p felixd --bin felixd
+          cargo install wasm-tools --locked --version "$wasm_tools" --root "$RUNNER_TEMP/wasm-tools"
+          (cd workloads && cargo build --release --locked --target wasm32-unknown-unknown --package counter)
+          mkdir -p "$out"
+          cp target/release/felixd "$out/felixd"
+          "$RUNNER_TEMP/wasm-tools/bin/wasm-tools" component new \
+            workloads/target/wasm32-unknown-unknown/release/counter.wasm -o "$out/counter.wasm"
+          echo "$commit" > "$out/COMMIT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: felixd-main-x86_64
+          path: ${{ runner.temp }}/felixd-main/
+          if-no-files-found: error
+
+  image-test-felixd-main:
+    permissions:
+      contents: read
+    needs: [kernel-changes, kernel, init-binary, felixd-main]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-x86_64
+          path: ${{ runner.temp }}/image/kernel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: init-test-x86_64
+          path: ${{ runner.temp }}/image/init
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: felixd-main-x86_64
+          path: ${{ runner.temp }}/image/felixd
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and check the test image with felixd from main
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+          NL_VARIANT: test
+          FELIXD_COMMIT: ${{ needs.felixd-main.outputs.commit }}
+        run: |
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd"
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
+            --felixd "$RUNNER_TEMP/image/felixd/felixd" \
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+      - name: Hand the build's files to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: image-test-felixd-main-qemu-x86_64
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: error
+
+  smoke-felixd-main:
+    permissions:
+      contents: read
+    needs: [image-test-felixd-main]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-test-felixd-main-qemu-x86_64
+          path: ${{ runner.temp }}/smoke/image
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: felixd-main-x86_64
+          path: ${{ runner.temp }}/smoke/felixd
+      - name: Felix, fetched and verified as the image build does
+        run: python3 -I scripts/fetch_image.py --out "$RUNNER_TEMP/smoke/store" --components
+      - name: Kill the lease holder's machine, felixd from main
+        run: |
+          set -o pipefail
+          chmod +x "$RUNNER_TEMP/smoke/felixd/felixd"
+          sudo python3 -I scripts/smoke_cluster.py run \
+            --image "$(ls "$RUNNER_TEMP"/smoke/image/*-test-x86_64.raw)" \
+            --components "$RUNNER_TEMP/smoke/store/components" --felixd "$RUNNER_TEMP/smoke/felixd/felixd" \
+            --counter "$RUNNER_TEMP/smoke/felixd/counter.wasm" \
+            --work "$RUNNER_TEMP/smoke/work" --out "$RUNNER_TEMP/smoke/out" 2>&1 | tee "$RUNNER_TEMP/smoke/smoke.txt"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Smoke test with felixd main ($(cat "$RUNNER_TEMP/smoke/felixd/COMMIT" 2>/dev/null))"
+            echo '```'
+            grep -h -E '^\[|^smoke-result|^wl\.' "$RUNNER_TEMP/smoke/smoke.txt" || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo rm -rf "$RUNNER_TEMP/smoke/work"
+          cp "$RUNNER_TEMP/smoke/smoke.txt" "$RUNNER_TEMP/smoke/out/" 2>/dev/null || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: smoke-test-felixd-main-logs
+          path: ${{ runner.temp }}/smoke/out/
+          if-no-files-found: warn
+
+  # One open issue tracks felixd main breaking the NineLives tests: a failed
+  # run opens it, or comments on it when it is already open; a passing run
+  # comments on an open one, which a person then closes. Only runs of main
+  # against felixd's main report, so a manual run on a branch, or against
+  # another felixd commit, files nothing.
+  felixd-main-report:
+    permissions:
+      issues: write
+    needs: [felixd-main, image-test-felixd-main, smoke-felixd-main]
+    if: always() && needs.felixd-main.result != 'skipped' && github.ref == 'refs/heads/main' && (inputs.felixd_ref || 'main') == 'main'
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ needs.felixd-main.result }} ${{ needs.image-test-felixd-main.result }} ${{ needs.smoke-felixd-main.result }}
+          FELIXD_COMMIT: ${{ needs.felixd-main.outputs.commit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="felixd main fails the NineLives tests"
+          open=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+            --jq "[.[] | select(.pull_request == null and .title == \"$title\")][0].number // empty")
+          read -r build image smoke <<< "$RESULTS"
+          if [[ $build == success && $image == success && $smoke == success ]]; then
+            [[ -z $open ]] || gh api "repos/$GITHUB_REPOSITORY/issues/$open/comments" \
+              -f body="Passed with felixd main at ${FELIXD_COMMIT}: $RUN_URL"
+            exit 0
+          fi
+          body="felixd main at ${FELIXD_COMMIT:-(not built)}: build $build, test image $image, smoke test $smoke. $RUN_URL"
+          if [[ -n $open ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$open/comments" -f body="$body"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" \
+              -f body="The daily run against felixd's main branch (#51) failed. $body"
+          fi
 
   # The development image (image.md, "Variants"; #98): the production
   # image's build and init with images/development/'s console shell, held to

@@ -347,6 +347,20 @@ fn without_a_join_its_directories_are_roots() {
     );
 }
 
+/// An issuer's provisioning directory is group init's and setgid, as
+/// `join` is, so PID 1 can read the block the service writes there; every
+/// other `state_dir` stays its service's alone.
+#[test]
+fn the_provisioning_directory_lets_pid_1_read_the_block() {
+    let c = match config::load(config::tests::fixed_issuer().as_bytes()) {
+        Ok(c) => c,
+        Err(p) => panic!("{p:?}"),
+    };
+    let all = owners(dirs(&c));
+    assert!(all.contains(&d("issuer", 1010, 900, 0o2750)), "{all:?}");
+    assert!(all.contains(&d("time", 1002, 1002, 0o700)), "{all:?}");
+}
+
 #[test]
 fn the_image_config_gets_only_the_fixed_directories() {
     let c = match config::load(include_bytes!("../../../images/init.toml")) {

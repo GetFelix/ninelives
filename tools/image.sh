@@ -24,9 +24,14 @@
 # directory sees another path, as the rebuild wants. On Ubuntu 24.04 the host
 # also needs kernel.apparmor_restrict_unprivileged_userns=0.
 #
-# Passed through when set: NL_VARIANT (production or test; the test variant
-# needs the test image's init), NL_FAKETIME_DAYS, NL_BUILD_UID, TZ, USER,
+# Passed through when set: NL_VARIANT (production, test, development or
+# issuer; the test variant needs the test image's init, the issuer variant
+# --issuer), NL_FAKETIME_DAYS, NL_BUILD_UID, TZ, USER,
 # LOGNAME, HOME. NL_CPUS=0 pins the container to that CPU list (docker --cpuset-cpus).
+#
+# --issuer FILE (the issuer variant, which needs it): FILE is nl-issuer,
+# built from this commit with the init's pins (scripts/init-build.sh build
+# --issuer), installed at /usr/lib/ninelives/nl-issuer.
 #
 # --felixd FILE (test variant only; #51): install FILE, a felixd built from
 # its main branch, in place of the pinned release's, for the nightly test
@@ -50,7 +55,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 engine=$(command -v docker || command -v podman) || { echo "needs docker or podman" >&2; exit 1; }
-kernel="" init="" out="" work="" store="" base="" felixd="" offline=0 fetch_only=0
+kernel="" init="" out="" work="" store="" base="" felixd="" issuer="" offline=0 fetch_only=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --kernel) kernel=$(cd "$2" && pwd); shift 2 ;;
@@ -59,13 +64,19 @@ while [[ $# -gt 0 ]]; do
     --work) mkdir -p "$2"; work=$(cd "$2" && pwd); shift 2 ;;
     --store) store=$(cd "$2" && pwd); shift 2 ;;
     --felixd) felixd=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2 ;;
+    --issuer) issuer=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2 ;;
     --base) mkdir -p "$2"; base=$(cd "$2" && pwd); shift 2 ;;
     --offline) offline=1; shift ;;
     --fetch-only) fetch_only=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--base DIR] [--felixd FILE] [--offline] [--fetch-only]" >&2; exit 2; }
+[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--base DIR] [--felixd FILE] [--issuer FILE] [--offline] [--fetch-only]" >&2; exit 2; }
+if [[ ${NL_VARIANT:-} == issuer ]]; then
+  [[ -f $issuer ]] || { echo "the issuer variant needs --issuer FILE" >&2; exit 2; }
+elif [[ -n $issuer ]]; then
+  echo "--issuer builds only the issuer variant" >&2; exit 2
+fi
 if [[ -n $felixd ]]; then
   [[ ${NL_VARIANT:-} == test ]] || { echo "--felixd builds only the test variant" >&2; exit 2; }
   [[ -f $felixd && -n ${FELIXD_COMMIT:-} ]] || { echo "--felixd needs the binary and FELIXD_COMMIT" >&2; exit 2; }
@@ -95,6 +106,11 @@ args=("$repo/scripts/image-build.sh" --kernel "$kernel" --init "$init" --out "$w
 if [[ -n $felixd ]]; then
   mounts+=(-v "$(dirname "$felixd"):$(dirname "$felixd"):ro")
   args+=(--felixd "$felixd" --felixd-commit "$FELIXD_COMMIT")
+fi
+if [[ -n $issuer ]]; then
+  # One mount per directory: the engine refuses the same target twice.
+  [[ $(dirname "$issuer") == "$(dirname "$init")" ]] || mounts+=(-v "$(dirname "$issuer"):$(dirname "$issuer"):ro")
+  args+=(--issuer "$issuer")
 fi
 tag=ninelives-build-$$
 cid=""

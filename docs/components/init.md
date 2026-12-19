@@ -187,7 +187,9 @@ What each part is for:
   creates. No service uid or gid may be 0, `init_uid`, or another service's,
   except a renewal helper's: `renews = "felixd"` runs it at that service's
   uid and gid, and `init check` allows it only with a Landlock write list of
-  exactly that service's credential directory.
+  exactly that service's credential directory. The other exception is
+  `state_of`, the one service that works in the `config_partition`
+  service's state ([Serving the provisioned state](#serving-the-provisioned-state)).
 - `env` names files, not secrets. `FELIX_CLIENT_CERT_FILE` and
   `FELIX_CLIENT_KEY_FILE` are proposed names: felixd 0.1.0 presents no
   client certificate, and the names are settled in
@@ -309,6 +311,10 @@ What each part is for:
   ([issuer design](issuer.md#provisioning-an-issuer)), which holds it on
   fd 3 while `$DATA/<file>` is absent, as the join does while
   `join/role` is ([The config partition for provisioning](#the-config-partition-for-provisioning)).
+- `state_of = "<service>"` lets one long-running service work in the
+  `config_partition` service's `state_dir` at its uid and gid, in a later
+  phase: an issuer's `nl-issuer serve`
+  ([Serving the provisioned state](#serving-the-provisioned-state)).
 
 CI runs `init check` (the same binary, not as PID 1) against every image's
 config, so a malformed config fails the build rather than a boot.
@@ -319,7 +325,7 @@ the config with them ([image.md](image.md#checks), "Only allowed users and
 groups"). `root` is 0:0 and `init` is `init_uid`:`init_gid`; the groups
 `root`, `init`, `nl-stop` (901) and `nl-inspect` (902) have those numbers.
 Each service runs as the user named for it, a renewal helper as its
-service's, with the config's uid and gid, and its gid is the group named for
+service's and a `state_of` service as its provisioning service's, with the config's uid and gid, and its gid is the group named for
 it or one of the two fixed groups. An account that no service runs as is
 refused, so the image names exactly the users its config needs. The files
 must be in the form the build writes: seven fields in `passwd`, four in
@@ -474,11 +480,12 @@ and reads only the kernel, the read-only root and directory entries on
    (root, 0755), `$DATA/init` (init, 0700), `$DATA/init/output` (init,
    0700, a project of its own), `$DATA/join` (`nl-join`, group
    init, 2750), `$DATA/credentials` (root, 0755), `$DATA/trust` (`nl-join`,
-   0755), and per service `$DATA/<state_dir>` (service, 0700) and
+   0755), and per service `$DATA/<state_dir>` (service, 0700; the
+   `config_partition` service's is group init, 2750, as `join` is) and
    `$DATA/credentials/<service>` (`nl-join`, group service, 2770). The
    setgid bit gives every file created there the directory's group, so
-   PID 1 can read `join/env` and `join/role` and each service its own
-   credentials; without it the join's files would get group `nl-join` and
+   PID 1 can read `join/env` and `join/role`, an issuer's provisioning
+   block, and each service its own credentials; without it the join's files would get group `nl-join` and
    only the join could read them. The group write bit is for the renewal
    helper, which runs at the service's uid; Landlock keeps the service
    itself from writing there. A config with no join still gets these
@@ -1753,11 +1760,9 @@ issuer.md's development image runs the issuer beside the join on
 `core-dev`, which needs the join's role and the issuer's together; that is
 decided with the development image.
 
-Not built: an issuer's provisioning and serving services both act as
-`nl-issuer` on `$DATA/issuer/` (issuer.md, the files table), and
-`init check` gives every service but a renewal helper its own uid. The
-image that ships them settles that, either as one service or with a rule
-like `renews`.
+An issuer's provisioning and serving services both act as `nl-issuer` on
+`$DATA/issuer/` (issuer.md, the files table); `state_of` lets them
+([Serving the provisioned state](#serving-the-provisioned-state)).
 
 #### The config partition for provisioning
 
@@ -1801,6 +1806,42 @@ neither format can tell which service a partition was written for.
 issuer.md's development image runs both on `core-dev`; how those two share
 or split the partition is decided with that image.
 
+#### Serving the provisioned state
+
+Provisioning and serving are two services on an issuer: `nl-issuer
+provision`, `once`, holding the config partition, and `nl-issuer serve`,
+long-running, starting only once provisioning has exited 0. Both read and
+write `$DATA/issuer/` as `nl-issuer` (issuer.md, the files table). The
+serving service says so with `state_of = "<provisioning service>"`, and
+`init check` allows it only like this:
+
+- it names the `config_partition` service, and only one service names any
+  one service;
+- it runs at that service's uid and gid, on exactly its roles, and in a
+  later phase, so PID 1 starts it only after provisioning has exited 0
+  (I6);
+- it is long-running, has no `state_dir` or `quota` of its own, and has
+  no `config_partition`, `first_boot`, `renews`, `console`, `ambient` or
+  `join_env`.
+
+It is then the one service besides a renewal helper that shares a uid.
+Its Landlock write list names `$DATA/<state_dir>` itself; the directory is
+the provisioning service's, made 0700 at that uid, under its quota, and
+its working directory is `/`.
+
+Decided: one account for both, not two with shared group access. The
+registry, the keys and the CAs are written by provisioning and read and
+rewritten by the issuer for the life of the machine (rotation writes new
+keys there), so a second uid would need group-writable key files, and a
+key the group can write is a key either can replace. Decided: two
+services, not one that provisions and then serves. Provisioning holds the
+config partition and exits 75 to be retried while it waits; folding it
+into the long-running issuer would give the partition to a service that
+never exits, and the launcher could never let it go. Decided: the
+sharing is named in the config, as `renews` is, rather than allowed for
+any two services with the same `state_dir`, so a typo that gives two
+services one uid is still refused.
+
 #### The provisioning block on the console
 
 While `nl-issuer provision` waits for the ceremony's answer it exits 75,
@@ -1813,7 +1854,12 @@ shows the join's fingerprint:
 - After each run of the `config_partition` service that exits 75, while
   the machine is up, the worker thread reads `$DATA/<state_dir>/block` as
   it reads `join/role`: beneath the `$DATA` fd, no links, non-blocking, a
-  regular file, at most 1 KiB.
+  regular file, at most 1 KiB. PID 1 has dropped to `init` by then, so
+  that service's `state_dir` is made as `join` is, the service's with
+  group init and setgid, 2750, and `nl-issuer` writes `block` 0640; its
+  keys, request and registry are 0600, the issuer's alone. Decided after
+  the issuer image's first boot, where a 0700 directory left PID 1 unable
+  to look in and every read was `block unreadable`.
 - The file is shown only in the exact form `nl-issuer` writes: the line
   `nl-issuer provisioning block v1`; one or more lines of base64url
   (`A`-`Z`, `a`-`z`, `0`-`9`, `-`, `_`, no `=`), each of 64 characters but
@@ -2360,6 +2406,7 @@ lands at a random point of the shutdown.
 | A test service dumps its environment and `/proc/self/fd` | qemu (test image). *Built so far:* the test image's `probe-env` (`init probe env NAME=VALUE ...`, `boot-test`), uid 1908 with an `env` table of two variables, one with a space in its value, reads its own environment and `/proc/self/fd` after its `execve` and fails if a variable is there that its config does not give, one it gives is missing or has another value, any fd above 2 is open, fd 0 is not `/dev/null` (a character device 1:3), or fds 1 and 2 are not one pipe. Its arguments repeat its `env` table, so it compares against what the config says, and a unit test keeps the two the same. Decided: the `join_env` half waits for the join's image entry, since the test image has no join and so no values to pass; the probe takes the expected pairs as arguments rather than reading the config, so it does not lean on the same parser whose result it checks | I11 |
 | The config partition reaches the join as fd 3 on a first boot only, after its checks, and no other service or launcher holds it | Unit, built: `config_partition` picks the one `ninelives-config` on the root's disk and fails each check (none, two, a root on two disks, a refused open, another device behind the fd, the wrong size on the fd or in sysfs, before LBA 34, into the last 33 sectors, an overlap) with the fd closed; `boot_plan` opens it after the data partition and before the launchers only with a join and no `join/role`, and records a failure without degrading; `launcher::gaps` keeps a third fd; `phases` releases the join's launcher once, when the join is done after exit 0, and never another's. qemu waits for an image that runs the join: the test image has none, and adding one would need `nl-join` and a first-boot probe in it | I11, I20 |
 | On an issuer the config partition reaches the `config_partition` service as fd 3 while its file is absent, and nothing else holds it | Unit, built: `init check` refuses a second such service, one beside a join, a long-running one, one in phase 0, one that is the join, one with `ambient`, `join_env` or `console`, one without a `state_dir`, and a file that is absolute, has an empty, `.` or `..` component, or lies outside `<state_dir>/`; the config names the file as the gate and that service, alone, as the holder; `boot_plan` looks the file up after the data partition and opens the partition before the launchers only when it is absent, and opens nothing when it is there; the lookup on a real directory counts only "no such file" as absent, not a link, a path out of `$DATA`, a directory or a socket; `phases` releases that service's launcher once, when it is done after exit 0. The launcher's side is the join's (the fd rows above). qemu waits for an issuer image | I11, I20 |
+| `state_of`: the issuer's serving service runs at the provisioning service's uid and gid with no `state_dir` of its own; `init check` refuses it naming another service, no service, or itself, at another uid or gid, in the same or an earlier phase, `once`, with its own `state_dir`, with `ambient`, and a second service naming the same one; without it the shared uid is refused. *Built:* unit tests and `tests/check.rs` | unit | issuer.md, the files table |
 | The `config_partition` service exits 75: `<state_dir>/block` is read and shown as `provisioning` records, a line each with its `line` and `block`; a block not in `nl-issuer`'s form, over 1 KiB, not a regular file or behind a link is recorded and not shown, no file records nothing, and its other exits and the join's 75 read nothing. *Built:* unit tests of the form check (the issuer's 755-byte layout, every short last line, each malformed variant), the read on a real directory, the record, the machine and the loop. qemu waits for an issuer image | issuer.md, provisioning |
 | `$DATA/join/env` planted with `LD_PRELOAD`, `GLIBC_TUNABLES`, a symlink, a FIFO, an oversized file and binary bytes; with the FIFO the main loop keeps running (watchdog petted, stop requests handled) | qemu | I12, I14, hostile inputs |
 | `init check` rejects overlapping `env` and `join_env`, `LD_*`, and uid 0 or a shared uid | unit | I12 |

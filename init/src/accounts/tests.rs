@@ -287,3 +287,36 @@ fn empty_files_parse_and_then_miss_everything() {
     assert!(found.contains(&"passwd: root (0:0) is missing".to_string()));
     assert!(found.contains(&"service felixd: passwd has no user felixd".to_string()));
 }
+
+#[test]
+fn a_state_of_service_runs_as_its_provisioning_services_user() {
+    // `fixed_issuer()`'s firewall, time, provisioning and serving services:
+    // the serving one shares `issuer-provision`'s account.
+    let c =
+        config::load(config::tests::fixed_issuer().as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let passwd = "root:x:0:0:root:/nonexistent:/usr/sbin/nologin
+init:x:900:900:init:/nonexistent:/usr/sbin/nologin
+firewall:x:1001:1001:firewall:/nonexistent:/usr/sbin/nologin
+time:x:1002:1002:time:/nonexistent:/usr/sbin/nologin
+issuer-provision:x:1010:1010:issuer-provision:/nonexistent:/usr/sbin/nologin
+";
+    let group = "root:x:0:
+init:x:900:
+nl-stop:x:901:
+nl-inspect:x:902:
+firewall:x:1001:
+time:x:1002:
+issuer-provision:x:1010:
+";
+    let found = |passwd: &str| match parse(passwd.as_bytes(), group.as_bytes()) {
+        Ok(a) => compare(&c, &a).0,
+        Err(p) => p.0,
+    };
+    assert_eq!(found(passwd), Vec::<String>::new());
+    // Its own name is not an account: the uid would be two users'.
+    let serve = format!("{passwd}issuer-serve:x:1010:1010:x:/nonexistent:/usr/sbin/nologin\n");
+    assert_eq!(
+        found(&serve),
+        ["passwd: uid 1010 is both issuer-provision's and issuer-serve's"]
+    );
+}

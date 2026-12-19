@@ -433,11 +433,13 @@ aarch64 twins). `prepare` installs the `build` set of the lock (gcc and
 `libc6-dev`, each `.deb` checked against its SHA-256; rustc links through
 `cc`), then `scripts/init_toolchain.py` downloads the three Rust archives and
 checks each against its SHA-256 in `images/tools.toml`. It downloads every crate
-in `init/Cargo.lock` and checks each against the checksum there, so a registry
+in `init/Cargo.lock` and `issuer/Cargo.lock` (once each; a version both
+name must have one checksum) and checks each against the checksum there, so a registry
 that served other bytes fails the build. `build` unpacks the archives with their own
 installer, lays the crates out as a cargo directory source and runs
 `cargo build --release --locked --offline`. It stops unless `rustc` is the
-pinned version at the path it installed.
+pinned version at the path it installed. `build --issuer` does the same in
+`issuer/` for the issuer image's `nl-issuer`.
 
 Builds are native, so each architecture pins its own host archives and builds
 for its own target. The two builds of the reproducibility check differ in
@@ -445,12 +447,13 @@ checkout path, work directory, job count and clock as before; path prefixes of
 the checkout, the crates and the toolchain are remapped to fixed names.
 
 A bump of the toolchain is a pull request that changes the version in
-`init/rust-toolchain.toml` and the pins in `images/tools.toml` together:
+`init/rust-toolchain.toml`, `issuer/rust-toolchain.toml` and the pins in
+`images/tools.toml` together:
 `scripts/pin_toolchain.py VERSION --work DIR --write` downloads each archive,
 requires the published `.sha256` to match, requires the `.asc` signature to
 verify against the Rust release key in `images/keys/rust/` (by fingerprint,
-as for the Debian keys), and writes both files. The signature is checked only
-there; the build checks the hashes the bump wrote. CI fails if the two files
+as for the Debian keys), and writes them all. The signature is checked only
+there; the build checks the hashes the bump wrote. CI fails if the files
 name different versions (`scripts/init_toolchain.py check`).
 
 The `init` job (rustfmt, clippy, tests, cargo-deny) still uses rustup. It
@@ -685,7 +688,34 @@ it and `boot-development` boots it (`boot_image.py --shell`): once the
 prompt is on the serial console the test types the power-off request at it,
 and the init must take it as an ordered stop and power the machine off;
 `image-development-aarch64` and `boot-development-aarch64` do the same for
-aarch64. *Not built yet:* the other fault hooks
+aarch64. The issuer image (`NL_VARIANT=issuer`) is an issuer machine's
+([issuer design](issuer.md#where-it-runs)): the production build and init,
+`nl-issuer` at `/usr/lib/ninelives/nl-issuer`, and `images/issuer/`
+appended the same way. Its two services run as one user, `nl-issuer`:
+`nl-issuer` (`nl-issuer provision`, `once`, phase 2, the
+`config_partition` service) and `nl-issuer-serve` (`nl-issuer serve` on
+TCP 7443, phase 3, `state_of` the first; init.md, "Serving the provisioned
+state"). A variant's `init.toml` holds only services, so the build writes
+the machine's fixed role, `role = "issuer"`, into the base config's
+`[machine]` table itself (`image_common.fix_issuer_role`; init.md, "A
+fixed role"). Its `executables.toml` adds `nl-issuer` with its shared
+libraries pinned, and its seccomp program is allow-all behind the same
+rules, as every service's is until the filters are compiled at build time
+([#272](https://github.com/GetFelix/ninelives/issues/272)).
+`scripts/init-build.sh build --issuer` builds `nl-issuer` in the
+`init-binary` job with the init's pinned toolchain and the crates of
+`issuer/Cargo.lock`, which `prepare` now fetches and checks with the
+init's; `tools/image.sh --issuer FILE` installs it, and the inventory and
+SBOM list it. The `image-issuer` job builds the image and `boot-issuer`
+boots it (`boot_image.py --issuer`): the init must open the config
+partition for provisioning, `nl-issuer provision` must exit 75 and be
+started again, `nl-issuer-serve` must not start, and the power button must
+power the machine off. The image has no time client yet, so provisioning
+waits at the clock (exit 75, "not synchronized yet") before it reads the
+partition: chrony comes in its own pull request, since adding its package
+moves the lock (I12). *Not built yet:* the issuer image for aarch64, a
+second build of `nl-issuer` for the reproducibility check, chrony, and
+the other fault hooks
 ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility

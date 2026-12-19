@@ -272,7 +272,15 @@ pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
             // `init check` holds every `state_dir` to a `quota` of at least
             // `MIN_QUOTA`; were one missing, the smallest limit, never none.
             let quota = s.quota.unwrap_or(MIN_QUOTA).max(MIN_QUOTA);
-            dirs.push(dir(state, (s.uid, s.gid), 0o700, quota));
+            if s.config_partition.is_some() {
+                // setgid with group init, as `join` is: PID 1, after the
+                // drop, reads the provisioning block the service writes
+                // here 0640, and nothing the service keeps 0600 (init.md,
+                // "The provisioning block on the console").
+                dirs.push(dir(state, (s.uid, init.1), 0o2750, quota));
+            } else {
+                dirs.push(dir(state, (s.uid, s.gid), 0o700, quota));
+            }
         }
     }
     // setgid again, so each service can read the credentials the join and

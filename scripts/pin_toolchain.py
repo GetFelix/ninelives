@@ -3,7 +3,9 @@
 
   pin_toolchain.py VERSION --work DIR            print the pins for VERSION
   pin_toolchain.py VERSION --work DIR --write    also rewrite tools.toml and
-                                                 init/rust-toolchain.toml
+                                                 the rust-toolchain.toml of each
+                                                 crate built with the pins (init,
+                                                 issuer)
 
 For every architecture and component it downloads the archive, its published
 .sha256 and its .asc signature into DIR, requires the two hashes to agree, and
@@ -100,8 +102,9 @@ def main() -> int:
         return 0
     tools = ic.IMAGES / "tools.toml"
     tools.write_text(replace_block(tools.read_text(encoding="utf-8"), block), encoding="utf-8")
-    tc = ic.ROOT / "init" / "rust-toolchain.toml"
-    tc.write_text(re.sub(r'channel = "[^"]*"', f'channel = "{args.version}"', tc.read_text(encoding="utf-8")), encoding="utf-8")
+    for crate in ("init", "issuer"):
+        tc = ic.ROOT / crate / "rust-toolchain.toml"
+        tc.write_text(re.sub(r'channel = "[^"]*"', f'channel = "{args.version}"', tc.read_text(encoding="utf-8")), encoding="utf-8")
     return 0
 
 

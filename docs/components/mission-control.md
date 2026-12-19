@@ -1,7 +1,7 @@
 # Mission control
 
-Decision: [0012](../decisions/0012-mission-control-is-a-dioxus-client.md)
-(proposed). Code: [tools/mission-control](../../tools/mission-control/).
+Decisions: [0012](../decisions/0012-mission-control-is-a-dioxus-client.md)
+and [0016](../decisions/0016-mission-control-for-teams.md) (proposed). Code: [tools/mission-control](../../tools/mission-control/).
 
 ## What it does
 
@@ -16,6 +16,103 @@ admission, then submit) and Stats (how the last hour, day or week went). One
 moment is shared by every page: live by default, or a past moment picked on
 Cluster's timeline or in Why, with `[` and `]` stepping 30 seconds and `L`
 returning to live.
+
+It is built for teams as well as for one person: people sign in with their
+company's identity provider, see the tenants and the parts of the cluster
+their Felix roles reach, act on many things at once, and export what happened
+for an auditor (0016).
+
+### What Proxmox gets right and wrong
+
+Mission control is measured against the Proxmox VE web interface, which most
+small clusters run today. What it gets right, and mission control keeps:
+
+- **One tree of everything.** A resource tree on the left, Datacenter at the
+  top, then nodes, guests, storage and pools, switchable between a server,
+  folder, pool and tag view. Everything is two clicks away and the tree shows
+  each object's state as an icon.
+- **The object decides the tabs.** Select a node and the content panel shows
+  the node's tabs (Summary, Shell, System, Updates, Disks, Task History);
+  select a guest and it shows the guest's (Summary, Console, Hardware,
+  Snapshots, Backup). The header above them carries the object's actions:
+  start, shutdown, migrate, console.
+- **A task log that never goes away.** The bottom panel lists running and
+  recent tasks from every node, live; double-click one for its log.
+- **Search everywhere.** In the header, on the Datacenter and on each node.
+- **Permissions on paths.** Roles are named lists of privileges, granted on
+  paths (`/vms/100`, `/pool/dev`) that propagate down, to users or groups
+  that a realm (PAM, LDAP, AD, OIDC) supplies.
+
+What has aged, and mission control does differently:
+
+- **It looks and reads like 2010.** ExtJS widgets, small grey type, cramped
+  forms. The guest page is a wall of settings with the state you care about
+  in a corner. Proxmox's own Datacenter Manager has moved to a Rust (Yew) UI.
+- **Navigation is two levels of tabs**, one horizontal and one vertical,
+  which users on Proxmox's forum call a slot machine. Storage settings are
+  hard to find.
+- **The phone gets a read-only view**, and the desktop view breaks on a small
+  screen.
+- **Logs are plain text** with no colour, filter or link from a line to the
+  object it is about. A task says who did what, never why.
+- **Bulk actions exist only per node** (bulk start, shutdown, migrate), not
+  on any selection in a list.
+- **No audit of permission changes**, and settings such as saved layouts live
+  in one browser.
+- **One cluster per window.** Datacenter Manager adds a cross-cluster view,
+  `category:value` search and custom views, which mission control borrows.
+
+### Layout
+
+Mission control is an admin console: four fixed regions on the specimen-dark
+tokens, at every width from a phone to a wall screen.
+
+- **Top bar.** Cluster and tenant switcher (a tenant switch signs in to that
+  tenant), global search with `type:`, `state:`, `tag:` and `tenant:` terms,
+  the replay position (LIVE or a past moment), a count of requests waiting on
+  you, and the person's name, roles and sign-out.
+- **Resource tree** on the left, the first column of every page. Datacenter
+  (cluster scope, only for people with `cluster:*` grants), then tenants, then
+  machines and what runs on each, then the resource types enabled plugins
+  declare (VMs under their host, volumes, networks). Four groupings, like Proxmox's: by machine,
+  by tenant, by tag and by state (needs you, degraded, healthy). Each row shows
+  the object's state as a dot and a word, never colour alone. Below the tree,
+  the cluster-wide pages that are not one object: Overview, Capacity, Run,
+  Stats, Access and Audit.
+- **Object pane.** A header with the object's name, kind, state and the
+  actions the person may take on it, then one row of tabs chosen by the kind
+  (a machine: Summary, Workloads, Drains, Hardware, Requests; a workload:
+  Summary, Records, Leases, Effects, Spec, Why). One level of tabs, never two.
+- **Request strip** at the bottom: every request made in the tenant, newest
+  first, live, with who asked, what, admission's answer and the time. One
+  click opens its Why. It can be collapsed to one line that still counts
+  waiting and refused requests.
+
+Lists are dense tables: 32-pixel rows, a sticky header, sortable columns, a
+column chooser, a filter box, and a checkbox column. Selecting rows (click,
+shift-click, `Ctrl A`) shows a bulk bar with the actions every selected row
+allows. On a phone the tree becomes a drawer and tables drop to the columns
+marked essential, but every action stays available.
+
+### Roles
+
+Five role templates ship as Felix policy lines for a tenant `T` (and, for the
+operator tenant, cluster scope). A tenant admin applies one through the Access
+page, which shows the lines first; after that it is an ordinary Felix role.
+
+| Template | What it can do | Felix grants (summary) |
+|---|---|---|
+| Viewer | See every workload, record and request in the tenant | `stream.subscribe` and `cache.read` on `T/*/*` |
+| Operator | Viewer, plus submit and stop work | Viewer, plus `stream.publish` on the tenant's intake stream |
+| Machine operator | Drain, reboot and power machines (0014), in the operator tenant | `node.view:cluster:*`, `cache.write` on felixd's `drains` cache, `stream.publish` on `sys.nodeops`, and admission's `node.*` grants; never Felix's `node.manage`, which changes broker membership |
+| Tenant admin | Manage the tenant's roles, assignments and identity providers | `tenant.manage`, `rbac.view`, `rbac.policy.manage`, `rbac.assignment.manage` on `tenant:T` |
+| Auditor | Read everything and export the audit, change nothing | Viewer, `rbac.view:tenant:T`; in the operator tenant also `audit.view:cluster:*` |
+
+The exact lines are in `src/access.rs` and tested there. Plugins add grant
+names of their own (`vm.create`, `plugin.install`; decision 0015); the
+Access page lists each enabled plugin's grants and which roles hold them,
+and a tenant admin adds them to a role like any other line. Installing a
+plugin never changes a role by itself.
 
 ## What it does not do
 
@@ -34,6 +131,16 @@ returning to live.
   build none is wired up.
 - It does not invent a look. Colours, type, spacing and radii are the shared
   tokens; the specimen sets the component shapes.
+- It has no users, groups, roles, passwords, second factors or sessions of
+  its own, and no server. People and groups come from the tenant's identity
+  provider, roles are Felix's, and every check is made by Felix, admission
+  or the issuer (0016).
+- It never shows two tenants' data on one page and never holds two tenants'
+  tokens at once.
+- It does not enforce permissions. It greys out what a person's grants do
+  not allow and says which grant is missing; the request would be refused
+  anyway. What an absent plugin would add is not greyed out but not shown
+  at all (decision 0015, proposed, rule 9).
 
 ## Interfaces
 
@@ -56,6 +163,33 @@ shape the pages need and is the only source in this build.
 one workload. Each shows the exact request before it is sent, and admission
 decides.
 
+**Sign-in (planned, not built).** OIDC authorization code with PKCE as a
+public client, against an issuer the tenant trusts; the IdP's token is
+exchanged at the control plane's `/token/exchange` for a Felix token narrowed
+with `permissions` to what the pages use. Tokens live in memory in the web
+build, and the refresh token in the platform key store on desktop and mobile.
+Switching tenants exchanges again (0016).
+
+**Access (planned, not built).** The tenant's roles and assignments from
+Felix's RBAC API (`rbac.view`), and changes to them through the same API
+(`rbac.policy.manage`, `rbac.assignment.manage`), each shown as the exact
+policy lines added and removed before it is sent. In this build the Access
+page shows the sample tenant's roles and who reaches what, and its changes
+are previews. `src/access.rs` parses `action:object` grants and answers
+"may this person do X on Y, and if not, which grant is missing".
+
+**Audit (planned, not built).** The control plane's `GET /v1/audit` (cluster
+scope, `audit.view:cluster:*`) and NineLives' own records: intake requests
+and admission's answers, `sys.nodeops` requests and `nl-ops` outcomes (0014),
+`sys.plugins` requests and admission's answers (0015), and the issuer's Admin
+log. `src/audit.rs` merges them into one timeline,
+filters it, and writes the export: JSON Lines or CSV, each led by a manifest
+of sources, sequence ranges, gaps, who exported it and when, and a SHA-256 of
+the records.
+
+**Views.** A table's filters, columns, sort and the tree's grouping are kept
+in the page's address (`?view=` with the filter terms), so a view is a link.
+
 **Builds.** `--features web` (the default), `desktop` or `mobile`, built with
 `dx`. Keys: `[` and `]` step the moment, `L` returns to live, `Ctrl K`
 focuses the search box.
@@ -75,6 +209,21 @@ focuses the search box.
   13:52:02, temp-stats moves to worker-3, exactly one machine holds each
   lease at any moment, and the workload that needs an operator is listed
   first.
+- I6. Every control a person's grants do not allow is disabled and names the
+  missing grant; no control is enabled that the grants refuse. The answer
+  comes from one function, `access::Grants::check`.
+- I7. A cluster-scope action is allowed only by a grant over exactly
+  `cluster:*`; no wildcard a tenant admin could write reaches it.
+- I8. One tenant at a time: switching tenants drops every record and token of
+  the previous tenant before the new tenant's are shown.
+- I9. An audit export holds only records the person read, in sequence order
+  per source, and its manifest names every gap; a CSV cell never starts with
+  `=`, `+`, `-`, `@`, a tab or a carriage return unescaped.
+- I10. A bulk action is one request per selected object, each with its own
+  admission verdict shown before sending; machine operations in one bulk
+  action share a set id.
+- I11. A view is fully described by its address: loading the same address
+  shows the same filters, columns, sort and grouping.
 
 ## Failure modes
 
@@ -86,6 +235,19 @@ focuses the search box.
   never guessed at.
 - **The web view lacks a feature** (desktop on an old WebKitGTK). The pages
   use plain CSS grid and SVG; a missing feature degrades layout, not data.
+- **The IdP is down or refuses** (planned). Nobody new can sign in; people
+  already signed in keep working until their Felix token expires, then are
+  asked to sign in again. Nothing is cached that would let a page work
+  signed out.
+- **A token expires mid-action** (planned). The request is refused by Felix,
+  the page says so and offers to sign in again; a bulk action stops at the
+  first refusal and shows which requests went and which did not.
+- **Roles change while someone is signed in.** Felix re-reads RBAC at
+  refresh; mission control re-reads the token's permissions after each
+  refresh, so a control greys out within one token lifetime. Until then a
+  request is refused by Felix, which is the check that counts.
+- **Audit records were trimmed before they were read.** The export's manifest
+  names the missing range; the export is never presented as complete.
 - **It panics.** The app stops and has to be reopened. Nothing is written,
   so nothing is left half done, and the lints that deny `unwrap`, `expect`,
   indexing and unchecked integer arithmetic keep the known causes out.
@@ -104,6 +266,28 @@ Everything it shows from the log is rendered as text, never as markup, so a
 record cannot inject a page element. The Why page and the record views show
 payloads as escaped text or hex.
 
+For teams (0016): who a person is comes from the tenant's IdP and what they
+may do from Felix's RBAC and admission's grants, so a compromised or buggy
+mission control can do no more than the person's own token. The threats it
+adds are on the client, which the [threat model](../threat-model.md) does
+not cover yet:
+
+- **A malicious script in the page** reads the token from memory. Defences:
+  no third-party script, a content security policy that allows only the
+  app's own files and the cluster's endpoints, no record rendered as markup,
+  and tokens narrowed to the pages' permissions and short lived.
+- **A stolen refresh token** (desktop, mobile) is kept in the platform key
+  store, never in a file, and is revoked with the person's Felix principal.
+- **An IdP that asserts any group** gets only grants made to
+  `group:<that issuer>#...`, because Felix prefixes every group with its
+  issuer; adding an issuer needs `tenant.manage`.
+- **An audit export with formulas** that run when opened in a spreadsheet:
+  every CSV cell that starts with a formula character is prefixed with `'`
+  and quoted (I9).
+- **A bulk action as a weapon**: twenty drains are twenty requests, each
+  admitted on its own and as a set, so a bulk action never does what the
+  same person could not do one at a time.
+
 ## Test plan
 
 - I1: a test renders each route and finds the chip (to add with a renderer
@@ -118,6 +302,17 @@ payloads as escaped text or hex.
   (the lose-a-machine simulator, the presets' admission verdicts, the
   heatmap's timeouts).
 - Chart geometry is tested in `src/chart.rs` without a renderer.
+- I6, I7: unit tests in `src/access.rs`: each role template allows what its
+  table row says and nothing it does not; Felix's wildcard and implication
+  cases; `node.view:*` does not reach cluster scope; a missing grant is named.
+- I8: a unit test on the session: switching tenants clears the previous
+  tenant's state.
+- I9: unit tests in `src/audit.rs`: merge order, gap detection, the manifest
+  hash, and CSV escaping of `=`, `+`, `-`, `@`, tab, carriage return, quotes
+  and newlines.
+- I10: unit tests on the bulk plan: one request per row, one set id for
+  machine operations, a set refused when together it breaks quorum.
+- I11: a round-trip test on the view encoding.
 
 ## Open questions
 
@@ -127,6 +322,14 @@ payloads as escaped text or hex.
   over mutual TLS.
 - Whether the decoders move from fx into a shared crate now or when mission
   control first reads.
+- Whether a gateway holds browser sessions instead of the page (0016, with
+  #274). Gabriel decides.
+- Per-tenant audit reads need a Felix change: until then only an operator can
+  read the control-plane audit log.
+- Step-up sign-in (asking the IdP for a fresh login before a reimage or a
+  revoke) needs Felix to check `auth_time` or `acr` at exchange.
+- The client threats above belong in the threat model; a section for clients
+  (fx and mission control) is still to write.
 - How the web build is served for a team: a static site anyone can load is
   harmless while it reads nothing, but the hosting choice matters once it
   holds credentials.

@@ -58,6 +58,10 @@ impl Ceremony {
             broker_port: 7000,
             development: false,
             env: vec![("FELIX_TENANT".into(), "lab".into())],
+            addresses: vec![
+                "10.0.0.2:7443".parse().unwrap(),
+                "[fd00::2]:7443".parse().unwrap(),
+            ],
         };
         Self {
             issuer,
@@ -159,9 +163,22 @@ fn a_request_field_out_of_its_rules_is_refused() {
     let mut bad = base.clone();
     bad.env = vec![("FELIXD_NODE_ID".into(), "x".into())];
     assert_eq!(bad.write(), Err(ProvisionError::Field(tag::ENV)));
-    let mut bad = base;
+    let mut bad = base.clone();
     bad.env = vec![("B".into(), "1".into()), ("A".into(), "2".into())];
     assert_eq!(bad.write(), Err(ProvisionError::Field(tag::ENV)));
+    // As a join config holds them: one to four, usable, none twice.
+    for addresses in [
+        vec![],
+        vec!["10.0.0.2:0".parse().unwrap()],
+        vec!["10.0.0.2:7443".parse().unwrap(); 2],
+        (1..=5)
+            .map(|i| format!("10.0.0.{i}:7443").parse().unwrap())
+            .collect(),
+    ] {
+        let mut bad = base.clone();
+        bad.addresses = addresses;
+        assert_eq!(bad.write(), Err(ProvisionError::Field(tag::ADDRESS)));
+    }
 }
 
 #[test]

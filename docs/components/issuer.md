@@ -739,8 +739,10 @@ Decided, for provisioning:
   Raft roots' SHA-256 fingerprints; 8 the 16-byte one-time code; 9 the
   storage brokers' Felix client port; 10 development, `0` or `1`; 11,
   repeated, `NAME=value` for the env every machine gets, by the join
-  policy's rules. These are what `config` holds, so the ceremony sets them
-  and nothing on the machine can.
+  policy's rules; 12, repeated one to four times, the addresses machines
+  reach the issuer at, written and checked as a join config's. These are
+  what `config` holds, so the ceremony sets them and nothing on the
+  machine can.
 - The block's records: tag 1 the code, then the SubjectPublicKeyInfos of
   the server key (2), the cluster, internal and Raft intermediate keys (3
   to 5) and the first assertion key (6). The console shows a first line,

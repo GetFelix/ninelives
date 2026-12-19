@@ -13,6 +13,7 @@
 //! the binary's.
 
 use std::fmt;
+use std::net::SocketAddr;
 
 use ninelives_join::config::PARTITION_SIZE;
 use ninelives_join::der as join_der;
@@ -78,6 +79,9 @@ pub struct Request {
     pub development: bool,
     /// The env values every machine gets, names strictly increasing.
     pub env: Vec<(String, String)>,
+    /// The addresses machines reach this issuer at, 1 to 4, in the order
+    /// they try them: what every join config Make token writes carries.
+    pub addresses: Vec<SocketAddr>,
 }
 
 /// Why a request or an answer was refused.
@@ -137,6 +141,7 @@ mod tag {
     pub(super) const BROKER_PORT: u16 = 9;
     pub(super) const DEVELOPMENT: u16 = 10;
     pub(super) const ENV: u16 = 11;
+    pub(super) const ADDRESS: u16 = 12;
 }
 
 /// Answer tags.
@@ -266,7 +271,7 @@ impl Request {
     /// See [`ProvisionError`].
     pub fn read(partition: &[u8]) -> Result<Request, ProvisionError> {
         let body = unframe(REQUEST_MAGIC, partition, MAX_REQUEST)?;
-        let f = Fields::read(body, tag::ENV, &[tag::ENV])?;
+        let f = Fields::read(body, tag::ADDRESS, &[tag::ENV, tag::ADDRESS])?;
         let [development] = exact::<1>(tag::DEVELOPMENT, f.one(tag::DEVELOPMENT)?)?;
         let development = match development {
             0 => false,
@@ -287,6 +292,19 @@ impl Request {
                 Ok((name.to_owned(), value.to_owned()))
             })
             .collect::<Result<Vec<_>, ProvisionError>>()?;
+        let addresses = f
+            .many(tag::ADDRESS)
+            .map(|c| {
+                std::str::from_utf8(c)
+                    .ok()
+                    .and_then(|a| a.parse::<SocketAddr>().ok())
+                    .filter(|a| a.to_string().as_bytes() == c)
+                    .ok_or(ProvisionError::Field(tag::ADDRESS))
+            })
+            .collect::<Result<Vec<_>, ProvisionError>>()?;
+        // The join config's own rules: one to four, each usable, none twice.
+        crate::admin::Maker::new(addresses.clone())
+            .map_err(|_| ProvisionError::Field(tag::ADDRESS))?;
         let request = Request {
             issuer: dns(tag::ISSUER, f.one(tag::ISSUER)?)?,
             broker: dns(tag::BROKER, f.one(tag::BROKER)?)?,
@@ -301,6 +319,7 @@ impl Request {
             broker_port,
             development,
             env,
+            addresses,
         };
         // The join's policy holds the env values to its rules.
         crate::join::Policy::new(!development, broker_port, request.env.clone())
@@ -327,6 +346,9 @@ impl Request {
         records::push(&mut body, tag::DEVELOPMENT, &[u8::from(self.development)])?;
         for (name, value) in &self.env {
             records::push(&mut body, tag::ENV, format!("{name}={value}").as_bytes())?;
+        }
+        for address in &self.addresses {
+            records::push(&mut body, tag::ADDRESS, address.to_string().as_bytes())?;
         }
         let partition = frame(REQUEST_MAGIC, &body, MAX_REQUEST)?;
         if Request::read(&partition)? != *self {

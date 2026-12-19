@@ -734,4 +734,4 @@ fn check_server(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

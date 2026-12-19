@@ -23,6 +23,7 @@ pub mod cert;
 mod der;
 pub mod entry;
 pub mod fetch;
+pub mod install;
 pub mod join;
 pub mod log;
 pub mod operators;

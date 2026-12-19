@@ -377,7 +377,7 @@ fn disk_of(name: &str) -> Result<String, Errno> {
 
 /// Every labelled partition in sysfs now, with its disk. A device that goes
 /// away while it is read is skipped: it is not the one to mount.
-fn partitions() -> std::io::Result<Vec<Partition>> {
+pub(crate) fn partitions() -> std::io::Result<Vec<Partition>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(CLASS_BLOCK)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
@@ -421,6 +421,6 @@ fn block(dir: &str) -> Result<Block, Errno> {
     parse_uevent(buf.get(..filled).unwrap_or_default()).ok_or(Errno::INVAL)
 }
 
-fn io_errno(e: &std::io::Error) -> Errno {
+pub(crate) fn io_errno(e: &std::io::Error) -> Errno {
     Errno::from_raw_os_error(e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()))
 }

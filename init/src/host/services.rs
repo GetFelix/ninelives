@@ -202,6 +202,12 @@ impl Unit {
             }
             // The machine records these itself.
             Action::Report(_) => Vec::new(),
+            Action::Release => {
+                // Not `lose`: nothing broke, so no kill and no event. The
+                // launcher's exit is reaped as one PID 1 no longer holds.
+                self.socket = None;
+                Vec::new()
+            }
         }
     }
 

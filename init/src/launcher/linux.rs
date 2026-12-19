@@ -7,7 +7,7 @@
 //! filter allows itself, so it uses `sendmsg`, not `send`.
 
 use std::io::IoSlice;
-use std::os::fd::{AsFd, AsRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, fcntl_dupfd_cloexec, write};
@@ -48,6 +48,10 @@ struct Linux<'a> {
     /// The write end of its service's output pipe, until it is on fds 1
     /// and 2.
     output: u32,
+    /// The join's launcher: the config partition is its fd 3, kept through
+    /// `close_fds` and without close-on-exec, for the join (init.md, "The
+    /// join's config partition fd").
+    config: bool,
     /// The service's group under `cgroups::MOUNT`.
     group: String,
     service: &'a Service,
@@ -61,10 +65,12 @@ struct Linux<'a> {
 }
 
 /// The forked child's whole life. Never returns: it must not run any of
-/// PID 1's code after the fork.
+/// PID 1's code after the fork. `config` is the config partition, which
+/// only the join's launcher is given, and only on a first boot.
 pub(crate) fn run(
     socket: OwnedFd,
     output: OwnedFd,
+    config: Option<BorrowedFd<'_>>,
     service: &Service,
     data: &str,
     #[cfg(feature = "test-image")] fail: Option<crate::fault::FailAt>,
@@ -73,10 +79,12 @@ pub(crate) fn run(
     // closes; the number may later name one of its own files.
     std::panic::set_hook(Box::new(|_| {}));
     // Above 2, so the child's stdio cannot be the socket, and fds 1 and 2
-    // are free for the output pipe.
+    // are free for the output pipe. Above 3 too when there is a config
+    // partition, which goes on 3.
+    let lowest = if config.is_some() { ABOVE_CONFIG } else { 3 };
     let (Ok(high), Ok(output_high)) = (
-        fcntl_dupfd_cloexec(&socket, 3),
-        fcntl_dupfd_cloexec(&output, 3),
+        fcntl_dupfd_cloexec(&socket, lowest),
+        fcntl_dupfd_cloexec(&output, lowest),
     ) else {
         sys::exit_now(1)
     };
@@ -84,10 +92,23 @@ pub(crate) fn run(
     drop(output);
     let socket = high;
     let output = output_high;
+    // Onto fd 3 through a copy above it, since `dup3` refuses an fd onto
+    // itself and PID 1's copy may already be 3. Not close-on-exec: the
+    // launcher keeps it through `close_fds` and every child it starts keeps
+    // it through its own close-on-exec range, so the join has it as fd 3.
+    if let Some(config) = config {
+        let Ok(copy) = fcntl_dupfd_cloexec(config, ABOVE_CONFIG) else {
+            sys::exit_now(1)
+        };
+        if sys::dup3(copy.as_raw_fd(), CONFIG_FD).is_err() {
+            sys::exit_now(1);
+        }
+    }
     let raw = |fd: &OwnedFd| u32::try_from(fd.as_raw_fd()).unwrap_or(u32::MAX);
     let mut ops = Linux {
         socket: raw(&socket),
         output: raw(&output),
+        config: config.is_some(),
         group: cgroups::group(&service.name),
         service,
         files: None,
@@ -115,6 +136,9 @@ pub(crate) fn run(
         // at once, is gone (I20).
         let attempts = crate::fault::run_launcher();
         let mut held = vec![ops.socket];
+        if ops.config {
+            held.push(CONFIG_FD.cast_unsigned());
+        }
         if let Some(files) = &ops.files {
             held.extend([&files.run, &files.oom].map(&raw));
         }
@@ -155,8 +179,14 @@ pub(crate) fn run(
         oom: &files.oom,
         sandbox,
         capabilities: ids.capabilities,
+        config: ops.config,
     })
 }
+
+/// The config partition's fd in the join's launcher and in the join.
+const CONFIG_FD: i32 = 3;
+/// The lowest fd the join's launcher moves its socket and pipe to.
+const ABOVE_CONFIG: i32 = 4;
 
 fn start(ops: &mut Linux<'_>, service: &Service) -> Result<State, Failure> {
     // EINVAL: the config asked for what a launcher never does.
@@ -265,20 +295,26 @@ impl Linux<'_> {
         }
     }
 
-    /// Every fd but the socket and the output pipe's write end: the
-    /// console, `/dev/kmsg`, the power buttons, other launchers' sockets and
-    /// pipes, and whatever else PID 1 held.
+    /// Every fd but the socket, the output pipe's write end and, for the
+    /// join's launcher, the config partition: the console, `/dev/kmsg`, the
+    /// power buttons, other launchers' sockets and pipes, and whatever else
+    /// PID 1 held.
     fn close_fds(&self) -> Result<(), Errno> {
         let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
-        for (first, last) in gaps(self.socket, self.output) {
+        let mut kept = vec![self.socket, self.output];
+        if self.config {
+            kept.push(CONFIG_FD.cast_unsigned());
+        }
+        for (first, last) in gaps(&kept) {
             sys::close_range(first, last).map_err(io)?;
         }
         Ok(())
     }
 
     fn open_files(&self) -> Result<Files, Errno> {
-        // fds 0 to 2 are free after `close_fds`, and the socket and the
-        // pipe are above them, so this open takes exactly 0. None of the
+        // fds 0 to 2 are free after `close_fds`, and the socket, the pipe
+        // and the config partition are above them, so this open takes
+        // exactly 0. None of the
         // three is close-on-exec, and each is kept for the launcher's life.
         // The console service (the development image's serial shell)
         // gets the kernel console as all three instead, opened here while

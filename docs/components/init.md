@@ -422,6 +422,31 @@ and reads only the kernel, the read-only root and directory entries on
    that fd for the life of the machine, for the shutdown `syncfs`
    ([Ordered shutdown](#ordered-shutdown)). Nothing on the data partition is executed: workload modules
    live in Felix.
+   On a first boot, when the config has a `first_boot` service, the data
+   partition is mounted and `$DATA/join/role` is absent, the init also opens
+   the config partition for the join ([join design](join.md#reading-it-without-root)):
+   the one partition named `ninelives-config` on the root's disk, found the
+   same way, opened `O_RDWR | O_CLOEXEC`. It then checks the open fd, not
+   the name: `fstat`'s `st_rdev` must be the partition's sysfs `dev` and
+   `BLKGETSIZE64` exactly 1 MiB; and from sysfs, the partition must be
+   exactly 2048 sectors, start at or after LBA 34, end before the disk's
+   last 33 sectors, and overlap no other partition on that disk. Decided:
+   "within the GPT's first and last usable LBA" is checked as those two
+   bounds, the smallest a GPT with the usual 128 entries of 128 bytes
+   leaves at each end of a 512-byte-sector disk, since the init does not
+   parse the GPT header; a partition table that keeps more at either end
+   still has its headers and entries outside them. No match, two matches,
+   or any failed check closes the fd and is recorded with the check's step
+   (`config partition: not found`, `two matches`, `not that device`,
+   `size`, `place`, `overlap` and the like); boot goes on, neither
+   `degraded` nor an emergency, and the join, given no fd 3, fails closed.
+   Success is recorded as `config partition`, `opened`. The init never
+   reads the fd. It keeps it only until it forks the join's launcher in
+   step 9, then closes its own copy; the join's launcher puts it on fd 3,
+   keeps it through its `close_range` and passes it to every start of the
+   join, and closes it once the join exits 0, when PID 1 lets go of that
+   launcher's socket and the launcher exits at the end of file. A role
+   present, readable or not, means the join has run: nothing is opened.
 5. Directories, each opened with `openat2(RESOLVE_NO_SYMLINKS |
    RESOLVE_BENEATH | RESOLVE_NO_XDEV)` and changed through the fd: `$DATA`
    (root, 0755), `$DATA/init` (init, 0700), `$DATA/init/output` (init,
@@ -535,7 +560,9 @@ its service's `launcher/` group so that everything it does is counted
 against that service:
 
 1. closes every fd except its end of the socketpair and its service's pipe
-   write ends (`close_range`), so it holds nothing PID 1 opened for itself
+   write ends, and for the join's launcher on a first boot the config
+   partition, which it has moved to fd 3 (`close_range`; [step
+   4](#boot-as-root)), so it holds nothing PID 1 opened for itself
    or for another service: the console, `/dev/kmsg`, the watchdog, input
    devices, the `$DATA` fd, other launchers' sockets and other services'
    pipes;
@@ -685,7 +712,8 @@ fails it exits rather than run on killable. The child closes the
 launcher's ends of both pipes, then, in this order: resets its signal mask
 and every handler to the default (step `signals`), `setsid`, makes stderr
 a copy of stdout, both the service's output pipe since the seventh slice
-(`stdio`), marks every fd from 3 on close-on-exec (`close_range`),
+(`stdio`), marks every fd from 3 on close-on-exec, or from 4 for the join
+holding the config partition on fd 3 (`close_range`),
 changes to `$DATA/<state_dir>`, or `/` without one (`chdir`), sets each
 configured soft rlimit under the hard limit it inherited (`rlimits`), raises
 its `ambient` capabilities (`capabilities`), and enters the service's
@@ -1232,9 +1260,10 @@ child is in the service's `run` cgroup from its first instruction, then:
    holds (passed to the launcher once, at fork); for the `console` service,
    the kernel console as all three, taken as its controlling terminal
    (`TIOCSCTTY`); then
-   `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)`. That marks every other fd
-   close-on-exec instead of closing it, so the Landlock fd and the error
-   pipe survive until `execve`.
+   `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)`, or from 4 for the join when
+   its launcher holds the config partition on fd 3, which the join then
+   inherits. That marks every other fd close-on-exec instead of closing
+   it, so the Landlock fd and the error pipe survive until `execve`.
 4. `chdir` to the state directory, sets the soft rlimits.
 5. Raises each `ambient` capability into the ambient set. Across `execve` a
    non-root process without file capabilities keeps only its ambient set,
@@ -1736,7 +1765,8 @@ finds it.
   console first.
 - **I11.** A service's environment contains exactly its `env` and its
   listed `join_env` names, and it inherits no file descriptor besides 0, 1
-  and 2.
+  and 2, with one exception: on a first boot the join inherits the config
+  partition as fd 3 ([step 4](#boot-as-root)).
 - **I12.** What the init runs, as whom, with what privilege, is decided only
   by the config on the read-only root. Nothing on `$DATA`, the command line,
   a signal, a launcher message or the request FIFO changes it. A missing or
@@ -1765,7 +1795,9 @@ finds it.
   `/proc`, `/sys` and `/dev` is writable.
 - **I20.** A launcher holds no fd but its socket, its service's pipe write
   ends, `/dev/null`, its `run/` directory, its own `oom_score_adj` and its
-  Landlock ruleset (which it applies to each service before `execve`), and
+  Landlock ruleset (which it applies to each service before `execve`), and,
+  for the join's launcher on a first boot only, the config partition on
+  fd 3 until the join exits 0 ([step 4](#boot-as-root)), and
   runs under a seccomp filter and Landlock ruleset no wider than its
   service's plus the calls that start it. Its `oom_score_adj` is -1000
   between starts; every service's is its configured value.
@@ -2178,6 +2210,7 @@ lands at a random point of the shutdown.
 | Event traces with services exiting, being killed and going `stuck` in every order: the `syncfs` action comes only after every service cgroup is empty or `stuck`, and `reboot` only after `syncfs` or a passed bound | unit | I10 ordering |
 | A writeback error injected on the data disk (dm-flakey) before shutdown: `syncfs` reports it, no `synced` record, next boot `forced` | fault | I10, errseq |
 | A test service dumps its environment and `/proc/self/fd` | qemu (test image). *Built so far:* the test image's `probe-env` (`init probe env NAME=VALUE ...`, `boot-test`), uid 1908 with an `env` table of two variables, one with a space in its value, reads its own environment and `/proc/self/fd` after its `execve` and fails if a variable is there that its config does not give, one it gives is missing or has another value, any fd above 2 is open, fd 0 is not `/dev/null` (a character device 1:3), or fds 1 and 2 are not one pipe. Its arguments repeat its `env` table, so it compares against what the config says, and a unit test keeps the two the same. Decided: the `join_env` half waits for the join's image entry, since the test image has no join and so no values to pass; the probe takes the expected pairs as arguments rather than reading the config, so it does not lean on the same parser whose result it checks | I11 |
+| The config partition reaches the join as fd 3 on a first boot only, after its checks, and no other service or launcher holds it | Unit, built: `config_partition` picks the one `ninelives-config` on the root's disk and fails each check (none, two, a root on two disks, a refused open, another device behind the fd, the wrong size on the fd or in sysfs, before LBA 34, into the last 33 sectors, an overlap) with the fd closed; `boot_plan` opens it after the data partition and before the launchers only with a join and no `join/role`, and records a failure without degrading; `launcher::gaps` keeps a third fd; `phases` releases the join's launcher once, when the join is done after exit 0, and never another's. qemu waits for an image that runs the join: the test image has none, and adding one would need `nl-join` and a first-boot probe in it | I11, I20 |
 | `$DATA/join/env` planted with `LD_PRELOAD`, `GLIBC_TUNABLES`, a symlink, a FIFO, an oversized file and binary bytes; with the FIFO the main loop keeps running (watchdog petted, stop requests handled) | qemu | I12, I14, hostile inputs |
 | `init check` rejects overlapping `env` and `join_env`, `LD_*`, and uid 0 or a shared uid | unit | I12 |
 | `init check` rejects each never-set Felix setting in `env` or `join_env`, a listener certificate without its client CA, a control-plane client CA without the subject binding, a metrics bind off loopback, and any of these settings in `join_env`; S10's own settings pass | unit | S10 |
@@ -2220,7 +2253,6 @@ lands at a random point of the shutdown.
 | How the seccomp and Landlock profiles are produced and reviewed | Recorded from qemu runs, minimised by hand, compiled at image build, reviewed on each component bump; the image build fails when a call in the recorded trace is outside its profile | Image design | M1 |
 | **Authenticated time.** Clouds' metadata NTP servers do not offer NTS. Without it an on-path attacker can step the clock: certificates then fail (forward) or expired ones pass (back). chronyd is limited to stepping during its first three updates (`makestep 1 3`) and refuses offsets over 1000 s after that (`maxchange`). Whether Felix and felixd leases depend on wall time is not documented. | NTS where the servers support it; otherwise the limits above, and the threat model decides | Threat model (#56) | M1 |
 | Whether Felix waits for time sync, since certificate checks need a sane clock | No wait for Felix: the join already waits for a synchronized clock before any service that holds a certificate exists ([join design](join.md#time)); later boots have an RTC or the hypervisor clock | Threat model (#56) | M1 |
-| **The join's config partition fd.** The join reads the raw config partition without root through an fd PID 1 opens before the drop, on first boot only, and the join's launcher passes it as fd 3 ([join design](join.md#reading-it-without-root)). That needs boot step 4 to open `ninelives-config` read-write when `$DATA/join/role` is absent, only after checking that its sysfs size is exactly 2048 sectors and that its range overlaps no other partition on the disk; the launcher to close the fd once the join exits 0; and I11 and I20 to name this one exception | Adopt as written there. Decided: the join's exit 78 is `failed`, no restart | Init design, with #5 | M1 |
 | **Data partition integrity.** Anyone who can rewrite the disk offline reaches the kernel's ext4 parser while the init is still root, and can plant or alter Felix's data and credentials. Integrity or encryption sealed to a TPM or vTPM would close that. | Treat it as a likely requirement; #56 decides, with M3's verified boot | Threat model (#56) | M3 at the latest |
 | **Threat model assumptions** this page makes: the image is trusted once built and, from M3, verified; the data partition is not trusted for what runs but is trusted against offline tampering until the question above is settled; physical access is out of scope until M3; a compromised service is the main attacker. | Confirm or correct in #56 | Threat model (#56) | M1 |
 | Whether `emergency` should reboot so M3's boot counting can fall back to the other image (a failed drop already powers off) | Stay up and report until M3; M3 decides | A/B design (#8) | M3 |

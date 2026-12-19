@@ -373,6 +373,10 @@ main { display: block; }
   box-shadow: var(--shadow);
 }
 .goals .card::before { content: ""; position: absolute; left: 28px; right: 28px; top: -1px; height: 1px; background: linear-gradient(90deg, transparent, var(--amber), transparent); opacity: 0.6; }
+/* Use case cards: goal cards without a glyph, wrapping to fit five at any width. */
+.goals.uses { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.goals.uses .card { display: block; }
+.uses .card h3 { font-size: 1.3rem; }
 .glyph { display: block; width: 100%; height: 64px; margin-bottom: 26px; color: var(--record); }
 .glyph .a { fill: var(--amber); }
 .glyph .f { fill: none; stroke: var(--record-faint); stroke-width: 1.5; }

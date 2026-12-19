@@ -19,24 +19,91 @@
   </a>
 </p>
 
-A distributed operating system built on the [Felix](https://github.com/GetFelix/felix) log.
+A distributed operating system built on the [Felix](https://github.com/GetFelix/felix)
+log: a cluster that can show you why it did something, and replay it.
 
-> **Status:** early build. An image builds and boots in qemu in CI (x86_64 and
-> aarch64), with our init as PID 1. The init is written as far as starting
+## The problem
+
+At 3 AM something on the cluster goes wrong. An alert that should have fired
+doesn't, a valve closes that should have stayed open, a workload moves to
+another machine and starts making different decisions. In the morning someone
+asks what happened, and the answer is spread across a scheduler's memory, a
+dead machine's disk and whatever log lines someone chose to write, from code
+that has been redeployed since.
+
+On NineLives every change to the system is a record in one Felix log: what was
+asked for, what admission allowed, which module ran, every input each program
+read and every output it wrote. So the morning goes like this:
+
+```sh
+# Walk back from the bad record to where it came from
+fx why /proc/alerts@41
+
+# Rebuild the program as it was at 3:12, with the same result every time
+felixd replay --id alerts --to 2026-12-19T03:12:00Z
+
+# List every decision the fix would have changed, before it ships
+felixd replay --id alerts --what-if --module alerts-fixed.wasm --from 2026-12-18T00:00:00Z
+```
+
+`fx why` prints the step that wrote record 41, the module and admission
+decision it ran under, and each input upstream until it reaches a record no
+program wrote. Replay rebuilds the program from those same records, so it lands
+on the same decision every time. What-if runs the fixed module over the real
+history and lists each decision it would change.
+
+## Where it fits
+
+- **A few machines you run yourself.** A homelab, a lab or a small on-prem
+  rack, where you want to know why a program moved or restarted without
+  running a platform team's worth of tooling to find out.
+- **Edge sites with a weak uplink.** Shops, plants or clinics with a handful
+  of servers. When a machine stops answering, its programs move within one
+  lease TTL, and a machine that was only frozen writes nothing when it wakes,
+  because the new owner fenced its output. The same fencing extends to what a
+  program acts on, so a frozen machine can't power off a server or start a VM
+  a second time. felixd has that path with a test target; real targets
+  (hypervisors, disk arrays, BMCs) are not written yet.
+- **Teams that answer to auditors.** Who asked for what, what admission
+  allowed and what each program did are records in order, not log lines put
+  back together afterwards.
+- **Changing a policy without guessing.** Run a new scheduler or admission rule
+  over last month's real inputs and see each decision it would have changed.
+- **Letting an AI agent act on infrastructure** (planned). A model call becomes
+  an effect whose answer is recorded, so an agent's actions can be reviewed,
+  replayed without asking the model again, or refused by admission. The design
+  is [inference as an effect](docs/inference-as-effect.md).
+
+> **Status:** early build, so most of the above is the design, not something
+> you can run on NineLives yet. An image builds and boots in qemu in CI (x86_64
+> and aarch64), with our init as PID 1. The init is written as far as starting
 > services, but the image's config lists none yet, so a booted machine runs no
-> services and has not joined a cluster. The choices for the first three
-> milestones are made and recorded in [docs/decisions](docs/decisions/). The
-> plan, the questions still open and what each milestone needs from felixd are
-> in [docs/design.md](docs/design.md), and the work is tracked in
-> [milestones](https://github.com/GetFelix/ninelives/milestones).
+> services and has not joined a cluster. What runs today is in
+> [felixd](https://github.com/GetFelix/felixd) and here: leases, fenced output
+> and failover, `felixd replay` and `--diff` (felixd 0.1.0), `--what-if`
+> (felixd main, not released), and the first slice of `fx why` in
+> [tools/fx](tools/fx/), tested against an in-memory log. VMs need hypervisor
+> effects, which are not built. The choices for the first
+> three milestones are recorded in [docs/decisions](docs/decisions/), the plan
+> and open questions are in [docs/design.md](docs/design.md), and the work is
+> tracked in [milestones](https://github.com/GetFelix/ninelives/milestones).
 
-## What it is
+## How it works
 
-NineLives treats a cluster as one machine. Every change to the system is a
-durable, ordered record in a Felix log: what should run, where it runs, what
-each program received and what it produced. A program's state can be rebuilt
-from that log on any machine, so when a machine dies its programs carry on
-somewhere else. That is where the name comes from.
+A program on NineLives is a workload: a WebAssembly module whose only inputs
+are records on Felix streams. It has no clock, no random numbers and no
+network of its own. Anything it needs from outside, such as the time, a disk,
+a VM or a model's answer, it asks for as an effect: it writes a request, an
+executor carries it out, and the answer comes back as one more recorded input.
+So a workload's state is a fold over its records, and the same records always
+produce the same state. That one property is what makes the use cases above
+work: failover, migration, replay and what-if are all the same operation,
+running the module over the log from a known point.
+
+Each workload has a lease. The machine holding it runs it, and when that
+machine dies or freezes another one claims the lease, restores the last
+snapshot and carries on from the recorded inputs, writing each output once.
+That is where the name comes from.
 
 The pieces:
 
@@ -48,13 +115,16 @@ The pieces:
   workloads from the log. It has its own repo; the image ships its
   releases, pinned by hash and checked against felixd's signature.
 - **Felix brokers** on some of the machines.
-- **System programs on the log:** the scheduler, the name service and the
-  `fx` shell.
+- **System programs on the log:** the scheduler and the name service, so the
+  system's own decisions can be replayed like any other workload's.
+- **`fx`**, the command people use to ask the cluster questions. It runs on
+  their own computer as a client
+  ([0011](docs/decisions/0011-fx-is-a-client.md)), not on the machines.
 
-The kernel would handle drivers, memory and local processes. NineLives is for
-what a single machine's kernel can't do across machines: processes that
-outlive a machine, pipes and files that are durable streams, and a history you
-can replay.
+The kernel still handles drivers, memory and local processes. NineLives is for
+what a single machine's kernel can't do across machines: programs that outlive
+a machine, pipes and files that are durable streams, and a history you can
+replay.
 
 Existing programs are meant to run unmodified through felixd's native tier,
 which is not built yet; until then workloads are WebAssembly. Failures are

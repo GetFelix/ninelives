@@ -647,10 +647,7 @@ class Run:
             "POST", 1, f"/v1/tenants/{TENANT}/namespaces/default/streams", "controlplane", stream)[0] < 300
         if not within(60, made, every=3):
             return "creating the input stream"
-        nodes = lambda: nodes_up(self.felixd("ps")[1]) >= {f"node-{n}" for n in MACHINES}  # noqa: E731
-        if not within(180, nodes, every=3):
-            return "not every felixd agent showed up in `felixd ps`:\n" + self.felixd("ps")[1]
-        log("stream created, three agents up")
+        log("stream created")
         return None
 
     def failover(self) -> str | None:
@@ -658,6 +655,12 @@ class Run:
                                 "--snapshot-every", "25", str(self.args.counter))
         if code != 0:
             return f"felixd run: {out}"
+        # felixd's own caches, nodes and leases among them, come with the
+        # first submission, so the agents can only show up after it.
+        nodes = lambda: nodes_up(self.felixd("ps")[1]) >= {f"node-{n}" for n in MACHINES}  # noqa: E731
+        if not within(180, nodes, every=3):
+            return "not every felixd agent showed up in `felixd ps`:\n" + self.felixd("ps")[1]
+        log("counter submitted, three agents up")
         self.producing.set()
         producer = threading.Thread(target=self.produce, daemon=True)
         producer.start()

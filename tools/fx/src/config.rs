@@ -24,7 +24,20 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    At {
+        /// The offset or RFC 3339 time, as given.
+        position: String,
+        /// The workload's path, `/proc/<id>`.
+        path: String,
+        from_start: bool,
+        max_inputs: u64,
+        json: bool,
+        conn: Box<Conn>,
+    },
 }
+
+/// Inputs `fx at` runs at most unless `--max-inputs` says otherwise (I11).
+pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 /// How to reach Felix, and as whom.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,9 +54,17 @@ pub(crate) struct Conn {
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
+       fx at <offset|time> /proc/<id> inspect [--from-start]
+             [--max-inputs <n>] [--json] [settings]
 
-Walks back from a record to the input that produced it, through every
+why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
+
+at replays a workload's module over its recorded inputs, from the nearest
+snapshot, and prints its state after the input at <offset>, or after every
+input appended before <time> (RFC 3339, such as 2026-10-24T14:02:00Z). It
+reads only. --from-start trusts no snapshot and replays from the initial
+state. It runs at most 1000000 inputs unless --max-inputs says more.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 
@@ -58,8 +79,8 @@ Settings, each a flag or the environment variable beside it:
   --key-file <path>          FX_KEY_FILE      its key, private to you
   --timeout-secs <n>         FX_TIMEOUT_SECS  default 30
 
-Exit status: 0 when the walk reached its end, 1 when it stopped early,
-2 for a usage, settings or connection error.
+Exit status: 0 when the walk reached its end or the state was rebuilt, 1
+when either stopped early, 2 for a usage, settings or connection error.
 ";
 
 const SETTINGS: [(&str, &str); 9] = [
@@ -84,6 +105,7 @@ pub(crate) fn parse(
         None | Some("help" | "-h" | "--help") => return Ok(Command::Help),
         Some("--version" | "version") => return Ok(Command::Version),
         Some("why") => "why",
+        Some("at") => "at",
         Some(other) => {
             return Err(format!(
                 "unknown command {:?}",
@@ -91,13 +113,28 @@ pub(crate) fn parse(
             ));
         }
     };
-    debug_assert_eq!(command, "why");
-    let mut record = None;
+    let mut words: Vec<String> = Vec::new();
     let mut json = false;
+    let mut from_start = false;
+    let mut max_inputs = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
             json = true;
+        } else if command == "at" && arg == "--from-start" {
+            from_start = true;
+        } else if command == "at" && arg == "--max-inputs" {
+            let value = args.next().ok_or("--max-inputs needs a value")?;
+            if max_inputs.is_some() {
+                return Err("--max-inputs given twice".to_owned());
+            }
+            max_inputs = Some(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or("--max-inputs is a whole number above 0")?,
+            );
         } else if arg == "-h" || arg == "--help" {
             return Ok(Command::Help);
         } else if let Some((flag, _)) = SETTINGS.iter().find(|(f, _)| f == arg) {
@@ -111,13 +148,24 @@ pub(crate) fn parse(
                 "unknown flag {:?}",
                 crate::render::escape(arg.as_bytes())
             ));
-        } else if record.is_none() {
-            record = Some(arg.clone());
         } else {
-            return Err("give one record".to_owned());
+            words.push(arg.clone());
         }
     }
-    let record = record.ok_or("give a record, such as /proc/stats@41")?;
+    let shape = match (command, words.as_slice()) {
+        ("why", [record]) => Shape::Why(record.clone()),
+        ("why", []) => return Err("give a record, such as /proc/stats@41".to_owned()),
+        ("why", _) => return Err("give one record".to_owned()),
+        ("at", [position, path, verb]) if verb == "inspect" => {
+            Shape::At(position.clone(), path.clone())
+        }
+        _ => {
+            return Err(
+                "give fx at <offset|time> /proc/<id> inspect, such as fx at 41 /proc/stats inspect"
+                    .to_owned(),
+            );
+        }
+    };
     let get = |flag: &str| -> Option<String> {
         given
             .iter()
@@ -161,20 +209,33 @@ pub(crate) fn parse(
             .filter(|t| (1..=3600).contains(t))
             .ok_or("--timeout-secs is 1 to 3600")?,
     };
-    Ok(Command::Why {
-        record,
-        json,
-        conn: Box::new(Conn {
-            brokers,
-            server_name: need("--server-name")?,
-            tenant: need("--tenant")?,
-            namespace,
-            token_file: need("--token-file")?.into(),
-            ca_file: need("--ca-file")?.into(),
-            identity,
-            timeout: Duration::from_secs(timeout),
-        }),
+    let conn = Box::new(Conn {
+        brokers,
+        server_name: need("--server-name")?,
+        tenant: need("--tenant")?,
+        namespace,
+        token_file: need("--token-file")?.into(),
+        ca_file: need("--ca-file")?.into(),
+        identity,
+        timeout: Duration::from_secs(timeout),
+    });
+    Ok(match shape {
+        Shape::Why(record) => Command::Why { record, json, conn },
+        Shape::At(position, path) => Command::At {
+            position,
+            path,
+            from_start,
+            max_inputs: max_inputs.unwrap_or(MAX_INPUTS),
+            json,
+            conn,
+        },
     })
+}
+
+/// The words a command was given.
+enum Shape {
+    Why(String),
+    At(String, String),
 }
 
 fn broker(text: &str) -> Result<Broker, String> {
@@ -386,5 +447,71 @@ mod tests {
         assert!(read_token(&path).is_err());
         fs::write(&path, "\n").unwrap();
         assert!(read_token(&path).is_err());
+    }
+
+    #[test]
+    fn reads_fx_at() {
+        let at = |extra: &[&str]| {
+            let mut a = args(&["at"]);
+            a.extend(args(extra));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        let Command::At {
+            position,
+            path,
+            from_start,
+            max_inputs,
+            json,
+            ..
+        } = at(&["41", "/proc/stats", "inspect"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((position.as_str(), path.as_str()), ("41", "/proc/stats"));
+        assert!(!from_start && !json);
+        assert_eq!(max_inputs, MAX_INPUTS);
+        let Command::At {
+            from_start,
+            max_inputs,
+            json,
+            ..
+        } = at(&[
+            "--from-start",
+            "2026-10-24T14:02:00Z",
+            "/proc/stats",
+            "inspect",
+            "--max-inputs",
+            "50",
+            "--json",
+        ])
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert!(from_start && json);
+        assert_eq!(max_inputs, 50);
+        for bad in [
+            &["41", "/proc/stats"][..],
+            &["41", "/proc/stats", "dump"],
+            &["41", "/proc/stats", "inspect", "more"],
+            &["41", "/proc/stats", "inspect", "--max-inputs", "0"],
+            &["41", "/proc/stats", "inspect", "--max-inputs", "x"],
+            &[
+                "41",
+                "/proc/stats",
+                "inspect",
+                "--max-inputs",
+                "5",
+                "--max-inputs",
+                "6",
+            ],
+        ] {
+            assert!(at(bad).is_err(), "{bad:?}");
+        }
+        // The replay flags are fx at's alone.
+        let mut a = full();
+        a.extend(args(&["--from-start"]));
+        assert!(parse(&a, &none).is_err());
     }
 }

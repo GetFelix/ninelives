@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "The fx command: asks a NineLives cluster's log why a record exists"
+description = "The fx command: asks a NineLives cluster's log why a record exists and what a workload held"
 publish = false
 
 [[bin]]
@@ -12,12 +12,19 @@ name = "fx"
 path = "src/main.rs"
 
 # felix-client at the version the pinned felixd release uses (docs/felixd-contract.md).
-# No felixd crate: fx decodes felixd's records itself (decision 0011).
+# `fx why` decodes felixd's records itself (decision 0011). `fx at` links
+# felixd's core and runtime at the release images pin, so its replay is
+# felixd's (docs/components/fx.md#fx-at).
 [dependencies]
 anyhow = "1.0.100"
 felix-client = "=0.7.2"
-# Spec records are JSON. Read as values, so no derive and no proc-macro crates.
-serde_json = { version = "1.0.145", default-features = false, features = ["std"] }
+# felixd 0.1.1 (GetFelix/felixd#373). Pinned to release/0.1's commit
+# until v0.1.1 is tagged; then the tag, which Cargo.lock locks to its commit.
+felixd-core = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", rev = "43c704735c868bb6e2c5bd9d156a70ebd40a1dbd" }
+felixd-runtime = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", rev = "43c704735c868bb6e2c5bd9d156a70ebd40a1dbd" }
+# fx why reads spec records as JSON values. 1.0.157 has the fixes for
+# RUSTSEC-2026-0649, -0650 and -0659.
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"] }
 
 [target.'cfg(unix)'.dependencies]

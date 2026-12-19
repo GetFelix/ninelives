@@ -31,7 +31,9 @@ user, with the machine's role fixed to `issuer`. `boot-issuer` boots it
 with `tools/boot.sh --issuer`, which checks that provisioning gets the
 config partition, exits 75 and is started again (there is no time client
 yet, so it waits at the clock), that serving never starts, and that the
-power button powers it off. x86_64 only so far.
+power button powers it off. `image-issuer-aarch64` and
+`boot-issuer-aarch64` do the same for aarch64, and `image-compare` holds
+`nl-issuer` to the same two-build check as the init.
 
 `image-test` and `image-test-aarch64` build the `test` variant the same way, with
 `NL_VARIANT=test` and the test image's init (`scripts/init-build.sh build

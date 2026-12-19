@@ -12,6 +12,20 @@ use crate::teams::{self, Session};
 use crate::view::View;
 use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
 
+/// Whether the request strip shows its rows. `Auto` leaves it to the width:
+/// open beside a desktop page, folded to one line on a phone, where the page
+/// needs the room. A press picks `Open` or `Closed` from then on.
+#[derive(Clone, Copy, PartialEq)]
+enum Strip {
+    Auto,
+    Open,
+    Closed,
+}
+
+/// The phone's resource drawer, so a pick in the tree can close it.
+#[derive(Clone, Copy)]
+struct TreeOpen(Signal<bool>);
+
 #[derive(Clone, Copy, PartialEq)]
 enum Icon {
     Overview,
@@ -164,7 +178,9 @@ pub(crate) fn Shell() -> Element {
     let mut miss = use_signal(|| false);
     let mut tree_by = use_signal(|| TreeBy::Machine);
     let mut tree_open = use_signal(|| false);
-    let mut strip_open = use_signal(|| true);
+    let mut strip = use_signal(|| Strip::Auto);
+    let mut search_open = use_signal(|| false);
+    use_context_provider(|| TreeOpen(tree_open));
 
     // Keys: [ and ] step the timeline, L goes back to live, Ctrl K jumps to
     // the search box. Read in the page so they work wherever focus is,
@@ -227,21 +243,28 @@ pub(crate) fn Shell() -> Element {
 
     let live = moment.live();
     let at = *moment.at.read();
-    let (pos_text, pos_title, live_dot) = if live {
+    let (pos_mode, pos_time, pos_title, live_dot) = if live {
         (
-            "LIVE · 14:05:00".to_string(),
+            "LIVE",
+            "14:05:00".to_string(),
             "Following the log as it is written".to_string(),
             true,
         )
     } else {
         (
-            format!("REPLAY · {}", data::clock(at)),
+            "REPLAY",
+            data::clock(at),
             format!(
                 "Showing the cluster as the log stood at {}; press to return to live",
                 data::clock(at)
             ),
             false,
         )
+    };
+    // A phone shows the position to the minute; the seconds stay on wider screens.
+    let (pos_hm, pos_sec) = match pos_time.rsplit_once(':') {
+        Some((hm, sec)) => (hm.to_string(), format!(":{sec}")),
+        None => (pos_time.clone(), String::new()),
     };
     let replays_here = matches!(route, Route::Cluster {} | Route::Why {});
 
@@ -274,7 +297,12 @@ pub(crate) fn Shell() -> Element {
         div {
             class: "console",
             "data-tree": if tree_open() { "open" } else { "closed" },
-            "data-strip": if strip_open() { "open" } else { "closed" },
+            "data-strip": match strip() {
+                Strip::Auto => "auto",
+                Strip::Open => "open",
+                Strip::Closed => "closed",
+            },
+            "data-search": if search_open() { "open" } else { "closed" },
             header { class: "top",
                 Link { class: "brand", to: Route::Overview {},
                     img {
@@ -289,12 +317,6 @@ pub(crate) fn Shell() -> Element {
                         alt: "NineLives",
                         height: "30",
                     }
-                }
-                button {
-                    class: "btn tree-toggle",
-                    "aria-expanded": tree_open(),
-                    onclick: move |_| tree_open.toggle(),
-                    "Resources"
                 }
                 div { class: "scope",
                     span { class: "chip", title: "Cluster", "lab-west" }
@@ -352,10 +374,12 @@ pub(crate) fn Shell() -> Element {
                 }
                 div { class: "top-end",
                     Link {
-                        class: "chip danger",
+                        class: "chip danger needs",
                         to: Route::Overview {},
                         title: "Workloads and machines that need an operator",
-                        "{needs_you.saturating_add(lost)} need you"
+                        "aria-label": "{needs_you.saturating_add(lost)} need you",
+                        span { "{needs_you.saturating_add(lost)}" }
+                        span { class: "needs-word", " need you" }
                     }
                     span {
                         class: "chip new",
@@ -367,7 +391,29 @@ pub(crate) fn Shell() -> Element {
                         title: pos_title,
                         onclick: move |_| moment.at.set(data::SPAN_S),
                         span { class: if live_dot { "live-dot" } else { "replay-dot" } }
-                        span { {pos_text} }
+                        span { class: "pos-mode", {pos_mode} }
+                        span { class: "pos-sep", " · " }
+                        span { class: "pos-time",
+                            {pos_hm}
+                            span { class: "pos-sec", {pos_sec} }
+                        }
+                    }
+                    button {
+                        class: "icon-btn search-toggle",
+                        "aria-label": "Search",
+                        "aria-expanded": search_open(),
+                        onclick: move |_| search_open.toggle(),
+                        svg {
+                            view_box: "0 0 24 24",
+                            width: "18",
+                            height: "18",
+                            fill: "none",
+                            stroke: "currentColor",
+                            stroke_width: "2",
+                            "aria-hidden": "true",
+                            circle { cx: "11", cy: "11", r: "6" }
+                            path { d: "M20 20l-4-4" }
+                        }
                     }
                     div { class: "who",
                         span { class: "avatar", "{initial}" }
@@ -390,8 +436,94 @@ pub(crate) fn Shell() -> Element {
                         }
                     }
                 }
+                // Last in the bar: the logo keeps the top left.
+                button {
+                    class: "btn tree-toggle",
+                    "aria-expanded": tree_open(),
+                    "aria-label": "Resources",
+                    onclick: move |_| tree_open.toggle(),
+                    svg {
+                        view_box: "0 0 24 24",
+                        width: "18",
+                        height: "18",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "2",
+                        "aria-hidden": "true",
+                        path { d: "M4 7h16M4 12h16M4 17h16" }
+                    }
+                    span { class: "tree-toggle-text", "Resources" }
+                }
+            }
+            if tree_open() {
+                div {
+                    class: "scrim",
+                    "aria-hidden": "true",
+                    onclick: move |_| tree_open.set(false),
+                }
             }
             aside { class: "tree", "aria-label": "Resources",
+                div { class: "drawer-head",
+                    span { class: "strong", "Resources" }
+                    button {
+                        class: "icon-btn",
+                        "aria-label": "Close resources",
+                        onclick: move |_| tree_open.set(false),
+                        svg {
+                            view_box: "0 0 24 24",
+                            width: "18",
+                            height: "18",
+                            fill: "none",
+                            stroke: "currentColor",
+                            stroke_width: "2",
+                            "aria-hidden": "true",
+                            path { d: "M6 6l12 12M18 6L6 18" }
+                        }
+                    }
+                }
+                // On a phone the top bar has no room for the tenant and the
+                // role, so they sit at the head of the drawer.
+                div { class: "drawer-ctx",
+                    label { class: "drawer-field",
+                        span { class: "label", "Tenant" }
+                        select {
+                            class: "drawer-select",
+                            "aria-label": "Tenant",
+                            onchange: move |e| {
+                                session.write().switch_tenant(&e.value());
+                                moment.workload.set(None);
+                            },
+                            for t in tenants.iter() {
+                                option {
+                                    key: "{t.id}",
+                                    value: t.id,
+                                    selected: t.id == s.tenant,
+                                    "{t.id}"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "drawer-field",
+                        span { class: "label", "Preview as" }
+                        select {
+                            class: "drawer-select",
+                            "aria-label": "Preview as role",
+                            onchange: move |e| session.write().role = e.value(),
+                            for t in roles.iter() {
+                                option {
+                                    key: "{t.id}",
+                                    value: t.id,
+                                    selected: t.id == s.role,
+                                    "{t.name}"
+                                }
+                            }
+                        }
+                    }
+                    p { class: "xs muted",
+                        span { class: "chip new", "Sample data" }
+                        " Every figure is a fixed sample; it reads no cluster yet."
+                    }
+                }
                 div {
                     class: "seg tree-by",
                     role: "group",
@@ -413,6 +545,7 @@ pub(crate) fn Shell() -> Element {
                                 Link {
                                     class: "t-row",
                                     to: Route::Machines { view: View::default() },
+                                    onclick: move |_| tree_open.set(false),
                                     span { class: "t-dot warn" }
                                     span { class: "t-name strong", "lab-west" }
                                     span { class: "t-word", "{machines.len()} machines" }
@@ -422,7 +555,10 @@ pub(crate) fn Shell() -> Element {
                                 li { key: "{role.group()}", class: "t-h", "{role.group()}" }
                                 for m in machines.iter().filter(|m| m.role == role) {
                                     li { key: "{m.id}", class: "t1", role: "treeitem",
-                                        Link { class: "t-row", to: machine_link(m.id),
+                                        Link {
+                                            class: "t-row",
+                                            to: machine_link(m.id),
+                                            onclick: move |_| tree_open.set(false),
                                             span { class: if m.lost() { "t-dot bad" } else { "t-dot ok" } }
                                             span { class: "t-name", "{m.id}" }
                                             span { class: if m.lost() { "t-word bad" } else { "t-word" },
@@ -464,7 +600,10 @@ pub(crate) fn Shell() -> Element {
                                 if cls == "bad" && datacenter {
                                     for m in machines.iter().filter(|m| m.lost()) {
                                         li { key: "{m.id}", class: "t1", role: "treeitem",
-                                            Link { class: "t-row", to: machine_link(m.id),
+                                            Link {
+                                            class: "t-row",
+                                            to: machine_link(m.id),
+                                            onclick: move |_| tree_open.set(false),
                                                 span { class: "t-dot bad" }
                                                 span { class: "t-name", "{m.id}" }
                                                 span { class: "t-word bad", "lost" }
@@ -536,35 +675,60 @@ pub(crate) fn Shell() -> Element {
             }
             footer { class: "reqs", "aria-label": "Requests",
                 div { class: "reqs-head",
+                    // Two buttons, one per width, so each says what a press
+                    // does there while the strip is still left to the width.
                     button {
-                        class: "btn",
-                        "aria-expanded": strip_open(),
-                        onclick: move |_| strip_open.toggle(),
-                        if strip_open() {
-                            "Hide"
-                        } else {
+                        class: "btn reqs-wide",
+                        "aria-expanded": strip() != Strip::Closed,
+                        onclick: move |_| {
+                            let next = if strip() == Strip::Closed { Strip::Open } else { Strip::Closed };
+                            strip.set(next);
+                        },
+                        if strip() == Strip::Closed {
                             "Show"
+                        } else {
+                            "Hide"
                         }
                     }
-                    span { class: "strong", "Requests" }
-                    span { class: "muted xs",
+                    span { class: "strong reqs-title", "Requests" }
+                    span { class: "muted xs reqs-sum",
                         "{requests.len()} in {s.tenant} · "
                         span { class: "bad", "{refused} refused" }
-                        " · each request and admission's answer is a record"
+                        span { class: "reqs-note", " · each request and admission's answer is a record" }
                     }
                     Link { class: "xs reqs-all", to: Route::Audit {}, "All in Audit" }
+                    button {
+                        class: "icon-btn reqs-narrow",
+                        "aria-label": "Requests",
+                        "aria-expanded": strip() == Strip::Open,
+                        onclick: move |_| {
+                            let next = if strip() == Strip::Open { Strip::Closed } else { Strip::Open };
+                            strip.set(next);
+                        },
+                        svg {
+                            class: "chev",
+                            view_box: "0 0 24 24",
+                            width: "18",
+                            height: "18",
+                            fill: "none",
+                            stroke: "currentColor",
+                            stroke_width: "2",
+                            "aria-hidden": "true",
+                            path { d: "M6 15l6-6 6 6" }
+                        }
+                    }
                 }
-                if strip_open() {
-                    div { class: "scroll",
+                if strip() != Strip::Closed {
+                    div { class: "scroll reqs-body",
                         table { class: "table dense",
                             tbody {
                                 for e in requests.iter().take(5) {
                                     tr { key: "{e.source.name()}{e.seq}",
-                                        td { class: "mono xs muted", "{teams::hms(e.at_ms)}" }
-                                        td { class: "xs", "{e.who}" }
-                                        td { class: "xs strong", "{e.what}" }
-                                        td { class: "mono xs", "{e.object}" }
-                                        td {
+                                        td { class: "r-time mono xs muted", "{teams::hms(e.at_ms)}" }
+                                        td { class: "r-who xs", "{e.who}" }
+                                        td { class: "r-what xs strong", "{e.what}" }
+                                        td { class: "r-obj mono xs", "{e.object}" }
+                                        td { class: "r-out",
                                             span {
                                                 class: match e.outcome {
                                                     Outcome::Refused => "chip danger",
@@ -574,8 +738,8 @@ pub(crate) fn Shell() -> Element {
                                                 "{e.outcome.name()}"
                                             }
                                         }
-                                        td { class: "xs muted ell", "{e.detail}" }
-                                        td {
+                                        td { class: "r-detail xs muted ell", "{e.detail}" }
+                                        td { class: "r-why",
                                             Link { class: "xs", to: Route::Why {}, "Why" }
                                         }
                                     }
@@ -593,6 +757,7 @@ pub(crate) fn Shell() -> Element {
 #[component]
 fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> Element {
     let mut moment = use_context::<Moment>();
+    let TreeOpen(mut tree_open) = use_context::<TreeOpen>();
     let (cls, word) = state;
     let pick = name.clone();
     rsx! {
@@ -600,7 +765,10 @@ fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> 
             Link {
                 class: "t-row",
                 to: Route::Workloads {},
-                onclick: move |_| moment.workload.set(Some(pick.clone())),
+                onclick: move |_| {
+                    moment.workload.set(Some(pick.clone()));
+                    tree_open.set(false);
+                },
                 span { class: "t-dot {cls}" }
                 span { class: "t-name", "{name}" }
                 if !word.is_empty() {

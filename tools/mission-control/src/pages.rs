@@ -25,10 +25,12 @@ pub(crate) use workloads::Workloads;
 use dioxus::prelude::*;
 
 use crate::Route;
+use crate::teams::Session;
 
 /// The heading every page opens with: where it sits, its title, one line on
 /// what it answers, and the page's own actions. The cluster and tenant are in
-/// the top bar, so the heading does not repeat them.
+/// the top bar, so the heading repeats them only on a phone, where the bar
+/// has no room for them.
 #[component]
 fn PageHead(
     title: String,
@@ -36,6 +38,7 @@ fn PageHead(
     #[props(default = VNode::empty())] actions: Element,
 ) -> Element {
     let is_overview = title == "Mission control";
+    let tenant = use_context::<Signal<Session>>().read().tenant.clone();
     rsx! {
         div { class: "page-head",
             div {
@@ -45,6 +48,11 @@ fn PageHead(
                     } else {
                         Link { to: Route::Overview {}, "Overview" }
                         " / {title}"
+                    }
+                    // A phone's top bar has no room for these.
+                    span { class: "crumbs-ctx",
+                        " · {tenant} "
+                        span { class: "chip new", "Sample data" }
                     }
                 }
                 h1 { class: "page-title", {title.clone()} }

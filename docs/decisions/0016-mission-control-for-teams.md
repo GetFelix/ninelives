@@ -3,7 +3,7 @@
 **Status:** Proposed. The access, audit and console pieces of
 [mission control](../components/mission-control.md) depend on it. Builds on
 [0011](0011-fx-is-a-client.md), [0012](0012-mission-control-is-a-dioxus-client.md),
-[0014](https://github.com/GetFelix/ninelives/pull/324) (mission control manages
+[0014](0014-mission-control-manages-machines.md) (mission control manages
 machines) and 0015 (VMs, storage and networks are
 plugins, proposed in its own pull request).
 

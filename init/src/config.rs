@@ -56,6 +56,10 @@ pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
 /// (init.md and join.md), so no service may take one as its `state_dir`.
 const RESERVED_STATE_DIRS: [&str; 4] = ["init", "join", "credentials", "trust"];
 
+/// The join's role file, beneath `$DATA` (I24): its absence is a first
+/// boot, which also opens the config partition for the join.
+pub(crate) const ROLE_FILE: &str = "join/role";
+
 /// Names the cgroup tree and the init use for themselves (init.md,
 /// "cgroups"), and the kernel log's file beside the services' output.
 const RESERVED_NAMES: [&str; 6] = ["init", "system", "felix", "launcher", "run", "kernel"];
@@ -109,17 +113,24 @@ pub(crate) enum Role {
     Core,
     Storage,
     Worker,
+    /// The issuer machine's (issuer.md, "Where it runs"): fixed by the
+    /// image's `machine.role`, never by the join, which does not assign it.
+    Issuer,
 }
 
+/// The roles the join assigns, which `$DATA/join/role` may name. A service
+/// that lists all of them runs on every joined machine whatever its role.
 pub(crate) const ALL_ROLES: [Role; 3] = [Role::Core, Role::Storage, Role::Worker];
 
 impl Role {
-    /// The role as `init.toml` and `$DATA/join/role` name it.
+    /// The role as `init.toml` names it. `$DATA/join/role` may name only
+    /// [`ALL_ROLES`] (`select::parse_role`).
     pub(crate) fn from_name(name: &str) -> Option<Role> {
         match name {
             "core" => Some(Role::Core),
             "storage" => Some(Role::Storage),
             "worker" => Some(Role::Worker),
+            "issuer" => Some(Role::Issuer),
             _ => None,
         }
     }
@@ -128,7 +139,12 @@ impl Role {
             Role::Core => "core",
             Role::Storage => "storage",
             Role::Worker => "worker",
+            Role::Issuer => "issuer",
         }
+    }
+    /// Whether the join assigns it.
+    pub(crate) fn joined(self) -> bool {
+        ALL_ROLES.contains(&self)
     }
 }
 
@@ -191,6 +207,10 @@ pub(crate) struct Machine {
     /// has none. Only the service with `metadata = true` reaches them
     /// (S18).
     pub(crate) metadata: Vec<IpAddr>,
+    /// `role`: the machine's role when the image fixes it, so PID 1 never
+    /// reads `$DATA/join/role` and runs no join. Only `issuer` (issuer.md,
+    /// "Where it runs"); `None` on a machine the join gives its role.
+    pub(crate) role: Option<Role>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,7 +260,17 @@ pub(crate) struct Service {
     pub(crate) cgroup: Cgroup,
     pub(crate) quota: Option<u64>,
     pub(crate) first_boot: bool,
+    /// `config_partition = "<file>"`: the service, not the join, that gets
+    /// the config partition on fd 3 while `$DATA/<file>` is absent
+    /// (init.md, "The config partition for provisioning"). The file is
+    /// in its own `state_dir`.
+    pub(crate) config_partition: Option<String>,
     pub(crate) renews: Option<String>,
+    /// `state_of = "<service>"`: a long-running service that works in the
+    /// `config_partition` service's `state_dir`, at its uid and gid, once
+    /// that service has provisioned (init.md, "The config partition for
+    /// provisioning"). It has no `state_dir` of its own.
+    pub(crate) state_of: Option<String>,
     /// Where the service may open connections to (S18).
     pub(crate) connect: Vec<Port>,
     /// What the service accepts from other machines (S7).
@@ -260,6 +290,29 @@ impl Service {
     /// only the join provides.
     pub(crate) fn role_gated(&self) -> bool {
         ALL_ROLES.iter().any(|r| !self.roles.contains(r))
+    }
+
+    /// Whether its launcher gets the config partition when boot opens it:
+    /// the join, or the `config_partition` service. `init check` allows
+    /// one of them in a config.
+    pub(crate) fn holds_config_partition(&self) -> bool {
+        self.first_boot || self.config_partition.is_some()
+    }
+}
+
+impl Config {
+    /// The file beneath `$DATA` whose absence makes boot open the config
+    /// partition, for the one service that holds it: `join/role` for the
+    /// join, or the `config_partition` service's file. `None` when no
+    /// service holds it.
+    pub(crate) fn config_partition_gate(&self) -> Option<&str> {
+        self.services.iter().find_map(|s| {
+            if s.first_boot {
+                Some(ROLE_FILE)
+            } else {
+                s.config_partition.as_deref()
+            }
+        })
     }
 }
 
@@ -469,6 +522,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
             "watchdog_s",
             "shutdown_budget_s",
             "metadata",
+            "role",
         ],
         p,
     );
@@ -483,6 +537,17 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
     let watchdog_s = f.int("watchdog_s", true, p);
     let shutdown_budget_s = f.int("shutdown_budget_s", true, p);
     let metadata = parse_addresses(&f, "metadata", p);
+    let role = match f.string("role", false, p).as_deref() {
+        None => Some(None),
+        Some("issuer") => Some(Some(Role::Issuer)),
+        Some(other) => {
+            p.add(
+                "machine.role",
+                format!("`{other}` cannot be fixed: only `issuer`, which the join never gives"),
+            );
+            None
+        }
+    };
     Some(Machine {
         init_uid: init_uid?,
         init_gid: init_gid?,
@@ -494,6 +559,7 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
         watchdog_s: watchdog_s?,
         shutdown_budget_s: shutdown_budget_s?,
         metadata: metadata?,
+        role: role?,
     })
 }
 
@@ -514,7 +580,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 26] = [
+const SERVICE_KEYS: [&str; 28] = [
     "name",
     "roles",
     "phase",
@@ -535,7 +601,9 @@ const SERVICE_KEYS: [&str; 26] = [
     "cgroup",
     "quota",
     "first_boot",
+    "config_partition",
     "renews",
+    "state_of",
     "connect",
     "listen",
     "metadata",
@@ -590,7 +658,9 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         .string("quota", false, p)
         .and_then(|q| parse_size(&q, &f.at("quota"), p));
     let first_boot = f.boolean("first_boot", p).unwrap_or(false);
+    let config_partition = f.string("config_partition", false, p);
     let renews = f.string("renews", false, p);
+    let state_of = f.string("state_of", false, p);
     let connect = parse_ports(&f, "connect", p);
     let listen = parse_ports(&f, "listen", p);
     let metadata = f.boolean("metadata", p).unwrap_or(false);
@@ -628,7 +698,9 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         cgroup: cgroup?,
         quota,
         first_boot,
+        config_partition,
         renews,
+        state_of,
         connect: connect?,
         listen: listen?,
         metadata,
@@ -866,9 +938,28 @@ fn check(c: &Config, p: &mut Problems) {
     if c.services.iter().filter(|s| s.console).count() > 1 {
         p.add("services", "more than one `console` service");
     }
+    // One partition, one holder: the join on a cluster machine, or the
+    // provisioning service on an issuer.
+    let partitions = c
+        .services
+        .iter()
+        .filter(|s| s.config_partition.is_some())
+        .count();
+    if partitions > 1 {
+        p.add("services", "more than one `config_partition` service");
+    }
+    if partitions > 0 && c.services.iter().any(|s| s.first_boot) {
+        p.add(
+            "services",
+            "a `config_partition` service and a `first_boot` service would share one partition",
+        );
+    }
     check_ids(c, p);
     check_projects(c, p);
-    check_join_and_roles(c, p);
+    match c.machine.role {
+        Some(role) => check_fixed_role(c, role, p),
+        None => check_join_and_roles(c, p),
+    }
     check_network(c, p);
 }
 
@@ -1167,6 +1258,61 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if s.console {
         check_console(s, at, p);
     }
+    if let Some(file) = &s.config_partition {
+        check_config_partition(s, file, at, p);
+    }
+    if let Some(target) = &s.state_of {
+        check_state_of(c, s, target, at, p);
+    }
+}
+
+/// The config partition is the one block device a service gets, so only a
+/// one-shot step with nothing else that matters to the machine holds it,
+/// the way the join does: no capability, no value from writable state, not
+/// the console's shell, and not in phase 0, where the firewall runs. The
+/// file that closes it lies in the service's own `state_dir`, so only that
+/// service and the init can make or remove it.
+fn check_config_partition(s: &Service, file: &str, at: &str, p: &mut Problems) {
+    if s.kind != Kind::Once {
+        p.add(at, "`config_partition` is only for a `once` service");
+    }
+    if s.phase == 0 {
+        p.add(at, "`config_partition` is refused on phase 0");
+    }
+    if s.first_boot {
+        p.add(
+            at,
+            "`config_partition` is refused on the join, which `first_boot` gives the partition",
+        );
+    }
+    if !s.ambient.is_empty() || !s.join_env.is_empty() || s.console {
+        p.add(
+            at,
+            "`config_partition` is refused with `ambient`, `join_env` or `console`",
+        );
+    }
+    match &s.state_dir {
+        None => p.add(at, "`config_partition` needs a `state_dir` for its file"),
+        Some(dir) if !in_state_dir(file, dir) => p.add(
+            at,
+            format!("`config_partition` `{file}` is not a plain relative path under `{dir}/`"),
+        ),
+        Some(_) => {}
+    }
+}
+
+/// `file` is `<dir>/` then one or more plain components: relative, no
+/// empty, `.` or `..` component, no trailing slash. (Strings never hold
+/// NUL: the parser refuses it.)
+fn in_state_dir(file: &str, dir: &str) -> bool {
+    file.len() <= MAX_PATH
+        && file
+            .strip_prefix(dir)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|rest| {
+                rest.split('/')
+                    .all(|c| !c.is_empty() && c != "." && c != "..")
+            })
 }
 
 /// The console service is a person's shell on the serial console, so it
@@ -1361,8 +1507,82 @@ fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Proble
     }
 }
 
+/// A `state_of` service is the one long-running service that takes over the
+/// `config_partition` service's state once it has provisioned (issuer.md:
+/// `nl-issuer serve` after `nl-issuer provision`). It runs at that
+/// service's uid and gid, on its roles, in a later phase, so it starts only
+/// after provisioning has exited 0 (I6), and it gets nothing the
+/// provisioning service is refused: no partition, no capability, no value
+/// from writable state, not the console. Its own `state_dir` would be a
+/// second directory for the same files, so it has none. At most one service
+/// takes any one service's state.
+fn check_state_of(c: &Config, s: &Service, target: &str, at: &str, p: &mut Problems) {
+    match c.services.iter().find(|t| t.name == target) {
+        None => p.add(at, format!("`state_of` `{target}` is not a service")),
+        Some(t) => {
+            if t.config_partition.is_none() || t.name == s.name {
+                p.add(
+                    at,
+                    format!("`state_of` `{target}` is not the `config_partition` service"),
+                );
+            }
+            if s.uid != t.uid || s.gid != t.gid {
+                p.add(
+                    at,
+                    format!("a `state_of` service runs at {target}'s uid and gid"),
+                );
+            }
+            if s.roles != t.roles {
+                p.add(
+                    at,
+                    format!("a `state_of` service runs on exactly {target}'s roles"),
+                );
+            }
+            if s.phase <= t.phase {
+                p.add(
+                    at,
+                    format!(
+                        "a `state_of` service starts in a later phase than {target} ({})",
+                        t.phase
+                    ),
+                );
+            }
+        }
+    }
+    if c.services
+        .iter()
+        .filter(|o| o.state_of.as_deref() == Some(target))
+        .count()
+        > 1
+    {
+        p.add(
+            at,
+            format!("more than one service takes `{target}`'s state"),
+        );
+    }
+    if s.kind != Kind::LongRunning {
+        p.add(at, "a `state_of` service is long-running");
+    }
+    if s.state_dir.is_some() {
+        p.add(at, "a `state_of` service has no `state_dir` of its own");
+    }
+    if s.config_partition.is_some()
+        || s.first_boot
+        || s.renews.is_some()
+        || s.console
+        || !s.ambient.is_empty()
+        || !s.join_env.is_empty()
+    {
+        p.add(
+            at,
+            "`state_of` is refused with `config_partition`, `first_boot`, `renews`, `console`, `ambient` or `join_env`",
+        );
+    }
+}
+
 /// No service uid or gid may be 0, the init's, or another service's, except
-/// a renewal helper's, which is its service's.
+/// a renewal helper's, which is its service's, and a `state_of` service's,
+/// which is its provisioning service's.
 fn check_ids(c: &Config, p: &mut Problems) {
     let mut uids: BTreeMap<u32, &str> = BTreeMap::new();
     let mut gids: BTreeMap<u32, &str> = BTreeMap::new();
@@ -1397,7 +1617,7 @@ fn check_ids(c: &Config, p: &mut Problems) {
                 ),
             );
         }
-        if s.renews.is_some() {
+        if s.renews.is_some() || s.state_of.is_some() {
             continue;
         }
         if let Some(other) = uids.insert(s.uid, &s.name) {
@@ -1427,9 +1647,59 @@ fn check_projects(c: &Config, p: &mut Problems) {
     }
 }
 
+/// A machine whose image fixes its role (`machine.role`, the issuer) has no
+/// join: every service runs on exactly that role, and nothing may wait on
+/// what the join writes. PID 1 never reads `$DATA/join/role` there, so the
+/// role is known before phase 0 and I24 holds without a join.
+fn check_fixed_role(c: &Config, role: Role, p: &mut Problems) {
+    for s in &c.services {
+        let at = format!("service {}", s.name);
+        if s.roles != [role] {
+            p.add(
+                &at,
+                format!(
+                    "`machine.role` is `{}`, so every service runs on exactly that role",
+                    role.name()
+                ),
+            );
+        }
+        if s.first_boot {
+            p.add(
+                &at,
+                "`first_boot` is refused: a fixed-role machine has no join",
+            );
+        }
+        if !s.join_env.is_empty() {
+            p.add(
+                &at,
+                "`join_env` is refused: a fixed-role machine has no join to write it",
+            );
+        }
+        if s.renews.is_some() {
+            p.add(
+                &at,
+                "`renews` is refused: a fixed-role machine has no join to write the certificate",
+            );
+        }
+    }
+}
+
 /// The role comes from `$DATA/join/role`, which the join writes, so a
 /// role-gated service must start in a later phase than the join (I24).
+/// Only the roles the join gives are allowed here.
 fn check_join_and_roles(c: &Config, p: &mut Problems) {
+    for s in &c.services {
+        if let Some(r) = s.roles.iter().find(|r| !r.joined()) {
+            p.add(
+                &format!("service {}", s.name),
+                format!(
+                    "`{}` is never given by the join; it needs `machine.role = \"{}\"`",
+                    r.name(),
+                    r.name()
+                ),
+            );
+        }
+    }
     let joins: Vec<&Service> = c.services.iter().filter(|s| s.first_boot).collect();
     if joins.len() > 1 {
         p.add("services", "more than one `first_boot` service");

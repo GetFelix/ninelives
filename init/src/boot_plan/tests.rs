@@ -5,6 +5,9 @@ enum Call {
     Mount(&'static str),
     ReadConfig,
     MountData,
+    /// `absent` asked about this file.
+    Absent(String),
+    OpenConfigPartition,
     DataDir(String),
     RunNode(&'static str),
     Cgroup(cgroups::Step),
@@ -50,6 +53,9 @@ struct Fake {
     request: Result<(), i32>,
     /// Services whose launcher fails, with the failure.
     fail_launcher: Option<(&'static str, Failure)>,
+    /// Whether the file `absent` asks about is absent.
+    absent: bool,
+    config_partition: Result<(), Failure>,
 }
 
 impl Default for Fake {
@@ -74,6 +80,8 @@ impl Default for Fake {
             buttons: Ok(1),
             request: Ok(()),
             fail_launcher: None,
+            absent: true,
+            config_partition: Ok(()),
         }
     }
 }
@@ -95,6 +103,14 @@ impl BootOps for Fake {
         assert_eq!(machine.data_partition, "ninelives-data");
         self.calls.push(Call::MountData);
         self.fail_data.map_or(Ok(()), Err)
+    }
+    fn absent(&mut self, file: &str) -> bool {
+        self.calls.push(Call::Absent(file.to_owned()));
+        self.absent
+    }
+    fn open_config_partition(&mut self) -> Result<(), Failure> {
+        self.calls.push(Call::OpenConfigPartition);
+        self.config_partition
     }
     fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)> {
         self.calls.push(Call::DataDir(dir.path.clone()));
@@ -1344,4 +1360,212 @@ fn iocost_keeps_an_earlier_reason_and_runs_only_with_a_config() {
         assert!(emergency(&mut fake).is_some());
         assert!(!fake.calls.contains(&Call::EnableIocost));
     }
+}
+
+/// The image's config with a join, the `first_boot` service.
+fn with_join() -> &'static [u8] {
+    let text = format!(
+        "{}\n[[service]]\n\
+         name = \"join\"\n\
+         roles = [\"core\", \"storage\", \"worker\"]\n\
+         phase = 2\n\
+         kind = \"once\"\n\
+         first_boot = true\n\
+         exec = [\"/usr/lib/ninelives/nl-join\", \"--data\", \"/var/lib/ninelives\"]\n\
+         uid = 1003\n\
+         gid = 1003\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/join.bpf\"\n\
+         landlock.write = [\"/var/lib/ninelives/join\"]\n\
+         stop_timeout_s = 5\n\
+         run_timeout_s = 300\n\
+         cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+         memory_max = \"128M\", io_weight = 100, pids_max = 16 }}\n",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap(),
+    );
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+fn config_partition_records(calls: &[Call]) -> Vec<Record> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Record(r)
+                if r.step == Some(CONFIG_PARTITION)
+                    || r.step.is_some_and(|s| s.starts_with("config partition: ")) =>
+            {
+                Some(**r)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_config_with_a_join_passes() {
+    assert!(
+        config::load(with_join()).is_ok(),
+        "{:?}",
+        config::load(with_join()).err()
+    );
+}
+
+/// Step 4 on a first boot: after the data partition, before its dirs and
+/// long before the launchers, the config partition is opened and recorded.
+#[test]
+fn a_first_boot_opens_the_config_partition_before_the_launchers() {
+    let mut fake = Fake {
+        config: Ok(with_join()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    let mount = position(&fake.calls, &Call::MountData);
+    let role = position(&fake.calls, &Call::Absent("join/role".to_owned()));
+    let open = position(&fake.calls, &Call::OpenConfigPartition);
+    let join = position(&fake.calls, &Call::Launcher("join".to_owned()));
+    assert!(mount < role && role < open && open < join);
+    assert!(open < position(&fake.calls, &Call::OpenPowerButtons));
+    let records = config_partition_records(&fake.calls);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].step, Some(CONFIG_PARTITION));
+    assert_eq!(records[0].result, Some("opened"));
+    assert_eq!(records[0].error, None);
+}
+
+/// A role on the data partition means the join has run: nothing is opened,
+/// and nothing recorded.
+#[test]
+fn a_role_on_the_data_partition_opens_nothing() {
+    let mut fake = Fake {
+        config: Ok(with_join()),
+        absent: false,
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(fake.calls.contains(&Call::Absent("join/role".to_owned())));
+    assert!(!fake.calls.contains(&Call::OpenConfigPartition));
+    assert!(config_partition_records(&fake.calls).is_empty());
+}
+
+/// Without a join, or without the data partition to say whether it has
+/// run, the role is not read and nothing is opened.
+#[test]
+fn no_join_or_no_data_partition_opens_nothing() {
+    for mut fake in [
+        Fake::default(),
+        Fake {
+            config: Ok(with_join()),
+            fail_data: Some(Failure {
+                step: crate::data::NOT_FOUND,
+                errno: 110,
+            }),
+            ..Fake::default()
+        },
+        Fake {
+            config: Ok(with_join()),
+            fail_mount: Some("/tmp"),
+            ..Fake::default()
+        },
+    ] {
+        run(&mut fake);
+        assert!(!fake.calls.iter().any(|c| matches!(c, Call::Absent(_))));
+        assert!(!fake.calls.contains(&Call::OpenConfigPartition));
+    }
+}
+
+/// A check that fails is recorded with its step and errno and boot goes on,
+/// neither degraded nor an emergency: the join fails closed without fd 3.
+#[test]
+fn a_failed_config_partition_is_recorded_and_boot_goes_on() {
+    let failure = Failure {
+        step: crate::config_partition::OVERLAP,
+        errno: 22,
+    };
+    let mut fake = Fake {
+        config: Ok(with_join()),
+        config_partition: Err(failure),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert_eq!(planned.emergency, None);
+    assert_eq!(planned.degraded, None);
+    assert!(fake.calls.contains(&Call::Launcher("join".to_owned())));
+    let records = config_partition_records(&fake.calls);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].step, Some(crate::config_partition::OVERLAP));
+    assert_eq!(records[0].result, None);
+    assert_eq!(records[0].error, Some(22));
+}
+
+/// The image's config with a provisioning service, as an issuer has
+/// (issuer.md, "Where it runs"): `config_partition` and no join.
+fn with_provisioning() -> &'static [u8] {
+    let text = format!(
+        "{}\n[[service]]\n\
+         name = \"issuer-provision\"\n\
+         roles = [\"core\", \"storage\", \"worker\"]\n\
+         phase = 2\n\
+         kind = \"once\"\n\
+         config_partition = \"issuer/registry\"\n\
+         exec = [\"/usr/lib/ninelives/nl-issuer\", \"provision\", \"--data\", \"/var/lib/ninelives\"]\n\
+         uid = 1010\n\
+         gid = 1010\n\
+         state_dir = \"issuer\"\n\
+         quota = \"64M\"\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/issuer.bpf\"\n\
+         landlock.write = [\"/var/lib/ninelives/issuer\"]\n\
+         stop_timeout_s = 5\n\
+         run_timeout_s = 300\n\
+         cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+         memory_max = \"128M\", io_weight = 100, pids_max = 16 }}\n",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap(),
+    );
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+#[test]
+fn the_config_with_a_provisioning_service_passes() {
+    assert!(
+        config::load(with_provisioning()).is_ok(),
+        "{:?}",
+        config::load(with_provisioning()).err()
+    );
+}
+
+/// The same step 4 for the `config_partition` service: its own file, not
+/// the role, decides, and the partition is opened before its launcher.
+#[test]
+fn an_absent_provisioning_file_opens_the_config_partition() {
+    let mut fake = Fake {
+        config: Ok(with_provisioning()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(!fake.calls.contains(&Call::Absent("join/role".to_owned())));
+    let gate = position(&fake.calls, &Call::Absent("issuer/registry".to_owned()));
+    let open = position(&fake.calls, &Call::OpenConfigPartition);
+    let launcher = position(&fake.calls, &Call::Launcher("issuer-provision".to_owned()));
+    assert!(position(&fake.calls, &Call::MountData) < gate);
+    assert!(gate < open && open < launcher);
+    let records = config_partition_records(&fake.calls);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].step, Some(CONFIG_PARTITION));
+    assert_eq!(records[0].result, Some("opened"));
+}
+
+/// Its file present (provisioned), or anything there but "no such file",
+/// opens nothing and records nothing.
+#[test]
+fn a_present_provisioning_file_opens_nothing() {
+    let mut fake = Fake {
+        config: Ok(with_provisioning()),
+        absent: false,
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(
+        fake.calls
+            .contains(&Call::Absent("issuer/registry".to_owned()))
+    );
+    assert!(!fake.calls.contains(&Call::OpenConfigPartition));
+    assert!(config_partition_records(&fake.calls).is_empty());
 }

@@ -3,6 +3,8 @@
 **Status:** Proposed. The first build of mission control
 ([tools/mission-control](../../tools/mission-control/)), on sample data,
 depends on it, in its own pull request after this one.
+[0014](0014-mission-control-manages-machines.md) widens its writes to
+machine operations.
 
 ## Context
 

@@ -159,8 +159,32 @@ class Crates(unittest.TestCase):
             lock = f'[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "{it.REGISTRY}"\nchecksum = "{"1" * 64}"\n'
             with mock.patch.object(ic, "download", fake_download(b"other bytes")):
                 with self.assertRaises(it.PinError):
-                    it.fetch_crates(lock, d)
+                    it.fetch_crates([lock], d)
             self.assertFalse((d / "vendor").exists())
+
+    def test_crates_two_lockfiles_share_are_fetched_once_and_must_agree(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            crate = d / "src.crate"
+            sha = make_crate(crate, "x", "1.0.0")
+            lock = f'[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "{it.REGISTRY}"\nchecksum = "{sha}"\n'
+            calls = []
+
+            def download(url, dest):
+                calls.append(url)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(crate.read_bytes())
+            with mock.patch.object(ic, "download", download):
+                self.assertEqual(it.fetch_crates([lock, lock], d / "store"), 1)
+            self.assertEqual(len(calls), 1)
+            other = lock.replace(sha, "2" * 64)
+            with self.assertRaisesRegex(it.PinError, "two checksums"):
+                it.fetch_crates([lock, other], d / "store2")
+
+    def test_both_crates_name_the_pinned_rust(self):
+        for crate in it.CRATES:
+            self.assertEqual(it.check_versions(ic.load_toml(ic.IMAGES / "tools.toml"),
+                                               ic.ROOT / crate / "rust-toolchain.toml"), [])
 
 
 class Bump(unittest.TestCase):

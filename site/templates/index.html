@@ -15,7 +15,7 @@
       <p class="stage"><span class="dot" aria-hidden="true"></span>{{ d.project.stage }}{% for ms in d.milestones %}{% if ms.status == "next" %}, {{ ms.id }} next{% endif %}{% endfor %}</p>
     </div>
     <h1 class="rise" style="--d:1">An operating system with <em>the Felix log</em> at its core.</h1>
-    <p class="lede rise" style="--d:2"><strong>An image boots in qemu</strong> and the choices for the first milestones are made, but a booted machine runs no services yet. The aim is a cluster whose memory is a log, so that when a machine dies its programs carry on somewhere else, from the last record they handled.</p>
+    <p class="lede rise" style="--d:2">A cluster that can show you <strong>why it did something</strong>, and replay it. Every request, decision and output is a record in one log, so when something breaks at 3 AM the answer is in the log, not in someone's memory. An image boots in qemu; a booted machine runs no services yet.</p>
     <div class="actions rise" style="--d:3">
       <a class="btn primary" href="/roadmap/">See the roadmap <span class="arrow" aria-hidden="true">&rarr;</span></a>
       <a class="btn" href="#open-questions">Decisions</a>
@@ -29,19 +29,57 @@
 <section class="section why" id="why" aria-labelledby="why-title">
   <div class="wrap"><div class="why-body reveal">
     <span class="eyebrow">Why NineLives</span>
-    <h2 id="why-title">A cluster should remember what it did.</h2>
-    <p>Today the record of what a cluster did is spread across schedulers, local disks and log files. When a machine dies, someone has to piece together what it was doing. The design is to write every change to one Felix log instead.</p>
-    <p class="why-line">One ordered record,<br> <span>so a program can be rebuilt anywhere.</span></p>
-    <p>A program's state is a fold over its records, so failover, migration and replay are the same operation. When something fails, the outcome is reported as degraded, unknown or failed, never a hang. None of this boots yet. This is the design we are building toward.</p>
+    <h2 id="why-title">Something broke at 3 AM. Which decision caused it?</h2>
+    <p>On most clusters the answer is spread across a scheduler's memory, a dead machine's disk and whatever log lines someone chose to write, from code that has been redeployed since. On NineLives it is in the log. <code>fx why</code> walks back from the bad record through the step that wrote it, the module it ran and each input upstream. Replay rebuilds the program as it was and lands on the same decision every time. What-if runs the fix over the real history and lists every decision it would change, before it ships.</p>
+    <p class="why-line">One ordered record,<br> <span>so every decision can be explained and replayed.</span></p>
+    <p>Most of this is the design, not something you can run on NineLives yet. The pieces that run today are in <a href="https://github.com/GetFelix/felixd">felixd</a>: leases, fenced output, failover, replay and what-if, with the first slice of <code>fx why</code> in this repository.</p>
   </div></div>
 </section>
+
+<section class="section" id="where-it-fits">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div><span class="num">01 / Use cases</span><h2>Where it fits</h2></div>
+      <div class="body"><p>Anywhere a few machines have to keep running without a person watching, and someone later has to explain what they did.</p></div>
+    </div>
+    <ul class="goals uses">
+      <li class="card reveal" style="--d:0">
+        <span class="label">Small clusters</span>
+        <h3>A few machines you run yourself</h3>
+        <p>A homelab, a lab or a small on-prem rack. Find out why a program moved or restarted without running a platform team's worth of tooling.</p>
+      </li>
+      <li class="card reveal" style="--d:1">
+        <span class="label">Edge</span>
+        <h3>Sites with a weak uplink</h3>
+        <p>Shops, plants or clinics with a handful of servers. A lost machine's programs move within one lease TTL, and a frozen machine that wakes up writes nothing, because the new owner fenced it out.</p>
+      </li>
+      <li class="card reveal" style="--d:2">
+        <span class="label">Audit</span>
+        <h3>Teams that answer to auditors</h3>
+        <p>Who asked for what, what admission allowed and what each program did are records in order, not log lines put back together afterwards.</p>
+      </li>
+      <li class="card reveal" style="--d:3">
+        <span class="label">Change</span>
+        <h3>Changing a policy without guessing</h3>
+        <p>Run a new scheduler or admission rule over last month's real inputs and see each decision it would have changed.</p>
+      </li>
+      <li class="card reveal" style="--d:4">
+        <span class="label">Planned</span>
+        <h3>An AI agent that acts on infrastructure</h3>
+        <p>A model call becomes an effect whose answer is recorded, so an agent's actions can be reviewed, replayed without asking the model again, or refused. <a href="/design/inference-as-effect/">The design</a>.</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<div class="wrap"><div class="divider"></div></div>
 
 <section class="section" id="meant-to-be">
   <div class="wrap">
     <div class="section-head reveal">
-      <div><span class="num">01 / The idea</span><h2>What it is meant to be</h2></div>
+      <div><span class="num">02 / How it works</span><h2>What it is meant to be</h2></div>
       <div class="body">
-        <p>The design is that every change to the system will be a durable, ordered record in <a href="https://getfelix.dev">Felix</a>: what should run, where it runs, what each program received and what it produced. A program's state is a fold over those records, so any machine can rebuild it. That is where the name comes from.</p>
+        <p>The design is that every change to the system will be a durable, ordered record in <a href="https://getfelix.dev">Felix</a>: what should run, where it runs, what each program received and what it produced. A program is a WebAssembly module whose only inputs are those records. It has no clock, no random numbers and no network of its own; anything from outside, from the time to a model's answer, comes back as one more recorded input. So its state is a fold over its records, any machine can rebuild it, and failover, replay and what-if are the same operation. That is where the name comes from.</p>
         <p>A kernel on each machine would keep handling drivers, memory and local processes. NineLives is for what no single machine's kernel can do across machines.</p>
       </div>
     </div>
@@ -86,7 +124,7 @@
 <section class="section" id="where-it-is">
   <div class="wrap">
     <div class="section-head reveal">
-      <div><span class="num">02 / Status</span><h2>Where it is</h2></div>
+      <div><span class="num">03 / Status</span><h2>Where it is</h2></div>
       <div class="body"><p>{{ d.project.stage }}. {{ d.project.summary }} Each milestone ends with something CI can check.</p></div>
     </div>
     <ol class="track reveal">
@@ -108,7 +146,7 @@
 <section class="section" id="open-questions">
   <div class="wrap">
     <div class="section-head reveal">
-      <div><span class="num">03 / Decisions</span><h2>Decided and still open</h2></div>
+      <div><span class="num">04 / Decisions</span><h2>Decided and still open</h2></div>
       <div class="body"><p>The choices for the first three milestones are made, each with a record of what it costs and when it gets reviewed again. The ones still open have a proposal that is there to be argued with.</p></div>
     </div>
     {% include "questions.html" %}
@@ -120,7 +158,7 @@
 <section class="section" id="follow">
   <div class="wrap">
     <div class="section-head reveal">
-      <div><span class="num">04 / In the open</span><h2>Follow along</h2></div>
+      <div><span class="num">05 / In the open</span><h2>Follow along</h2></div>
       <div class="body"><p>The work happens in the open. Read it, argue with it, or pick up an issue.</p></div>
     </div>
     <ul class="links">

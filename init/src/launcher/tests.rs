@@ -354,8 +354,21 @@ fn the_drop_alone_runs_no_sandbox_step() {
 
 #[test]
 fn a_launcher_closes_every_fd_but_its_socket_and_its_pipe() {
-    assert_eq!(gaps(3, 4), vec![(0, 2), (5, u32::MAX)]);
-    assert_eq!(gaps(9, 4), vec![(0, 3), (5, 8), (10, u32::MAX)]);
-    assert_eq!(gaps(0, 0), vec![(1, u32::MAX)]);
-    assert_eq!(gaps(u32::MAX, 5), vec![(0, 4), (6, u32::MAX - 1)]);
+    assert_eq!(gaps(&[3, 4]), vec![(0, 2), (5, u32::MAX)]);
+    assert_eq!(gaps(&[9, 4]), vec![(0, 3), (5, 8), (10, u32::MAX)]);
+    assert_eq!(gaps(&[0, 0]), vec![(1, u32::MAX)]);
+    assert_eq!(gaps(&[u32::MAX, 5]), vec![(0, 4), (6, u32::MAX - 1)]);
+    assert_eq!(gaps(&[]), vec![(0, u32::MAX)]);
+}
+
+#[test]
+fn gaps_keep_the_config_partition_too() {
+    // The join's launcher: fd 3, then the socket and the pipe above it.
+    assert_eq!(gaps(&[3, 4, 5]), vec![(0, 2), (6, u32::MAX)]);
+    assert_eq!(
+        gaps(&[9, 3, 6]),
+        vec![(0, 2), (4, 5), (7, 8), (10, u32::MAX)]
+    );
+    assert_eq!(gaps(&[0, 1, 2]), vec![(3, u32::MAX)]);
+    assert_eq!(gaps(&[u32::MAX, 3, 3]), vec![(0, 2), (4, u32::MAX - 1)]);
 }

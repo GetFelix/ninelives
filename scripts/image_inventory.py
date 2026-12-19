@@ -15,6 +15,7 @@ def main() -> int:
     ap.add_argument("--store", type=pathlib.Path, required=True)
     ap.add_argument("--kernel-dir", type=pathlib.Path, required=True)
     ap.add_argument("--init", type=pathlib.Path, required=True)
+    ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer")
     ap.add_argument("--commit", required=True)
     ap.add_argument("--source-date-epoch", type=int, required=True)
     ap.add_argument("--output", type=pathlib.Path, required=True)
@@ -37,6 +38,7 @@ def main() -> int:
             "config_sha256": ic.sha256_file(args.kernel_dir / ".config"),
         },
         "init": {"sha256": ic.sha256_file(args.init)},
+        **({"issuer": {"sha256": ic.sha256_file(args.issuer)}} if args.issuer is not None else {}),
         # NineLives' own programs are built with this toolchain (images/tools.toml, [rust]).
         "toolchain": {"rust": rust["version"], "pinned_by_hash": True,
                       "archives": {c["name"]: c["sha256"] for c in rust["component"]}},

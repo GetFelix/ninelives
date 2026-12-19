@@ -19,6 +19,18 @@ pub(crate) trait BootOps {
     fn read_config(&mut self) -> Result<Vec<u8>, i32>;
     /// Step 4: finds, mounts and opens the data partition (`data::mount`).
     fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure>;
+    /// Whether the mounted data partition has no `file`, a path beneath
+    /// `$DATA` looked up without links: `join/role` on a first boot, whose
+    /// join has not run, or the `config_partition` service's file. Only
+    /// "no such file" is absent; anything else, an unreadable path or a
+    /// link included, is not.
+    fn absent(&mut self, file: &str) -> bool;
+    /// Opens the root disk's `ninelives-config` partition read and write,
+    /// checks the open fd (`config_partition::open`) and keeps it for the
+    /// launcher of the service that holds it, the join or the
+    /// `config_partition` service. The failure is the check that failed;
+    /// nothing is kept then.
+    fn open_config_partition(&mut self) -> Result<(), Failure>;
     /// Step 5: makes or fixes one directory beneath `$DATA`, then sets its
     /// project and that project's quota; a failure says which.
     fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)>;
@@ -61,6 +73,9 @@ pub(crate) trait BootOps {
     fn launcher(&mut self, service: &'static Service, data: &'static str) -> Result<(), Failure>;
     fn record(&mut self, record: &Record);
 }
+
+/// The step a config partition opened for its service is recorded as.
+pub(crate) const CONFIG_PARTITION: &str = "config partition";
 
 /// The step the kernel log's records name.
 pub(crate) const KERNEL_LOG_STEP: &str = "kernel log";
@@ -139,6 +154,28 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     {
         ops.record(&booting(f.step, f.errno));
         degraded = Some(f);
+    }
+    // Step 4 on a first boot: the config partition, for the join, which
+    // alone reads and writes it, as fd 3 (init.md, "The join's config
+    // partition fd"); on an issuer, for the `config_partition` service
+    // until its file exists (init.md, "The config partition for
+    // provisioning"). Opened now, as root, while the data partition says
+    // whether that service has finished; never read here. A failure is
+    // recorded and boot goes on without it: the service, given no fd 3,
+    // fails closed, and its retries are the machine's.
+    if emergency.is_none()
+        && degraded.is_none()
+        && let Some(c) = config
+        && let Some(gate) = c.config_partition_gate()
+        && ops.absent(gate)
+    {
+        let opened = ops.open_config_partition();
+        ops.record(&Record {
+            step: Some(opened.err().map_or(CONFIG_PARTITION, |f| f.step)),
+            result: opened.is_ok().then_some("opened"),
+            error: opened.err().map(|f| f.errno),
+            ..Record::new(MachineState::Booting)
+        });
     }
     // Step 5, only on a mounted partition. A directory that cannot be made
     // as it should be leaves the services nowhere safe to keep state, so it

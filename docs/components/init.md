@@ -146,6 +146,7 @@ hostname = "ninelives"
 watchdog_s = 60
 shutdown_budget_s = 0               # 0 = no platform limit; set per target
 metadata = []                       # cloud metadata addresses; firewall.md
+# role = "issuer"                   # only on an issuer image: a fixed role, no join
 
 [[mount]]                           # anything beyond the fixed early mounts
 target = "/tmp"
@@ -186,7 +187,9 @@ What each part is for:
   creates. No service uid or gid may be 0, `init_uid`, or another service's,
   except a renewal helper's: `renews = "felixd"` runs it at that service's
   uid and gid, and `init check` allows it only with a Landlock write list of
-  exactly that service's credential directory.
+  exactly that service's credential directory. The other exception is
+  `state_of`, the one service that works in the `config_partition`
+  service's state ([Serving the provisioned state](#serving-the-provisioned-state)).
 - `env` names files, not secrets. `FELIX_CLIENT_CERT_FILE` and
   `FELIX_CLIENT_KEY_FILE` are proposed names: felixd 0.1.0 presents no
   client certificate, and the names are settled in
@@ -296,6 +299,22 @@ What each part is for:
   `first_boot = true`, which makes PID 1 skip it once `$DATA/join/role`
   exists. The join's exit 78 means a permanent failure: PID 1 marks it
   `failed` and does not restart it.
+- `machine.role` fixes the machine's role in the image instead of the
+  join, and only `issuer` may be fixed: the join never assigns it, and an
+  issuer is provisioned, not joined
+  ([issuer design](issuer.md#where-it-runs)). On such a machine PID 1 never reads
+  `$DATA/join/role`; the role is known before phase 0, the firewall is
+  loaded for it, and every service starts in its phase with no join to
+  wait for ([A fixed role](#a-fixed-role)).
+- `config_partition = "<file>"` gives the config partition to a service
+  other than the join: an issuer's `nl-issuer provision`
+  ([issuer design](issuer.md#provisioning-an-issuer)), which holds it on
+  fd 3 while `$DATA/<file>` is absent, as the join does while
+  `join/role` is ([The config partition for provisioning](#the-config-partition-for-provisioning)).
+- `state_of = "<service>"` lets one long-running service work in the
+  `config_partition` service's `state_dir` at its uid and gid, in a later
+  phase: an issuer's `nl-issuer serve`
+  ([Serving the provisioned state](#serving-the-provisioned-state)).
 
 CI runs `init check` (the same binary, not as PID 1) against every image's
 config, so a malformed config fails the build rather than a boot.
@@ -306,7 +325,7 @@ the config with them ([image.md](image.md#checks), "Only allowed users and
 groups"). `root` is 0:0 and `init` is `init_uid`:`init_gid`; the groups
 `root`, `init`, `nl-stop` (901) and `nl-inspect` (902) have those numbers.
 Each service runs as the user named for it, a renewal helper as its
-service's, with the config's uid and gid, and its gid is the group named for
+service's and a `state_of` service as its provisioning service's, with the config's uid and gid, and its gid is the group named for
 it or one of the two fixed groups. An account that no service runs as is
 refused, so the image names exactly the users its config needs. The files
 must be in the form the build writes: seven fields in `passwd`, four in
@@ -323,7 +342,11 @@ service's credentials), so it shares the account too.
 Beyond the rules above, `init check` holds the config to these limits: at
 most 64 KiB; phases 0 to 9; every `once` service has a `run_timeout_s` and
 no long-running one does; at most one `first_boot` service, which runs on
-every role; every path is absolute with no empty, `.` or `..` component;
+every role; at most one `config_partition` service, never beside a
+`first_boot` one, `once`, not in phase 0, not the join, without
+`ambient`, `join_env` or `console`, and with a `state_dir` that its file
+lies under as `<state_dir>/` and plain components (relative, no empty,
+`.` or `..` component); every path is absolute with no empty, `.` or `..` component;
 Landlock devices are under `/dev`; `rlimits` names only `nofile`, `nproc`,
 `memlock`, `core`, `stack` and `fsize`, `core` is 0, and `nofile` is at
 most 1048576, the kernel's default `fs.nr_open`, which the image keeps; a `state_dir` comes
@@ -422,16 +445,47 @@ and reads only the kernel, the read-only root and directory entries on
    that fd for the life of the machine, for the shutdown `syncfs`
    ([Ordered shutdown](#ordered-shutdown)). Nothing on the data partition is executed: workload modules
    live in Felix.
+   On a first boot, when the config has a `first_boot` service, the data
+   partition is mounted and `$DATA/join/role` is absent, the init also opens
+   the config partition for the join ([join design](join.md#reading-it-without-root)),
+   and on an issuer the same for the `config_partition` service while its
+   file is absent ([below](#the-config-partition-for-provisioning)):
+   the one partition named `ninelives-config` on the root's disk, found the
+   same way, opened `O_RDWR | O_CLOEXEC`. It then checks the open fd, not
+   the name: `fstat`'s `st_rdev` must be the partition's sysfs `dev` and
+   `BLKGETSIZE64` exactly 1 MiB; and from sysfs, the partition must be
+   exactly 2048 sectors, start at or after LBA 34, end before the disk's
+   last 33 sectors, and overlap no other partition on that disk. Decided:
+   "within the GPT's first and last usable LBA" is checked as those two
+   bounds, the smallest a GPT with the usual 128 entries of 128 bytes
+   leaves at each end of a 512-byte-sector disk, since the init does not
+   parse the GPT header; a partition table that keeps more at either end
+   still has its headers and entries outside them. No match, two matches,
+   or any failed check closes the fd and is recorded with the check's step
+   (`config partition: not found`, `two matches`, `not that device`,
+   `size`, `place`, `overlap` and the like); boot goes on, neither
+   `degraded` nor an emergency, and the join, given no fd 3, fails closed.
+   Success is recorded as `config partition`, `opened`. The init never
+   reads the fd. It keeps it only until it forks the holder's launcher in
+   step 9, then closes its own copy; that launcher puts it on fd 3, keeps
+   it through its `close_range` and passes it to every start of its
+   service, and closes it once the service exits 0, when PID 1 lets go of
+   that launcher's socket and the launcher exits at the end of file. A
+   role present, readable or not, means the join has run: nothing is
+   opened. The file is looked up as the role is, beneath the `$DATA` fd
+   with no links: only "no such file" opens the partition, and anything
+   else there, a link included, keeps it shut.
 5. Directories, each opened with `openat2(RESOLVE_NO_SYMLINKS |
    RESOLVE_BENEATH | RESOLVE_NO_XDEV)` and changed through the fd: `$DATA`
    (root, 0755), `$DATA/init` (init, 0700), `$DATA/init/output` (init,
    0700, a project of its own), `$DATA/join` (`nl-join`, group
    init, 2750), `$DATA/credentials` (root, 0755), `$DATA/trust` (`nl-join`,
-   0755), and per service `$DATA/<state_dir>` (service, 0700) and
+   0755), and per service `$DATA/<state_dir>` (service, 0700; the
+   `config_partition` service's is group init, 2750, as `join` is) and
    `$DATA/credentials/<service>` (`nl-join`, group service, 2770). The
    setgid bit gives every file created there the directory's group, so
-   PID 1 can read `join/env` and `join/role` and each service its own
-   credentials; without it the join's files would get group `nl-join` and
+   PID 1 can read `join/env` and `join/role`, an issuer's provisioning
+   block, and each service its own credentials; without it the join's files would get group `nl-join` and
    only the join could read them. The group write bit is for the renewal
    helper, which runs at the service's uid; Landlock keeps the service
    itself from writing there. A config with no join still gets these
@@ -535,7 +589,9 @@ its service's `launcher/` group so that everything it does is counted
 against that service:
 
 1. closes every fd except its end of the socketpair and its service's pipe
-   write ends (`close_range`), so it holds nothing PID 1 opened for itself
+   write ends, and for the join's launcher on a first boot the config
+   partition, which it has moved to fd 3 (`close_range`; [step
+   4](#boot-as-root)), so it holds nothing PID 1 opened for itself
    or for another service: the console, `/dev/kmsg`, the watchdog, input
    devices, the `$DATA` fd, other launchers' sockets and other services'
    pipes;
@@ -685,7 +741,9 @@ fails it exits rather than run on killable. The child closes the
 launcher's ends of both pipes, then, in this order: resets its signal mask
 and every handler to the default (step `signals`), `setsid`, makes stderr
 a copy of stdout, both the service's output pipe since the seventh slice
-(`stdio`), marks every fd from 3 on close-on-exec (`close_range`),
+(`stdio`), marks every fd from 3 on close-on-exec, or from 4 for the join
+or the `config_partition` service holding the config partition on fd 3
+(`close_range`),
 changes to `$DATA/<state_dir>`, or `/` without one (`chdir`), sets each
 configured soft rlimit under the hard limit it inherited (`rlimits`), raises
 its `ambient` capabilities (`capabilities`), and enters the service's
@@ -1232,9 +1290,10 @@ child is in the service's `run` cgroup from its first instruction, then:
    holds (passed to the launcher once, at fork); for the `console` service,
    the kernel console as all three, taken as its controlling terminal
    (`TIOCSCTTY`); then
-   `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)`. That marks every other fd
-   close-on-exec instead of closing it, so the Landlock fd and the error
-   pipe survive until `execve`.
+   `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)`, or from 4 for the join or
+   the `config_partition` service when its launcher holds the config
+   partition on fd 3, which the service then inherits. That marks every other fd close-on-exec instead of closing
+   it, so the Landlock fd and the error pipe survive until `execve`.
 4. `chdir` to the state directory, sets the soft rlimits.
 5. Raises each `ambient` capability into the ambient set. Across `execve` a
    non-root process without file capabilities keeps only its ambient set,
@@ -1580,8 +1639,9 @@ read from the `/dev/kmsg` fd opened in boot step 8, is kept the same way in
 `$DATA/init/output/kernel`, since no process can read it after the drop.
 Service output never
 goes to the console, because a busy service would drown the console that
-shows why a boot failed. The one line the init shows for a service is a
-core join's key fingerprint, read from a file, not from its output
+shows why a boot failed. What the init shows for a service is a core
+join's key fingerprint and an issuer's provisioning block, each read from
+a file, not from its output
 ([below](#the-fingerprint-on-the-console)).
 
 The console is opened non-blocking. When the console, the disk or a pipe
@@ -1619,7 +1679,7 @@ ASCII only (any other byte is escaped). Its fields come in a fixed order:
 `v` (the format version, 1), `boot` (the kernel's boot id, `null` until
 `/proc` is mounted), `mono_ms`, `wall_ms`, `machine`, then whichever of
 `service`, `state`, `signal`, `action`, `step`, `result`, `error`, `code`,
-`delay_ms`, `orphans_reaped`, `boot_count`, `bytes`, `files`, `fingerprint` and `dropped` apply (`bytes` and `files` only on the test image's usage records, Test plan). A service's record names
+`delay_ms`, `orphans_reaped`, `boot_count`, `bytes`, `files`, `fingerprint`, `line`, `block` and `dropped` apply (`bytes` and `files` only on the test image's usage records, Test plan). A service's record names
 the service as `init.toml` does and gives its state; an exit carries `code`
 or `signal`, a setup failure its `step` and `error`, a backoff `delay_ms`,
 and an end with neither a `result` (`exited before ready`,
@@ -1670,14 +1730,169 @@ already holds this machine's keys, so that gains it nothing. Every retry
 shows the line again, so an operator who opens the console late still
 finds it.
 
+#### A fixed role
+
+An issuer machine has no join to write `$DATA/join/role`, so its image
+says what it is: `machine.role = "issuer"`. With it:
+
+- PID 1 never opens `$DATA/join/role`. The role is the config's from the
+  first boot on, phase 0 loads the firewall for it (the launcher's scope
+  byte 5, `issuer`), and phases 1 up run every service that lists it.
+- `init check` requires every service to list exactly that role, and
+  refuses a `first_boot` service, `join_env` and `renews`, since each
+  waits on something only the join writes. The rule that a role-gated
+  service must start after the join does not apply: there is no join, and
+  the role is already known.
+- Without `machine.role`, a service that lists `issuer` is refused, and
+  `issuer` in `$DATA/join/role` is an unknown role: a join that wrote it
+  starts nothing role-gated (I24), so a joined machine can never take the
+  issuer's services.
+
+Decided: the fixed role is the image's, not the data partition's. The
+image is verified (S13) and the data partition is not, and an issuer's
+role is set when its image is chosen, at the ceremony; nothing on the
+machine should be able to turn a cluster machine into an issuer or the
+reverse. Decided: `issuer` is not one of the joined roles, so a service
+that lists core, storage and worker still runs on every joined machine
+and never on an issuer, and the two kinds of config cannot share a
+service by accident. Decided: only `issuer` can be fixed for now.
+issuer.md's development image runs the issuer beside the join on
+`core-dev`, which needs the join's role and the issuer's together; that is
+decided with the development image.
+
+An issuer's provisioning and serving services both act as `nl-issuer` on
+`$DATA/issuer/` (issuer.md, the files table); `state_of` lets them
+([Serving the provisioned state](#serving-the-provisioned-state)).
+
+#### The config partition for provisioning
+
+An issuer is provisioned, not joined: `nl-issuer provision` reads the
+ceremony's request and later its answer from the config partition
+([issuer design](issuer.md#provisioning-an-issuer)). Its service names
+the file whose presence means it is done, `config_partition =
+"issuer/registry"`, and the init treats it as it treats the join:
+
+- In step 4, with the data partition mounted, `$DATA/<file>` is looked up
+  beneath the `$DATA` fd with no links. Only when there is no such file is
+  the partition opened, with the join's checks, and recorded the same way.
+- That service's launcher alone gets it, on fd 3, and passes it to every
+  start; PID 1 lets go of the launcher once the service is done after
+  exit 0, and the partition closes with it. A later boot finds the file
+  and opens nothing.
+- Unlike the join, the service is not skipped once its file exists: it
+  runs every boot, without fd 3, since provisioning is also what lets the
+  long-running issuer start. So `nl-issuer provision` has to look for its
+  registry before it reads fd 3, and an answer a power cut left on the
+  partition after the registry was made stays there, which issuer.md's
+  zeroing on a later run assumed it could reach
+  ([issuer design](issuer.md#changes-this-design-needs-elsewhere)).
+
+`init check` holds it to the join's shape: at most one such service, and
+never in a config that has a `first_boot` service, so one partition has
+one holder; `once`; not in phase 0, which is the firewall's; not the join
+itself; no `ambient`, `join_env` or `console`; and a `state_dir`, with the
+file a plain relative path under it.
+
+Decided: the file lies in the service's own `state_dir`. That directory is
+the service's, under its own quota, so no other service can make or remove
+the file to open or keep shut the one block device a service gets, and the
+init's own directories are out of reach. The service could remove its own
+file and get the partition again on the next boot, which is the join's
+position with `join/role` too.
+
+Decided: a config holds either a join or a `config_partition` service, not
+both. Two holders would mean two launchers with one block device, and
+neither format can tell which service a partition was written for.
+issuer.md's development image runs both on `core-dev`; how those two share
+or split the partition is decided with that image.
+
+#### Serving the provisioned state
+
+Provisioning and serving are two services on an issuer: `nl-issuer
+provision`, `once`, holding the config partition, and `nl-issuer serve`,
+long-running, starting only once provisioning has exited 0. Both read and
+write `$DATA/issuer/` as `nl-issuer` (issuer.md, the files table). The
+serving service says so with `state_of = "<provisioning service>"`, and
+`init check` allows it only like this:
+
+- it names the `config_partition` service, and only one service names any
+  one service;
+- it runs at that service's uid and gid, on exactly its roles, and in a
+  later phase, so PID 1 starts it only after provisioning has exited 0
+  (I6);
+- it is long-running, has no `state_dir` or `quota` of its own, and has
+  no `config_partition`, `first_boot`, `renews`, `console`, `ambient` or
+  `join_env`.
+
+It is then the one service besides a renewal helper that shares a uid.
+Its Landlock write list names `$DATA/<state_dir>` itself; the directory is
+the provisioning service's, made 0700 at that uid, under its quota, and
+its working directory is `/`.
+
+Decided: one account for both, not two with shared group access. The
+registry, the keys and the CAs are written by provisioning and read and
+rewritten by the issuer for the life of the machine (rotation writes new
+keys there), so a second uid would need group-writable key files, and a
+key the group can write is a key either can replace. Decided: two
+services, not one that provisions and then serves. Provisioning holds the
+config partition and exits 75 to be retried while it waits; folding it
+into the long-running issuer would give the partition to a service that
+never exits, and the launcher could never let it go. Decided: the
+sharing is named in the config, as `renews` is, rather than allowed for
+any two services with the same `state_dir`, so a typo that gives two
+services one uid is still refused.
+
+#### The provisioning block on the console
+
+While `nl-issuer provision` waits for the ceremony's answer it exits 75,
+and before each such exit it writes the block the ceremony needs, the
+public keys, the one-time code and a fingerprint, to `block` in its
+`state_dir` ([issuer design](issuer.md#provisioning-an-issuer)). Its output
+goes to its file like any service's, so the init shows that file as it
+shows the join's fingerprint:
+
+- After each run of the `config_partition` service that exits 75, while
+  the machine is up, the worker thread reads `$DATA/<state_dir>/block` as
+  it reads `join/role`: beneath the `$DATA` fd, no links, non-blocking, a
+  regular file, at most 1 KiB. PID 1 has dropped to `init` by then, so
+  that service's `state_dir` is made as `join` is, the service's with
+  group init and setgid, 2750, and `nl-issuer` writes `block` 0640; its
+  keys, request and registry are 0600, the issuer's alone. Decided after
+  the issuer image's first boot, where a 0700 directory left PID 1 unable
+  to look in and every read was `block unreadable`.
+- The file is shown only in the exact form `nl-issuer` writes: the line
+  `nl-issuer provisioning block v1`; one or more lines of base64url
+  (`A`-`Z`, `a`-`z`, `0`-`9`, `-`, `_`, no `=`), each of 64 characters but
+  the last, which has 1 to 64 and never leaves one character over a group
+  of four; then `fingerprint ` and eight groups of four lowercase hex
+  digits joined by `-`. Every line ends in a newline, the last included.
+- It is shown as one record a line, in order, for that service with the
+  step `provisioning`, a `line` field (1 for the header) and a `block`
+  field with the line's text, on the console and in the records file.
+- Anything else is recorded once with the step `provisioning` and a
+  `result` (`block malformed`, `block not a regular file`, `block
+  unreadable`), and nothing from the file is shown. No file records
+  nothing. The machine is not `degraded` by it, and the service is retried
+  as its config says.
+
+Decided: the block is read from the service's own `state_dir`, not a fixed
+path, so only that service's writes can appear under its name. Decided: a
+record a line, not one record for the block. A line of the block is at
+most 64 characters, so each record stays short on a serial console and in
+a photo of it, and the `line` field shows a record the console dropped
+(I16) as a gap. The fingerprint line is the last, so a reader knows the
+block is whole. As with the fingerprint, a hostile service can at worst put
+a wrong block on the console, which the ceremony's check of the
+fingerprint against its own reading refuses.
+
 ### Implementation constraints
 
 - One thread runs the event loop (`signalfd`, the pipes, `/dev/kmsg`, the
   launcher sockets, the power button, the request FIFO, each service's
   `cgroup.events`, a timeout from the nearest deadline). One worker thread
   runs the calls that can block in the kernel (`syncfs`, `sync`, `fsync`,
-  and reading `$DATA/join/env`, `$DATA/join/role` and the previous boot's
-  records), started after the launchers are forked and the signal mask is
+  and reading `$DATA/join/env`, `$DATA/join/role`, the join's fingerprint,
+  the provisioning block and the previous boot's records), started after the launchers are forked and the signal mask is
   set.
 - Deadlines use `CLOCK_MONOTONIC`. A clock step from time sync changes no
   decision.
@@ -1736,7 +1951,10 @@ finds it.
   console first.
 - **I11.** A service's environment contains exactly its `env` and its
   listed `join_env` names, and it inherits no file descriptor besides 0, 1
-  and 2.
+  and 2, with two exceptions, each the config partition as fd 3 ([step
+  4](#boot-as-root)): the join on a first boot, and on an issuer the
+  `config_partition` service until its file exists. A config has at most
+  one of the two.
 - **I12.** What the init runs, as whom, with what privilege, is decided only
   by the config on the read-only root. Nothing on `$DATA`, the command line,
   a signal, a launcher message or the request FIFO changes it. A missing or
@@ -1765,7 +1983,10 @@ finds it.
   `/proc`, `/sys` and `/dev` is writable.
 - **I20.** A launcher holds no fd but its socket, its service's pipe write
   ends, `/dev/null`, its `run/` directory, its own `oom_score_adj` and its
-  Landlock ruleset (which it applies to each service before `execve`), and
+  Landlock ruleset (which it applies to each service before `execve`), and,
+  for the join's launcher on a first boot only, or the `config_partition`
+  service's launcher until its file exists, the config partition on fd 3
+  until that service exits 0 ([step 4](#boot-as-root)), and
   runs under a seccomp filter and Landlock ruleset no wider than its
   service's plus the calls that start it. Its `oom_score_adj` is -1000
   between starts; every service's is its configured value.
@@ -1783,7 +2004,8 @@ finds it.
 - **I24.** No role-gated service starts before PID 1 has read a valid role
   from `$DATA/join/role`, and on first boot not before the join has exited
   0. A missing or invalid role starts no role-gated service and never
-  causes a reboot.
+  causes a reboot. On a machine whose image fixes its role
+  (`machine.role`), the role is the config's and the file is never read.
 - **I25.** Nothing that needs a capability is forked from PID 1 after its drop.
   Every launcher is forked in step 9, before the drop, and is never re-forked
   (a lost launcher is not replaced). PID 1's securebits, which include
@@ -1889,6 +2111,8 @@ makes no network connection.
 | `/run/ninelives/init/request` | The init and `nl-stop` (empty in production; the development image's console shell) | Opened once at boot, read-write so it never hangs up, non-blocking, beneath `/run` with no links; at most 4 reads of 64 bytes a wakeup; only `r` and `p` count, the rest is ignored, and one wakeup's requests count once, power off winning. |
 | `$DATA/join/env`, `$DATA/join/role` | The join, on first boot only | Read after the drop on the worker thread, through group `init` from the setgid directory: `O_NONBLOCK \| O_NOFOLLOW` beneath the `$DATA` fd, then `fstat`, which must show a regular file of at most 4 KiB, so a planted FIFO cannot block the open. Allowlisted, see the failure table. An unknown role starts no role service. |
 | `$DATA/join/fingerprint` | The join, while a core join waits for an operator | Read after each run of the join that exits 75, the same way as `join/role`, at most 64 bytes. Shown only in its exact form ([The fingerprint on the console](#the-fingerprint-on-the-console)); anything else is recorded as malformed and never shown. |
+| `$DATA/<state_dir>/block` | The `config_partition` service, while an issuer waits for its ceremony | Read after each run of that service that exits 75, the same way as `join/role`, at most 1 KiB. Shown only in its exact form, a record a line ([The provisioning block on the console](#the-provisioning-block-on-the-console)); anything else is recorded as malformed and never shown. |
+| `$DATA/<file>` of `config_partition` | The `config_partition` service | Looked up before the drop, beneath the `$DATA` fd with no links; only "no such file" opens the config partition ([step 4](#boot-as-root)). Never read. |
 | `$DATA/init/records.jsonl` (previous boot) | Only the init | Read after the drop, to report `previous_shutdown`; a line that does not parse counts as missing. |
 | Directory entries on `$DATA` | Earlier boots' services, inside their own directories only | Opened before the drop beneath root-owned parents with `RESOLVE_NO_SYMLINKS \| RESOLVE_BENEATH \| RESOLVE_NO_XDEV`. |
 
@@ -2153,6 +2377,8 @@ lands at a random point of the shutdown.
 | A test service clears project inheritance on its state directory and tries to change its project id: both ioctls refused; a test-image service without those filter rules moves a file into project 0 and hits project 0's quota | qemu (test image). *Built so far:* `probe-limits` clears project inheritance on its state directory with `FS_IOC_SETFLAGS` and asks for project `u32::MAX` with `FS_IOC_FSSETXATTR` and with `file_setattr`: each must fail with `EKEYREJECTED`. The second half waits: the launcher now puts these rules in front of every service's program, so no test service runs without them | quota escape |
 | First-boot traces: the renewal helpers and Felix services start only after the join exits 0 and the role is read; with the role file missing, oversized, a FIFO or naming an unknown role, none starts, the machine is `degraded` and no reboot is issued; `init check` rejects a role-gated service in phase 1 or 2 | unit | I24 |
 | A first boot in qemu: `renew-felixd` is running after the join, and on the second boot it starts without the join | qemu | I24 |
+| A fixed role: with `machine.role = "issuer"` the role file is never read, phase 0's scope is `issuer`, every issuer service runs from the first boot and nothing waits on a join; `init check` refuses any other fixed role, a joined role's service, `first_boot`, `join_env` or `renews` beside it, and `issuer` without it; `issuer` in `$DATA/join/role` is an unknown role; `init firewall print` for `issuer` opens only the issuer's port. *Built:* unit tests (config, select, phase 0, launch) and `tests/check.rs` | unit | I24 |
+| An issuer image boots, provisions and serves with no join | qemu | I24 |
 | The join exits 75: `$DATA/join/fingerprint` is read and shown as an `approval` record with its `fingerprint`; a malformed file is recorded and not shown, no file records nothing, and the join's other exits and another service's 75 read nothing. *Built:* unit tests of the form check, the record, the machine and the loop; the file read is the one `join/role` uses | unit | join.md J16 |
 | After the join: `$DATA/join/env` has group init, and each credential file has its service's group and mode 0640; a second boot does not start the join | qemu | setgid directories, first boot only |
 | felixd connects with its client certificate. Gated on [felixd#275](https://github.com/GetFelix/felixd/issues/275); until then the test checks the files are in place | qemu | mTLS handoff |
@@ -2178,6 +2404,10 @@ lands at a random point of the shutdown.
 | Event traces with services exiting, being killed and going `stuck` in every order: the `syncfs` action comes only after every service cgroup is empty or `stuck`, and `reboot` only after `syncfs` or a passed bound | unit | I10 ordering |
 | A writeback error injected on the data disk (dm-flakey) before shutdown: `syncfs` reports it, no `synced` record, next boot `forced` | fault | I10, errseq |
 | A test service dumps its environment and `/proc/self/fd` | qemu (test image). *Built so far:* the test image's `probe-env` (`init probe env NAME=VALUE ...`, `boot-test`), uid 1908 with an `env` table of two variables, one with a space in its value, reads its own environment and `/proc/self/fd` after its `execve` and fails if a variable is there that its config does not give, one it gives is missing or has another value, any fd above 2 is open, fd 0 is not `/dev/null` (a character device 1:3), or fds 1 and 2 are not one pipe. Its arguments repeat its `env` table, so it compares against what the config says, and a unit test keeps the two the same. Decided: the `join_env` half waits for the join's image entry, since the test image has no join and so no values to pass; the probe takes the expected pairs as arguments rather than reading the config, so it does not lean on the same parser whose result it checks | I11 |
+| The config partition reaches the join as fd 3 on a first boot only, after its checks, and no other service or launcher holds it | Unit, built: `config_partition` picks the one `ninelives-config` on the root's disk and fails each check (none, two, a root on two disks, a refused open, another device behind the fd, the wrong size on the fd or in sysfs, before LBA 34, into the last 33 sectors, an overlap) with the fd closed; `boot_plan` opens it after the data partition and before the launchers only with a join and no `join/role`, and records a failure without degrading; `launcher::gaps` keeps a third fd; `phases` releases the join's launcher once, when the join is done after exit 0, and never another's. qemu waits for an image that runs the join: the test image has none, and adding one would need `nl-join` and a first-boot probe in it | I11, I20 |
+| On an issuer the config partition reaches the `config_partition` service as fd 3 while its file is absent, and nothing else holds it | Unit, built: `init check` refuses a second such service, one beside a join, a long-running one, one in phase 0, one that is the join, one with `ambient`, `join_env` or `console`, one without a `state_dir`, and a file that is absolute, has an empty, `.` or `..` component, or lies outside `<state_dir>/`; the config names the file as the gate and that service, alone, as the holder; `boot_plan` looks the file up after the data partition and opens the partition before the launchers only when it is absent, and opens nothing when it is there; the lookup on a real directory counts only "no such file" as absent, not a link, a path out of `$DATA`, a directory or a socket; `phases` releases that service's launcher once, when it is done after exit 0. The launcher's side is the join's (the fd rows above). qemu waits for an issuer image | I11, I20 |
+| `state_of`: the issuer's serving service runs at the provisioning service's uid and gid with no `state_dir` of its own; `init check` refuses it naming another service, no service, or itself, at another uid or gid, in the same or an earlier phase, `once`, with its own `state_dir`, with `ambient`, and a second service naming the same one; without it the shared uid is refused. *Built:* unit tests and `tests/check.rs` | unit | issuer.md, the files table |
+| The `config_partition` service exits 75: `<state_dir>/block` is read and shown as `provisioning` records, a line each with its `line` and `block`; a block not in `nl-issuer`'s form, over 1 KiB, not a regular file or behind a link is recorded and not shown, no file records nothing, and its other exits and the join's 75 read nothing. *Built:* unit tests of the form check (the issuer's 755-byte layout, every short last line, each malformed variant), the read on a real directory, the record, the machine and the loop. qemu waits for an issuer image | issuer.md, provisioning |
 | `$DATA/join/env` planted with `LD_PRELOAD`, `GLIBC_TUNABLES`, a symlink, a FIFO, an oversized file and binary bytes; with the FIFO the main loop keeps running (watchdog petted, stop requests handled) | qemu | I12, I14, hostile inputs |
 | `init check` rejects overlapping `env` and `join_env`, `LD_*`, and uid 0 or a shared uid | unit | I12 |
 | `init check` rejects each never-set Felix setting in `env` or `join_env`, a listener certificate without its client CA, a control-plane client CA without the subject binding, a metrics bind off loopback, and any of these settings in `join_env`; S10's own settings pass | unit | S10 |
@@ -2220,7 +2450,6 @@ lands at a random point of the shutdown.
 | How the seccomp and Landlock profiles are produced and reviewed | Recorded from qemu runs, minimised by hand, compiled at image build, reviewed on each component bump; the image build fails when a call in the recorded trace is outside its profile | Image design | M1 |
 | **Authenticated time.** Clouds' metadata NTP servers do not offer NTS. Without it an on-path attacker can step the clock: certificates then fail (forward) or expired ones pass (back). chronyd is limited to stepping during its first three updates (`makestep 1 3`) and refuses offsets over 1000 s after that (`maxchange`). Whether Felix and felixd leases depend on wall time is not documented. | NTS where the servers support it; otherwise the limits above, and the threat model decides | Threat model (#56) | M1 |
 | Whether Felix waits for time sync, since certificate checks need a sane clock | No wait for Felix: the join already waits for a synchronized clock before any service that holds a certificate exists ([join design](join.md#time)); later boots have an RTC or the hypervisor clock | Threat model (#56) | M1 |
-| **The join's config partition fd.** The join reads the raw config partition without root through an fd PID 1 opens before the drop, on first boot only, and the join's launcher passes it as fd 3 ([join design](join.md#reading-it-without-root)). That needs boot step 4 to open `ninelives-config` read-write when `$DATA/join/role` is absent, only after checking that its sysfs size is exactly 2048 sectors and that its range overlaps no other partition on the disk; the launcher to close the fd once the join exits 0; and I11 and I20 to name this one exception | Adopt as written there. Decided: the join's exit 78 is `failed`, no restart | Init design, with #5 | M1 |
 | **Data partition integrity.** Anyone who can rewrite the disk offline reaches the kernel's ext4 parser while the init is still root, and can plant or alter Felix's data and credentials. Integrity or encryption sealed to a TPM or vTPM would close that. | Treat it as a likely requirement; #56 decides, with M3's verified boot | Threat model (#56) | M3 at the latest |
 | **Threat model assumptions** this page makes: the image is trusted once built and, from M3, verified; the data partition is not trusted for what runs but is trusted against offline tampering until the question above is settled; physical access is out of scope until M3; a compromised service is the main attacker. | Confirm or correct in #56 | Threat model (#56) | M1 |
 | Whether `emergency` should reboot so M3's boot counting can fall back to the other image (a failed drop already powers off) | Stay up and report until M3; M3 decides | A/B design (#8) | M3 |

@@ -1,0 +1,16 @@
+# The issuer image's service user, added to images/users.toml in the issuer
+# image only. Its provisioning (`nl-issuer`) and serving (`nl-issuer-serve`,
+# `state_of = "nl-issuer"`) services both run as it (init.md, "Serving the
+# provisioned state"; issuer.md, "Runs as").
+
+[[user]]
+name = "nl-issuer"
+uid = 1201
+gid = 1201
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "issuer image: provisions and runs the issuer (#73)"
+
+[[group]]
+name = "nl-issuer"
+gid = 1201

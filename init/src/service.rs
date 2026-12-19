@@ -121,6 +121,11 @@ pub(crate) enum Action {
     /// Write `1` to the service's `run/cgroup.kill`.
     Kill,
     Report(Report),
+    /// Close PID 1's end of the launcher's socket without a loss: the join,
+    /// done, needs no more starts, and its launcher, at the end of file,
+    /// exits and closes the config partition with it (init.md, "The join's
+    /// config partition fd"). Only `phases` sends it.
+    Release,
 }
 
 /// A service state change, for the records (init.md, "State reports").
@@ -289,6 +294,11 @@ impl Service {
             } => Some(since.saturating_add(KILL_WAIT)),
             _ => None,
         }
+    }
+
+    /// A `once` service that exited 0 and whose group emptied.
+    pub(crate) fn done(&self) -> bool {
+        self.state == State::Done
     }
 
     /// Whether services in the next phase may start (I6): a long-running

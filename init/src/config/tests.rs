@@ -1499,3 +1499,373 @@ fn a_test_image_init_takes_exactly_the_sysctl_probe() {
         );
     }
 }
+
+// The config partition for provisioning.
+
+/// An issuer's services (issuer.md, "Where it runs"): VALID's machine,
+/// firewall and time, then `nl-issuer provision` with the config
+/// partition, and no join.
+pub(crate) fn issuer(provision: &str) -> String {
+    let join = VALID.find("[[service]]\nname = \"join\"").unwrap();
+    format!("{}{provision}", VALID.get(..join).unwrap())
+}
+
+pub(crate) const PROVISION: &str = r#"[[service]]
+name = "issuer-provision"
+roles = ["core", "storage", "worker"]
+phase = 2
+kind = "once"
+config_partition = "issuer/registry"
+exec = ["/usr/lib/ninelives/nl-issuer", "provision", "--data", "/var/lib/ninelives"]
+uid = 1010
+gid = 1010
+state_dir = "issuer"
+quota = "64M"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.write = ["/var/lib/ninelives/issuer"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+"#;
+
+/// `PROVISION` with one exact substring replaced.
+fn provision_with(from: &str, to: &str) -> String {
+    assert_eq!(PROVISION.matches(from).count(), 1, "`{from}` in PROVISION");
+    issuer(&PROVISION.replacen(from, to, 1))
+}
+
+#[test]
+fn a_provisioning_service_holds_the_config_partition_until_its_file() {
+    let c = load(issuer(PROVISION).as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let provision = c.services.last().unwrap();
+    assert_eq!(
+        provision.config_partition.as_deref(),
+        Some("issuer/registry")
+    );
+    assert!(provision.holds_config_partition());
+    assert!(
+        c.services
+            .iter()
+            .filter(|s| s.holds_config_partition())
+            .count()
+            == 1
+    );
+    assert_eq!(c.config_partition_gate(), Some("issuer/registry"));
+    // On a cluster machine, the join holds it until its role.
+    let c = load(VALID.as_bytes()).unwrap();
+    assert_eq!(c.config_partition_gate(), Some(ROLE_FILE));
+    let holders: Vec<&str> = c
+        .services
+        .iter()
+        .filter(|s| s.holds_config_partition())
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(holders, ["join"]);
+    // Without either, nothing opens it.
+    let c = load(issuer("").as_bytes()).unwrap();
+    assert_eq!(c.config_partition_gate(), None);
+}
+
+#[test]
+fn one_config_partition_service_and_never_beside_the_join() {
+    let second = PROVISION
+        .replace("issuer-provision", "issuer-provision-2")
+        .replace("1010", "1011")
+        .replace("issuer/registry", "issuer2/registry")
+        .replace("state_dir = \"issuer\"", "state_dir = \"issuer2\"")
+        .replace("ninelives/issuer\"", "ninelives/issuer2\"");
+    refused(
+        &issuer(&format!("{PROVISION}\n{second}")),
+        "more than one `config_partition` service",
+    );
+    refused(
+        &format!("{VALID}\n{PROVISION}"),
+        "a `config_partition` service and a `first_boot` service would share one partition",
+    );
+}
+
+#[test]
+fn the_config_partition_service_is_a_plain_once_service() {
+    refused(
+        &provision_with("kind = \"once\"", "kind = \"long-running\"")
+            .replace("run_timeout_s = 300\n", ""),
+        "`config_partition` is only for a `once` service",
+    );
+    refused(
+        &provision_with("phase = 2", "phase = 0"),
+        "`config_partition` is refused on phase 0",
+    );
+    refused(
+        &provision_with("kind = \"once\"", "kind = \"once\"\nfirst_boot = true"),
+        "`config_partition` is refused on the join",
+    );
+    for extra in [
+        "ambient = [\"CAP_NET_ADMIN\"]",
+        "join_env = [\"FELIX_BROKERS\"]",
+        "console = true",
+    ] {
+        refused(
+            &provision_with("kind = \"once\"", &format!("kind = \"once\"\n{extra}")),
+            "`config_partition` is refused with `ambient`, `join_env` or `console`",
+        );
+    }
+}
+
+#[test]
+fn the_config_partition_file_is_in_the_services_state_dir() {
+    refused(
+        &provision_with("state_dir = \"issuer\"\nquota = \"64M\"\n", ""),
+        "`config_partition` needs a `state_dir` for its file",
+    );
+    for file in [
+        "/var/lib/ninelives/issuer/registry",
+        "/issuer/registry",
+        "../issuer/registry",
+        "issuer/../join/role",
+        "issuer/./registry",
+        "issuer/../issuer/registry",
+        "issuer",
+        "issuer/",
+        "issuer//registry",
+        "issuer/registry/",
+        "issuerx/registry",
+        "time/registry",
+        "join/role",
+        "",
+    ] {
+        refused(
+            &provision_with(
+                "config_partition = \"issuer/registry\"",
+                &format!("config_partition = \"{file}\""),
+            ),
+            &format!("`config_partition` `{file}` is not a plain relative path under `issuer/`"),
+        );
+    }
+    // Deeper is fine.
+    let deeper = provision_with(
+        "config_partition = \"issuer/registry\"",
+        "config_partition = \"issuer/done/registry\"",
+    );
+    assert!(load(deeper.as_bytes()).is_ok());
+}
+
+// ------------------------------------------------------- a fixed role
+
+/// The issuer's long-running service, beside `PROVISION`.
+pub(crate) const SERVE: &str = r#"[[service]]
+name = "issuer-serve"
+roles = ["core", "storage", "worker"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-issuer", "serve", "--data", "/var/lib/ninelives"]
+uid = 1010
+gid = 1010
+state_of = "issuer-provision"
+listen = ["tcp/7443"]
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.write = ["/var/lib/ninelives/issuer"]
+stop_timeout_s = 10
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }
+"#;
+
+const JOINED_ROLES: &str = r#"roles = ["core", "storage", "worker"]"#;
+
+/// An issuer machine: `machine.role = "issuer"`, its firewall and time,
+/// provisioning and the issuer, each on the issuer role alone, no join.
+pub(crate) fn fixed_issuer() -> String {
+    issuer(&format!("{PROVISION}\n{SERVE}"))
+        .replace(JOINED_ROLES, r#"roles = ["issuer"]"#)
+        .replacen(
+            "shutdown_budget_s = 0\n",
+            "shutdown_budget_s = 0\nrole = \"issuer\"\n",
+            1,
+        )
+}
+
+#[test]
+fn an_issuer_machine_fixes_its_role_and_needs_no_join() {
+    let c = load(fixed_issuer().as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(c.machine.role, Some(Role::Issuer));
+    assert!(c.services.iter().all(|s| s.roles == [Role::Issuer]));
+    assert!(c.services.iter().all(|s| !s.first_boot));
+    // Its provisioning still gets the partition until the registry exists.
+    assert_eq!(c.config_partition_gate(), Some("issuer/registry"));
+    // A machine the join gives its role has none fixed.
+    assert_eq!(load(VALID.as_bytes()).unwrap().machine.role, None);
+}
+
+#[test]
+fn only_the_issuer_role_can_be_fixed() {
+    for role in ["core", "storage", "worker", "core-dev", "Issuer", ""] {
+        refused(
+            &fixed_issuer().replace("role = \"issuer\"", &format!("role = \"{role}\"")),
+            &format!("`{role}` cannot be fixed: only `issuer`"),
+        );
+    }
+    refused(
+        &fixed_issuer().replace("role = \"issuer\"", "role = 1"),
+        "machine.role: must be a string",
+    );
+}
+
+#[test]
+fn every_service_of_a_fixed_role_machine_runs_on_that_role_alone() {
+    let want = "`machine.role` is `issuer`, so every service runs on exactly that role";
+    let both = fixed_issuer().replacen(r#"roles = ["issuer"]"#, r#"roles = ["core", "issuer"]"#, 1);
+    refused(&both, want);
+    let joined = fixed_issuer().replacen(r#"roles = ["issuer"]"#, JOINED_ROLES, 1);
+    refused(&joined, want);
+}
+
+#[test]
+fn a_fixed_role_machine_has_nothing_that_waits_on_a_join() {
+    let fixed = fixed_issuer();
+    // The join itself, on the issuer role.
+    let at = VALID.find("[[service]]\nname = \"join\"").unwrap();
+    let join = &VALID[at..];
+    let join = &join[..join.find("\n[[service]]").unwrap()];
+    refused(
+        &format!(
+            "{fixed}\n{}",
+            join.replace(JOINED_ROLES, r#"roles = ["issuer"]"#)
+        ),
+        "`first_boot` is refused: a fixed-role machine has no join",
+    );
+    // Values from the join.
+    let with = |extra: &str| {
+        fixed.replacen(
+            "listen = [\"tcp/7443\"]",
+            &format!("listen = [\"tcp/7443\"]\n{extra}"),
+            1,
+        )
+    };
+    refused(
+        &with("join_env = [\"FELIX_BROKERS\"]"),
+        "`join_env` is refused: a fixed-role machine has no join to write it",
+    );
+    // A certificate the join writes.
+    refused(
+        &with("renews = \"issuer-provision\""),
+        "`renews` is refused: a fixed-role machine has no join to write the certificate",
+    );
+}
+
+#[test]
+fn the_issuer_role_needs_the_machine_to_fix_it() {
+    let text = fixed_issuer().replace("role = \"issuer\"\n", "");
+    refused(
+        &text,
+        "`issuer` is never given by the join; it needs `machine.role = \"issuer\"`",
+    );
+    // Beside the join's roles too.
+    refused(
+        &VALID.replacen(
+            JOINED_ROLES,
+            r#"roles = ["core", "storage", "worker", "issuer"]"#,
+            1,
+        ),
+        "`issuer` is never given by the join",
+    );
+}
+
+// ------------------------------------------- serving the provisioned state
+
+/// `fixed_issuer()` with one exact substring of its serving service
+/// replaced.
+fn serve_with(from: &str, to: &str) -> String {
+    assert_eq!(SERVE.matches(from).count(), 1, "`{from}` in SERVE");
+    fixed_issuer().replacen(
+        &SERVE.replace(JOINED_ROLES, r#"roles = ["issuer"]"#),
+        &SERVE
+            .replacen(from, to, 1)
+            .replace(JOINED_ROLES, r#"roles = ["issuer"]"#),
+        1,
+    )
+}
+
+#[test]
+fn the_issuer_serves_provisionings_state_at_its_uid() {
+    let c = load(fixed_issuer().as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let serve = c
+        .services
+        .iter()
+        .find(|s| s.name == "issuer-serve")
+        .unwrap();
+    let provision = c
+        .services
+        .iter()
+        .find(|s| s.name == "issuer-provision")
+        .unwrap();
+    assert_eq!(serve.state_of.as_deref(), Some("issuer-provision"));
+    assert_eq!((serve.uid, serve.gid), (provision.uid, provision.gid));
+    assert_eq!(serve.state_dir, None);
+    // Without `state_of` the shared uid is another service's.
+    refused(
+        &serve_with("state_of = \"issuer-provision\"\n", ""),
+        "uid 1010 is also issuer-provision's",
+    );
+}
+
+#[test]
+fn state_of_names_the_provisioning_service_and_takes_its_ids_and_roles() {
+    refused(
+        &serve_with("state_of = \"issuer-provision\"", "state_of = \"time\""),
+        "`state_of` `time` is not the `config_partition` service",
+    );
+    refused(
+        &serve_with("state_of = \"issuer-provision\"", "state_of = \"nobody\""),
+        "`state_of` `nobody` is not a service",
+    );
+    refused(
+        &serve_with(
+            "state_of = \"issuer-provision\"",
+            "state_of = \"issuer-serve\"",
+        ),
+        "`state_of` `issuer-serve` is not the `config_partition` service",
+    );
+    refused(
+        &serve_with("uid = 1010", "uid = 1011"),
+        "a `state_of` service runs at issuer-provision's uid and gid",
+    );
+    refused(
+        &serve_with("gid = 1010", "gid = 1011"),
+        "a `state_of` service runs at issuer-provision's uid and gid",
+    );
+    refused(
+        &serve_with("phase = 3", "phase = 2"),
+        "a `state_of` service starts in a later phase than issuer-provision (2)",
+    );
+}
+
+#[test]
+fn state_of_is_one_long_running_service_with_nothing_of_its_own() {
+    refused(
+        &serve_with(
+            "kind = \"long-running\"",
+            "kind = \"once\"\nrun_timeout_s = 5",
+        ),
+        "a `state_of` service is long-running",
+    );
+    refused(
+        &serve_with(
+            "listen = [\"tcp/7443\"]",
+            "listen = [\"tcp/7443\"]\nstate_dir = \"serve\"\nquota = \"1M\"",
+        ),
+        "a `state_of` service has no `state_dir` of its own",
+    );
+    refused(
+        &serve_with(
+            "listen = [\"tcp/7443\"]",
+            "listen = [\"tcp/7443\"]\nambient = [\"CAP_NET_BIND_SERVICE\"]",
+        ),
+        "`state_of` is refused with",
+    );
+    let second = SERVE
+        .replace("issuer-serve", "issuer-serve-2")
+        .replace("listen = [\"tcp/7443\"]\n", "")
+        .replace(JOINED_ROLES, r#"roles = ["issuer"]"#);
+    refused(
+        &format!("{}\n{second}", fixed_issuer()),
+        "more than one service takes `issuer-provision`'s state",
+    );
+}

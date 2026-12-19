@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::approval::{self, Fingerprint};
 use crate::config;
 use crate::phases::{self, Phases};
+use crate::provisioning;
 use crate::record::ledger::{self, Ledger, Verdict};
 use crate::record::{MachineState, Record};
 use crate::service::{self, End, Exit, Report, Why};
@@ -105,6 +106,13 @@ pub(crate) enum Event {
         service: &'static str,
         read: Result<Option<Fingerprint>, &'static str>,
     },
+    /// The worker read the provisioning block after the `config_partition`
+    /// service, `service`, exited 75: one of its lines, in order, or why
+    /// it cannot be shown. No file sends nothing.
+    Block {
+        service: &'static str,
+        read: Result<provisioning::Line, &'static str>,
+    },
     /// The worker read the earlier boots' records: what they show of
     /// launcher-loss reboots (I23).
     Ledger(Ledger),
@@ -140,6 +148,12 @@ pub(crate) enum Action {
     /// Hand the read of `$DATA/join/fingerprint` to the worker thread, for
     /// the join, this service, which reports `Event::Fingerprint`.
     ReadFingerprint(&'static str),
+    /// Hand the read of `$DATA/<dir>/block` to the worker thread, for the
+    /// `config_partition` service, which reports `Event::Block`.
+    ReadBlock {
+        service: &'static str,
+        dir: &'static str,
+    },
     /// Hand every record so far to the worker, then `fsync` the records
     /// file and its directory; the worker reports `RecordsSynced`.
     SyncRecords,
@@ -375,6 +389,25 @@ impl Machine {
                     })),
                 }
             }
+            Event::Block { service, read } => {
+                // As the fingerprint: for the ceremony at the console, and
+                // changes nothing here.
+                let record = Record {
+                    service: Some(service),
+                    step: Some("provisioning"),
+                    ..Record::new(self.state())
+                };
+                actions.push(Action::Record(match read {
+                    Ok(line) => Record {
+                        block: Some(line),
+                        ..record
+                    },
+                    Err(why) => Record {
+                        result: Some(why),
+                        ..record
+                    },
+                }));
+            }
             Event::Ledger(ledger) => self.ledger = Some(ledger),
             Event::RecordsSynced(synced) => self.on_records_synced(synced, now, &mut actions),
             Event::Tick => self.on_tick(now, &mut actions),
@@ -529,6 +562,14 @@ impl Machine {
                         && self.services.is_join(index)
                     {
                         actions.push(Action::ReadFingerprint(name));
+                    }
+                    // An issuer waiting for its ceremony exits 75 after
+                    // writing its provisioning block for the console.
+                    if matches!(self.phase, Phase::Up)
+                        && report == Report::Exited(End::Exit(Exit::Code(provisioning::RETRY)))
+                        && let Some(dir) = self.services.provisions(index)
+                    {
+                        actions.push(Action::ReadBlock { service: name, dir });
                     }
                     if matches!(self.phase, Phase::Stopping { .. })
                         && matches!(report, Report::KilledAtDeadline | Report::Stuck)

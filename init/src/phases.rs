@@ -36,6 +36,9 @@ pub(crate) struct Spec {
     pub(crate) reboot_on_loss: bool,
     /// It runs on first boot only: the join.
     pub(crate) first_boot: bool,
+    /// The `config_partition` service's `state_dir`, where it writes its
+    /// provisioning block; `None` for every other service.
+    pub(crate) provisions: Option<&'static str>,
 }
 
 impl Spec {
@@ -116,6 +119,8 @@ pub(crate) struct Phases {
     /// The highest phase whose services have been started.
     started: Option<u8>,
     shutdown: Option<Shutdown>,
+    /// Whether the config partition holder's launcher has been released.
+    released: bool,
 }
 
 impl Phases {
@@ -136,6 +141,7 @@ impl Phases {
             dropped,
             started: None,
             shutdown: None,
+            released: false,
         }
     }
 
@@ -209,6 +215,20 @@ impl Phases {
         self.specs.get(index).is_some_and(|s| s.first_boot)
     }
 
+    /// The `state_dir` of the service at `index`, if it is the
+    /// `config_partition` service.
+    pub(crate) fn provisions(&self, index: usize) -> Option<&'static str> {
+        self.specs.get(index).and_then(|s| s.provisions)
+    }
+
+    /// Whether the service at `index` holds the config partition when
+    /// boot opened it: the join, or the `config_partition` service.
+    fn holds_config_partition(&self, index: usize) -> bool {
+        self.specs
+            .get(index)
+            .is_some_and(|s| s.first_boot || s.provisions.is_some())
+    }
+
     /// When the loop must wake up even if nothing happens.
     pub(crate) fn next_deadline(&self) -> Option<Duration> {
         let services = self.services.iter().filter_map(Service::next_deadline);
@@ -228,9 +248,17 @@ impl Phases {
         event: service::Event,
         actions: &mut Vec<Action>,
     ) {
+        let holder = self.holds_config_partition(index);
         if let Some(service) = self.services.get_mut(index) {
             let done = service.handle(now, event);
             actions.extend(done.into_iter().map(|a| Action::Service(index, a)));
+            // The join, or the `config_partition` service, has exited 0 and
+            // its group is empty: its launcher, the only holder of the
+            // config partition after PID 1, is let go, once.
+            if !self.released && holder && service.done() {
+                self.released = true;
+                actions.push(Action::Service(index, service::Action::Release));
+            }
         }
     }
 

@@ -26,6 +26,7 @@ use crate::event_loop::Os;
 use crate::machine::{Event, StopKind};
 use crate::output::{self, Chunk, Held, files::Files};
 use crate::privilege::{self, linux::Raised};
+use crate::provisioning;
 use crate::record::journal::{self, Batch};
 use crate::record::ledger::Ledger;
 use crate::record::{Header, MachineState, Record, encode_json, previous};
@@ -145,6 +146,12 @@ enum Job {
     Fingerprint {
         service: &'static str,
     },
+    /// Read the provisioning block in `dir` for the console, for this
+    /// service.
+    Block {
+        service: &'static str,
+        dir: &'static str,
+    },
     /// Read how the previous boot ended, and the earlier boots'
     /// launcher-loss reboots, before this boot's records are appended.
     Previous,
@@ -167,6 +174,7 @@ impl Job {
             Job::Sync { .. }
             | Job::Role
             | Job::Fingerprint { .. }
+            | Job::Block { .. }
             | Job::Previous
             | Job::SyncRecords => 0,
         }
@@ -202,6 +210,11 @@ enum Done {
     Fingerprint {
         service: &'static str,
         read: Result<Option<Fingerprint>, &'static str>,
+    },
+    /// The provisioning block, none, or why it cannot be shown.
+    Block {
+        service: &'static str,
+        read: Result<Option<provisioning::Block>, &'static str>,
     },
 }
 
@@ -820,6 +833,10 @@ impl Worker {
                         Job::Role => {
                             let role = match data.as_deref().map(data::linux::read_role) {
                                 Some(RoleFile::Read(role)) => role,
+                                // The file reader never answers a fixed
+                                // role, and a fixed-role machine has no
+                                // join to ask for one.
+                                Some(RoleFile::Fixed(role)) => Ok(role),
                                 Some(RoleFile::Absent) => Err("join wrote no role"),
                                 None => Err("no data partition"),
                             };
@@ -838,6 +855,13 @@ impl Worker {
                                 None => Err("no data partition"),
                             };
                             Done::Fingerprint { service, read }
+                        }
+                        Job::Block { service, dir } => {
+                            let read = match data.as_deref() {
+                                Some(data) => data::beneath::read_block(data, dir),
+                                None => Err("no data partition"),
+                            };
+                            Done::Block { service, read }
                         }
                     };
                     if tx.send(result).is_err() {
@@ -1070,6 +1094,20 @@ impl Os for LinuxOs {
                         Done::Fingerprint { service, read } => {
                             events.push(Event::Fingerprint { service, read });
                         }
+                        // One event a line, in order; none for no file.
+                        Done::Block { service, read } => match read {
+                            Ok(None) => {}
+                            Ok(Some(block)) => {
+                                events.extend(block.lines().iter().map(|line| Event::Block {
+                                    service,
+                                    read: Ok(*line),
+                                }));
+                            }
+                            Err(why) => events.push(Event::Block {
+                                service,
+                                read: Err(why),
+                            }),
+                        },
                     }
                 }
             }
@@ -1254,6 +1292,11 @@ impl Os for LinuxOs {
     fn read_fingerprint(&mut self, service: &'static str) -> Result<(), &'static str> {
         self.hand(Job::Fingerprint { service })
             .map_err(|_| "no thread to read the fingerprint")
+    }
+
+    fn read_block(&mut self, service: &'static str, dir: &'static str) -> Result<(), &'static str> {
+        self.hand(Job::Block { service, dir })
+            .map_err(|_| "no thread to read the block")
     }
 
     fn sync_records(&mut self) -> Result<(), i32> {

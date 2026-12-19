@@ -11,9 +11,10 @@
 The archives are pinned by SHA-256 in images/tools.toml ([rust]) because rustup
 does not enforce signatures; scripts/pin_toolchain.py checks the published
 signatures once, when a bump writes the pins. The crates are the ones in
-init/Cargo.lock, each checked against the checksum there and laid out as a
-cargo directory source, so the build runs with `--locked --offline`
-(docs/components/image.md, "Inputs"). Standard library only: this runs in the
+init/Cargo.lock and issuer/Cargo.lock (nl-issuer, built with the same pins
+for the issuer image), each checked against the checksum there and laid
+out as one cargo directory source, so each build runs with `--locked
+--offline` (docs/components/image.md, "Inputs"). Standard library only: this runs in the
 bootstrap container before anything else is trusted.
 """
 import argparse
@@ -33,6 +34,9 @@ REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 COMPONENTS = ("rustc", "cargo", "rust-std")
 TRIPLE = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-unknown-linux-gnu"}
 DIST = "https://static.rust-lang.org/dist"
+# The crates built with these pins, each with its own Cargo.lock and
+# rust-toolchain.toml.
+CRATES = ("init", "issuer")
 
 
 class PinError(Exception):
@@ -135,8 +139,20 @@ def unpack_crate(crate: pathlib.Path, vendor: pathlib.Path, name: str, version: 
     (dest / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": checksum}), encoding="utf-8")
 
 
-def fetch_crates(lock_text: str, store: pathlib.Path) -> int:
-    crates = locked_crates(lock_text)
+def fetch_crates(lock_texts: list[str], store: pathlib.Path) -> int:
+    """Every registry package of the lockfiles, once each: a version two
+    lockfiles share must have the same checksum in both."""
+    seen: dict[tuple[str, str], str] = {}
+    crates = []
+    for text in lock_texts:
+        for c in locked_crates(text):
+            key = (c["name"], c["version"])
+            if key in seen:
+                if seen[key] != c["checksum"]:
+                    raise PinError(f"Cargo.lock: {c['name']} {c['version']} has two checksums")
+                continue
+            seen[key] = c["checksum"]
+            crates.append(c)
     vendor = store / "vendor"
     for c in crates:
         name, version = c["name"], c["version"]
@@ -159,18 +175,17 @@ def main() -> int:
     tools = ic.load_toml(ic.IMAGES / "tools.toml")
     arch = ic.target_arch()
     try:
+        errors = [e for c in CRATES for e in check_versions(tools, ic.ROOT / c / "rust-toolchain.toml")]
         if args.cmd == "check":
-            errors = check_versions(tools, ic.ROOT / "init" / "rust-toolchain.toml")
             for e in errors:
                 print(e, file=sys.stderr)
             return 1 if errors else 0
-        errors = check_versions(tools, ic.ROOT / "init" / "rust-toolchain.toml")
         if errors:
             raise PinError("; ".join(errors))
         pin = rust_pin(tools, arch)
         if args.cmd == "fetch":
             fetch_toolchain(pin, args.out)
-            n = fetch_crates((ic.ROOT / "init" / "Cargo.lock").read_text(encoding="utf-8"), args.out)
+            n = fetch_crates([(ic.ROOT / c / "Cargo.lock").read_text(encoding="utf-8") for c in CRATES], args.out)
             print(f"fetched Rust {pin['version']} ({arch}) and {n} crates into {args.out}")
         else:
             install_toolchain(pin, args.store, args.prefix)

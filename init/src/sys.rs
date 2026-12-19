@@ -83,6 +83,29 @@ pub(crate) fn watchdog_set_timeout(fd: impl AsFd, seconds: u32) -> io::Result<u3
     u32::try_from(timeout).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
 }
 
+/// `BLKGETSIZE64`, `_IOR(0x12, 114, size_t)`: direction 2 (read) in bits
+/// 30 and 31, the size of a `size_t`, the type 0x12 and number 114.
+const BLKGETSIZE64: libc::Ioctl = (2 << 30) | (8 << 16) | (0x12 << 8) | 114;
+
+// Checked against <linux/fs.h> on x86_64.
+const _: () = {
+    assert!(BLKGETSIZE64 == 0x8008_1272);
+    assert!(size_of::<u64>() == 8);
+};
+
+/// A block device's size in bytes.
+pub(crate) fn block_size(fd: impl AsFd) -> io::Result<u64> {
+    let mut bytes: u64 = 0;
+    // SAFETY: BLKGETSIZE64 writes one 64-bit value, which `bytes` is, to
+    // the pointer, which is valid for the call. The descriptor is borrowed
+    // for the call.
+    let rc = unsafe { libc::ioctl(fd.as_fd().as_raw_fd(), BLKGETSIZE64, &raw mut bytes) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(bytes)
+}
+
 /// The `struct input_id` of an input device; the bus type is first.
 pub(crate) fn input_id(fd: impl AsFd) -> io::Result<[u8; power::INPUT_ID_LEN]> {
     let mut id = [0u8; power::INPUT_ID_LEN];

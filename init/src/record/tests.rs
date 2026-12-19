@@ -318,6 +318,29 @@ fn service_fields_follow_the_machine() {
          \"service\":\"join\",\"step\":\"approval\",\
          \"fingerprint\":\"0a1b 2c3d 4e5f 6789 abcd ef01 2345 6789\"}\n"
     );
+    // A provisioning block's line comes after it, with its place in the
+    // block.
+    let block = crate::provisioning::parse(
+        format!(
+            "nl-issuer provisioning block v1\n{}\nfingerprint 0a1b-2c3d-4e5f-6789-abcd-ef01-2345-6789\n",
+            "A".repeat(64)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let record = Record {
+        service: Some("issuer-provision"),
+        step: Some("provisioning"),
+        block: Some(block.lines()[2]),
+        ..Record::new(MachineState::Up)
+    };
+    assert_eq!(
+        line(&header(0), &record),
+        "ninelives-init {\"v\":1,\"boot\":\"0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10\",\
+         \"mono_ms\":1234,\"wall_ms\":1763500000000,\"machine\":\"up\",\
+         \"service\":\"issuer-provision\",\"step\":\"provisioning\",\"line\":3,\
+         \"block\":\"fingerprint 0a1b-2c3d-4e5f-6789-abcd-ef01-2345-6789\"}\n"
+    );
     // A name from the config is escaped like any other string.
     let record = Record {
         service: Some("a\"\u{1b}"),

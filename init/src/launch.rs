@@ -8,7 +8,7 @@
 //!
 //! | Type | Body |
 //! |---|---|
-//! | `start` | count (`u8`), then per value: name length (`u8`), name, value length (`u16`), value; then the scope (`u8`): 0 none, 1 `first-boot`, 2 `core`, 3 `storage`, 4 `worker` |
+//! | `start` | count (`u8`), then per value: name length (`u8`), name, value length (`u16`), value; then the scope (`u8`): 0 none, 1 `first-boot`, 2 `core`, 3 `storage`, 4 `worker`, 5 `issuer` |
 //! | `go` | none |
 //! | `ready` | none; the child's pidfd travels as `SCM_RIGHTS` |
 //! | `setup_failed` | step (`u8`), errno (`i32`) |
@@ -28,7 +28,7 @@
 //! `start` whose names are not its own `join_env` list in order, or whose
 //! values a join could not have written, so a compromised PID 1 can choose
 //! no more than the join could. Only the phase 0 firewall's launcher takes
-//! a scope, one of four fixed words.
+//! a scope, one of five fixed words.
 //!
 
 use crate::config::Role;
@@ -631,6 +631,7 @@ fn scope_code(scope: Option<Scope>) -> u8 {
         Some(Scope::Role(Role::Core)) => 2,
         Some(Scope::Role(Role::Storage)) => 3,
         Some(Scope::Role(Role::Worker)) => 4,
+        Some(Scope::Role(Role::Issuer)) => 5,
     }
 }
 
@@ -642,6 +643,7 @@ fn scope_from_code(code: u8) -> Option<Option<Scope>> {
         2 => Some(Scope::Role(Role::Core)),
         3 => Some(Scope::Role(Role::Storage)),
         4 => Some(Scope::Role(Role::Worker)),
+        5 => Some(Scope::Role(Role::Issuer)),
         _ => return None,
     })
 }

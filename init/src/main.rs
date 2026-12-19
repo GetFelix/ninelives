@@ -18,6 +18,7 @@ mod boot_plan;
 mod cgroups;
 mod cli;
 mod config;
+mod config_partition;
 mod data;
 mod event_loop;
 #[cfg(feature = "test-image")]
@@ -37,6 +38,7 @@ mod power;
 mod privilege;
 #[cfg(feature = "test-image")]
 mod probe;
+mod provisioning;
 mod record;
 mod request;
 mod runtime;

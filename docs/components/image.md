@@ -413,7 +413,7 @@ repository; changing one is a reviewed pull request
 | Input | Pin | Verified by | On failure |
 |---|---|---|---|
 | **Debian packages**, for the root and for the build's tools | `images/debian.lock`: the snapshot timestamp, the architecture, and every package's name, version and SHA-256, for the root and the tools tree separately | The snapshot's `InRelease` is checked with `gpgv` against the Debian archive keys in `images/keys/debian/`, by fingerprint, never against the runner's keyring. The `Packages` index is checked against the hashes in `InRelease`, and each `.deb` against both the index and the lock. Valid-Until is off (0006); the timestamp is what makes the set fixed. | Build fails |
-| **Debian source packages** (S12) | The same lock, by source package | `.dsc` hashes from the signed `Sources` index *Not built yet:* source packages are not fetched ([#100](https://github.com/GetFelix/ninelives/issues/100)). | Release fails |
+| **Debian source packages** (S12) | The same lock, by source package: one `[[root.source]]` entry per source of a root package, with its name, version, archive, pool directory and the SHA-256 of its `.dsc` | `.dsc` hashes from the signed `Sources` index. *Built so far:* `image_lock.py generate --sources` reads each suite's `Sources.xz` against the hash its verified InRelease lists and records the root's sources (a binNMU's by the source version in its `Source` field), and fails if one is missing; a regeneration keeps them once the lock holds them, and `check` requires one entry for every root package's source and no other. *Not built yet:* the locks do not hold them yet, and source packages are not fetched for a release ([#100](https://github.com/GetFelix/ninelives/issues/100)). | Release fails |
 | **Kernel source** | `kernel/VERSION`: the version, the `.tar.xz` URL on cdn.kernel.org and its SHA-256 | The SHA-256 first, then the `.tar.sign` signature over the decompressed tarball with `gpgv` against `kernel/keys/`. The signing key's fingerprint must be in the pinned list (0007). Both checks, because a hash alone trusts the reviewer and a signature alone accepts any release the maintainers signed. The bump job also compares the tarball with `git archive` of the signed stable tag ([Tarballs against tags](#tarballs-against-tags)). The kernel job does this; the image job takes its artifact. | Build fails |
 | **Microcode** (x86_64) | Debian's `intel-microcode` and `amd64-microcode`, in the lock | As Debian packages. Built into the kernel with `CONFIG_EXTRA_FIRMWARE`, never installed in the root ([kernel design](kernel.md)). *Not built yet:* the qemu kernel is built without microcode; it arrives with the real-hardware targets. | Build fails |
 | **Felix and felixd** | `images/components.toml` | As 0004: SHA-256, and for felixd the Sigstore bundle on `SHA256SUMS` against the identity and issuer in the manifest, verified offline against a Sigstore trusted root pinned in `images/keys/sigstore/`. Felix 0.7.2 has no signature and is checked by hash only. On main, after v0.7.2, the server `SHA256SUMS` is signed with Sigstore ([felix#2845](https://github.com/GetFelix/felix/pull/2845)); once M1 pins a release that has the bundle, the manifest records it like felixd's and the fetch verifies it. A nightly is never pinned. The fetch downloads `SHA256SUMS` and its bundle, verifies the bundle offline with the pinned cosign, checks that the certificate carries exactly the manifest's identity and issuer, and then requires the artifact's hash to match the manifest and the signed line for its file name. *Not built yet:* Felix is checked by hash only until a pinned release carries a bundle ([#93](https://github.com/GetFelix/ninelives/issues/93)). | Build fails |
@@ -433,11 +433,13 @@ aarch64 twins). `prepare` installs the `build` set of the lock (gcc and
 `libc6-dev`, each `.deb` checked against its SHA-256; rustc links through
 `cc`), then `scripts/init_toolchain.py` downloads the three Rust archives and
 checks each against its SHA-256 in `images/tools.toml`. It downloads every crate
-in `init/Cargo.lock` and checks each against the checksum there, so a registry
+in `init/Cargo.lock` and `issuer/Cargo.lock` (once each; a version both
+name must have one checksum) and checks each against the checksum there, so a registry
 that served other bytes fails the build. `build` unpacks the archives with their own
 installer, lays the crates out as a cargo directory source and runs
 `cargo build --release --locked --offline`. It stops unless `rustc` is the
-pinned version at the path it installed.
+pinned version at the path it installed. `build --issuer` does the same in
+`issuer/` for the issuer image's `nl-issuer`.
 
 Builds are native, so each architecture pins its own host archives and builds
 for its own target. The two builds of the reproducibility check differ in
@@ -445,12 +447,13 @@ checkout path, work directory, job count and clock as before; path prefixes of
 the checkout, the crates and the toolchain are remapped to fixed names.
 
 A bump of the toolchain is a pull request that changes the version in
-`init/rust-toolchain.toml` and the pins in `images/tools.toml` together:
+`init/rust-toolchain.toml`, `issuer/rust-toolchain.toml` and the pins in
+`images/tools.toml` together:
 `scripts/pin_toolchain.py VERSION --work DIR --write` downloads each archive,
 requires the published `.sha256` to match, requires the `.asc` signature to
 verify against the Rust release key in `images/keys/rust/` (by fingerprint,
-as for the Debian keys), and writes both files. The signature is checked only
-there; the build checks the hashes the bump wrote. CI fails if the two files
+as for the Debian keys), and writes them all. The signature is checked only
+there; the build checks the hashes the bump wrote. CI fails if the files
 name different versions (`scripts/init_toolchain.py check`).
 
 The `init` job (rustfmt, clippy, tests, cargo-deny) still uses rustup. It
@@ -581,7 +584,12 @@ builds and an independent rebuild would all have matched. Where an upstream
 publishes both, the bump job compares the tarball with the signed git tag and
 fails on any difference it cannot explain: the kernel tarball against
 `git archive` of the stable tag, and Felix's and felixd's source archives
-against their tags. Debian's packages are out of reach this way; for them
+against their tags. A component's source archive is pinned in
+`images/components.toml` as an optional `[component.source_archive]`: GitHub's
+archive of the `v<version>` tag, its SHA-256, and the full commit the tag
+named when it was compared. `check_components.py` requires the URL to be that
+tag's archive in the component's own repository, so a version bump that
+leaves the old archive fails review until it is pinned again. Debian's packages are out of reach this way; for them
 NineLives relies on Debian's own reproducible builds and keeps the exposure
 small: every network-facing binary (Felix, felixd, the time and DHCP
 clients) has its `DT_NEEDED` libraries listed in `images/executables.toml`,
@@ -680,7 +688,34 @@ it and `boot-development` boots it (`boot_image.py --shell`): once the
 prompt is on the serial console the test types the power-off request at it,
 and the init must take it as an ordered stop and power the machine off;
 `image-development-aarch64` and `boot-development-aarch64` do the same for
-aarch64. *Not built yet:* the other fault hooks
+aarch64. The issuer image (`NL_VARIANT=issuer`) is an issuer machine's
+([issuer design](issuer.md#where-it-runs)): the production build and init,
+`nl-issuer` at `/usr/lib/ninelives/nl-issuer`, and `images/issuer/`
+appended the same way. Its two services run as one user, `nl-issuer`:
+`nl-issuer` (`nl-issuer provision`, `once`, phase 2, the
+`config_partition` service) and `nl-issuer-serve` (`nl-issuer serve` on
+TCP 7443, phase 3, `state_of` the first; init.md, "Serving the provisioned
+state"). A variant's `init.toml` holds only services, so the build writes
+the machine's fixed role, `role = "issuer"`, into the base config's
+`[machine]` table itself (`image_common.fix_issuer_role`; init.md, "A
+fixed role"). Its `executables.toml` adds `nl-issuer` with its shared
+libraries pinned, and its seccomp program is allow-all behind the same
+rules, as every service's is until the filters are compiled at build time
+([#272](https://github.com/GetFelix/ninelives/issues/272)).
+`scripts/init-build.sh build --issuer` builds `nl-issuer` in the
+`init-binary` job with the init's pinned toolchain and the crates of
+`issuer/Cargo.lock`, which `prepare` now fetches and checks with the
+init's; `tools/image.sh --issuer FILE` installs it, and the inventory and
+SBOM list it. The `image-issuer` job builds the image and `boot-issuer`
+boots it (`boot_image.py --issuer`): the init must open the config
+partition for provisioning, `nl-issuer provision` must exit 75 and be
+started again, `nl-issuer-serve` must not start, and the power button must
+power the machine off. The image has no time client yet, so provisioning
+waits at the clock (exit 75, "not synchronized yet") before it reads the
+partition: chrony comes in its own pull request, since adding its package
+moves the lock (I12). *Not built yet:* the issuer image for aarch64, a
+second build of `nl-issuer` for the reproducibility check, chrony, and
+the other fault hooks
 ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility
@@ -1285,7 +1320,7 @@ first published image.
 | Development images: unsigned, or signed with a development key production firmware never enrolls | A separate development key | #9 | M3 |
 | GitHub-hosted runners cannot be pinned to an exact image build, which S21 asks for | Record the version in provenance and accept it with the bootstrap container; the independent rebuild checks the result | NineLives maintainers | First published image |
 | Who runs the independent rebuild (T39) | The maintainer, on their own hardware, before signing targets, fetching every input from the pins; a second rebuilder later | Threat model | First published image |
-| Felix's AGPL source for S12: `components.toml` pins no source archive | Add a source archive and its SHA-256 per component | NineLives maintainers | First published image |
+| Felix's AGPL source for S12: `components.toml` has the `[component.source_archive]` schema but pins no archive yet | Pin each component's tag archive, its SHA-256 and commit, after comparing it with `git archive` of the tag ([#100](https://github.com/GetFelix/ninelives/issues/100)) | NineLives maintainers | First published image |
 
 ### Decided
 

@@ -16,17 +16,31 @@ use crate::phases::{self, Spec};
 /// The most `$DATA/join/role` may hold (init.md, the failure table).
 pub(crate) const ROLE_FILE_MAX: usize = 4096;
 
-/// What the boot found at `$DATA/join/role`.
+/// Where this boot's role came from: `$DATA/join/role`, or the image's
+/// config on a machine that fixes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RoleFile {
     /// No file: the join has not succeeded yet, so this is a first boot.
     Absent,
     /// A file, and the role in it or why it is not one.
     Read(Result<Role, &'static str>),
+    /// `machine.role`: the image fixes the role, there is no join, and
+    /// `$DATA/join/role` is never read.
+    Fixed(Role),
+}
+
+/// The role a boot with the data partition runs: the config's fixed one,
+/// without reading the file, or what `read` finds at `$DATA/join/role`.
+pub(crate) fn role(config: Option<&Config>, read: impl FnOnce() -> RoleFile) -> RoleFile {
+    match config.and_then(|c| c.machine.role) {
+        Some(fixed) => RoleFile::Fixed(fixed),
+        None => read(),
+    }
 }
 
 /// The role the join wrote: its name, printable ASCII, with at most one
-/// newline after it. Anything else is refused whole.
+/// newline after it. Anything else is refused whole, and so is a role the
+/// join never gives (`issuer`), which only the image's config can fix.
 pub(crate) fn parse_role(bytes: &[u8]) -> Result<Role, &'static str> {
     if bytes.len() > ROLE_FILE_MAX {
         return Err("role file too large");
@@ -38,6 +52,7 @@ pub(crate) fn parse_role(bytes: &[u8]) -> Result<Role, &'static str> {
     std::str::from_utf8(name)
         .ok()
         .and_then(Role::from_name)
+        .filter(|r| r.joined())
         .ok_or("unknown role")
 }
 
@@ -50,8 +65,19 @@ pub(crate) fn parse_role(bytes: &[u8]) -> Result<Role, &'static str> {
 ///   join;
 /// - a later boot with an invalid role: no role-gated service and not the
 ///   join, which never runs again once it has written the file; the reason
-///   is recorded and the machine is `degraded`.
+///   is recorded and the machine is `degraded`;
+/// - a machine whose image fixes its role: every service for that role,
+///   from the start, and no join (`init check` refuses one there).
 pub(crate) fn services(config: &'static Config, file: RoleFile) -> (Vec<Spec>, phases::Role) {
+    if let RoleFile::Fixed(fixed) = file {
+        let specs = config
+            .services
+            .iter()
+            .filter(|s| s.phase > 0 && !s.first_boot && s.roles.contains(&fixed))
+            .map(spec)
+            .collect();
+        return (specs, phases::Role::Settled);
+    }
     let join = config.services.iter().find(|s| s.first_boot);
     let gated = config.services.iter().any(|s| s.role_gated());
     let role = match (file, join) {
@@ -61,6 +87,7 @@ pub(crate) fn services(config: &'static Config, file: RoleFile) -> (Vec<Spec>, p
         (RoleFile::Absent, None) if gated => phases::Role::Missing("no join to write the role"),
         (RoleFile::Absent, None) | (RoleFile::Read(Ok(_)), _) => phases::Role::Settled,
         (RoleFile::Read(Err(why)), _) => phases::Role::Missing(why),
+        (RoleFile::Fixed(_), _) => phases::Role::Settled,
     };
     let specs = config
         .services
@@ -204,6 +231,7 @@ fn spec(s: &'static Service) -> Spec {
         join_env: !s.join_env.is_empty(),
         reboot_on_loss: s.reboot_on_loss,
         first_boot: s.first_boot,
+        provisions: s.config_partition.as_ref().and(s.state_dir.as_deref()),
     }
 }
 

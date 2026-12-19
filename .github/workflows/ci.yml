@@ -16,6 +16,10 @@ on:
         description: Also test felixd's main branch in the test image
         type: boolean
         default: true
+      felixd_ref:
+        description: The felixd branch or commit to test with felixd_main
+        type: string
+        default: main
 
 permissions: {}
 
@@ -1223,16 +1227,18 @@ jobs:
         id: build
         # As felixd's scripts/release-build.sh and deploy/felixd.Dockerfile
         # build them; the toolchain is the one main's rust-toolchain.toml names.
+        env:
+          FELIXD_REF: ${{ inputs.felixd_ref || 'main' }}
         run: |
           wasm_tools=$(python3 -I -c 'import tomllib; print(tomllib.load(open("images/tools.toml", "rb"))["smoke"]["wasm_tools"])')
           src=$RUNNER_TEMP/felixd
           out=$RUNNER_TEMP/felixd-main
           git init -q "$src"
-          git -C "$src" fetch -q --depth 1 https://github.com/GetFelix/felixd main
+          git -C "$src" fetch -q --depth 1 https://github.com/GetFelix/felixd "$FELIXD_REF"
           git -C "$src" checkout -q --detach FETCH_HEAD
           commit=$(git -C "$src" rev-parse HEAD)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "felixd main is $commit"
+          echo "felixd $FELIXD_REF is $commit"
           cd "$src"
           rustup toolchain install
           cargo build --release --locked -p felixd --bin felixd
@@ -1344,12 +1350,13 @@ jobs:
   # One open issue tracks felixd main breaking the NineLives tests: a failed
   # run opens it, or comments on it when it is already open; a passing run
   # comments on an open one, which a person then closes. Only runs of main
-  # report, so a manual run on a branch files nothing.
+  # against felixd's main report, so a manual run on a branch, or against
+  # another felixd commit, files nothing.
   felixd-main-report:
     permissions:
       issues: write
     needs: [felixd-main, image-test-felixd-main, smoke-felixd-main]
-    if: always() && needs.felixd-main.result != 'skipped' && github.ref == 'refs/heads/main'
+    if: always() && needs.felixd-main.result != 'skipped' && github.ref == 'refs/heads/main' && (inputs.felixd_ref || 'main') == 'main'
     runs-on: ubuntu-24.04
     steps:
       - env:

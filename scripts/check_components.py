@@ -21,6 +21,7 @@ VERSION = re.compile(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?")
 # Upstreams NineLives takes components from. Adding one is a reviewed change.
 OWNERS = {"GetFelix"}
 ISSUE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/issues/\d+")
+COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
 def check(path: pathlib.Path) -> list[str]:
@@ -78,6 +79,25 @@ def check(path: pathlib.Path) -> list[str]:
                 err("signature.kind = none needs a tracking issue URL")
         else:
             err(f"signature.kind must be sigstore or none, not {kind!r}")
+
+        # The tagged source, for S12 and the tarball-against-tag check
+        # (image.md, "Tarballs against tags"): GitHub's archive of the tag,
+        # its SHA-256, and the commit the tag named when it was pinned.
+        archive = c.get("source_archive")
+        if archive is not None:
+            if not isinstance(archive, dict):
+                err("source_archive must be a table")
+                archive = {}
+            want = f"{source}/archive/refs/tags/v{version}.tar.gz"
+            if archive.get("url") != want:
+                err(f"source_archive.url is not {want}")
+            if not SHA256.fullmatch(archive.get("sha256", "")):
+                err("source_archive.sha256 is not 64 lowercase hex digits")
+            if not COMMIT.fullmatch(archive.get("commit", "")):
+                err("source_archive.commit is not a full commit SHA, 40 lowercase hex digits")
+            extra = set(archive) - {"url", "sha256", "commit"}
+            if extra:
+                err(f"source_archive has unknown keys {sorted(extra)}")
 
         artifacts = c.get("artifacts", {})
         if not artifacts:

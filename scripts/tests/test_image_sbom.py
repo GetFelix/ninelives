@@ -94,6 +94,16 @@ class Document(unittest.TestCase):
         self.assertEqual(self.by_id["SPDXRef-component-felixd"]["licenseDeclared"], "MIT")
         self.assertEqual(self.by_id["SPDXRef-Image"]["checksums"][0]["checksumValue"], "9" * 64)
 
+    def test_the_issuer_images_nl_issuer_is_listed(self):
+        self.assertNotIn("SPDXRef-issuer", self.by_id)
+        doc = sb.sbom({**INV, "issuer": {"sha256": "5" * 64}}, "ninelives-dev-x", "9" * 64)
+        issuer = {p["SPDXID"]: p for p in doc["packages"]}["SPDXRef-issuer"]
+        self.assertEqual(issuer["name"], "ninelives-issuer")
+        self.assertEqual(issuer["checksums"], [{"algorithm": "SHA256", "checksumValue": "5" * 64}])
+        self.assertEqual(issuer["licenseDeclared"], "MIT")
+        self.assertIn({"spdxElementId": "SPDXRef-Image", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-issuer"},
+                      doc["relationships"])
+
     def test_identifiers_are_spdx_idstrings(self):
         for p in self.doc["packages"]:
             self.assertRegex(p["SPDXID"], r"^SPDXRef-[A-Za-z0-9.-]+$")

@@ -1613,3 +1613,56 @@ class Run(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The issuer image's boot: the config partition opened for provisioning,
+# nl-issuer exiting 75 (no synchronized clock yet) and started again after
+# its backoff, then the power button.
+ISSUER_OPENED = rec("booting", step="config partition", result="opened")
+ISSUER_BEFORE = [
+    svc("nl-issuer", "starting", 3000), svc("nl-issuer", "running", 3010),
+    svc("nl-issuer", "exited", 3050, code=75), svc("nl-issuer", "backoff", 3050, delay_ms=1000),
+    svc("nl-issuer", "starting", 4050), svc("nl-issuer", "running", 4060),
+    svc("nl-issuer", "exited", 4100, code=75), svc("nl-issuer", "backoff", 4100, delay_ms=2000),
+]
+ISSUER_LOG = "\n".join([HEALTHY, BUTTON_FOUND, ISSUER_OPENED, DROP, READY, *ISSUER_BEFORE, PRESSED, SYNCED,
+                        POWERED_OFF, "[   12.0] reboot: Power down"])
+
+
+class IssuerVerdicts(unittest.TestCase):
+    def test_provisioning_waits_and_retries_and_the_machine_powers_off(self):
+        self.assertEqual(bi.verdict(ISSUER_LOG, "issuer"), [])
+
+    def test_settled_after_two_exits(self):
+        self.assertFalse(bi.issuer_settled("\n".join([READY, *ISSUER_BEFORE[:4]])))
+        self.assertTrue(bi.issuer_settled("\n".join([READY, *ISSUER_BEFORE])))
+
+    def test_the_config_partition_must_be_opened(self):
+        errors = bi.verdict(ISSUER_LOG.replace(ISSUER_OPENED + "\n", ""), "issuer")
+        self.assertTrue(any("no config partition record" in e for e in errors), errors)
+        errors = bi.verdict(ISSUER_LOG.replace(ISSUER_OPENED, rec("booting", step="config partition", error=22)), "issuer")
+        self.assertTrue(any("was not opened" in e for e in errors), errors)
+
+    def test_provisioning_must_exit_75_and_be_retried(self):
+        log = ISSUER_LOG.replace('"code":75', '"code":78', 1)
+        errors = bi.verdict(log, "issuer")
+        self.assertTrue(any("exited with 78, not 75" in e for e in errors), errors)
+        log = ISSUER_LOG
+        for line in ISSUER_BEFORE[3:]:
+            log = log.replace(line + "\n", "")
+        errors = bi.verdict(log, "issuer")
+        self.assertTrue(any("exited 1 times before the stop" in e for e in errors), errors)
+
+    def test_a_signal_at_the_stop_is_not_an_exit_code(self):
+        log = ISSUER_LOG.replace(PRESSED, PRESSED + "\n" + svc("nl-issuer", "exited", 9000, machine="stopping", signal=15))
+        self.assertEqual(bi.verdict(log, "issuer"), [])
+
+    def test_serving_must_not_start_before_provisioning_exits_0(self):
+        log = ISSUER_LOG.replace(PRESSED, svc("nl-issuer-serve", "starting", 5000) + "\n" + PRESSED)
+        errors = bi.verdict(log, "issuer")
+        self.assertTrue(any("nl-issuer-serve started before provisioning exited 0" in e for e in errors), errors)
+
+    def test_a_refused_block_fails(self):
+        bad = rec("up", service="nl-issuer", step="provisioning", result="block malformed")
+        errors = bi.verdict(ISSUER_LOG.replace(PRESSED, bad + "\n" + PRESSED), "issuer")
+        self.assertTrue(any("provisioning block was refused" in e for e in errors), errors)

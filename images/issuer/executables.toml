@@ -1,0 +1,9 @@
+# The issuer image's executables beyond images/executables.toml.
+
+# NineLives' issuer (docs/components/issuer.md), built with the init's pinned
+# toolchain and crates (scripts/init-build.sh build --issuer).
+[[executable]]
+path = "/usr/lib/ninelives/nl-issuer"
+origin = "ninelives-issuer (this commit)"
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]

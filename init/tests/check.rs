@@ -146,6 +146,7 @@ fn accounts(variant: Option<&str>) -> (String, String) {
     match variant {
         Some("test") => files.push(include_str!("../../images/test/users.toml")),
         Some("development") => files.push(include_str!("../../images/development/users.toml")),
+        Some("issuer") => files.push(include_str!("../../images/issuer/users.toml")),
         _ => {}
     }
     for text in files {
@@ -188,15 +189,53 @@ fn show(v: &toml::Value) -> String {
 }
 
 /// A variant's config, its own services after the image's, as
-/// `variant_init_config` builds it.
+/// `variant_init_config` builds it; the issuer's machine also gets its
+/// fixed role, as the first key of `[machine]` (`fix_issuer_role`).
 fn variant_config(variant: Option<&str>) -> String {
     let base = include_str!("../../images/init.toml");
     let extra = match variant {
         Some("test") => include_str!("../../images/test/init.toml"),
         Some("development") => include_str!("../../images/development/init.toml"),
+        Some("issuer") => include_str!("../../images/issuer/init.toml"),
         _ => return base.to_string(),
     };
+    let base = if variant == Some("issuer") {
+        assert_eq!(base.matches("\n[machine]\n").count(), 1);
+        base.replacen("\n[machine]\n", "\n[machine]\nrole = \"issuer\"\n", 1)
+    } else {
+        base.to_string()
+    };
     format!("{}\n\n{extra}", base.trim_end_matches('\n'))
+}
+
+/// The issuer image's config passes in the production init, provisions
+/// with the config partition, serves its state as the same user, and
+/// opens only the issuer's port.
+#[test]
+fn the_issuer_images_config_passes_and_opens_only_the_issuer_port() {
+    let dir = tempdir("the_issuer_images_config_passes_and_opens_only_the_issuer_port");
+    let path = write(&dir, "issuer.toml", &variant_config(Some("issuer")));
+    let out = Command::new(INIT).arg("check").arg(&path).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 2 services"));
+    let out = Command::new(INIT)
+        .args([
+            "firewall".as_ref(),
+            "print".as_ref(),
+            path.as_os_str(),
+            "issuer".as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text.matches("dport").count(), 1, "{text}");
+    assert!(text.contains("tcp dport 7443 accept"), "{text}");
 }
 
 /// Every image's users and groups match its config, so a service added
@@ -207,9 +246,9 @@ fn every_images_users_match_its_config() {
     let dir = tempdir("every_images_users_match_its_config");
     // Only the test image's own init takes the test image's config.
     let variants = if cfg!(feature = "test-image") {
-        vec![None, Some("test"), Some("development")]
+        vec![None, Some("test"), Some("development"), Some("issuer")]
     } else {
-        vec![None, Some("development")]
+        vec![None, Some("development"), Some("issuer")]
     };
     for variant in variants {
         let (passwd, group) = accounts(variant);

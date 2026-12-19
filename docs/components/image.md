@@ -413,7 +413,7 @@ repository; changing one is a reviewed pull request
 | Input | Pin | Verified by | On failure |
 |---|---|---|---|
 | **Debian packages**, for the root and for the build's tools | `images/debian.lock`: the snapshot timestamp, the architecture, and every package's name, version and SHA-256, for the root and the tools tree separately | The snapshot's `InRelease` is checked with `gpgv` against the Debian archive keys in `images/keys/debian/`, by fingerprint, never against the runner's keyring. The `Packages` index is checked against the hashes in `InRelease`, and each `.deb` against both the index and the lock. Valid-Until is off (0006); the timestamp is what makes the set fixed. | Build fails |
-| **Debian source packages** (S12) | The same lock, by source package | `.dsc` hashes from the signed `Sources` index *Not built yet:* source packages are not fetched ([#100](https://github.com/GetFelix/ninelives/issues/100)). | Release fails |
+| **Debian source packages** (S12) | The same lock, by source package: one `[[root.source]]` entry per source of a root package, with its name, version, archive, pool directory and the SHA-256 of its `.dsc` | `.dsc` hashes from the signed `Sources` index. *Built so far:* `image_lock.py generate --sources` reads each suite's `Sources.xz` against the hash its verified InRelease lists and records the root's sources (a binNMU's by the source version in its `Source` field), and fails if one is missing; a regeneration keeps them once the lock holds them, and `check` requires one entry for every root package's source and no other. *Not built yet:* the locks do not hold them yet, and source packages are not fetched for a release ([#100](https://github.com/GetFelix/ninelives/issues/100)). | Release fails |
 | **Kernel source** | `kernel/VERSION`: the version, the `.tar.xz` URL on cdn.kernel.org and its SHA-256 | The SHA-256 first, then the `.tar.sign` signature over the decompressed tarball with `gpgv` against `kernel/keys/`. The signing key's fingerprint must be in the pinned list (0007). Both checks, because a hash alone trusts the reviewer and a signature alone accepts any release the maintainers signed. The bump job also compares the tarball with `git archive` of the signed stable tag ([Tarballs against tags](#tarballs-against-tags)). The kernel job does this; the image job takes its artifact. | Build fails |
 | **Microcode** (x86_64) | Debian's `intel-microcode` and `amd64-microcode`, in the lock | As Debian packages. Built into the kernel with `CONFIG_EXTRA_FIRMWARE`, never installed in the root ([kernel design](kernel.md)). *Not built yet:* the qemu kernel is built without microcode; it arrives with the real-hardware targets. | Build fails |
 | **Felix and felixd** | `images/components.toml` | As 0004: SHA-256, and for felixd the Sigstore bundle on `SHA256SUMS` against the identity and issuer in the manifest, verified offline against a Sigstore trusted root pinned in `images/keys/sigstore/`. Felix 0.7.2 has no signature and is checked by hash only. On main, after v0.7.2, the server `SHA256SUMS` is signed with Sigstore ([felix#2845](https://github.com/GetFelix/felix/pull/2845)); once M1 pins a release that has the bundle, the manifest records it like felixd's and the fetch verifies it. A nightly is never pinned. The fetch downloads `SHA256SUMS` and its bundle, verifies the bundle offline with the pinned cosign, checks that the certificate carries exactly the manifest's identity and issuer, and then requires the artifact's hash to match the manifest and the signed line for its file name. *Not built yet:* Felix is checked by hash only until a pinned release carries a bundle ([#93](https://github.com/GetFelix/ninelives/issues/93)). | Build fails |
@@ -581,7 +581,12 @@ builds and an independent rebuild would all have matched. Where an upstream
 publishes both, the bump job compares the tarball with the signed git tag and
 fails on any difference it cannot explain: the kernel tarball against
 `git archive` of the stable tag, and Felix's and felixd's source archives
-against their tags. Debian's packages are out of reach this way; for them
+against their tags. A component's source archive is pinned in
+`images/components.toml` as an optional `[component.source_archive]`: GitHub's
+archive of the `v<version>` tag, its SHA-256, and the full commit the tag
+named when it was compared. `check_components.py` requires the URL to be that
+tag's archive in the component's own repository, so a version bump that
+leaves the old archive fails review until it is pinned again. Debian's packages are out of reach this way; for them
 NineLives relies on Debian's own reproducible builds and keeps the exposure
 small: every network-facing binary (Felix, felixd, the time and DHCP
 clients) has its `DT_NEEDED` libraries listed in `images/executables.toml`,
@@ -1285,7 +1290,7 @@ first published image.
 | Development images: unsigned, or signed with a development key production firmware never enrolls | A separate development key | #9 | M3 |
 | GitHub-hosted runners cannot be pinned to an exact image build, which S21 asks for | Record the version in provenance and accept it with the bootstrap container; the independent rebuild checks the result | NineLives maintainers | First published image |
 | Who runs the independent rebuild (T39) | The maintainer, on their own hardware, before signing targets, fetching every input from the pins; a second rebuilder later | Threat model | First published image |
-| Felix's AGPL source for S12: `components.toml` pins no source archive | Add a source archive and its SHA-256 per component | NineLives maintainers | First published image |
+| Felix's AGPL source for S12: `components.toml` has the `[component.source_archive]` schema but pins no archive yet | Pin each component's tag archive, its SHA-256 and commit, after comparing it with `git archive` of the tag ([#100](https://github.com/GetFelix/ninelives/issues/100)) | NineLives maintainers | First published image |
 
 ### Decided
 

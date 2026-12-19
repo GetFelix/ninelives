@@ -1,0 +1,47 @@
+Package: bash
+Binary: bash
+Version: 5.2.37-2
+Maintainer: Debian <debian@example.org>
+Architecture: any
+Format: 3.0 (quilt)
+Directory: pool/main/b/bash
+Checksums-Sha256:
+ b34faabd72d8fcf072fe13cedc0f5af584cff7f35ab3cbd4b3b79aa0e6781772 2300 bash_5.2.37-2.dsc
+ 7e017772591cb4886a80347747c72f2fb07c5fcabc50a154876747a0c7875396 5000000 bash_5.2.37.orig.tar.xz
+ 19eaad8fd08226a71b7c9c4f72dc60b6615924ed2e18c11f9e94e111487a9013 90000 bash_5.2.37-2.debian.tar.xz
+
+Package: coreutils
+Binary: coreutils
+Version: 9.7-3
+Maintainer: Debian <debian@example.org>
+Architecture: any
+Format: 3.0 (quilt)
+Directory: pool/main/c/coreutils
+Checksums-Sha256:
+ 61bf65cc9070094995acef082922888348910aab47f6ceb15725fd7ff97f210a 2300 coreutils_9.7-3.dsc
+ 96ff33d22a8e0b2f3ffad656a4bbf7b7976f057bbd95b903ec4357cebe13e06c 5000000 coreutils_9.7.orig.tar.xz
+ 972bfb4bb74cd358660fdfa04baedba663d39725210d284ac658b2e559504ff4 90000 coreutils_9.7-3.debian.tar.xz
+
+Package: glibc
+Binary: glibc
+Version: 2.41-12
+Maintainer: Debian <debian@example.org>
+Architecture: any
+Format: 3.0 (quilt)
+Directory: pool/main/g/glibc
+Checksums-Sha256:
+ 3bf35322c8ad4c1bbcdbb28b8be7750f728788e58882efc46e84bfc45cde846b 2300 glibc_2.41-12.dsc
+ 22cd133a269eda9d31ce9c0ebc17fa6b5da3213b5bcd18433ee4ff90243ef17c 5000000 glibc_2.41.orig.tar.xz
+ 6c7edfc27797f1f09a2f82333ce16a29b63ae74a5a2af4850061a5c18a8dcccf 90000 glibc_2.41-12.debian.tar.xz
+
+Package: glibc
+Binary: glibc
+Version: 2.41-11
+Maintainer: Debian <debian@example.org>
+Architecture: any
+Format: 3.0 (quilt)
+Directory: pool/main/g/glibc
+Checksums-Sha256:
+ 09e9d91d9820850131196b617a4aab58e7964cd052bb956e0fce7dc336b9e80b 2300 glibc_2.41-11.dsc
+ ed66a3f4c15928cc49e6181a1035ec04d406cb80ab1334cf609b0d96e483d009 5000000 glibc_2.41.orig.tar.xz
+ c01efd8ce538715980da041c7dc5e0820c0ecbf2ee50d9d436ae755c492be02e 90000 glibc_2.41-11.debian.tar.xz

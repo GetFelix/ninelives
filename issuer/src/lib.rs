@@ -26,6 +26,7 @@ pub mod fetch;
 pub mod join;
 pub mod log;
 pub mod operators;
+pub mod provision;
 pub mod registry;
 pub mod renew;
 pub mod serve;

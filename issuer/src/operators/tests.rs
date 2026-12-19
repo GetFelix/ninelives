@@ -14,6 +14,7 @@ use crate::testutil::{DAY, NOW};
 pub(crate) struct Root {
     key: EcdsaKeyPair,
     rng: SystemRandom,
+    pkcs8: Vec<u8>,
 }
 
 impl Root {
@@ -22,7 +23,20 @@ impl Root {
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
             .unwrap();
-        Self { key, rng }
+        Self {
+            key,
+            rng,
+            pkcs8: pkcs8.as_ref().to_vec(),
+        }
+    }
+
+    /// The same key as the certificate tests hold one, to sign the issuer
+    /// root's own certificate and the server leaf.
+    pub(crate) fn cert_key(&self) -> crate::cert::tests::Key {
+        crate::cert::tests::Key {
+            pkcs8: self.pkcs8.clone(),
+            spki: self.spki(),
+        }
     }
 
     pub(crate) fn hash(&self) -> Hash {

@@ -174,7 +174,13 @@ fn a_request_then_its_answer_provision_the_issuer() {
     // The keys stay in the issuer's own directory, never under the init's
     // and the join's `credentials/`.
     assert!(issuer.data.exists("issuer/keys/server.key").unwrap());
-    assert!(issuer.data.files().keys().all(|p| !p.starts_with("credentials")));
+    assert!(
+        issuer
+            .data
+            .files()
+            .keys()
+            .all(|p| !p.starts_with("credentials"))
+    );
 
     let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
     let start = registry.state().start().unwrap().clone();

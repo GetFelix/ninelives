@@ -32,6 +32,17 @@ class Parsing(unittest.TestCase):
         self.assertIsNone(sc.holder(""))
         self.assertIsNone(sc.holder("error: connection refused\n"))
 
+    def test_fleet_ready(self):
+        enabled = ["atomic_commit", "majority_ack"]
+        # preview.1: the brokers' features wait to be finalized.
+        self.assertTrue(sc.fleet_ready({"supported": enabled, "enabled": [], "serving_nodes": 3}))
+        # preview.4: a new cluster finalized them on the first registration.
+        self.assertTrue(sc.fleet_ready({"supported": [], "enabled": enabled, "serving_nodes": 3}))
+        self.assertFalse(sc.fleet_ready({"supported": [], "enabled": [], "serving_nodes": 3}))
+        self.assertFalse(sc.fleet_ready({"supported": [], "enabled": enabled, "serving_nodes": 2}))
+        self.assertFalse(sc.fleet_ready(None))
+        self.assertTrue(sc.fleet_ready({"unreadable": 403, "body": ""}))
+
     def test_nodes_up(self):
         self.assertEqual(sc.nodes_up(PS), {"node-2", "node-3"})
         self.assertEqual(sc.nodes_up("WORKLOAD STATE HOLDER\n"), set())

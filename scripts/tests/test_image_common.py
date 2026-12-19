@@ -504,8 +504,14 @@ class Variants(unittest.TestCase):
                       {(u["name"], u["uid"], u["gid"]) for u in users["user"]})
         self.assertEqual(ic.variant_files("issuer"), {ic.ISSUER_SECCOMP: ic.ALLOW_ALL})
         target = {"triplet": "x86_64-linux-gnu", "ld_so": "ld-linux-x86-64.so.2"}
-        paths = [e["path"] for e in ic.variant_executables("issuer", target)]
-        self.assertEqual(paths, [e["path"] for e in ic.variant_executables("production", target)] + [ic.ISSUER_BIN])
+        for arch, ld_so, needed in (("x86_64", "ld-linux-x86-64.so.2", ["libgcc_s.so.1", "libc.so.6", "ld-linux-x86-64.so.2"]),
+                                    ("aarch64", "ld-linux-aarch64.so.1", ["libgcc_s.so.1", "libc.so.6"])):
+            t = {"triplet": f"{arch}-linux-gnu", "ld_so": ld_so}
+            entries = ic.for_arch(ic.variant_executables("issuer", t), arch)
+            self.assertEqual([e["path"] for e in entries],
+                             [e["path"] for e in ic.for_arch(ic.variant_executables("production", t), arch)] + [ic.ISSUER_BIN])
+            # The loader is DT_NEEDED on x86_64 only.
+            self.assertEqual(entries[-1]["needed"], needed)
         # No package and no shell of its own.
         self.assertEqual(ic.variant_packages("issuer"), ic.variant_packages("production"))
         self.assertEqual(ic.variant_shells("issuer", target), (set(), set()))

@@ -63,7 +63,8 @@ The same pipeline builds the aarch64 qemu image from the same pins, with jobs
 named `*-aarch64` (`image-aarch64`, `image-rebuild-aarch64`,
 `image-compare-aarch64`, `boot-aarch64`, `init-binary-aarch64`,
 `init-rebuild-aarch64`, `kernel-rebuild-aarch64`, `image-test-aarch64`,
-`boot-test-aarch64`, `image-development-aarch64`, `boot-development-aarch64`), so the x86_64 check names
+`boot-test-aarch64`, `image-development-aarch64`, `boot-development-aarch64`,
+`image-issuer-aarch64`, `boot-issuer-aarch64`), so the x86_64 check names
 stay what they were. `NL_ARCH` (`x86_64` unless set) picks the architecture in
 every script; builds are native, so it is also the architecture of the machine
 that runs them.
@@ -439,7 +440,11 @@ that served other bytes fails the build. `build` unpacks the archives with their
 installer, lays the crates out as a cargo directory source and runs
 `cargo build --release --locked --offline`. It stops unless `rustc` is the
 pinned version at the path it installed. `build --issuer` does the same in
-`issuer/` for the issuer image's `nl-issuer`.
+`issuer/` for the issuer image's `nl-issuer`, from a copy of `issuer/` and
+`join/` at the fixed path `/build`: `ninelives-join` is a path dependency
+outside `issuer/`'s workspace, and cargo puts such a dependency's absolute path
+into its crate hash and so into every symbol after it, which made two
+checkout paths give two binaries.
 
 Builds are native, so each architecture pins its own host archives and builds
 for its own target. The two builds of the reproducibility check differ in
@@ -713,9 +718,13 @@ started again, `nl-issuer-serve` must not start, and the power button must
 power the machine off. The image has no time client yet, so provisioning
 waits at the clock (exit 75, "not synchronized yet") before it reads the
 partition: chrony comes in its own pull request, since adding its package
-moves the lock (I12). *Not built yet:* the issuer image for aarch64, a
-second build of `nl-issuer` for the reproducibility check, chrony, and
-the other fault hooks
+moves the lock (I12). `image-issuer-aarch64` and `boot-issuer-aarch64` do
+the same on aarch64. `init-rebuild` builds `nl-issuer` a second time and
+`image-compare` requires the two to be identical, as for the init
+([Reproducibility](#reproducibility)); the issuer image itself is not built
+twice, since its root is the production root, which `image-compare`
+already checks, plus `nl-issuer` and files from the commit. *Not built
+yet:* chrony and the other fault hooks
 ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 
 ### Reproducibility
@@ -766,17 +775,18 @@ that cannot fail does not pass quietly.
 | Build A | Build B | What B changes |
 |---|---|---|
 | `kernel` (x86_64) | `kernel-rebuild` | the work path, one job against the runner's four, the clock 400 days ahead for the build step |
-| `init-binary` | `init-rebuild` | the checkout path, `CARGO_HOME`, one cargo job, the clock 400 days ahead for cargo and its build scripts (rustc hangs under libfaketime, so it runs at the real time) |
+| `init-binary` | `init-rebuild` | the checkout path, `CARGO_HOME`, one cargo job, the clock 400 days ahead for cargo and its build scripts (rustc hangs under libfaketime, so it runs at the real time); for the init and for `nl-issuer` |
 | `image` | `image-rebuild` | the checkout, work and output paths, `USER`, `LOGNAME` and `HOME`, `TZ=Pacific/Kiritimati`, one CPU (`taskset`) against four, the clock 400 days ahead for mkosi, the tools it runs and the root's package install |
 
 No job in the table shares a cache, a store or a runner with its partner.
 `image-rebuild` takes only the `kernel-qemu-x86_64-rebuild` and
 `init-x86_64-rebuild` artifacts, never build A's, so a compromised kernel or
 init runner reaches only one of the two image builds. `image-compare` takes the
-image, kernel and init of both, checks that the two image uploads and the two
-init uploads have different artifact IDs so that a build is never compared with
-itself, and requires identical `SHA256SUMS` plus identical kernel image (`bzImage`, aarch64 `Image`),
-`System.map`, `.config` and init binary. Both `SHA256SUMS` must name each of the
+image, kernel, init and `nl-issuer` of both, checks that the two image uploads,
+the two init uploads and the two `nl-issuer` uploads have different artifact IDs
+so that a build is never compared with itself, and requires identical
+`SHA256SUMS` plus identical kernel image (`bzImage`, aarch64 `Image`),
+`System.map`, `.config`, init binary and `nl-issuer`. Both `SHA256SUMS` must name each of the
 nine outputs (`.raw`, `.root.erofs`, `.root.verity`, `.roothash`, `.efi`,
 `.inventory.json`, `.files.json`, `.origins.json`, `.spdx.json`), so two empty files cannot
 match.
@@ -1288,7 +1298,7 @@ first published image.
 
 | Test | Where | Proves |
 |---|---|---|
-| Build the kernel, the init and the image twice on separate clean runners, the second with another path, user name, time zone, CPU count and clock (libfaketime, +400 days); the umask and locale are pinned by the scripts, not varied. Compare `SHA256SUMS` of the image, and the kernel, `System.map`, `.config` and init binary | The `kernel-rebuild`, `init-rebuild`, `image-rebuild` and `image-compare` jobs, plus a fixture that changes one byte and must be reported. CI, every pull request. *Not built yet:* the independent rebuild on other hardware, first published image | I1 |
+| Build the kernel, the init, `nl-issuer` and the image twice on separate clean runners, the second with another path, user name, time zone, CPU count and clock (libfaketime, +400 days); the umask and locale are pinned by the scripts, not varied. Compare `SHA256SUMS` of the image, and the kernel, `System.map`, `.config`, init binary and `nl-issuer` | The `kernel-rebuild`, `init-rebuild`, `image-rebuild` and `image-compare` jobs, plus a fixture that changes one byte and must be reported. CI, every pull request. *Not built yet:* the independent rebuild on other hardware, first published image | I1 |
 | The build phase run with a step that tries to download: it fails | CI fixture. The slice checks that a download fails inside a fresh network namespace, and the build itself fails if the network is reachable in its phase; a fixture that runs a whole build step that downloads is not built | I2 |
 | One fixture image per check, each seeded with one violation (a setuid file, a setgid directory, a `security.capability` attribute, a write bit, a file owned by uid 1, a FIFO, a link into `/var/lib`, an extra passwd entry, a `#!` script, a `dash` binary, an unlisted package, an orphan file, a planted test token, an oversized root, a changed command line): each check fails, and the clean fixture passes | *Built as unit tests on in-memory trees, one per check, not as fixture images; the clean tree passes.* CI, every pull request | I3 to I9 |
 | `veritysetup verify` on the built image | CI | I8 |

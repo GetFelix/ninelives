@@ -276,12 +276,6 @@ pub(crate) fn Shell() -> Element {
             "data-tree": if tree_open() { "open" } else { "closed" },
             "data-strip": if strip_open() { "open" } else { "closed" },
             header { class: "top",
-                button {
-                    class: "btn tree-toggle",
-                    "aria-expanded": tree_open(),
-                    onclick: move |_| tree_open.toggle(),
-                    "Resources"
-                }
                 Link { class: "brand", to: Route::Overview {},
                     img {
                         class: "logo logo-dark",
@@ -295,6 +289,12 @@ pub(crate) fn Shell() -> Element {
                         alt: "NineLives",
                         height: "30",
                     }
+                }
+                button {
+                    class: "btn tree-toggle",
+                    "aria-expanded": tree_open(),
+                    onclick: move |_| tree_open.toggle(),
+                    "Resources"
                 }
                 div { class: "scope",
                     span { class: "chip", title: "Cluster", "lab-west" }

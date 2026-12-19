@@ -18,10 +18,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.100"
 felix-client = "=0.7.2"
-# felixd 0.1.1 (GetFelix/felixd#373). Pinned to release/0.1's commit
-# until v0.1.1 is tagged; then the tag, which Cargo.lock locks to its commit.
-felixd-core = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", rev = "43c704735c868bb6e2c5bd9d156a70ebd40a1dbd" }
-felixd-runtime = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", rev = "43c704735c868bb6e2c5bd9d156a70ebd40a1dbd" }
+# felixd 0.1.1 (GetFelix/felixd#373), by its tag; Cargo.lock locks the
+# tag to its commit, 43c7047.
+felixd-core = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", tag = "v0.1.1" }
+felixd-runtime = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", tag = "v0.1.1" }
 # fx why reads spec records as JSON values. 1.0.157 has the fixes for
 # RUSTSEC-2026-0649, -0650 and -0659.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }

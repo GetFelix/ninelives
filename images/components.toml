@@ -8,25 +8,25 @@
 
 [[component]]
 name = "felixd"
-version = "0.1.0"
+version = "0.2.0-preview.1"
 license = "MIT"
 source = "https://github.com/GetFelix/felixd"
 contract = "docs/felixd-contract.md"
 
 [component.signature]
 kind = "sigstore"
-checksums = "https://github.com/GetFelix/felixd/releases/download/v0.1.0/SHA256SUMS"
-bundle = "https://github.com/GetFelix/felixd/releases/download/v0.1.0/SHA256SUMS.sigstore.json"
-identity = "https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v0.1.0"
+checksums = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.1/SHA256SUMS"
+bundle = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.1/SHA256SUMS.sigstore.json"
+identity = "https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v0.2.0-preview.1"
 issuer = "https://token.actions.githubusercontent.com"
 
 [component.artifacts.x86_64]
-url = "https://github.com/GetFelix/felixd/releases/download/v0.1.0/felixd-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
-sha256 = "1204fd542c54525e5b5ef4a553ed49dc769e3063b38f00874a7a5ce2aab246b8"
+url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.1/felixd-v0.2.0-preview.1-x86_64-unknown-linux-gnu.tar.gz"
+sha256 = "76b26fa233e251d9070ab2637b7edff183c78117959e98f5ecc193e509e64174"
 
 [component.artifacts.aarch64]
-url = "https://github.com/GetFelix/felixd/releases/download/v0.1.0/felixd-v0.1.0-aarch64-unknown-linux-gnu.tar.gz"
-sha256 = "e45a8e5eeadfd37153ca41af4811341ecc0846b3aa0b917c5eabd027e5d690f4"
+url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.1/felixd-v0.2.0-preview.1-aarch64-unknown-linux-gnu.tar.gz"
+sha256 = "793132ddecd04607a07c6355673ccc5398e1d9b42275a266fdc441c8476e472a"
 
 [[component]]
 name = "felix"

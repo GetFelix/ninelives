@@ -10,8 +10,9 @@ If a felixd release changes anything here, the pull request that bumps it
 updates this page too. A property that is not on this page is not one
 NineLives may rely on.
 
-Pinned: **felixd 0.1.0**, which needs a **Felix 0.7** control plane and
-broker (it is built and tested against Felix 0.7.2).
+Pinned: **felixd 0.2.0-preview.1**, which needs a **Felix 0.8.0-preview.4**
+control plane and broker (it builds against `felix-client` 0.8.0-preview.4;
+a 0.8 client and a 0.7 broker refuse each other).
 
 ## The release
 
@@ -22,7 +23,7 @@ broker (it is built and tested against Felix 0.7.2).
 | Checksums | `SHA256SUMS` over the tarballs |
 | Signature | `SHA256SUMS.sigstore.json`, a keyless Sigstore bundle. Identity `https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v<version>`, issuer `https://token.actions.githubusercontent.com` |
 | Reproducible | Built twice in felixd's release workflow, the second time on a clean runner, and compared |
-| Linking | Dynamically linked against glibc. The 0.1.0 binaries need glibc 2.38 or newer (they reference `GLIBC_2.38` symbols; felixd builds on an Ubuntu 24.04 runner), which Debian 13 (glibc 2.41, [0006](decisions/0006-debian-base.md)) provides. Felix 0.8.0-preview.1's server has the same floor (`GLIBC_2.38`). |
+| Linking | Dynamically linked against glibc. The 0.2.0-preview.1 binaries need glibc 2.38 or newer (they reference `GLIBC_2.38` symbols; felixd builds on an Ubuntu 24.04 runner), which Debian 13 (glibc 2.41, [0006](decisions/0006-debian-base.md)) provides. Felix 0.8.0-preview.4's server has the same floor (`GLIBC_2.38`). |
 
 ## Running it
 
@@ -81,13 +82,14 @@ machine's leases are not deleted and other machines wait for them to expire.
 | `felixd check --complete` | The M2 pass condition: replays each workload and reports gaps, duplicates and divergence |
 | `felixd init` | Run once when a cluster first forms, to set up intake, admission and grants |
 
-## Not in 0.1.0
+## Not in the pinned release
 
 These are on felixd's plan but not in the pinned release, so NineLives does
 not use them yet:
 
 - One failure domain per machine, and drain that hands work back when the
   machine returns ([felixd#82](https://github.com/GetFelix/felixd/issues/82)).
-  In 0.1.0 each workload renews its own lease.
+  0.2.0-preview.1 adds `felixd drain --return` and spreads a placement
+  group's members over machines; the issue stays open.
 - Native programs ([felixd#75](https://github.com/GetFelix/felixd/issues/75)).
   Workloads are WebAssembly.

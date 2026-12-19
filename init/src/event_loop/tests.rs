@@ -20,6 +20,7 @@ enum Call {
     Service(usize, service::Action),
     ReadRole,
     ReadFingerprint(&'static str),
+    ReadBlock(&'static str, &'static str),
     SyncRecords,
 }
 
@@ -40,6 +41,8 @@ struct FakeOs {
     iterations: Vec<Duration>,
     /// Why `read_fingerprint` cannot hand the read over, if it cannot.
     fingerprint_unreadable: Option<&'static str>,
+    /// Why `read_block` cannot hand the read over, if it cannot.
+    block_unreadable: Option<&'static str>,
 }
 
 impl FakeOs {
@@ -58,6 +61,7 @@ impl FakeOs {
             record_cost: Duration::ZERO,
             iterations: Vec::new(),
             fingerprint_unreadable: None,
+            block_unreadable: None,
         }
     }
 }
@@ -112,6 +116,11 @@ impl Os for FakeOs {
     fn read_fingerprint(&mut self, service: &'static str) -> Result<(), &'static str> {
         self.calls.push(Call::ReadFingerprint(service));
         self.fingerprint_unreadable.map_or(Ok(()), Err)
+    }
+
+    fn read_block(&mut self, service: &'static str, dir: &'static str) -> Result<(), &'static str> {
+        self.calls.push(Call::ReadBlock(service, dir));
+        self.block_unreadable.map_or(Ok(()), Err)
     }
 
     fn sync_records(&mut self) -> Result<(), i32> {
@@ -313,5 +322,36 @@ fn a_fingerprint_that_cannot_be_read_is_recorded() {
             && r.step == Some("approval")
             && r.result == Some("no thread to read the fingerprint")
             && r.fingerprint.is_none()
+    ));
+}
+
+/// The same for the provisioning block: a read that cannot be handed over
+/// is recorded in its place, and shows no line.
+#[test]
+fn a_block_that_cannot_be_read_is_recorded() {
+    let mut os = FakeOs::new(Vec::new());
+    let mut machine = boot(&mut os);
+    os.block_unreadable = Some("no thread to read the block");
+    let now = os.now();
+    execute_all(
+        &mut os,
+        &mut machine,
+        now,
+        vec![Action::ReadBlock {
+            service: "issuer-provision",
+            dir: "issuer",
+        }],
+    );
+    let read = os
+        .calls
+        .iter()
+        .position(|c| *c == Call::ReadBlock("issuer-provision", "issuer"))
+        .unwrap();
+    assert!(matches!(
+        &os.calls[read + 1],
+        Call::Record(r) if r.service == Some("issuer-provision")
+            && r.step == Some("provisioning")
+            && r.result == Some("no thread to read the block")
+            && r.block.is_none()
     ));
 }

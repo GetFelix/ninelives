@@ -16,9 +16,10 @@ use rustix::mount::{MountFlags, mount};
 use rustix::process::{Gid, Uid};
 use rustix::time::{ClockId, clock_gettime};
 
+use super::beneath::{self, Read};
 use super::{Block, DataOps, Dir, Partition, Stage, UEVENT_MAX, inodes, parse_uevent};
 use crate::approval::{self, Fingerprint};
-use crate::config::{Config, Machine, Role};
+use crate::config::{self, Config, Machine, Role};
 use crate::select::{self, ENV_FILE_MAX, JoinEnv, ROLE_FILE_MAX, RoleFile};
 use crate::sys;
 
@@ -233,11 +234,11 @@ fn open_dir(data: &OwnedFd, dir: &Dir) -> Result<OwnedFd, Errno> {
 /// boot; anything else that goes wrong is a role that cannot be trusted,
 /// with the reason.
 pub(crate) fn read_role(data: &OwnedFd) -> RoleFile {
-    match read_join(data, "join/role", ROLE_FILE_MAX) {
+    match beneath::read(data, config::ROLE_FILE, ROLE_FILE_MAX) {
         Ok(None) => RoleFile::Absent,
         Ok(Some(bytes)) => RoleFile::Read(select::parse_role(&bytes)),
-        Err(JoinRead::NotRegular) => RoleFile::Read(Err("role file not a regular file")),
-        Err(JoinRead::Unreadable) => RoleFile::Read(Err("role file unreadable")),
+        Err(Read::NotRegular) => RoleFile::Read(Err("role file not a regular file")),
+        Err(Read::Unreadable) => RoleFile::Read(Err("role file unreadable")),
     }
 }
 
@@ -248,10 +249,10 @@ pub(crate) fn read_env(
     config: &Config,
     role: Option<Role>,
 ) -> Result<JoinEnv, &'static str> {
-    match read_join(data, "join/env", ENV_FILE_MAX) {
+    match beneath::read(data, "join/env", ENV_FILE_MAX) {
         Ok(bytes) => select::parse_env(config, role, bytes.as_deref()),
-        Err(JoinRead::NotRegular) => Err("join env not a regular file"),
-        Err(JoinRead::Unreadable) => Err("join env unreadable"),
+        Err(Read::NotRegular) => Err("join env not a regular file"),
+        Err(Read::Unreadable) => Err("join env unreadable"),
     }
 }
 
@@ -259,55 +260,12 @@ pub(crate) fn read_env(
 /// an operator: `None` if there is none, and never shown unless it is in
 /// the exact form the join writes.
 pub(crate) fn read_fingerprint(data: &OwnedFd) -> Result<Option<Fingerprint>, &'static str> {
-    match read_join(data, approval::FILE, approval::FILE_MAX) {
+    match beneath::read(data, approval::FILE, approval::FILE_MAX) {
         Ok(None) => Ok(None),
         Ok(Some(bytes)) => approval::parse(&bytes).map(Some),
-        Err(JoinRead::NotRegular) => Err("fingerprint not a regular file"),
-        Err(JoinRead::Unreadable) => Err("fingerprint unreadable"),
+        Err(Read::NotRegular) => Err("fingerprint not a regular file"),
+        Err(Read::Unreadable) => Err("fingerprint unreadable"),
     }
-}
-
-/// Why a file the join wrote could not be read.
-enum JoinRead {
-    NotRegular,
-    Unreadable,
-}
-
-/// A file the join wrote, `None` if there is none. Opened beneath `$DATA`
-/// without following a link or leaving the mount, non-blocking so a FIFO
-/// there cannot hang the caller, and read only from a regular file, up to
-/// one byte past `max` so a larger file is seen as one.
-fn read_join(data: &OwnedFd, path: &str, max: usize) -> Result<Option<Vec<u8>>, JoinRead> {
-    let fd = match openat2(
-        data,
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
-    ) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(None),
-        Err(_) => return Err(JoinRead::Unreadable),
-    };
-    match rustix::fs::fstat(&fd) {
-        Ok(s) if FileType::from_raw_mode(s.st_mode) == FileType::RegularFile => {}
-        Ok(_) => return Err(JoinRead::NotRegular),
-        Err(_) => return Err(JoinRead::Unreadable),
-    }
-    let mut bytes = vec![0u8; max.saturating_add(1)];
-    let mut filled = 0usize;
-    while let Some(rest) = bytes.get_mut(filled..)
-        && !rest.is_empty()
-    {
-        match read(&fd, rest) {
-            Ok(0) => break,
-            Ok(n) => filled = filled.saturating_add(n),
-            Err(Errno::INTR) => {}
-            Err(_) => return Err(JoinRead::Unreadable),
-        }
-    }
-    bytes.truncate(filled);
-    Ok(Some(bytes))
 }
 
 /// Opens a directory beneath `at`, refusing links, `..` and mount crossings.

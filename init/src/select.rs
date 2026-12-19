@@ -204,6 +204,7 @@ fn spec(s: &'static Service) -> Spec {
         join_env: !s.join_env.is_empty(),
         reboot_on_loss: s.reboot_on_loss,
         first_boot: s.first_boot,
+        provisions: s.config_partition.as_ref().and(s.state_dir.as_deref()),
     }
 }
 

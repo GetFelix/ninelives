@@ -24,6 +24,7 @@ fn long(phase: u8, stop_timeout_s: u32) -> Spec {
         join_env: false,
         reboot_on_loss: false,
         first_boot: false,
+        provisions: None,
     }
 }
 
@@ -38,6 +39,7 @@ fn once(phase: u8) -> Spec {
         join_env: false,
         reboot_on_loss: false,
         first_boot: false,
+        provisions: None,
     }
 }
 

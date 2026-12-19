@@ -92,7 +92,7 @@ pub(crate) fn run() -> Booted {
         launchers: Vec::new(),
     };
     let planned = boot_plan::run(&mut ops);
-    // The join's launcher took the config partition; should none have
+    // The holder's launcher took the config partition; should none have
     // been forked, PID 1 still holds no copy past step 9 (I11).
     ops.config = None;
 
@@ -233,8 +233,8 @@ struct Linux {
     watchdog: Option<Watchdog>,
     kernel_log: Option<OwnedFd>,
     data: Option<OwnedFd>,
-    /// The config partition, on a first boot, until the join's launcher
-    /// has its copy. Never read here.
+    /// The config partition, when boot opened it, until its holder's
+    /// launcher has its copy. Never read here.
     config: Option<OwnedFd>,
     launchers: Vec<Option<Launcher>>,
 }
@@ -254,10 +254,10 @@ impl BootOps for Linux {
         mounted
     }
 
-    fn role_absent(&mut self) -> bool {
+    fn absent(&mut self, file: &str) -> bool {
         self.data
             .as_ref()
-            .is_some_and(|data| data::linux::read_role(data) == RoleFile::Absent)
+            .is_some_and(|data| data::beneath::absent(data, file))
     }
 
     fn open_config_partition(&mut self) -> Result<(), Failure> {
@@ -419,9 +419,10 @@ impl BootOps for Linux {
         }
         // One entry per service, so the loop finds each by the config's
         // order.
-        // The join's launcher alone gets the config partition; PID 1's
-        // copy is closed once it is forked, whatever came of it.
-        let config = if service.first_boot {
+        // The holder's launcher alone gets the config partition, the join's
+        // or the `config_partition` service's; PID 1's copy is closed once
+        // it is forked, whatever came of it.
+        let config = if service.holds_config_partition() {
             self.config.take()
         } else {
             None

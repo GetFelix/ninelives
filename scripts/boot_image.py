@@ -863,7 +863,9 @@ def issuer_errors(log: str) -> list[str]:
             errors.append(f"{PROVISION} exited with {r.get('code', r.get('signal'))}, not {TEMPORARY}: {r}")
     if exits and not any(r["state"] == "backoff" for r in provision):
         errors.append(f"{PROVISION} was never waiting to start again after an exit")
-    if served := service_records(recs, SERVE):
+    # The stop records every service it stops, one that never started as
+    # `stopped`; any other state means it ran.
+    if served := [r for r in service_records(recs, SERVE) if r["state"] != "stopped"]:
         errors.append(f"{SERVE} started before provisioning exited 0: {served[0]}")
     errors += [f"the provisioning block was refused: {r}" for r in recs
                if r.get("step") == "provisioning" and "result" in r]

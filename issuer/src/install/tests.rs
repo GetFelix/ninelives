@@ -254,3 +254,12 @@ fn the_config_reads_back_and_refuses_what_it_did_not_write() {
     ));
     assert!(matches!(Config::decode(b"junk"), Err(InstallError::Config)));
 }
+
+#[test]
+fn only_the_block_is_for_the_inits_group_to_read() {
+    // Group read and nothing else for the console's copy; the keys, the
+    // request and the registry stay the issuer's alone.
+    assert_eq!(BLOCK_MODE, 0o640);
+    assert_eq!(FILE_MODE & 0o077, 0);
+    assert_eq!(DIR_MODE & 0o077, 0);
+}

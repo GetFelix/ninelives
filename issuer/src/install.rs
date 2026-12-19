@@ -65,6 +65,11 @@ const KEY_LABEL: &str = "PRIVATE KEY";
 const CERT_LABEL: &str = "CERTIFICATE";
 const DIR_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
+/// [`BLOCK`]'s mode: the init reads it after its privilege drop, through
+/// group init, which owns the setgid `issuer/` directory (init.md, "The
+/// provisioning block on the console"), as it reads the join's
+/// fingerprint. Everything else here stays the issuer's alone.
+const BLOCK_MODE: u32 = 0o640;
 /// The longest file this module reads.
 const MAX_FILE: usize = 64 * 1024;
 
@@ -358,7 +363,7 @@ pub fn step<D: Disk>(
 /// Writes the block to [`BLOCK`] for the console and returns it.
 fn waiting(data: &impl Data, made: &Made, request: &Request) -> Result<Step, InstallError> {
     let block = made.block(&request.code)?;
-    data.write(BLOCK, block.text().as_bytes(), FILE_MODE)?;
+    data.write(BLOCK, block.text().as_bytes(), BLOCK_MODE)?;
     Ok(Step::Waiting(Box::new(block)))
 }
 

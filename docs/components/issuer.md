@@ -71,7 +71,7 @@ cannot start an issuer on a core machine.
 | Path | Mode | Holds |
 |---|---|---|
 | `$DATA/credentials/issuer/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys) |
-| `$DATA/issuer/` | 0700, `nl-issuer` | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
+| `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
 Decided: the issuer port is **TCP 7443**, on S7's list for the `issuer` role

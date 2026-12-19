@@ -480,11 +480,12 @@ and reads only the kernel, the read-only root and directory entries on
    (root, 0755), `$DATA/init` (init, 0700), `$DATA/init/output` (init,
    0700, a project of its own), `$DATA/join` (`nl-join`, group
    init, 2750), `$DATA/credentials` (root, 0755), `$DATA/trust` (`nl-join`,
-   0755), and per service `$DATA/<state_dir>` (service, 0700) and
+   0755), and per service `$DATA/<state_dir>` (service, 0700; the
+   `config_partition` service's is group init, 2750, as `join` is) and
    `$DATA/credentials/<service>` (`nl-join`, group service, 2770). The
    setgid bit gives every file created there the directory's group, so
-   PID 1 can read `join/env` and `join/role` and each service its own
-   credentials; without it the join's files would get group `nl-join` and
+   PID 1 can read `join/env` and `join/role`, an issuer's provisioning
+   block, and each service its own credentials; without it the join's files would get group `nl-join` and
    only the join could read them. The group write bit is for the renewal
    helper, which runs at the service's uid; Landlock keeps the service
    itself from writing there. A config with no join still gets these
@@ -1853,7 +1854,12 @@ shows the join's fingerprint:
 - After each run of the `config_partition` service that exits 75, while
   the machine is up, the worker thread reads `$DATA/<state_dir>/block` as
   it reads `join/role`: beneath the `$DATA` fd, no links, non-blocking, a
-  regular file, at most 1 KiB.
+  regular file, at most 1 KiB. PID 1 has dropped to `init` by then, so
+  that service's `state_dir` is made as `join` is, the service's with
+  group init and setgid, 2750, and `nl-issuer` writes `block` 0640; its
+  keys, request and registry are 0600, the issuer's alone. Decided after
+  the issuer image's first boot, where a 0700 directory left PID 1 unable
+  to look in and every read was `block unreadable`.
 - The file is shown only in the exact form `nl-issuer` writes: the line
   `nl-issuer provisioning block v1`; one or more lines of base64url
   (`A`-`Z`, `a`-`z`, `0`-`9`, `-`, `_`, no `=`), each of 64 characters but

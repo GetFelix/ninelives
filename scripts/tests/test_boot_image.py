@@ -1625,8 +1625,12 @@ ISSUER_BEFORE = [
     svc("nl-issuer", "starting", 4050), svc("nl-issuer", "running", 4060),
     svc("nl-issuer", "exited", 4100, code=75), svc("nl-issuer", "backoff", 4100, delay_ms=2000),
 ]
-ISSUER_LOG = "\n".join([HEALTHY, BUTTON_FOUND, ISSUER_OPENED, DROP, READY, *ISSUER_BEFORE, PRESSED, SYNCED,
-                        POWERED_OFF, "[   12.0] reboot: Power down"])
+# At the stop the init records each service it stops, serving, which never
+# started, as `stopped`.
+ISSUER_STOPPED = [svc("nl-issuer", "stopped", 9000, machine="stopping"),
+                  svc("nl-issuer-serve", "stopped", 9000, machine="stopping")]
+ISSUER_LOG = "\n".join([HEALTHY, BUTTON_FOUND, ISSUER_OPENED, DROP, READY, *ISSUER_BEFORE, PRESSED, *ISSUER_STOPPED,
+                        SYNCED, POWERED_OFF, "[   12.0] reboot: Power down"])
 
 
 class IssuerVerdicts(unittest.TestCase):

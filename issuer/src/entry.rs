@@ -3,9 +3,9 @@
 //! tag 2 on.
 //!
 //! This slice has the entries the join, renewal, revocation, Fetch, the
-//! operator list and the assertion keys need: types 1 to 13 and 16.
-//! Intermediate and BreakGlass (14 and 15) come with the Admin commands
-//! that write them, and until then a log holding one does not read.
+//! operator list, the assertion keys and break-glass need: types 1 to 13,
+//! 15 and 16. Intermediate (14) comes with the Admin command that writes
+//! it, and until then a log holding one does not read.
 //!
 //! [`Entry::encode`] checks what it writes by reading it back, so an entry
 //! this module writes always reads, and one it reads always writes the same
@@ -16,7 +16,7 @@ use std::fmt;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::records::{self, Record, RecordError};
 use ninelives_join::state::Role;
-use ninelives_join::wire::admin::MAX_OPERATOR_LIST;
+use ninelives_join::wire::admin::{MAX_BREAK_GLASS, MAX_OPERATOR_LIST};
 use ninelives_join::wire::{self, Kind};
 
 /// A token id, a serial or an incarnation: 16 bytes.
@@ -350,6 +350,16 @@ pub enum Entry {
         /// When.
         time: u64,
     },
+    /// Type 15: an operator opened a break-glass window.
+    BreakGlass {
+        /// The root-signed authorization ([`crate::break_glass`]), as
+        /// sent: 1 to [`MAX_BREAK_GLASS`] bytes.
+        authorization: Vec<u8>,
+        /// Who sent it.
+        operator: String,
+        /// When.
+        time: u64,
+    },
     /// Type 16.
     Alert {
         /// Which alert.
@@ -420,6 +430,7 @@ impl Entry {
             Entry::RaftToken { .. } => 11,
             Entry::Operators { .. } => 12,
             Entry::KeyActive { .. } => 13,
+            Entry::BreakGlass { .. } => 15,
             Entry::Alert { .. } => 16,
         }
     }
@@ -441,6 +452,7 @@ impl Entry {
             | Entry::RaftToken { time, .. }
             | Entry::Operators { time, .. }
             | Entry::KeyActive { time, .. }
+            | Entry::BreakGlass { time, .. }
             | Entry::Alert { time, .. } => *time,
         }
     }
@@ -594,6 +606,15 @@ impl Entry {
                 time,
             } => {
                 records::push(&mut out, 2, key)?;
+                records::push(&mut out, 3, operator.as_bytes())?;
+                records::push(&mut out, 4, &time.to_be_bytes())?;
+            }
+            Entry::BreakGlass {
+                authorization,
+                operator,
+                time,
+            } => {
+                records::push(&mut out, 2, authorization)?;
                 records::push(&mut out, 3, operator.as_bytes())?;
                 records::push(&mut out, 4, &time.to_be_bytes())?;
             }
@@ -818,6 +839,18 @@ impl Entry {
                 f.last(4)?;
                 Entry::KeyActive {
                     key: exact(2, f.one(2)?)?,
+                    operator: operator(3, f.one(3)?)?,
+                    time: time(4, f.one(4)?)?,
+                }
+            }
+            15 => {
+                f.last(4)?;
+                let authorization = f.one(2)?;
+                if !(1..=MAX_BREAK_GLASS).contains(&authorization.len()) {
+                    return Err(EntryError::Field(2));
+                }
+                Entry::BreakGlass {
+                    authorization: authorization.to_vec(),
                     operator: operator(3, f.one(3)?)?,
                     time: time(4, f.one(4)?)?,
                 }

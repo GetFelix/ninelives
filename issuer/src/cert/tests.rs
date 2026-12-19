@@ -223,6 +223,9 @@ pub(crate) struct World {
     pub(crate) raft: TestCa,
     pub(crate) start: Start,
     pub(crate) cas: Cas,
+    /// The issuer root, which signs operator lists and break-glass
+    /// authorizations.
+    pub(crate) issuer_root: crate::operators::tests::Root,
 }
 
 impl World {
@@ -233,12 +236,13 @@ impl World {
     pub(crate) fn with(cluster: TestCa) -> Self {
         let internal = TestCa::new("internal");
         let raft = TestCa::new("raft");
+        let issuer_root = crate::operators::tests::Root::new();
         let start = Start {
             issuer: "issuer.lab.example".into(),
             broker: "broker.lab.example".into(),
             control_plane: "cp.lab.example".into(),
             roots: Roots {
-                issuer: [1; 32],
+                issuer: issuer_root.hash(),
                 cluster: cluster.root_key.fingerprint(),
                 internal: internal.root_key.fingerprint(),
                 raft: raft.root_key.fingerprint(),
@@ -256,6 +260,7 @@ impl World {
             raft,
             start,
             cas,
+            issuer_root,
         }
     }
 }

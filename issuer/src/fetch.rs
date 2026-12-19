@@ -101,7 +101,14 @@ fn attempt<D: Disk>(
 ) -> Result<Message, Refuse> {
     let Fetch::RaftToken = what;
     let presented = cert::presented(client).ok_or(Refuse::Why(Why::Certificate))?;
-    let who = renew::check_client(registry, cas, client, &presented, now)?;
+    let who = renew::check_client(
+        registry,
+        cas,
+        client,
+        &presented,
+        now,
+        renew::Expiry::Refuse,
+    )?;
     if who.superseded_by.is_some() {
         renew::alert(
             registry,

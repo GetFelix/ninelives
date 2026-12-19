@@ -54,6 +54,37 @@ impl Root {
         sign(contents, &self.key, &self.rng)
     }
 
+    /// A break-glass authorization for the start's issuer, signed.
+    pub(crate) fn break_glass(
+        &self,
+        contents: &crate::break_glass::Unsigned,
+    ) -> Result<Vec<u8>, crate::break_glass::AuthorizationError> {
+        crate::break_glass::sign(contents, &self.key, &self.rng)
+    }
+
+    /// Records signed under `domain` as this root, in any order and shape.
+    pub(crate) fn sign_records(
+        &self,
+        domain: &[u8],
+        recs: &[(u16, Vec<u8>)],
+        last: u16,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (tag, content) in recs {
+            records::push(&mut out, *tag, content).unwrap();
+        }
+        let sig = self
+            .key
+            .sign(&self.rng, &[domain, out.as_slice()].concat())
+            .unwrap();
+        records::push(&mut out, last, sig.as_ref()).unwrap();
+        out
+    }
+
+    pub(crate) fn public_spki(&self) -> Vec<u8> {
+        self.spki()
+    }
+
     /// Records in any order and shape, signed as a list would be: for the
     /// rules `sign` will not break.
     fn sign_raw(&self, recs: &[(u16, Vec<u8>)]) -> Vec<u8> {

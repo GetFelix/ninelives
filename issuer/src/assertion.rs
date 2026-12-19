@@ -308,7 +308,14 @@ impl Assertions {
         now: u64,
     ) -> Result<Message, Refuse> {
         let presented = cert::presented(client).ok_or(Why::Certificate)?;
-        let who = renew::check_client(registry, cas, client, &presented, now)?;
+        let who = renew::check_client(
+            registry,
+            cas,
+            client,
+            &presented,
+            now,
+            renew::Expiry::Refuse,
+        )?;
         if who.superseded_by.is_some() {
             renew::alert(
                 registry,

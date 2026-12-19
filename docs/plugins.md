@@ -1,10 +1,13 @@
-# Plugins: VMs, storage and networks as parts a deployment chooses
+# Plugins: everything beyond running workloads, chosen per deployment
 
 Decision: [0015](decisions/0015-plugins.md) (proposed). This document is the
 design behind it: what a plugin holds, how a deployment picks its plugins,
-how a plugin is trusted, installed and upgraded, how a third party adds a
-new kind, and how `fx` and mission control show what is installed. VMs on
-QEMU/KVM and local, ZFS and Ceph storage are the worked examples.
+how a plugin is trusted, installed and upgraded, how anyone adds a kind the
+core has never heard of, and how `fx` and mission control show what is
+installed. The model is generic: a plugin can bring any resource kind,
+effect kind, shared interface and screen. VMs on QEMU/KVM, local and Ceph
+storage, a DNS plugin and model serving are worked examples, not a list of
+what plugins may be.
 
 Nothing here is built. It rests on what is:
 [0013](decisions/0013-actuation-contract.md) (effects and drivers, a fence
@@ -16,7 +19,9 @@ and the image's reviewed lists ([image](components/image.md)).
 ## Contents
 
 - [What a plugin is](#what-a-plugin-is)
+- [What stays in the core](#what-stays-in-the-core)
 - [Kinds and interfaces](#kinds-and-interfaces)
+- [The sandboxed part](#the-sandboxed-part)
 - [The host part](#the-host-part)
 - [Deployment profiles](#deployment-profiles)
 - [Plugins on the log](#plugins-on-the-log)
@@ -26,6 +31,8 @@ and the image's reviewed lists ([image](components/image.md)).
 - [fx and mission control](#fx-and-mission-control)
 - [Worked example: VMs](#worked-example-vms)
 - [Worked example: storage](#worked-example-storage)
+- [Worked example: DNS](#worked-example-dns)
+- [Worked example: model serving](#worked-example-model-serving)
 - [What changes in the milestone's issues](#what-changes-in-the-milestones-issues)
 - [Open questions](#open-questions)
 
@@ -33,8 +40,9 @@ and the image's reviewed lists ([image](components/image.md)).
 
 A plugin is everything one capability needs, in one signed bundle with one
 version. The cluster's core (Felix, felixd, the init, the join, the issuer,
-admission, the scheduler) knows nothing about VMs or disks; it knows
-plugins.
+admission, the scheduler, `fx` and mission control) knows nothing about
+VMs, disks, DNS or models; it knows plugins, kinds and interfaces, and runs
+whatever they define.
 
 ```mermaid
 flowchart LR
@@ -42,28 +50,51 @@ flowchart LR
         m[manifest]
         k[kinds: WIT]
         h[host part]
+        s[sandboxed part: Wasm drivers]
         c[control part: Wasm + schemas]
         d[declarations: fx + mission control]
     end
     h -->|image build| img[profile image]
     c -->|sys.plugins, admission| log[(the log)]
+    s -->|sys.plugins, admission| log
     d -->|sys.plugins| log
     log --> mc[fx, mission control]
     img --> facts[node facts: plugins, kinds]
     facts --> mc
 ```
 
-There are two tiers, by whether the plugin brings code that runs on a
-machine outside felixd:
+A plugin has up to three parts, and which it has decides how it gets into a
+cluster:
 
-| Tier | Has | Installed | Examples |
-|---|---|---|---|
-| Control-only | Kinds it only uses, control part, declarations | At run time, through admission | A placement policy, quotas, an external IPAM or CMDB reached with `felixd:http/fetch` once felixd performs it, a VM importer |
-| Host | All of the above, plus a host part with its own kinds | In an image, chosen by a profile; its control part then through admission | VMs, local volumes, bridges, Ceph client, GPU passthrough |
+| Part | What runs | Installed | Needs from the machine | Examples |
+|---|---|---|---|---|
+| Control | Deterministic Wasm controllers in felixd, schemas, admission fragment | At run time, through admission | Nothing beyond felixd | Placement and quota policies, a VM importer, a controller that turns labels into DNS records |
+| Sandboxed | Wasm executors and drivers in `nl-sandbox` | At run time, through admission | A profile that carries `nl-sandbox` | DNS provider APIs, ACME certificates, a cloud's API, a CMDB or IPAM, a webhook |
+| Host | Native services, packages, kernel options | In an image, chosen by a profile | The plugin in the image and in the join token | VMs, local volumes, bridges, Ceph client, GPU model serving |
 
-A control-only plugin can never add a kind nobody performs: its manifest may
-only use kinds that a host plugin or felixd provides, and admission refuses
-it otherwise.
+Any combination is allowed: control only, control and sandboxed, control
+and host, or all three. A plugin can never add a kind nobody performs:
+admission refuses to enable a plugin whose controllers bind a kind that no
+enabled plugin, no profile in the cluster and felixd itself provides.
+
+## What stays in the core
+
+The core runs anything that fits the plugin contract and owns only the
+contract itself. These are fixed, and change only through a decision record:
+
+- **The two shapes of actuation** from 0013, effect and driver, with the
+  five fields, the target classes and the fence. A plugin's kinds are
+  instances of them.
+- **Machines and their roles** (core, storage, worker, issuer). A plugin
+  places work with labels and facts, not new roles.
+- **Identity, admission and the log**: who may ask, how a request is
+  decided and recorded, and how anything is replayed and explained.
+- **The image's rules**: S1 to S26, the reviewed lists, no loadable
+  modules, one image per version.
+- **The widget set** clients render declarations with.
+
+Everything else, including every resource type, interface, page, grant
+name and profile, comes from plugins, first-party or not.
 
 ### The manifest
 
@@ -84,6 +115,12 @@ mission-control-widgets = ">=1"
 
 [grants]                      # added to the cluster's grant names
 vm = ["create", "start", "stop", "reconfigure", "delete", "migrate", "console"]
+
+[reads]                       # observed data outside its own namespace
+interfaces = ["ninelives:volume/provider@1", "ninelives:net/port@1"]
+
+[sandbox]                     # none: this plugin has no sandboxed part
+outbound = []
 
 [host]                        # the most the host part may hold
 roles = ["worker", "storage"]
@@ -115,8 +152,13 @@ Every kind is a WIT package named `publisher:area/interface@version`.
 0013 requires, its shape (effect or driver) and its target class (fenced,
 keyed or read-only).
 
-An **interface** is a set of kinds other plugins may depend on. Three are
-defined with the first plugins:
+An **interface** is a WIT package other plugins may implement or use. Any
+plugin may publish one, and an interface may also ship alone, as a bundle
+with no parts, so two publishers can agree on it without either owning the
+other's plugin. A plugin's needs are **required** (it cannot be enabled
+without a provider) or **optional** (its features that use the interface
+appear when a provider is enabled). The first plugins publish these three,
+which are examples like any other:
 
 | Interface | Kinds | Properties a provider states |
 |---|---|---|
@@ -128,9 +170,46 @@ A plugin that needs an interface names a version range and, where it
 matters, a property: the HA controller in `vm-qemu` needs `shared = true` to
 restart a VM elsewhere with its disk, and falls back to "restart from the
 last backup" (#336) when the provider is local. Admission checks needs
-against enabled providers when a plugin is enabled, and mission control
-uses the same properties to grey out nothing: it simply leaves out the
-actions a provider cannot do, and says why on the resource's page.
+against enabled providers when a plugin is enabled. Mission control uses
+the same properties: it leaves out the actions a provider cannot do, rather
+than greying them out, and says why on the resource's page.
+
+An interface can hold anything WIT can describe: driver kinds, effect kinds,
+request types, or only the shape of an observed entry, as the DNS example's
+`acme:dns/names@1` does. The core checks only that providers and consumers
+agree on the package and version.
+
+## The sandboxed part
+
+Most capabilities people add drive an API and need nothing on the machine:
+a DNS provider, a certificate authority, a cloud, a CMDB, a ticketing
+system. Rebuilding an image for each would make plugins something only an
+image builder can add. A sandboxed part runs them at run time instead.
+
+`nl-sandbox` is a first-party host service, carried by profiles that want
+it and joined only by machines whose token names the plugins it may run.
+It runs each plugin's Wasm executors and drivers as components with no
+files, no devices, no clock beyond what the runtime passes in, and one
+capability: outbound HTTPS and DNS to the addresses the plugin's manifest
+lists, and only those. It implements the same driver runtime and executor
+contract as a host part, so a sandboxed driver is fenced and keyed exactly
+like a native one; the target classes follow what the external API can do
+(an absolute upsert by key is keyed, a provider with conditional writes on a
+version can be fenced).
+
+The allowlist changes at run time as plugins are enabled, which the packet
+filter cannot follow, since it is loaded before the privilege drop. So
+`nl-sandbox` reaches the network only through `nl-egress`, a proxy on the
+same machine that holds the enabled plugins' address lists and refuses
+everything else. Its S18 row is "TCP 443 and DNS to any address, through
+`nl-egress`", wider than any other service's, and the threat model records
+it. A deployment that will not accept that leaves `nl-sandbox` out of its
+profiles, and its plugins' drivers must be host parts.
+
+Credentials for an external API are named in the request and resolved by
+`nl-sandbox` from the cluster's secret source, never put on the log (0013).
+felixd does not resolve credentials yet, so neither can the sandbox; that
+work comes first (see open questions).
 
 ## The host part
 
@@ -213,9 +292,10 @@ The build verifies each bundle's signature (fails closed, S4), checks its
 fragments, and names the image `ninelives-<version>-<profile>-<variant>-<arch>`.
 `os-release` carries `NINELIVES_PROFILE`, and the machine reports it.
 
-Shipped profiles: `base` (no plugins) and `compute`. Others, such as
-`storage` (Ceph client only) or `edge` (containers, no VMs), come with
-their plugins.
+GetFelix ships `base` (no plugins) and the profiles its own plugins need:
+`compute` above, and later `inference` (model serving on GPU machines) and
+`storage` (Ceph client). An operator writes their own profile the same way,
+for any mix of plugins, and reviews its fragments as part of that profile.
 
 ### At join
 
@@ -262,13 +342,17 @@ On install or an upgrade that widens anything:
 2. The requester holds `plugin.install`.
 3. The plugin's needs are met by enabled providers, and its `felixd` and
    widget versions are met by the cluster.
-4. The capability change: new kinds, new grant names, a wider `[host]`
-   ceiling. The decision records the change, and mission control shows it
+4. The capability change: new kinds, new grant names, new `[reads]`
+   outside its namespace, new `[sandbox]` outbound addresses, a wider
+   `[host]` ceiling. The decision records the change, and mission control shows it
    before sending, as Run shows a plan.
 
 On enable, admission starts the controllers as workloads in the plugin's
-namespace, through its own projector, with the grants the manifest lists
-and nothing in `sys` or other plugins' namespaces. Its policy for request
+namespace, through its own projector, with the grants the manifest lists:
+its own streams and caches, read access to the observed data that
+`[reads]` names (providers of an interface, or entries with a label), and
+nothing else in `sys` or other plugins'
+namespaces. Its policy for request
 types, kinds and grants becomes the base policy plus every enabled plugin's
 fragment. Because admission folds `sys.plugins`, a `replay --what-if` of
 admission shows how a plugin change would have changed past decisions.
@@ -315,8 +399,9 @@ one history.
 
 ## Adding a new kind
 
-A third party who wants GPU passthrough, an external Ceph, or an IPAM
-integration does this, without a change to NineLives:
+A third party who wants anything the core does not have, GPU passthrough,
+an external Ceph, a DNS provider, an IPAM, a message queue, does this,
+without a change to NineLives:
 
 1. Picks a namespace (`acme:`) and writes the WIT for its kinds, or
    implements an existing interface such as `volume/provider@1`.
@@ -326,13 +411,15 @@ integration does this, without a change to NineLives:
    idempotent retry, `unknown` resolved by reading back, deadline refused,
    typed bodies only. A plugin that fails it is refused by the image build.
 4. Signs the bundle with its own sigstore identity.
-5. For a control-only plugin: the operator trusts the publisher once and
-   installs it. For a host plugin: the operator builds an image with a
+5. For a plugin with only control and sandboxed parts: the operator trusts
+   the publisher once and installs it. For a host plugin: the operator builds an image with a
    profile that lists it, reviews its fragments as the profile's review,
    and the image says in its name that it is not a GetFelix profile.
 
-What a third party cannot do: add a widget to mission control, add host
-code to a running machine, or depend on another plugin's internals.
+What a third party cannot do is anything in [What stays in the core](#what-stays-in-the-core):
+add a shape of actuation, a machine role or a widget, put native code on a
+running machine, or reach another plugin's data beyond the interfaces it
+declares in `[reads]`.
 
 ## fx and mission control
 
@@ -381,11 +468,22 @@ dimension = "vcpus"
 from = "facts.plg.vm.vcpus"
 ```
 
-The widget set is mission control's, versioned, and small: `fields`,
-`table`, `timeline`, `chart` (from metrics the plugin's services export),
-`history` and `why` (first-party, for every resource), `console`, and
-`form` (generated from a request schema). Each renders record text as
-text.
+Nothing in a declaration names a built-in page. A plugin declares its own
+navigation group (`nav = "Compute"`, or any name), where its resources sit
+in the tree (`tree` is `cluster`, `machine` or another kind's id, so a DNS
+record can sit under the VM it names), its list columns, its sections, its
+actions and its capacity dimensions. Two plugins that declare the same group
+share it.
+
+The widget set is mission control's, versioned, and small, because it is
+what lets any plugin have screens without running code in the client:
+`fields`, `table`, `timeline`, `chart` (from metrics the plugin's services
+export), `history` and `why` (first-party, for every resource), `console`
+(a terminal stream through a proxy the plugin declares), `log` (text lines
+from a stream the plugin names), and `form` (generated from a request
+schema). Each renders record text as text. A plugin that needs a widget
+that does not exist asks for it in mission control, once, and every plugin
+can use it after.
 
 ### Rendering rules
 
@@ -411,13 +509,14 @@ text.
   pending install or upgrade, and the resources that block a removal.
 
 `fx` follows the same rules: `fx plugin ls|install|enable|upgrade|disable|remove`,
-and a noun per enabled resource type (`fx vm create`, `fx volume ls`). A
-noun of a plugin that is not enabled is an unknown command, with a hint
-that names the plugin.
+and a noun per enabled resource type (`fx vm create`, `fx volume ls`,
+`fx dns record ls`). A noun of a plugin that is not enabled is an unknown
+command, with a hint that names the plugin.
 
-The sample cluster mission control ships with gains the three first-party
-plugins, and a second sample with none, so both the full and the empty
-shape are tested.
+The sample cluster mission control ships with gains the worked examples'
+plugins, a second sample with none, and a third with only a made-up plugin
+whose kinds no first-party code knows, so the full, the empty and the
+unknown shapes are all tested.
 
 ## Worked example: VMs
 
@@ -490,6 +589,68 @@ and blocklisting the old client, as felixd's driver design describes.
 Running Ceph's own daemons on NineLives storage machines is a separate,
 larger plugin with its own profile.
 
+## Worked example: DNS
+
+`acme:dns`, a third-party plugin with no host code, to show that a plugin
+GetFelix never wrote fits without a change to NineLives.
+
+**Kinds.** A resource kind `acme:dns/zone@1` and `acme:dns/record-set@1`,
+drivers. An interface `acme:dns/names@1` that any plugin may provide: "these
+resources of mine want these names and addresses".
+
+**Parts.** A control part with `dns-names`, a controller that folds the
+observed events of every enabled provider of `acme:dns/names@1` and writes
+desired record sets. A sandboxed part with one driver per provider API
+(PowerDNS, Route 53, Cloudflare), whose manifest lists their API hosts as
+its outbound addresses. The target class is keyed: a record set is written
+as an absolute value by name, and its key is kept in the provider's record
+comment or tag, so a repeat is harmless and `unknown` is resolved by reading
+the record back.
+
+**Composition.** `ninelives:vm-qemu` knows nothing about DNS. The DNS
+plugin ships its own provider of `acme:dns/names@1` that reads any
+resource whose observed entry carries an address and a `dns` label, so VMs,
+model endpoints and workloads all get names the same way, and neither
+plugin names the other. A plugin that wants finer control, such as
+per-NIC names, provides the interface itself.
+
+**Install.** The operator trusts the publisher once (issuer Admin command),
+then `fx plugin install acme-dns-1.2.0.bundle`. Admission shows the change:
+two resource kinds, one interface, grants `dns.zone.*` and `dns.record.*`,
+read access to observed entries labelled `dns`, outbound to three API
+hosts. On enable, mission control gains a "DNS" group with zones
+and record sets, record sets appear in the tree under the resource they
+name, and `fx dns` appears. Nothing else in the cluster changes.
+
+## Worked example: model serving
+
+`ninelives:model-serve`, to show a plugin that both offers an effect kind
+to workloads and keeps resources with a lifecycle, on machines picked by
+hardware.
+
+**Kinds.** An effect kind `ninelives:inference/run@1`, the mode B request
+from [inference as an effect](inference-as-effect.md): read-only, retried
+freely, answered once per effect id. A resource kind
+`ninelives:inference/endpoint@1`, a driver: a model, by hash, loaded on one
+or more machines with a queue limit. Loading takes minutes and holds GPU
+memory, so losing track of it leaves something allocated: a driver, by
+0013's test.
+
+**Parts.** A host part, `nl-inference`, the per-machine executor the
+inference design describes, with the GPU's in-tree driver (AMD's `amdgpu`)
+in its kernel fragment and access to the render device only. NVIDIA's
+driver is out of tree, so an NVIDIA profile is a third-party profile with
+its own kernel and decision record, like ZFS. A control part with
+`endpoint-placement`, which places endpoints by the `gpu` label and the
+machines' facts (`facts.plg.model-serve.vram`, models loaded).
+
+**What it shows.** A workload binds `ninelives:inference/run@1` like any
+other effect kind; felixd places it only where the kind is served, and its
+responses replay without a GPU. Mission control gains an "Inference" group:
+endpoints with their machines, loaded models and queue depth charts, and a
+capacity dimension for GPU memory, which joins the lose-a-machine simulator
+with no change to mission control.
+
 ## What changes in the milestone's issues
 
 | Issue | Change |
@@ -536,5 +697,10 @@ New work this design needs, in order:
   an operator certificate for their first install, not only a grant.
 - Whether the profile limits for third-party host plugins live in their
   own repository or in a fork of `images/`.
+- Where `nl-sandbox` resolves credentials from, since felixd resolves none
+  yet: a secret source on the issuer machines, or one per plugin namespace.
+- Whether `nl-sandbox` and `nl-egress` run on every worker that names a
+  sandboxed plugin, or only on machines with an `egress` label, so the
+  wider S18 row stays on a few machines.
 - How the init starts QEMU under a per-VM uid: a launcher allowed a reserved
   uid range, or a fixed pool of VM users declared in `users.toml`.

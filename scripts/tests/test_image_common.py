@@ -289,7 +289,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(config["machine"], base["machine"])
         self.assertEqual(config["mount"], base["mount"])
         names = [s["name"] for s in config["service"]]
-        self.assertEqual(names, ["probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
+        self.assertEqual(names, ["network", "smoke-controlplane", "smoke-broker", "smoke-felixd", "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret",
                                  "probe-daemon", "probe-dump", "probe-nosys", "probe-trace",

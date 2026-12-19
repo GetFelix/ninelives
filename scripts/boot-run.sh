@@ -13,6 +13,7 @@
 #   boot-run.sh shell --work DIR --image FILE.raw --out DIR
 #   boot-run.sh faults --work DIR --image FILE.raw --out DIR
 #   boot-run.sh console --work DIR --image FILE.raw --out DIR
+#   boot-run.sh cluster --work DIR --disks DIR --out DIR
 #
 # prepare needs the network. run writes serial-<case>.log and boot-<case>.txt
 # into --out and exits non-zero
@@ -31,6 +32,10 @@
 # is for the test image too: prepare, then each fault of fault_image.py, two
 # boots on one writable copy of the image (#50); NL_CUT_AFTER is its
 # --cut-after, seconds or random. Its output is faults.txt in --out.
+# cluster is the multi-machine smoke test's (scripts/smoke_cluster.py run,
+# #265): prepare, then boot the three test-image copies disk-1.raw to
+# disk-3.raw in --disks, each on its tap, until the host asks for them to
+# stop; the container needs the host's network, /dev/net/tun and NET_ADMIN.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -39,12 +44,13 @@ export PYTHONDONTWRITEBYTECODE=1
 . "$repo/scripts/arch.sh"
 cmd=${1:-}
 [[ -n $cmd ]] && shift
-work="" image="" out="" corrupt="" powerdown=""
+work="" image="" out="" disks="" corrupt="" powerdown=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --work) work=$2; shift 2 ;;
     --image) image=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
+    --disks) disks=$2; shift 2 ;;
     --corrupt)
       case ${2:-} in
         root|hash) corrupt=$2; shift 2 ;;
@@ -54,7 +60,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell|faults|console --work DIR ..." >&2; exit 2; }
+[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell|faults|console|cluster --work DIR ..." >&2; exit 2; }
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 store=$work/store
@@ -204,5 +210,14 @@ case $cmd in
       --ovmf-code "$(boot_pin firmware_code)" --ovmf-vars "$(boot_pin firmware_vars)" \
       --log "$out/serial-console.log" --console
     ;;
-  *) echo "usage: boot-run.sh prepare|run|all|services|shell|faults|console --work DIR ..." >&2; exit 2 ;;
+  cluster)
+    [[ -d $disks && -n $out ]] || { echo "cluster needs --disks and --out" >&2; exit 2; }
+    prepare
+    mkdir -p "$out"
+    trap 'chmod -R a+rX "$out"' EXIT
+    python3 -I "$repo/scripts/smoke_cluster.py" vms --work "$disks" --out "$out" \
+      --arch "$NL_ARCH" --qemu "$(boot_pin qemu)" \
+      --ovmf-code "$(boot_pin firmware_code)" --ovmf-vars "$(boot_pin firmware_vars)"
+    ;;
+  *) echo "usage: boot-run.sh prepare|run|all|services|shell|faults|console|cluster --work DIR ..." >&2; exit 2 ;;
 esac

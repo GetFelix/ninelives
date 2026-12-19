@@ -237,3 +237,51 @@ requirement = "test image: the probe-writer service (the durability check is sen
 [[group]]
 name = "probe-writer"
 gid = 1920
+
+[[user]]
+name = "network"
+uid = 1930
+gid = 1930
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the network service's stand-in, a static address per NIC for multi-machine tests (#265)"
+
+[[group]]
+name = "network"
+gid = 1930
+
+[[user]]
+name = "smoke-controlplane"
+uid = 1931
+gid = 1931
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the smoke test's Felix control plane, started only on machines a test host planted (#265)"
+
+[[group]]
+name = "smoke-controlplane"
+gid = 1931
+
+[[user]]
+name = "smoke-broker"
+uid = 1932
+gid = 1932
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the smoke test's Felix broker, started only on machines a test host planted (#265)"
+
+[[group]]
+name = "smoke-broker"
+gid = 1932
+
+[[user]]
+name = "smoke-felixd"
+uid = 1933
+gid = 1933
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the smoke test's felixd agent, started only on machines a test host planted (#265)"
+
+[[group]]
+name = "smoke-felixd"
+gid = 1933

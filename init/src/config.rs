@@ -1565,6 +1565,18 @@ fn valid_hostname(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Whether a value for `name` may come from writable state, as a
+/// `join_env` name's may: a plain name, nothing that changes how programs
+/// load, and no S10 setting, which comes from the image alone. The test
+/// image's `init probe planted` holds the names it adds to the same rules.
+#[cfg(feature = "test-image")]
+pub(crate) fn writable_env_name(name: &str) -> bool {
+    valid_env_name(name)
+        && !name.starts_with("LD_")
+        && !UNSAFE_ENV.contains(&name)
+        && !felix::ruled(name)
+}
+
 fn valid_env_name(s: &str) -> bool {
     let mut bytes = s.bytes();
     bytes

@@ -45,7 +45,7 @@ pub(crate) const METRICS_BINDS: [&str; 2] = [
 
 /// Whether `name` is one of the settings this module rules on. They come from
 /// the image, never from `join_env`, whose values are writable state.
-fn ruled(name: &str) -> bool {
+pub(super) fn ruled(name: &str) -> bool {
     NEVER_SET.contains(&name)
         || METRICS_BINDS.contains(&name)
         || name == BIND_SUBJECT

@@ -8,6 +8,100 @@
 # program allows every call; these services test the init and the mounts,
 # not a filter.
 
+# The network service's stand-in (init.md, "Programs it starts"; #265):
+# until the DHCP client exists, a multi-machine test in qemu gives each
+# machine's NIC a MAC under 52:54:00:4e:4c and this service gives the NIC
+# the address its last byte names, 10.77.0.<byte>/24, then waits like the
+# client it replaces. With no such NIC, as in every single-machine boot, it
+# changes nothing. It is the config check's `network` service, so it holds
+# CAP_NET_ADMIN in phase 1 as the DHCP applier will, and nothing more.
+[[service]]
+name = "network"
+roles = ["core", "storage", "worker"]
+phase = 1
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "probe", "net"]
+uid = 1930
+gid = 1930
+ambient = ["CAP_NET_ADMIN"]
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/sys"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+# The three-machine smoke test's Felix (#265; scripts/smoke_cluster.py):
+# a control plane, a broker and felixd on every machine, as a NineLives
+# cluster of three core machines will run them, from the binaries the image
+# already carries. Each starts through `init probe planted`, which adds what
+# differs between machines, a node id and an address, from a file the test
+# host writes into its state directory before the boot, along with the
+# development credentials, the control plane's formed Raft group and the
+# TLS files these paths name. Every other boot plants nothing, so the three
+# wait idle and change nothing; on aarch64, where Felix publishes no server
+# (felix#2797), they never get further. The names are the smoke test's own,
+# so the base config can take the real ones (#48). The control-plane API is
+# plain HTTP on the test network, and Raft peers authenticate by the
+# planted peer token alone: a development cluster, as #265 asks, not the
+# credentials the join will give (#6). Felix's HTTP clients (the Raft
+# peer client, the broker's control-plane client) will not start without
+# CA roots, even for plain HTTP, and the image carries no CA store, so
+# SSL_CERT_FILE names the smoke CA the host plants.
+[[service]]
+name = "smoke-controlplane"
+roles = ["core", "storage", "worker"]
+phase = 2
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "probe", "planted", "/var/lib/ninelives/smoke-controlplane/planted/env", "FELIX_RAFT_NODE_ID,FELIX_RAFT_BIND_ADDR,FELIX_RAFT_PEER_TOKEN", "/usr/lib/felix/felix-controlplane"]
+uid = 1931
+gid = 1931
+state_dir = "smoke-controlplane"
+quota = "16M"
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/smoke-controlplane/planted/ca.pem", FELIX_RAFT_DATA_DIR = "/var/lib/ninelives/smoke-controlplane/raft", FELIX_RAFT_PEERS = "1=10.77.0.11:9444,2=10.77.0.12:9444,3=10.77.0.13:9444", FELIX_RAFT_CLUSTER_ID = "smoke", FELIX_CONTROLPLANE_BIND = "0.0.0.0:8443", FELIX_CONTROLPLANE_METRICS_BIND = "127.0.0.1:8080", FELIX_EXCHANGE_TOKEN_TTL_SECONDS = "86400" }
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/etc", "/proc", "/sys", "/var/lib/ninelives/smoke-controlplane"], write = ["/var/lib/ninelives/smoke-controlplane"], execute = ["/usr"], devices = ["/dev/null", "/dev/urandom"] }
+listen = ["tcp/8443", "tcp/9444"]
+connect = ["tcp/9444"]
+stop_timeout_s = 10
+rlimits = { nofile = 65536 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 512 }
+
+[[service]]
+name = "smoke-broker"
+roles = ["core", "storage", "worker"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "probe", "planted", "/var/lib/ninelives/smoke-broker/planted/env", "FELIX_NODE_ID,FELIX_NODE_ADVERTISE_ADDR,FELIX_CLIENT_ADVERTISE_ADDR", "/usr/lib/felix/felix-broker"]
+uid = 1932
+gid = 1932
+state_dir = "smoke-broker"
+quota = "48M"
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/smoke-broker/planted/ca.pem", FELIX_CONTROLPLANE_URL = "http://127.0.0.1:8443", FELIX_CONTROLPLANE_SYNC_INTERVAL_MS = "1000", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_QUIC_LISTENERS = "1", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/smoke-broker/planted/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/smoke-broker/planted/internal-key.pem", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/smoke-broker/planted/ca.pem", FELIX_TLS_CERT = "/var/lib/ninelives/smoke-broker/planted/client-facing.pem", FELIX_TLS_KEY = "/var/lib/ninelives/smoke-broker/planted/client-facing-key.pem", FELIX_TLS_REQUIRE_CERT = "true", FELIX_BROKER_METRICS_BIND = "127.0.0.1:8081", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/smoke-broker/planted/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/smoke-broker/planted/node-refresh.jwt", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/smoke-broker/durable", FELIX_DURABLE_PREALLOCATE = "false", FELIX_DURABLE_SEGMENT_BYTES = "8388608" }
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/etc", "/proc", "/sys", "/var/lib/ninelives/smoke-broker"], write = ["/var/lib/ninelives/smoke-broker"], execute = ["/usr"], devices = ["/dev/null", "/dev/urandom"] }
+listen = ["udp/5000", "udp/5001"]
+connect = ["tcp/8443", "udp/5001"]
+stop_timeout_s = 10
+rlimits = { nofile = 65536 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "512M", io_weight = 100, pids_max = 512 }
+
+[[service]]
+name = "smoke-felixd"
+roles = ["core", "storage", "worker"]
+phase = 4
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "probe", "planted", "/var/lib/ninelives/smoke-felixd/planted/env", "FELIXD_NODE_ID", "/usr/lib/felixd/felixd", "agent", "--lease-ttl-ms", "4000"]
+uid = 1933
+gid = 1933
+state_dir = "smoke-felixd"
+quota = "16M"
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/smoke-felixd/planted/ca.pem", NO_COLOR = "1", FELIX_BROKERS = "10.77.0.11:5000,10.77.0.12:5000,10.77.0.13:5000", FELIX_SERVER_NAME = "felix-broker", FELIX_AUTH_TENANT = "dev", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/smoke-felixd/planted/client.jwt", FELIX_CA_FILE = "/var/lib/ninelives/smoke-felixd/planted/ca.pem", FELIX_CONTROLPLANE_URL = "http://127.0.0.1:8443", FELIX_CONTROLPLANE_TOKEN_FILE = "/var/lib/ninelives/smoke-felixd/planted/controlplane.jwt" }
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/etc", "/proc", "/sys", "/var/lib/ninelives/smoke-felixd"], write = ["/var/lib/ninelives/smoke-felixd"], execute = ["/usr"], devices = ["/dev/null", "/dev/urandom"] }
+connect = ["udp/5000", "tcp/8443"]
+stop_timeout_s = 10
+rlimits = { nofile = 65536 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 512 }
+
 # Exits 3 at once, every time: the init restarts it after about 1 s, then
 # 2 s, then 4 s (I5, I7).
 [[service]]

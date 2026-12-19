@@ -23,6 +23,8 @@ Any mismatch exits non-zero before anything is built.
   fetch_image.py --out DIR --boot   only the packages the boot test runs on
   fetch_image.py --out DIR --compare   only the packages the comparison job runs on
   fetch_image.py --out DIR --faketime  only libfaketime
+  fetch_image.py --out DIR --components   only Felix and felixd, checked as
+              above, into DIR/components (the multi-machine smoke test, #265)
 
 The architecture is NL_ARCH (x86_64 if unset), or --target-arch.
 """
@@ -166,6 +168,7 @@ def main() -> int:
     parser.add_argument("--boot", action="store_true", help="fetch only the boot test's packages")
     parser.add_argument("--compare", action="store_true", help="fetch only the comparison job's packages (diffoscope)")
     parser.add_argument("--faketime", action="store_true", help="fetch only libfaketime")
+    parser.add_argument("--components", action="store_true", help="fetch only the components (Felix, felixd)")
     parser.add_argument("--target-arch", default=ic.target_arch(), choices=sorted(ic.DEB_ARCH),
                         help="default: NL_ARCH, else x86_64")
     args = parser.parse_args()
@@ -181,10 +184,17 @@ def main() -> int:
     if arch != ic.DEB_ARCH[args.target_arch]:
         fail(f"the lock is for {arch}, not {ic.DEB_ARCH[args.target_arch]}")
 
-    chosen = [n for n in ("boot", "compare", "faketime") if getattr(args, n)]
+    chosen = [n for n in ("boot", "compare", "faketime", "components") if getattr(args, n)]
     if len(chosen) > 1:
-        fail("--boot, --compare and --faketime are separate runs")
+        fail("--boot, --compare, --faketime and --components are separate runs")
     only = chosen[0] if chosen else None
+    components = ic.load_toml(ic.IMAGES / "components.toml")
+    if only == "components":
+        verifier = fetch_verifier(tools, out, args.target_arch)
+        fetched = [fetch_component(c, args.target_arch, out, verifier)["file"]
+                   for c in components["component"] if args.target_arch in c["artifacts"]]
+        print(f"fetched {', '.join(fetched)} into {out / 'components'}")
+        return 0
     # libfaketime is always fetched with the build's inputs: the rebuild uses it.
     sets = (only,) if only else ("root", "tools", "faketime")
     for which in sets:
@@ -202,7 +212,6 @@ def main() -> int:
     khc = tools["kernel_hardening_checker"]
     fetch_pinned(khc["url"], khc["sha256"], out / "khc" / f"kernel-hardening-checker-{khc['version']}.tar.gz")
 
-    components = ic.load_toml(ic.IMAGES / "components.toml")
     verifier = fetch_verifier(tools, out, args.target_arch)
     # A component with no build for this architecture is not part of its image.
     fetched = {c["name"]: fetch_component(c, args.target_arch, out, verifier)

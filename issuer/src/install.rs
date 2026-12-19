@@ -4,8 +4,8 @@
 //!
 //! | Path | Holds |
 //! |---|---|
-//! | `credentials/issuer/server.key`, `cluster.key`, `internal.key`, `raft.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
-//! | `credentials/issuer/server.pem` | The server leaf, then the issuer root |
+//! | `issuer/keys/server.key`, `cluster.key`, `internal.key`, `raft.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
+//! | `issuer/keys/server.pem` | The server leaf, then the issuer root |
 //! | `issuer/request` | A provisioning request's body, while its answer is awaited |
 //! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft |
 //! | `issuer/config` | What the request set: [`Config`] |
@@ -39,7 +39,7 @@ use crate::rotation::{self, Keys, Provisioned};
 use crate::state::State;
 
 /// The keys' directory, beneath `$DATA`.
-pub const CREDENTIALS: &str = "credentials/issuer";
+pub const CREDENTIALS: &str = "issuer/keys";
 /// The issuer's own directory, beneath `$DATA`.
 pub const ISSUER: &str = "issuer";
 /// The registry's path, beneath `$DATA`.
@@ -56,11 +56,11 @@ pub const MAX_BLOCK: usize = 1024;
 const REQUEST: &str = "issuer/request";
 const CA_PEM: &str = "issuer/ca.pem";
 const CONFIG: &str = "issuer/config";
-const SERVER_PEM: &str = "credentials/issuer/server.pem";
-const SERVER_KEY: &str = "credentials/issuer/server.key";
-const CLUSTER_KEY: &str = "credentials/issuer/cluster.key";
-const INTERNAL_KEY: &str = "credentials/issuer/internal.key";
-const RAFT_KEY: &str = "credentials/issuer/raft.key";
+const SERVER_PEM: &str = "issuer/keys/server.pem";
+const SERVER_KEY: &str = "issuer/keys/server.key";
+const CLUSTER_KEY: &str = "issuer/keys/cluster.key";
+const INTERNAL_KEY: &str = "issuer/keys/internal.key";
+const RAFT_KEY: &str = "issuer/keys/raft.key";
 const KEY_LABEL: &str = "PRIVATE KEY";
 const CERT_LABEL: &str = "CERTIFICATE";
 const DIR_MODE: u32 = 0o700;
@@ -363,9 +363,8 @@ fn waiting(data: &impl Data, made: &Made, request: &Request) -> Result<Step, Ins
 }
 
 fn make_dirs(data: &impl Data) -> io::Result<()> {
-    data.make_dir("credentials", DIR_MODE)?;
-    data.make_dir(CREDENTIALS, DIR_MODE)?;
-    data.make_dir(ISSUER, DIR_MODE)
+    data.make_dir(ISSUER, DIR_MODE)?;
+    data.make_dir(CREDENTIALS, DIR_MODE)
 }
 
 fn assertion_path(kid: &[u8; 16]) -> String {

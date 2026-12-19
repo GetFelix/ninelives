@@ -4,7 +4,8 @@
 //!   partition on fd 3, runs one provisioning step: exit 0 once the
 //!   registry exists, 75 while it waits for the ceremony's answer (the
 //!   block is in `$DATA/issuer/block` for the init to show), 78 when the
-//!   partition is refused.
+//!   partition is refused. Once the registry exists the init passes no
+//!   fd 3, and provisioning exits 0 without one.
 //! - `nl-issuer serve --data PATH [--listen ADDR]` serves joins, renewals,
 //!   assertions, fetches and Admin on its port until a `Stop`.
 //!
@@ -125,8 +126,20 @@ mod linux {
 
     /// One provisioning step over the partition on fd 3.
     fn provision(root: &Path) -> Result<u8, u8> {
-        // fd 3 first, before anything else is opened.
-        let device = ConfigFd::take().map_err(|e| fail("config partition", PERMANENT, e))?;
+        // fd 3 first, before anything else is opened. Once the registry
+        // exists the init passes none (init.md, "The config partition for a
+        // service"), and provisioning is done: serve starts after this.
+        let device = match ConfigFd::take() {
+            Ok(device) => device,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return if root.join(REGISTRY).try_exists().unwrap_or(false) {
+                    Ok(0)
+                } else {
+                    Err(fail("config partition", PERMANENT, e))
+                };
+            }
+            Err(e) => return Err(fail("config partition", PERMANENT, e)),
+        };
         let data = DataDir::open(root).map_err(|e| fail("$DATA", TEMPORARY, e))?;
         let now = now()? / 1000;
         let new = root.join("issuer/registry.new");

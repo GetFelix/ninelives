@@ -2,7 +2,7 @@
 //! holds the order and the fail-closed rules.
 
 use std::ffi::CString;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{AtFlags, CWD, Mode, OFlags, chownat, mkdir, open};
@@ -19,6 +19,7 @@ use crate::banner;
 use crate::boot_plan::{self, BootOps};
 use crate::cgroups;
 use crate::config::{self, Config, Machine, Service};
+use crate::config_partition;
 use crate::console::{self, Console};
 use crate::data;
 use crate::iocost;
@@ -87,9 +88,13 @@ pub(crate) fn run() -> Booted {
         watchdog: None,
         kernel_log: None,
         data: None,
+        config: None,
         launchers: Vec::new(),
     };
     let planned = boot_plan::run(&mut ops);
+    // The join's launcher took the config partition; should none have
+    // been forked, PID 1 still holds no copy past step 9 (I11).
+    ops.config = None;
 
     // The role, as root before the drop, because phase 0 loads the packet
     // filter for it (init.md, step 10). On a later boot the join's uid
@@ -228,6 +233,9 @@ struct Linux {
     watchdog: Option<Watchdog>,
     kernel_log: Option<OwnedFd>,
     data: Option<OwnedFd>,
+    /// The config partition, on a first boot, until the join's launcher
+    /// has its copy. Never read here.
+    config: Option<OwnedFd>,
     launchers: Vec<Option<Launcher>>,
 }
 
@@ -244,6 +252,19 @@ impl BootOps for Linux {
         let mounted = data::mount(&mut sysfs, machine);
         self.data = sysfs.data;
         mounted
+    }
+
+    fn role_absent(&mut self) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|data| data::linux::read_role(data) == RoleFile::Absent)
+    }
+
+    fn open_config_partition(&mut self) -> Result<(), Failure> {
+        let mut sysfs = config_partition::linux::Sysfs::default();
+        config_partition::open(&mut sysfs)?;
+        self.config = sysfs.fd;
+        Ok(())
     }
 
     fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)> {
@@ -398,12 +419,19 @@ impl BootOps for Linux {
         }
         // One entry per service, so the loop finds each by the config's
         // order.
+        // The join's launcher alone gets the config partition; PID 1's
+        // copy is closed once it is forked, whatever came of it.
+        let config = if service.first_boot {
+            self.config.take()
+        } else {
+            None
+        };
         #[cfg(not(feature = "test-image"))]
-        let launcher = fork_launcher(service, data);
+        let launcher = fork_launcher(service, data, config.as_ref());
         #[cfg(feature = "test-image")]
         let launcher = {
             let mut report = None;
-            let launcher = fork_launcher(service, data, &mut report, None);
+            let launcher = fork_launcher(service, data, config.as_ref(), &mut report, None);
             for record in report
                 .map(|r| crate::fault::launcher_records(service.name.as_str(), r))
                 .unwrap_or_default()
@@ -418,6 +446,7 @@ impl BootOps for Linux {
             }
             launcher
         };
+        drop(config);
         let result = launcher.as_ref().map(|_| ()).map_err(|f| *f);
         self.launchers.push(launcher.ok());
         result
@@ -461,7 +490,7 @@ impl Linux {
             // Its own fault hook's report, sent only by a launcher that
             // reached its sandbox, is dropped as the bad starts' is.
             let mut report = None;
-            let failure = match fork_launcher(service, data, &mut report, Some(at)) {
+            let failure = match fork_launcher(service, data, None, &mut report, Some(at)) {
                 // It reported `up`, so it would have served starts: the
                 // record says so, and it is killed; the loop reaps it.
                 Ok(launcher) => {
@@ -510,7 +539,7 @@ fn bad_start(
 
     // Its own fault hook's report is the first service's again: dropped.
     let mut report = None;
-    let launcher = match fork_launcher(service, data, &mut report, None) {
+    let launcher = match fork_launcher(service, data, None, &mut report, None) {
         Ok(launcher) => launcher,
         Err(f) => return Answer::Error(f.errno),
     };
@@ -537,6 +566,7 @@ fn bad_start(
 fn fork_launcher(
     service: &'static Service,
     data: &'static str,
+    config: Option<&OwnedFd>,
     #[cfg(feature = "test-image")] report: &mut Option<crate::fault::Report>,
     #[cfg(feature = "test-image")] fail: Option<crate::fault::FailAt>,
 ) -> Result<Launcher, Failure> {
@@ -558,6 +588,7 @@ fn fork_launcher(
         Ok(Forked::Child) => launcher::linux::run(
             theirs,
             output_theirs,
+            config.map(AsFd::as_fd),
             service,
             data,
             #[cfg(feature = "test-image")]

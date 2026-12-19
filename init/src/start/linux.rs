@@ -38,6 +38,9 @@ pub(crate) struct Launcher<'a> {
     pub(crate) sandbox: &'a Built,
     /// The service's `ambient` list as a capability mask.
     pub(crate) capabilities: u64,
+    /// It holds the config partition on fd 3 for the join, which every
+    /// child keeps across `execve`.
+    pub(crate) config: bool,
 }
 
 /// A child that reported `ready` and waits for `go`.
@@ -254,6 +257,7 @@ fn start(
                 sandbox: launcher.sandbox,
                 capabilities: launcher.capabilities,
                 console: launcher.service.console,
+                config: launcher.config,
             })
         }
         Ok(Cloned::Parent(pidfd)) => pidfd,
@@ -301,6 +305,8 @@ struct Child<'a> {
     capabilities: u64,
     /// Its stdio is the kernel console (the `console` service).
     console: bool,
+    /// Its fd 3 is the config partition, kept across `execve`.
+    config: bool,
 }
 
 /// The child's whole life. Never returns: it must not run the launcher's
@@ -361,8 +367,9 @@ impl Child<'_> {
                 Ok(())
             }
             // Close-on-exec, not closed: the ruleset, the program and the
-            // error pipe are still needed until `execve`.
-            Step::CloseRange => sys::cloexec_from(3).map_err(io),
+            // error pipe are still needed until `execve`. Above fd 3 for
+            // the join, whose fd 3 is the config partition.
+            Step::CloseRange => sys::cloexec_from(if self.config { 4 } else { 3 }).map_err(io),
             Step::Chdir => chdir(self.exec.dir.as_c_str()),
             Step::Rlimits => {
                 for &(limit, soft) in &self.exec.rlimits {

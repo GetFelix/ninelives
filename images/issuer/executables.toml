@@ -1,0 +1,19 @@
+# The issuer image's executables beyond images/executables.toml.
+
+# NineLives' issuer (docs/components/issuer.md), built with the init's pinned
+# toolchain and crates (scripts/init-build.sh build --issuer). The loader is
+# a DT_NEEDED entry on x86_64 only: on aarch64 glibc's TLS needs no symbol
+# from it, so the linker leaves it out (PT_INTERP still names it).
+[[executable]]
+path = "/usr/lib/ninelives/nl-issuer"
+origin = "ninelives-issuer (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-issuer"
+origin = "ninelives-issuer (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]

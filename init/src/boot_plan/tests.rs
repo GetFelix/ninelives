@@ -5,7 +5,8 @@ enum Call {
     Mount(&'static str),
     ReadConfig,
     MountData,
-    RoleAbsent,
+    /// `absent` asked about this file.
+    Absent(String),
     OpenConfigPartition,
     DataDir(String),
     RunNode(&'static str),
@@ -52,8 +53,8 @@ struct Fake {
     request: Result<(), i32>,
     /// Services whose launcher fails, with the failure.
     fail_launcher: Option<(&'static str, Failure)>,
-    /// Whether `join/role` is absent.
-    role_absent: bool,
+    /// Whether the file `absent` asks about is absent.
+    absent: bool,
     config_partition: Result<(), Failure>,
 }
 
@@ -79,7 +80,7 @@ impl Default for Fake {
             buttons: Ok(1),
             request: Ok(()),
             fail_launcher: None,
-            role_absent: true,
+            absent: true,
             config_partition: Ok(()),
         }
     }
@@ -103,9 +104,9 @@ impl BootOps for Fake {
         self.calls.push(Call::MountData);
         self.fail_data.map_or(Ok(()), Err)
     }
-    fn role_absent(&mut self) -> bool {
-        self.calls.push(Call::RoleAbsent);
-        self.role_absent
+    fn absent(&mut self, file: &str) -> bool {
+        self.calls.push(Call::Absent(file.to_owned()));
+        self.absent
     }
     fn open_config_partition(&mut self) -> Result<(), Failure> {
         self.calls.push(Call::OpenConfigPartition);
@@ -1418,7 +1419,7 @@ fn a_first_boot_opens_the_config_partition_before_the_launchers() {
     };
     assert_eq!(emergency(&mut fake), None);
     let mount = position(&fake.calls, &Call::MountData);
-    let role = position(&fake.calls, &Call::RoleAbsent);
+    let role = position(&fake.calls, &Call::Absent("join/role".to_owned()));
     let open = position(&fake.calls, &Call::OpenConfigPartition);
     let join = position(&fake.calls, &Call::Launcher("join".to_owned()));
     assert!(mount < role && role < open && open < join);
@@ -1436,11 +1437,11 @@ fn a_first_boot_opens_the_config_partition_before_the_launchers() {
 fn a_role_on_the_data_partition_opens_nothing() {
     let mut fake = Fake {
         config: Ok(with_join()),
-        role_absent: false,
+        absent: false,
         ..Fake::default()
     };
     assert_eq!(emergency(&mut fake), None);
-    assert!(fake.calls.contains(&Call::RoleAbsent));
+    assert!(fake.calls.contains(&Call::Absent("join/role".to_owned())));
     assert!(!fake.calls.contains(&Call::OpenConfigPartition));
     assert!(config_partition_records(&fake.calls).is_empty());
 }
@@ -1466,7 +1467,7 @@ fn no_join_or_no_data_partition_opens_nothing() {
         },
     ] {
         run(&mut fake);
-        assert!(!fake.calls.contains(&Call::RoleAbsent));
+        assert!(!fake.calls.iter().any(|c| matches!(c, Call::Absent(_))));
         assert!(!fake.calls.contains(&Call::OpenConfigPartition));
     }
 }
@@ -1493,4 +1494,78 @@ fn a_failed_config_partition_is_recorded_and_boot_goes_on() {
     assert_eq!(records[0].step, Some(crate::config_partition::OVERLAP));
     assert_eq!(records[0].result, None);
     assert_eq!(records[0].error, Some(22));
+}
+
+/// The image's config with a provisioning service, as an issuer has
+/// (issuer.md, "Where it runs"): `config_partition` and no join.
+fn with_provisioning() -> &'static [u8] {
+    let text = format!(
+        "{}\n[[service]]\n\
+         name = \"issuer-provision\"\n\
+         roles = [\"core\", \"storage\", \"worker\"]\n\
+         phase = 2\n\
+         kind = \"once\"\n\
+         config_partition = \"issuer/registry\"\n\
+         exec = [\"/usr/lib/ninelives/nl-issuer\", \"provision\", \"--data\", \"/var/lib/ninelives\"]\n\
+         uid = 1010\n\
+         gid = 1010\n\
+         state_dir = \"issuer\"\n\
+         quota = \"64M\"\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/issuer.bpf\"\n\
+         landlock.write = [\"/var/lib/ninelives/issuer\"]\n\
+         stop_timeout_s = 5\n\
+         run_timeout_s = 300\n\
+         cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+         memory_max = \"128M\", io_weight = 100, pids_max = 16 }}\n",
+        std::str::from_utf8(IMAGE_CONFIG).unwrap(),
+    );
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+#[test]
+fn the_config_with_a_provisioning_service_passes() {
+    assert!(
+        config::load(with_provisioning()).is_ok(),
+        "{:?}",
+        config::load(with_provisioning()).err()
+    );
+}
+
+/// The same step 4 for the `config_partition` service: its own file, not
+/// the role, decides, and the partition is opened before its launcher.
+#[test]
+fn an_absent_provisioning_file_opens_the_config_partition() {
+    let mut fake = Fake {
+        config: Ok(with_provisioning()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(!fake.calls.contains(&Call::Absent("join/role".to_owned())));
+    let gate = position(&fake.calls, &Call::Absent("issuer/registry".to_owned()));
+    let open = position(&fake.calls, &Call::OpenConfigPartition);
+    let launcher = position(&fake.calls, &Call::Launcher("issuer-provision".to_owned()));
+    assert!(position(&fake.calls, &Call::MountData) < gate);
+    assert!(gate < open && open < launcher);
+    let records = config_partition_records(&fake.calls);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].step, Some(CONFIG_PARTITION));
+    assert_eq!(records[0].result, Some("opened"));
+}
+
+/// Its file present (provisioned), or anything there but "no such file",
+/// opens nothing and records nothing.
+#[test]
+fn a_present_provisioning_file_opens_nothing() {
+    let mut fake = Fake {
+        config: Ok(with_provisioning()),
+        absent: false,
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    assert!(
+        fake.calls
+            .contains(&Call::Absent("issuer/registry".to_owned()))
+    );
+    assert!(!fake.calls.contains(&Call::OpenConfigPartition));
+    assert!(config_partition_records(&fake.calls).is_empty());
 }

@@ -11,6 +11,13 @@
 #                                      the same with the test-image feature,
 #                                      the test image's init (`init probe`),
 #                                      leaving DIR/out/init-test
+#   init-build.sh build --work DIR --issuer
+#                                      nl-issuer from issuer/, with the same
+#                                      toolchain and the crates of its own
+#                                      Cargo.lock, for the issuer image,
+#                                      leaving DIR/out/nl-issuer; it builds
+#                                      from a copy of issuer/ and join/ at
+#                                      /build, so as root, as in the container
 #
 # NL_ARCH picks the architecture (x86_64 if unset). The rebuild job runs
 # `build` with libfaketime loaded and RUSTC set to a rustc that drops it, as in
@@ -25,13 +32,16 @@ cmd=${1:-}
 [[ $cmd == prepare || $cmd == build ]] || { echo "usage: init-build.sh prepare|build --work DIR" >&2; exit 2; }
 [[ ${2:-} == --work && -n ${3:-} ]] || { echo "usage: init-build.sh $cmd --work DIR" >&2; exit 2; }
 work=$3
-features=() out_name=init
+features=() out_name=init crate=init bin=init bin_args=()
 case ${4:-} in
   "") ;;
   --test-image)
     [[ $cmd == build ]] || { echo "usage: --test-image is for build" >&2; exit 2; }
     features=(--features test-image) out_name=init-test ;;
-  *) echo "usage: init-build.sh $cmd --work DIR [--test-image]" >&2; exit 2 ;;
+  --issuer)
+    [[ $cmd == build ]] || { echo "usage: --issuer is for build" >&2; exit 2; }
+    crate=issuer bin=nl-issuer out_name=nl-issuer bin_args=(--bin nl-issuer) ;;
+  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer]" >&2; exit 2 ;;
 esac
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
@@ -50,7 +60,7 @@ case $cmd in
     python3 -I "$repo/scripts/init_toolchain.py" install --store "$store" --prefix "$work/rust"
     ;;
   build)
-    version=$(python3 -I -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["toolchain"]["channel"])' "$repo/init/rust-toolchain.toml")
+    version=$(python3 -I -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["toolchain"]["channel"])' "$repo/$crate/rust-toolchain.toml")
     export PATH=$work/rust/bin:$PATH
     export CARGO_HOME=$work/cargo-home
     # Not rustup's: a rustc that is not exactly the pinned one stops the build.
@@ -60,13 +70,25 @@ case $cmd in
     # RUSTC, when set, replaces that rustc for cargo and its build scripts.
     [[ -z ${RUSTC:-} || $("$RUSTC" -V) == "rustc $version "* ]] \
       || { echo "init-build: RUSTC=$RUSTC is not the pinned $version" >&2; exit 1; }
-    export RUSTFLAGS="--remap-path-prefix=$repo=/build --remap-path-prefix=$store/vendor=/vendor --remap-path-prefix=$work/rust=/rust"
-    cd "$repo/init"
-    cargo build --release --locked --offline "${features[@]}" \
+    src=$repo
+    if [[ $crate == issuer ]]; then
+      # ninelives-join is a path dependency outside issuer/'s workspace, and
+      # cargo hashes such a dependency's absolute path into its crate hash and
+      # every crate's after it, so the same commit at two checkout paths gave
+      # two nl-issuer binaries (image-compare). It builds from a copy at one
+      # fixed path, /build, the path the remap below writes for the checkout.
+      rm -rf /build/issuer /build/join
+      mkdir -p /build
+      tar -C "$repo" -cf - --exclude=issuer/target --exclude=join/target issuer join | tar -C /build -xf -
+      src=/build
+    fi
+    export RUSTFLAGS="--remap-path-prefix=$src=/build --remap-path-prefix=$store/vendor=/vendor --remap-path-prefix=$work/rust=/rust"
+    cd "$src/$crate"
+    cargo build --release --locked --offline "${bin_args[@]}" "${features[@]}" \
       --config 'source.crates-io.replace-with="pinned-crates"' \
       --config "source.pinned-crates.directory=\"$store/vendor\""
     mkdir -p "$work/out"
-    cp target/release/init "$work/out/$out_name"
+    cp "target/release/$bin" "$work/out/$out_name"
     sha256sum "$work/out/$out_name"
     ;;
 esac

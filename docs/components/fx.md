@@ -70,7 +70,7 @@ refused. A path names exactly one stream.
 
 | Command | What it reads | What it writes | Slice |
 |---|---|---|---|
-| `fx why <path>@<offset>` | The record, the claim of its epoch, the spec record that claim names, the merge log entry for a step with several inputs, and the same for each upstream workload | Nothing | 1 |
+| `fx why <path>@<offset>` | The record, the claim of its epoch, the spec record that claim names, the merge log entry for a step with several inputs or bound effects, and the same for each upstream workload | Nothing | 1 |
 | `fx at <offset\|time> /proc/<id> inspect` | The workload's spec, its first claim, the nearest snapshot, the modules and the inputs after the snapshot, as `felixd replay --to` does | Nothing | 2 |
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
@@ -148,8 +148,16 @@ dependency check refuses all of them. fx runs modules read from the log on a
 person's computer, so it must not use that wasmtime. felixd 0.1.1
 ([felixd#373](https://github.com/GetFelix/felixd/pull/373)) is 0.1.0 with
 wasmtime 50.0.5, serde 1.0.230 and serde_json 1.0.157, all patch releases,
-and felixd's own tests pass on it. Images moving to 0.1.1 fixes the same
-engine on every node, and I9 keeps fx and images on one felixd.
+and felixd's own tests pass on it.
+
+felixd 0.2.0-preview.1, which images move to with Felix 0.8.0-preview.4
+(#308), still pins serde 1.0.229, serde_json 1.0.154 and wasmtime 50.0.0:
+felixd's main branch has not taken #373's bumps. So `fx at` links 0.1.1, the
+newest felixd release fx's dependency check accepts, until a 0.2 release
+carries them. Its replay then differs from 0.2.0-preview.1's for a workload
+whose spec binds effects, which steps its response stream after its inputs;
+`fx why` already reads those records. `fx version` names the linked release,
+and a test keeps it one fx reads the records of.
 
 **Output.** Text: the workload, where the replay stopped (input offset and
 append time), where it started (a snapshot of input `n`, or the initial state
@@ -222,8 +230,10 @@ value, where other users and logs can see it.
 
 ### Felix calls
 
-fx uses `felix-client` at the version felixd 0.1 uses (0.7.2), with TLS
-1.3 and the CA file as the only trust root. The `why` walk calls only
+fx uses `felix-client` at the version the newest felixd it reads uses
+(0.8.0-preview.4, for felixd 0.2.0-preview.1), with TLS 1.3 and the CA file
+as the only trust root. A 0.8 broker refuses a 0.7 client, so fx moves with
+the Felix the images pin. The `why` walk calls only
 `read` (a range of one stream) and `cache_get` (`workloads`). `fx at` also
 calls `offset_for_time`, reads past a stream's end to learn where it ends,
 and calls `cache_get` on `modules`. The type that holds the connection exposes
@@ -231,15 +241,27 @@ nothing else.
 
 ### Records read
 
-Formats are felixd 0.1.0's ([records.md](https://github.com/GetFelix/felixd/blob/v0.1.0/docs/records.md)):
+Formats are those of felixd 0.1.0, 0.1.1 and 0.2.0-preview.1
+([records.md at 0.1.0](https://github.com/GetFelix/felixd/blob/v0.1.0/docs/records.md),
+[at 0.2.0-preview.1](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.1/docs/records.md)).
+0.1.1 writes what 0.1.0 does, and 0.2.0-preview.1 adds kinds and fields
+without changing any, so a cluster upgraded in place holds records fx reads
+either way:
 
 - Output stream records, versions 2, 3 and 4: an output's header (input
   offset, index, epoch), name, key and payload; a rejection's code and
-  detail; a claim's epoch, node and spec record. Other kinds are recognised by
-  their version and kind bytes and not read further.
+  detail; a claim's epoch, node and spec record; an effect request's header,
+  kind, credential name and body (kind 10, and kind 12 for one held at the
+  spec's bound). Other kinds, the host trap record (kind 11) among them, are
+  recognised by their version and kind bytes and not read further.
 - Merge log records, version 1: entries and claims.
+- Response stream records (`wl.<id>.resp`), version 1: a response's request
+  id, outcome and its result or error, an executor's claim, and a start.
 - Spec records (JSON, format 1) and `workloads` values (format 1): `id`,
-  `module`, `input` or `inputs`, `upgrades`, `admitted`.
+  `module`, `input` or `inputs`, `output`, `upgrades`, `admitted`, and
+  whether `effects` binds a kind or credential. A spec that binds effects
+  steps its response stream after its inputs, numbered on its merge log, so
+  a step at a response is a step like any other.
 
 Anything else is refused, never guessed.
 
@@ -256,9 +278,12 @@ Anything else is refused, never guessed.
   for one claim, and never visits the same stream and offset twice.
 - **I4.** Each hop's spec says where it came from: the claim of the record's
   epoch, or the `workloads` cache when that claim was not found.
-- **I5.** For a workload with one input, the hop upstream is that input at the
-  output's input offset. For several, it is the input and offset that merge
-  log entry names, and nothing else.
+- **I5.** For a workload with one input and no effects, the hop upstream is
+  that input at the output's input offset. For several inputs, or effects,
+  it is the input and offset that merge log entry names, and nothing else;
+  the response stream is numbered after the inputs. A step at a response
+  ends the walk there: the answer came from outside the log, through
+  felixd's executor, and the hop names the request it answers.
 - **I6.** A record of a version or kind fx does not know ends the walk with
   that reason; it is never decoded as something else.
 - **I7.** fx refuses to start without a CA file, a server name and a token
@@ -266,9 +291,10 @@ Anything else is refused, never guessed.
   others, or belongs to another user. It checks this before it connects.
 - **I8.** A path maps to exactly one stream, and `/proc/<id>` maps to the same
   output stream name felixd builds for `<id>`.
-- **I9.** fx's decoders read the bytes felixd-core at the pinned release
-  writes, and the felixd version fx decodes and links is the one
-  [`images/components.toml`](../../images/components.toml) pins.
+- **I9.** fx's decoders read the bytes felixd-core writes at each release fx
+  lists, and the felixd
+  [`images/components.toml`](../../images/components.toml) pins is one of
+  them; `fx at` links the pinned release itself.
 - **I10.** `fx at` rebuilds the state `felixd replay --to` rebuilds at that
   release: the same lineage, snapshot, modules, upgrades, inputs and stopping
   point, in felixd's own host.
@@ -364,11 +390,11 @@ answered by I2.
 | I2 | Every byte value 0 to 255 through the escaper; a payload holding escape sequences and one over the limits | unit |
 | I3 | A loop, a pipeline 70 deep, and a claim past the read-back bound, on an in-memory log | unit |
 | I4 | A record whose epoch's claim is missing gets its spec from the cache, labelled | unit |
-| I5 | One-input and several-input walks, the latter through a merge log | unit |
+| I5 | One-input and several-input walks, the latter through a merge log; a workload that binds effects, walked to its request's input and to the response it stepped | unit |
 | I6 | Unknown versions and kinds end the walk; truncated records are refused | unit |
 | I7 | Configuration with each required setting missing; token and key files with group or other read bits | unit |
 | I8 | The path grammar, its refusals, and `/proc/<id>` against felixd's name | unit |
-| I9 | Decoding the fixture records felixd-core v0.1.0 wrote; the felixd version against `components.toml` | unit, CI |
+| I9 | Decoding the fixture records felixd-core v0.1.0 and v0.2.0-preview.1 wrote, the records both write being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails | unit, CI |
 | I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, an upgrade, whole and chunked snapshots, a trimmed input stream. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches | unit |
 | I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |

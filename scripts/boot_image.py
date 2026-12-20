@@ -2,7 +2,7 @@
 """Boot a built image in qemu with UEFI and read the verdict off the serial console.
 
   boot_image.py --image X.raw --ovmf-code F --ovmf-vars F --log serial.log
-                [--corrupt root|hash | --powerdown | --services | --shell | --console | --splash OUT.png]
+                [--corrupt root|hash | --powerdown | --services | --shell | --issuer | --console | --splash OUT.png]
                 [--offset-differs-from SERIAL.log] [--accel auto|kvm|tcg]
                 [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
@@ -72,7 +72,14 @@ record must say the block is found or missing, never wrong (#50). With --shell, 
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
-#98). With --console the image boots with its serial console on this
+#98). With --issuer, for the issuer image (images/issuer/), the boot must
+reach the ready line with the config partition opened for provisioning, and
+`nl-issuer provision` must exit 75 and be started again: the image has no
+time client yet, so it waits at the clock (or, once one is there, for the
+ceremony's answer), and `nl-issuer-serve`, which starts only once
+provisioning exits 0, must not start at all; then the power button must end
+in a power-off as with --powerdown (issuer.md, "Provisioning an issuer";
+init.md, "The config partition for provisioning"). With --console the image boots with its serial console on this
 terminal, for a person to use the development image's shell; nothing is
 checked, and the run ends when the machine powers off or qemu is killed. With --splash (x86_64) the machine gets a VGA display, still with
 -display none; after the ready line a QMP screendump is written to OUT.png and
@@ -816,6 +823,55 @@ def service_records(recs: list[dict], name: str) -> list[dict]:
     return [r for r in recs if r.get("service") == name and "state" in r]
 
 
+# The issuer image's services (images/issuer/init.toml) and what the init
+# records when it opens the config partition for provisioning
+# (init/src/boot_plan.rs, CONFIG_PARTITION).
+PROVISION, SERVE = "nl-issuer", "nl-issuer-serve"
+CONFIG_PARTITION = "config partition"
+# nl-issuer's "a restart may help": an unsynchronized clock, or waiting for
+# the ceremony's answer (issuer/src/main.rs).
+TEMPORARY = 75
+# How many of provisioning's exits the boot waits for: the first, and the
+# one after the init started it again.
+PROVISION_EXITS = 2
+
+
+def issuer_settled(log: str) -> bool:
+    """Provisioning has exited PROVISION_EXITS times: the moment the test
+    presses the power button."""
+    exits = [r for r in service_records(init_records(log), PROVISION) if r["state"] == "exited"]
+    return len(exits) >= PROVISION_EXITS
+
+
+def issuer_errors(log: str) -> list[str]:
+    """Why the records do not show provisioning holding the config partition,
+    exiting 75 and being started again, with serving never started; empty if
+    they do."""
+    recs = init_records(log)
+    errors = []
+    opened = [r for r in recs if r.get("step") == CONFIG_PARTITION]
+    if not opened:
+        errors.append("no config partition record: the init did not open it for provisioning")
+    elif opened[-1].get("result") != "opened":
+        errors.append(f"the config partition was not opened: {opened[-1]}")
+    provision = service_records(recs, PROVISION)
+    exits = [r for r in provision if r["state"] == "exited"]
+    if len(exits) < PROVISION_EXITS:
+        errors.append(f"{PROVISION} exited {len(exits)} times before the stop, not at least {PROVISION_EXITS}")
+    for r in exits:
+        if r.get("machine") != "stopping" and r.get("code") != TEMPORARY:
+            errors.append(f"{PROVISION} exited with {r.get('code', r.get('signal'))}, not {TEMPORARY}: {r}")
+    if exits and not any(r["state"] == "backoff" for r in provision):
+        errors.append(f"{PROVISION} was never waiting to start again after an exit")
+    # The stop records every service it stops, one that never started as
+    # `stopped`; any other state means it ran.
+    if served := [r for r in service_records(recs, SERVE) if r["state"] != "stopped"]:
+        errors.append(f"{SERVE} started before provisioning exited 0: {served[0]}")
+    errors += [f"the provisioning block was refused: {r}" for r in recs
+               if r.get("step") == "provisioning" and "result" in r]
+    return errors
+
+
 def services_settled(log: str) -> bool:
     """probe-crash has been restarted twice and is waiting again,
     probe-deaf is running and each checking probe has exited: the moment
@@ -1118,14 +1174,15 @@ def verdict(log: str, expect: str, arch: str | None = None, other: str | None = 
 
     expect is "ready", "verity", "powerdown", "services" (a power-down boot of
     the test image, with its probes), "shell" (the development image, powered
-    off from its shell) or "splash" (a ready boot; the screendump is judged by
+    off from its shell), "issuer" (a power-down boot of the issuer image,
+    waiting to provision) or "splash" (a ready boot; the screendump is judged by
     splash_errors). other is an earlier corrupted boot's console, for a
     "verity" boot to compare kernel offsets with (K12).
     """
     if expect == "splash":
         expect = "ready"
     bad, ready = failures(log), ready_line(log)
-    if expect in ("powerdown", "services", "shell"):
+    if expect in ("powerdown", "services", "shell", "issuer"):
         # Stopping records are what the button or the request asks for; one with an error,
         # any other state after up, and every other failure, still fails.
         bad = [(kind, l) for kind, l in bad if not (kind == "init state" and record_state(l) == "stopping" and '"error"' not in l)]
@@ -1143,6 +1200,8 @@ def verdict(log: str, expect: str, arch: str | None = None, other: str | None = 
             errors += cmdline_errors(log, arch)
             if expect == "services":
                 errors += services_errors(log)
+            if expect == "issuer":
+                errors += issuer_errors(log)
         return errors
     if expect == "ready":
         errors = []
@@ -1409,13 +1468,14 @@ def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float
         if qmp is None or shot is None or (err := qmp_screendump(qmp, shot)):
             return f"screendump not taken ({err if qmp and shot else 'no QMP socket'})", time.monotonic() - start
         return "screendump taken", time.monotonic() - start
-    if expect in ("powerdown", "services"):
+    if expect in ("powerdown", "services", "issuer"):
         why, secs = watch(proc, log, "ready", timeout)
         if why != "ready":
             return why, secs
-        if expect == "services":
+        if expect in ("services", "issuer"):
+            settled = services_settled if expect == "services" else issuer_settled
             settle = time.monotonic() + SERVICES_WAIT
-            while not services_settled(read_log(log)):
+            while not settled(read_log(log)):
                 if proc.poll() is not None:
                     return "qemu exited", time.monotonic() - start
                 if time.monotonic() > settle:
@@ -1490,6 +1550,8 @@ def main() -> int:
                       help="the test image: watch its probe services, press the power button, expect a forced power-off")
     mode.add_argument("--shell", action="store_true",
                       help="the development image: at its shell's prompt, ask the init for a power-off through the request FIFO")
+    mode.add_argument("--issuer", action="store_true",
+                      help="the issuer image: watch provisioning wait and retry, press the power button, expect a power-off")
     mode.add_argument("--console", action="store_true",
                       help="boot with the serial console on this terminal, to use the development image's shell; checks nothing")
     mode.add_argument("--splash", type=pathlib.Path, metavar="OUT.png",
@@ -1504,7 +1566,7 @@ def main() -> int:
     accel = pick_accel(args.accel, kvm_ok)
     timeout = args.timeout or TIMEOUTS[args.arch][accel]
     expect = ("verity" if args.corrupt else "powerdown" if args.powerdown else "services" if args.services
-              else "shell" if args.shell else "splash" if args.splash else "ready")
+              else "shell" if args.shell else "issuer" if args.issuer else "splash" if args.splash else "ready")
     if args.splash and args.arch != "x86_64":
         raise SystemExit("--splash is x86_64 only: aarch64's virt machine has no VGA")
     if args.offset_differs_from and not args.corrupt:
@@ -1527,7 +1589,7 @@ def main() -> int:
             image = work / "corrupt.raw"
             note = corrupt_copy(args.image, image, args.corrupt)
             print(note)
-        qmp = work / "qmp.sock" if args.powerdown or args.services or args.splash else None
+        qmp = work / "qmp.sock" if args.powerdown or args.services or args.issuer or args.splash else None
         shot = work / "screen.ppm" if args.splash else None
         serial = work / "serial.sock" if args.shell else None
         cmd = qemu_command(args.qemu or QEMU[args.arch], accel, image, args.ovmf_code, vars_copy, args.log,
@@ -1569,10 +1631,12 @@ def main() -> int:
     if expect == "services" and why == "services not settled":
         errors.append(f"{CRASH} was not waiting after two restarts with {DEAF} running and {FS} and {CREDS} exited "
                       f"within {SERVICES_WAIT}s of the ready line")
+    if expect == "issuer" and why == "services not settled":
+        errors.append(f"{PROVISION} did not exit {PROVISION_EXITS} times within {SERVICES_WAIT}s of the ready line")
     if expect == "shell" and why != "powered off":
         errors.append({"no prompt": f"no {SHELL_PROMPT.strip()!r} prompt within {SERVICES_WAIT}s of the ready line",
                        "no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of the request"}.get(why, f"no power-off (stopped: {why})"))
-    if expect in ("powerdown", "services") and why not in ("powered off", "services not settled"):
+    if expect in ("powerdown", "services", "issuer") and why not in ("powered off", "services not settled"):
         errors.append({"no power off": f"the VM did not power off within {POWERDOWN_WAIT}s of system_powerdown"}.get(why, f"no power-off (stopped: {why})"))
     if stderr:
         print("qemu stderr:\n" + stderr)

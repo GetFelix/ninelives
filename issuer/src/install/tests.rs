@@ -53,19 +53,27 @@ impl Device for MemDevice {
     }
 }
 
-/// `$DATA` in memory; clones share it.
+/// `$DATA` in memory, its files and its directories with their modes;
+/// clones share it.
 #[derive(Clone, Default)]
-pub(crate) struct MemData(pub(crate) Arc<Mutex<BTreeMap<String, Vec<u8>>>>);
+pub(crate) struct MemData(
+    pub(crate) Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    Arc<Mutex<BTreeMap<String, u32>>>,
+);
 
 impl MemData {
     fn files(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
         self.0.lock().unwrap()
     }
+
+    fn dirs(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, u32>> {
+        self.1.lock().unwrap()
+    }
 }
 
 impl Data for MemData {
     fn exists(&self, path: &str) -> io::Result<bool> {
-        Ok(self.files().contains_key(path))
+        Ok(self.files().contains_key(path) || self.dirs().contains_key(path))
     }
 
     fn read(&self, path: &str, limit: usize) -> io::Result<Zeroizing<Vec<u8>>> {
@@ -86,7 +94,10 @@ impl Data for MemData {
         Ok(())
     }
 
-    fn make_dir(&self, _path: &str, _mode: u32) -> io::Result<()> {
+    // Sets the mode of a directory that is already there, as the real one
+    // does.
+    fn make_dir(&self, path: &str, mode: u32) -> io::Result<()> {
+        self.dirs().insert(path.into(), mode);
         Ok(())
     }
 
@@ -263,4 +274,31 @@ fn the_config_reads_back_and_refuses_what_it_did_not_write() {
         Err(InstallError::Config)
     ));
     assert!(matches!(Config::decode(b"junk"), Err(InstallError::Config)));
+}
+
+#[test]
+fn only_the_block_is_for_the_inits_group_to_read() {
+    // Group read and nothing else for the console's copy; the keys, the
+    // request and the registry stay the issuer's alone.
+    assert_eq!(BLOCK_MODE, 0o640);
+    assert_eq!(FILE_MODE & 0o077, 0);
+    assert_eq!(DIR_MODE & 0o077, 0);
+}
+
+#[test]
+fn the_inits_state_directory_keeps_its_mode() {
+    // Under the init, `issuer/` is there before the first run, 2750 with
+    // group init; provisioning leaves its mode alone and makes only the
+    // keys' directory.
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    issuer.data.dirs().insert(ISSUER.into(), 0o2750);
+    issuer.block();
+    assert_eq!(issuer.data.dirs().get(ISSUER), Some(&0o2750));
+    assert_eq!(issuer.data.dirs().get(CREDENTIALS), Some(&DIR_MODE));
+
+    // Without the init it makes `issuer/` itself, the issuer's alone.
+    let alone = Issuer::with(c.request.write().unwrap());
+    alone.block();
+    assert_eq!(alone.data.dirs().get(ISSUER), Some(&DIR_MODE));
 }

@@ -1,10 +1,11 @@
-//! felixd's records, read as felixd 0.1.0 writes them.
+//! felixd's records, read as felixd 0.1.0 through 0.2.0-preview.1 write them.
 //!
-//! The formats are felixd's `docs/records.md` at the release
-//! `images/components.toml` pins. fx keeps its own decoders (decision 0011)
-//! and tests them against bytes felixd-core wrote
-//! (`tests/fixtures/felixd-0.1.0.txt`). A version or kind not listed here is
-//! refused, never guessed.
+//! The formats are felixd's `docs/records.md` at each release in [`FELIXD`];
+//! `images/components.toml` pins one of them. A later release only adds
+//! kinds and fields, so a cluster upgraded in place holds records of both and
+//! fx reads both. fx keeps its own decoders (decision 0011) and tests them
+//! against bytes felixd-core wrote (`tests/fixtures/felixd-*.txt`). A version
+//! or kind not listed here is refused, never guessed.
 //!
 //! Records come from workloads and nodes that may be hostile, so every length
 //! is checked against the record before it is used.
@@ -17,9 +18,21 @@ use serde_json::{Map, Value};
 
 use crate::path::{valid_id, valid_stream};
 
-/// The felixd release whose formats these are. CI checks it against
-/// `images/components.toml`.
-pub(crate) const FELIXD: &str = "0.1.0";
+/// The felixd releases whose formats these are, oldest first. CI checks that
+/// `images/components.toml` pins one of them. 0.1.1 writes what 0.1.0 does.
+pub(crate) const FELIXD: [&str; 3] = ["0.1.0", "0.1.1", "0.2.0-preview.1"];
+
+/// The newest of [`FELIXD`], named where a record is too new to read.
+pub(crate) const NEWEST: &str = "0.2.0-preview.1";
+
+/// [`FELIXD`] as people read a list: "0.1.0, 0.1.1 and 0.2.0-preview.1".
+pub(crate) fn releases() -> String {
+    match FELIXD.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
 
 // Output stream versions and kinds.
 const VERSION: u8 = 4;
@@ -35,11 +48,20 @@ const NEEDS_OPERATOR: u8 = 6;
 const TRIM: u8 = 7;
 const DEGRADED: u8 = 8;
 const DIVERGENCE: u8 = 9;
+const EFFECT_REQUEST: u8 = 10;
+const HOST_TRAP: u8 = 11;
+const HELD_REQUEST: u8 = 12;
 
 // Merge log.
 const MERGE_VERSION: u8 = 1;
 const MERGE_ENTRY: u8 = 0;
 const MERGE_CLAIM: u8 = 1;
+
+// Response stream.
+const RESPONSE_VERSION: u8 = 1;
+const RESPONSE: u8 = 0;
+const RESPONSE_CLAIM: u8 = 1;
+const RESPONSE_START: u8 = 2;
 
 /// The name felixd gives an output that names none.
 pub(crate) const DEFAULT_NAME: &str = "out";
@@ -61,12 +83,21 @@ pub(crate) enum DecodeError {
     InvalidKeyFlag(u8),
     /// A rejection's index is not 0.
     RejectionIndex(u32),
+    /// An effect request's kind or credential breaks felixd's rule.
+    InvalidRequest,
+    /// A response's outcome this fx does not know.
+    UnknownOutcome(u8),
+    /// A response's error detail is not UTF-8.
+    InvalidDetail,
 }
 
 impl DecodeError {
     /// Whether the record is likely from a newer felixd, rather than broken.
     pub(crate) fn is_unknown(&self) -> bool {
-        matches!(self, Self::UnknownVersion(_) | Self::UnknownKind { .. })
+        matches!(
+            self,
+            Self::UnknownVersion(_) | Self::UnknownKind { .. } | Self::UnknownOutcome(_)
+        )
     }
 }
 
@@ -75,17 +106,25 @@ impl fmt::Display for DecodeError {
         match self {
             Self::UnknownVersion(v) => write!(
                 f,
-                "record version {v}, which this fx (felixd {FELIXD} formats) does not know"
+                "record version {v}, which this fx (felixd formats up to {NEWEST}) does not know"
             ),
             Self::UnknownKind { version, kind } => write!(
                 f,
-                "record version {version} kind {kind}, which this fx (felixd {FELIXD} formats) does not know"
+                "record version {version} kind {kind}, which this fx (felixd formats up to {NEWEST}) does not know"
+            ),
+            Self::UnknownOutcome(o) => write!(
+                f,
+                "response outcome {o}, which this fx (felixd formats up to {NEWEST}) does not know"
             ),
             Self::Truncated => f.write_str("the record is shorter than its fields say"),
             Self::TrailingBytes(n) => write!(f, "{n} bytes after the end of the record"),
             Self::InvalidName => f.write_str("the output's name breaks felixd's rule"),
             Self::InvalidKeyFlag(b) => write!(f, "key flag {b}, not 0 or 1"),
             Self::RejectionIndex(i) => write!(f, "a rejection with index {i}, not 0"),
+            Self::InvalidRequest => {
+                f.write_str("the effect request's kind or credential breaks felixd's rule")
+            }
+            Self::InvalidDetail => f.write_str("the response's error detail is not UTF-8"),
         }
     }
 }
@@ -144,6 +183,7 @@ pub(crate) enum MarkerKind {
     Trim,
     Degraded,
     Divergence,
+    HostTrap,
 }
 
 impl MarkerKind {
@@ -154,6 +194,7 @@ impl MarkerKind {
             Self::Trim => "a trim record",
             Self::Degraded => "a degraded record",
             Self::Divergence => "a divergence record",
+            Self::HostTrap => "a host trap record",
         }
     }
 }
@@ -169,6 +210,18 @@ pub(crate) enum OutRecord<'a> {
         name: &'a str,
         key: Option<&'a [u8]>,
         payload: &'a [u8],
+    },
+    /// What a step asked an executor to do: an effect request, which is one
+    /// of the step's outputs. `held` when it was asked for at the spec's
+    /// bound on outstanding requests, so no executor performs it.
+    Request {
+        epoch: u64,
+        input_offset: u64,
+        index: u32,
+        kind: &'a str,
+        credential: Option<&'a str>,
+        body: &'a [u8],
+        held: bool,
     },
     /// A step that admission's projector refused.
     Rejection {
@@ -196,6 +249,7 @@ impl OutRecord<'_> {
     pub(crate) fn epoch(&self) -> u64 {
         match self {
             Self::Output { epoch, .. }
+            | Self::Request { epoch, .. }
             | Self::Rejection { epoch, .. }
             | Self::Claim { epoch, .. }
             | Self::Marker { epoch, .. } => *epoch,
@@ -235,6 +289,9 @@ pub(crate) fn output(record: &[u8]) -> Result<OutRecord<'_>, DecodeError> {
                     | TRIM
                     | DEGRADED
                     | DIVERGENCE
+                    | EFFECT_REQUEST
+                    | HOST_TRAP
+                    | HELD_REQUEST
             ));
     if !known {
         return Err(DecodeError::UnknownKind { version, kind });
@@ -310,6 +367,34 @@ pub(crate) fn output(record: &[u8]) -> Result<OutRecord<'_>, DecodeError> {
                 detail: r.rest(),
             })
         }
+        EFFECT_REQUEST | HELD_REQUEST => {
+            let input_offset = r.u64()?;
+            let index = r.u32()?;
+            let kind_len = r.u8()?;
+            let effect = std::str::from_utf8(r.bytes(kind_len.into())?)
+                .ok()
+                .filter(|k| valid_effect_kind(k))
+                .ok_or(DecodeError::InvalidRequest)?;
+            let credential = match r.u8()? {
+                0 => None,
+                len => Some(
+                    std::str::from_utf8(r.bytes(len.into())?)
+                        .ok()
+                        .filter(|c| valid_id(c))
+                        .ok_or(DecodeError::InvalidRequest)?,
+                ),
+            };
+            Ok(OutRecord::Request {
+                epoch,
+                input_offset,
+                index,
+                kind: effect,
+                credential,
+                body: r.rest(),
+                held: kind == HELD_REQUEST,
+            })
+        }
+        HOST_TRAP => Ok(marker(MarkerKind::HostTrap)),
         FAILURE | CLASSED_FAILURE => Ok(marker(MarkerKind::Failure)),
         NEEDS_OPERATOR => Ok(marker(MarkerKind::NeedsOperator)),
         TRIM => Ok(marker(MarkerKind::Trim)),
@@ -377,6 +462,149 @@ fn skip_next(r: &mut Reader<'_>) -> Result<(), DecodeError> {
     r.bytes(len).map(|_| ())
 }
 
+/// felixd's rule for an effect kind (`output::validate_effect_kind`): a
+/// versioned interface such as `felixd:http/fetch@0.1.0`, at most 255 bytes;
+/// namespace, package and interface start with `a-z` and hold `a-z`, `0-9`
+/// and `-`; the version is `A-Z`, `a-z`, `0-9`, `.`, `-` and `+`.
+fn valid_effect_kind(kind: &str) -> bool {
+    fn wit_name(name: &str) -> bool {
+        name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }
+    let Some((path, version)) = kind.split_once('@') else {
+        return false;
+    };
+    let Some((namespace, rest)) = path.split_once(':') else {
+        return false;
+    };
+    let Some((package, interface)) = rest.split_once('/') else {
+        return false;
+    };
+    kind.len() <= usize::from(u8::MAX)
+        && [namespace, package, interface].iter().all(|n| wit_name(n))
+        && !version.is_empty()
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+}
+
+/// An effect request's id: its input offset and index on the output stream,
+/// and the epoch that wrote it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RequestId {
+    pub(crate) input_offset: u64,
+    pub(crate) index: u32,
+    pub(crate) epoch: u64,
+}
+
+/// How an effect ended, as felixd's executor recorded it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Outcome<'a> {
+    Ok(&'a [u8]),
+    Error {
+        code: u32,
+        detail: &'a str,
+    },
+    Timeout,
+    Unknown,
+    Backpressure,
+    /// The answer to a held request, which no executor performed.
+    Held,
+}
+
+impl Outcome<'_> {
+    pub(crate) fn describe(&self) -> &'static str {
+        match self {
+            Self::Ok(_) => "ok",
+            Self::Error { .. } => "error",
+            Self::Timeout => "timeout",
+            Self::Unknown => "unknown",
+            Self::Backpressure => "backpressure",
+            Self::Held => "held",
+        }
+    }
+}
+
+/// A record on a workload's response stream, `wl.<id>.resp`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ResponseRecord<'a> {
+    /// An executor's answer to one of the workload's effect requests.
+    Response {
+        epoch: u64,
+        request: RequestId,
+        outcome: Outcome<'a>,
+    },
+    /// The holder's executor starting its epoch on the stream.
+    Claim { epoch: u64, node: &'a [u8] },
+    /// An executor about to perform a request.
+    Start { epoch: u64, request: RequestId },
+}
+
+/// Decodes a response stream record.
+pub(crate) fn response(record: &[u8]) -> Result<ResponseRecord<'_>, DecodeError> {
+    let mut r = Reader::new(record);
+    let version = r.u8()?;
+    if version != RESPONSE_VERSION {
+        return Err(DecodeError::UnknownVersion(version));
+    }
+    let kind = r.u8()?;
+    let epoch = r.u64()?;
+    let request = |r: &mut Reader<'_>| -> Result<RequestId, DecodeError> {
+        Ok(RequestId {
+            input_offset: r.u64()?,
+            index: r.u32()?,
+            epoch: r.u64()?,
+        })
+    };
+    match kind {
+        RESPONSE => {
+            let request = request(&mut r)?;
+            let outcome = match r.u8()? {
+                0 => Outcome::Ok(r.rest()),
+                1 => {
+                    let code = r.u32()?;
+                    let detail =
+                        std::str::from_utf8(r.rest()).map_err(|_| DecodeError::InvalidDetail)?;
+                    Outcome::Error { code, detail }
+                }
+                bare @ 2..=5 => {
+                    let left = r.rest().len();
+                    if left > 0 {
+                        return Err(DecodeError::TrailingBytes(left));
+                    }
+                    match bare {
+                        2 => Outcome::Timeout,
+                        3 => Outcome::Unknown,
+                        4 => Outcome::Backpressure,
+                        _ => Outcome::Held,
+                    }
+                }
+                other => return Err(DecodeError::UnknownOutcome(other)),
+            };
+            Ok(ResponseRecord::Response {
+                epoch,
+                request,
+                outcome,
+            })
+        }
+        RESPONSE_CLAIM => Ok(ResponseRecord::Claim {
+            epoch,
+            node: r.rest(),
+        }),
+        RESPONSE_START => {
+            let request = request(&mut r)?;
+            let left = r.rest().len();
+            if left > 0 {
+                return Err(DecodeError::TrailingBytes(left));
+            }
+            Ok(ResponseRecord::Start { epoch, request })
+        }
+        kind => Err(DecodeError::UnknownKind { version, kind }),
+    }
+}
+
 /// The parts of a workload's spec the walk uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Spec {
@@ -390,6 +618,11 @@ pub(crate) struct Spec {
     pub(crate) upgrades: Vec<(u64, String)>,
     /// The `wl.admission.out` offset of the decision that admitted it.
     pub(crate) admitted: Option<u64>,
+    /// The stream its outputs go to, when the spec names one.
+    pub(crate) output: Option<String>,
+    /// Whether it binds effects (felixd 0.2.0-preview.1 on): its response
+    /// stream is then merged in after its inputs.
+    pub(crate) effects: bool,
 }
 
 impl Spec {
@@ -400,6 +633,28 @@ impl Spec {
             .filter(|(at, _)| *at <= offset)
             .max_by_key(|(at, _)| *at)
             .map_or(self.module.as_str(), |(_, module)| module.as_str())
+    }
+
+    /// The streams the workload steps, in the order merge entries number
+    /// them, as felixd's `sources`: its inputs, then, when it binds effects,
+    /// its response stream. `workload` names it when the spec names no
+    /// output stream of the usual form.
+    pub(crate) fn sources(&self, workload: &str) -> Vec<String> {
+        let mut sources = self.inputs.clone();
+        if self.effects {
+            let id = self
+                .output
+                .as_deref()
+                .and_then(crate::path::output_of)
+                .unwrap_or(workload);
+            sources.push(crate::path::response_stream(id));
+        }
+        sources
+    }
+
+    /// Whether it steps more than one stream, and so has a merge log.
+    pub(crate) fn merged(&self) -> bool {
+        self.inputs.len() > 1 || self.effects
     }
 }
 
@@ -496,13 +751,43 @@ fn workload_spec(spec: &Map<String, Value>) -> Result<Spec, SpecError> {
             .collect::<Result<_, SpecError>>()?,
         Some(_) => return Err(bad("the spec's upgrades are not a list")),
     };
+    let output = match spec.get("output") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .filter(|s| valid_stream(s))
+                .map(str::to_owned)
+                .ok_or_else(|| bad("an output that is not a stream name"))?,
+        ),
+    };
     Ok(Spec {
         id: None,
         module: module_hash,
         inputs,
         upgrades,
         admitted: None,
+        output,
+        effects: binds_effects(spec.get("effects"))?,
     })
+}
+
+/// Whether a spec's `effects` binds any kind or credential, as felixd's
+/// `Effects::is_empty`. A spec from before effects has none.
+fn binds_effects(value: Option<&Value>) -> Result<bool, SpecError> {
+    let effects = match value {
+        None | Some(Value::Null) => return Ok(false),
+        Some(Value::Object(effects)) => effects,
+        Some(_) => return Err(bad("the spec's effects are not an object")),
+    };
+    let mut binds = false;
+    for field in ["kinds", "credentials"] {
+        match effects.get(field) {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(list)) => binds |= !list.is_empty(),
+            Some(_) => return Err(bad("the spec's effects list is not a list")),
+        }
+    }
+    Ok(binds)
 }
 
 /// A module is named by its sha256, 64 lowercase hex digits.
@@ -527,9 +812,11 @@ fn input(value: &Value) -> Result<String, SpecError> {
 pub(crate) mod tests {
     use super::*;
 
-    /// The records felixd-core v0.1.0 wrote, by name.
-    pub(crate) fn fixture(name: &str) -> Vec<u8> {
-        let text = include_str!("../tests/fixtures/felixd-0.1.0.txt");
+    /// What felixd-core wrote at each release fx has fixtures for.
+    const V0_1_0: &str = include_str!("../tests/fixtures/felixd-0.1.0.txt");
+    const V0_2_0_PREVIEW_1: &str = include_str!("../tests/fixtures/felixd-0.2.0-preview.1.txt");
+
+    fn fixture_in(text: &str, name: &str) -> Vec<u8> {
         for line in text
             .lines()
             .filter(|l| !l.starts_with('#') && !l.is_empty())
@@ -542,6 +829,16 @@ pub(crate) mod tests {
         panic!("no fixture {name}");
     }
 
+    /// The records felixd-core v0.1.0 wrote, by name.
+    pub(crate) fn fixture(name: &str) -> Vec<u8> {
+        fixture_in(V0_1_0, name)
+    }
+
+    /// The records felixd-core v0.2.0-preview.1 wrote, by name.
+    pub(crate) fn fixture_new(name: &str) -> Vec<u8> {
+        fixture_in(V0_2_0_PREVIEW_1, name)
+    }
+
     pub(crate) fn unhex(hex: &str) -> Vec<u8> {
         (0..hex.len())
             .step_by(2)
@@ -549,9 +846,8 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn names() -> Vec<String> {
-        include_str!("../tests/fixtures/felixd-0.1.0.txt")
-            .lines()
+    fn names_in(text: &str) -> Vec<String> {
+        text.lines()
             .filter(|l| !l.starts_with('#') && !l.is_empty())
             .map(|l| l.split_once(' ').unwrap().0.to_owned())
             .collect()
@@ -669,18 +965,32 @@ pub(crate) mod tests {
         record[0] = 5;
         assert_eq!(output(&record), Err(DecodeError::UnknownVersion(5)));
         record[0] = 4;
-        record[1] = 10;
+        record[1] = 13;
         assert_eq!(
             output(&record),
             Err(DecodeError::UnknownKind {
                 version: 4,
-                kind: 10
+                kind: 13
             })
         );
         // Kinds added in version 4 are not version 3 kinds.
         let mut rejection = fixture("rejection");
         rejection[0] = 3;
         assert!(output(&rejection).unwrap_err().is_unknown());
+        let mut request = fixture_new("effect-request");
+        request[0] = 3;
+        assert!(output(&request).unwrap_err().is_unknown());
+        let mut answer = fixture_new("response-ok");
+        answer[0] = 2;
+        assert_eq!(response(&answer), Err(DecodeError::UnknownVersion(2)));
+        answer[0] = 1;
+        answer[1] = 3;
+        assert!(response(&answer).unwrap_err().is_unknown());
+        let mut held = fixture_new("response-held");
+        let last = held.len() - 1;
+        held[last] = 6;
+        assert_eq!(response(&held), Err(DecodeError::UnknownOutcome(6)));
+        assert!(response(&held).unwrap_err().is_unknown());
         let mut entry = fixture("merge-entry");
         entry[0] = 2;
         assert_eq!(merge(&entry), Err(DecodeError::UnknownVersion(2)));
@@ -693,18 +1003,31 @@ pub(crate) mod tests {
 
     #[test]
     fn i6_cut_records_are_refused_or_read_within_their_bytes() {
-        for name in names() {
-            let full = fixture(&name);
-            for len in 0..full.len() {
-                let cut = &full[..len];
-                // Never panics; a cut record either fails or, for kinds whose
-                // last field is "the rest", decodes from the bytes it has.
-                let _ = output(cut);
-                let _ = merge(cut);
-                let _ = spec_record(cut);
-                let _ = workloads_value(cut);
+        for text in [V0_1_0, V0_2_0_PREVIEW_1] {
+            for name in names_in(text) {
+                let full = fixture_in(text, &name);
+                for len in 0..full.len() {
+                    let cut = &full[..len];
+                    // Never panics; a cut record either fails or, for kinds
+                    // whose last field is "the rest", decodes from the bytes
+                    // it has.
+                    let _ = output(cut);
+                    let _ = merge(cut);
+                    let _ = response(cut);
+                    let _ = spec_record(cut);
+                    let _ = workloads_value(cut);
+                }
             }
         }
+        let start = fixture_new("response-start");
+        let mut long = start.clone();
+        long.push(0);
+        assert_eq!(response(&long), Err(DecodeError::TrailingBytes(1)));
+        let mut timeout = fixture_new("response-held");
+        let last = timeout.len() - 1;
+        timeout[last] = 2;
+        timeout.push(b'x');
+        assert_eq!(response(&timeout), Err(DecodeError::TrailingBytes(1)));
         assert_eq!(output(&[]), Err(DecodeError::Truncated));
         let entry = fixture("merge-entry");
         assert_eq!(
@@ -741,26 +1064,230 @@ pub(crate) mod tests {
             let spec = spec.replace("MOD", &"a".repeat(64));
             assert!(spec_record(spec.as_bytes()).is_err(), "{spec}");
         }
+        for effects in [r#""effects":[]"#, r#""effects":{"kinds":"x"}"#] {
+            let spec = format!(
+                r#"{{"format":1,"id":"a","spec":{{"module":"{}","input":"s",{effects}}}}}"#,
+                "a".repeat(64)
+            );
+            assert!(spec_record(spec.as_bytes()).is_err(), "{spec}");
+        }
+        // An effect request whose kind or credential breaks felixd's rule.
+        let request = fixture_new("effect-request");
+        let kind_at = 2 + 8 + 8 + 4;
+        let kind_len = usize::from(request[kind_at]);
+        let mut bad_kind = request.clone();
+        bad_kind[kind_at + 1] = 0x1b;
+        assert_eq!(output(&bad_kind), Err(DecodeError::InvalidRequest));
+        let mut bad_credential = request.clone();
+        bad_credential[kind_at + 1 + kind_len + 1] = b'A';
+        assert_eq!(output(&bad_credential), Err(DecodeError::InvalidRequest));
+        let mut long_credential = request;
+        long_credential[kind_at + 1 + kind_len] = u8::MAX;
+        assert_eq!(output(&long_credential), Err(DecodeError::Truncated));
+        // An error detail that is not UTF-8.
+        let mut detail = fixture_new("response-error");
+        let last = detail.len() - 1;
+        detail[last] = 0xff;
+        assert_eq!(response(&detail), Err(DecodeError::InvalidDetail));
+    }
+
+    #[test]
+    fn effect_kinds_follow_felixds_rule() {
+        for good in [
+            "felixd:http/fetch@0.1.0",
+            "felixd:time/now@0.1.0",
+            "acme-co:db2/query@1.0.0-rc.1+b7",
+        ] {
+            assert!(valid_effect_kind(good), "{good}");
+        }
+        for bad in [
+            "",
+            "felixd:http/fetch",
+            "felixd:http@0.1.0",
+            "http/fetch@0.1.0",
+            "Felixd:http/fetch@0.1.0",
+            "felixd:1http/fetch@0.1.0",
+            "felixd:http/fetch@",
+            "felixd:http/fetch@0.1 0",
+        ] {
+            assert!(!valid_effect_kind(bad), "{bad}");
+        }
+        assert!(!valid_effect_kind(&format!("a:b/c@{}", "1".repeat(250))));
+    }
+
+    #[test]
+    fn i9_both_releases_write_the_records_they_share_alike() {
+        // felixd 0.2.0-preview.1 adds kinds and fields and changes none, so a
+        // cluster upgraded in place holds records fx reads the same way.
+        for name in names_in(V0_1_0) {
+            assert_eq!(fixture(&name), fixture_new(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn i9_decodes_effect_requests_and_host_traps_felixd_wrote() {
+        assert_eq!(
+            output(&fixture_new("effect-request")).unwrap(),
+            OutRecord::Request {
+                epoch: 6,
+                input_offset: 30,
+                index: 1,
+                kind: "felixd:http/fetch@0.1.0",
+                credential: Some("weather-api"),
+                body: b"GET /now",
+                held: false,
+            }
+        );
+        assert_eq!(
+            output(&fixture_new("effect-request-held")).unwrap(),
+            OutRecord::Request {
+                epoch: 6,
+                input_offset: 31,
+                index: 0,
+                kind: "felixd:time/now@0.1.0",
+                credential: None,
+                body: b"",
+                held: true,
+            }
+        );
+        match output(&fixture_new("host-trap")).unwrap() {
+            OutRecord::Marker { epoch, kind, .. } => {
+                assert_eq!((epoch, kind), (6, MarkerKind::HostTrap));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn i9_decodes_responses_felixd_wrote() {
+        let request = RequestId {
+            input_offset: 30,
+            index: 1,
+            epoch: 6,
+        };
+        assert_eq!(
+            response(&fixture_new("response-ok")).unwrap(),
+            ResponseRecord::Response {
+                epoch: 7,
+                request,
+                outcome: Outcome::Ok(b"{\"temp\":21.5}"),
+            }
+        );
+        assert_eq!(
+            response(&fixture_new("response-error")).unwrap(),
+            ResponseRecord::Response {
+                epoch: 7,
+                request,
+                outcome: Outcome::Error {
+                    code: 503,
+                    detail: "busy"
+                },
+            }
+        );
+        assert_eq!(
+            response(&fixture_new("response-held")).unwrap(),
+            ResponseRecord::Response {
+                epoch: 7,
+                request,
+                outcome: Outcome::Held,
+            }
+        );
+        assert_eq!(
+            response(&fixture_new("response-claim")).unwrap(),
+            ResponseRecord::Claim {
+                epoch: 7,
+                node: b"node-c"
+            }
+        );
+        assert_eq!(
+            response(&fixture_new("response-start")).unwrap(),
+            ResponseRecord::Start { epoch: 7, request }
+        );
+    }
+
+    #[test]
+    fn i9_decodes_specs_that_bind_effects() {
+        let bound = spec_record(&fixture_new("spec-record-effects")).unwrap();
+        assert_eq!(bound.id.as_deref(), Some("weather"));
+        assert_eq!(bound.inputs, ["sensors.temp"]);
+        assert!(bound.effects);
+        assert!(bound.merged());
+        assert_eq!(bound.sources("other"), ["sensors.temp", "wl.weather.resp"]);
+        // A provisional upgrade runs from its offset like any other.
+        assert_eq!(bound.module_at(199), "a".repeat(64));
+        assert_eq!(bound.module_at(200), "c".repeat(64));
+
+        let one = spec_record(&fixture_new("spec-record-one-input")).unwrap();
+        assert!(!one.effects);
+        assert!(!one.merged());
+        assert_eq!(one.sources("stats"), ["sensors.temp"]);
+        let several = spec_record(&fixture_new("spec-record-several-inputs")).unwrap();
+        assert!(several.merged());
+        assert_eq!(
+            several.sources("alerts"),
+            ["wl.stats.out", "sensors.humidity"]
+        );
+
+        // Effects that bind nothing are none.
+        let empty = format!(
+            r#"{{"format":1,"id":"a","spec":{{"module":"{}","input":"s","effects":{{"kinds":[]}}}}}}"#,
+            "a".repeat(64)
+        );
+        assert!(!spec_record(empty.as_bytes()).unwrap().effects);
+        // With no output stream of the usual form, the walk names the stream.
+        let unnamed = format!(
+            r#"{{"format":1,"id":"a","spec":{{"module":"{}","input":"s","effects":{{"credentials":["k"]}}}}}}"#,
+            "a".repeat(64)
+        );
+        assert_eq!(
+            spec_record(unnamed.as_bytes()).unwrap().sources("a"),
+            ["s", "wl.a.resp"]
+        );
+    }
+
+    /// The felixd version a components manifest pins.
+    fn pinned_felixd(components: &str) -> Option<String> {
+        let mut lines = components.lines().map(str::trim);
+        while let Some(line) = lines.next() {
+            if line == r#"name = "felixd""# {
+                return lines
+                    .find_map(|l| l.strip_prefix("version = "))
+                    .map(|v| v.trim_matches('"').to_owned());
+            }
+        }
+        None
+    }
+
+    /// Whether fx reads the records of the felixd a manifest pins.
+    fn reads_pinned(components: &str) -> bool {
+        pinned_felixd(components).is_some_and(|v| FELIXD.contains(&v.as_str()))
     }
 
     #[test]
     fn i9_formats_are_those_of_the_pinned_felixd() {
         let components = include_str!("../../../images/components.toml");
-        let mut lines = components.lines().map(str::trim);
-        let mut pinned = None;
-        while let Some(line) = lines.next() {
-            if line == r#"name = "felixd""# {
-                pinned = lines
-                    .find_map(|l| l.strip_prefix("version = "))
-                    .map(|v| v.trim_matches('"').to_owned());
-                break;
-            }
-        }
-        assert_eq!(
-            pinned.as_deref(),
-            Some(FELIXD),
-            "images/components.toml pins another felixd than fx decodes; \
-             check docs/records.md at the new release and regenerate the fixtures"
+        assert!(
+            reads_pinned(components),
+            "images/components.toml pins felixd {:?}, whose formats fx does not list ({}); \
+             check docs/records.md at the new release and add its fixtures",
+            pinned_felixd(components),
+            releases()
         );
+    }
+
+    #[test]
+    fn i9_a_felixd_fx_does_not_list_fails_the_check() {
+        let manifest = |v: &str| format!("[[component]]\nname = \"felixd\"\nversion = \"{v}\"\n");
+        for known in FELIXD {
+            assert!(reads_pinned(&manifest(known)), "{known}");
+        }
+        for unknown in ["0.2.0", "0.3.0-preview.1", "0.0.9", ""] {
+            assert!(!reads_pinned(&manifest(unknown)), "{unknown}");
+        }
+        assert!(!reads_pinned(
+            "[[component]]\nname = \"felix\"\nversion = \"0.1.0\"\n"
+        ));
+        assert_eq!(releases(), "0.1.0, 0.1.1 and 0.2.0-preview.1");
+        assert_eq!(FELIXD.last(), Some(&NEWEST));
     }
 }

@@ -518,3 +518,34 @@ fn padded(module: &[u8], len: usize) -> Vec<u8> {
     assert_eq!(out.len(), len, "the padding does not fit");
     out
 }
+
+/// The name and version of each package in Cargo.lock.
+fn locked_versions(lock: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    let mut name = None;
+    for line in lock.lines() {
+        if line == "[[package]]" {
+            name = None;
+        } else if let Some(n) = line.strip_prefix("name = ") {
+            name = Some(n.trim_matches('"'));
+        } else if let (Some(n), Some(v)) = (name, line.strip_prefix("version = ")) {
+            out.push((n, v.trim_matches('"')));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_linked_felixd_is_one_fx_reads_the_records_of() {
+    let locked = locked_versions(include_str!("../../Cargo.lock"));
+    for krate in ["felixd-core", "felixd-runtime"] {
+        let versions: Vec<_> = locked
+            .iter()
+            .filter(|(n, _)| *n == krate)
+            .map(|(_, v)| *v)
+            .collect();
+        assert_eq!(versions, [LINKED], "{krate} in Cargo.lock");
+    }
+    // `fx at` replays records that `fx why` must be able to read too.
+    assert!(crate::records::FELIXD.contains(&LINKED));
+}

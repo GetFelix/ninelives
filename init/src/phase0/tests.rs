@@ -10,6 +10,11 @@ fn the_scope_is_the_role_or_first_boot() {
         Scope::Role(Role::Storage)
     );
     assert_eq!(scope(Some(RoleFile::Absent)), Scope::FirstBoot);
+    // The issuer's role is the image's, known before phase 0.
+    assert_eq!(
+        scope(Some(RoleFile::Fixed(Role::Issuer))),
+        Scope::Role(Role::Issuer)
+    );
     // An invalid role runs no role-gated service, and the join never runs
     // again: the first-boot ruleset still covers what does run.
     assert_eq!(

@@ -33,7 +33,7 @@ use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
 use crate::record::{self, MachineState, Record};
 use crate::runtime;
-use crate::select::{JoinEnv, RoleFile};
+use crate::select::{self, JoinEnv, RoleFile};
 use crate::sys::{self, Forked};
 use crate::watchdog::{self, linux::Watchdog};
 
@@ -56,7 +56,8 @@ pub(crate) struct Booted {
     pub(crate) launchers: Vec<Option<Launcher>>,
     /// The config, once it is read and checked.
     pub(crate) config: Option<&'static Config>,
-    /// `$DATA/join/role`, read before phase 0, or `None` without `$DATA`.
+    /// `$DATA/join/role`, read before phase 0, or the config's fixed role;
+    /// `None` without `$DATA`.
     pub(crate) role: Option<RoleFile>,
     /// `$DATA/join/env`, read with the role on a boot after the join, or
     /// `None` on a first boot or without `$DATA`.
@@ -92,7 +93,7 @@ pub(crate) fn run() -> Booted {
         launchers: Vec::new(),
     };
     let planned = boot_plan::run(&mut ops);
-    // The join's launcher took the config partition; should none have
+    // The holder's launcher took the config partition; should none have
     // been forked, PID 1 still holds no copy past step 9 (I11).
     ops.config = None;
 
@@ -101,8 +102,12 @@ pub(crate) fn run() -> Booted {
     // never runs again (T71), so only root can have written the file; it
     // is still read beneath `$DATA` without links or mount crossings, the
     // partition is `nodev`, and what comes of it is a role or a fixed
-    // reason, never the file's bytes.
-    let role = ops.data.as_ref().map(data::linux::read_role);
+    // reason, never the file's bytes. A machine whose image fixes its role
+    // (the issuer) has no join and reads no file.
+    let role = ops
+        .data
+        .as_ref()
+        .map(|data| select::role(planned.config, || data::linux::read_role(data)));
     // The test image's fault switch (`fault`), as root, once the disks the
     // data partition's scan waited for are there: what this boot's loop is
     // to do besides its work.
@@ -233,8 +238,8 @@ struct Linux {
     watchdog: Option<Watchdog>,
     kernel_log: Option<OwnedFd>,
     data: Option<OwnedFd>,
-    /// The config partition, on a first boot, until the join's launcher
-    /// has its copy. Never read here.
+    /// The config partition, when boot opened it, until its holder's
+    /// launcher has its copy. Never read here.
     config: Option<OwnedFd>,
     launchers: Vec<Option<Launcher>>,
 }
@@ -254,10 +259,10 @@ impl BootOps for Linux {
         mounted
     }
 
-    fn role_absent(&mut self) -> bool {
+    fn absent(&mut self, file: &str) -> bool {
         self.data
             .as_ref()
-            .is_some_and(|data| data::linux::read_role(data) == RoleFile::Absent)
+            .is_some_and(|data| data::beneath::absent(data, file))
     }
 
     fn open_config_partition(&mut self) -> Result<(), Failure> {
@@ -419,9 +424,10 @@ impl BootOps for Linux {
         }
         // One entry per service, so the loop finds each by the config's
         // order.
-        // The join's launcher alone gets the config partition; PID 1's
-        // copy is closed once it is forked, whatever came of it.
-        let config = if service.first_boot {
+        // The holder's launcher alone gets the config partition, the join's
+        // or the `config_partition` service's; PID 1's copy is closed once
+        // it is forked, whatever came of it.
+        let config = if service.holds_config_partition() {
             self.config.take()
         } else {
             None

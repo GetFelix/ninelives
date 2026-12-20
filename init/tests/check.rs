@@ -146,6 +146,7 @@ fn accounts(variant: Option<&str>) -> (String, String) {
     match variant {
         Some("test") => files.push(include_str!("../../images/test/users.toml")),
         Some("development") => files.push(include_str!("../../images/development/users.toml")),
+        Some("issuer") => files.push(include_str!("../../images/issuer/users.toml")),
         _ => {}
     }
     for text in files {
@@ -188,15 +189,53 @@ fn show(v: &toml::Value) -> String {
 }
 
 /// A variant's config, its own services after the image's, as
-/// `variant_init_config` builds it.
+/// `variant_init_config` builds it; the issuer's machine also gets its
+/// fixed role, as the first key of `[machine]` (`fix_issuer_role`).
 fn variant_config(variant: Option<&str>) -> String {
     let base = include_str!("../../images/init.toml");
     let extra = match variant {
         Some("test") => include_str!("../../images/test/init.toml"),
         Some("development") => include_str!("../../images/development/init.toml"),
+        Some("issuer") => include_str!("../../images/issuer/init.toml"),
         _ => return base.to_string(),
     };
+    let base = if variant == Some("issuer") {
+        assert_eq!(base.matches("\n[machine]\n").count(), 1);
+        base.replacen("\n[machine]\n", "\n[machine]\nrole = \"issuer\"\n", 1)
+    } else {
+        base.to_string()
+    };
     format!("{}\n\n{extra}", base.trim_end_matches('\n'))
+}
+
+/// The issuer image's config passes in the production init, provisions
+/// with the config partition, serves its state as the same user, and
+/// opens only the issuer's port.
+#[test]
+fn the_issuer_images_config_passes_and_opens_only_the_issuer_port() {
+    let dir = tempdir("the_issuer_images_config_passes_and_opens_only_the_issuer_port");
+    let path = write(&dir, "issuer.toml", &variant_config(Some("issuer")));
+    let out = Command::new(INIT).arg("check").arg(&path).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 2 services"));
+    let out = Command::new(INIT)
+        .args([
+            "firewall".as_ref(),
+            "print".as_ref(),
+            path.as_os_str(),
+            "issuer".as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text.matches("dport").count(), 1, "{text}");
+    assert!(text.contains("tcp dport 7443 accept"), "{text}");
 }
 
 /// Every image's users and groups match its config, so a service added
@@ -207,9 +246,9 @@ fn every_images_users_match_its_config() {
     let dir = tempdir("every_images_users_match_its_config");
     // Only the test image's own init takes the test image's config.
     let variants = if cfg!(feature = "test-image") {
-        vec![None, Some("test"), Some("development")]
+        vec![None, Some("test"), Some("development"), Some("issuer")]
     } else {
-        vec![None, Some("development")]
+        vec![None, Some("development"), Some("issuer")]
     };
     for variant in variants {
         let (passwd, group) = accounts(variant);
@@ -335,6 +374,103 @@ fn firewall_print_shows_the_ruleset_for_a_scope() {
         assert!(text.starts_with("table inet ninelives {\n"), "{text}");
         assert_eq!(text.matches("policy drop;").count(), 3, "{text}");
     }
+}
+
+/// An issuer machine (issuer.md, "Where it runs"): the image fixes its
+/// role, and it runs provisioning and the issuer, and no join.
+const ISSUER: &str = r#"
+version = 1
+
+[machine]
+init_uid = 900
+init_gid = 900
+data_partition = "ninelives-data"
+data_fstype = "ext4"
+data_mount = "/var/lib/ninelives"
+data_wait_s = 60
+hostname = "issuer"
+watchdog_s = 60
+shutdown_budget_s = 0
+metadata = []
+role = "issuer"
+
+[[service]]
+name = "issuer-provision"
+roles = ["issuer"]
+phase = 2
+kind = "once"
+config_partition = "issuer/registry"
+exec = ["/usr/lib/ninelives/nl-issuer", "provision", "--data", "/var/lib/ninelives"]
+uid = 1010
+gid = 1010
+state_dir = "issuer"
+quota = "64M"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.write = ["/var/lib/ninelives/issuer"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+
+[[service]]
+name = "issuer-serve"
+roles = ["issuer"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-issuer", "serve", "--data", "/var/lib/ninelives"]
+uid = 1010
+gid = 1010
+state_of = "issuer-provision"
+listen = ["tcp/7443"]
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.write = ["/var/lib/ninelives/issuer"]
+stop_timeout_s = 10
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }
+"#;
+
+#[test]
+fn an_issuer_config_passes_and_opens_only_the_issuer_port() {
+    let dir = tempdir("an_issuer_config_passes_and_opens_only_the_issuer_port");
+    let path = write(&dir, "issuer.toml", ISSUER);
+    let out = Command::new(INIT).arg("check").arg(&path).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 2 services"));
+    let out = Command::new(INIT)
+        .args([
+            "firewall".as_ref(),
+            "print".as_ref(),
+            path.as_os_str(),
+            "issuer".as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text.matches("dport").count(), 1, "{text}");
+    assert!(text.contains("tcp dport 7443 accept"), "{text}");
+
+    // Without the fixed role the issuer's services name a role no join
+    // gives, and nothing would ever start them.
+    let unfixed = write(
+        &dir,
+        "unfixed.toml",
+        &ISSUER.replace("role = \"issuer\"\n", ""),
+    );
+    let out = Command::new(INIT)
+        .arg("check")
+        .arg(&unfixed)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("is never given by the join"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

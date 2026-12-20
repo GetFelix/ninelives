@@ -30,9 +30,10 @@ fn main() -> ExitCode {
         Command::Help => out(config::USAGE, ExitCode::SUCCESS),
         Command::Version => out(
             &format!(
-                "fx {} (felixd {} record formats)\n",
+                "fx {} (felixd {} record formats; fx at replays as felixd {})\n",
                 env!("CARGO_PKG_VERSION"),
-                records::FELIXD
+                records::releases(),
+                at::LINKED
             ),
             ExitCode::SUCCESS,
         ),

@@ -11,15 +11,17 @@ publish = false
 name = "fx"
 path = "src/main.rs"
 
-# felix-client at the version the pinned felixd release uses (docs/felixd-contract.md).
+# felix-client at the version the newest felixd fx reads uses (0.2.0-preview.1;
+# docs/felixd-contract.md): a 0.8 broker refuses a 0.7 client.
 # `fx why` decodes felixd's records itself (decision 0011). `fx at` links
-# felixd's core and runtime at the release images pin, so its replay is
+# felixd's core and runtime at the release the image pins, so its replay is
 # felixd's (docs/components/fx.md#fx-at).
 [dependencies]
 anyhow = "1.0.100"
-felix-client = "=0.7.2"
-# felixd 0.1.1 (GetFelix/felixd#373), by its tag; Cargo.lock locks the
-# tag to its commit, 43c7047.
+felix-client = "=0.8.0-preview.4"
+# felixd 0.1.1, by its tag; Cargo.lock locks the tag to its commit, 43c7047.
+# 0.2.0-preview.1 pins wasmtime 50.0.0, serde 1.0.229 (yanked) and serde_json
+# 1.0.154, which 0.1.1 patched (GetFelix/felixd#373) and main has not yet.
 felixd-core = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", tag = "v0.1.1" }
 felixd-runtime = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", tag = "v0.1.1" }
 # fx why reads spec records as JSON values. 1.0.157 has the fixes for

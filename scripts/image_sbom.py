@@ -126,6 +126,10 @@ def sbom(inv: dict, name: str, image_sha256: str) -> dict:
                          download=k["url"], sourceInfo=f"tarball SHA-256 {k['tarball_sha256']}, config SHA-256 {k['config_sha256']}"))
     parts.append(package("SPDXRef-init", "ninelives-init", inv["commit"], inv["init"]["sha256"], INIT_LICENSE,
                          download=f"git+{REPO}@{inv['commit']}"))
+    if "issuer" in inv:
+        # The issuer image's nl-issuer, built from the same commit (issuer/Cargo.toml).
+        parts.append(package("SPDXRef-issuer", "ninelives-issuer", inv["commit"], inv["issuer"]["sha256"], INIT_LICENSE,
+                             download=f"git+{REPO}@{inv['commit']}"))
     refs = [x["SPDXID"] for x in parts]
     if len(set(refs)) != len(refs):
         raise SystemExit("two packages have the same SPDX identifier")

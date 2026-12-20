@@ -3294,6 +3294,7 @@ name = "ninelives-mission-control"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "sha2",
 ]
 
 [[package]]

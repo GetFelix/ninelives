@@ -22,6 +22,11 @@ use felixd_runtime::{Input, Runtime, Workload};
 use crate::path::StreamRef;
 use crate::walk::{Log, ReadError, Rec};
 
+/// The felixd release whose felixd-core and felixd-runtime fx links, by its
+/// tag (Cargo.toml). A test checks it against Cargo.lock and against the
+/// releases fx decodes records of.
+pub(crate) const LINKED: &str = "0.1.1";
+
 /// Where a replay stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {

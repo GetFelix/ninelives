@@ -201,7 +201,8 @@ fn once<'a>(
 }
 
 /// The checks: the fixed accounts have the init's numbers; each service
-/// runs as a user named for it (a renewal helper as its service's) with the
+/// runs as a user named for it (a renewal helper as its service's, a
+/// `state_of` service as its provisioning service's) with the
 /// config's uid and gid, and its gid is a group named for it or one of the
 /// two fixed groups; and nothing else is in either file.
 pub(crate) fn compare(c: &Config, a: &Accounts) -> Problems {
@@ -226,7 +227,11 @@ pub(crate) fn compare(c: &Config, a: &Accounts) -> Problems {
     let mut gids = BTreeSet::from([0, m.init_gid, STOP_GID, INSPECT_GID]);
     for s in &c.services {
         let at = format!("service {}", s.name);
-        let owner = s.renews.as_deref().unwrap_or(&s.name);
+        let owner = s
+            .renews
+            .as_deref()
+            .or(s.state_of.as_deref())
+            .unwrap_or(&s.name);
         owners.insert(owner);
         gids.insert(s.gid);
         match a.user(owner) {

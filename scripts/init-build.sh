@@ -15,7 +15,9 @@
 #                                      nl-issuer from issuer/, with the same
 #                                      toolchain and the crates of its own
 #                                      Cargo.lock, for the issuer image,
-#                                      leaving DIR/out/nl-issuer
+#                                      leaving DIR/out/nl-issuer; it builds
+#                                      from a copy of issuer/ and join/ at
+#                                      /build, so as root, as in the container
 #
 # NL_ARCH picks the architecture (x86_64 if unset). The rebuild job runs
 # `build` with libfaketime loaded and RUSTC set to a rustc that drops it, as in
@@ -68,8 +70,20 @@ case $cmd in
     # RUSTC, when set, replaces that rustc for cargo and its build scripts.
     [[ -z ${RUSTC:-} || $("$RUSTC" -V) == "rustc $version "* ]] \
       || { echo "init-build: RUSTC=$RUSTC is not the pinned $version" >&2; exit 1; }
-    export RUSTFLAGS="--remap-path-prefix=$repo=/build --remap-path-prefix=$store/vendor=/vendor --remap-path-prefix=$work/rust=/rust"
-    cd "$repo/$crate"
+    src=$repo
+    if [[ $crate == issuer ]]; then
+      # ninelives-join is a path dependency outside issuer/'s workspace, and
+      # cargo hashes such a dependency's absolute path into its crate hash and
+      # every crate's after it, so the same commit at two checkout paths gave
+      # two nl-issuer binaries (image-compare). It builds from a copy at one
+      # fixed path, /build, the path the remap below writes for the checkout.
+      rm -rf /build/issuer /build/join
+      mkdir -p /build
+      tar -C "$repo" -cf - --exclude=issuer/target --exclude=join/target issuer join | tar -C /build -xf -
+      src=/build
+    fi
+    export RUSTFLAGS="--remap-path-prefix=$src=/build --remap-path-prefix=$store/vendor=/vendor --remap-path-prefix=$work/rust=/rust"
+    cd "$src/$crate"
     cargo build --release --locked --offline "${bin_args[@]}" "${features[@]}" \
       --config 'source.crates-io.replace-with="pinned-crates"' \
       --config "source.pinned-crates.directory=\"$store/vendor\""

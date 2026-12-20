@@ -7,7 +7,7 @@
 # pinned bytes, not from the runner or PyPI.
 #
 #   image-compare.sh --a DIR --b DIR --kernel-a DIR --kernel-b DIR --init-a DIR --init-b DIR \
-#     --report DIR --work DIR
+#     --issuer-a DIR --issuer-b DIR --report DIR --work DIR
 #
 # Needs the network for the fetch phase only. Exits non-zero, with the report
 # written, if the builds differ. It does not retry.
@@ -18,7 +18,7 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 export PYTHONDONTWRITEBYTECODE=1 LC_ALL=C
 # shellcheck source=scripts/arch.sh
 . "$repo/scripts/arch.sh"
-a="" b="" report="" work="" kernel_a="" kernel_b="" init_a="" init_b=""
+a="" b="" report="" work="" kernel_a="" kernel_b="" init_a="" init_b="" issuer_a="" issuer_b=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --a) a=$2; shift 2 ;;
@@ -27,12 +27,14 @@ while [[ $# -gt 0 ]]; do
     --kernel-b) kernel_b=$2; shift 2 ;;
     --init-a) init_a=$2; shift 2 ;;
     --init-b) init_b=$2; shift 2 ;;
+    --issuer-a) issuer_a=$2; shift 2 ;;
+    --issuer-b) issuer_b=$2; shift 2 ;;
     --report) report=$2; shift 2 ;;
     --work) work=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $a && -n $b && -n $kernel_a && -n $kernel_b && -n $init_a && -n $init_b && -n $report && -n $work ]] || { echo "usage: image-compare.sh --a DIR --b DIR --kernel-a DIR --kernel-b DIR --init-a DIR --init-b DIR --report DIR --work DIR" >&2; exit 2; }
+[[ -n $a && -n $b && -n $kernel_a && -n $kernel_b && -n $init_a && -n $init_b && -n $issuer_a && -n $issuer_b && -n $report && -n $work ]] || { echo "usage: image-compare.sh --a DIR --b DIR --kernel-a DIR --kernel-b DIR --init-a DIR --init-b DIR --issuer-a DIR --issuer-b DIR --report DIR --work DIR" >&2; exit 2; }
 mkdir -p "$work" "$report"
 work=$(cd "$work" && pwd)
 store=$work/store
@@ -134,4 +136,4 @@ echo "fixture: a one-byte change is reported, with a diffoscope report"
 rm -rf "$fixture"
 
 python3 -I "$repo/scripts/image_compare.py" --a "$a" --b "$b" --kernel-a "$kernel_a" --kernel-b "$kernel_b" \
-  --init-a "$init_a" --init-b "$init_b" --report "$report"
+  --init-a "$init_a" --init-b "$init_b" --issuer-a "$issuer_a" --issuer-b "$issuer_b" --report "$report"

@@ -160,6 +160,32 @@ class Compare(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("kernel: System.map is missing", (report / "summary.txt").read_text())
 
+    def issuer(self, tmp, issuer_b=b"n", drop=False):
+        dirs = {}
+        for n, data in (("na", b"n"), ("nb", issuer_b)):
+            d = tmp / n
+            d.mkdir()
+            if not (drop and n == "nb"):
+                (d / "nl-issuer").write_bytes(data)
+            dirs[n] = d
+        return ["--issuer-a", str(dirs["na"]), "--issuer-b", str(dirs["nb"])]
+
+    def test_nl_issuer_is_compared_too(self):
+        for nb, drop, code_want, text in ((b"n", False, 0, None), (b"N", False, 1, "differs: issuer/nl-issuer"), (b"n", True, 1, "issuer: nl-issuer is missing")):
+            tmp = pathlib.Path(tempfile.mkdtemp())
+            self.addCleanup(lambda t=tmp: __import__("shutil").rmtree(t, ignore_errors=True))
+            code, report = self.run_compare(outputs(), outputs(), extra=self.kernel_and_init(tmp) + self.issuer(tmp, nb, drop))
+            self.assertEqual(code, code_want)
+            if text:
+                self.assertIn(text, (report / "summary.txt").read_text())
+
+    def test_issuer_a_and_b_go_together(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        with self.assertRaises(SystemExit) as e, mock.patch("sys.stderr"):
+            self.run_compare(outputs(), outputs(), extra=self.issuer(tmp)[:2])
+        self.assertEqual(e.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

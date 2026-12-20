@@ -1,11 +1,14 @@
 //! Prints the records fx's decoders are tested against, as written by this
-//! felixd-core. Run from a checkout of felixd at the pinned tag:
+//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.1:
 //! `cargo run --locked -p felixd-core --example fx_vectors`.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use felixd_core::class::{ErrorClass, OperatorReason};
 use felixd_core::merge::{self, Entry};
-use felixd_core::output::{self, Addressed, OutputHeader, Rejected};
-use felixd_core::spec::{Limits, SpecRecord, Upgrade, WorkloadSpec, WorkloadState};
+use felixd_core::output::{self, Addressed, EffectId, OutputHeader, Rejected, Requested};
+use felixd_core::response::{self, Outcome, Response};
+use felixd_core::spec::{Effects, Limits, SpecRecord, Upgrade, WorkloadSpec, WorkloadState};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -18,11 +21,20 @@ fn spec(inputs: &[&str], output: &str, upgrades: Vec<Upgrade>) -> WorkloadSpec {
         output: output.to_owned(),
         snapshot_every: 1000,
         snapshot_every_ms: None,
+        snapshot_every_fuel: None,
         keep_snapshots: None,
         restart_intensity: None,
         upgrades,
         state: WorkloadState::Running,
+        group: None,
         limits: Limits::default(),
+        effects: Effects::default(),
+        skips: BTreeSet::new(),
+        reads: 0,
+        abi: None,
+        on: BTreeMap::new(),
+        labels: BTreeMap::new(),
+        render: false,
         failure: None,
         record: Some(7),
     }
@@ -50,6 +62,25 @@ fn main() {
             output::encode_needs_operator(3, 17, OperatorReason::ModuleMissing, "gone"),
         ),
         ("degraded", output::encode_degraded(3, 17, ErrorClass::Transient, "node-b", "stuck")),
+        (
+            "effect-request",
+            output::encode_request(
+                h(30, 1),
+                6,
+                Requested { kind: "felixd:http/fetch@0.1.0", credential: Some("weather-api"), body: b"GET /now", held: false },
+            )
+            .unwrap(),
+        ),
+        (
+            "effect-request-held",
+            output::encode_request(
+                h(31, 0),
+                6,
+                Requested { kind: "felixd:time/now@0.1.0", credential: None, body: b"", held: true },
+            )
+            .unwrap(),
+        ),
+        ("host-trap", output::encode_host_trap(6, 17, 30, "node-c", "stack overflow")),
     ];
     let mut next = vec![0u64, 0];
     v.push(("merge-claim", merge::encode_claim(6, &[4, 9], "node-c")));
@@ -57,20 +88,48 @@ fn main() {
         "merge-entry",
         merge::encode_entry(6, Entry { input: 1, offset: 9, timestamp_micros: 1_700_000_000_000_000 }, &mut next),
     ));
+    let request = EffectId { header: h(30, 1), epoch: 6 };
+    v.push((
+        "response-ok",
+        response::encode(7, &Response { request, outcome: Outcome::Ok(b"{\"temp\":21.5}".to_vec()) }),
+    ));
+    v.push((
+        "response-error",
+        response::encode(7, &Response { request, outcome: Outcome::Error { code: 503, detail: "busy".to_owned() } }),
+    ));
+    v.push(("response-held", response::encode(7, &Response { request, outcome: Outcome::Held })));
+    v.push(("response-claim", response::encode_claim(7, "node-c")));
+    v.push(("response-start", response::encode_started(7, &request)));
     let one = SpecRecord::new("stats", spec(&["sensors.temp"], "wl.stats.out", vec![]));
     let mut several = SpecRecord::new(
         "alerts",
         spec(
             &["wl.stats.out", "sensors.humidity"],
             "wl.alerts.out",
-            vec![Upgrade { at: 100, module: "b".repeat(64) }],
+            vec![Upgrade { at: 100, module: "b".repeat(64), abi: None, provisional: false }],
         ),
     );
     several.admitted = Some(55);
+    let mut bound = spec(
+        &["sensors.temp"],
+        "wl.weather.out",
+        vec![Upgrade { at: 200, module: "c".repeat(64), abi: None, provisional: true }],
+    );
+    bound.effects = Effects {
+        kinds: BTreeSet::from(["felixd:http/fetch@0.1.0".to_owned()]),
+        credentials: BTreeSet::from(["weather-api".to_owned()]),
+        max_outstanding: Some(4),
+    };
+    bound.skips = BTreeSet::from([12, 13]);
+    bound.on = BTreeMap::from([("zone".to_owned(), "a".to_owned())]);
+    bound.render = true;
+    bound.say_reads();
+    let effects = SpecRecord::new("weather", bound);
     v.push(("spec-record-one-input", one.encode()));
     v.push(("spec-record-several-inputs", several.encode()));
+    v.push(("spec-record-effects", effects.encode()));
     v.push(("workloads-value", spec(&["sensors.temp"], "wl.stats.out", vec![]).encode()));
-    println!("# Records written by felixd-core v0.1.0, for fx's decoder tests.");
+    println!("# Records written by felixd-core v0.2.0-preview.1, for fx's decoder tests.");
     println!("# Regenerate with tools/fx/tests/fixtures/fx_vectors.rs (see the README there).");
     for (name, bytes) in v {
         println!("{name} {}", hex(&bytes));

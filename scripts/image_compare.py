@@ -2,14 +2,16 @@
 """Compare two builds of the image (docs/components/image.md, "Reproducibility").
 
   image_compare.py --a DIR --b DIR --report DIR
-      [--kernel-a DIR --kernel-b DIR --init-a DIR --init-b DIR]
+      [--kernel-a DIR --kernel-b DIR --init-a DIR --init-b DIR
+       --issuer-a DIR --issuer-b DIR]
 
 DIR for --a and --b is a build's output directory. Each holds SHA256SUMS over
 every output, and must name each of the outputs in REQUIRED, so two empty
 files cannot match. The two builds match only if both files are identical and
 every line in each is true of the files next to it, so a stale or edited
-SHA256SUMS cannot pass. The kernel and init directories are the kernel and
-init jobs' artifacts of each build; their files are compared by hash too.
+SHA256SUMS cannot pass. The kernel, init and issuer directories are the
+kernel job's and the init job's artifacts of each build (the init job also
+builds nl-issuer); their files are compared by hash too.
 On a mismatch this writes a summary and the per-partition hashes of any
 differing disk, runs diffoscope on every output that differs, and exits 1. A
 diffoscope that fails to run exits 2. The caller never retries.
@@ -38,6 +40,7 @@ def kernel_files() -> tuple[str, ...]:
 
 
 INIT_FILES = ("init",)
+ISSUER_FILES = ("nl-issuer",)
 
 
 def read_sums(d: pathlib.Path) -> dict[str, str]:
@@ -117,9 +120,11 @@ def main() -> int:
     ap.add_argument("--kernel-b", type=pathlib.Path)
     ap.add_argument("--init-a", type=pathlib.Path)
     ap.add_argument("--init-b", type=pathlib.Path)
+    ap.add_argument("--issuer-a", type=pathlib.Path)
+    ap.add_argument("--issuer-b", type=pathlib.Path)
     args = ap.parse_args()
-    if bool(args.kernel_a) != bool(args.kernel_b) or bool(args.init_a) != bool(args.init_b):
-        ap.error("--kernel-a and --kernel-b go together, and so do --init-a and --init-b")
+    if any(bool(a) != bool(b) for a, b in ((args.kernel_a, args.kernel_b), (args.init_a, args.init_b), (args.issuer_a, args.issuer_b))):
+        ap.error("--kernel-a and --kernel-b go together, and so do --init-a and --init-b, and --issuer-a and --issuer-b")
     args.report.mkdir(parents=True, exist_ok=True)
     sums = {"a": read_sums(args.a), "b": read_sums(args.b)}
     problems = []
@@ -139,7 +144,11 @@ def main() -> int:
     pairs = [(n, args.a / n, args.b / n) for n in sorted(sums["a"].keys() & sums["b"].keys())]
     for name in sorted(sums["a"].keys() ^ sums["b"].keys()):
         problems.append(f"{name} is an output of only one build")
-    for label, da, db, names in (("kernel", args.kernel_a, args.kernel_b, kernel_files()), ("init", args.init_a, args.init_b, INIT_FILES)):
+    for label, da, db, names in (
+        ("kernel", args.kernel_a, args.kernel_b, kernel_files()),
+        ("init", args.init_a, args.init_b, INIT_FILES),
+        ("issuer", args.issuer_a, args.issuer_b, ISSUER_FILES),
+    ):
         for n in names if da else ():
             if not (da / n).is_file() or not (db / n).is_file():
                 problems.append(f"{label}: {n} is missing from one of the two builds")

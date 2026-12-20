@@ -48,6 +48,14 @@ impl StreamRef {
             Space::System => None,
         }
     }
+
+    /// The workload whose response stream this is, if it is one.
+    pub(crate) fn response_of(&self) -> Option<&str> {
+        match self.space {
+            Space::Workload => response_of(&self.name),
+            Space::System => None,
+        }
+    }
 }
 
 impl fmt::Display for StreamRef {
@@ -170,6 +178,20 @@ pub(crate) fn merge_stream(id: &str) -> String {
     format!("wl.{id}.merge")
 }
 
+/// The stream felixd's executor answers a workload's effect requests on,
+/// merged in as its last input when its spec binds effects.
+pub(crate) fn response_stream(id: &str) -> String {
+    format!("wl.{id}.resp")
+}
+
+/// The workload whose response stream `stream` is, as felixd's `response_of`.
+pub(crate) fn response_of(stream: &str) -> Option<&str> {
+    stream
+        .strip_prefix("wl.")
+        .and_then(|s| s.strip_suffix(".resp"))
+        .filter(|id| valid_id(id))
+}
+
 /// The workload whose output stream `stream` is, as felixd's `output_of`.
 pub(crate) fn output_of(stream: &str) -> Option<&str> {
     stream
@@ -248,5 +270,17 @@ mod tests {
         assert_eq!(output_of("wl..out"), None);
         assert_eq!(output_of("wl.stats.merge"), None);
         assert_eq!(StreamRef::named("sys.wl.x.out").output_of(), None);
+    }
+
+    #[test]
+    fn response_of_is_the_stream_felixd_answers_requests_on() {
+        assert_eq!(response_stream("weather"), "wl.weather.resp");
+        assert_eq!(
+            StreamRef::named("wl.weather.resp").response_of(),
+            Some("weather")
+        );
+        assert_eq!(response_of("wl.Weather.resp"), None);
+        assert_eq!(response_of("wl.weather.out"), None);
+        assert_eq!(StreamRef::named("sys.wl.x.resp").response_of(), None);
     }
 }

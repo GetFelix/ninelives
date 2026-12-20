@@ -492,6 +492,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
+      issuer: ${{ steps.issuer.outputs.artifact-id }}
     # The same Debian 13 container as the image job, by digest. gcc comes from
     # the lock and the Rust toolchain from the pins in images/tools.toml,
     # checked by SHA-256 (scripts/init-build.sh); nothing from the runner.
@@ -527,7 +528,8 @@ jobs:
           name: init-test-x86_64
           path: /__w/_temp/init/out/init-test
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: issuer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: issuer-x86_64
           path: /__w/_temp/init/out/nl-issuer
@@ -622,6 +624,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
+      issuer: ${{ steps.issuer.outputs.artifact-id }}
     container:
       image: debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 # trixie-20261104-slim
     env:
@@ -656,11 +659,25 @@ jobs:
           printf '#!/bin/sh\nexec env -u LD_PRELOAD -u FAKETIME /__w/_temp/init-other/rust/bin/rustc "$@"\n' > "$RUNNER_TEMP/real-clock-rustc"
           chmod +x "$RUNNER_TEMP/real-clock-rustc"
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other
+      # nl-issuer the same way, so image-compare holds it to the same check.
+      - name: Build nl-issuer, one job, cargo 400 days ahead
+        timeout-minutes: 20
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --issuer
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: init-x86_64-rebuild
           path: /__w/_temp/init-other/out/init
+          if-no-files-found: error
+      - id: issuer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issuer-x86_64-rebuild
+          path: /__w/_temp/init-other/out/nl-issuer
           if-no-files-found: error
 
   # Builds the x86_64 qemu production image from this commit: fetch and
@@ -885,11 +902,13 @@ jobs:
           IMAGE_B: ${{ needs.image-rebuild.outputs.artifact }}
           INIT_A: ${{ needs.init-binary.outputs.artifact }}
           INIT_B: ${{ needs.init-rebuild.outputs.artifact }}
+          ISSUER_A: ${{ needs.init-binary.outputs.issuer }}
+          ISSUER_B: ${{ needs.init-rebuild.outputs.issuer }}
         run: |
-          for v in IMAGE_A IMAGE_B INIT_A INIT_B; do
+          for v in IMAGE_A IMAGE_B INIT_A INIT_B ISSUER_A ISSUER_B; do
             [[ ${!v} =~ ^[0-9]+$ ]] || { echo "$v: no artifact id" >&2; exit 1; }
           done
-          [[ $IMAGE_A != "$IMAGE_B" && $INIT_A != "$INIT_B" ]] || { echo "a build would be compared with itself" >&2; exit 1; }
+          [[ $IMAGE_A != "$IMAGE_B" && $INIT_A != "$INIT_B" && $ISSUER_A != "$ISSUER_B" ]] || { echo "a build would be compared with itself" >&2; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -921,11 +940,22 @@ jobs:
           artifact-ids: ${{ needs.init-rebuild.outputs.artifact }}
           merge-multiple: true
           path: /__w/_temp/compare/init-b
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.init-binary.outputs.issuer }}
+          merge-multiple: true
+          path: /__w/_temp/compare/issuer-a
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.init-rebuild.outputs.issuer }}
+          merge-multiple: true
+          path: /__w/_temp/compare/issuer-b
       - name: Compare the two builds
         run: |
           scripts/image-compare.sh --a /__w/_temp/compare/a --b /__w/_temp/compare/b \
             --kernel-a /__w/_temp/compare/kernel-a --kernel-b /__w/_temp/compare/kernel-b \
             --init-a /__w/_temp/compare/init-a --init-b /__w/_temp/compare/init-b \
+            --issuer-a /__w/_temp/compare/issuer-a --issuer-b /__w/_temp/compare/issuer-b \
             --report /__w/_temp/compare/report --work /__w/_temp/compare/work
       - name: Summary
         if: always()
@@ -936,7 +966,7 @@ jobs:
             cat /__w/_temp/compare/a/SHA256SUMS || true
             echo '---'
             cat /__w/_temp/compare/b/SHA256SUMS || true
-            ( cd /__w/_temp/compare && sha256sum kernel-a/* kernel-a/.config kernel-b/* kernel-b/.config init-a/* init-b/* ) 2>/dev/null || true
+            ( cd /__w/_temp/compare && sha256sum kernel-a/* kernel-a/.config kernel-b/* kernel-b/.config init-a/* init-b/* issuer-a/* issuer-b/* ) 2>/dev/null || true
             [[ -f /__w/_temp/compare/report/summary.txt ]] && { echo '---'; cat /__w/_temp/compare/report/summary.txt; }
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -1487,7 +1517,7 @@ jobs:
 
   # The issuer image (image.md, "Variants"; issuer.md, "Where it runs"):
   # the production root with nl-issuer, its provisioning and serving
-  # services and the fixed issuer role. x86_64 only for now.
+  # services and the fixed issuer role. image-issuer-aarch64 is its twin.
   image-issuer:
     permissions:
       contents: read
@@ -1597,6 +1627,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
+      issuer: ${{ steps.issuer.outputs.artifact-id }}
     # The same Debian 13 container as the image job, by digest. gcc comes from
     # the lock and the Rust toolchain from the pins in images/tools.toml,
     # checked by SHA-256 (scripts/init-build.sh); nothing from the runner.
@@ -1619,6 +1650,9 @@ jobs:
       # image's init, for image-test-aarch64 only.
       - name: Build the test image's init
         run: scripts/init-build.sh build --work /__w/_temp/init --test-image
+      # As on x86_64: nl-issuer, for image-issuer-aarch64.
+      - name: Build nl-issuer
+        run: scripts/init-build.sh build --work /__w/_temp/init --issuer
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1629,6 +1663,12 @@ jobs:
         with:
           name: init-test-aarch64
           path: /__w/_temp/init/out/init-test
+          if-no-files-found: error
+      - id: issuer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issuer-aarch64
+          path: /__w/_temp/init/out/nl-issuer
           if-no-files-found: error
 
   kernel-rebuild-aarch64:
@@ -1709,6 +1749,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
+      issuer: ${{ steps.issuer.outputs.artifact-id }}
     container:
       image: debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 # trixie-20261104-slim
     env:
@@ -1744,11 +1785,25 @@ jobs:
           printf '#!/bin/sh\nexec env -u LD_PRELOAD -u FAKETIME /__w/_temp/init-other/rust/bin/rustc "$@"\n' > "$RUNNER_TEMP/real-clock-rustc"
           chmod +x "$RUNNER_TEMP/real-clock-rustc"
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other
+      # nl-issuer the same way, so image-compare holds it to the same check.
+      - name: Build nl-issuer, one job, cargo 400 days ahead
+        timeout-minutes: 20
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --issuer
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: init-aarch64-rebuild
           path: /__w/_temp/init-other/out/init
+          if-no-files-found: error
+      - id: issuer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issuer-aarch64-rebuild
+          path: /__w/_temp/init-other/out/nl-issuer
           if-no-files-found: error
 
   image-aarch64:
@@ -1961,11 +2016,13 @@ jobs:
           IMAGE_B: ${{ needs.image-rebuild-aarch64.outputs.artifact }}
           INIT_A: ${{ needs.init-binary-aarch64.outputs.artifact }}
           INIT_B: ${{ needs.init-rebuild-aarch64.outputs.artifact }}
+          ISSUER_A: ${{ needs.init-binary-aarch64.outputs.issuer }}
+          ISSUER_B: ${{ needs.init-rebuild-aarch64.outputs.issuer }}
         run: |
-          for v in IMAGE_A IMAGE_B INIT_A INIT_B; do
+          for v in IMAGE_A IMAGE_B INIT_A INIT_B ISSUER_A ISSUER_B; do
             [[ ${!v} =~ ^[0-9]+$ ]] || { echo "$v: no artifact id" >&2; exit 1; }
           done
-          [[ $IMAGE_A != "$IMAGE_B" && $INIT_A != "$INIT_B" ]] || { echo "a build would be compared with itself" >&2; exit 1; }
+          [[ $IMAGE_A != "$IMAGE_B" && $INIT_A != "$INIT_B" && $ISSUER_A != "$ISSUER_B" ]] || { echo "a build would be compared with itself" >&2; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -1997,11 +2054,22 @@ jobs:
           artifact-ids: ${{ needs.init-rebuild-aarch64.outputs.artifact }}
           merge-multiple: true
           path: /__w/_temp/compare/init-b
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.init-binary-aarch64.outputs.issuer }}
+          merge-multiple: true
+          path: /__w/_temp/compare/issuer-a
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.init-rebuild-aarch64.outputs.issuer }}
+          merge-multiple: true
+          path: /__w/_temp/compare/issuer-b
       - name: Compare the two builds
         run: |
           scripts/image-compare.sh --a /__w/_temp/compare/a --b /__w/_temp/compare/b \
             --kernel-a /__w/_temp/compare/kernel-a --kernel-b /__w/_temp/compare/kernel-b \
             --init-a /__w/_temp/compare/init-a --init-b /__w/_temp/compare/init-b \
+            --issuer-a /__w/_temp/compare/issuer-a --issuer-b /__w/_temp/compare/issuer-b \
             --report /__w/_temp/compare/report --work /__w/_temp/compare/work
       - name: Summary
         if: always()
@@ -2012,7 +2080,7 @@ jobs:
             cat /__w/_temp/compare/a/SHA256SUMS || true
             echo '---'
             cat /__w/_temp/compare/b/SHA256SUMS || true
-            ( cd /__w/_temp/compare && sha256sum kernel-a/* kernel-a/.config kernel-b/* kernel-b/.config init-a/* init-b/* ) 2>/dev/null || true
+            ( cd /__w/_temp/compare && sha256sum kernel-a/* kernel-a/.config kernel-b/* kernel-b/.config init-a/* init-b/* issuer-a/* issuer-b/* ) 2>/dev/null || true
             [[ -f /__w/_temp/compare/report/summary.txt ]] && { echo '---'; cat /__w/_temp/compare/report/summary.txt; }
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -2255,6 +2323,103 @@ jobs:
           path: ${{ runner.temp }}/boot/out/
           if-no-files-found: warn
 
+  # The aarch64 issuer image, built the way image-issuer is: the production
+  # root with the aarch64 nl-issuer, its services and the fixed issuer role.
+  image-issuer-aarch64:
+    needs: [kernel-changes, kernel, init-binary-aarch64]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      NL_ARCH: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-qemu-aarch64
+          path: ${{ runner.temp }}/image/kernel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: init-aarch64
+          path: ${{ runner.temp }}/image/init
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: issuer-aarch64
+          path: ${{ runner.temp }}/image/issuer
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build and check the issuer image
+        env:
+          COMMIT: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+          NL_VARIANT: issuer
+        run: |
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer"
+          tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
+            --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
+            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+      - name: Hand the build's files to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success()
+        with:
+          name: image-issuer-qemu-aarch64
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: image-issuer-qemu-aarch64-FAILED-checks
+          path: ${{ runner.temp }}/image/out/
+          if-no-files-found: ignore
+
+  # The aarch64 issuer image in qemu: the same check as boot-issuer.
+  boot-issuer-aarch64:
+    needs: [kernel-changes, image-issuer-aarch64]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    # As boot-aarch64: TCG on aarch64 is the slowest case.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      NL_ARCH: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-issuer-qemu-aarch64
+          path: ${{ runner.temp }}/boot/image
+      - name: Accelerator
+        run: |
+          if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
+      - name: Boot the issuer image and watch provisioning wait
+        run: |
+          tools/boot.sh --issuer --out "$RUNNER_TEMP/boot/out" \
+            --image "$(ls "$RUNNER_TEMP"/boot/image/*-issuer-aarch64.raw)"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Issuer image boot, aarch64'
+            echo '```'
+            grep -h '^boot-result' "$RUNNER_TEMP"/boot/out/boot-*.txt || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boot-issuer-serial-logs-aarch64
+          path: ${{ runner.temp }}/boot/out/
+          if-no-files-found: warn
+
   # The one check main requires, so a job added later is covered without
   # changing the ruleset. A job skipped by its own condition counts as passed.
   # Every pull request reports each output's size against the target
@@ -2314,7 +2479,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, fx, mission-control, join, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64]
+    needs: [lint, python, init, fx, mission-control, join, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-latest
     steps:
       - run: |

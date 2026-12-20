@@ -1,25 +1,38 @@
 # fx test fixtures
 
-`felixd-0.1.0.txt` holds records written by felixd-core at felixd v0.1.0,
-the release `images/components.toml` pins: one `name hex` pair a line. fx's
-decoders (`src/records.rs`) are tested against them, so fx reads the bytes
-felixd writes rather than bytes fx wrote itself (decision 0011).
+Each `felixd-<version>.txt` holds records written by felixd-core at that
+felixd release: one `name hex` pair a line. fx's decoders (`src/records.rs`)
+are tested against them, so fx reads the bytes felixd writes rather than
+bytes fx wrote itself (decision 0011).
 
-`fx_vectors.rs` is the program that wrote them. It is not built here: it
-needs felixd-core, which fx does not depend on. To regenerate, for this
-release or after a felixd bump:
+| File | Written by | Program |
+|---|---|---|
+| `felixd-0.1.0.txt` | felixd v0.1.0 (v0.1.1 writes the same records) | `fx_vectors-0.1.0.rs` |
+| `felixd-0.2.0-preview.1.txt` | felixd v0.2.0-preview.1 | `fx_vectors.rs` |
+
+The 0.2.0-preview.1 file holds every record the 0.1.0 one does, byte for
+byte, and the kinds that release added: effect requests (kinds 10 and 12),
+host traps (kind 11), the response stream's records, and a spec that binds
+effects. A test checks that the records both files hold are the same.
+
+The programs are not built here: they need felixd-core, which fx does not
+depend on. To regenerate, for a release or after a felixd bump:
 
 ```sh
 git clone https://github.com/GetFelix/felixd && cd felixd
-git checkout v0.1.0            # the version images/components.toml pins
+git checkout v0.2.0-preview.1   # the release the program is for
+mkdir -p crates/core/examples
 cp ../ninelives/tools/fx/tests/fixtures/fx_vectors.rs crates/core/examples/
 cargo run --locked -q -p felixd-core --example fx_vectors \
-  > ../ninelives/tools/fx/tests/fixtures/felixd-0.1.0.txt
+  > ../ninelives/tools/fx/tests/fixtures/felixd-0.2.0-preview.1.txt
 ```
 
-`--locked` matters: felixd v0.1.0 pins `serde = "=1.0.229"`, which has since
-been yanked, so it builds only from its own lockfile.
+For v0.1.0, check out that tag and copy `fx_vectors-0.1.0.rs` in as
+`crates/core/examples/fx_vectors.rs`. `--locked` matters there: felixd v0.1.0
+pins `serde = "=1.0.229"`, which has since been yanked, so it builds only from
+its own lockfile.
 
-After a bump, rename the file for the new version, check felixd's
-`docs/records.md` for format changes, update `src/records.rs` and its
-`FELIXD`, and keep the old file only if fx still reads that version's records.
+For a new felixd release, check its `docs/records.md` for format changes,
+teach `src/records.rs` the new kinds and fields, add the release to `FELIXD`,
+and add a fixture file and program for it. Keep the older files while a
+cluster upgraded in place can still hold their records.

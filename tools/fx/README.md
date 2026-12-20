@@ -17,10 +17,10 @@ fx why /proc/alerts@41
 walks back from record 41 on workload `alerts`'s output stream: the step that
 wrote it, the claim of the epoch that ran the step, the spec that claim names
 (with the module that ran that step and the admission decision), the merge
-log entry if the workload has several inputs, then the input record the step
-consumed, and on upstream through each workload until a record no workload
-wrote. Each record is shown with its append time and the publisher Felix
-recorded. `--json` prints the same as one JSON object.
+log entry if the workload has several inputs or binds effects, then the input
+record the step consumed, and on upstream through each workload until a record
+no workload wrote, or the answer to an effect request. Each record is shown
+with its append time and the publisher Felix recorded. `--json` prints the same as one JSON object.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
@@ -38,12 +38,13 @@ and CA file are required.
   `workloads` cache, labelled as the current spec (I4).
 - It refuses token and key files others can read, and starts only with a CA
   file (I7).
-- It decodes felixd 0.1.0's records, tested against bytes felixd-core wrote
-  ([tests/fixtures](tests/fixtures/)), and a test fails if
-  `images/components.toml` pins another felixd (I9).
+- It decodes the records of felixd 0.1.0, 0.1.1 and 0.2.0-preview.1, tested
+  against bytes felixd-core wrote ([tests/fixtures](tests/fixtures/)), and a
+  test fails if `images/components.toml` pins a felixd it does not list (I9).
+  `fx version` names them.
 
-Exit status: 0 when the walk reached a source record or a record felixd wrote
-itself, 1 when it stopped early (the reason is printed), 2 for a usage,
+Exit status: 0 when the walk reached a source record, a record felixd wrote
+itself or the answer to an effect request, 1 when it stopped early (the reason is printed), 2 for a usage,
 settings or connection error.
 
 ## Building and testing

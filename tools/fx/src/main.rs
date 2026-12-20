@@ -30,7 +30,7 @@ fn main() -> ExitCode {
             &format!(
                 "fx {} (felixd {} record formats)\n",
                 env!("CARGO_PKG_VERSION"),
-                records::FELIXD
+                records::releases()
             ),
             ExitCode::SUCCESS,
         ),

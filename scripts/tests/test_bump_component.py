@@ -12,7 +12,9 @@ sys.path.insert(0, str(SCRIPTS))
 import bump_component as bc  # noqa: E402
 import check_components  # noqa: E402
 
-REAL = (SCRIPTS.parent / "images" / "components.toml").read_text(encoding="utf-8")
+# A frozen copy of the manifest, so these bump from versions they know rather
+# than from whatever the image pins today.
+REAL = (SCRIPTS / "tests" / "fixtures" / "components.toml").read_text(encoding="utf-8")
 
 
 def sums_for(name: str, version: str, archs=("x86_64", "aarch64")) -> dict[str, str]:

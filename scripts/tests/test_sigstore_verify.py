@@ -9,6 +9,7 @@ checks the hash in images/tools.toml); they skip without it.
 """
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -177,7 +178,7 @@ class Manifest(unittest.TestCase):
             self.assertTrue(any(f"needs signature.{key}" in e for e in errors), (key, errors))
 
     def test_empty_identity_is_refused(self):
-        errors = self.check(lambda t: t.replace('identity = "https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v0.1.0"', 'identity = ""'))
+        errors = self.check(lambda t: re.sub(r'^identity = ".*"$', 'identity = ""', t, count=1, flags=re.M))
         self.assertTrue(any("needs signature.identity" in e for e in errors), errors)
 
 

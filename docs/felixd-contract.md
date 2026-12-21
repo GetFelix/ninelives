@@ -12,7 +12,11 @@ NineLives may rely on.
 
 Pinned: **felixd 0.2.0-preview.2**, which needs a **Felix 0.8.0-preview.4**
 control plane and broker (it builds against `felix-client` 0.8.0-preview.4;
-a 0.8 client and a 0.7 broker refuse each other).
+a 0.8 client and a 0.7 broker refuse each other). The `smoke` job in CI tests
+that pair: felixd 0.2.0-preview.2 agents on Felix 0.8.0-preview.4 control
+planes and brokers, three machines, with the workload's holder killed
+([`scripts/smoke_cluster.py`](../scripts/smoke_cluster.py)). It gives felixd no
+client certificate.
 
 ## The release
 
@@ -40,6 +44,7 @@ writes nothing to local disk. Workload modules and snapshots live in Felix.
 | `FELIX_NAMESPACE` | no (`default`) | Left at the default |
 | `FELIX_AUTH_TOKEN_FILE` | yes | A file on the data partition holding the node token. felixd reads it every time it uses the token, so replacing the file rotates the token. If a later read fails or finds it empty, felixd keeps the last good token. |
 | `FELIX_CA_FILE` | no | The cluster CA from the join, on the data partition |
+| `FELIX_CLIENT_CERT_FILE`, `FELIX_CLIENT_KEY_FILE` | no, both or neither | The client certificate and key felixd presents, issued to the token's subject, at the paths in [init.md](components/init.md). Nothing issues them yet. Without them felixd's tokens are bearer tokens. |
 | `FELIX_CONTROLPLANE_URL` | yes | The control plane from the join config |
 | `FELIX_CONTROLPLANE_TOKEN_FILE` | no | Not set on the agent. Only `felixd init`, run once on a core machine when the cluster forms, gets the control plane token. With it set, an agent may also run admission. |
 | `FELIXD_ADMISSION_TOKEN_FILE` | no | Set only on the core machines that run admission, once the identity design (#16) says how that token is issued |

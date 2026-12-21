@@ -80,8 +80,8 @@ history and lists each decision it would change.
 > services, but the image's config lists none yet, so a booted machine runs no
 > services and has not joined a cluster. What runs today is in
 > [felixd](https://github.com/GetFelix/felixd) and here: leases, fenced output
-> and failover, `felixd replay` and `--diff` (felixd 0.1.0), `--what-if`
-> (felixd main, not released), and the first slice of `fx why` in
+> and failover, `felixd replay` with `--diff` and `--what-if` (felixd
+> 0.2.0-preview.2), and the first slice of `fx why` in
 > [tools/fx](tools/fx/), tested against an in-memory log. VMs need hypervisor
 > effects, which are not built. The choices for the first
 > three milestones are recorded in [docs/decisions](docs/decisions/), the plan

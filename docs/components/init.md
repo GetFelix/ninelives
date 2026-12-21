@@ -190,10 +190,9 @@ What each part is for:
   exactly that service's credential directory. The other exception is
   `state_of`, the one service that works in the `config_partition`
   service's state ([Serving the provisioned state](#serving-the-provisioned-state)).
-- `env` names files, not secrets. `FELIX_CLIENT_CERT_FILE` and
-  `FELIX_CLIENT_KEY_FILE` are proposed names: felixd 0.1.0 presents no
-  client certificate, and the names are settled in
-  [felixd#275](https://github.com/GetFelix/felixd/issues/275).
+- `env` names files, not secrets. felixd presents the client certificate that
+  `FELIX_CLIENT_CERT_FILE` and `FELIX_CLIENT_KEY_FILE` name
+  ([contract](../felixd-contract.md#running-it)).
 - `join_env` names values the join learns (brokers, tenant, control plane,
   node id) and writes to `$DATA/join/env`. They cannot be in the image. The
   init passes **only** the names listed here, and only to this service. See

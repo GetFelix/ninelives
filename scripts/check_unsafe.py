@@ -140,8 +140,10 @@ def check_crate(crate: Path, errors: list[str]) -> None:
     for root in crate_roots(crate):
         if not CRATE_DENY.search(strip(root.read_text(encoding="utf-8"))):
             errors.append(f"{root}: crate root lacks #![deny(unsafe_code)]")
+    # A crate inside this one (join/fuzz) is checked from its own manifest.
+    nested = [m.parent for m in crate.rglob("Cargo.toml") if m.parent != crate]
     for path in sorted(crate.rglob("*.rs")):
-        if "target" in path.relative_to(crate).parts:
+        if "target" in path.relative_to(crate).parts or any(path.is_relative_to(n) for n in nested):
             continue
         check_rust(path, crate, errors)
 
@@ -216,9 +218,22 @@ def self_test() -> None:
         (root / "src" / "main.rs").write_text(main_ok)
         if not check_tree(root):
             failed.append("manifest override: not caught")
+    for name, inner_main, want in (
+        ("nested crate", main_ok, 0),
+        ("nested crate, unsafe outside its sys", main_ok + "fn k() { unsafe { } }\n", 1),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            for crate, main_rs in ((Path(d), main_ok), (Path(d) / "inner", inner_main)):
+                (crate / "src").mkdir(parents=True)
+                (crate / "Cargo.toml").write_text(manifest)
+                (crate / "src" / "main.rs").write_text(main_rs)
+                (crate / "src" / "sys.rs").write_text(sys_ok)
+            got = check_tree(Path(d))
+            if len(got) != want:
+                failed.append(f"{name}: {len(got)} errors, want {want}: {got}")
     if failed:
         sys.exit("self-test failed:\n" + "\n".join(failed))
-    print(f"self-test: {len(cases) + 1} cases pass")
+    print(f"self-test: {len(cases) + 3} cases pass")
 
 
 def main() -> None:

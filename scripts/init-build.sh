@@ -79,7 +79,7 @@ case $cmd in
       # fixed path, /build, the path the remap below writes for the checkout.
       rm -rf /build/issuer /build/join
       mkdir -p /build
-      tar -C "$repo" -cf - --exclude=issuer/target --exclude=join/target issuer join | tar -C /build -xf -
+      tar -C "$repo" -cf - --exclude=issuer/target --exclude=join/target --exclude=join/fuzz issuer join | tar -C /build -xf -
       src=/build
     fi
     export RUSTFLAGS="--remap-path-prefix=$src=/build --remap-path-prefix=$store/vendor=/vendor --remap-path-prefix=$work/rust=/rust"

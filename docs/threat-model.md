@@ -166,8 +166,8 @@ What narrows each row:
   from a producer's. Felix has none (T26).
 - **Core:** signing keys held somewhere other than the Raft store of a machine
   that also runs a broker and workloads, and a Raft peer credential per member.
-  Felix has neither (T24, T25). Until then, the only lever is fewer things
-  running on core machines ([Open questions](#open-questions)).
+  Felix has neither (T24, T25). Until then, the only lever is keeping
+  workloads off them ([0018](decisions/0018-workloads-on-core-machines.md)).
 
 ## No root after early boot
 
@@ -342,7 +342,7 @@ From source to a booted machine, every input and what checks it.
 | Step | Input | Checked by | What the check does not stop | Status |
 |---|---|---|---|---|
 | Source | This repository | `main` requires a pull request and `CI ok`, and squash merges | The ruleset requires zero approving reviews, and repository admins can bypass it through a pull request. CONTRIBUTING's independent review is a rule people follow, not one GitHub enforces, and enforcing it needs a second GitHub identity. | gap, decision open |
-| CI tools | GitHub Actions, linters, Zola, mkosi, the runner image | Actions pinned by commit; Zola by SHA-256 | `actionlint` is installed by piping a script fetched from a tag into bash, unhashed. mkosi is not installed yet. `ubuntu-latest` moves. | S21, gap today |
+| CI tools | GitHub Actions, linters, Zola, mkosi, the runner image | `scripts/check_workflows.py` refuses an Action not pinned by commit, a job, service or `docker://` image not pinned by digest, a `curl` or `wget` download with no SHA-256 check, and a runner label with no version | GitHub rebuilds the image behind a runner label, and jobs use its tools (git, `gh`, Python, the container runtime). The script does not see what another tool downloads: the test jobs' Rust toolchain and `wasm-tools` are pinned by version, not by a hash kept here. | S21, partly |
 | Components | Felix and felixd releases | Hash in `components.toml`, and the upstream's Sigstore signature where it signs (S4, [0004](decisions/0004-components-from-pinned-releases.md)) | felixd: a valid signature means felixd's release workflow ran at that tag, so whoever can push a felixd tag can ship a signed release. Felix 0.8.0-preview.1 is verified the same way: its server `SHA256SUMS` is signed with Sigstore ([felix#2845](https://github.com/GetFelix/felix/pull/2845)) by its release workflow at that tag. A nightly is never pinned. Its server build is not checked as reproducible ([felix#2799](https://github.com/GetFelix/felix/issues/2799)). NineLives does not rebuild either to compare. | S4, S23; Felix is an upstream gap |
 | Packages | Debian 13 from snapshot.debian.org at a pinned timestamp | The archive signature; the timestamp moves only in a reviewed pull request (S4, [0006](decisions/0006-debian-base.md)) | A malicious package or maintainer, or a compromised archive key | Accepted: we trust Debian, and S1 keeps the package list short |
 | Kernel | An upstream LTS tarball | PGP signature against fingerprints pinned in `kernel/keys/` (S4, [0007](decisions/0007-kernel-from-upstream-source.md)) | A malicious commit that upstream accepted | Accepted: nobody reviews the kernel line by line, and S2 shrinks what is compiled in |
@@ -467,8 +467,8 @@ integration is built against them
 
 | # | Threat | X | B | Mitigation | Check |
 |---|---|---|---|---|---|
-| T24 | Forge any tenant's tokens from a core machine's Raft store | X4, X7 | B5, B4 | None today. Encryption at rest (S16) covers only a disk read offline. | gap: upstream ([felix#2801](https://github.com/GetFelix/felix/issues/2801): signing-key seeds in every member's store) |
-| T25 | Replace or rewrite control-plane metadata with the shared Raft peer token | X4 | B5 | None beyond holding the token only on core machines | gap: upstream ([felix#2802](https://github.com/GetFelix/felix/issues/2802): one shared cluster-admin token), S19 lists it |
+| T24 | Forge any tenant's tokens from a core machine's Raft store | X4, X7 | B5, B4 | None today. Encryption at rest (S16) covers only a disk read offline. By default no user workload runs on a core machine ([0018](decisions/0018-workloads-on-core-machines.md)), once that is built. | gap: upstream ([felix#2801](https://github.com/GetFelix/felix/issues/2801): signing-key seeds in every member's store) |
+| T25 | Replace or rewrite control-plane metadata with the shared Raft peer token | X4 | B5 | None beyond holding the token only on core machines. By default no user workload runs on a core machine ([0018](decisions/0018-workloads-on-core-machines.md)), once that is built. | gap: upstream ([felix#2802](https://github.com/GetFelix/felix/issues/2802): one shared cluster-admin token), S19 lists it |
 | T26 | Inject records into shards a compromised broker replicates, or serve readers wrong data | X4 | B1, B4 | Felix compares replicated bytes, so existing records on honest replicas cannot be rewritten, and refuses bootstrap over a follower that holds records. Appends past the tail are accepted. | gap: upstream ([felix#2803](https://github.com/GetFelix/felix/issues/2803): no record signatures) |
 | T27 | Forge any workload's output, take any lease, mark workloads failed, read all of felixd's namespace, from any machine | X4, X2 | B4 | The epoch fence stops a stale owner, not a hostile one. `felixd check --complete` finds outputs that do not match a replay. | gap: upstream ([felixd#74](https://github.com/GetFelix/felixd/issues/74)) |
 | T28 | Erase history with a node's trim grant | X4 | B4 | `felixd init --grant-trim` gives every node trim over the whole namespace. The image's cluster formation does not pass it. Nothing checks that yet. | gap: join design ([#5](https://github.com/GetFelix/ninelives/issues/5)) |
@@ -489,8 +489,8 @@ integration is built against them
 | T36 | A malicious Debian package or a compromised archive key | X5 | B6 | Archive signature, pinned snapshot, short package list | S4, S1; accepted (we trust Debian) |
 | T37 | The Debian pin falls behind security fixes | X5 | B6 | Advisory feeds open pull requests; rebuild on deadline | S9 |
 | T38 | Tampered kernel source, or a malicious upstream commit | X5 | B6 | Signature against pinned fingerprints; a malicious accepted commit is not caught | S4; accepted for upstream commits |
-| T39 | Compromised mkosi, CI tool, Action or runner image | X5, X6 | B6 | Everything CI runs is pinned by commit or hash. A compromise common to both reproducible builds is not caught by S5. | gap: S21; common mode accepted until S12 lets others rebuild |
-| T40 | `actionlint` fetched by an unhashed script today | X5 | B6 | Pin by hash. The lint job has a read-only token and no secrets, which limits it now. | gap: S21 ([#70](https://github.com/GetFelix/ninelives/issues/70)) |
+| T39 | Compromised mkosi, CI tool, Action or runner image | X5, X6 | B6 | `check_workflows.py` holds Actions to a commit, images to a digest, `curl` and `wget` downloads to a hash and runners to an OS version (S21). A compromise common to both reproducible builds is not caught by S5. | partly: S21 (a runner image cannot be pinned to a build); common mode accepted until S12 lets others rebuild |
+| T40 | `actionlint` fetched by an unhashed script | X5 | B6 | Pinned by SHA-256, and `scripts/check_workflows.py` fails a `curl` or `wget` download with no hash check. | S21 ([#70](https://github.com/GetFelix/ninelives/issues/70)) |
 | T41 | A malicious release of a Rust crate we depend on | X5 | B6 | `Cargo.lock`, `cargo deny`, few dependencies | accepted |
 | T42 | A malicious change merged to `main` | X6 | B6 | Pull request and `CI ok` required. An approving review by someone other than the author is not enforced, and cannot be with one maintainer account, which is also the identity agents act through. | gap, decision open ([#71](https://github.com/GetFelix/ninelives/issues/71)) |
 | T43 | A pull request workflow that steals secrets or writes to the repository | X6 | B6 | Workflows run with `contents: read` and no secrets. Publishing credentials only in the release workflow on a protected tag. | S21 |
@@ -540,7 +540,7 @@ Closed by new requirements on this repository:
 - **S18** ([#62](https://github.com/GetFelix/ninelives/issues/62)) egress limited per service (T18)
 - **S19** ([#63](https://github.com/GetFelix/ninelives/issues/63)) credentials per machine, certificates at most 24 h and renewed on the machine, shared secrets listed (T4, T30, T31, T32). Gated on where the CA keys live ([#16](https://github.com/GetFelix/ninelives/issues/16)). Narrowing a machine to its role's needs is blocked upstream.
 - **S20** ([#64](https://github.com/GetFelix/ninelives/issues/64)) authenticated join and bootstrap, and the first certificate (T2, T5, T10, T65, T71)
-- **S21** ([#65](https://github.com/GetFelix/ninelives/issues/65)) the pipeline's own inputs pinned (T39, T40, T43). Required review by a second identity (T42) is open.
+- **S21** ([#65](https://github.com/GetFelix/ninelives/issues/65)) the pipeline's own inputs pinned (T39, T40, T43), and the `main` ruleset checked daily. No release workflow or `v*` tag ruleset exists yet. Required review by a second identity (T42) is open.
 - **S22** ([#66](https://github.com/GetFelix/ninelives/issues/66)) authenticated, fresh, safe updates (T49, T50, T51)
 - **S23** ([#67](https://github.com/GetFelix/ninelives/issues/67)) independent rebuild of reproducible components (T34)
 - **S24** ([#68](https://github.com/GetFelix/ninelives/issues/68)) no root after early boot (T16, T67, T68, T70, T74)
@@ -580,8 +580,7 @@ Upstream, where only Felix or felixd can fix it:
 
 | Question | Needed by | Proposal |
 |---|---|---|
-| Does a change to `main` need an approving review from a second identity (T42, [#71](https://github.com/GetFelix/ninelives/issues/71))? All work, agents included, goes through one maintainer account. | First published image | Options: a second maintainer; a separate reviewer bot identity whose approval the ruleset requires; or accept the risk and say why |
-| Do production clusters run workloads on core machines? A core machine is the whole cluster today (T24, T25), and a workload escape there reaches it. | M2 ([#72](https://github.com/GetFelix/ninelives/issues/72)) | No workloads on core machines in production; the smallest cluster is a development or demo one |
+| Does a change to `main` need an approving review from a second identity (T42, [#71](https://github.com/GetFelix/ninelives/issues/71))? All work, agents included, goes through one maintainer account. | M3, and before any published image | Decided: a separate reviewer identity whose approval the ruleset requires, set up in M3. Until then the gap stays open. |
 | Where do the CA keys and the join's minting live? ([#16](https://github.com/GetFelix/ninelives/issues/16), [#73](https://github.com/GetFelix/ninelives/issues/73)) | M1 | Not on a machine that runs workloads; short-lived certificates renewed by each machine |
 | Who rebuilds a published image outside GitHub, so a common-mode build compromise is caught (T39)? | First published image | Anyone, from the S12 provenance; a scheduled rebuild on a second CI provider |
 

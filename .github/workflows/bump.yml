@@ -3,7 +3,9 @@ name: Component bump
 # Opens a draft pull request that moves one component in
 # images/components.toml to a new release (#52). scripts/bump_component.py
 # verifies the release's signed SHA256SUMS with the pinned cosign before it
-# writes anything; CI on the pull request then builds, checks and boots it.
+# writes anything. A component that can be rebuilt is then rebuilt from the
+# new tag and compared (rebuild.yml, S23); only a match opens the pull
+# request. CI on it rebuilds again, builds, checks and boots.
 #
 # A felixd or Felix release workflow can start it with a repository_dispatch
 # of type component-release and the payload {"component": ..., "version": ...}.
@@ -33,18 +35,17 @@ jobs:
   bump:
     runs-on: ubuntu-26.04
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+    outputs:
+      changed: ${{ steps.bump.outputs.changed }}
+      manifest-sha256: ${{ steps.bump.outputs.manifest-sha256 }}
+      body-sha256: ${{ steps.bump.outputs.body-sha256 }}
     env:
       # Inputs reach the scripts only through the environment, never as
       # workflow text, and bump_component.py refuses any name that is not a
       # component and any version that is not an exact release.
       NAME: ${{ github.event.inputs.component || github.event.client_payload.component }}
       VERSION: ${{ github.event.inputs.version || github.event.client_payload.version }}
-      # A pull request opened with the workflow's own token does not start CI.
-      # NL_BUMP_TOKEN, a fine-grained token with contents and pull-requests
-      # write on this repository, makes CI run on it without a push by hand.
-      GH_TOKEN: ${{ secrets.NL_BUMP_TOKEN || github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -61,8 +62,72 @@ jobs:
             3) echo "changed=false" >> "$GITHUB_OUTPUT" ;;
             *) exit "$rc" ;;
           esac
-      - name: Open the pull request
+          if [[ $rc == 0 ]]; then
+            # An existing branch is left as it is, so there is nothing to rebuild.
+            found=0
+            git ls-remote --exit-code --heads origin "bump/$NAME-$VERSION" >/dev/null || found=$?
+            case $found in
+              0) echo "bump/$NAME-$VERSION already exists; leaving it as it is"
+                 sed -i 's/^changed=true$/changed=false/' "$GITHUB_OUTPUT" ;;
+              2) ;;
+              *) exit "$found" ;;
+            esac
+            mkdir "$RUNNER_TEMP/out"
+            cp images/components.toml "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/out/"
+            # open checks these, so it takes only what this job wrote.
+            echo "manifest-sha256=$(sha256sum "$RUNNER_TEMP/out/components.toml" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            echo "body-sha256=$(sha256sum "$RUNNER_TEMP/out/body.md" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.bump.outputs.changed == 'true'
+        with:
+          name: bump
+          path: ${{ runner.temp }}/out
+
+  rebuild:
+    needs: bump
+    if: needs.bump.outputs.changed == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rebuild.yml
+    with:
+      manifest-artifact: bump
+
+  # The only job with a write token, and it builds and runs nothing fetched.
+  open:
+    needs: [bump, rebuild]
+    # Named results, not success(): a Felix bump skips the build jobs inside
+    # rebuild and must still open, and a failed or cancelled build must not.
+    if: >-
+      !cancelled() && needs.bump.result == 'success' && needs.rebuild.result == 'success'
+      && needs.bump.outputs.changed == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      NAME: ${{ github.event.inputs.component || github.event.client_payload.component }}
+      VERSION: ${{ github.event.inputs.version || github.event.client_payload.version }}
+      # A pull request opened with the workflow's own token does not start CI.
+      # NL_BUMP_TOKEN, a fine-grained token with contents and pull-requests
+      # write on this repository, makes CI run on it without a push by hand.
+      GH_TOKEN: ${{ secrets.NL_BUMP_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bump
+          path: ${{ runner.temp }}/bump
+      - name: Check the files are the ones the bump job wrote
+        env:
+          MANIFEST_SHA256: ${{ needs.bump.outputs.manifest-sha256 }}
+          BODY_SHA256: ${{ needs.bump.outputs.body-sha256 }}
+        run: |
+          echo "$MANIFEST_SHA256  $RUNNER_TEMP/bump/components.toml" | sha256sum -c -
+          echo "$BODY_SHA256  $RUNNER_TEMP/bump/body.md" | sha256sum -c -
+      - name: Open the pull request
         run: |
           branch="bump/$NAME-$VERSION"
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
@@ -71,10 +136,11 @@ jobs:
             exit 0
           fi
           git switch -c "$branch"
+          cp "$RUNNER_TEMP/bump/components.toml" images/components.toml
           git add images/components.toml
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "Bump $NAME to $VERSION" -m "Opened by .github/workflows/bump.yml (#52)."
           git -c "http.extraheader=$auth" push -q origin "$branch"
           gh pr create --draft --base main --head "$branch" \
-            --title "Bump $NAME to $VERSION" --body-file "$RUNNER_TEMP/body.md"
+            --title "Bump $NAME to $VERSION" --body-file "$RUNNER_TEMP/bump/body.md"

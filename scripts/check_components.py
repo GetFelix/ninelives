@@ -4,6 +4,9 @@
 This does not download anything. The image build verifies hashes and
 signatures; this catches a malformed or inconsistent manifest in review.
 
+Every component also says whether it is rebuilt from its source before a new
+pin is accepted (S23, scripts/rebuild_component.py).
+
 With --base, also compares against the manifest on the target branch and
 refuses a change that drops a component's signature.
 """
@@ -20,6 +23,13 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 VERSION = re.compile(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?")
 # Upstreams NineLives takes components from. Adding one is a reviewed change.
 OWNERS = {"GetFelix"}
+# S23: every component is in one of these, so none goes unrebuilt unnoticed.
+# A REBUILT one has a scripts/release-build.sh that reproduces its archive.
+REBUILT = {"felixd"}
+NOT_REBUILT = {
+    "felix": "NineLives does not rebuild Felix yet, and releases from before "
+             "https://github.com/GetFelix/felix/issues/2799 was fixed cannot be reproduced",
+}
 ISSUE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/issues/\d+")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -44,6 +54,8 @@ def check(path: pathlib.Path) -> list[str]:
         if name in names:
             err("listed twice")
         names.add(name)
+        if (name in REBUILT) == (name in NOT_REBUILT):
+            err("must be in exactly one of REBUILT and NOT_REBUILT in scripts/check_components.py")
 
         version = c.get("version", "")
         if not VERSION.fullmatch(version):
@@ -161,6 +173,9 @@ def main() -> int:
         errors += check_against_base(path, args.base)
     for e in errors:
         print(f"{path.relative_to(ROOT)}: {e}", file=sys.stderr)
+    for c in tomllib.loads(path.read_text(encoding="utf-8")).get("component", []):
+        if c.get("name") in NOT_REBUILT:
+            print(f"check_components: {c['name']} is not rebuilt: {NOT_REBUILT[c['name']]}")
     return 1 if errors else 0
 
 

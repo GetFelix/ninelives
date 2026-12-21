@@ -2543,10 +2543,16 @@ jobs:
             python3 -I scripts/image_sizes.py report --arch "$arch" --head "$head" --base "$RUNNER_TEMP/base/$arch.json" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
+  # A changed component pin is rebuilt from its tag and compared (S23).
+  rebuild:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rebuild.yml
+
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, fx, mission-control, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, fx, mission-control, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

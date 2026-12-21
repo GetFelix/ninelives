@@ -1,6 +1,8 @@
 # 0017: A service starts jailed children from a pool of uids its launcher holds
 
-**Status:** Proposed. The VM jail
+**Status:** Accepted, and built only after the first two items of
+[#272](https://github.com/GetFelix/ninelives/issues/272), as
+[below](#how-this-squares-with-272-and-0002). The VM jail
 ([#345](https://github.com/GetFelix/ninelives/issues/345)), so the VM
 driver ([#264](https://github.com/GetFelix/ninelives/issues/264)), and
 felixd running Wasm in sandboxed worker processes depend on it; the host

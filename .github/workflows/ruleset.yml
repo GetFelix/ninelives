@@ -1,0 +1,30 @@
+name: Ruleset
+
+# Fails when the main branch ruleset differs from .github/rulesets/main.json
+# (S21, #65). The setting is changed in the web UI, where no pull request
+# sees it, so it is checked daily. GitHub turns a schedule off after 60 days
+# without repository activity.
+
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/rulesets/**", ".github/workflows/ruleset.yml", "scripts/check_ruleset.py", "scripts/tests/test_check_ruleset.py"]
+
+permissions: {}
+
+jobs:
+  ruleset:
+    # A public repository's rulesets and source need no permission beyond the
+    # metadata read every token has.
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Compare the ruleset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/check_ruleset.py

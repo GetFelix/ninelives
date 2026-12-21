@@ -422,7 +422,7 @@ repository; changing one is a reviewed pull request
 | **mkosi** | `images/tools.toml`: an exact release, its source archive URL and SHA-256 | SHA-256. mkosi needs only Python's standard library, so it runs from the archive with nothing resolved from PyPI. The version is chosen in #1. | Build fails |
 | **Bootstrap container** | `images/tools.toml`: the official Debian 13 slim container image by digest, plus the `bootstrap` set of `images/debian.lock` (python3, `gpgv`, xz-utils, ca-certificates and their dependencies) | The container runtime checks the digest. `scripts/bootstrap.sh` checks each bootstrap `.deb` against the lock's SHA-256 with `sha256sum` before `dpkg` unpacks it, and the lock is then regenerated against the signed archive, which catches drift but not a tampered lock ([Bootstrap](#bootstrap)). | Build fails |
 | **Build tools** (`mkfs.erofs`, `veritysetup`, `ukify`, `sbsign`, Clang (the kernel's compiler, [kernel design](kernel.md)), the Sigstore verifier, diffoscope) | mkosi's tools tree, built from the same Debian snapshot and listed in the lock; the Sigstore verifier (cosign, a static binary not in Debian 13), by version and SHA-256 in `images/tools.toml` | As Debian packages *Built so far:* `mkfs.erofs`, `veritysetup`, `ukify`, `systemd-repart` and their dependencies from Debian, in the lock, and diffoscope as the lock's `compare` set. cosign is fetched and hash-checked before it runs. *Not built yet:* `sbsign` and Clang in the image job; the tools are installed straight from the verified store, not through mkosi's tools tree. | Build fails |
-| **CI runner** | The `ubuntu-24.04` label, never `ubuntu-latest`. The image version GitHub reports is recorded in the provenance. | Nothing can verify a hosted runner. The bootstrap container and tools tree keep it to its kernel, its container runtime and the network. *Not built yet:* the runner image version is not recorded in provenance (no provenance yet, [#100](https://github.com/GetFelix/ninelives/issues/100)). | See [Open questions](#open-questions) |
+| **CI runner** | The `ubuntu-24.04` label for jobs that build what ships, `ubuntu-26.04` for the checks that do not, never `ubuntu-latest`. The image version GitHub reports is recorded in the provenance. | Nothing can verify a hosted runner. The bootstrap container and tools tree keep it to its kernel, its container runtime and the network. *Not built yet:* the runner image version is not recorded in provenance (no provenance yet, [#100](https://github.com/GetFelix/ninelives/issues/100)). | See [Open questions](#open-questions) |
 | **Boot splash** | `boot/splash.bmp` and its SHA-256 in `boot/splash.toml`, generated from `docs/brand/mark-dark.svg` | `scripts/brand/splash.py --check` in the Python tests; the build and `check_image.py` compare the file with the recorded hash and the UKI's `.splash` with the file ([The boot splash](#the-boot-splash)) | Build fails |
 | **GitHub Actions** | Each by full commit SHA, with the tag in a comment | The workflow checks in [Actions hygiene](#actions-hygiene) (S21, #65) | PR fails |
 
@@ -1109,13 +1109,16 @@ repositories ([GHSA-mrrh-fwg8-r2c3](https://github.com/advisories/GHSA-mrrh-fwg8
 So CI checks every workflow, and fails on:
 
 - an Action or reusable workflow not pinned by full commit SHA;
+- a `docker://`, job container or service image not pinned by sha256 digest;
 - any `pull_request_target` trigger;
 - a workflow without top-level `permissions: {}` (jobs ask for what they
   need);
 - `actions/checkout` without `persist-credentials: false`;
 - a publishing or signing job that can run on anything but a protected `v*`
   tag;
-- a `curl | bash`, or any download without a SHA-256 (S21, #65).
+- a `curl | bash`, or a `curl` or `wget` download without a SHA-256;
+- a `runs-on` that is not a single runner label with a version, such as
+  `ubuntu-latest` or an expression (S21, #65).
 
 `scripts/check_workflows.py` does this in the `lint` job. A publishing or
 signing job is one with `id-token`, `attestations` or `packages` write, and
@@ -1125,7 +1128,25 @@ its only step is `actions/deploy-pages` and its only permissions are
 check reads workflows with its own small YAML reader, so CI needs nothing
 outside Python's standard library, and a workflow it cannot read fails.
 That `v*` tags are protected is the ruleset's part, not a workflow's.
-*Not built yet:* the scheduled job that checks the ruleset itself.
+
+A ruleset is changed in the web UI, where no pull request sees it. The
+`Ruleset` workflow compares the `main` branch ruleset with
+[`.github/rulesets/main.json`](../../.github/rulesets/main.json) daily, and on
+a pull request that changes either file or the script
+(`scripts/check_ruleset.py`). It covers the required checks, squash only, no
+deletion and no force push, and every other setting the API returns. The job
+has `permissions: {}`: a public repository's rulesets need no more than the
+metadata read every token has. That token is not shown `bypass_actors`, which
+GitHub returns only to a caller with write access to the ruleset, so the job
+does not compare them and says so. It does compare the ruleset's
+`updated_at`, so an edit to the bypass list is expected to fail the job too,
+but that has not been tried against a live edit. To compare the bypass list,
+run the script with a maintainer's token in `GH_TOKEN`. A change to the
+ruleset comes with a change to the file. The expected file records zero
+required reviews, which is open in
+[#71](https://github.com/GetFelix/ninelives/issues/71).
+
+*Not built yet:* the `v*` tag ruleset, and a check of it.
 
 ### Outputs
 

@@ -38,6 +38,8 @@ jobs:
       contents: read
     outputs:
       changed: ${{ steps.bump.outputs.changed }}
+      manifest-sha256: ${{ steps.bump.outputs.manifest-sha256 }}
+      body-sha256: ${{ steps.bump.outputs.body-sha256 }}
     env:
       # Inputs reach the scripts only through the environment, never as
       # workflow text, and bump_component.py refuses any name that is not a
@@ -61,8 +63,20 @@ jobs:
             *) exit "$rc" ;;
           esac
           if [[ $rc == 0 ]]; then
+            # An existing branch is left as it is, so there is nothing to rebuild.
+            found=0
+            git ls-remote --exit-code --heads origin "bump/$NAME-$VERSION" >/dev/null || found=$?
+            case $found in
+              0) echo "bump/$NAME-$VERSION already exists; leaving it as it is"
+                 sed -i 's/^changed=true$/changed=false/' "$GITHUB_OUTPUT" ;;
+              2) ;;
+              *) exit "$found" ;;
+            esac
             mkdir "$RUNNER_TEMP/out"
             cp images/components.toml "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/out/"
+            # open checks these, so it takes only what this job wrote.
+            echo "manifest-sha256=$(sha256sum "$RUNNER_TEMP/out/components.toml" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            echo "body-sha256=$(sha256sum "$RUNNER_TEMP/out/body.md" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.bump.outputs.changed == 'true'
@@ -82,7 +96,11 @@ jobs:
   # The only job with a write token, and it builds and runs nothing fetched.
   open:
     needs: [bump, rebuild]
-    if: needs.bump.outputs.changed == 'true'
+    # Named results, not success(): a Felix bump skips the build jobs inside
+    # rebuild and must still open, and a failed or cancelled build must not.
+    if: >-
+      !cancelled() && needs.bump.result == 'success' && needs.rebuild.result == 'success'
+      && needs.bump.outputs.changed == 'true'
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -102,6 +120,13 @@ jobs:
         with:
           name: bump
           path: ${{ runner.temp }}/bump
+      - name: Check the files are the ones the bump job wrote
+        env:
+          MANIFEST_SHA256: ${{ needs.bump.outputs.manifest-sha256 }}
+          BODY_SHA256: ${{ needs.bump.outputs.body-sha256 }}
+        run: |
+          echo "$MANIFEST_SHA256  $RUNNER_TEMP/bump/components.toml" | sha256sum -c -
+          echo "$BODY_SHA256  $RUNNER_TEMP/bump/body.md" | sha256sum -c -
       - name: Open the pull request
         run: |
           branch="bump/$NAME-$VERSION"

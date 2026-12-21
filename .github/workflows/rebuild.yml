@@ -63,20 +63,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: inputs.manifest-artifact != ''
-        with:
-          name: ${{ inputs.manifest-artifact }}
-          path: ${{ runner.temp }}/manifest
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
           repository: ${{ matrix.repository }}
           ref: refs/tags/${{ matrix.tag }}
           path: source
           persist-credentials: false
-      # The build runs the tagged source. The job holds no secret and a
-      # read-only token.
+      # This runs the tagged source. The job holds no secret and a read-only
+      # token, and another job does the comparing.
       - name: Build from the tag
         working-directory: source
         env:
@@ -84,8 +76,42 @@ jobs:
         run: |
           # The version the source's rust-toolchain.toml pins, as its release uses.
           rustup toolchain install
-          git rev-parse HEAD > "$RUNNER_TEMP/commit"
           scripts/release-build.sh "$STEM" "$RUNNER_TEMP/rebuilt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rebuilt-${{ matrix.component }}-x86_64
+          path: ${{ runner.temp }}/rebuilt/${{ matrix.stem }}.tar.gz
+          if-no-files-found: error
+
+  compare-x86_64:
+    needs: [plan, x86_64]
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.x86_64) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: inputs.manifest-artifact != ''
+        with:
+          name: ${{ inputs.manifest-artifact }}
+          path: ${{ runner.temp }}/manifest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rebuilt-${{ matrix.component }}-x86_64
+          path: ${{ runner.temp }}/rebuilt
+      # Only to learn the commit the tag names; nothing in it is run.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ matrix.repository }}
+          ref: refs/tags/${{ matrix.tag }}
+          path: source
+          persist-credentials: false
       - name: Compare with the release
         env:
           NAME: ${{ matrix.component }}
@@ -94,13 +120,8 @@ jobs:
         run: |
           args=()
           [[ -z $ARTIFACT ]] || args=(--manifest "$RUNNER_TEMP/manifest/components.toml")
-          python3 -I scripts/rebuild_component.py compare "$NAME" x86_64 "$RUNNER_TEMP/rebuilt/$STEM.tar.gz" --commit "$(cat "$RUNNER_TEMP/commit")" "${args[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: failure()
-        with:
-          name: rebuilt-${{ matrix.component }}-x86_64
-          path: ${{ runner.temp }}/rebuilt
-          if-no-files-found: ignore
+          commit=$(git -C source rev-parse HEAD)
+          python3 -I scripts/rebuild_component.py compare "$NAME" x86_64 "$RUNNER_TEMP/rebuilt/$STEM.tar.gz" --commit "$commit" "${args[@]}"
 
   aarch64:
     needs: plan
@@ -116,20 +137,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: inputs.manifest-artifact != ''
-        with:
-          name: ${{ inputs.manifest-artifact }}
-          path: ${{ runner.temp }}/manifest
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
           repository: ${{ matrix.repository }}
           ref: refs/tags/${{ matrix.tag }}
           path: source
           persist-credentials: false
-      # The build runs the tagged source. The job holds no secret and a
-      # read-only token.
+      # This runs the tagged source. The job holds no secret and a read-only
+      # token, and another job does the comparing.
       - name: Build from the tag
         working-directory: source
         env:
@@ -137,8 +150,42 @@ jobs:
         run: |
           # The version the source's rust-toolchain.toml pins, as its release uses.
           rustup toolchain install
-          git rev-parse HEAD > "$RUNNER_TEMP/commit"
           scripts/release-build.sh "$STEM" "$RUNNER_TEMP/rebuilt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rebuilt-${{ matrix.component }}-aarch64
+          path: ${{ runner.temp }}/rebuilt/${{ matrix.stem }}.tar.gz
+          if-no-files-found: error
+
+  compare-aarch64:
+    needs: [plan, aarch64]
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.aarch64) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: inputs.manifest-artifact != ''
+        with:
+          name: ${{ inputs.manifest-artifact }}
+          path: ${{ runner.temp }}/manifest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rebuilt-${{ matrix.component }}-aarch64
+          path: ${{ runner.temp }}/rebuilt
+      # Only to learn the commit the tag names; nothing in it is run.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ matrix.repository }}
+          ref: refs/tags/${{ matrix.tag }}
+          path: source
+          persist-credentials: false
       - name: Compare with the release
         env:
           NAME: ${{ matrix.component }}
@@ -147,10 +194,5 @@ jobs:
         run: |
           args=()
           [[ -z $ARTIFACT ]] || args=(--manifest "$RUNNER_TEMP/manifest/components.toml")
-          python3 -I scripts/rebuild_component.py compare "$NAME" aarch64 "$RUNNER_TEMP/rebuilt/$STEM.tar.gz" --commit "$(cat "$RUNNER_TEMP/commit")" "${args[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: failure()
-        with:
-          name: rebuilt-${{ matrix.component }}-aarch64
-          path: ${{ runner.temp }}/rebuilt
-          if-no-files-found: ignore
+          commit=$(git -C source rev-parse HEAD)
+          python3 -I scripts/rebuild_component.py compare "$NAME" aarch64 "$RUNNER_TEMP/rebuilt/$STEM.tar.gz" --commit "$commit" "${args[@]}"

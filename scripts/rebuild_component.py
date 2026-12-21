@@ -14,8 +14,8 @@ names the components that are never rebuilt.
 requires BUILT to be the same bytes. --commit is the commit BUILT came from,
 which must be the manifest's source_archive.commit where it has one.
 
-.github/workflows/rebuild.yml builds between the two, with the tag's own
-scripts/release-build.sh. That runs the tagged source, so this catches a
+.github/workflows/rebuild.yml builds with the tag's own
+scripts/release-build.sh and compares in a job that did not run it. The build runs the tagged source, so this catches a
 release that was not built from it, not a tag that is itself malicious.
 """
 import argparse
@@ -36,7 +36,10 @@ import image_common as ic  # noqa: E402
 MANIFEST = ic.ROOT / "images" / "components.toml"
 ARCHES = ("x86_64", "aarch64")
 # A change to any of these rebuilds every pin, so it is tried before it merges.
-MACHINERY = ("scripts/rebuild_component.py", ".github/workflows/rebuild.yml")
+# check_components.py says which components are rebuilt, so moving one out and
+# back must not leave its pin untried.
+MACHINERY = ("scripts/rebuild_component.py", "scripts/check_components.py", "scripts/image_common.py",
+             ".github/workflows/rebuild.yml")
 
 
 class RebuildError(Exception):

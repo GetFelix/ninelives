@@ -6,12 +6,14 @@ import contextlib
 import copy
 import hashlib
 import io
+import os
 import pathlib
 import shutil
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -49,6 +51,25 @@ class Plan(unittest.TestCase):
             self.assertTrue([e for e in check_components.check(f) if "NOT_REBUILT" in e])
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(rc.main(["plan", "--all", "--manifest", str(f)]), 1)
+
+    def test_a_component_in_both_lists_fails_the_manifest_check(self):
+        with mock.patch.dict(check_components.NOT_REBUILT, {"felixd": "why"}):
+            self.assertTrue([e for e in check_components.check(rc.MANIFEST) if "exactly one" in e])
+
+    def test_a_change_to_the_rebuild_rebuilds_every_pin(self):
+        def planned(changed):
+            answers = {"diff": f"{changed}\n", "show": rc.MANIFEST.read_text()}
+            out = io.StringIO()
+            with mock.patch.object(rc, "git", lambda *a: answers[a[0]]), \
+                    mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(out):
+                self.assertEqual(rc.main(["plan", "--since", "HEAD^1"]), 0)
+            return "rebuild felixd" in out.getvalue()
+
+        for path in ("scripts/rebuild_component.py", "scripts/check_components.py",
+                     "scripts/image_common.py", ".github/workflows/rebuild.yml"):
+            with self.subTest(path):
+                self.assertTrue(planned(path))
+        self.assertFalse(planned("README.md"))
 
 
 class Compare(unittest.TestCase):

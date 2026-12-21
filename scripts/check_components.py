@@ -54,8 +54,8 @@ def check(path: pathlib.Path) -> list[str]:
         if name in names:
             err("listed twice")
         names.add(name)
-        if name not in REBUILT and name not in NOT_REBUILT:
-            err("say in scripts/check_components.py whether it is rebuilt (REBUILT) or why not (NOT_REBUILT)")
+        if (name in REBUILT) == (name in NOT_REBUILT):
+            err("must be in exactly one of REBUILT and NOT_REBUILT in scripts/check_components.py")
 
         version = c.get("version", "")
         if not VERSION.fullmatch(version):

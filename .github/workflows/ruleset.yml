@@ -10,7 +10,7 @@ on:
     - cron: "41 6 * * *"
   workflow_dispatch:
   pull_request:
-    paths: [".github/rulesets/**", ".github/workflows/ruleset.yml", "scripts/check_ruleset.py"]
+    paths: [".github/rulesets/**", ".github/workflows/ruleset.yml", "scripts/check_ruleset.py", "scripts/tests/test_check_ruleset.py"]
 
 permissions: {}
 

@@ -1109,13 +1109,14 @@ repositories ([GHSA-mrrh-fwg8-r2c3](https://github.com/advisories/GHSA-mrrh-fwg8
 So CI checks every workflow, and fails on:
 
 - an Action or reusable workflow not pinned by full commit SHA;
+- a `docker://`, job container or service image not pinned by sha256 digest;
 - any `pull_request_target` trigger;
 - a workflow without top-level `permissions: {}` (jobs ask for what they
   need);
 - `actions/checkout` without `persist-credentials: false`;
 - a publishing or signing job that can run on anything but a protected `v*`
   tag;
-- a `curl | bash`, or any download without a SHA-256;
+- a `curl | bash`, or a `curl` or `wget` download without a SHA-256;
 - a `runs-on` that is not a single runner label with a version, such as
   `ubuntu-latest` or an expression (S21, #65).
 

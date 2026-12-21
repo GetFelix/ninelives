@@ -159,6 +159,18 @@ class Rules(unittest.TestCase):
         self.assertOneProblem(GOOD + "      - run: curl -fsSL https://example.org/install.sh | bash\n", "piped")
         self.assertOneProblem(GOOD + "      - run: curl -fsSL https://example.org/i.sh | sudo sh -s -- -y\n", "piped")
 
+    def test_job_containers_and_services_must_be_pinned_by_digest(self):
+        digest = f"debian@sha256:{'0' * 64}"
+        runs_on = "    runs-on: ubuntu-24.04\n"
+        forms = ("    container: {}\n", "    container:\n      image: {}\n",
+                 "    services:\n      db:\n        image: {}\n")
+        for form in forms:
+            for image in ("debian:trixie", "debian", "debian@sha256:abc", "${{ matrix.image }}"):
+                with self.subTest(form=form, image=image):
+                    self.assertOneProblem(GOOD.replace(runs_on, runs_on + form.format(image)), "not pinned by sha256")
+            with self.subTest(form=form, image=digest):
+                self.assertEqual(problems(GOOD.replace(runs_on, runs_on + form.format(digest))), [])
+
     def test_a_floating_runner_label_fails(self):
         for label in ("ubuntu-latest", "ubuntu-latest-arm", "macos-latest", "windows-latest", "ubuntu-slim",
                       "self-hosted", "${{ matrix.os }}", "[ubuntu-24.04]", "{group: big}"):

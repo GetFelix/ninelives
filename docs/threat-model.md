@@ -166,8 +166,8 @@ What narrows each row:
   from a producer's. Felix has none (T26).
 - **Core:** signing keys held somewhere other than the Raft store of a machine
   that also runs a broker and workloads, and a Raft peer credential per member.
-  Felix has neither (T24, T25). Until then, the only lever is fewer things
-  running on core machines ([Open questions](#open-questions)).
+  Felix has neither (T24, T25). Until then, the only lever is keeping
+  workloads off them ([0018](decisions/0018-workloads-on-core-machines.md)).
 
 ## No root after early boot
 
@@ -467,8 +467,8 @@ integration is built against them
 
 | # | Threat | X | B | Mitigation | Check |
 |---|---|---|---|---|---|
-| T24 | Forge any tenant's tokens from a core machine's Raft store | X4, X7 | B5, B4 | None today. Encryption at rest (S16) covers only a disk read offline. | gap: upstream ([felix#2801](https://github.com/GetFelix/felix/issues/2801): signing-key seeds in every member's store) |
-| T25 | Replace or rewrite control-plane metadata with the shared Raft peer token | X4 | B5 | None beyond holding the token only on core machines | gap: upstream ([felix#2802](https://github.com/GetFelix/felix/issues/2802): one shared cluster-admin token), S19 lists it |
+| T24 | Forge any tenant's tokens from a core machine's Raft store | X4, X7 | B5, B4 | None today. Encryption at rest (S16) covers only a disk read offline. By default no user workload runs on a core machine ([0018](decisions/0018-workloads-on-core-machines.md)), once that is built. | gap: upstream ([felix#2801](https://github.com/GetFelix/felix/issues/2801): signing-key seeds in every member's store) |
+| T25 | Replace or rewrite control-plane metadata with the shared Raft peer token | X4 | B5 | None beyond holding the token only on core machines. By default no user workload runs on a core machine ([0018](decisions/0018-workloads-on-core-machines.md)), once that is built. | gap: upstream ([felix#2802](https://github.com/GetFelix/felix/issues/2802): one shared cluster-admin token), S19 lists it |
 | T26 | Inject records into shards a compromised broker replicates, or serve readers wrong data | X4 | B1, B4 | Felix compares replicated bytes, so existing records on honest replicas cannot be rewritten, and refuses bootstrap over a follower that holds records. Appends past the tail are accepted. | gap: upstream ([felix#2803](https://github.com/GetFelix/felix/issues/2803): no record signatures) |
 | T27 | Forge any workload's output, take any lease, mark workloads failed, read all of felixd's namespace, from any machine | X4, X2 | B4 | The epoch fence stops a stale owner, not a hostile one. `felixd check --complete` finds outputs that do not match a replay. | gap: upstream ([felixd#74](https://github.com/GetFelix/felixd/issues/74)) |
 | T28 | Erase history with a node's trim grant | X4 | B4 | `felixd init --grant-trim` gives every node trim over the whole namespace. The image's cluster formation does not pass it. Nothing checks that yet. | gap: join design ([#5](https://github.com/GetFelix/ninelives/issues/5)) |
@@ -580,8 +580,7 @@ Upstream, where only Felix or felixd can fix it:
 
 | Question | Needed by | Proposal |
 |---|---|---|
-| Does a change to `main` need an approving review from a second identity (T42, [#71](https://github.com/GetFelix/ninelives/issues/71))? All work, agents included, goes through one maintainer account. | First published image | Options: a second maintainer; a separate reviewer bot identity whose approval the ruleset requires; or accept the risk and say why |
-| Do production clusters run workloads on core machines? A core machine is the whole cluster today (T24, T25), and a workload escape there reaches it. | M2 ([#72](https://github.com/GetFelix/ninelives/issues/72)) | No workloads on core machines in production; the smallest cluster is a development or demo one |
+| Does a change to `main` need an approving review from a second identity (T42, [#71](https://github.com/GetFelix/ninelives/issues/71))? All work, agents included, goes through one maintainer account. | M3, and before any published image | Decided: a separate reviewer identity whose approval the ruleset requires, set up in M3. Until then the gap stays open. |
 | Where do the CA keys and the join's minting live? ([#16](https://github.com/GetFelix/ninelives/issues/16), [#73](https://github.com/GetFelix/ninelives/issues/73)) | M1 | Not on a machine that runs workloads; short-lived certificates renewed by each machine |
 | Who rebuilds a published image outside GitHub, so a common-mode build compromise is caught (T39)? | First published image | Anyone, from the S12 provenance; a scheduled rebuild on a second CI provider |
 

@@ -25,7 +25,7 @@ pub(crate) const FELIXD: [&str; 4] = ["0.1.0", "0.1.1", "0.2.0-preview.1", "0.2.
 /// The newest of [`FELIXD`], named where a record is too new to read.
 pub(crate) const NEWEST: &str = "0.2.0-preview.2";
 
-/// [`FELIXD`] as people read a list: "0.1.0, 0.1.1 and 1.0.0".
+/// [`FELIXD`] as people read a list: "a, b and c".
 pub(crate) fn releases() -> String {
     match FELIXD.split_last() {
         Some((last, [])) => (*last).to_owned(),

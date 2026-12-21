@@ -130,7 +130,7 @@ fn main() {
     v.push(("spec-record-effects", effects.encode()));
     v.push(("workloads-value", spec(&["sensors.temp"], "wl.stats.out", vec![]).encode()));
     println!("# Records written by felixd-core v0.2.0-preview.1, for fx's decoder tests.");
-    println!("# Regenerate with tools/fx/tests/fixtures/fx_vectors.rs (see the README there).");
+    println!("# Regenerate with tools/fx/tests/fixtures/fx_vectors-0.2.0-preview.1.rs (see the README there).");
     for (name, bytes) in v {
         println!("{name} {}", hex(&bytes));
     }

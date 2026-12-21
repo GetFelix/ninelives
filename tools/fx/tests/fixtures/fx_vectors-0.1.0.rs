@@ -72,7 +72,7 @@ fn main() {
     v.push(("spec-record-several-inputs", several.encode()));
     v.push(("workloads-value", spec(&["sensors.temp"], "wl.stats.out", vec![]).encode()));
     println!("# Records written by felixd-core v0.1.0, for fx's decoder tests.");
-    println!("# Regenerate with tools/fx/tests/fixtures/fx_vectors.rs (see the README there).");
+    println!("# Regenerate with tools/fx/tests/fixtures/fx_vectors-0.1.0.rs (see the README there).");
     for (name, bytes) in v {
         println!("{name} {}", hex(&bytes));
     }

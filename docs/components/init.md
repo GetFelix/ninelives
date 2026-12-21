@@ -1887,7 +1887,7 @@ fingerprint against its own reading refuses.
 
 ### Child pools
 
-Not built. Proposed in [0017](../decisions/0017-jailed-child-pools.md)
+Not built. Decided in [0017](../decisions/0017-jailed-child-pools.md)
 ([#344](https://github.com/GetFelix/ninelives/issues/344)), and built only
 after [#272](https://github.com/GetFelix/ninelives/issues/272)'s first two
 items (Felix, felixd and the join under their own profiles; filters

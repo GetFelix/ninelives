@@ -1,5 +1,5 @@
 //! Prints the records fx's decoders are tested against, as written by this
-//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.1:
+//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.2:
 //! `cargo run --locked -p felixd-core --example fx_vectors`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +35,7 @@ fn spec(inputs: &[&str], output: &str, upgrades: Vec<Upgrade>) -> WorkloadSpec {
         on: BTreeMap::new(),
         labels: BTreeMap::new(),
         render: false,
+        owner: None,
         failure: None,
         record: Some(7),
     }
@@ -106,14 +107,14 @@ fn main() {
         spec(
             &["wl.stats.out", "sensors.humidity"],
             "wl.alerts.out",
-            vec![Upgrade { at: 100, module: "b".repeat(64), abi: None, provisional: false }],
+            vec![Upgrade { at: 100, module: "b".repeat(64), abi: None, provisional: false, from_start: false }],
         ),
     );
     several.admitted = Some(55);
     let mut bound = spec(
         &["sensors.temp"],
         "wl.weather.out",
-        vec![Upgrade { at: 200, module: "c".repeat(64), abi: None, provisional: true }],
+        vec![Upgrade { at: 200, module: "c".repeat(64), abi: None, provisional: true, from_start: false }],
     );
     bound.effects = Effects {
         kinds: BTreeSet::from(["felixd:http/fetch@0.1.0".to_owned()]),
@@ -125,11 +126,21 @@ fn main() {
     bound.render = true;
     bound.say_reads();
     let effects = SpecRecord::new("weather", bound);
+    let mut owned = spec(
+        &["sensors.temp"],
+        "wl.owned.out",
+        vec![Upgrade { at: 100, module: "d".repeat(64), abi: None, provisional: false, from_start: true }],
+    );
+    owned.owner = Some("alice".to_owned());
+    owned.say_reads();
+    let mut owned = SpecRecord::new("owned", owned);
+    owned.admitted = Some(57);
     v.push(("spec-record-one-input", one.encode()));
+    v.push(("spec-record-owned", owned.encode()));
     v.push(("spec-record-several-inputs", several.encode()));
     v.push(("spec-record-effects", effects.encode()));
     v.push(("workloads-value", spec(&["sensors.temp"], "wl.stats.out", vec![]).encode()));
-    println!("# Records written by felixd-core v0.2.0-preview.1, for fx's decoder tests.");
+    println!("# Records written by felixd-core v0.2.0-preview.2, for fx's decoder tests.");
     println!("# Regenerate with tools/fx/tests/fixtures/fx_vectors.rs (see the README there).");
     for (name, bytes) in v {
         println!("{name} {}", hex(&bytes));

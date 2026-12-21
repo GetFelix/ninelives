@@ -300,13 +300,14 @@ jobs:
         run: cargo deny --locked check
 
   # The join's parsers under cargo-fuzz (#271), one job per target: a minute
-  # on a pull request or a push, twenty on the daily run. A failure prints the
-  # input in base64; `cargo fuzz run` on that file repeats it.
+  # on a pull request or a push, twenty on the daily run or one by hand. A
+  # failure prints what broke, and the input in base64 if it is 256 bytes or
+  # less. A longer one stays on the runner: run the target locally to find it.
   fuzz:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'schedule' && 40 || 20 }}
+    timeout-minutes: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && 40 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -339,16 +340,17 @@ jobs:
         run: cargo fetch --locked
       - name: Fuzz
         # No sanitizer: the parsers have no unsafe code, and without one the
-        # pinned stable toolchain does, so no nightly is needed.
+        # pinned stable toolchain does, so no nightly is needed. max_len is
+        # the largest frame with its length.
         env:
           CARGO_NET_OFFLINE: "true"
           TARGET: ${{ matrix.target }}
-          SECONDS_TO_RUN: ${{ github.event_name == 'schedule' && '1200' || '60' }}
+          SECONDS_TO_RUN: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '1200' || '60' }}
         run: |
           mkdir -p "corpus/$TARGET"
           cargo fuzz run --sanitizer none --target x86_64-unknown-linux-gnu \
             "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- \
-            -max_total_time="$SECONDS_TO_RUN" -timeout=10 -max_len=8192 -print_final_stats=1
+            -max_total_time="$SECONDS_TO_RUN" -timeout=10 -max_len=65540 -print_final_stats=1
 
   issuer:
     runs-on: ubuntu-latest

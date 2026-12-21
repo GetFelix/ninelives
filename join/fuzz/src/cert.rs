@@ -93,8 +93,6 @@ fn content(whole: &[u8]) -> &[u8] {
 fn agrees_with_x509_cert(data: &[u8], cert: &Cert<'_>) -> Option<()> {
     let theirs = Certificate::from_der(data).ok()?;
     let tbs = theirs.tbs_certificate();
-    let ekus = tbs.get_extension::<ExtendedKeyUsage>().ok()?;
-    let constraints = tbs.get_extension::<BasicConstraints>().ok()?;
 
     // Each slice, read on its own, is the value the whole certificate has.
     assert_eq!(
@@ -136,6 +134,11 @@ fn agrees_with_x509_cert(data: &[u8], cert: &Cert<'_>) -> Option<()> {
         validity.not_after.to_unix_duration().as_secs(),
         "notAfter"
     );
+
+    // Last, so a certificate with an extension x509-cert refuses still has
+    // its other fields compared.
+    let ekus = tbs.get_extension::<ExtendedKeyUsage>().ok()?;
+    let constraints = tbs.get_extension::<BasicConstraints>().ok()?;
     let ekus = ekus.as_ref().map(|(_, usage)| {
         usage
             .0

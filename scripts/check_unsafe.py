@@ -136,12 +136,21 @@ def check_rust(path: Path, crate: Path, errors: list[str]) -> None:
             errors.append(f"{path}:{line}: `unsafe_code` named outside `#![deny]` and `mod sys`")
 
 
+def is_package(manifest: Path) -> bool:
+    return "[package]" in manifest.read_text(encoding="utf-8")
+
+
 def check_crate(crate: Path, errors: list[str]) -> None:
     for root in crate_roots(crate):
         if not CRATE_DENY.search(strip(root.read_text(encoding="utf-8"))):
             errors.append(f"{root}: crate root lacks #![deny(unsafe_code)]")
-    # A crate inside this one (join/fuzz) is checked from its own manifest.
-    nested = [m.parent for m in crate.rglob("Cargo.toml") if m.parent != crate]
+    # A crate inside this one (join/fuzz) is checked from its own manifest, by
+    # the same test check_tree uses. Never under src/, where this crate's own
+    # modules live and a stray manifest must not hide them.
+    nested = [
+        m.parent for m in crate.rglob("Cargo.toml")
+        if m.parent != crate and m.relative_to(crate).parts[0] != "src" and is_package(m)
+    ]
     for path in sorted(crate.rglob("*.rs")):
         if "target" in path.relative_to(crate).parts or any(path.is_relative_to(n) for n in nested):
             continue
@@ -166,7 +175,7 @@ def check_tree(top: Path) -> list[str]:
             workspace_deny = True
         elif lines:
             errors.append(f"{manifest}: names unsafe_code outside [workspace.lints.rust] deny")
-        if "[package]" in text:
+        if is_package(manifest):
             if not re.search(r"^\[lints\]\s*\n\s*workspace\s*=\s*true", text, re.M):
                 errors.append(f"{manifest}: package does not inherit the workspace lints")
             check_crate(manifest.parent, errors)
@@ -231,9 +240,23 @@ def self_test() -> None:
             got = check_tree(Path(d))
             if len(got) != want:
                 failed.append(f"{name}: {len(got)} errors, want {want}: {got}")
+    # A manifest that check_tree does not check as a package, or one under
+    # src/, hides nothing.
+    for where, text in (("src/x", ""), ("src/x", manifest), ("x", "")):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "src").mkdir()
+            (Path(d) / "Cargo.toml").write_text(manifest)
+            (Path(d) / "src" / "main.rs").write_text(main_ok)
+            (Path(d) / "src" / "sys.rs").write_text(sys_ok)
+            inner = Path(d) / where
+            inner.mkdir()
+            (inner / "Cargo.toml").write_text(text)
+            (inner / "hidden.rs").write_text("fn k() { unsafe { } }\n")
+            if not any("hidden.rs" in e for e in check_tree(Path(d))):
+                failed.append(f"manifest in {where} ({'package' if text else 'empty'}): hid unsafe code")
     if failed:
         sys.exit("self-test failed:\n" + "\n".join(failed))
-    print(f"self-test: {len(cases) + 3} cases pass")
+    print(f"self-test: {len(cases) + 6} cases pass")
 
 
 def main() -> None:

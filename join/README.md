@@ -235,7 +235,8 @@ reaches a shipped build. It uses the join's pinned toolchain: with
 unsafe code for a sanitizer to watch.
 
 CI runs each target for a minute on every pull request and for twenty on the
-daily run. From `fuzz/`:
+daily run or one started by hand, on inputs up to the largest frame. From
+`fuzz/`:
 
 ```sh
 mkdir -p corpus/frame
@@ -244,8 +245,10 @@ cargo test --locked   # every seed, and small damage to each, without a fuzzer
 ```
 
 cargo-fuzz writes a failing input to `artifacts/`. Its regression test goes
-with the parser's own tests, in the fix. [SECURITY.md](../SECURITY.md) says how to report one
-that looks exploitable.
+with the parser's own tests, in the fix. [SECURITY.md](../SECURITY.md) says
+how to report one that looks exploitable. In CI the public job log shows what
+failed, and the input too if it is 256 bytes or less. That is fine while no
+image is published, and is to be decided again before the first one is.
 
 `seeds/` holds the starting inputs. The config and frame seeds are written by
 `cargo test --locked -- --ignored write_seeds`, and a test fails when they no

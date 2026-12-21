@@ -368,6 +368,36 @@ fn the_memory_bounds_hold_at_their_worst() {
     }
 }
 
+/// An Issued that is good up to a repeatable tag, then holds that tag's
+/// smallest record many times over. The decoder must stop at its limit, not
+/// read them all and count after.
+#[test]
+fn repeated_records_after_a_good_start_are_not_piled_up() {
+    let record = |tag: u8, content: &[u8]| {
+        let length = u16::try_from(content.len()).unwrap().to_be_bytes();
+        [&[0, tag], &length[..], content].concat()
+    };
+    let cert = record(9, &[1, 0, 1, 0x30, 0x30]);
+    let start = [
+        record(1, &[5]),
+        record(2, b"a"),
+        record(3, &[1]),
+        record(4, &[6; 16]),
+        record(5, &[0; 8]),
+        record(6, &[0x30]),
+        record(7, &[0x30]),
+        record(8, &[0x30]),
+    ]
+    .concat();
+    assert!(frame::check(&[&start[..], &cert].concat()));
+    // Around where a list doubles, which is when it holds the most.
+    for count in [127, 257, 4097] {
+        let env = record(10, b"=").repeat(count);
+        assert!(!frame::check(&[&start[..], &cert, &env].concat()));
+        assert!(!frame::check(&[&start[..], &cert.repeat(count)].concat()));
+    }
+}
+
 #[test]
 fn peak_counts_what_was_held_at_once() {
     let (_, held) = peak(|| {

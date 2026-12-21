@@ -36,7 +36,7 @@ jobs:
   lint:
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -63,7 +63,7 @@ jobs:
   python:
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -123,7 +123,7 @@ jobs:
   init:
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: init
@@ -172,7 +172,7 @@ jobs:
         run: cargo deny --locked check
 
   fx:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: tools/fx
@@ -210,7 +210,7 @@ jobs:
         run: cargo deny --locked check
 
   mission-control:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: tools/mission-control
@@ -249,7 +249,7 @@ jobs:
         run: cargo deny --locked check
 
   join:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: join
@@ -286,7 +286,7 @@ jobs:
         run: cargo deny --locked check
 
   issuer:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: issuer
@@ -2430,7 +2430,7 @@ jobs:
   sizes:
     needs: [image, image-aarch64]
     if: always() && github.event_name == 'pull_request' && (needs.image.result == 'success' || needs.image-aarch64.result == 'success')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       actions: read
@@ -2480,7 +2480,7 @@ jobs:
     name: CI ok
     if: always()
     needs: [lint, python, init, fx, mission-control, join, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - run: |
           [[ "${{ join(needs.*.result, ' ') }}" =~ ^((success|skipped)\ ?)+$ ]]

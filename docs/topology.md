@@ -28,6 +28,12 @@ clients, so every client and every felixd connects to storage brokers
 exists so NineLives can be tried on one machine; production issuers and
 images refuse it.
 
+- **Core machines run no user workloads unless the operator says so.** That is
+  the default and what we recommend for production. felixd still runs there,
+  for the system programs. A cluster can allow user workloads on its core
+  machines as a policy; [0018](decisions/0018-workloads-on-core-machines.md)
+  has the reasons. Not built yet: today felixd on a core machine claims any
+  workload.
 - **The control plane stays at 3 or 5.** It is a Raft group and every
   metadata write waits for a majority. Three tolerates one failure and five
   tolerates two; more members only make writes slower.
@@ -140,8 +146,10 @@ Two ways to place the log:
 | Risk | A workload on a core machine competes with the log, limited by the cgroup reservation | A workload can't touch the log |
 | Fits | Demos, small clusters, edge sites | Larger clusters, teams already running Felix |
 
-In bigger shared clusters the scheduler can also keep workloads off core
-machines. felixd connects the same way in both modes.
+The risk in the shared column applies only to a cluster that allows user
+workloads on core machines
+([0018](decisions/0018-workloads-on-core-machines.md)). felixd connects the
+same way in both modes.
 
 ## Bringing a cluster up
 

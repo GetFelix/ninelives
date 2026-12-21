@@ -968,6 +968,10 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
 
     let mut env = Vec::new();
     for r in records.iter().filter(|r| r.tag == TAG_ENV) {
+        // Before the push: an empty value is 5 bytes here and 48 in the list.
+        if env.len() >= MAX_ENV {
+            return Err(MessageError::BadEnv);
+        }
         let line = std::str::from_utf8(r.content).map_err(|_| MessageError::BadEnv)?;
         let (name, value) = line.split_once('=').ok_or(MessageError::BadEnv)?;
         env.push((name.to_owned(), value.to_owned()));
@@ -1012,6 +1016,10 @@ fn read_certs(records: &[records::Record<'_>], tag: u16) -> Result<Vec<IssuedCer
     let mut certs = Vec::new();
     let mut kinds = Vec::new();
     for r in records.iter().filter(|r| r.tag == tag) {
+        // One more than there are kinds cannot be strictly increasing.
+        if kinds.len() >= Kind::ALL.len() {
+            return Err(MessageError::KindsOutOfOrder);
+        }
         let (&kind, rest) = r.content.split_first().ok_or(MessageError::BadCert)?;
         let (leaf_len, rest) = rest.split_first_chunk::<2>().ok_or(MessageError::BadCert)?;
         let (leaf, intermediate) = rest

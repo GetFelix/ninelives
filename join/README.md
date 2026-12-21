@@ -212,6 +212,50 @@ renamed into place and the directory `fsync`ed, with its mode set exactly
 whatever the umask; a link or FIFO at the temporary name is refused, and a
 torn one from a power cut is overwritten.
 
+## Fuzzing
+
+`fuzz/` holds three [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)
+targets for the parsers a hostile disk, network or issuer reaches:
+
+| Target | Input | What must hold, besides no panic |
+|---|---|---|
+| `config` | a config body, sealed with a right header and digest, and the raw start of a partition | an accepted config encodes to the same bytes; parsing holds at most 64 KiB |
+| `frame` | a frame's body, and the raw bytes of a connection | an accepted message, the issuer's or one sent to it, encodes to the same frame; the reader stops at the frame's end; memory is bounded by the body's length, or by the frame limit while reading |
+| `cert` | a certificate in DER | when webpki or x509-cert accepts it too, every field `der` read is the same; memory is bounded by the length |
+
+webpki checks the chains of the same certificates in the join, so a field
+the two read differently would be a check on the wrong certificate. It shows
+only the names and the key; x509-cert covers the rest. A certificate only
+one parser accepts is not a finding, since `der` is stricter on purpose and
+leaves what it does not read to webpki.
+
+The crate is its own workspace with its own `Cargo.lock`, so nothing in it
+reaches a shipped build. It uses the join's pinned toolchain: with
+`--sanitizer none` cargo-fuzz needs no nightly, and the parsers have no
+unsafe code for a sanitizer to watch.
+
+CI runs each target for a minute on every pull request and for twenty on the
+daily run or one started by hand, on inputs up to the largest frame. From
+`fuzz/`:
+
+```sh
+mkdir -p corpus/frame
+cargo fuzz run --sanitizer none frame corpus/frame seeds/frame -- -max_total_time=60
+cargo test --locked   # every seed, and small damage to each, without a fuzzer
+```
+
+cargo-fuzz writes a failing input to `artifacts/`. Its regression test goes
+with the parser's own tests, in the fix. [SECURITY.md](../SECURITY.md) says
+how to report one that looks exploitable. In CI the public job log shows what
+failed, and the input too if it is 256 bytes or less. That is fine while no
+image is published, and is to be decided again before the first one is.
+
+`seeds/` holds the starting inputs. The config and frame seeds are written by
+`cargo test --locked -- --ignored write_seeds`, and a test fails when they no
+longer match. The certificates are throwaway ones made with `openssl`: a root
+with a path length, a leaf with key usages and a DNS name, and a root that
+runs past 2049, whose end is a `GeneralizedTime`.
+
 ## Checks
 
 As in CI, from this directory:

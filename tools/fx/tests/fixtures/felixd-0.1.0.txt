@@ -1,5 +1,5 @@
 # Records written by felixd-core v0.1.0, for fx's decoder tests.
-# Regenerate with tools/fx/tests/fixtures/fx_vectors.rs (see the README there).
+# Regenerate with tools/fx/tests/fixtures/fx_vectors-0.1.0.rs (see the README there).
 output-unnamed 04000000000000000003000000000000002900000000036f75740032312e35
 output-named-keyed 0400000000000000000500000000000000090000000206616c6572747301000000026b311b5b33316d686f7407
 rejection 04030000000000000004000000000000000c0000000000000007746f6f20626967

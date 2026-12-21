@@ -1289,7 +1289,7 @@ pub(crate) mod tests {
                 why: Stop::Unknown(why),
                 ..
             } => assert!(
-                why.contains("felixd formats up to 0.2.0-preview.1"),
+                why.contains("felixd formats up to 0.2.0-preview.2"),
                 "{why}"
             ),
             other => panic!("{other:?}"),

@@ -1,4 +1,4 @@
-//! felixd's records, read as felixd 0.1.0 through 0.2.0-preview.1 write them.
+//! felixd's records, read as felixd 0.1.0 through 0.2.0-preview.2 write them.
 //!
 //! The formats are felixd's `docs/records.md` at each release in [`FELIXD`];
 //! `images/components.toml` pins one of them. A later release only adds
@@ -20,12 +20,12 @@ use crate::path::{valid_id, valid_stream};
 
 /// The felixd releases whose formats these are, oldest first. CI checks that
 /// `images/components.toml` pins one of them. 0.1.1 writes what 0.1.0 does.
-pub(crate) const FELIXD: [&str; 3] = ["0.1.0", "0.1.1", "0.2.0-preview.1"];
+pub(crate) const FELIXD: [&str; 4] = ["0.1.0", "0.1.1", "0.2.0-preview.1", "0.2.0-preview.2"];
 
 /// The newest of [`FELIXD`], named where a record is too new to read.
-pub(crate) const NEWEST: &str = "0.2.0-preview.1";
+pub(crate) const NEWEST: &str = "0.2.0-preview.2";
 
-/// [`FELIXD`] as people read a list: "0.1.0, 0.1.1 and 0.2.0-preview.1".
+/// [`FELIXD`] as people read a list: "a, b and c".
 pub(crate) fn releases() -> String {
     match FELIXD.split_last() {
         Some((last, [])) => (*last).to_owned(),
@@ -615,6 +615,8 @@ pub(crate) struct Spec {
     /// One input, or several in merge order.
     pub(crate) inputs: Vec<String>,
     /// Module changes, `(at, module)`: from step offset `at` on, `module` ran.
+    /// An upgrade from the start also runs the steps before `at`, but only to
+    /// build state: it writes none of their outputs.
     pub(crate) upgrades: Vec<(u64, String)>,
     /// The `wl.admission.out` offset of the decision that admitted it.
     pub(crate) admitted: Option<u64>,
@@ -815,6 +817,7 @@ pub(crate) mod tests {
     /// What felixd-core wrote at each release fx has fixtures for.
     const V0_1_0: &str = include_str!("../tests/fixtures/felixd-0.1.0.txt");
     const V0_2_0_PREVIEW_1: &str = include_str!("../tests/fixtures/felixd-0.2.0-preview.1.txt");
+    const V0_2_0_PREVIEW_2: &str = include_str!("../tests/fixtures/felixd-0.2.0-preview.2.txt");
 
     fn fixture_in(text: &str, name: &str) -> Vec<u8> {
         for line in text
@@ -837,6 +840,11 @@ pub(crate) mod tests {
     /// The records felixd-core v0.2.0-preview.1 wrote, by name.
     pub(crate) fn fixture_new(name: &str) -> Vec<u8> {
         fixture_in(V0_2_0_PREVIEW_1, name)
+    }
+
+    /// The records felixd-core v0.2.0-preview.2 wrote, by name.
+    fn fixture_p2(name: &str) -> Vec<u8> {
+        fixture_in(V0_2_0_PREVIEW_2, name)
     }
 
     pub(crate) fn unhex(hex: &str) -> Vec<u8> {
@@ -1003,7 +1011,7 @@ pub(crate) mod tests {
 
     #[test]
     fn i6_cut_records_are_refused_or_read_within_their_bytes() {
-        for text in [V0_1_0, V0_2_0_PREVIEW_1] {
+        for text in [V0_1_0, V0_2_0_PREVIEW_1, V0_2_0_PREVIEW_2] {
             for name in names_in(text) {
                 let full = fixture_in(text, &name);
                 for len in 0..full.len() {
@@ -1116,12 +1124,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn i9_both_releases_write_the_records_they_share_alike() {
-        // felixd 0.2.0-preview.1 adds kinds and fields and changes none, so a
-        // cluster upgraded in place holds records fx reads the same way.
+    fn i9_releases_write_the_records_they_share_alike() {
+        // Later releases add kinds and fields and change none, so a cluster
+        // upgraded in place holds records fx reads the same way.
         for name in names_in(V0_1_0) {
             assert_eq!(fixture(&name), fixture_new(&name), "{name}");
         }
+        for name in names_in(V0_2_0_PREVIEW_1) {
+            assert_eq!(fixture_new(&name), fixture_p2(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn i9_decodes_specs_with_an_owner_and_an_upgrade_from_the_start() {
+        let bytes = fixture_p2("spec-record-owned");
+        let text = std::str::from_utf8(&bytes).unwrap();
+        for field in [r#""owner":"alice""#, r#""from_start":true"#, r#""reads":7"#] {
+            assert!(text.contains(field), "{field}: {text}");
+        }
+        let owned = spec_record(&bytes).unwrap();
+        assert_eq!(owned.id.as_deref(), Some("owned"));
+        assert_eq!(owned.admitted, Some(57));
+        // The new module ran the earlier steps too, but wrote nothing there.
+        assert_eq!(owned.module_at(99), "a".repeat(64));
+        assert_eq!(owned.module_at(100), "d".repeat(64));
     }
 
     #[test]
@@ -1287,7 +1313,11 @@ pub(crate) mod tests {
         assert!(!reads_pinned(
             "[[component]]\nname = \"felix\"\nversion = \"0.1.0\"\n"
         ));
-        assert_eq!(releases(), "0.1.0, 0.1.1 and 0.2.0-preview.1");
+        assert!(reads_pinned(&manifest("0.2.0-preview.2")));
+        assert_eq!(
+            releases(),
+            "0.1.0, 0.1.1, 0.2.0-preview.1 and 0.2.0-preview.2"
+        );
         assert_eq!(FELIXD.last(), Some(&NEWEST));
     }
 }

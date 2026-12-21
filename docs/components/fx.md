@@ -231,7 +231,7 @@ value, where other users and logs can see it.
 ### Felix calls
 
 fx uses `felix-client` at the version the newest felixd it reads uses
-(0.8.0-preview.4, for felixd 0.2.0-preview.1), with TLS 1.3 and the CA file
+(0.8.0-preview.4, for felixd 0.2.0-preview.2), with TLS 1.3 and the CA file
 as the only trust root. A 0.8 broker refuses a 0.7 client, so fx moves with
 the Felix the images pin. The `why` walk calls only
 `read` (a range of one stream) and `cache_get` (`workloads`). `fx at` also
@@ -241,10 +241,10 @@ nothing else.
 
 ### Records read
 
-Formats are those of felixd 0.1.0, 0.1.1 and 0.2.0-preview.1
+Formats are those of felixd 0.1.0, 0.1.1, 0.2.0-preview.1 and 0.2.0-preview.2
 ([records.md at 0.1.0](https://github.com/GetFelix/felixd/blob/v0.1.0/docs/records.md),
-[at 0.2.0-preview.1](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.1/docs/records.md)).
-0.1.1 writes what 0.1.0 does, and 0.2.0-preview.1 adds kinds and fields
+[at 0.2.0-preview.2](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.2/docs/records.md)).
+0.1.1 writes what 0.1.0 does, and each 0.2.0 preview adds kinds or fields
 without changing any, so a cluster upgraded in place holds records fx reads
 either way:
 
@@ -261,7 +261,10 @@ either way:
   `module`, `input` or `inputs`, `output`, `upgrades`, `admitted`, and
   whether `effects` binds a kind or credential. A spec that binds effects
   steps its response stream after its inputs, numbered on its merge log, so
-  a step at a response is a step like any other.
+  a step at a response is a step like any other. An upgrade from the start
+  (0.2.0-preview.2) runs the earlier steps again only to build state, so the
+  outputs below its offset are still the old module's. A spec's owner is not
+  read.
 
 Anything else is refused, never guessed.
 
@@ -394,7 +397,7 @@ answered by I2.
 | I6 | Unknown versions and kinds end the walk; truncated records are refused | unit |
 | I7 | Configuration with each required setting missing; token and key files with group or other read bits | unit |
 | I8 | The path grammar, its refusals, and `/proc/<id>` against felixd's name | unit |
-| I9 | Decoding the fixture records felixd-core v0.1.0 and v0.2.0-preview.1 wrote, the records both write being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails | unit, CI |
+| I9 | Decoding the fixture records felixd-core v0.1.0, v0.2.0-preview.1 and v0.2.0-preview.2 wrote, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails | unit, CI |
 | I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, an upgrade, whole and chunked snapshots, a trimmed input stream. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches | unit |
 | I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |

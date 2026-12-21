@@ -11,7 +11,7 @@ publish = false
 name = "fx"
 path = "src/main.rs"
 
-# felix-client at the version the newest felixd fx reads uses (0.2.0-preview.1;
+# felix-client at the version the newest felixd fx reads uses (0.2.0-preview.2;
 # docs/felixd-contract.md): a 0.8 broker refuses a 0.7 client.
 # `fx why` decodes felixd's records itself (decision 0011). `fx at` links
 # felixd's core and runtime at the release the image pins, so its replay is

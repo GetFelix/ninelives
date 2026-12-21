@@ -9,6 +9,8 @@
 //! drift from felixd's in how it reads or runs anything.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::module::{self, Head};
@@ -19,9 +21,10 @@ use felixd_core::snapshot::{self, Manifest, Record as SnapRecord, Taken};
 use felixd_core::spec::{SpecRecord, WorkloadSpec};
 use felixd_core::{merge, names};
 use felixd_runtime::{Input, Runtime, Workload};
+use tokio::time::Instant;
 
 use crate::path::StreamRef;
-use crate::walk::{Log, ReadError, Rec};
+use crate::walk::{self, Log, READY_WITHIN, ReadError, Rec};
 
 /// The felixd release whose felixd-core and felixd-runtime fx links, by its
 /// tag (Cargo.toml). A test checks it against Cargo.lock and against the
@@ -51,8 +54,12 @@ pub(crate) struct Options {
 /// Records asked for in one read, as the walk asks.
 const PAGE: u64 = 256;
 
-/// Records read at a time looking for the first claim, as felixd does.
+/// Records read at a time looking for one record, as felixd does.
 const LOOK_RECORDS: u64 = 16;
+
+/// The pause before a stream that is not served yet is asked for again. As
+/// felixd's.
+const SERVED_PAUSE: Duration = Duration::from_millis(200);
 
 /// The state a replay rebuilt and how it got there.
 #[derive(Debug)]
@@ -71,6 +78,12 @@ pub(crate) struct Replayed {
     pub(crate) steps: u64,
     /// Each module that ran, from the step it took over at.
     pub(crate) modules: Vec<(u64, String)>,
+    /// The input of a provisional upgrade the replay went past. No node steps
+    /// that input until the upgrade is settled, so none has held this state.
+    pub(crate) provisional: Option<u64>,
+    /// The inputs that ran under another determinism ABI than this build's,
+    /// each with that ABI: the replay is not the exact one their owner ran.
+    pub(crate) other_abis: Vec<(Range<u64>, String)>,
     /// What the workload's `inspect` returned.
     pub(crate) state: String,
 }
@@ -79,7 +92,7 @@ pub(crate) struct Replayed {
 pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Replayed> {
     let spec = open(log, id).await?;
     let mut feed = Feed::new(id, &spec);
-    let input_tail = tail_or_empty(log, &feed.stream).await?;
+    let input_tail = tail(log, &feed.stream).await?;
     let end = end_of(log, &feed.stream, options.target, input_tail).await?;
     let runtime = Runtime::new().map_err(|e| anyhow!("start the Wasm host: {e}"))?;
     let begun = start(log, &runtime, id, &spec, end, options.from_start).await?;
@@ -96,6 +109,11 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
     // An upgrade from the start runs every step before it again.
     let needed = needed.saturating_add(upgrades.rebuilt_below(end));
     check_cap(needed, &start, options.max_inputs)?;
+    let other_abis = spec.other_abis(first, end, &felixd_runtime::abi());
+    let before = match options.target {
+        Target::Offset(_) => None,
+        Target::Time(micros) => Some(micros),
+    };
     let mut modules = vec![(first, module)];
     let ran = run_inputs(
         log,
@@ -103,8 +121,8 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         &mut workload,
         &mut upgrades,
         &mut modules,
-        first,
-        end,
+        first..end,
+        before,
     )
     .await
     .map_err(|e| older_than_snapshots(e, &start, &kept, end.saturating_sub(1)))?;
@@ -117,6 +135,8 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         start,
         steps: ran.steps,
         modules,
+        provisional: upgrades.provisional,
+        other_abis,
         state,
     })
 }
@@ -139,7 +159,9 @@ fn failed(stream: &StreamRef, error: ReadError) -> anyhow::Error {
         .into(),
         ReadError::NotWritten => anyhow!("{} has no record there yet", stream.name),
         ReadError::NoStream => anyhow!("Felix knows no stream {}", stream.name),
-        ReadError::Failed(why) => anyhow!("reading {}: {why}", stream.name),
+        ReadError::NotReady(why) | ReadError::Failed(why) => {
+            anyhow!("reading {}: {why}", stream.name)
+        }
     }
 }
 
@@ -162,29 +184,38 @@ impl std::fmt::Display for Trimmed {
 
 impl std::error::Error for Trimmed {}
 
-/// The tail of `stream`, 0 for a stream Felix does not know yet.
-async fn tail_or_empty<L: Log>(log: &L, stream: &StreamRef) -> Result<u64> {
-    match log.tail(stream).await {
-        Ok(tail) => Ok(tail),
-        Err(ReadError::NoStream) => Ok(0),
-        Err(error) => Err(failed(stream, error)),
+/// Calls `call` until Felix serves `stream`, as felixd does: a stream just
+/// created, or whose leader is moving, is refused for a moment. One still
+/// refused after that is an error and never taken to be empty, since a stream
+/// fx is not shown would give a state that lacks its records.
+async fn served<T, F, Fut>(stream: &StreamRef, mut call: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, ReadError>>,
+{
+    let started = Instant::now();
+    loop {
+        match call().await {
+            Err(ReadError::NoStream | ReadError::NotReady(_))
+                if started.elapsed() < READY_WITHIN =>
+            {
+                tokio::time::sleep(SERVED_PAUSE).await;
+            }
+            answer => return answer.map_err(|e| failed(stream, e)),
+        }
     }
 }
 
-/// The records at `from..end`, read a page at a time.
+/// The offset the next record of `stream` will have.
+async fn tail<L: Log>(log: &L, stream: &StreamRef) -> Result<u64> {
+    served(stream, || log.tail(stream)).await
+}
+
+/// The records at `from..end`, all of them.
 async fn read_range<L: Log>(log: &L, stream: &StreamRef, from: u64, end: u64) -> Result<Vec<Rec>> {
-    let mut records = Vec::new();
-    let mut next = from;
-    while next < end {
-        let page_end = end.min(next.saturating_add(PAGE));
-        records.extend(
-            log.read(stream, next, page_end)
-                .await
-                .map_err(|e| failed(stream, e))?,
-        );
-        next = page_end;
-    }
-    Ok(records)
+    walk::read(log, stream, from, end)
+        .await
+        .map_err(|e| failed(stream, e))
 }
 
 /// The records at `from..end`; when Felix has trimmed below `end`, those from
@@ -236,7 +267,7 @@ async fn open<L: Log>(log: &L, id: &str) -> Result<WorkloadSpec> {
 /// its first claim names, or a trim record carries for it.
 async fn written_record<L: Log>(log: &L, id: &str) -> Result<Option<u64>> {
     let stream = StreamRef::named(&names::output_stream(id));
-    let tail = tail_or_empty(log, &stream).await?;
+    let tail = tail(log, &stream).await?;
     let (first, cut) = first_held(log, &stream, 0, tail, ran_something).await?;
     let Some((offset, record)) = first else {
         return Ok(None);
@@ -255,11 +286,12 @@ fn spec_named(record: &[u8]) -> Result<Option<u64>, felixd_core::DecodeError> {
     Ok(output::decode(record)?.names_spec())
 }
 
-/// Anything but a needs-operator, degraded or divergence record, judged by
-/// its header: those ran nothing.
+/// Anything but a needs-operator, degraded, host trap or divergence record,
+/// judged by its header: those ran nothing.
 fn ran_something(record: &[u8]) -> bool {
     output::needs_operator_spec_of(record).is_none()
         && output::degraded_spec_of(record).is_none()
+        && output::host_trap_spec_of(record).is_none()
         && output::divergence_spec_of(record).is_none()
 }
 
@@ -276,7 +308,7 @@ async fn first_held<L: Log>(
     let mut cut = false;
     while next < tail {
         let end = tail.min(next.saturating_add(LOOK_RECORDS));
-        let page = match log.read(stream, next, end).await {
+        let page = match walk::read(log, stream, next, end).await {
             Ok(page) => page,
             Err(ReadError::Trimmed { oldest }) if oldest > next => {
                 next = oldest;
@@ -327,14 +359,76 @@ async fn end_of<L: Log>(log: &L, stream: &StreamRef, to: Target, input_tail: u64
             Ok(offset.saturating_add(1))
         }
         Target::Time(micros) => {
-            let first = match log.offset_for_time(stream, micros).await {
-                Ok(first) => first,
-                Err(ReadError::NoStream) => None,
-                Err(error) => return Err(failed(stream, error)),
-            };
-            Ok(replay::end_for_time(first, input_tail))
+            let first = served(stream, || log.offset_for_time(stream, micros)).await?;
+            let end = replay::end_for_time(first, input_tail);
+            check_time(log, stream, micros, end).await?;
+            Ok(end)
         }
     }
+}
+
+/// Refuses `end` as the place of the time `micros` unless the last record
+/// below it is held and older. Felix answers a time before the oldest record
+/// it holds with that record, and one after its last committed record with
+/// nothing, while the tail counts records not committed.
+async fn check_time<L: Log>(log: &L, stream: &StreamRef, micros: u64, end: u64) -> Result<()> {
+    let last = match last_below(log, stream, end).await {
+        Ok(last) => last,
+        Err(ReadError::Trimmed { oldest }) => bail!(
+            "{} no longer holds records below offset {oldest}, so fx at cannot tell which of \
+             them were appended before that time; give an input offset instead",
+            stream.name
+        ),
+        Err(error) => return Err(failed(stream, error)),
+    };
+    match last {
+        Some(last) => check_older(stream, &last, micros),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a time when `record`, below the place Felix gave it, was not
+/// appended before it. Append times fall where a leader's clock stepped back.
+fn check_older(stream: &StreamRef, record: &Rec, micros: u64) -> Result<()> {
+    if record.timestamp_micros >= micros {
+        bail!(
+            "record {} on {} was appended at {}, not before the time asked for, though Felix \
+             places it before; ask again, or give an input offset instead",
+            record.offset,
+            stream.name,
+            crate::render::time(record.timestamp_micros)
+        );
+    }
+    Ok(())
+}
+
+/// The last record of `stream` below `end`: some offsets hold none. `None`
+/// when there is none from offset 0 on, and [`ReadError::Trimmed`] when
+/// history was trimmed before one was found.
+async fn last_below<L: Log>(
+    log: &L,
+    stream: &StreamRef,
+    end: u64,
+) -> Result<Option<Rec>, ReadError> {
+    let mut end = end;
+    while end > 0 {
+        let from = end.saturating_sub(LOOK_RECORDS);
+        let mut records = match walk::read(log, stream, from, end).await {
+            Err(ReadError::Trimmed { oldest }) if oldest < end => {
+                let held = walk::read(log, stream, oldest, end).await?;
+                if held.is_empty() {
+                    return Err(ReadError::Trimmed { oldest });
+                }
+                held
+            }
+            read => read?,
+        };
+        if let Some(last) = records.pop() {
+            return Ok(Some(last));
+        }
+        end = from;
+    }
+    Ok(None)
 }
 
 /// A snapshot found on the snapshot stream.
@@ -482,7 +576,7 @@ async fn start<L: Log>(
         return initial(Initial::Requested, Vec::new()).await;
     }
     let stream = StreamRef::named(&names::snapshot_stream(id));
-    let tail = tail_or_empty(log, &stream).await?;
+    let tail = tail(log, &stream).await?;
     let (records, _) = read_held(log, &stream, 0, tail).await?;
     let found = restorable(&stream, &records)?;
     let kept: Vec<u64> = found
@@ -519,6 +613,8 @@ struct Upgrades {
     spec: WorkloadSpec,
     /// The next one last.
     pending: Vec<Pending>,
+    /// The input of a provisional upgrade that was reached.
+    provisional: Option<u64>,
 }
 
 struct Pending {
@@ -526,6 +622,7 @@ struct Pending {
     hash: String,
     module: Vec<u8>,
     from_start: bool,
+    provisional: bool,
 }
 
 impl Upgrades {
@@ -543,6 +640,7 @@ impl Upgrades {
                 hash: upgrade.module.clone(),
                 module: module_bytes(log, &upgrade.module).await?,
                 from_start: upgrade.from_start,
+                provisional: upgrade.provisional,
             });
         }
         pending.reverse();
@@ -551,6 +649,7 @@ impl Upgrades {
             id: id.to_owned(),
             spec: spec.clone(),
             pending,
+            provisional: None,
         })
     }
 
@@ -606,6 +705,9 @@ impl Upgrades {
                 })?;
             }
             *workload = next;
+            if upgrade.provisional {
+                self.provisional = Some(from);
+            }
             // A module replaced before it ran a step is not one that ran.
             if switched || modules.last().is_some_and(|(at, _)| *at == from) {
                 modules.pop();
@@ -630,16 +732,13 @@ async fn rebuild<L: Log>(
     let mut next = 0;
     while next < at {
         let page_end = at.min(next.saturating_add(PAGE));
-        let records = log
-            .read(&feed.stream, next, page_end)
-            .await
-            .map_err(|e| failed(&feed.stream, e))?;
+        let records = read_range(log, &feed.stream, next, page_end).await?;
         for record in &records {
             let step = record.offset;
             if spec.skips(step) {
                 continue;
             }
-            let Some(input) = feed.input(log, record).await? else {
+            let Fed::Input(input) = feed.input(log, record).await? else {
                 continue;
             };
             workload
@@ -752,6 +851,21 @@ impl StepInput {
     }
 }
 
+/// What a feed record is to the workload.
+enum Fed {
+    Input(StepInput),
+    /// A step that is given nothing, such as an output under another name.
+    Passed,
+    /// No step at all: a merge log claim.
+    NoStep,
+}
+
+impl From<Option<StepInput>> for Fed {
+    fn from(read: Option<StepInput>) -> Fed {
+        read.map_or(Fed::Passed, Fed::Input)
+    }
+}
+
 impl Feed {
     fn new(id: &str, spec: &WorkloadSpec) -> Feed {
         if !spec.merged() {
@@ -777,9 +891,8 @@ impl Feed {
         }
     }
 
-    /// The input of the feed record `record`, or `None` for one that is no
-    /// step or is passed over.
-    async fn input<L: Log>(&mut self, log: &L, record: &Rec) -> Result<Option<StepInput>> {
+    /// What the feed record `record` gives the workload.
+    async fn input<L: Log>(&mut self, log: &L, record: &Rec) -> Result<Fed> {
         let Some(sources) = &mut self.sources else {
             return StepInput::read(
                 &self.stream.name,
@@ -787,12 +900,13 @@ impl Feed {
                 record.timestamp_micros,
                 record.publisher.as_deref(),
                 &record.payload,
-            );
+            )
+            .map(Fed::from);
         };
         let at = record.offset;
         let stream = &self.stream.name;
         let entry = match merge::decode(&record.payload) {
-            Ok(merge::Record::Claim { .. }) => return Ok(None),
+            Ok(merge::Record::Claim { .. }) => return Ok(Fed::NoStep),
             Ok(merge::Record::Entry { entry, .. }) => entry,
             Err(error) => bail!("{stream}:{at} is not a merge record felixd reads: {error}"),
         };
@@ -816,6 +930,7 @@ impl Feed {
             found.publisher.as_deref(),
             &found.payload,
         )
+        .map(Fed::from)
     }
 }
 
@@ -839,17 +954,14 @@ impl Source {
             }
             self.next = offset;
             if self.next >= self.end {
-                self.end = tail_or_empty(log, &self.stream).await?;
+                self.end = tail(log, &self.stream).await?;
                 if self.next >= self.end {
                     return Ok(None);
                 }
             }
             let page_end = self.end.min(self.next.saturating_add(PAGE));
-            let read = log
-                .read(&self.stream, self.next, page_end)
-                .await
-                .map_err(|e| failed(&self.stream, e))?;
-            self.page.extend(read);
+            self.page
+                .extend(read_range(log, &self.stream, self.next, page_end).await?);
             self.next = page_end;
         }
     }
@@ -863,35 +975,41 @@ struct Ran {
 
 /// Runs the feed's steps at `from..end` through `workload`, as felixd's
 /// replay does: a skipped input is left unread, and an upgrade due at any
-/// other step applies before it, even one passed over.
+/// other step applies before it, even one passed over. With `before`, every
+/// record must have been appended before that time.
 async fn run_inputs<L: Log>(
     log: &L,
     feed: &mut Feed,
     workload: &mut Workload,
     upgrades: &mut Upgrades,
     modules: &mut Vec<(u64, String)>,
-    from: u64,
-    end: u64,
+    steps: Range<u64>,
+    before: Option<u64>,
 ) -> Result<Ran> {
     let mut ran = Ran {
         steps: 0,
         last_time: None,
     };
-    let mut next = from;
+    let Range { start, end } = steps;
+    let mut next = start;
     while next < end {
         let page_end = end.min(next.saturating_add(PAGE));
-        let records = log
-            .read(&feed.stream, next, page_end)
-            .await
-            .map_err(|e| failed(&feed.stream, e))?;
+        let records = read_range(log, &feed.stream, next, page_end).await?;
         for record in &records {
             let at = record.offset;
+            if let Some(micros) = before {
+                check_older(&feed.stream, record, micros)?;
+            }
             ran.last_time = Some(record.timestamp_micros);
             if upgrades.spec.skips(at) {
                 continue;
             }
+            let fed = feed.input(log, record).await?;
+            if matches!(fed, Fed::NoStep) {
+                continue;
+            }
             upgrades.reach(log, workload, at, modules).await?;
-            let Some(input) = feed.input(log, record).await? else {
+            let Fed::Input(input) = fed else {
                 continue;
             };
             workload

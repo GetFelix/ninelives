@@ -6,10 +6,8 @@ inputs produced a record. It is a client on the user's own computer
 ([0011](../decisions/0011-fx-is-a-client.md)), tracked in
 [#12](https://github.com/GetFelix/ninelives/issues/12).
 
-Status: design. The first slice, `fx why`, is in
-[`tools/fx/`](../../tools/fx/). `fx at` is designed below and waits on a
-felixd release it can link ([`fx at`](#fx-at)). `fx run` and `fx what-if` are
-not built.
+Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/).
+`fx run` and `fx what-if` are not.
 
 ## What it does
 
@@ -109,7 +107,10 @@ images pin, by the same steps:
    claim's; the upgrades are the cached spec's, which say where each later
    module took over. This is felixd's lineage rule.
 2. Find where to stop: offset `+ 1`, or the first input at or after `<time>`.
-   An offset at or past the input's end is refused.
+   An offset at or past the input's end is refused. So is a time fx cannot
+   place: the last input before it must still be on Felix and have been
+   appended before it. Without that input, a time before the oldest record
+   Felix holds would look like the time just before that record.
 3. Find the nearest snapshot of an input below that point on `wl.<id>.snap`
    that Felix still holds whole, and restore it into a fresh instance of the
    module that took it. With none, or with `--from-start`, start from the
@@ -130,21 +131,30 @@ conditional write that is refused, which needs publish grants (Felix #1621).
 fx asks with a read past the end instead, as felixd's own `read_tail` does
 elsewhere, so `fx at` needs read grants only and I1 holds.
 
+**Never a guess.** A stream's end counts records Felix has not committed yet,
+and a read stops before them, so one read can give fewer records than asked,
+or none. fx reads on until it has the whole range, and stops with an error
+after 20 seconds without progress. A stream Felix says it does not know, or
+that no broker serves, is asked for again for as long and is then an error,
+never an empty stream. Both are felixd's rules and times, and `fx why` reads
+the same way.
+
 **What it links.** The formats, the snapshot and module rules and the Wasm
 host are felixd's code, not copies, because a replay that differs from
 felixd's in any detail gives a wrong state that looks right. fx depends on
-`felixd-core` and `felixd-runtime` from felixd's repository at the release
-tag images pin, locked to its commit. felixd-agent, which holds `replay`
+`felixd-core` and `felixd-runtime` from felixd's repository at the commit of
+the release tag images pin. felixd-agent, which holds `replay`
 itself, is not linked: its Felix client writes to find stream ends, and it
 brings felixd's command line and control plane client. fx carries its own
 port of the agent's replay steps above, about 800 lines, kept next to
 felixd's tests (below).
 
-fx links felixd 0.2.0-preview.2, the release images move to with Felix
-0.8.0-preview.4 (#308). Earlier releases pin a wasmtime or serde_json with
-advisories that fx's dependency check refuses (0.1.1 excepted), and fx runs
-modules read from the log on a person's computer. `fx version` names the
-linked release, and a test keeps it one fx reads the records of.
+fx links felixd 0.2.0-preview.2. Earlier releases pin a wasmtime or
+serde_json with advisories that fx's dependency check refuses (0.1.1
+excepted), and fx runs modules read from the log on a person's computer.
+`fx version` names the linked release. A test fails when it is not the one
+[`images/components.toml`](../../images/components.toml) pins, or not one fx
+reads the records of.
 
 The replay follows that release's `felixd replay`:
 
@@ -156,14 +166,18 @@ The replay follows that release's `felixd replay`:
   restoring the state of the one before it.
 - An upgrade from the start builds the new module's state over every step
   before its input. Those steps count against `--max-inputs`.
-- A provisional upgrade replays like any other.
-
-felixd also notes inputs that ran under another determinism ABI than its
-build's. fx does not print that note.
+- A provisional upgrade replays like any other. No node steps its input until
+  it is confirmed or dropped, so fx notes that no node has held the state.
+- Inputs that ran under another determinism ABI than fx's build are noted, as
+  felixd does: the replay is not the exact one their owner ran.
+- Every input runs under the limits of the spec the output stream was written
+  under. If the limits were raised later, an input that needs the higher ones
+  fails here though it ran on the cluster.
 
 **Output.** Text: the workload, where the replay stopped (input offset and
 append time), where it started (a snapshot of input `n`, or the initial state
-and why), how many inputs ran, the modules that ran them, then the state.
+and why), how many inputs ran, the modules that ran them, the notes above
+that apply, then the state.
 `--json`: one object with the same fields. The state is escaped as I2 says
 and shown whole up to 1 MiB, with its full length. Exit status: 0 when the
 state was rebuilt, 1 when the replay stopped (an input fails the workload, a
@@ -318,7 +332,9 @@ Anything else is refused, never guessed.
 | The claim is beyond the bound, or older than spec records | The spec comes from the `workloads` cache, labelled as such | The cache is right unless the workload was changed since; the label says so |
 | A record holds escape sequences or huge payloads | Escaped and cut as I2 says | Records are written by workloads that may be hostile (X2); a terminal must not run what they hold |
 | A pipeline loops, or is very deep | The walk stops at the repeat or at 64 hops | felixd does not let a workload read its own output, but fx does not rely on that |
-| `fx at`'s input fails the workload | Exit 1: "input n fails the workload" with the guest's reason, escaped | felixd would have failed the workload there too; there is no state after it |
+| `fx at`'s input fails the workload | Exit 1: "input n fails the workload" with the guest's reason, escaped | `felixd replay --to` stops there too. The cluster may have got past it if the workload's limits were raised after its first claim, which neither replay follows |
+| Felix does not commit or serve what `fx why` or `fx at` needs | Exit 1 after 20 seconds, naming the stream and offset | Leaving records out would give a wrong answer that looks right |
+| `fx at`'s time is before the inputs Felix holds, or append times go back across it | Exit 1, saying to give an offset | fx cannot tell which inputs came before that time |
 | The nearest snapshot is trimmed, or its chunks are | The next older whole snapshot is used, as felixd does; with none, the initial state, which needs every input | felixd's rule, so the answer matches felixd's |
 | Inputs before the target are trimmed and no snapshot covers them | Exit 1, naming the oldest offset `fx at` can reach | Retention is a policy |
 | A module in the `modules` cache does not match its hash | Exit 1 before compiling it | A changed module would give a state that looks right and is not |
@@ -347,7 +363,7 @@ applies to it unchanged).
 submit rights can write. They run in felixd-runtime with no imports, so they
 reach nothing on the computer, under the spec's fuel and memory limits and
 fx's input cap. fx's CI refuses any dependency with a RustSec advisory, which
-is what keeps the Wasm engine patched; it is why fx waits for felixd 0.1.1.
+is what keeps the Wasm engine patched.
 
 **Trusts** the CA file and the broker it verifies. **Does not trust** anything
 it reads: records are written by workloads and nodes that may be compromised
@@ -392,15 +408,15 @@ answered by I2.
 | Invariant or failure | Test | Where |
 |---|---|---|
 | I1 | The walk's log interface has only reads; a test fails if the Felix adapter's source calls a write method | unit |
-| I2 | Every byte value 0 to 255 through the escaper; a payload holding escape sequences and one over the limits | unit |
+| I2 | Every byte value 0 to 255 through the escaper; a payload holding escape sequences and one over the limits; stream, workload, module and ABI names holding control and bidirectional characters, in text and JSON | unit |
 | I3 | A loop, a pipeline 70 deep, and a claim past the read-back bound, on an in-memory log | unit |
 | I4 | A record whose epoch's claim is missing gets its spec from the cache, labelled | unit |
 | I5 | One-input and several-input walks, the latter through a merge log; a workload that binds effects, walked to its request's input and to the response it stepped | unit |
 | I6 | Unknown versions and kinds end the walk; truncated records are refused | unit |
 | I7 | Configuration with each required setting missing; token and key files with group or other read bits | unit |
 | I8 | The path grammar, its refusals, and `/proc/<id>` against felixd's name | unit |
-| I9 | Decoding the fixture records felixd-core v0.1.0, v0.2.0-preview.1 and v0.2.0-preview.2 wrote, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails | unit, CI |
-| I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, an upgrade, whole and chunked snapshots, a trimmed input stream. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches | unit |
+| I9 | Decoding the fixture records felixd-core v0.1.0, v0.2.0-preview.1 and v0.2.0-preview.2 wrote, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails, and against the release fx links | unit, CI |
+| I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, effects, upgrades alone and due together, whole and chunked snapshots, trimmed input, snapshot and output streams, short and empty reads. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches. For a merge and for effects, a component whose state is everything each step was given must hold the timestamps, keys, publishers and answers a node gives | unit |
 | I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 

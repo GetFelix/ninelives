@@ -36,6 +36,12 @@ this computer and prints what the workload's `inspect` returns. The replay
 is felixd's own code: fx links felixd-core and felixd-runtime. `--max-inputs`
 caps the inputs it will run (1,000,000 unless set).
 
+It prints a note when the replay went past a provisional upgrade, so no node
+has held the state, or when some inputs ran under another determinism ABI
+than this build's. It stops with exit 1 when it cannot be sure: Felix does
+not serve every record it needs, or a time is before the inputs Felix still
+holds.
+
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
 defaults that reach a network: the brokers, server name, tenant, token file

@@ -29,6 +29,12 @@ pub(crate) fn escape(bytes: &[u8]) -> String {
     out
 }
 
+/// A name from the log, such as a stream's, escaped. Names are checked where
+/// most are read, but `fx at` takes some from felixd's own decoders.
+fn name(text: &str) -> String {
+    escape(text.as_bytes())
+}
+
 /// At most `max` bytes of `b`, escaped, and how many more there were.
 fn preview(b: &Bytes, max: usize) -> String {
     let shown = b.kept.get(..max.min(b.kept.len())).unwrap_or_default();
@@ -413,10 +419,32 @@ fn state_shown(state: &str) -> (String, usize) {
     (escape(shown), bytes.len().saturating_sub(shown.len()))
 }
 
+/// What a reader must know before taking the state for one the workload held.
+fn notes(r: &Replayed) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(at) = r.provisional {
+        notes.push(format!(
+            "the upgrade at input {at} is provisional: no node runs that input until the \
+             upgrade is confirmed or dropped, so no node has held this state"
+        ));
+    }
+    for (range, abi) in &r.other_abis {
+        notes.push(format!(
+            "inputs {} below {} ran under determinism ABI {}; replayed under this build's {}, \
+             not as they ran",
+            range.start,
+            range.end,
+            name(abi),
+            felixd_runtime::abi()
+        ));
+    }
+    notes
+}
+
 /// A rebuilt state as text.
 pub(crate) fn at_text(r: &Replayed) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "workload {}", r.id);
+    let _ = writeln!(out, "workload {}", name(&r.id));
     let last = r.end.checked_sub(1).map_or_else(
         || "before any input".to_owned(),
         |o| format!("after input {o}"),
@@ -424,14 +452,13 @@ pub(crate) fn at_text(r: &Replayed) -> String {
     let when = r
         .last_time
         .map_or_else(String::new, |t| format!(", appended {}", time(t)));
-    let _ = writeln!(out, "state {last} of {}{when}", r.feed);
+    let _ = writeln!(out, "state {last} of {}{when}", name(&r.feed));
     let _ = writeln!(out, "from {}, {} inputs run", r.start, r.steps);
     for (from, module) in &r.modules {
-        let _ = writeln!(
-            out,
-            "module {} from input {from}",
-            escape(module.as_bytes())
-        );
+        let _ = writeln!(out, "module {} from input {from}", name(module));
+    }
+    for note in notes(r) {
+        let _ = writeln!(out, "note: {note}");
     }
     let (state, more) = state_shown(&r.state);
     if more == 0 {
@@ -452,17 +479,26 @@ pub(crate) fn at_json(r: &Replayed) -> String {
     let modules: Vec<Value> = r
         .modules
         .iter()
-        .map(|(from, module)| json!({ "from": from, "module": escape(module.as_bytes()) }))
+        .map(|(from, module)| json!({ "from": from, "module": name(module) }))
+        .collect();
+    let other_abis: Vec<Value> = r
+        .other_abis
+        .iter()
+        .map(|(range, abi)| json!({ "from": range.start, "below": range.end, "abi": name(abi) }))
         .collect();
     json!({
-        "workload": r.id,
-        "feed": r.feed,
+        "workload": name(&r.id),
+        "feed": name(&r.feed),
         "end": r.end,
         "last_appended": r.last_time.map(time),
         "start": r.start.to_string(),
         "snapshot_of": r.start.snapshot().map(|h| h.input_offset),
         "inputs_run": r.steps,
         "modules": modules,
+        "provisional_upgrade": r.provisional,
+        "abi": felixd_runtime::abi(),
+        "other_abis": other_abis,
+        "notes": notes(r),
         "state": { "shown": state, "len": r.state.len(), "cut": more > 0 },
         "complete": true,
     })
@@ -553,6 +589,8 @@ mod tests {
             start: Start::Initial(Initial::NoSnapshot),
             steps: 42,
             modules: vec![(0, "ab".repeat(32))],
+            provisional: None,
+            other_abis: Vec::new(),
             state,
         };
         let hostile = replayed("\u{1b}]52;c;x\u{7}\u{1b}[2Jok\u{202e}".into());
@@ -568,6 +606,32 @@ mod tests {
         assert!(json["state"]["shown"].as_str().unwrap().is_ascii());
         assert_eq!(json["complete"], true);
         assert_eq!(json["snapshot_of"], Value::Null);
+
+        // Names from the log, with a C0, a C1 and a bidi control, and DEL.
+        let bad = "x\u{1b}[31m\u{9b}2J\u{202e}\u{7f}\\";
+        let shown = "x\\x1b[31m\\xc2\\x9b2J\\xe2\\x80\\xae\\x7f\\x5c";
+        let mut named = replayed("{}".into());
+        named.id = bad.into();
+        named.feed = bad.into();
+        named.modules = vec![(0, bad.into())];
+        named.other_abis = vec![(0..4, bad.into())];
+        let text = at_text(&named);
+        assert!(
+            text.bytes()
+                .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b)),
+            "{text}"
+        );
+        assert_eq!(text.matches(shown).count(), 4, "{text}");
+        let json: Value = serde_json::from_str(&at_json(&named)).unwrap();
+        for value in [
+            &json["workload"],
+            &json["feed"],
+            &json["modules"][0]["module"],
+            &json["other_abis"][0]["abi"],
+        ] {
+            assert_eq!(value, shown);
+        }
+        assert!(json["notes"][0].as_str().unwrap().contains(shown));
 
         let large = replayed("x".repeat(STATE_BYTES + 10));
         assert!(at_text(&large).contains(&format!("first {STATE_BYTES} bytes of")));

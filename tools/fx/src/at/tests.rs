@@ -7,14 +7,17 @@
 //! or from the start, must reach it.
 
 use felixd_core::merge::{self, Entry};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use felixd_core::class::ErrorClass;
 use felixd_core::output::{self, Addressed, EffectId, OutputHeader};
 use felixd_core::response::{self, Outcome, Response};
 use felixd_core::snapshot::{ChunkRef, SnapshotHeader};
 use felixd_core::spec::{Effects, Limits, Upgrade, WorkloadState};
+use felixd_core::trim::Trim;
 
 use super::*;
+use crate::render;
 use crate::walk::tests::{MemLog, run};
 
 const COUNTER: &[u8] = include_bytes!("../../tests/fixtures/components/counter.wasm");
@@ -22,6 +25,8 @@ const COUNTER_CHANGED: &[u8] =
     include_bytes!("../../tests/fixtures/components/counter-changed.wasm");
 const WINDOW: &[u8] = include_bytes!("../../tests/fixtures/components/window.wasm");
 const FAULTY: &[u8] = include_bytes!("../../tests/fixtures/components/faulty.wasm");
+/// Its state is everything each step was given (tests/fixtures/witness).
+const WITNESS: &[u8] = include_bytes!("../../tests/fixtures/components/witness.wasm");
 
 const ID: &str = "w";
 const BASE: u64 = 1_700_000_000_000_000;
@@ -67,6 +72,10 @@ fn upgrade(at: u64, module: &[u8]) -> Upgrade {
 fn log_with(spec: &WorkloadSpec, modules: &[&[u8]]) -> MemLog {
     let mut log = MemLog::default();
     log.cache.insert(ID.to_owned(), spec.encode());
+    // felixd creates these with the workload.
+    for stream in [names::output_stream(ID), names::snapshot_stream(ID)] {
+        log.streams.insert(stream, Vec::new());
+    }
     for bytes in modules {
         put_module(&mut log, bytes);
     }
@@ -115,6 +124,7 @@ fn input_of<'a>(stream: &'a str, offset: u64, payload: &'a [u8], publisher: &'a 
         key: None,
         payload,
         publisher: Some(publisher),
+        response: None,
     }
 }
 
@@ -588,16 +598,69 @@ fn a_skipped_input_is_not_run() {
 }
 
 #[test]
-fn a_provisional_upgrade_replays_like_any_other() {
-    // As `felixd replay` does: no node steps its input until it is settled,
-    // but a replay past it runs the new module.
+fn a_replay_past_a_provisional_upgrade_says_no_node_held_the_state() {
+    // As `felixd replay` does, a replay past it runs the new module.
     let mut spec = spec(COUNTER, &["in"]);
     let mut provisional = upgrade(12, COUNTER_CHANGED);
     provisional.provisional = true;
     spec.upgrades = vec![provisional];
     let mut log = log_with(&spec, &[COUNTER, COUNTER_CHANGED]);
     put_inputs(&mut log, "in", &vec![Vec::new(); 15]);
-    assert_eq!(at_offset(&log, 14).unwrap().state, r#"{"count":18}"#);
+    let past = at_offset(&log, 14).unwrap();
+    assert_eq!(past.state, r#"{"count":18}"#);
+    assert_eq!(past.provisional, Some(12));
+    let text = render::at_text(&past);
+    assert!(
+        text.contains("note: the upgrade at input 12 is provisional"),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&render::at_json(&past)).unwrap();
+    assert_eq!(json["provisional_upgrade"], 12);
+
+    // Nodes have run every input before it.
+    let before = at_offset(&log, 11).unwrap();
+    assert_eq!(before.provisional, None);
+    assert!(!render::at_text(&before).contains("note:"));
+
+    // Settled, it is history like any other.
+    spec.upgrades[0].provisional = false;
+    log.cache.insert(ID.to_owned(), spec.encode());
+    assert_eq!(at_offset(&log, 14).unwrap().provisional, None);
+}
+
+#[test]
+fn inputs_that_ran_under_another_abi_are_noted() {
+    let mut spec = spec(COUNTER, &["in"]);
+    spec.abi = Some("felixd-0/wasmtime-1.0.0/x86_64".to_owned());
+    let mut moved = upgrade(12, COUNTER_CHANGED);
+    moved.abi = Some(felixd_runtime::abi());
+    spec.upgrades = vec![moved];
+    let mut log = log_with(&spec, &[COUNTER, COUNTER_CHANGED]);
+    let inputs = vec![Vec::new(); 15];
+    put_inputs(&mut log, "in", &inputs);
+    put_whole(&mut log, 0, 3, &mut stepped(COUNTER, "in", &inputs, 4));
+    let replayed = at_offset(&log, 14).unwrap();
+    // From the snapshot of input 3, up to the upgrade onto this ABI.
+    assert_eq!(
+        replayed.other_abis,
+        vec![(4..12, "felixd-0/wasmtime-1.0.0/x86_64".to_owned())]
+    );
+    let text = render::at_text(&replayed);
+    assert!(
+        text.contains(
+            "note: inputs 4 below 12 ran under determinism ABI felixd-0/wasmtime-1.0.0/x86_64; \
+             replayed under this build's felixd-"
+        ),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&render::at_json(&replayed)).unwrap();
+    assert_eq!(
+        json["other_abis"],
+        serde_json::json!([{ "from": 4, "below": 12, "abi": "felixd-0/wasmtime-1.0.0/x86_64" }])
+    );
+    // A state that ran nothing under it has no note.
+    put_whole(&mut log, 1, 13, &mut stepped(COUNTER, "in", &inputs, 14));
+    assert!(at_offset(&log, 14).unwrap().other_abis.is_empty());
 }
 
 #[test]
@@ -697,6 +760,456 @@ fn the_linked_felixd_is_one_fx_reads_the_records_of() {
             .collect();
         assert_eq!(versions, [LINKED], "{krate} in Cargo.lock");
     }
+    // I9: `fx at` replays as the felixd the images run.
+    assert_eq!(
+        crate::records::tests::pinned_felixd(include_str!("../../../../images/components.toml"))
+            .as_deref(),
+        Some(LINKED),
+        "images/components.toml pins another felixd than fx links"
+    );
     // `fx at` replays records that `fx why` must be able to read too.
     assert!(crate::records::FELIXD.contains(&LINKED));
+}
+
+#[test]
+fn i10_short_and_empty_pages_give_the_same_state() {
+    // Each of felixd's reads: inputs, a merge log and its sources, the
+    // snapshots, the output stream's claim and a rebuild from the start.
+    let cut = |log: &MemLog, streams: &[&str]| {
+        for stream in streams {
+            log.cuts
+                .borrow_mut()
+                .insert((*stream).to_owned(), VecDeque::from([0, 1, 0, 0, 2, 0]));
+        }
+    };
+    let used = |log: &MemLog| log.cuts.borrow().values().all(|c| c.len() < 6);
+
+    let inputs = window_inputs(12);
+    let mut one = spec(WINDOW, &["in"]);
+    one.record = Some(2);
+    let mut log = log_with(&one, &[WINDOW]);
+    put_inputs(&mut log, "in", &inputs);
+    put_chunked(&mut log, 0, 3, &mut stepped(WINDOW, "in", &inputs, 4));
+    log.put(names::SPECS, 2, SpecRecord::new(ID, one).encode());
+    let output = names::output_stream(ID);
+    log.put(
+        &output,
+        0,
+        output::encode_degraded(1, 2, ErrorClass::Transient, "n", "d"),
+    );
+    log.put(&output, 1, output::encode_claim_under(1, 2, 0, "node-1"));
+    cut(
+        &log,
+        &["in", &names::snapshot_stream(ID), &output, names::SPECS],
+    );
+    let replayed = at_offset(&log, 11).unwrap();
+    assert_eq!(replayed.state, truth(WINDOW, "in", &inputs, 12));
+    assert_eq!(replayed.steps, 8);
+    assert!(used(&log));
+
+    let (log, expected) = witness_merge();
+    cut(&log, &["a", "wl.src.out", &names::merge_stream(ID)]);
+    assert_eq!(at_offset(&log, 5).unwrap().state, expected);
+    assert!(used(&log));
+
+    let mut spec = spec(COUNTER, &["in"]);
+    let mut from_start = upgrade(12, COUNTER_CHANGED);
+    from_start.from_start = true;
+    spec.upgrades = vec![from_start];
+    let mut log = log_with(&spec, &[COUNTER, COUNTER_CHANGED]);
+    let inputs = vec![Vec::new(); 15];
+    put_inputs(&mut log, "in", &inputs);
+    // The first two pages are the run's: whole, up to the rebuild.
+    log.cuts
+        .borrow_mut()
+        .insert("in".to_owned(), VecDeque::from([256, 0, 5, 0, 0, 1]));
+    assert_eq!(
+        at_offset(&log, 14).unwrap().state,
+        truth(COUNTER_CHANGED, "in", &inputs, 15)
+    );
+    assert!(log.cuts.borrow()["in"].is_empty());
+}
+
+#[test]
+fn inputs_that_are_never_committed_stop_the_replay() {
+    // The tail counts ten inputs, and Felix serves six.
+    let spec = spec(COUNTER, &["in"]);
+    let mut log = log_with(&spec, &[COUNTER]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); 10]);
+    log.commits.insert("in".to_owned(), 6);
+    assert_eq!(at_offset(&log, 5).unwrap().state, r#"{"count":6}"#);
+    let error = at_offset(&log, 9).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "reading in: reading in made no progress past offset 6"
+    );
+}
+
+#[test]
+fn a_stream_felix_does_not_serve_is_asked_again_and_then_refused() {
+    let streams = [
+        "in".to_owned(),
+        names::output_stream(ID),
+        names::snapshot_stream(ID),
+    ];
+    for stream in &streams {
+        let spec = spec(COUNTER, &["in"]);
+        let mut log = log_with(&spec, &[COUNTER]);
+        put_inputs(&mut log, "in", &vec![Vec::new(); 3]);
+        log.unserved.borrow_mut().insert(stream.clone(), 5);
+        for target in [Target::Offset(2), Target::Time(BASE + 100)] {
+            let replayed = run(at(&log, ID, options(target))).unwrap();
+            assert_eq!(replayed.state, r#"{"count":3}"#, "{stream}");
+        }
+        log.streams.remove(stream);
+        // Not an empty stream: before any input, or no snapshot.
+        let error = run(at(&log, ID, options(Target::Time(BASE + 100))))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, format!("Felix knows no stream {stream}"));
+    }
+}
+
+/// A workload reading `a` and workload `src`'s output through a merge log,
+/// and the state its steps end in: what `felixd` gives each.
+fn witness_merge() -> (MemLog, String) {
+    let source = names::output_stream("src");
+    let spec = spec(WITNESS, &["a", &source]);
+    let mut log = log_with(&spec, &[WITNESS]);
+    put_inputs(&mut log, "a", &[b"a0".to_vec(), b"a1".to_vec()]);
+    let addressed = |name, key, payload| {
+        let header = OutputHeader {
+            input_offset: 0,
+            index: 0,
+        };
+        output::encode_addressed(header, 1, Addressed { name, key, payload }).unwrap()
+    };
+    log.put(&source, 0, addressed(DEFAULT_NAME, Some(&b"k0"[..]), b"b0"));
+    log.put(&source, 1, addressed("audit", None, b"b1"));
+    log.put(&source, 2, addressed(DEFAULT_NAME, None, b"b2"));
+    let merge = names::merge_stream(ID);
+    let mut next = vec![0u64; 2];
+    log.put(&merge, 0, merge::encode_claim(1, &next, "node-1"));
+    for (n, (input, offset)) in [(1u16, 0u64), (0, 0), (1, 1), (1, 2), (0, 1)]
+        .iter()
+        .enumerate()
+    {
+        let entry = Entry {
+            input: *input,
+            offset: *offset,
+            timestamp_micros: 5000 + n as u64,
+        };
+        log.put(
+            &merge,
+            n as u64 + 1,
+            merge::encode_entry(1, entry, &mut next),
+        );
+    }
+    // The merge entry's time, not the record's; a key and no publisher from
+    // another workload, and a publisher and no key from outside.
+    let expected = "wl.src.out 0 5000 key=6b30 publisher=- payload=6230\n\
+                    a 0 5001 key=- publisher=a-writer payload=6130\n\
+                    wl.src.out 2 5003 key=- publisher=- payload=6232\n\
+                    a 1 5004 key=- publisher=a-writer payload=6131\n";
+    (log, expected.to_owned())
+}
+
+#[test]
+fn i10_a_merged_step_is_given_what_a_node_gives_it() {
+    let (log, expected) = witness_merge();
+    let replayed = at_offset(&log, 5).unwrap();
+    assert_eq!(replayed.state, expected);
+    // The entry of the output named "audit" is no step of the workload.
+    assert_eq!(replayed.steps, 4);
+}
+
+#[test]
+fn a_merge_log_claim_is_no_step_and_reaches_no_upgrade() {
+    let mut spec = spec(COUNTER, &["a", "b"]);
+    spec.upgrades = vec![upgrade(2, COUNTER_CHANGED)];
+    let mut log = log_with(&spec, &[COUNTER, COUNTER_CHANGED]);
+    put_inputs(&mut log, "a", &vec![Vec::new(); 3]);
+    put_inputs(&mut log, "b", &[Vec::new()]);
+    let merge = names::merge_stream(ID);
+    let mut next = vec![0u64; 2];
+    let entry = |offset| Entry {
+        input: 0,
+        offset,
+        timestamp_micros: BASE,
+    };
+    log.put(&merge, 0, merge::encode_entry(1, entry(0), &mut next));
+    log.put(&merge, 1, merge::encode_entry(1, entry(1), &mut next));
+    log.put(&merge, 2, merge::encode_claim(2, &next, "node-2"));
+    log.put(&merge, 3, merge::encode_entry(2, entry(2), &mut next));
+    assert_eq!(at_offset(&log, 2).unwrap().modules.len(), 1);
+    assert_eq!(at_offset(&log, 3).unwrap().modules.len(), 2);
+}
+
+#[test]
+fn i10_a_response_reaches_the_state_as_its_answer() {
+    let mut bound = spec(WITNESS, &["in"]);
+    bound.effects = Effects {
+        kinds: BTreeSet::from(["felixd:http/fetch@0.1.0".to_owned()]),
+        credentials: BTreeSet::new(),
+        max_outstanding: None,
+    };
+    let mut log = log_with(&bound, &[WITNESS]);
+    put_inputs(&mut log, "in", &[b"ask".to_vec()]);
+    let request = |index| EffectId {
+        header: OutputHeader {
+            input_offset: 0,
+            index,
+        },
+        epoch: 3,
+    };
+    let responses = names::response_stream(ID);
+    let answers = [(0, Outcome::Ok(b"21.5".to_vec())), (1, Outcome::Timeout)];
+    for (n, (index, outcome)) in answers.into_iter().enumerate() {
+        let answer = Response {
+            request: request(index),
+            outcome,
+        };
+        log.put(&responses, n as u64, response::encode(3, &answer));
+    }
+    let merge = names::merge_stream(ID);
+    let mut next = vec![0u64; 2];
+    for (n, (input, offset)) in [(0u16, 0u64), (1, 0), (1, 1)].iter().enumerate() {
+        let entry = Entry {
+            input: *input,
+            offset: *offset,
+            timestamp_micros: 5000 + n as u64,
+        };
+        log.put(&merge, n as u64, merge::encode_entry(3, entry, &mut next));
+    }
+    assert_eq!(
+        at_offset(&log, 2).unwrap().state,
+        "in 0 5000 key=- publisher=in-writer payload=61736b\n\
+         wl.w.resp 0 5001 answers=0:0:3 ok:32312e35\n\
+         wl.w.resp 1 5002 answers=0:1:3 timeout\n"
+    );
+}
+
+#[test]
+fn i10_upgrades_reached_together_each_run_in_turn() {
+    // Input 11 is skipped, so both are due at input 12. The first builds its
+    // state from the start, counting by two from ten: 12 after inputs 0 to
+    // 10. The second carries it on by one. Going straight to the last module
+    // would carry on the first module's 11.
+    let mut spec = spec(COUNTER, &["in"]);
+    let mut from_start = upgrade(11, COUNTER_CHANGED);
+    from_start.from_start = true;
+    spec.upgrades = vec![from_start, upgrade(12, COUNTER)];
+    spec.skips = BTreeSet::from([11]);
+    let mut log = log_with(&spec, &[COUNTER, COUNTER_CHANGED]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); 14]);
+    let replayed = at_offset(&log, 13).unwrap();
+    assert_eq!(replayed.state, r#"{"count":14}"#);
+    assert_eq!(
+        replayed.modules,
+        vec![(0, module::hash(COUNTER)), (12, module::hash(COUNTER))]
+    );
+}
+
+#[test]
+fn a_snapshot_chunk_that_does_not_match_its_manifest_is_refused() {
+    let inputs = window_inputs(6);
+    let spec = spec(WINDOW, &["in"]);
+    let mut log = log_with(&spec, &[WINDOW]);
+    put_inputs(&mut log, "in", &inputs);
+    put_chunked(&mut log, 0, 3, &mut stepped(WINDOW, "in", &inputs, 4));
+    // Another state's chunk, whole and well formed, where the manifest names
+    // this one's.
+    let other = stepped(WINDOW, "in", &inputs, 2).snapshot().unwrap();
+    let stream = names::snapshot_stream(ID);
+    log.streams.get_mut(&stream).unwrap()[0].payload =
+        snapshot::encode_chunk(1, &snapshot::sha256(&other[0]), &other[0]);
+    let error = at_offset(&log, 5).unwrap_err().to_string();
+    assert!(error.starts_with("snapshot on wl.w.snap: "), "{error}");
+}
+
+#[test]
+fn a_snapshot_whose_chunks_were_trimmed_is_passed_over() {
+    let inputs = window_inputs(12);
+    let spec = spec(WINDOW, &["in"]);
+    let mut log = log_with(&spec, &[WINDOW]);
+    put_inputs(&mut log, "in", &inputs);
+    let next = put_chunked(&mut log, 0, 7, &mut stepped(WINDOW, "in", &inputs, 8));
+    let manifest = next - 1;
+    put_whole(&mut log, next, 3, &mut stepped(WINDOW, "in", &inputs, 4));
+    log.floors.insert(names::snapshot_stream(ID), manifest);
+    let replayed = at_offset(&log, 11).unwrap();
+    assert_eq!(replayed.start.snapshot().unwrap().input_offset, 3);
+    assert_eq!(replayed.state, truth(WINDOW, "in", &inputs, 12));
+}
+
+/// A log whose cached spec reads `elsewhere` and whose spec record 2 reads
+/// `in`, and its output stream trimmed below 5.
+fn trimmed_output(records: &[Vec<u8>]) -> MemLog {
+    let mut cached = spec(COUNTER, &["elsewhere"]);
+    cached.record = Some(3);
+    let mut log = log_with(&cached, &[COUNTER]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); 4]);
+    log.put(
+        names::SPECS,
+        2,
+        SpecRecord::new(ID, spec(COUNTER, &["in"])).encode(),
+    );
+    let output = names::output_stream(ID);
+    for (n, record) in records.iter().enumerate() {
+        log.put(&output, 5 + n as u64, record.clone());
+    }
+    log.floors.insert(output, 5);
+    log
+}
+
+#[test]
+fn a_trimmed_output_streams_spec_comes_from_a_record_that_carries_it() {
+    let header = OutputHeader {
+        input_offset: 1,
+        index: 0,
+    };
+    let output = output::encode(header, 1, b"x");
+    let trim = output::encode_trim(
+        2,
+        &Trim {
+            snapshot: 0,
+            step: 1,
+            snap_floor: 0,
+            merge_floor: 0,
+            input_floors: vec![0],
+            first_spec: Some(2),
+            claimed: Some(2),
+        },
+    );
+    for carrier in [trim, output::encode_claim_under(2, 2, 2, "node-2")] {
+        let replayed = at_offset(&trimmed_output(&[output.clone(), carrier]), 3).unwrap();
+        assert_eq!(replayed.feed, "in");
+        assert_eq!(replayed.state, r#"{"count":4}"#);
+    }
+}
+
+#[test]
+fn records_that_ran_nothing_do_not_say_what_a_stream_was_written_under() {
+    // Each names or stands before the claim of spec record 2, on a stream
+    // whose first records ran nothing.
+    for first in [
+        output::encode_host_trap(1, 3, 0, "node-1", "out of memory"),
+        output::encode_degraded(1, 3, ErrorClass::Transient, "node-1", "busy"),
+    ] {
+        let mut log = trimmed_output(&[first, output::encode_claim_under(1, 2, 0, "node-1")]);
+        log.floors.clear();
+        assert_eq!(at_offset(&log, 3).unwrap().feed, "in");
+    }
+}
+
+/// A log of counter inputs appended at `times` after [`BASE`].
+fn timed(times: &[u64]) -> MemLog {
+    let spec = spec(COUNTER, &["in"]);
+    let mut log = log_with(&spec, &[COUNTER]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); times.len()]);
+    for (record, time) in log.streams.get_mut("in").unwrap().iter_mut().zip(times) {
+        record.timestamp_micros = BASE + time;
+    }
+    log
+}
+
+fn at_time(log: &MemLog, time: u64) -> Result<Replayed> {
+    run(at(log, ID, options(Target::Time(BASE + time))))
+}
+
+#[test]
+fn a_time_with_equal_or_out_of_order_append_times() {
+    // Inputs appended at the time itself are not before it.
+    let log = timed(&[1, 5, 5, 5, 9]);
+    for (time, end) in [(1, 0), (5, 1), (6, 4), (9, 4), (10, 5)] {
+        assert_eq!(at_time(&log, time).unwrap().end, end, "{time}");
+    }
+    // A leader's clock stepped back at input 2. The replay stops before the
+    // first input at or after the time.
+    let mut log = timed(&[1, 8, 5, 6, 9]);
+    assert_eq!(at_time(&log, 7).unwrap().end, 1);
+    // Felix looks by halves and may answer a later place, past an input
+    // appended after the time.
+    log.time_answer = Some(Some(4));
+    let error = at_time(&log, 7).unwrap_err().to_string();
+    assert!(
+        error.starts_with("record 1 on in was appended at "),
+        "{error}"
+    );
+    assert!(error.contains("give an input offset instead"), "{error}");
+}
+
+#[test]
+fn a_record_committed_while_fx_looks_is_not_counted_before_an_earlier_time() {
+    // Felix found no committed record at or after the time, but the tail
+    // counts one appended after it.
+    let mut log = timed(&[1, 2, 30]);
+    log.time_answer = Some(None);
+    // With a snapshot past it, only the check of the last input sees it.
+    put_whole(
+        &mut log,
+        0,
+        2,
+        &mut stepped(COUNTER, "in", &vec![Vec::new(); 3], 3),
+    );
+    let error = at_time(&log, 20).unwrap_err().to_string();
+    assert!(
+        error.starts_with("record 2 on in was appended at "),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_time_before_the_retained_history_is_refused() {
+    // The snapshot of input 4 would give the state of input 4 for any time
+    // before input 5, which may be days off.
+    let mut log = timed(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    log.floors.insert("in".to_owned(), 5);
+    put_whole(
+        &mut log,
+        0,
+        4,
+        &mut stepped(COUNTER, "in", &vec![Vec::new(); 5], 5),
+    );
+    log.time_answer = Some(Some(5));
+    let error = at_time(&log, 2).unwrap_err().to_string();
+    assert!(
+        error.starts_with("in no longer holds records below offset 5"),
+        "{error}"
+    );
+    // An offset says which input, and a time after a held one is known.
+    assert_eq!(at_offset(&log, 4).unwrap().state, r#"{"count":5}"#);
+    log.time_answer = None;
+    assert_eq!(at_time(&log, 7).unwrap().state, r#"{"count":6}"#);
+    // Everything trimmed: nothing says when the last input was.
+    log.floors.insert("in".to_owned(), 8);
+    log.time_answer = Some(None);
+    assert!(at_time(&log, 100).is_err());
+    // An offset with no record under the place Felix gave says nothing.
+    log.floors.insert("in".to_owned(), 5);
+    log.streams.get_mut("in").unwrap().retain(|r| r.offset != 5);
+    log.time_answer = Some(Some(6));
+    assert!(at_time(&log, 2).is_err());
+}
+
+#[test]
+fn the_components_are_those_their_sums_name() {
+    let sums = include_str!("../../tests/fixtures/components/SHA256SUMS");
+    let listed: BTreeMap<&str, &str> = sums
+        .lines()
+        .map(|l| l.split_once("  ").unwrap())
+        .map(|(sum, file)| (file, sum))
+        .collect();
+    let built = [
+        ("counter.wasm", COUNTER),
+        ("counter-changed.wasm", COUNTER_CHANGED),
+        ("faulty.wasm", FAULTY),
+        ("window.wasm", WINDOW),
+        ("witness.wasm", WITNESS),
+    ];
+    assert_eq!(listed.len(), built.len());
+    for (file, bytes) in built {
+        // A module's hash is its sha256.
+        assert_eq!(listed[file], module::hash(bytes), "{file}");
+    }
 }

@@ -1272,7 +1272,7 @@ pub(crate) mod tests {
     }
 
     /// The felixd version a components manifest pins.
-    fn pinned_felixd(components: &str) -> Option<String> {
+    pub(crate) fn pinned_felixd(components: &str) -> Option<String> {
         let mut lines = components.lines().map(str::trim);
         while let Some(line) = lines.next() {
             if line == r#"name = "felixd""# {

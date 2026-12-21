@@ -19,14 +19,17 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.100"
 felix-client = "=0.8.0-preview.4"
-# felixd 0.2.0-preview.2, by its tag; Cargo.lock locks the tag to its commit,
-# 36a27c3.
-felixd-core = { version = "=0.2.0-preview.2", git = "https://github.com/GetFelix/felixd", tag = "v0.2.0-preview.2" }
-felixd-runtime = { version = "=0.2.0-preview.2", git = "https://github.com/GetFelix/felixd", tag = "v0.2.0-preview.2" }
+# The commit of felixd's tag v0.2.0-preview.2. A tag can be moved.
+felixd-core = { version = "=0.2.0-preview.2", git = "https://github.com/GetFelix/felixd", rev = "36a27c37c0fed0eba13912f28d85994a1f736955" }
+felixd-runtime = { version = "=0.2.0-preview.2", git = "https://github.com/GetFelix/felixd", rev = "36a27c37c0fed0eba13912f28d85994a1f736955" }
 # fx why reads spec records as JSON values. 1.0.157 has the fixes for
 # RUSTSEC-2026-0649, -0650 and -0659.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"] }
+
+[dev-dependencies]
+# Tests that wait for Felix run on a paused clock.
+tokio = { version = "1.54.2", default-features = false, features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }

@@ -11,6 +11,9 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::path::{At, StreamRef, merge_stream};
 use crate::records::{self, MergeRecord, OutRecord, ResponseRecord, Spec};
@@ -56,18 +59,91 @@ pub(crate) enum ReadError {
     Trimmed { oldest: u64 },
     /// The offset is past the stream's end.
     NotWritten,
-    /// Felix knows no such stream.
+    /// Felix knows no such stream, or does not serve it yet.
     NoStream,
+    /// No broker serves the stream right now, as while its leader moves.
+    NotReady(String),
     /// Anything else, as Felix or the network said it.
     Failed(String),
+}
+
+/// What one read of a range gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Page {
+    /// In order; offsets with no record are absent.
+    pub(crate) records: Vec<Rec>,
+    /// Where the next read starts: every offset below it was looked at.
+    pub(crate) next: u64,
+}
+
+/// Records asked for in one read, at most.
+const PAGE: u64 = 256;
+
+/// How long a stream may take to be served, or to commit a record its tail
+/// counts, before fx gives up. As felixd's.
+pub(crate) const READY_WITHIN: Duration = Duration::from_secs(20);
+
+/// The pause before a read that made no progress is sent again. As felixd's.
+const PROGRESS_PAUSE: Duration = Duration::from_millis(50);
+
+/// The records at offsets `from..end`, in order; offsets with no record are
+/// absent. It is the whole range or an error: a caller takes a record that is
+/// missing here to be missing on the stream.
+pub(crate) async fn read<L: Log>(
+    log: &L,
+    stream: &StreamRef,
+    from: u64,
+    end: u64,
+) -> Result<Vec<Rec>, ReadError> {
+    let mut records = Vec::new();
+    let mut next = from;
+    while next < end {
+        let page = advancing(log, stream, next, end.min(next.saturating_add(PAGE))).await?;
+        records.extend(page.records);
+        next = page.next;
+    }
+    Ok(records)
+}
+
+/// Reads at `from` until the page gets past it, as felixd's `advancing`. A
+/// stream's tail counts records Felix has not committed, and a page stops
+/// short of those, so an empty page below the tail says nothing yet.
+async fn advancing<L: Log>(
+    log: &L,
+    stream: &StreamRef,
+    from: u64,
+    end: u64,
+) -> Result<Page, ReadError> {
+    let deadline = Instant::now()
+        .checked_add(READY_WITHIN)
+        .ok_or_else(|| ReadError::Failed("the clock is at its end".to_owned()))?;
+    let mut waited = false;
+    loop {
+        let page = log.page(stream, from, end).await?;
+        if page.next > from {
+            return Ok(page);
+        }
+        // Felix answers a read at the tail itself with an empty page too.
+        if !waited && from >= log.tail(stream).await? {
+            return Err(ReadError::NotWritten);
+        }
+        waited = true;
+        if Instant::now() >= deadline {
+            return Err(ReadError::Failed(format!(
+                "reading {stream} made no progress past offset {from}"
+            )));
+        }
+        tokio::time::sleep(PROGRESS_PAUSE).await;
+    }
 }
 
 /// The log, read only. There is no method to write (I1).
 #[allow(async_fn_in_trait)] // Used in this crate only, on one thread.
 pub(crate) trait Log {
-    /// The records at offsets `from..end`, in order; offsets with no record
-    /// are absent. `end - from` is at most [`Limits::page`].
-    async fn read(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Vec<Rec>, ReadError>;
+    /// One read of offsets `from..end`, which may stop short of `end`, even
+    /// at `from`. Callers use [`read`], which reads on. `end - from` is at
+    /// most 256.
+    async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError>;
 
     /// A value from a cache in the workload namespace.
     async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError>;
@@ -609,8 +685,7 @@ fn response_hop(at: &At, meta: Meta, workload: &str, payload: &[u8]) -> Result<(
 /// The record at `at`.
 async fn read_one<L: Log>(log: &L, at: &At) -> Result<Rec, Stop> {
     let end = at.offset.checked_add(1).ok_or(Stop::NotWritten)?;
-    let records = log
-        .read(&at.stream, at.offset, end)
+    let records = read(log, &at.stream, at.offset, end)
         .await
         .map_err(read_stop)?;
     records
@@ -624,7 +699,7 @@ fn read_stop(error: ReadError) -> Stop {
         ReadError::Trimmed { oldest } => Stop::Trimmed { oldest },
         ReadError::NotWritten => Stop::NotWritten,
         ReadError::NoStream => Stop::NoStream,
-        ReadError::Failed(e) => Stop::ReadFailed(e),
+        ReadError::NotReady(e) | ReadError::Failed(e) => Stop::ReadFailed(e),
     }
 }
 
@@ -645,12 +720,12 @@ async fn find_claim<L: Log>(
             .min(limits.claim_search.saturating_sub(searched))
             .min(end);
         let from = end.saturating_sub(want);
-        let records = match log.read(stream, from, end).await {
+        let records = match read(log, stream, from, end).await {
             Ok(records) => records,
             // The claim was trimmed away with older history.
             Err(ReadError::Trimmed { oldest }) if oldest >= end => return Ok(None),
             Err(ReadError::Trimmed { oldest }) => {
-                let held = log.read(stream, oldest, end).await.map_err(read_stop)?;
+                let held = read(log, stream, oldest, end).await.map_err(read_stop)?;
                 return Ok(claim_in(&held, epoch).flatten());
             }
             Err(error) => return Err(read_stop(error)),
@@ -724,7 +799,8 @@ async fn spec_for<L: Log>(log: &L, step: &Step) -> Result<(SpecFrom, Spec), Stop
 #[cfg(test)]
 #[allow(clippy::arithmetic_side_effects)]
 pub(crate) mod tests {
-    use std::collections::HashMap;
+    use std::cell::RefCell;
+    use std::collections::{HashMap, VecDeque};
 
     use super::*;
     use crate::path::parse_at;
@@ -739,6 +815,15 @@ pub(crate) mod tests {
         /// Other caches than `workloads`, by cache and key.
         pub(crate) caches: HashMap<(String, String), Vec<u8>>,
         pub(crate) reads: std::cell::Cell<u64>,
+        /// The most offsets each next page of a stream covers: 0 for a page
+        /// with no progress. Whole pages once used up.
+        pub(crate) cuts: RefCell<HashMap<String, VecDeque<u64>>>,
+        /// Offsets at or past this are in the stream's tail and never served.
+        pub(crate) commits: HashMap<String, u64>,
+        /// How many more times Felix says it knows no such stream.
+        pub(crate) unserved: RefCell<HashMap<String, u32>>,
+        /// What `offset_for_time` answers, in place of the first such offset.
+        pub(crate) time_answer: Option<Option<u64>>,
     }
 
     impl MemLog {
@@ -753,34 +838,55 @@ pub(crate) mod tests {
                     timestamp_micros: 1_700_000_000_000_000 + offset,
                 });
         }
+
+        /// The stream's records, or why Felix does not serve them.
+        fn served(&self, stream: &StreamRef) -> Result<&Vec<Rec>, ReadError> {
+            if let Some(left) = self.unserved.borrow_mut().get_mut(&stream.name)
+                && *left > 0
+            {
+                *left -= 1;
+                return Err(ReadError::NoStream);
+            }
+            self.streams.get(&stream.name).ok_or(ReadError::NoStream)
+        }
     }
 
     impl Log for MemLog {
-        async fn read(
-            &self,
-            stream: &StreamRef,
-            from: u64,
-            end: u64,
-        ) -> Result<Vec<Rec>, ReadError> {
-            self.reads.set(self.reads.get() + end - from);
+        /// As Felix answers: a page to the committed mark, empty at the tail,
+        /// refused past it or below the oldest offset held.
+        async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
             assert!(end - from <= 256);
-            let Some(records) = self.streams.get(&stream.name) else {
-                return Err(ReadError::NoStream);
-            };
+            let records = self.served(stream)?;
             if let Some(&oldest) = self.floors.get(&stream.name)
                 && from < oldest
             {
                 return Err(ReadError::Trimmed { oldest });
             }
             let tail = records.iter().map(|r| r.offset + 1).max().unwrap_or(0);
-            if from >= tail {
+            if from > tail {
                 return Err(ReadError::NotWritten);
             }
-            Ok(records
-                .iter()
-                .filter(|r| (from..end).contains(&r.offset))
-                .cloned()
-                .collect())
+            let mut stop = end.min(tail);
+            if let Some(&commit) = self.commits.get(&stream.name) {
+                stop = stop.min(commit.max(from));
+            }
+            if let Some(cut) = self
+                .cuts
+                .borrow_mut()
+                .get_mut(&stream.name)
+                .and_then(VecDeque::pop_front)
+            {
+                stop = stop.min(from + cut);
+            }
+            self.reads.set(self.reads.get() + stop - from);
+            Ok(Page {
+                records: records
+                    .iter()
+                    .filter(|r| (from..stop).contains(&r.offset))
+                    .cloned()
+                    .collect(),
+                next: stop,
+            })
         }
 
         async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
@@ -794,7 +900,7 @@ pub(crate) mod tests {
         }
 
         async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
-            let records = self.streams.get(&stream.name).ok_or(ReadError::NoStream)?;
+            let records = self.served(stream)?;
             Ok(records.iter().map(|r| r.offset + 1).max().unwrap_or(0))
         }
 
@@ -803,7 +909,10 @@ pub(crate) mod tests {
             stream: &StreamRef,
             micros: u64,
         ) -> Result<Option<u64>, ReadError> {
-            let records = self.streams.get(&stream.name).ok_or(ReadError::NoStream)?;
+            let records = self.served(stream)?;
+            if let Some(answer) = self.time_answer {
+                return Ok(answer);
+            }
             Ok(records
                 .iter()
                 .filter(|r| r.timestamp_micros >= micros)
@@ -812,8 +921,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// Runs `f` on a clock that jumps over every wait.
     pub(crate) fn run<F: std::future::Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
             .build()
             .unwrap()
             .block_on(f)
@@ -1135,6 +1247,50 @@ pub(crate) mod tests {
             walk(&log, "/proc/nobody@0").end,
             End::Stopped {
                 why: Stop::NoStream,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn short_and_empty_pages_are_read_on_from() {
+        // The claim and the record it is searched back from are on one page
+        // of wl.stats.out; a page that stops short must not hide it.
+        let mut log = pipeline();
+        for o in 2..200 {
+            log.put("wl.stats.out", o, output(1, 7, b"warm"));
+        }
+        let whole = walk(&log, "/proc/stats@150");
+        assert_eq!(whole.end, End::Source);
+        assert_eq!(step(&whole.hops[0]).claim.as_ref().unwrap().offset, 0);
+        log.cuts.borrow_mut().insert(
+            "wl.stats.out".into(),
+            VecDeque::from([0, 0, 1, 0, 0, 40, 0]),
+        );
+        log.cuts
+            .borrow_mut()
+            .insert("sensors.temp".into(), VecDeque::from([0]));
+        assert_eq!(walk(&log, "/proc/stats@150"), whole);
+        assert!(log.cuts.borrow().values().all(VecDeque::is_empty));
+    }
+
+    #[test]
+    fn a_record_not_committed_stops_the_walk_and_is_not_called_absent() {
+        let mut log = pipeline();
+        log.commits.insert("wl.stats.out".into(), 1);
+        match walk(&log, "/proc/stats@1").end {
+            End::Stopped {
+                why: Stop::ReadFailed(why),
+                ..
+            } => assert_eq!(why, "reading wl.stats.out made no progress past offset 1"),
+            other => panic!("{other:?}"),
+        }
+        // The offset the next record will have is past the end, and says so
+        // without waiting.
+        assert!(matches!(
+            walk(&pipeline(), "/proc/stats@2").end,
+            End::Stopped {
+                why: Stop::NotWritten,
                 ..
             }
         ));

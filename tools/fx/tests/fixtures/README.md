@@ -43,22 +43,48 @@ cluster upgraded in place can still hold their records.
 ## Components
 
 `components/` holds the components `fx at` is tested with (`src/at/tests.rs`),
-built from felixd's own example workloads by felixd-testkit: `counter`,
-`counter` with its `changed` feature (an upgrade that counts by two from ten
-on), `window`, and `faulty`, which asks for effects and answers their
-responses. The first three were built at v0.1.1, `faulty` at
-v0.2.0-preview.2. `components/SHA256SUMS` lists them. They run only in
-tests, under felixd-runtime's sandbox.
+built by felixd-testkit. They run only in tests, under felixd-runtime's
+sandbox. `components/SHA256SUMS` lists them, and a test checks each against it.
 
-`fx_components.rs` is the program that built them, as a felixd-runtime
-example, since felixd-testkit is its dev-dependency. It needs the
-`wasm32-unknown-unknown` target:
+| Component | Source | Built at |
+|---|---|---|
+| `counter.wasm` | felixd's `workloads/counter` | felixd v0.1.1 |
+| `counter-changed.wasm` | the same with its `changed` feature: counts by two from ten on | felixd v0.1.1 |
+| `window.wasm` | felixd's `workloads/window` | felixd v0.1.1 |
+| `faulty.wasm` | felixd's `workloads/faulty`: asks for effects, keeps counters | felixd v0.2.0-preview.2 |
+| `witness.wasm` | `witness.rs` here: its state is everything each step was given | felixd v0.2.0-preview.2 |
+
+`fx_components.rs` is the program that builds them, as a felixd-testkit
+example. Each build needs the `wasm32-unknown-unknown` target. For the first
+three:
 
 ```sh
-cd felixd                       # at the release fx links
+cd felixd
+git checkout v0.1.1
 rustup target add wasm32-unknown-unknown
-cp ../ninelives/tools/fx/tests/fixtures/fx_components.rs crates/runtime/examples/
-cargo run --locked -q -p felixd-runtime --example fx_components -- \
-  ../ninelives/tools/fx/tests/fixtures/components
-cd ../ninelives/tools/fx/tests/fixtures/components && sha256sum *.wasm > SHA256SUMS
+fixtures=../ninelives/tools/fx/tests/fixtures
+mkdir -p crates/testkit/examples
+cp $fixtures/fx_components.rs crates/testkit/examples/
+cargo run --locked -q -p felixd-testkit --example fx_components -- \
+  $fixtures/components counter.wasm counter-changed.wasm window.wasm
 ```
+
+For the last two, `witness` joins felixd's workloads first:
+
+```sh
+git checkout v0.2.0-preview.2
+mkdir -p workloads/witness/src
+cp $fixtures/witness.rs workloads/witness/src/lib.rs
+sed -e 's/"faulty"/"witness"/' -e '/^readme/d' workloads/faulty/Cargo.toml \
+  > workloads/witness/Cargo.toml
+sed -i.bak 's/"numeric"\]/"numeric", "witness"]/' workloads/Cargo.toml
+cargo run --locked -q -p felixd-testkit --example fx_components -- \
+  $fixtures/components faulty.wasm witness.wasm
+```
+
+Then update the sums:
+
+```sh
+cd $fixtures/components && sha256sum *.wasm > SHA256SUMS
+```
+

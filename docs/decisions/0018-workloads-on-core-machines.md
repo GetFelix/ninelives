@@ -5,7 +5,7 @@ workloads on core machines
 ([#72](https://github.com/GetFelix/ninelives/issues/72)). Not built: it needs
 felixd's system-only agent
 ([felixd#395](https://github.com/GetFelix/felixd/issues/395)) and the setting
-described below, both by M2.
+in the issuer and the join, both by M2.
 
 ## Context
 
@@ -17,7 +17,8 @@ machine runs workloads like any other.
 
 Keeping workloads off core machines costs machines. A small cluster, a lab or
 an edge site whose workloads all belong to its operator may reasonably choose
-to use them.
+to use them. M2 needs the choice made, since its demo cluster has three core
+machines.
 
 ## Decision
 
@@ -27,22 +28,32 @@ machines run no user workloads. `allow`: they do. The default is `deny`, and
 an operator writes down; no image, role or cluster size turns it on by
 itself, except the single-machine `core-dev` role.**
 
-- **System programs are not user workloads.** Admission and the scheduler run
-  on core machines under either value (T33,
-  [#273](https://github.com/GetFelix/ninelives/issues/273)). The policy does
-  not change where they may run.
-- **The core machine enforces it.** With `deny`, the init starts felixd on a
-  core machine in the mode that claims system programs only. The agent
-  refuses to claim anything else, whatever the scheduler assigned and also
-  when no scheduler runs. Placement avoids core machines too, but it is not
-  the check.
-- **It is set for the cluster, not per machine.** The operator sets it when
-  the cluster is created, and a core machine receives it with the rest of its
-  signed join config. A machine that finds no value, or one it does not know,
-  uses `deny`.
-- **Changing it is an operator action.** It reaches a core machine the way
-  its other join config does. Going from `allow` to `deny` moves the user
-  workloads off through a drain.
+- **System programs are not user workloads.** Core machines may run admission
+  and the scheduler under either value. Admission belongs there (T33).
+  Keeping system programs on core or control machines only is
+  [#273](https://github.com/GetFelix/ninelives/issues/273), which is not
+  built.
+- **The core machine enforces it.** With `deny`, felixd on a core machine
+  runs in the mode that claims system programs only. The agent refuses to
+  claim anything else, whatever the scheduler assigned and also when no
+  scheduler runs. Placement avoids core machines too, but it is not the
+  check.
+- **It is set for the cluster, in the issuer's config.** The issuer turns it
+  into a value for felixd in its answer to each join
+  ([join.md](../components/join.md)): system programs only for a core machine
+  under `deny`, everything for any other machine. The machine keeps the value
+  in `$DATA/join/env`, and felixd's service lists it in `join_env`. The issuer
+  sends it to every role, because one service entry covers them all.
+- **A missing or unknown value never means `allow`.** An issuer whose config
+  leaves the policy out uses `deny`. A machine whose join left felixd's value
+  out does not start felixd, as with any other missing `join_env` value, and
+  felixd refuses a value it does not know.
+- **It is fixed when a machine joins.** The join runs once, so a new value in
+  the issuer's config reaches only machines that join after it. To change a
+  running cluster, an operator replaces its core machines one at a time, each
+  wiped and rejoined under a new node id with the Raft membership change that
+  needs. A cluster with one core machine cannot do that without losing its
+  control plane, so there the choice is made at creation.
 - **It can be seen.** A core machine logs the value at boot, and operator
   tools show `allow` as a warning on a production cluster.
 
@@ -51,8 +62,9 @@ allows workloads. Production issuers and images already refuse that role.
 
 ## Options considered
 
-**Never, enforced by the image.** The simplest rule and the safest. Turned
-down: it takes a choice about risk and cost away from the operator who
+**Never, enforced by the image**, which
+[#273](https://github.com/GetFelix/ninelives/issues/273) asked for. The
+simplest rule and the safest. Turned down: it takes a choice about risk and cost away from the operator who
 carries both, and a small site whose workloads are all its own gains little
 from the extra machine.
 
@@ -77,7 +89,10 @@ a home, and a worker is a worse one (T33).
   hold tenants' data, so keeping untrusted tenants off them is a separate
   rule ([#348](https://github.com/GetFelix/ninelives/issues/348)).
 - With `allow`, T24 and T25 are reachable from any workload that escapes its
-  sandbox. The operator accepts that risk for the cluster.
+  sandbox, and system programs share machines with user workloads, which
+  weakens what #273 is for. The operator accepts both for the cluster.
+- The join, issuer and init designs each gain a line for the new value when
+  it is built, and the issuer's config gains the setting.
 - The policy does not protect against a compromised core machine, which can
   run what it likes.
 
@@ -87,5 +102,8 @@ a home, and a worker is a worse one (T33).
   ([felix#2801](https://github.com/GetFelix/felix/issues/2801),
   [felix#2802](https://github.com/GetFelix/felix/issues/2802)), which
   weakens the reason for the default.
+- Changing the policy on a running cluster is needed often enough that
+  replacing core machines is too slow. That needs a way to update a joined
+  machine's config, which nothing has today.
 - Clusters need something finer than one value, such as one tenant allowed on
   core machines.

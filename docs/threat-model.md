@@ -166,8 +166,8 @@ What narrows each row:
   from a producer's. Felix has none (T26).
 - **Core:** signing keys held somewhere other than the Raft store of a machine
   that also runs a broker and workloads, and a Raft peer credential per member.
-  Felix has neither (T24, T25). Until then, the only lever is fewer things
-  running on core machines ([Open questions](#open-questions)).
+  Felix has neither (T24, T25). Until then, the only lever is keeping
+  workloads off them ([0018](decisions/0018-workloads-on-core-machines.md)).
 
 ## No root after early boot
 

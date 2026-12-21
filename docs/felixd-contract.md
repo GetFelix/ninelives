@@ -10,7 +10,7 @@ If a felixd release changes anything here, the pull request that bumps it
 updates this page too. A property that is not on this page is not one
 NineLives may rely on.
 
-Pinned: **felixd 0.2.0-preview.1**, which needs a **Felix 0.8.0-preview.4**
+Pinned: **felixd 0.2.0-preview.2**, which needs a **Felix 0.8.0-preview.4**
 control plane and broker (it builds against `felix-client` 0.8.0-preview.4;
 a 0.8 client and a 0.7 broker refuse each other).
 
@@ -23,7 +23,7 @@ a 0.8 client and a 0.7 broker refuse each other).
 | Checksums | `SHA256SUMS` over the tarballs |
 | Signature | `SHA256SUMS.sigstore.json`, a keyless Sigstore bundle. Identity `https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v<version>`, issuer `https://token.actions.githubusercontent.com` |
 | Reproducible | Built twice in felixd's release workflow, the second time on a clean runner, and compared |
-| Linking | Dynamically linked against glibc. The 0.2.0-preview.1 binaries need glibc 2.38 or newer (they reference `GLIBC_2.38` symbols; felixd builds on an Ubuntu 24.04 runner), which Debian 13 (glibc 2.41, [0006](decisions/0006-debian-base.md)) provides. Felix 0.8.0-preview.4's server has the same floor (`GLIBC_2.38`). |
+| Linking | Dynamically linked against glibc. The 0.2.0-preview.2 binaries need glibc 2.38 or newer (they reference `GLIBC_2.38` symbols; felixd builds on an Ubuntu 24.04 runner), which Debian 13 (glibc 2.41, [0006](decisions/0006-debian-base.md)) provides. Felix 0.8.0-preview.4's server has the same floor (`GLIBC_2.38`). |
 
 ## Running it
 
@@ -89,7 +89,7 @@ not use them yet:
 
 - One failure domain per machine, and drain that hands work back when the
   machine returns ([felixd#82](https://github.com/GetFelix/felixd/issues/82)).
-  0.2.0-preview.1 adds `felixd drain --return` and spreads a placement
+  0.2.0-preview.1 added `felixd drain --return` and spreads a placement
   group's members over machines; the issue stays open.
 - Native programs ([felixd#75](https://github.com/GetFelix/felixd/issues/75)).
   Workloads are WebAssembly.

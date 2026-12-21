@@ -9,6 +9,7 @@ import io
 import os
 import pathlib
 import shutil
+import struct
 import sys
 import tarfile
 import tempfile
@@ -72,6 +73,22 @@ class Plan(unittest.TestCase):
         self.assertFalse(planned("README.md"))
 
 
+def elf(comment: bytes) -> bytes:
+    """A 64-bit ELF holding only a .comment section and the section names."""
+    names = b"\0.comment\0.shstrtab\0"
+    offset = 64 + len(comment) + len(names)
+    header = bytearray(64)
+    header[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<Q", header, 0x28, offset)
+    struct.pack_into("<HHH", header, 0x3A, 64, 3, 2)
+
+    def section(name, start, size):
+        return struct.pack("<IIQQQQ", name, 1, 0, 0, start, size) + bytes(24)
+
+    return (bytes(header) + comment + names + bytes(64) + section(1, 64, len(comment))
+            + section(10, 64 + len(comment), len(names)))
+
+
 class Compare(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -102,6 +119,14 @@ class Compare(unittest.TestCase):
     def test_different_bytes_fail_and_name_the_entry(self):
         with self.assertRaisesRegex(rc.RebuildError, "Differing entries: felixd"):
             self.compare(self.archive("built", b"built from other source"))
+
+    def test_a_difference_names_both_toolchains(self):
+        self.released = self.archive("release", elf(b"GCC: 13.3.0-1\0rustc 1\0"))
+        self.comp["artifacts"]["x86_64"]["sha256"] = hashlib.sha256(self.released.read_bytes()).hexdigest()
+        with self.assertRaises(rc.RebuildError) as failed:
+            self.compare(self.archive("built", elf(b"GCC: 13.3.0-2\0rustc 1\0")))
+        self.assertIn("felixd .comment, rebuilt: GCC: 13.3.0-2; rustc 1", str(failed.exception))
+        self.assertIn("felixd .comment, release: GCC: 13.3.0-1; rustc 1", str(failed.exception))
 
     def test_a_release_that_is_not_the_pinned_one_fails(self):
         self.comp["artifacts"]["x86_64"]["sha256"] = "0" * 64

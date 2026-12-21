@@ -484,7 +484,7 @@ integration is built against them
 
 | # | Threat | X | B | Mitigation | Check |
 |---|---|---|---|---|---|
-| T34 | A felixd release that is signed but malicious | X5 | B6 | Signature and hash (S4), reviewed bump, and a byte comparison with a rebuild from the tag in the bump job and on the pull request (S23). A malicious tag is not caught. | S4, S23 |
+| T34 | A felixd release that is signed but malicious | X5 | B6 | Signature and hash (S4), reviewed bump, and a byte comparison with a rebuild from the tag in the bump job and on the pull request (S23). A malicious tag is not caught. The rebuild matches only with the release's C toolchain, which the runner image supplies. | S4, S23 |
 | T35 | A tampered Felix release | X5 | B6 | Hash checked against the Sigstore bundle on Felix's `SHA256SUMS` ([felix#2845](https://github.com/GetFelix/felix/pull/2845)) | upstream gap: reproducible build ([felix#2799](https://github.com/GetFelix/felix/issues/2799)) |
 | T36 | A malicious Debian package or a compromised archive key | X5 | B6 | Archive signature, pinned snapshot, short package list | S4, S1; accepted (we trust Debian) |
 | T37 | The Debian pin falls behind security fixes | X5 | B6 | Advisory feeds open pull requests; rebuild on deadline | S9 |

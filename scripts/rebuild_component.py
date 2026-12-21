@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import pathlib
+import struct
 import subprocess
 import sys
 import tarfile
@@ -82,6 +83,33 @@ def members(path: pathlib.Path) -> dict[str, tuple]:
                 for m in tar.getmembers()}
 
 
+def comment(data: bytes) -> list[str]:
+    """What the compilers and linker wrote into an ELF's .comment; empty for
+    anything else."""
+    if data[:6] != b"\x7fELF\x02\x01":
+        return []
+    try:
+        shoff = struct.unpack_from("<Q", data, 0x28)[0]
+        size, count, names_at = struct.unpack_from("<HHH", data, 0x3A)
+        headers = [struct.unpack_from("<IIQQQQ", data, shoff + i * size) for i in range(count)]
+        names = data[headers[names_at][4]:][:headers[names_at][5]]
+        for name, _, _, _, offset, length in headers:
+            if names[name:].split(b"\0")[0] == b".comment":
+                return [s.decode("utf-8", "replace") for s in data[offset:offset + length].split(b"\0") if s]
+    except (struct.error, IndexError):
+        pass
+    return []
+
+
+def toolchain(path: pathlib.Path, entry: str) -> list[str]:
+    with tarfile.open(path) as tar:
+        try:
+            f = tar.extractfile(entry)
+        except KeyError:
+            return []
+        return comment(f.read()) if f else []
+
+
 def compare(comp: dict, arch: str, built: pathlib.Path, commit: str, work: pathlib.Path,
             download=ic.download) -> str:
     """The SHA-256 both archives have; RebuildError when they differ."""
@@ -99,9 +127,14 @@ def compare(comp: dict, arch: str, built: pathlib.Path, commit: str, work: pathl
         return digest
     ours, theirs = members(built), members(released)
     differing = sorted(n for n in ours.keys() | theirs.keys() if ours.get(n) != theirs.get(n))
+    tools = ""
+    for n in differing:
+        a, b = toolchain(built, n), toolchain(released, n)
+        if a or b:
+            tools += f"\n  {n} .comment, rebuilt: {'; '.join(a)}\n  {n} .comment, release: {'; '.join(b)}"
     raise RebuildError(
         f"{name} v{version} {arch}: rebuilt from {commit}, the archive is {ic.sha256_file(built)}, "
-        f"the release {digest}. Differing entries: {', '.join(differing) or 'none, only the archive encoding'}")
+        f"the release {digest}. Differing entries: {', '.join(differing) or 'none, only the archive encoding'}{tools}")
 
 
 def main(argv=None) -> int:

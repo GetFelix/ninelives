@@ -34,3 +34,8 @@ jobs:
             $fixtures/components faulty.wasm witness.wasm
           cd $fixtures/components && sha256sum *.wasm
           sha256sum -c SHA256SUMS
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: components
+          path: ninelives/tools/fx/tests/fixtures/components/*.wasm

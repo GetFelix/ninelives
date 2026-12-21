@@ -39,3 +39,53 @@ For a new felixd release, check its `docs/records.md` for format changes,
 teach `src/records.rs` the new kinds and fields, add the release to `FELIXD`,
 and add a fixture file and program for it. Keep the older files while a
 cluster upgraded in place can still hold their records.
+
+## Components
+
+`components/` holds the components `fx at` is tested with (`src/at/tests.rs`),
+built by felixd-testkit. They run only in tests, under felixd-runtime's
+sandbox. `components/SHA256SUMS` lists them, and a test checks each against it.
+
+| Component | Source | Built at |
+|---|---|---|
+| `counter.wasm` | felixd's `workloads/counter` | felixd v0.1.1 |
+| `counter-changed.wasm` | the same with its `changed` feature: counts by two from ten on | felixd v0.1.1 |
+| `window.wasm` | felixd's `workloads/window` | felixd v0.1.1 |
+| `faulty.wasm` | felixd's `workloads/faulty`: asks for effects, keeps counters | felixd v0.2.0-preview.2 |
+| `witness.wasm` | `witness.rs` here: its state is everything each step was given | felixd v0.2.0-preview.2 |
+
+`fx_components.rs` is the program that builds them, as a felixd-testkit
+example. Each build needs the `wasm32-unknown-unknown` target. For the first
+three:
+
+```sh
+cd felixd
+git checkout v0.1.1
+rustup target add wasm32-unknown-unknown
+fixtures=../ninelives/tools/fx/tests/fixtures
+mkdir -p crates/testkit/examples
+cp $fixtures/fx_components.rs crates/testkit/examples/
+cargo run --locked -q -p felixd-testkit --example fx_components -- \
+  $fixtures/components counter.wasm counter-changed.wasm window.wasm
+```
+
+For the last two, `witness` joins felixd's workloads first:
+
+```sh
+git checkout v0.2.0-preview.2
+mkdir -p workloads/witness/src
+cp $fixtures/witness.rs workloads/witness/src/lib.rs
+sed -e 's/"faulty"/"witness"/' -e '/^readme/d' workloads/faulty/Cargo.toml \
+  > workloads/witness/Cargo.toml
+sed -i.bak 's/"numeric"\]/"numeric", "witness"]/' workloads/Cargo.toml
+cargo run --locked -q -p felixd-testkit --example fx_components -- \
+  $fixtures/components faulty.wasm witness.wasm
+```
+
+These were built on x86_64 Linux, where the commands above give the same
+bytes. A Mac gives components that do the same with other bytes. Then update
+the sums:
+
+```sh
+cd $fixtures/components && sha256sum *.wasm > SHA256SUMS
+```

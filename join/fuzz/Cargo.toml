@@ -1,0 +1,68 @@
+[package]
+name = "ninelives-join-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "Fuzz targets for the join's parsers (join/README.md, Fuzzing)"
+publish = false
+
+# How cargo-fuzz knows the crate.
+[package.metadata]
+cargo-fuzz = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+ninelives-join = { path = ".." }
+libfuzzer-sys = "0.4.13"
+# What seals a config body, as the join's own.
+sha2 = { version = "0.11.3", default-features = false }
+# The two parsers the certificate reader is compared with: the one that checks the same
+# certificates' chains in the join, and one that shares no code with it.
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
+rustls-pki-types = { version = "1.16.0", default-features = false }
+x509-cert = { version = "0.3.0", default-features = false }
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cert"
+path = "fuzz_targets/cert.rs"
+test = false
+doc = false
+bench = false
+
+[lints]
+workspace = true
+
+# A workspace of its own, so nothing here reaches join/Cargo.lock or a shipped build.
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+# Panics are how a target reports a finding, so the join's own panic lints are not repeated.
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[profile.release]
+debug = 1
+overflow-checks = true

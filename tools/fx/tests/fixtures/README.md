@@ -82,9 +82,10 @@ cargo run --locked -q -p felixd-testkit --example fx_components -- \
   $fixtures/components faulty.wasm witness.wasm
 ```
 
-Then update the sums:
+These were built on x86_64 Linux, where the commands above give the same
+bytes. A Mac gives components that do the same with other bytes. Then update
+the sums:
 
 ```sh
 cd $fixtures/components && sha256sum *.wasm > SHA256SUMS
 ```
-

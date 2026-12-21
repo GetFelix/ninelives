@@ -1343,8 +1343,9 @@ step.
 
 | Test | Where | Proves |
 |---|---|---|
-| Config parser fuzzed (cargo-fuzz) and property-tested: every single-byte change, truncation, extension, reordered or duplicated tag, nonzero padding, wrong version or flag is refused; the canonical encoding round-trips | unit, CI and scheduled fuzzing | J9 |
-| Frame parser fuzzed the same way, against oversized and malformed Issued answers | unit, scheduled | Hostile answer row |
+| Config parser fuzzed (cargo-fuzz) and property-tested: every single-byte change, truncation, extension, reordered or duplicated tag, nonzero padding, wrong version or flag is refused; the canonical encoding round-trips | unit, CI and scheduled fuzzing (`join/fuzz`, target `config`) | J9 |
+| Frame parser fuzzed the same way, against oversized and malformed Issued answers | unit, CI and scheduled fuzzing (`join/fuzz`, target `frame`) | Hostile answer row |
+| Certificate reader fuzzed: it never panics, and reads the same fields as webpki and x509-cert from every certificate they accept too | unit, CI and scheduled fuzzing (`join/fuzz`, target `cert`) | Hostile answer row |
 | A test issuer with a leaf under another root, a wrong name, an expired leaf, a server-EKU-less leaf: the issuer's capture shows zero application bytes | qemu | J1, S20 (wrong CA) |
 | Used, expired, unknown and wrong-role tokens: `token_refused`, `join/failed`, a second boot exits 78 without a connection (packet capture) | qemu | S20, J11 |
 | Join twice with one token from two machines: the second is refused and the issuer raises an alert | qemu | single use, stolen token row |

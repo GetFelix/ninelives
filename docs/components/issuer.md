@@ -992,7 +992,7 @@ admin commands.
 | Make, approve and redeem a core token; a mismatched fingerprint is refused; a second key set blocks the token | unit and qemu | Join check 9 |
 | The issuer with an unsynchronized clock answers only `retry` | unit and qemu | I11 |
 | Search the registry, output and data partition for a planted token secret and every private key | qemu | I12, S8 |
-| Fuzz every message the issuer parses (the shared frame and record parser, Renew, Admin, the operator list) | CI and scheduled fuzzing | Hostile input |
+| Fuzz every message the issuer parses (the shared frame and record parser, Renew, Admin, the operator list) | CI and scheduled fuzzing: `join/fuzz` covers the frames, Renew and Admin; the operator list has no target yet | Hostile input |
 | Provisioning: a request and answer through the config partition give a serving issuer; an answer with a certificate for a key the issuer did not make is refused | unit and qemu | Provisioning |
 | Replacing an intermediate: the steps out of order, a certificate for another key or root, a reused key, a retire before the taint ends; a leaf under the superseded intermediate renews under the new one; a restart loads what the registry says | unit | 0008's rotation |
 | The issuer's process holds no capability, makes no outbound connection, and cannot open a file outside its directories | qemu (test image) | Security |

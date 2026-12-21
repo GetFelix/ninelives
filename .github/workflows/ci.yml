@@ -284,6 +284,71 @@ jobs:
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: cargo deny
         run: cargo deny --locked check
+      # The fuzz crate (join/README.md, "Fuzzing") has a lockfile of its own.
+      # Its tests run every seed through the same checks the fuzzers make.
+      - name: fuzz crate, rustfmt
+        working-directory: join/fuzz
+        run: cargo fmt --check
+      - name: fuzz crate, clippy
+        working-directory: join/fuzz
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: fuzz crate, test
+        working-directory: join/fuzz
+        run: cargo test --locked
+      - name: fuzz crate, cargo deny
+        working-directory: join/fuzz
+        run: cargo deny --locked check
+
+  # The join's parsers under cargo-fuzz (#271), one job per target: a minute
+  # on a pull request or a push, twenty on the daily run. A failure prints the
+  # input in base64; `cargo fuzz run` on that file repeats it.
+  fuzz:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'schedule' && 40 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [config, frame, cert]
+    defaults:
+      run:
+        working-directory: join/fuzz
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        # Installs the version join/rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: Install cargo-fuzz
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_FUZZ_VERSION: 0.13.2
+          CARGO_FUZZ_SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+        run: |
+          name="cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/$name.tar.gz"
+          echo "$CARGO_FUZZ_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/cargo-fuzz"
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP/cargo-fuzz" cargo-fuzz
+          echo "$RUNNER_TEMP/cargo-fuzz" >> "$GITHUB_PATH"
+      - name: Fetch the locked crates
+        run: cargo fetch --locked
+      - name: Fuzz
+        # No sanitizer: the parsers have no unsafe code, and without one the
+        # pinned stable toolchain does, so no nightly is needed.
+        env:
+          CARGO_NET_OFFLINE: "true"
+          TARGET: ${{ matrix.target }}
+          SECONDS_TO_RUN: ${{ github.event_name == 'schedule' && '1200' || '60' }}
+        run: |
+          mkdir -p "corpus/$TARGET"
+          cargo fuzz run --sanitizer none --target x86_64-unknown-linux-gnu \
+            "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- \
+            -max_total_time="$SECONDS_TO_RUN" -timeout=10 -max_len=8192 -print_final_stats=1
 
   issuer:
     runs-on: ubuntu-latest
@@ -2479,7 +2544,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, init, fx, mission-control, join, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, init, fx, mission-control, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-latest
     steps:
       - run: |

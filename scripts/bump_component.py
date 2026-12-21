@@ -161,6 +161,11 @@ def body(comp: dict, new: str, hashes: dict[str, str]) -> str:
         "",
     ]
     lines += [f"- {arch}: `{digest}`" for arch, digest in sorted(hashes.items())]
+    if name in check_components.REBUILT:
+        lines += ["", f"The bump workflow opens this only after {name}, rebuilt from tag v{new}, "
+                  "matched the release byte for byte (S23)."]
+    else:
+        lines += ["", f"Not rebuilt from source: {check_components.NOT_REBUILT[name]}."]
     if comp.get("contract"):
         lines += [
             "",

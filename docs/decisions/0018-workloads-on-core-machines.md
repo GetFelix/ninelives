@@ -48,12 +48,13 @@ itself, except the single-machine `core-dev` role.**
   leaves the policy out uses `deny`. A machine whose join left felixd's value
   out does not start felixd, as with any other missing `join_env` value, and
   felixd refuses a value it does not know.
-- **It is fixed when a machine joins.** The join runs once, so a new value in
-  the issuer's config reaches only machines that join after it. To change a
-  running cluster, an operator replaces its core machines one at a time, each
-  wiped and rejoined under a new node id with the Raft membership change that
-  needs. A cluster with one core machine cannot do that without losing its
-  control plane, so there the choice is made at creation.
+- **It is chosen when the cluster is created.** The ceremony that provisions
+  the issuer sets it, and nothing on a running issuer can change its config
+  today ([issuer.md](../components/issuer.md)). Changing it later takes two
+  things. The issuer needs an admin command for it, to be designed with the
+  setting. Then, since the join runs once, each core machine is replaced: a
+  new one joins under a new node id, with the Raft membership change that
+  needs, and the old one is retired.
 - **It can be seen.** A core machine logs the value at boot, and operator
   tools show `allow` as a warning on a production cluster.
 
@@ -64,8 +65,8 @@ allows workloads. Production issuers and images already refuse that role.
 
 **Never, enforced by the image**, which
 [#273](https://github.com/GetFelix/ninelives/issues/273) asked for. The
-simplest rule and the safest. Turned down: it takes a choice about risk and cost away from the operator who
-carries both, and a small site whose workloads are all its own gains little
+simplest rule and the safest. Turned down: it takes a choice about risk and
+cost away from the operator who carries both, and a small site whose workloads are all its own gains little
 from the extra machine.
 
 **Always allowed, with a note in the docs.** Turned down: the unsafe setup

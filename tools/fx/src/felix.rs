@@ -1,7 +1,8 @@
 //! The log, read from Felix as the person running fx.
 //!
-//! This is the only code that talks to Felix, and it calls only `read` and
-//! `cache_get` (I1). A test fails if this file names a call that writes.
+//! This is the only code that talks to Felix, and it calls only `read`,
+//! `offset_for_time` and `cache_get` (I1). A test fails if this file names a
+//! call that writes.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use felix_client::{
 
 use crate::config::{Broker, Conn, read_token};
 use crate::path::{Space, StreamRef};
-use crate::walk::{Log, ReadError, Rec};
+use crate::walk::{Log, Page, ReadError, Rec};
 
 /// Streams have one shard, as felixd uses them.
 const SHARD: u32 = 0;
@@ -108,48 +109,48 @@ fn read_error(error: &anyhow::Error) -> ReadError {
             _ => ReadError::NotWritten,
         };
     }
-    if error
-        .downcast_ref::<BrokerError>()
-        .is_some_and(|b| b.code == ErrorCode::NotFound)
-    {
-        return ReadError::NoStream;
+    match error.downcast_ref::<BrokerError>().map(|b| &b.code) {
+        Some(ErrorCode::NotFound) => ReadError::NoStream,
+        Some(ErrorCode::ShardUnavailable) => ReadError::NotReady(format!("{error:#}")),
+        _ => ReadError::Failed(format!("{error:#}")),
     }
-    ReadError::Failed(format!("{error:#}"))
+}
+
+impl Felix {
+    fn namespace_of(&self, stream: &StreamRef) -> &str {
+        match stream.space {
+            Space::Workload => &self.namespace,
+            Space::System => &self.system,
+        }
+    }
 }
 
 impl Log for Felix {
-    async fn read(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Vec<Rec>, ReadError> {
-        let namespace = match stream.space {
-            Space::Workload => &self.namespace,
-            Space::System => &self.system,
-        };
-        let mut records = Vec::new();
-        let mut next = from;
-        while next < end {
-            let max = u32::try_from(end.saturating_sub(next)).unwrap_or(u32::MAX);
-            let page = self
-                .bounded(self.client.read(
-                    &self.tenant,
-                    namespace,
-                    &stream.name,
-                    SHARD,
-                    next,
-                    Some(end),
-                    max,
-                ))
-                .await?;
-            records.extend(page.records.into_iter().map(|r| Rec {
-                offset: r.offset,
-                payload: r.payload.to_vec(),
-                publisher: r.publisher,
-                timestamp_micros: r.timestamp_micros,
-            }));
-            if page.next_offset <= next {
-                break;
-            }
-            next = page.next_offset;
-        }
-        Ok(records)
+    async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
+        let page = self
+            .bounded(self.client.read(
+                &self.tenant,
+                self.namespace_of(stream),
+                &stream.name,
+                SHARD,
+                from,
+                Some(end),
+                u32::try_from(end.saturating_sub(from)).unwrap_or(u32::MAX),
+            ))
+            .await?;
+        Ok(Page {
+            records: page
+                .records
+                .into_iter()
+                .map(|r| Rec {
+                    offset: r.offset,
+                    payload: r.payload.to_vec(),
+                    publisher: r.publisher,
+                    timestamp_micros: r.timestamp_micros,
+                })
+                .collect(),
+            next: page.next_offset,
+        })
     }
 
     async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
@@ -160,6 +161,52 @@ impl Log for Felix {
             )
             .await?;
         Ok(value.map(|v| v.to_vec()))
+    }
+
+    async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
+        // A read from past any end is refused with the stream's tail, which
+        // needs only the read grant. felixd 0.1's replay asks with a refused
+        // conditional write instead, which needs a publish grant (I1).
+        let read = self.client.read(
+            &self.tenant,
+            self.namespace_of(stream),
+            &stream.name,
+            SHARD,
+            u64::MAX,
+            None,
+            1,
+        );
+        match tokio::time::timeout(self.timeout, read).await {
+            Err(_) => Err(ReadError::Failed(format!(
+                "no answer within {} seconds",
+                self.timeout.as_secs()
+            ))),
+            Ok(Ok(page)) => Err(ReadError::Failed(format!(
+                "reading {} past its end answered with a page to {}",
+                stream.name, page.next_offset
+            ))),
+            Ok(Err(error)) => match error.downcast_ref::<SubscribeCursorError>() {
+                Some(refused) if matches!(refused.reason, CursorErrorReason::InFuture) => {
+                    Ok(refused.available)
+                }
+                _ => Err(read_error(&error)),
+            },
+        }
+    }
+
+    async fn offset_for_time(
+        &self,
+        stream: &StreamRef,
+        micros: u64,
+    ) -> Result<Option<u64>, ReadError> {
+        self.bounded(self.client.offset_for_time(
+            &self.tenant,
+            self.namespace_of(stream),
+            &stream.name,
+            SHARD,
+            micros,
+        ))
+        .await
     }
 }
 
@@ -201,15 +248,16 @@ mod tests {
                 "felix.rs calls .{write}"
             );
         }
-        // The only calls on the client are these two.
-        let calls: Vec<&str> = code
-            .match_indices("self.client")
+        // The only calls on the client are these, however rustfmt breaks
+        // the lines.
+        let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let calls: Vec<&str> = compact
+            .match_indices("self.client.")
             .map(|(i, _)| {
-                let rest = &code[i + "self.client".len()..];
-                let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '.');
+                let rest = &compact[i + "self.client.".len()..];
                 &rest[..rest.find('(').unwrap()]
             })
             .collect();
-        assert_eq!(calls, ["read", "cache_get"]);
+        assert_eq!(calls, ["read", "cache_get", "read", "offset_for_time"]);
     }
 }

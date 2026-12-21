@@ -32,7 +32,7 @@ jobs:
   test:
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@{SHA} # v4
         with:
@@ -56,7 +56,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@{SHA}
         with:
@@ -73,7 +73,7 @@ jobs:
     permissions:
       pages: write
       id-token: write
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - id: deployment
         uses: actions/deploy-pages@{SHA} # v4
@@ -158,6 +158,16 @@ class Rules(unittest.TestCase):
         self.assertOneProblem(GOOD + "      - run: wget -q https://example.org/x\n", "no sha256sum -c")
         self.assertOneProblem(GOOD + "      - run: curl -fsSL https://example.org/install.sh | bash\n", "piped")
         self.assertOneProblem(GOOD + "      - run: curl -fsSL https://example.org/i.sh | sudo sh -s -- -y\n", "piped")
+
+    def test_a_floating_runner_label_fails(self):
+        for label in ("ubuntu-latest", "ubuntu-latest-arm", "macos-latest", "windows-latest", "ubuntu-slim",
+                      "self-hosted", "${{ matrix.os }}", "[ubuntu-24.04]", "{group: big}"):
+            with self.subTest(label=label):
+                self.assertOneProblem(GOOD.replace("ubuntu-24.04", label), "not a runner label with a version")
+        self.assertOneProblem(GOOD.replace("    runs-on: ubuntu-24.04\n", ""), "runs-on None")
+        for label in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "windows-2025"):
+            with self.subTest(label=label):
+                self.assertEqual(problems(GOOD.replace("ubuntu-24.04", label)), [])
 
     def test_the_repositorys_own_workflows_pass(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:

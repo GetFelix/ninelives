@@ -1115,7 +1115,9 @@ So CI checks every workflow, and fails on:
 - `actions/checkout` without `persist-credentials: false`;
 - a publishing or signing job that can run on anything but a protected `v*`
   tag;
-- a `curl | bash`, or any download without a SHA-256 (S21, #65).
+- a `curl | bash`, or any download without a SHA-256;
+- a `runs-on` that is not a single runner label with a version, such as
+  `ubuntu-latest` or an expression (S21, #65).
 
 `scripts/check_workflows.py` does this in the `lint` job. A publishing or
 signing job is one with `id-token`, `attestations` or `packages` write, and
@@ -1125,7 +1127,25 @@ its only step is `actions/deploy-pages` and its only permissions are
 check reads workflows with its own small YAML reader, so CI needs nothing
 outside Python's standard library, and a workflow it cannot read fails.
 That `v*` tags are protected is the ruleset's part, not a workflow's.
-*Not built yet:* the scheduled job that checks the ruleset itself.
+
+A ruleset is changed in the web UI, where no pull request sees it. The
+`Ruleset` workflow compares the `main` branch ruleset with
+[`.github/rulesets/main.json`](../../.github/rulesets/main.json) daily, and on
+a pull request that changes either file or the script
+(`scripts/check_ruleset.py`). It covers the required checks, squash only, no
+deletion and no force push, and every other setting the API returns. The job
+has `permissions: {}`: a public repository's rulesets need no more than the
+metadata read every token has. That token is not shown `bypass_actors`, which
+GitHub returns only to a caller with write access to the ruleset, so the job
+does not compare them and says so. It does compare the ruleset's
+`updated_at`, so an edit to the bypass list is expected to fail the job too,
+but that has not been tried against a live edit. To compare the bypass list,
+run the script with a maintainer's token in `GH_TOKEN`. A change to the
+ruleset comes with a change to the file. The expected file records zero
+required reviews, which is open in
+[#71](https://github.com/GetFelix/ninelives/issues/71).
+
+*Not built yet:* the `v*` tag ruleset, and a check of it.
 
 ### Outputs
 

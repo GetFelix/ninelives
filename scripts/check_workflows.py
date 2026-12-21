@@ -5,6 +5,9 @@
 
 docs/components/image.md, "Actions hygiene". A workflow fails on:
 
+- a `runs-on` that is not a single runner label with a version, such as
+  `ubuntu-24.04`: `ubuntu-latest`, an expression, a list or a self-hosted
+  label moves or cannot be read here;
 - an Action, Docker image or reusable workflow not pinned by full commit
   SHA (a Docker image by sha256 digest); a local `./` path is part of the
   commit and passes;
@@ -331,6 +334,8 @@ def load(text: str, name: str = "<workflow>"):
 
 PINNED_ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}")
 PINNED_DOCKER = re.compile(r"docker://[^@\s]+@sha256:[0-9a-f]{64}")
+# A hosted label that names an OS version. The image behind it still moves.
+VERSIONED_RUNNER = re.compile(r"ubuntu-\d\d\.\d\d(-arm)?|macos-\d+(-(intel|large|xlarge))?|windows-\d{4}(-arm)?")
 SIGNING = ("id-token", "attestations", "packages")
 DOWNLOAD = re.compile(r"\b(curl|wget)\b")
 PIPE_TO_SHELL = re.compile(r"\|\s*(sudo\s+)?(\S*/)?(sh|bash|dash|zsh|python3?|perl)\b")
@@ -397,6 +402,9 @@ def check(wf, name: str) -> list[str]:
             continue
         if "uses" in job and not pinned(str(job["uses"])):
             problems.append(f"{at}: reusable workflow {job['uses']} is not pinned by commit SHA")
+        runner = job.get("runs-on")
+        if "uses" not in job and not (isinstance(runner, str) and VERSIONED_RUNNER.fullmatch(runner)):
+            problems.append(f"{at}: runs-on {runner!r} is not a runner label with a version")
         release = bool(writes(job.get("permissions")) & {*SIGNING, "*"}) and not is_pages_deploy(job)
         if release and not tag_push_only(on):
             problems.append(f"{at}: can sign or publish but runs on more than a push of a v* tag")

@@ -393,7 +393,7 @@ fn check_older(stream: &StreamRef, record: &Rec, micros: u64) -> Result<()> {
     if record.timestamp_micros >= micros {
         bail!(
             "record {} on {} was appended at {}, not before the time asked for, though Felix \
-             places it before; ask again, or give an input offset instead",
+             places it before; give an input offset instead",
             record.offset,
             stream.name,
             crate::render::time(record.timestamp_micros)

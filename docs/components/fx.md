@@ -134,10 +134,20 @@ elsewhere, so `fx at` needs read grants only and I1 holds.
 **Never a guess.** A stream's end counts records Felix has not committed yet,
 and a read stops before them, so one read can give fewer records than asked,
 or none. fx reads on until it has the whole range, and stops with an error
-after 20 seconds without progress. A stream Felix says it does not know, or
-that no broker serves, is asked for again for as long and is then an error,
-never an empty stream. Both are felixd's rules and times, and `fx why` reads
-the same way.
+after 20 seconds without progress. `fx why` reads the same way. When `fx at`
+looks up a stream's end or a time, and Felix does not know the stream or no
+broker serves it, fx asks again for as long, then stops with an error. It never
+takes such a stream for an empty one. Any other read that fails this way is an
+error at once.
+
+**A time relies on append times.** Felix finds the place of a time by a search
+that expects append times to rise along the stream. They can fall where a
+leader's clock stepped back. fx refuses the time when the last input before
+that place, or any input it replays, was appended at or after it. Two cases it
+does not see, and felixd's replay does not either: such an input already
+covered by the snapshot it starts from, and an input after that place that was
+appended before the time, which is left out. An input offset has neither
+problem.
 
 **What it links.** The formats, the snapshot and module rules and the Wasm
 host are felixd's code, not copies, because a replay that differs from
@@ -334,7 +344,7 @@ Anything else is refused, never guessed.
 | A pipeline loops, or is very deep | The walk stops at the repeat or at 64 hops | felixd does not let a workload read its own output, but fx does not rely on that |
 | `fx at`'s input fails the workload | Exit 1: "input n fails the workload" with the guest's reason, escaped | `felixd replay --to` stops there too. The cluster may have got past it if the workload's limits were raised after its first claim, which neither replay follows |
 | Felix does not commit or serve what `fx why` or `fx at` needs | Exit 1 after 20 seconds, naming the stream and offset | Leaving records out would give a wrong answer that looks right |
-| `fx at`'s time is before the inputs Felix holds, or append times go back across it | Exit 1, saying to give an offset | fx cannot tell which inputs came before that time |
+| `fx at`'s time is before the inputs Felix holds, or an input it checks below that place was appended at or after the time | Exit 1, saying to give an offset | fx cannot tell which inputs came before that time |
 | The nearest snapshot is trimmed, or its chunks are | The next older whole snapshot is used, as felixd does; with none, the initial state, which needs every input | felixd's rule, so the answer matches felixd's |
 | Inputs before the target are trimmed and no snapshot covers them | Exit 1, naming the oldest offset `fx at` can reach | Retention is a policy |
 | A module in the `modules` cache does not match its hash | Exit 1 before compiling it | A changed module would give a state that looks right and is not |

@@ -1152,11 +1152,14 @@ fn a_record_committed_while_fx_looks_is_not_counted_before_an_earlier_time() {
         2,
         &mut stepped(COUNTER, "in", &vec![Vec::new(); 3], 3),
     );
-    let error = at_time(&log, 20).unwrap_err().to_string();
-    assert!(
-        error.starts_with("record 2 on in was appended at "),
-        "{error}"
-    );
+    // One appended at the time itself is not before it either.
+    for time in [20, 30] {
+        let error = at_time(&log, time).unwrap_err().to_string();
+        assert!(
+            error.starts_with("record 2 on in was appended at "),
+            "{error}"
+        );
+    }
 }
 
 #[test]

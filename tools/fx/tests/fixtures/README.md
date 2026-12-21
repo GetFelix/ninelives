@@ -45,7 +45,9 @@ cluster upgraded in place can still hold their records.
 `components/` holds the components `fx at` is tested with (`src/at/tests.rs`),
 built from felixd's own example workloads by felixd-testkit: `counter`,
 `counter` with its `changed` feature (an upgrade that counts by two from ten
-on), and `window`. `components/SHA256SUMS` lists them. They run only in
+on), `window`, and `faulty`, which asks for effects and answers their
+responses. The first three were built at v0.1.1, `faulty` at
+v0.2.0-preview.2. `components/SHA256SUMS` lists them. They run only in
 tests, under felixd-runtime's sandbox.
 
 `fx_components.rs` is the program that built them, as a felixd-runtime

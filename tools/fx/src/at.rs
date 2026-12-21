@@ -14,6 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::module::{self, Head};
 use felixd_core::output::{self, DEFAULT_NAME};
 use felixd_core::replay::{self, Initial, Start};
+use felixd_core::response::{self, Response};
 use felixd_core::snapshot::{self, Manifest, Record as SnapRecord, Taken};
 use felixd_core::spec::{SpecRecord, WorkloadSpec};
 use felixd_core::{merge, names};
@@ -25,7 +26,7 @@ use crate::walk::{Log, ReadError, Rec};
 /// The felixd release whose felixd-core and felixd-runtime fx links, by its
 /// tag (Cargo.toml). A test checks it against Cargo.lock and against the
 /// releases fx decodes records of.
-pub(crate) const LINKED: &str = "0.1.1";
+pub(crate) const LINKED: &str = "0.2.0-preview.2";
 
 /// Where a replay stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,13 +85,7 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
     let begun = start(log, &runtime, id, &spec, end, options.from_start).await?;
     let first = replay::first_input(begun.start.snapshot());
     let needed = end.saturating_sub(first);
-    if needed > options.max_inputs {
-        bail!(
-            "this replay would run {needed} inputs from {}, more than --max-inputs {}",
-            begun.start,
-            options.max_inputs
-        );
-    }
+    check_cap(needed, &begun.start, options.max_inputs)?;
     let Begun {
         mut workload,
         module,
@@ -98,6 +93,9 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         kept,
         mut upgrades,
     } = begun;
+    // An upgrade from the start runs every step before it again.
+    let needed = needed.saturating_add(upgrades.rebuilt_below(end));
+    check_cap(needed, &start, options.max_inputs)?;
     let mut modules = vec![(first, module)];
     let ran = run_inputs(
         log,
@@ -121,6 +119,14 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         modules,
         state,
     })
+}
+
+/// Refuses a replay that would run more inputs than asked for (I11).
+fn check_cap(needed: u64, start: &Start, max: u64) -> Result<()> {
+    if needed > max {
+        bail!("this replay would run {needed} inputs from {start}, more than --max-inputs {max}");
+    }
+    Ok(())
 }
 
 /// A read error as an error, naming the stream.
@@ -205,8 +211,8 @@ async fn read_held<L: Log>(
 }
 
 /// The workload's spec as felixd's replay takes it: the module and inputs of
-/// the spec its output stream was written under, the upgrades of the cached
-/// spec.
+/// the spec its output stream was written under, the upgrades and skipped
+/// inputs of the cached spec.
 async fn open<L: Log>(log: &L, id: &str) -> Result<WorkloadSpec> {
     let value = log
         .cache_get(names::WORKLOADS, id)
@@ -216,11 +222,13 @@ async fn open<L: Log>(log: &L, id: &str) -> Result<WorkloadSpec> {
     let cached = WorkloadSpec::decode(&value)
         .map_err(|e| anyhow!("the workloads entry of {id} does not decode: {e}"))?;
     let upgrades = cached.upgrades.clone();
+    let skips = cached.skips.clone();
     let mut spec = match written_record(log, id).await? {
         Some(offset) => read_spec(log, id, offset).await?,
         None => cached,
     };
     spec.upgrades = upgrades;
+    spec.skips = skips;
     Ok(spec)
 }
 
@@ -360,7 +368,7 @@ fn restorable(stream: &StreamRef, records: &[Rec]) -> Result<Vec<Snapshot>> {
                     found.push(Snapshot::Chunked(manifest));
                 }
             }
-            SnapRecord::Chunk { .. } | SnapRecord::Upgrade(_) => {}
+            SnapRecord::Chunk { .. } | SnapRecord::Upgrade(_) | SnapRecord::Rendering { .. } => {}
         }
     }
     Ok(found)
@@ -433,9 +441,11 @@ async fn load<L: Log>(
     spec: &WorkloadSpec,
 ) -> Result<Workload> {
     let bytes = module_bytes(log, hash).await?;
-    runtime
+    let mut workload = runtime
         .load(&bytes, spec.limits)
-        .map_err(|e| anyhow!("load module {hash}: {e}"))
+        .map_err(|e| anyhow!("load module {hash}: {e}"))?;
+    workload.set_effects(spec.effects.clone());
+    Ok(workload)
 }
 
 /// What a replay starts from.
@@ -465,7 +475,7 @@ async fn start<L: Log>(
             module: spec.module_at(0).to_owned(),
             start: Start::Initial(why),
             kept,
-            upgrades: Upgrades::after(log, runtime, spec, None).await?,
+            upgrades: Upgrades::after(log, runtime, id, spec, None).await?,
         })
     };
     if from_start {
@@ -498,72 +508,147 @@ async fn start<L: Log>(
         module,
         start: Start::Snapshot(header),
         kept,
-        upgrades: Upgrades::after(log, runtime, spec, Some(taken)).await?,
+        upgrades: Upgrades::after(log, runtime, id, spec, Some(taken)).await?,
     })
 }
 
 /// The module upgrades a replay has yet to reach.
 struct Upgrades {
     runtime: Runtime,
-    /// `(first input, module hash, module)`, the next one last.
-    pending: Vec<(u64, String, Vec<u8>)>,
+    id: String,
+    spec: WorkloadSpec,
+    /// The next one last.
+    pending: Vec<Pending>,
+}
+
+struct Pending {
+    at: u64,
+    hash: String,
+    module: Vec<u8>,
+    from_start: bool,
 }
 
 impl Upgrades {
     async fn after<L: Log>(
         log: &L,
         runtime: &Runtime,
+        id: &str,
         spec: &WorkloadSpec,
         taken: Option<u64>,
     ) -> Result<Upgrades> {
         let mut pending = Vec::new();
         for upgrade in spec.upgrades_after(taken) {
-            pending.push((
-                upgrade.at,
-                upgrade.module.clone(),
-                module_bytes(log, &upgrade.module).await?,
-            ));
+            pending.push(Pending {
+                at: upgrade.at,
+                hash: upgrade.module.clone(),
+                module: module_bytes(log, &upgrade.module).await?,
+                from_start: upgrade.from_start,
+            });
         }
         pending.reverse();
         Ok(Upgrades {
             runtime: runtime.clone(),
+            id: id.to_owned(),
+            spec: spec.clone(),
             pending,
         })
     }
 
-    /// Moves `workload` to the module of the latest upgrade at or below input
-    /// `at`, carrying its state over with a snapshot and a restore.
-    fn reach(
+    /// The inputs that upgrades from the start below `end` run again.
+    fn rebuilt_below(&self, end: u64) -> u64 {
+        self.pending
+            .iter()
+            .filter(|p| p.from_start && p.at < end)
+            .fold(0, |sum, p| sum.saturating_add(p.at))
+    }
+
+    /// Moves `workload` to the module of each upgrade at or below input `at`
+    /// it has not reached yet, in order, as felixd does: each restores the
+    /// state of the one before it, or, from the start, builds its own.
+    async fn reach<L: Log>(
         &mut self,
+        log: &L,
         workload: &mut Workload,
         at: u64,
         modules: &mut Vec<(u64, String)>,
     ) -> Result<()> {
-        let mut due = None;
-        while self.pending.last().is_some_and(|(from, ..)| *from <= at) {
-            due = self.pending.pop();
+        let mut switched = false;
+        while self.pending.last().is_some_and(|p| p.at <= at) {
+            let Some(upgrade) = self.pending.pop() else {
+                break;
+            };
+            let from = upgrade.at;
+            let limits = if upgrade.from_start {
+                self.spec.limits
+            } else {
+                workload.limits()
+            };
+            let mut next = self
+                .runtime
+                .load(&upgrade.module, limits)
+                .map_err(|e| anyhow!("load module {}: {e}", upgrade.hash))?;
+            next.set_effects(workload.effects().clone());
+            if upgrade.from_start {
+                rebuild(log, &self.id, &self.spec, &mut next, from)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "the module of input {from} could not build its state from the start"
+                        )
+                    })?;
+            } else {
+                let state = workload.snapshot().map_err(|e| {
+                    anyhow!("snapshot the state to hand to the module of input {from}: {e}")
+                })?;
+                let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
+                next.restore(&state).map_err(|e| {
+                    anyhow!("the module of input {from} could not restore the state: {e}")
+                })?;
+            }
+            *workload = next;
+            // A module replaced before it ran a step is not one that ran.
+            if switched || modules.last().is_some_and(|(at, _)| *at == from) {
+                modules.pop();
+            }
+            switched = true;
+            modules.push((from, upgrade.hash));
         }
-        let Some((from, hash, bytes)) = due else {
-            return Ok(());
-        };
-        let state = workload.snapshot().map_err(|e| {
-            anyhow!("snapshot the state to hand to the module of input {from}: {e}")
-        })?;
-        let mut next = self
-            .runtime
-            .load(&bytes, workload.limits())
-            .map_err(|e| anyhow!("load module {hash}: {e}"))?;
-        let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
-        next.restore(&state)
-            .map_err(|e| anyhow!("the module of input {from} could not restore the state: {e}"))?;
-        *workload = next;
-        // A module replaced before it ran a step is not one that ran.
-        if modules.last().is_some_and(|(at, _)| *at == from) {
-            modules.pop();
-        }
-        modules.push((from, hash));
         Ok(())
     }
+}
+
+/// Runs `workload`, a fresh instance, over every step before `at`, dropping
+/// its outputs: the state an upgrade from the start hands its module.
+async fn rebuild<L: Log>(
+    log: &L,
+    id: &str,
+    spec: &WorkloadSpec,
+    workload: &mut Workload,
+    at: u64,
+) -> Result<()> {
+    let mut feed = Feed::new(id, spec);
+    let mut next = 0;
+    while next < at {
+        let page_end = at.min(next.saturating_add(PAGE));
+        let records = log
+            .read(&feed.stream, next, page_end)
+            .await
+            .map_err(|e| failed(&feed.stream, e))?;
+        for record in &records {
+            let step = record.offset;
+            if spec.skips(step) {
+                continue;
+            }
+            let Some(input) = feed.input(log, record).await? else {
+                continue;
+            };
+            workload
+                .step(input.as_input())
+                .map_err(|e| anyhow!("input {step} fails the workload: {e}"))?;
+        }
+        next = page_end;
+    }
+    Ok(())
 }
 
 /// A workload's steps in order: the records of its one input, or of its
@@ -589,12 +674,15 @@ struct StepInput {
     key: Option<Vec<u8>>,
     payload: Vec<u8>,
     publisher: Option<String>,
+    /// The answer to an effect request, for a record of the response stream.
+    response: Option<Response>,
 }
 
 impl StepInput {
     /// As felixd's: another workload's output gives only outputs addressed
     /// to its default name, with their key and no publisher; any other
-    /// record is given whole with its publisher. `None` passes it over.
+    /// record is given whole with its publisher. A record of the response
+    /// stream gives its answer. `None` passes it over.
     fn read(
         stream: &str,
         offset: u64,
@@ -602,6 +690,27 @@ impl StepInput {
         publisher: Option<&str>,
         record: &[u8],
     ) -> Result<Option<StepInput>> {
+        if names::is_response_stream(stream) {
+            let response = match response::decode(record) {
+                Ok(response::Record::Response { response, .. }) => response,
+                // An executor's claim or start answers nothing.
+                Ok(response::Record::Claim { .. } | response::Record::Started { .. }) => {
+                    return Ok(None);
+                }
+                Err(error) => bail!(
+                    "input {offset} on {stream} is not a response record felixd reads: {error}"
+                ),
+            };
+            return Ok(Some(StepInput {
+                stream: stream.to_owned(),
+                offset,
+                timestamp_micros,
+                key: None,
+                payload: Vec::new(),
+                publisher: None,
+                response: Some(response),
+            }));
+        }
         let (key, payload, publisher) = if names::is_output_stream(stream) {
             match output::addressed_to(record, DEFAULT_NAME) {
                 Ok(Some(addressed)) => (
@@ -624,6 +733,7 @@ impl StepInput {
             key,
             payload,
             publisher,
+            response: None,
         }))
     }
 
@@ -637,6 +747,7 @@ impl StepInput {
             key: self.key.as_deref(),
             payload: &self.payload,
             publisher: self.publisher.as_deref(),
+            response: self.response.as_ref(),
         }
     }
 }
@@ -653,7 +764,7 @@ impl Feed {
         Feed {
             stream: StreamRef::named(&names::merge_stream(id)),
             sources: Some(
-                spec.inputs
+                spec.sources()
                     .iter()
                     .map(|s| Source {
                         stream: StreamRef::named(s),
@@ -751,8 +862,8 @@ struct Ran {
 }
 
 /// Runs the feed's steps at `from..end` through `workload`, as felixd's
-/// replay does: an upgrade due at a step applies before it, even one passed
-/// over.
+/// replay does: a skipped input is left unread, and an upgrade due at any
+/// other step applies before it, even one passed over.
 async fn run_inputs<L: Log>(
     log: &L,
     feed: &mut Feed,
@@ -775,8 +886,11 @@ async fn run_inputs<L: Log>(
             .map_err(|e| failed(&feed.stream, e))?;
         for record in &records {
             let at = record.offset;
-            upgrades.reach(workload, at, modules)?;
             ran.last_time = Some(record.timestamp_micros);
+            if upgrades.spec.skips(at) {
+                continue;
+            }
+            upgrades.reach(log, workload, at, modules).await?;
             let Some(input) = feed.input(log, record).await? else {
                 continue;
             };

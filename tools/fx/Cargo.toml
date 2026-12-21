@@ -19,11 +19,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.100"
 felix-client = "=0.8.0-preview.4"
-# felixd 0.1.1, by its tag; Cargo.lock locks the tag to its commit, 43c7047.
-# 0.2.0-preview.1 pins wasmtime 50.0.0, serde 1.0.229 (yanked) and serde_json
-# 1.0.154, which 0.1.1 patched (GetFelix/felixd#373) and main has not yet.
-felixd-core = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", tag = "v0.1.1" }
-felixd-runtime = { version = "=0.1.1", git = "https://github.com/GetFelix/felixd", tag = "v0.1.1" }
+# felixd 0.2.0-preview.2, by its tag; Cargo.lock locks the tag to its commit,
+# 36a27c3.
+felixd-core = { version = "=0.2.0-preview.2", git = "https://github.com/GetFelix/felixd", tag = "v0.2.0-preview.2" }
+felixd-runtime = { version = "=0.2.0-preview.2", git = "https://github.com/GetFelix/felixd", tag = "v0.2.0-preview.2" }
 # fx why reads spec records as JSON values. 1.0.157 has the fixes for
 # RUSTSEC-2026-0649, -0650 and -0659.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }

@@ -7,9 +7,12 @@
 //! or from the start, must reach it.
 
 use felixd_core::merge::{self, Entry};
-use felixd_core::output::{self, Addressed, OutputHeader};
+use std::collections::{BTreeMap, BTreeSet};
+
+use felixd_core::output::{self, Addressed, EffectId, OutputHeader};
+use felixd_core::response::{self, Outcome, Response};
 use felixd_core::snapshot::{ChunkRef, SnapshotHeader};
-use felixd_core::spec::{Limits, Upgrade, WorkloadState};
+use felixd_core::spec::{Effects, Limits, Upgrade, WorkloadState};
 
 use super::*;
 use crate::walk::tests::{MemLog, run};
@@ -18,6 +21,7 @@ const COUNTER: &[u8] = include_bytes!("../../tests/fixtures/components/counter.w
 const COUNTER_CHANGED: &[u8] =
     include_bytes!("../../tests/fixtures/components/counter-changed.wasm");
 const WINDOW: &[u8] = include_bytes!("../../tests/fixtures/components/window.wasm");
+const FAULTY: &[u8] = include_bytes!("../../tests/fixtures/components/faulty.wasm");
 
 const ID: &str = "w";
 const BASE: u64 = 1_700_000_000_000_000;
@@ -29,13 +33,33 @@ fn spec(module: &[u8], inputs: &[&str]) -> WorkloadSpec {
         output: names::output_stream(ID),
         snapshot_every: 1000,
         snapshot_every_ms: None,
+        snapshot_every_fuel: None,
         keep_snapshots: None,
         restart_intensity: None,
         upgrades: Vec::new(),
         state: WorkloadState::Running,
+        group: None,
         limits: Limits::default(),
+        effects: Effects::default(),
+        skips: BTreeSet::new(),
+        reads: 0,
+        abi: None,
+        on: BTreeMap::new(),
+        labels: BTreeMap::new(),
+        render: false,
+        owner: None,
         failure: None,
         record: None,
+    }
+}
+
+fn upgrade(at: u64, module: &[u8]) -> Upgrade {
+    Upgrade {
+        at,
+        module: module::hash(module),
+        abi: None,
+        provisional: false,
+        from_start: false,
     }
 }
 
@@ -119,6 +143,7 @@ fn put_whole(log: &mut MemLog, offset: u64, input: u64, workload: &mut Workload)
     let header = SnapshotHeader {
         input_offset: input,
         output_tail: 0,
+        outstanding: 0,
     };
     log.put(
         &names::snapshot_stream(ID),
@@ -147,10 +172,12 @@ fn put_chunked(log: &mut MemLog, offset: u64, input: u64, workload: &mut Workloa
             header: SnapshotHeader {
                 input_offset: input,
                 output_tail: 0,
+                outstanding: 0,
             },
             epoch: 1,
         },
         chunks: refs,
+        abi: None,
     };
     log.put(&stream, next, snapshot::encode_manifest(&manifest));
     next + 1
@@ -243,10 +270,7 @@ fn an_upgrade_takes_over_at_its_input() {
     // counter-changed counts by two once the count reaches ten.
     let inputs = vec![Vec::new(); 15];
     let mut spec = spec(COUNTER, &["in"]);
-    spec.upgrades = vec![Upgrade {
-        at: 12,
-        module: module::hash(COUNTER_CHANGED),
-    }];
+    spec.upgrades = vec![upgrade(12, COUNTER_CHANGED)];
     let mut log = log_with(&spec, &[COUNTER, COUNTER_CHANGED]);
     put_inputs(&mut log, "in", &inputs);
 
@@ -487,6 +511,133 @@ fn a_workload_not_in_the_cache_is_named() {
     let log = MemLog::default();
     let error = at_offset(&log, 0).unwrap_err().to_string();
     assert_eq!(error, "no workload w in the workloads cache");
+}
+
+/// A workload that binds effects: its merge log numbers its input and its
+/// response stream, which holds an executor's claim and start before the
+/// answer.
+fn effects_log() -> MemLog {
+    let mut bound = spec(FAULTY, &["in"]);
+    bound.effects = Effects {
+        kinds: BTreeSet::from(["felixd:http/fetch@0.1.0".to_owned()]),
+        credentials: BTreeSet::new(),
+        max_outstanding: None,
+    };
+    let mut log = log_with(&bound, &[FAULTY]);
+    let inputs = [&b"chunks:1"[..], b"request", b"touch:0"].map(<[u8]>::to_vec);
+    put_inputs(&mut log, "in", &inputs);
+    let request = EffectId {
+        header: OutputHeader {
+            input_offset: 1,
+            index: 0,
+        },
+        epoch: 1,
+    };
+    let responses = names::response_stream(ID);
+    let answer = Response {
+        request,
+        outcome: Outcome::Ok(b"21.5".to_vec()),
+    };
+    log.put(&responses, 0, response::encode_claim(1, "node-1"));
+    log.put(&responses, 1, response::encode_started(1, &request));
+    log.put(&responses, 2, response::encode(1, &answer));
+    let merge = names::merge_stream(ID);
+    let mut next = vec![0u64; 2];
+    for (n, (input, offset)) in [(0u16, 0u64), (0, 1), (1, 2), (0, 2)].iter().enumerate() {
+        let entry = Entry {
+            input: *input,
+            offset: *offset,
+            timestamp_micros: BASE + n as u64,
+        };
+        log.put(&merge, n as u64, merge::encode_entry(1, entry, &mut next));
+    }
+    log
+}
+
+#[test]
+fn a_workload_that_binds_effects_steps_its_responses_after_its_inputs() {
+    let log = effects_log();
+    let replayed = at_offset(&log, 3).unwrap();
+    assert_eq!(replayed.feed, names::merge_stream(ID));
+    assert_eq!(replayed.steps, 4);
+    assert_eq!(replayed.state, r#"{"chunks":[1]}"#);
+}
+
+#[test]
+fn a_response_is_given_to_the_step_as_an_answer_and_claims_are_not() {
+    let log = effects_log();
+    let stream = names::response_stream(ID);
+    let records = &log.streams[&stream];
+    let read = |n: usize| StepInput::read(&stream, n as u64, 0, None, &records[n].payload);
+    assert!(read(0).unwrap().is_none());
+    assert!(read(1).unwrap().is_none());
+    let answered = read(2).unwrap().unwrap();
+    assert!(answered.as_input().response.is_some());
+    assert!(answered.as_input().payload.is_empty());
+}
+
+#[test]
+fn a_skipped_input_is_not_run() {
+    let mut spec = spec(COUNTER, &["in"]);
+    spec.skips = BTreeSet::from([1, 3]);
+    let mut log = log_with(&spec, &[COUNTER]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); 6]);
+    let replayed = at_offset(&log, 5).unwrap();
+    assert_eq!(replayed.state, r#"{"count":4}"#);
+    assert_eq!(replayed.steps, 4);
+}
+
+#[test]
+fn a_provisional_upgrade_replays_like_any_other() {
+    // As `felixd replay` does: no node steps its input until it is settled,
+    // but a replay past it runs the new module.
+    let mut spec = spec(COUNTER, &["in"]);
+    let mut provisional = upgrade(12, COUNTER_CHANGED);
+    provisional.provisional = true;
+    spec.upgrades = vec![provisional];
+    let mut log = log_with(&spec, &[COUNTER, COUNTER_CHANGED]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); 15]);
+    assert_eq!(at_offset(&log, 14).unwrap().state, r#"{"count":18}"#);
+}
+
+#[test]
+fn an_upgrade_from_the_start_runs_the_new_module_over_every_earlier_input() {
+    // Restoring the old state at input 12 gives 18. Run from the start, the
+    // new module has counted by two since ten: 14 after 12 inputs.
+    let mut spec = spec(COUNTER, &["in"]);
+    let mut from_start = upgrade(12, COUNTER_CHANGED);
+    from_start.from_start = true;
+    spec.upgrades = vec![from_start];
+    let mut log = log_with(&spec, &[COUNTER, COUNTER_CHANGED]);
+    let inputs = vec![Vec::new(); 15];
+    put_inputs(&mut log, "in", &inputs);
+    let expected = truth(COUNTER_CHANGED, "in", &inputs, 15);
+    let replayed = at_offset(&log, 14).unwrap();
+    assert_eq!(replayed.state, expected);
+    assert_eq!(replayed.modules.len(), 2);
+
+    // The inputs run again count against the cap (I11).
+    let mut capped = options(Target::Offset(14));
+    capped.max_inputs = 20;
+    let error = run(at(&log, ID, capped)).unwrap_err().to_string();
+    assert!(error.contains("would run 27 inputs"), "{error}");
+}
+
+#[test]
+fn upgrades_reached_together_switch_through_each_module_in_turn() {
+    // Input 11 is skipped, so both upgrades are due at input 12. The first
+    // module cannot restore a counter's state, and felixd says so instead of
+    // going straight to the last.
+    let mut spec = spec(COUNTER, &["in"]);
+    spec.upgrades = vec![upgrade(11, WINDOW), upgrade(12, COUNTER)];
+    spec.skips = BTreeSet::from([11]);
+    let mut log = log_with(&spec, &[COUNTER, WINDOW]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); 14]);
+    let error = at_offset(&log, 13).unwrap_err().to_string();
+    assert!(
+        error.contains("the module of input 11 could not restore the state"),
+        "{error}"
+    );
 }
 
 /// `module` with a custom section appended so it is `len` bytes long, still

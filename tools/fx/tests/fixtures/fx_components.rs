@@ -9,6 +9,7 @@ fn main() {
         ("counter.wasm", "counter", &[][..]),
         ("counter-changed.wasm", "counter", &["changed"][..]),
         ("window.wasm", "window", &[][..]),
+        ("faulty.wasm", "faulty", &[][..]),
     ] {
         let bytes = felixd_testkit::workload_with(name, features);
         std::fs::write(out.join(file), bytes).expect("write the component");

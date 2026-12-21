@@ -140,24 +140,26 @@ brings felixd's command line and control plane client. fx carries its own
 port of the agent's replay steps above, about 800 lines, kept next to
 felixd's tests (below).
 
-felixd 0.1.0 cannot be that release. It pins serde 1.0.229, which is yanked,
-serde_json 1.0.154, with three RustSec advisories, and wasmtime 50.0.0, with
-29, several of which let a guest abort or crash its host or corrupt its
-memory (RUSTSEC-2026-0633, -0638, -0639, -0641, -0691 among them). fx's
-dependency check refuses all of them. fx runs modules read from the log on a
-person's computer, so it must not use that wasmtime. felixd 0.1.1
-([felixd#373](https://github.com/GetFelix/felixd/pull/373)) is 0.1.0 with
-wasmtime 50.0.5, serde 1.0.230 and serde_json 1.0.157, all patch releases,
-and felixd's own tests pass on it.
+fx links felixd 0.2.0-preview.2, the release images move to with Felix
+0.8.0-preview.4 (#308). Earlier releases pin a wasmtime or serde_json with
+advisories that fx's dependency check refuses (0.1.1 excepted), and fx runs
+modules read from the log on a person's computer. `fx version` names the
+linked release, and a test keeps it one fx reads the records of.
 
-felixd 0.2.0-preview.1, which images move to with Felix 0.8.0-preview.4
-(#308), still pins serde 1.0.229, serde_json 1.0.154 and wasmtime 50.0.0:
-felixd's main branch has not taken #373's bumps. So `fx at` links 0.1.1, the
-newest felixd release fx's dependency check accepts, until a 0.2 release
-carries them. Its replay then differs from 0.2.0-preview.1's for a workload
-whose spec binds effects, which steps its response stream after its inputs;
-`fx why` already reads those records. `fx version` names the linked release,
-and a test keeps it one fx reads the records of.
+The replay follows that release's `felixd replay`:
+
+- A workload that binds effects steps its response stream after its inputs,
+  in merge log order. A response is given to the step as an answer; an
+  executor's claim or start is no step. fx performs no effect.
+- A skipped input is not run.
+- Upgrades that are due together are applied one after another, each
+  restoring the state of the one before it.
+- An upgrade from the start builds the new module's state over every step
+  before its input. Those steps count against `--max-inputs`.
+- A provisional upgrade replays like any other.
+
+felixd also notes inputs that ran under another determinism ABI than its
+build's. fx does not print that note.
 
 **Output.** Text: the workload, where the replay stopped (input offset and
 append time), where it started (a snapshot of input `n`, or the initial state
@@ -408,7 +410,6 @@ answered by I2.
 |---|---|---|
 | Who issues users' tokens and client certificates | The operator tooling design (not written, [join.md](join.md)) | Before fx is used against a production cluster |
 | A read-only role in felixd for the grants above | felixd | Slice 2 |
-| A felixd release with patched wasmtime, serde and serde_json, for `fx at` and for images | felixd maintainers ([felixd#373](https://github.com/GetFelix/felixd/pull/373)) | Before `fx at` merges |
 | Whether `fx why` moves to felixd-core's decoders once fx links it | This page | After `fx at` |
 | How `fx run` and `fx what-if` reuse felixd's submit and replay code | This page, updated in their slices | Slices 3 and 4 |
 | Whether fx is published as a release binary, and how | NineLives maintainers | First published image (S12) |

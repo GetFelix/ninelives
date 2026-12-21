@@ -555,8 +555,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-core"
-version = "0.1.1"
-source = "git+https://github.com/GetFelix/felixd?tag=v0.1.1#43c704735c868bb6e2c5bd9d156a70ebd40a1dbd"
+version = "0.2.0-preview.2"
+source = "git+https://github.com/GetFelix/felixd?tag=v0.2.0-preview.2#36a27c37c0fed0eba13912f28d85994a1f736955"
 dependencies = [
  "serde",
  "serde_json",
@@ -567,8 +567,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-runtime"
-version = "0.1.1"
-source = "git+https://github.com/GetFelix/felixd?tag=v0.1.1#43c704735c868bb6e2c5bd9d156a70ebd40a1dbd"
+version = "0.2.0-preview.2"
+source = "git+https://github.com/GetFelix/felixd?tag=v0.2.0-preview.2#36a27c37c0fed0eba13912f28d85994a1f736955"
 dependencies = [
  "felixd-core",
  "thiserror",

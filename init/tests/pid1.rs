@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -56,6 +57,28 @@ fn image_config() -> String {
     let wait = "data_wait_s = 60";
     assert!(IMAGE_TOML.contains(wait), "the image's data_wait_s changed");
     IMAGE_TOML.replace(wait, "data_wait_s = 1")
+}
+
+/// The filters the image build compiles from the image's config
+/// (`init filters`), written once per run for every namespace to copy:
+/// PID 1 reads its own filter there and each launcher its prefixes, as in
+/// the image, whatever config a test boots with.
+fn filters() -> &'static str {
+    static DIR: OnceLock<String> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let base = std::env::temp_dir().join(format!("nl-init-pid1-{}", std::process::id()));
+        let dir = base.join("filters");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = base.join("init.toml");
+        std::fs::write(&config, IMAGE_TOML).unwrap();
+        let out = Command::new(INIT)
+            .arg("filters")
+            .args([&config, &dir])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "init filters: {out:?}");
+        dir.to_str().unwrap().to_owned()
+    })
 }
 
 fn root_available() -> bool {
@@ -167,7 +190,7 @@ impl Pid1 {
     /// Beside it go the seccomp programs the test services name, one
     /// instruction each, and `link.bpf`, a symlink to one of them: a
     /// launcher reads its program at fork, and loads none until the start
-    /// loop exists.
+    /// loop exists. The compiled filters go there too ([`filters`]).
     ///
     /// The config goes on a tmpfs mounted in the namespace only, so the
     /// host's files are untouched; `mkdir -p` does leave an empty
@@ -204,7 +227,9 @@ impl Pid1 {
              mkdir /usr/lib/ninelives/seccomp && \
              for p in one time; do printf '{PROGRAM}' > /usr/lib/ninelives/seccomp/$p.bpf; done && \
              ln -s one.bpf /usr/lib/ninelives/seccomp/link.bpf && \
-             umount -l \"$@\" && exec {INIT}"
+             cp -r {filters} /usr/lib/ninelives/filters && \
+             umount -l \"$@\" && exec {INIT}",
+            filters = filters()
         );
         let script = "cg=$1; rest=$2; shift 2; \
              mkdir \"$cg\" && echo 0 > \"$cg/cgroup.procs\" && \

@@ -138,11 +138,66 @@ def variant_users(variant: str, images: pathlib.Path = IMAGES) -> dict:
     users = load_toml(images / "users.toml")
     if extra_dir is not None:
         extra = load_toml(extra_dir / "users.toml")
-        if set(extra) - {"user", "group"}:
-            raise ValueError(f"images/{variant}/users.toml may hold only [[user]] and [[group]] tables")
+        if set(extra) - {"user", "group", "uid_range"}:
+            raise ValueError(f"images/{variant}/users.toml may hold only [[user]], [[group]] and [[uid_range]] tables")
         users["user"] = users["user"] + extra.get("user", [])
         users["group"] = users["group"] + extra.get("group", [])
+        users["uid_range"] = users.get("uid_range", []) + extra.get("uid_range", [])
     return users
+
+
+# A child pool's uids (decision 0017; init/src/config/pool.rs): above every
+# named user and below 2^31, and its group named for its service.
+POOL_UID_MIN = 65_536
+POOL_UID_MAX = 0x7FFF_FFFF
+POOL_GROUP_SUFFIX = "-pool"
+UID_RANGE_KEYS = {"first", "count", "gid", "service", "requirement"}
+
+
+def uid_range_problems(users: dict, config: dict) -> list[str]:
+    """users.toml's [[uid_range]] entries against themselves, the named
+    users and the init config's pools (image.md, "Only allowed users and
+    groups"): well formed, apart, holding no named user, with a group named
+    for the service, and one range for each pool with the same numbers."""
+    out = []
+    ranges = users.get("uid_range", [])
+    groups = {g["gid"]: g["name"] for g in users.get("group", [])}
+    seen: list[tuple[int, int, str]] = []
+    for i, r in enumerate(ranges):
+        at = f"users: uid_range {r.get('service', i)}"
+        if set(r) != UID_RANGE_KEYS:
+            out.append(f"{at} must have exactly {sorted(UID_RANGE_KEYS)}")
+            continue
+        first, count = r["first"], r["count"]
+        if not (isinstance(first, int) and isinstance(count, int) and 1 <= count
+                and POOL_UID_MIN <= first and first + count - 1 <= POOL_UID_MAX):
+            out.append(f"{at} must lie within {POOL_UID_MIN} to {POOL_UID_MAX}")
+            continue
+        for start, end, other in seen:
+            if first < end and start < first + count:
+                out.append(f"{at} overlaps {other}'s")
+        seen.append((first, first + count, r["service"]))
+        for u in users.get("user", []):
+            if first <= u["uid"] < first + count:
+                out.append(f"{at} holds the named user {u['name']}")
+        want = r["service"] + POOL_GROUP_SUFFIX
+        if groups.get(r["gid"]) != want:
+            out.append(f"{at}: gid {r['gid']} must be the group {want}")
+        if not str(r["requirement"]).strip():
+            out.append(f"{at} needs a requirement")
+    pools = {s["name"]: s["children"] for s in config.get("service", []) if "children" in s}
+    by_service = {r.get("service"): r for r in ranges}
+    for name, pool in pools.items():
+        r = by_service.get(name)
+        uids = pool.get("uids", {})
+        if r is None:
+            out.append(f"users: service {name} has a pool and no uid_range")
+        elif (r.get("first"), r.get("count"), r.get("gid")) != (uids.get("first"), uids.get("count"), pool.get("gid")):
+            out.append(f"users: uid_range {name} is not its pool's uids and gid in the init config")
+    for name in by_service:
+        if name not in pools:
+            out.append(f"users: uid_range {name} is for no service's pool")
+    return out
 
 
 def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path = RESOLVED) -> dict[str, bytes]:

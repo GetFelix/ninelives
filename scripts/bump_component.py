@@ -134,22 +134,24 @@ def rewrite(text: str, name: str, new: str, hashes: dict[str, str]) -> str:
 def archive_differences(ours: bytes, theirs: bytes) -> list[str]:
     """What differs between two tar streams, member by member: name, type,
     mode, link target and content. Empty when they hold the same files,
-    whatever their headers' times and owners say."""
+    whatever their headers' times and owners say. A name held twice always
+    differs, since a reader may take either."""
     if ours == theirs:
         return []
 
-    def members(data: bytes) -> dict[str, tuple]:
+    def members(data: bytes) -> dict[str, list[tuple]]:
         out = {}
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as t:
             for m in t.getmembers():
                 content = t.extractfile(m).read() if m.isfile() else b""
-                out[m.name.rstrip("/")] = (m.type, m.mode & 0o777, m.linkname, hashlib.sha256(content).hexdigest())
+                out.setdefault(m.name.rstrip("/"), []).append(
+                    (m.type, m.mode & 0o777, m.linkname, hashlib.sha256(content).hexdigest()))
         return out
 
     a, b = members(ours), members(theirs)
     differ = [f"{n}: only in GitHub's archive" for n in sorted(set(a) - set(b))]
     differ += [f"{n}: only in the tag" for n in sorted(set(b) - set(a))]
-    differ += [f"{n}: differs" for n in sorted(set(a) & set(b)) if a[n] != b[n]]
+    differ += [f"{n}: differs" for n in sorted(set(a) & set(b)) if a[n] != b[n] or len(a[n]) > 1]
     return differ
 
 

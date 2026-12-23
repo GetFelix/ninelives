@@ -1,6 +1,5 @@
 """Tests for scripts/bump_component.py (#52). The verified SHA256SUMS source
 is replaced, so these need neither the network nor cosign."""
-import gzip
 import io
 import pathlib
 import sys
@@ -131,10 +130,11 @@ class Bump(unittest.TestCase):
             bc.bump("felixd", "0.2.0", self.manifest, self.dir, self.fetch(sums_for("felixd", "0.2.0")))
 
 
-def tar(files: dict[str, bytes], mtime: int = 0) -> bytes:
+def tar(files: dict[str, bytes], mtime: int = 0, first: tuple = ()) -> bytes:
+    """A tar of files, after the members in first, which may repeat a name."""
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as t:
-        for name, data in files.items():
+        for name, data in [*first, *files.items()]:
             info = tarfile.TarInfo(name)
             info.size, info.mtime, info.mode = len(data), mtime, 0o644
             t.addfile(info, io.BytesIO(data))
@@ -170,6 +170,12 @@ class SourceArchive(unittest.TestCase):
         got = bc.archive_differences(tar({"x/a": b"1", "x/b": b"3", "x/c": b""}), tar(tag))
         self.assertEqual(got, ["x/c: only in GitHub's archive", "x/b: differs"])
         self.assertEqual(bc.archive_differences(tar({"x/a": b"1"}), tar(tag)), ["x/b: only in the tag"])
+
+    def test_a_file_held_twice_differs(self):
+        # Extracting leaves the last copy; a reader that stops at the first
+        # sees another file.
+        tag = {"x/a": b"1"}
+        self.assertEqual(bc.archive_differences(tar(tag, first=(("x/a", b"2"),)), tar(tag)), ["x/a: differs"])
 
     def test_pinning_adds_the_table_in_front_of_the_first_sub_table(self):
         result, changed = bc.pin_source("felixd", "0.1.0", self.manifest, self.dir, self.source)

@@ -1,0 +1,85 @@
+# What the compute profile (decision 0015, #347) changes in kernel/policy.toml
+# for the machines that run VMs. kernel/policy.toml itself is the same for
+# every profile, byte for byte; scripts/check_kernel_config.py reads it and
+# then this file when it is given --profile compute.
+#
+# lift: options policy.toml's unset list or a base fragment turns off, which
+#       this profile turns on, with the reason. A name that is neither is an
+#       error, so a lift cannot hide a typo.
+# set, unset: added to policy.toml's; neither may contradict it except
+#       through lift.
+# applicable: names in policy.toml's not_applicable table that the profile
+#       makes applicable, each then required by set.
+# cmdline.required: words the profile adds to the kernel command line.
+
+[common.lift]
+CONFIG_VIRTUALIZATION = "0015, #264: KVM's menu; a compute machine runs VMs"
+CONFIG_KVM = "0015, #264: the one way NineLives runs a VM; each guest is in a jail of its own (#345)"
+CONFIG_TUN = "0015, #330: each VM's NIC is a tap that the net-bridge helper makes and passes to QEMU as an fd"
+CONFIG_BRIDGE = "0015, #330: one bridge per guest VLAN, the VMs' taps its ports"
+CONFIG_VLAN_8021Q = "0015, #330: each guest bridge sits on an 802.1Q interface of the machine's NIC"
+CONFIG_NF_TABLES_BRIDGE = "S7, #346: per-port rules in the bridge family pin each tap to its lease and keep guests off the host"
+
+[common.set]
+CONFIG_KVM = "y"
+CONFIG_TUN = "y"
+CONFIG_BRIDGE = "y"
+CONFIG_VLAN_8021Q = "y"
+CONFIG_NF_TABLES_BRIDGE = "y"
+# T56: a cookie per VM keeps two tenants off one core's SMT threads.
+CONFIG_SCHED_CORE = "y"
+
+[common]
+unset = [
+  # T16, #347: no vhost until its surface is weighed against measured need.
+  "CONFIG_VHOST_NET",
+  "CONFIG_VHOST_VSOCK",
+  "CONFIG_VHOST",
+  # T70: nothing on the bridge a guest can talk to or that filters its frames.
+  "CONFIG_BRIDGE_VLAN_FILTERING",
+  "CONFIG_BRIDGE_NETFILTER",
+  "CONFIG_NF_CONNTRACK_BRIDGE",
+  "CONFIG_NFT_BRIDGE_REJECT",
+  "CONFIG_BRIDGE_IGMP_SNOOPING",
+  "CONFIG_BRIDGE_MRP",
+  "CONFIG_BRIDGE_CFM",
+  "CONFIG_VLAN_8021Q_GVRP",
+  "CONFIG_VLAN_8021Q_MVRP",
+]
+
+[x86_64.set]
+CONFIG_KVM_INTEL = "y"
+CONFIG_KVM_AMD = "y"
+CONFIG_MITIGATION_VMSCAPE = "y"
+
+[x86_64]
+unset = [
+  # T16, #347: emulation left to QEMU's jail or not offered (fragment notes).
+  "CONFIG_KVM_IOAPIC",
+  "CONFIG_KVM_SMM",
+  "CONFIG_KVM_HYPERV",
+  "CONFIG_KVM_XEN",
+  "CONFIG_X86_SGX_KVM",
+  "CONFIG_KVM_INTEL_TDX",
+  "CONFIG_KVM_AMD_SEV",
+  # T16: KVM's test parts.
+  "CONFIG_KVM_SW_PROTECTED_VM",
+]
+applicable = ["CONFIG_MITIGATION_VMSCAPE"]
+
+[x86_64.cmdline]
+# T56, S17: KVM's hardening parameters, checked like the rest of the line.
+# nx_huge_pages=force splits executable huge pages on every CPU, not only on
+# those the kernel knows have the iTLB multihit erratum. No nested
+# virtualization: a guest gets no VMX or SVM of its own.
+required = ["kvm.nx_huge_pages=force", "kvm_intel.nested=0", "kvm_amd.nested=0"]
+
+[aarch64.set]
+CONFIG_SCHED_SMT = "y"
+CONFIG_ARM64_ERRATUM_834220 = "y"
+
+[aarch64.cmdline]
+# T16, #347: nested virtualization stays off (KVM's default) and pKVM is not
+# asked for; neither needs a word. The line names none of kvm-arm.*, so an
+# image parameter cannot change them either.
+required = []

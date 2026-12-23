@@ -400,8 +400,8 @@ The executor checks the hash as it loads the model from the content-addressed
 store, and signs responses once per-node identities exist
 ([felixd#74](https://github.com/GetFelix/felixd/issues/74),
 [ninelives#16](https://github.com/GetFelix/ninelives/issues/16)). Hardware
-attestation comes later, with signed images and secure boot (M3) and real
-hardware (M5), if a user needs it.
+attestation comes later, with signed images and secure boot (M4) and real
+hardware (M6), if a user needs it.
 
 ### Retention of recorded responses versus head trim
 

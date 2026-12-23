@@ -1,8 +1,9 @@
 //! The rules every service's seccomp filter keeps, whatever its compiled
 //! program allows (init.md, "The config", `seccomp`; I22, quota escape).
-//! The launcher puts them in front of the service's program, as it puts
+//! The image build writes them once (`init filters`, `filters.rs`) and the
+//! launcher puts that file in front of the service's program, as it puts
 //! its own start calls in front of the launcher's filter, so no profile can
-//! leave them out. Pure; `sandbox::linux` loads the result.
+//! leave them out. Pure; `sandbox::linux` reads, checks and loads the result.
 //!
 //! - `prlimit64`, `setpriority`, `ioprio_set` and the `sched_set*` calls
 //!   only on the caller itself: the kernel allows them between any two
@@ -19,7 +20,9 @@
 //! own prefix leaves it; a program loads what it checks.
 
 use crate::own_filter::DENY;
-use crate::sandbox::{AUDIT_ARCH, Insn, MAX_INSNS};
+#[cfg(test)]
+use crate::sandbox::MAX_INSNS;
+use crate::sandbox::{AUDIT_ARCH, Insn};
 
 /// What a call must be to go on to the service's program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,15 +197,12 @@ pub(crate) fn prefix() -> Option<Vec<Insn>> {
 }
 
 /// What a service's child loads: [`prefix`], then the service's program
-/// unchanged. `None` if the program is empty or the two together are
-/// longer than the kernel takes.
+/// unchanged, as a launcher stacks it from the file the image build wrote.
+/// `None` if the program is empty or the two together are longer than the
+/// kernel takes.
+#[cfg(test)]
 pub(crate) fn service_program(service: &[Insn]) -> Option<Vec<Insn>> {
-    let mut out = prefix()?;
-    if service.is_empty() || out.len().checked_add(service.len())? > MAX_INSNS {
-        return None;
-    }
-    out.extend_from_slice(service);
-    Some(out)
+    crate::sandbox::stack(&prefix()?, service)
 }
 
 #[cfg(test)]

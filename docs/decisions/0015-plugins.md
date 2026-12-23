@@ -1,13 +1,13 @@
 # 0015: Everything beyond running workloads is a plugin a deployment chooses
 
-**Status:** Proposed. The VM driver ([#264](https://github.com/GetFelix/ninelives/issues/264)),
+**Status:** Accepted, 2026-12-23. The VM driver ([#264](https://github.com/GetFelix/ninelives/issues/264)),
 local volumes ([#327](https://github.com/GetFelix/ninelives/issues/327)),
 guest networking ([#330](https://github.com/GetFelix/ninelives/issues/330))
 and mission control's resource and node pages
 ([#334](https://github.com/GetFelix/ninelives/issues/334),
 [#335](https://github.com/GetFelix/ninelives/issues/335)) depend on it.
 Builds on [0013](0013-actuation-contract.md) and on
-[0014](0014-mission-control-manages-machines.md) (proposed). The
+[0014](0014-mission-control-manages-machines.md). The
 design is [plugins.md](../plugins.md).
 
 ## Context
@@ -185,7 +185,7 @@ images over `/usr`, as systemd-sysext does). Turned down for now: the kernel
 has no loadable modules (0007), so kernel options must be in the image
 anyway; it is a second verified boot path beside S13's; and a machine whose
 running code changes outside an image upgrade breaks the one-image,
-one-version story S22 and the M3 upgrades rest on. Reopened if profiles
+one-version story S22 and the M4 upgrades rest on. Reopened if profiles
 grow past what CI can build and boot.
 
 **Only host parts, no sandboxed tier.** Simpler: every executor and driver

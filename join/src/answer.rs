@@ -208,7 +208,7 @@ pub(crate) fn self_signed_p256_ca(cert: &Cert<'_>) -> bool {
             .is_ok()
 }
 
-fn p256_point(spki: &[u8]) -> Option<&[u8]> {
+pub(crate) fn p256_point(spki: &[u8]) -> Option<&[u8]> {
     if spki.len() != SPKI_LEN {
         return None;
     }

@@ -54,7 +54,8 @@ pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
 
 /// Directories on the data partition that belong to the init and the join
 /// (init.md and join.md), so no service may take one as its `state_dir`.
-const RESERVED_STATE_DIRS: [&str; 4] = ["init", "join", "credentials", "trust"];
+/// `children` holds the slots' directories of every pool (0017).
+const RESERVED_STATE_DIRS: [&str; 5] = ["init", "join", "credentials", "trust", "children"];
 
 /// The join's role file, beneath `$DATA` (I24): its absence is a first
 /// boot, which also opens the config partition for the join.
@@ -275,6 +276,10 @@ pub(crate) struct Service {
     pub(crate) connect: Vec<Port>,
     /// What the service accepts from other machines (S7).
     pub(crate) listen: Vec<Port>,
+    /// Ports it binds for this machine alone, on loopback: its Landlock
+    /// rules let it bind them, and the packet filter opens nothing for
+    /// them, since it accepts loopback already (#272).
+    pub(crate) listen_local: Vec<Port>,
     /// Whether it may reach `machine.metadata`.
     pub(crate) metadata: bool,
     /// `on_launcher_loss = "reboot"`: a lost launcher reboots the machine,
@@ -283,6 +288,8 @@ pub(crate) struct Service {
     /// Whether its stdio is the kernel console instead of an output pipe:
     /// only the development image's serial shell (image.md, "Variants").
     pub(crate) console: bool,
+    /// The service's child pool (decision 0017), if it has one.
+    pub(crate) children: Option<pool::Pool>,
 }
 
 impl Service {
@@ -580,7 +587,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 28] = [
+const SERVICE_KEYS: [&str; 30] = [
     "name",
     "roles",
     "phase",
@@ -606,9 +613,11 @@ const SERVICE_KEYS: [&str; 28] = [
     "state_of",
     "connect",
     "listen",
+    "listen_local",
     "metadata",
     "on_launcher_loss",
     "console",
+    "children",
 ];
 
 fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
@@ -663,8 +672,12 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let state_of = f.string("state_of", false, p);
     let connect = parse_ports(&f, "connect", p);
     let listen = parse_ports(&f, "listen", p);
+    let listen_local = parse_ports(&f, "listen_local", p);
     let metadata = f.boolean("metadata", p).unwrap_or(false);
     let console = f.boolean("console", p).unwrap_or(false);
+    let children = f
+        .table("children", false, p)
+        .and_then(|c| pool::parse(c, &f.at("children"), p));
     let reboot_on_loss = match f.string("on_launcher_loss", false, p).as_deref() {
         Some("reboot") => true,
         Some("fail") | None => false,
@@ -703,9 +716,11 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         state_of,
         connect: connect?,
         listen: listen?,
+        listen_local: listen_local?,
         metadata,
         reboot_on_loss,
         console,
+        children,
     })
 }
 
@@ -955,6 +970,7 @@ fn check(c: &Config, p: &mut Problems) {
         );
     }
     check_ids(c, p);
+    pool::check_all(&c.services, &[c.machine.init_gid, STOP_GID, INSPECT_GID], p);
     check_projects(c, p);
     match c.machine.role {
         Some(role) => check_fixed_role(c, role, p),
@@ -980,21 +996,29 @@ fn check_network(c: &Config, p: &mut Problems) {
         let at = format!("service {}", s.name);
         // Phase 0 runs before any interface is configured, and the packet
         // filter itself is phase 0: nothing there has a network to use.
-        if s.phase == 0 && (!s.connect.is_empty() || !s.listen.is_empty() || s.metadata) {
+        let listens = !s.listen.is_empty() || !s.listen_local.is_empty();
+        if s.phase == 0 && (!s.connect.is_empty() || listens || s.metadata) {
             p.add(
                 &at,
-                "a phase 0 service has no `connect`, `listen` or `metadata`",
+                "a phase 0 service has no `connect`, `listen`, `listen_local` or `metadata`",
             );
         }
-        if !s.listen.is_empty() && s.kind == Kind::Once {
-            p.add(&at, "only a long-running service may `listen`");
+        if listens && s.kind == Kind::Once {
+            p.add(
+                &at,
+                "only a long-running service may `listen` or `listen_local`",
+            );
         }
-        for port in &s.listen {
+        // One port is one listener, whether the network or only this
+        // machine reaches it.
+        for port in s.listen.iter().chain(&s.listen_local) {
             if let Some(other) = listened.insert(*port, &s.name) {
-                p.add(
-                    &at,
-                    format!("listens on {} as service {other} does", show_port(*port)),
-                );
+                let whose = if other == s.name {
+                    "in both `listen` and `listen_local`".to_string()
+                } else {
+                    format!("as service {other} does")
+                };
+                p.add(&at, format!("listens on {} {whose}", show_port(*port)));
             }
         }
         if s.metadata {
@@ -1264,6 +1288,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if let Some(target) = &s.state_of {
         check_state_of(c, s, target, at, p);
     }
+    if let Some(children) = &s.children {
+        pool::check(s, children, at, p);
+    }
 }
 
 /// The config partition is the one block device a service gets, so only a
@@ -1445,7 +1472,16 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
         // `run/cgroup.procs`, so ownership alone would let it move its
         // launcher into `run/`, where a `cgroup.kill` or an OOM kill takes
         // it; only Landlock stops that (init.md, "Cgroups").
-        if overlaps(path, CGROUP_ROOT) {
+        // The one exception: a pool's service writes its slots' limit
+        // files and `run/cgroup.kill` (0017), which it owns, so it gets a
+        // write rule on exactly its own `children/` group. Everything else
+        // there stays root's, the slots' or the init's, so ownership still
+        // refuses it every other file.
+        let pool_group = s
+            .children
+            .as_ref()
+            .map(|_| format!("{CGROUP_ROOT}/{}", crate::cgroups::children(&s.name)));
+        if overlaps(path, CGROUP_ROOT) && pool_group.as_deref() != Some(path.as_str()) {
             p.add(
                 at,
                 format!("Landlock write rule `{path}` is at, under or above {CGROUP_ROOT}"),
@@ -1856,6 +1892,7 @@ fn valid_env_name(s: &str) -> bool {
 }
 
 mod felix;
+pub(crate) mod pool;
 
 #[cfg(test)]
 pub(crate) mod tests;

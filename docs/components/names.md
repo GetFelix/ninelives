@@ -1,6 +1,6 @@
 # Name service
 
-Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)). Nothing here is built.
+Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Nothing here is built.
 
 ## What it does
 
@@ -258,9 +258,18 @@ is [#273](https://github.com/GetFelix/ninelives/issues/273)'s.
 
 ## Open questions
 
+Decided on 2026-12-23:
+
+- **Views are readable by the tenant.** Anyone who can read `wl.names.out`
+  or the `names` cache sees every principal's names, since names grant
+  nothing. Revisited with mission control's sign-in (decision 0016).
+- **No directory binds.** Binding `/svc/` to a prefix of stream names does
+  not map every name under it, until a real use needs it.
+- **`names` runs as a system workload of each namespace**, like admission,
+  until the `system` namespace of
+  [0019](../decisions/0019-system-programs-namespace.md) is built, and then
+  there.
+
 | Question | Who decides | By when |
 |---|---|---|
-| Are views private? As designed, anyone who can read `wl.names.out` or the `names` cache sees every principal's names. Keeping `/u/<p>` private would need its own output stream and cache per principal, each with its own read grant, unless Felix's grants can limit a read to a key prefix, which this design has not checked. Recommended: readable by the tenant for now, since names grant nothing; revisit with mission control's sign-in (decision 0016) | Gabriel | Before slice 1 |
-| Directory binds: should binding `/svc/` to a prefix of stream names map every name under it? Recommended: no, until a real use needs it | Gabriel | Before slice 2 |
 | felixd: a projector of a workload's keyed outputs into a cache (the materialized views of #274). The design works without it, from renderings, at the cost of a snapshot read per resolution | felixd | Before slice 5 |
-| Where `names` runs before [#273](https://github.com/GetFelix/ninelives/issues/273): as a system workload of each namespace, like admission (as designed), or not at all until system programs have their own tenant | Gabriel | Before slice 1 is deployed |

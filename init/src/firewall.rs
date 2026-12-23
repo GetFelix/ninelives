@@ -5,7 +5,9 @@
 //!
 //! Pure: `compile` turns a config and a scope into rules, `render` prints
 //! them in nft's syntax for review, and `encode` writes the batch the kernel
-//! takes. `firewall/linux.rs` sends it.
+//! takes. The image build runs those three (`init filters`, `filters.rs`,
+//! and `init firewall print`); the firewall service only reads the batch
+//! file back with `read_batch`, and `firewall/linux.rs` sends it.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -562,6 +564,93 @@ pub(crate) fn attr(ty: u16, payload: &[u8]) -> Result<Vec<u8>, TooLarge> {
         a.push(0);
     }
     Ok(a)
+}
+
+// ------------------------------------------------------------ batch files
+
+/// The most bytes a batch file may hold, far more than a config under its
+/// 64 KiB cap makes.
+pub(crate) const MAX_BATCH: usize = 1 << 20;
+
+/// `nlmsghdr` and `nfgenmsg`, the bytes before a message's attributes.
+const HEADER: usize = 16 + 4;
+/// The first attribute of every nf_tables message `encode` writes: the
+/// table's name (`NFTA_TABLE_NAME`, `NFTA_CHAIN_TABLE`, `NFTA_RULE_TABLE`,
+/// all type 1).
+const TABLE_ATTR: u16 = 1;
+
+/// A batch file the image build wrote (`filters.rs`), checked before the
+/// loader sends it: whole netlink messages with consecutive sequence
+/// numbers, the batch's begin and end around nf_tables messages, family
+/// `inet`, that only make, delete, or add chains and rules to [`TABLE`],
+/// each asking for an acknowledgement, which is what `encode` writes.
+/// `None` for anything else, so a wrong file can reach no other table or
+/// subsystem, and no reply goes unasked for.
+pub(crate) fn read_batch(bytes: &[u8]) -> Option<Batch> {
+    if bytes.len() > MAX_BATCH {
+        return None;
+    }
+    let mut messages = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let len = usize::try_from(u32_at(rest, 0)?).ok()?;
+        if len < HEADER || !len.is_multiple_of(4) {
+            return None;
+        }
+        messages.push(rest.get(..len)?);
+        rest = rest.get(len..)?;
+    }
+    let seq = |m: &[u8]| u32_at(m, 8);
+    for pair in messages.windows(2) {
+        let [a, b] = pair else { return None };
+        if seq(b)? != seq(a)?.checked_add(1)? {
+            return None;
+        }
+    }
+    let (first, rest) = messages.split_first()?;
+    let (last, middle) = rest.split_last()?;
+    let marker = |m: &[u8], ty: u16| {
+        m.len() == HEADER
+            && u16_at(m, 4) == Some(ty)
+            && u16_at(m, 6) == Some(NLM_F_REQUEST)
+            && m.get(16..18) == Some(&[0, 0][..])
+            && m.get(18..20) == Some(&NFNL_SUBSYS_NFTABLES.to_be_bytes()[..])
+    };
+    if middle.is_empty()
+        || !marker(first, NFNL_MSG_BATCH_BEGIN)
+        || !marker(last, NFNL_MSG_BATCH_END)
+    {
+        return None;
+    }
+    let name = cstr(TABLE);
+    let mut acked = Vec::with_capacity(middle.len());
+    for m in middle {
+        let ty = u16_at(m, 4)?;
+        let flags = u16_at(m, 6)?;
+        let msg = ty & 0xff;
+        let ours = ty >> 8 == NFNL_SUBSYS_NFTABLES
+            && [
+                NFT_MSG_NEWTABLE,
+                NFT_MSG_DELTABLE,
+                NFT_MSG_NEWCHAIN,
+                NFT_MSG_NEWRULE,
+            ]
+            .contains(&msg)
+            && flags & (NLM_F_REQUEST | NLM_F_ACK) == NLM_F_REQUEST | NLM_F_ACK
+            && flags & !(NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_APPEND) == 0
+            && m.get(16) == Some(&NFPROTO_INET)
+            && usize::from(u16_at(m, HEADER)?) == name.len().checked_add(4)?
+            && u16_at(m, HEADER.checked_add(2)?) == Some(TABLE_ATTR)
+            && m.get(HEADER.checked_add(4)?..)?.starts_with(&name);
+        if !ours {
+            return None;
+        }
+        acked.push(seq(m)?);
+    }
+    Some(Batch {
+        bytes: bytes.to_vec(),
+        acked,
+    })
 }
 
 // ---------------------------------------------------------------- replies

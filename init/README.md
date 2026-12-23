@@ -133,10 +133,13 @@ and the kernel starts it with `init=`. In order:
    abstract unix sockets, with one rule per listed path, each opened from
    `/` with `openat2` refusing any symlink (`ELOOP`), and the compiled
    seccomp program, a regular file of whole BPF instructions, read into
-   memory. It enters its own sandbox: that Landlock domain, then one
-   seccomp filter made of a fixed 31-instruction prefix, which allows what
-   starting the service takes, followed by the service's program, so the
-   two together fit in 4096 instructions (else `E2BIG`). Then it sends PID 1
+   memory, and the two prefixes the image build compiled
+   (`/usr/lib/ninelives/filters/launcher.bpf` and `service.bpf`), read the
+   same way and checked (`filters.rs`, else `EINVAL`). It enters its own
+   sandbox: that Landlock domain, then one seccomp filter made of the
+   31-instruction launcher prefix, which allows what starting the service
+   takes, followed by the service's program, so the two together fit in
+   4096 instructions (else `E2BIG`). Then it sends PID 1
    `up`, or `up_failed` with the step and errno (`launcher: build sandbox` or
    `launcher: own sandbox`), and waits. PID 1 waits up to
    5 s for that message and records `"step":"launcher","result":"up"` with
@@ -156,7 +159,9 @@ and the kernel starts it with `init=`. In order:
    happens in `emergency` too.
 8. Opens a signalfd, starts the worker thread (after the drop, so it
    inherits it), then loads its own seccomp filter on both threads at once
-   (`own_filter.rs`, the drop's last step): an allow-list of the calls the
+   (`own_filter.rs`, the drop's last step), read from
+   `/usr/lib/ninelives/filters/own.bpf`, where the image build compiled it,
+   and checked first: an allow-list of the calls the
    loop and the worker make, with `kill` limited to `SIGKILL`,
    `pidfd_send_signal` to `SIGTERM`, `reboot` to restart and power off,
    `prctl` to naming the thread and no executable mapping, and everything
@@ -304,13 +309,31 @@ check <init.toml> <passwd> <group>` also compares the config with them
   four in `group` with no members, plain names, decimal numbers, no name or
   number twice.
 
+## `init filters`
+
+`init filters <init.toml> <dir>` checks the config as `init check` does and
+compiles every filter the image loads into `dir`, which must exist, and
+replaces no file already there: PID 1's own seccomp filter (`own.bpf`), the
+launcher's and the service prefix (`launcher.bpf`, `service.bpf`), and a
+packet filter batch for each scope the config can boot into
+(`firewall-<scope>.batch`). The image build runs the init it installs on
+the config it installs and puts the files in `/usr/lib/ninelives/filters/`
+([init.md](../docs/components/init.md#filters-compiled-at-build-time)).
+These compilers run only here and in `init firewall print`; on a machine
+the init only reads the files back, checks them and loads them.
+
+```bash
+mkdir /tmp/filters && cargo run -- filters ../images/init.toml /tmp/filters
+```
+
 ## `init firewall`
 
 `init firewall print <init.toml> <scope>` checks the config as `init check`
 does and prints the packet filter for a scope (`first-boot`, `core`,
-`storage` or `worker`) as `nft list ruleset` shows it. `init firewall load`
-with the same arguments sends that ruleset to the kernel in one nfnetlink
-batch and exits 0 only when every message was acknowledged; it needs
+`storage`, `worker` or `issuer`) as `nft list ruleset` shows it. `init
+firewall load <dir> <scope>` reads the batch `init filters` wrote for that
+scope from `dir`, checks it, sends it to the kernel in one nfnetlink
+transaction and exits 0 only when every message was acknowledged; it needs
 `CAP_NET_ADMIN`, and is what the phase 0 firewall service runs
 ([firewall.md](../docs/components/firewall.md)).
 
@@ -336,11 +359,12 @@ cargo run -- firewall print ../images/qemu-x86_64/init.toml core   # once the im
 | `select`, `phases`, `service` | Which services run on this boot, the order of phases at boot and shutdown, and each service's own states (pure). |
 | `link` | PID 1's side of one launcher: the generation, what it waits to hear, and the order in which a start's events reach the machine (pure); `host/services.rs` reads the socket, checks the pidfd, sends `go`, reaps and kills. |
 | `launch` | The messages between PID 1 and a launcher: their layouts, and the checks each side makes on what it receives (pure). |
-| `sandbox` | The Landlock rights each `landlock` list grants, the checks on a seccomp program, and the launcher's own filter made from it (pure); `sandbox/linux.rs` builds the ruleset, reads the program and applies the launcher's sandbox. |
+| `sandbox` | The Landlock rights each `landlock` list grants, the checks on a seccomp program, the launcher's prefix and the stacking of a prefix and a program (pure); `sandbox/linux.rs` builds the ruleset, reads the program and the compiled prefixes and PID 1's own filter, and applies the launcher's sandbox. |
+| `filters` | What `init filters` compiles for the image, where the init reads each file, and the check every compiled program passes before it is loaded (pure). |
 | `start` | A launcher's starts: the order of `start` and `go`, the child's setup steps, its records on the error pipe, and its argv, env, directory and limits (pure); `start/linux.rs` is the loop, the `clone3` and the child. |
 | `launcher` | A launcher's setup before its first `start`: the order of its steps, the ids and capabilities it drops to, and what the kernel must show afterwards (pure); `launcher/linux.rs` is the forked launcher itself and makes the calls. |
-| `config`, `cli` | The config's parser and checks (pure), and `init check` and `init firewall`, all the binary does when it is not PID 1. |
-| `firewall` | The packet filter: which services a scope covers, the ruleset, its text and its nfnetlink batch (pure); `firewall/linux.rs` sends the batch. |
+| `config`, `cli` | The config's parser and checks (pure), and `init check`, `init filters` and `init firewall`, all the binary does when it is not PID 1. |
+| `firewall` | The packet filter: which services a scope covers, the ruleset, its text, its nfnetlink batch and the check on a batch file (pure); `firewall/linux.rs` sends the batch. |
 | `sys` | Every `unsafe` in the crate: the C entry point, the signal mask, `signalfd`, the id reads, the `EVIOCGID` and `EVIOCGBIT` ioctls, the Landlock and seccomp calls, the launchers' `fork`, `close_range` and `_exit`, and a start's `clone3`, signal reset, `dup3` and `execve`. |
 
 ## Dependencies
@@ -390,8 +414,8 @@ and mount nothing, and the qemu boot job is the one that sees `up`. Each
 init's cgroup namespace is rooted at a new group under the
 host's cgroup2 root, removed after the test, so these tests need a cgroup
 v2 host whose root passes down `cpu`, `io`, `memory` and `pids`.
-`tests/firewall.rs`, also through `sudo`, loads the packet filter in a
-network namespace of its own, compares it with `nft list ruleset` where
+`tests/firewall.rs`, also through `sudo`, compiles the packet filter with
+`init filters` and loads it in a network namespace of its own, compares it with `nft list ruleset` where
 `nft` is installed, and connects over loopback as several uids to check
 that only the listed ones get through.
 Not yet tested end to end: the panic hook firing and the signalfd and worker

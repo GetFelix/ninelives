@@ -290,6 +290,25 @@ fn processes() -> i32 {
                 return INSPECT_UNREADABLE;
             }
         }
+        // Each slot of a pool (0017): its launcher and its child at the
+        // slot's uid and the pool's group, with nothing held.
+        if let Some(pool) = &s.children {
+            for slot in 0..pool.count {
+                match crate::launcher::slot_ids(pool, slot) {
+                    Ok(ids) => services.push(Service {
+                        group: crate::cgroups::slot(&s.name, slot),
+                        uid: ids.uid,
+                        gid: ids.gid,
+                        caps: 0,
+                        oom: pool.oom_score_adj,
+                    }),
+                    Err(e) => {
+                        println!("init probe inspect: service {} slot {slot}: {e}", s.name);
+                        return INSPECT_UNREADABLE;
+                    }
+                }
+            }
+        }
     }
     let pid1 = (
         crate::privilege::INIT_UID,

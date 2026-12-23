@@ -207,17 +207,27 @@ fn prlimit64_is_allowed_only_on_its_own_pid() {
 }
 
 #[test]
-fn another_architecture_goes_straight_to_the_services_program() {
-    let launcher = launcher_program(&service_program()).unwrap();
+fn another_architecture_is_denied_before_the_services_program() {
+    // A program that allows everything and checks no architecture, as the
+    // image build's programs check none (they start from the number).
+    let allow_all = vec![Insn {
+        code: 0x06,
+        jt: 0,
+        jf: 0,
+        k: RET_ALLOW,
+    }];
+    let launcher = launcher_program(&allow_all).unwrap();
     for call in start_calls() {
         assert_eq!(run(&launcher, call, 0x4000_0003, 0), DENY, "{call}");
     }
+    assert_eq!(run(&launcher, libc::SYS_getpid, 0x4000_0003, 0), DENY);
+    assert_eq!(run(&launcher, libc::SYS_getpid, AUDIT_ARCH, 0), RET_ALLOW);
 }
 
 #[test]
 fn the_launchers_program_fits_the_kernels_limit() {
-    // The prefix init.md gives: 31 instructions.
-    assert_eq!(launcher_program(&service_program()[5..]).unwrap().len(), 32);
+    // The prefix init.md gives: 32 instructions.
+    assert_eq!(launcher_program(&service_program()[5..]).unwrap().len(), 33);
     let room = MAX_INSNS - launcher_program(&service_program()).unwrap().len() + 6;
     let fits = vec![service_program()[5]; room];
     assert_eq!(launcher_program(&fits).unwrap().len(), MAX_INSNS);
@@ -242,4 +252,97 @@ fn a_program_is_read_as_whole_instructions_in_the_machines_order() {
     assert_eq!(instructions(&bytes), Some(vec![insn]));
     assert_eq!(instructions(&bytes[..7]), None);
     assert_eq!(instructions(&[]), Some(vec![]));
+}
+
+fn service(name: &str) -> crate::config::Service {
+    let c = crate::config::load(crate::config::tests::VALID.as_bytes())
+        .unwrap_or_else(|p| panic!("{p:#?}"));
+    c.services.into_iter().find(|s| s.name == name).unwrap()
+}
+
+#[test]
+fn tcp_ports_become_bind_and_connect_rules_and_udp_none() {
+    // The time service connects over UDP only: no TCP right at all.
+    assert_eq!(ports(&service("time")), []);
+    // The join connects to tcp/443 and to the metadata service on tcp/80.
+    assert_eq!(
+        ports(&service("join")),
+        [(80, CONNECT_TCP), (443, CONNECT_TCP)]
+    );
+    assert_eq!(ports(&service("felix-controlplane")), [(8443, BIND_TCP)]);
+    // tcp/7000 is bound; udp/7000 is the packet filter's alone.
+    assert_eq!(
+        ports(&service("felix-broker")),
+        [(7000, BIND_TCP), (8443, CONNECT_TCP)]
+    );
+    assert_eq!(ports(&service("felixd")), [(8443, CONNECT_TCP)]);
+}
+
+#[test]
+fn a_local_listen_binds_and_one_port_gets_both_rights() {
+    let mut s = service("felix-controlplane");
+    s.listen_local = vec![crate::config::Port {
+        proto: crate::config::Proto::Tcp,
+        number: 8080,
+    }];
+    s.connect = vec![crate::config::Port {
+        proto: crate::config::Proto::Tcp,
+        number: 8443,
+    }];
+    assert_eq!(
+        ports(&s),
+        [(8080, BIND_TCP), (8443, BIND_TCP | CONNECT_TCP)]
+    );
+}
+
+#[test]
+fn a_pool_launcher_adds_only_its_wait_and_fd_checks() {
+    let prefix = pool_launcher_prefix().unwrap();
+    let launcher = stack(&prefix, &service_program()).unwrap();
+    for call in start_calls().into_iter().chain(pool_calls()) {
+        assert_eq!(run(&launcher, call, AUDIT_ARCH, 7), RET_ALLOW, "{call}");
+    }
+    // Not a slot's: no reaping, no opening, no unlinking.
+    for call in [
+        libc::SYS_waitid,
+        libc::SYS_openat,
+        libc::SYS_unlinkat,
+        libc::SYS_getdents64,
+        libc::SYS_kill,
+        libc::SYS_setuid,
+    ] {
+        assert_eq!(run(&launcher, call, AUDIT_ARCH, 0), DENY, "{call}");
+    }
+}
+
+#[test]
+fn a_slot_launcher_adds_reaping_and_its_reset() {
+    let prefix = slot_launcher_prefix().unwrap();
+    let launcher = stack(&prefix, &service_program()).unwrap();
+    for call in start_calls().into_iter().chain(slot_calls()) {
+        assert_eq!(run(&launcher, call, AUDIT_ARCH, 7), RET_ALLOW, "{call}");
+    }
+    for call in [
+        libc::SYS_kill,
+        libc::SYS_ptrace,
+        libc::SYS_setuid,
+        libc::SYS_unshare,
+        libc::SYS_setns,
+        libc::SYS_mount,
+        libc::SYS_socket,
+    ] {
+        assert_eq!(run(&launcher, call, AUDIT_ARCH, 0), DENY, "{call}");
+    }
+    // Another architecture is refused by the prefix itself, whatever the
+    // pool's program would say.
+    let allow_all = [Insn {
+        code: 0x06,
+        jt: 0,
+        jf: 0,
+        k: RET_ALLOW,
+    }];
+    for prefix in [prefix, pool_launcher_prefix().unwrap()] {
+        let launcher = stack(&prefix, &allow_all).unwrap();
+        assert_eq!(run(&launcher, libc::SYS_waitid, 0x4000_0003, 0), DENY);
+    }
 }

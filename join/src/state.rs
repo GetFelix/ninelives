@@ -121,6 +121,30 @@ pub trait Data {
     /// other error.
     fn list(&self, path: &str) -> io::Result<Vec<String>>;
 
+    /// Points the link at `path` to `target`, a bare name in the same
+    /// directory: a new link is made at a temporary name and renamed over
+    /// the old one, and the directory `fsync`ed, so a crash leaves the old
+    /// target or the new one (trust-updater.md, "Atomic").
+    ///
+    /// # Errors
+    ///
+    /// `target` is not a bare name, or any step's error. A fake that never
+    /// links says so.
+    fn point(&self, path: &str, target: &str) -> io::Result<()> {
+        let _ = (path, target);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// The target of the link at `path`, or `None` when nothing is there.
+    ///
+    /// # Errors
+    ///
+    /// Something other than a link is there, or any other error.
+    fn pointed(&self, path: &str) -> io::Result<Option<String>> {
+        let _ = path;
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
     /// `syncfs` on `$DATA`.
     ///
     /// # Errors

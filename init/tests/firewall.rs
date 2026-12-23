@@ -1,8 +1,9 @@
 //! `init firewall load` against a real kernel: as root through `sudo`, in a
 //! network namespace of its own, so the host's ruleset is never touched.
-//! Checks that the kernel takes the batch, that it holds what
-//! `init firewall print` shows (where `nft` is installed), and that the
-//! loaded ruleset lets through only what the config lists.
+//! Each run compiles the batches with `init filters`, as the image build
+//! does, then loads one. Checks that the kernel takes the batch, that it
+//! holds what `init firewall print` shows (where `nft` is installed), and
+//! that the loaded ruleset lets through only what the config lists.
 //!
 //! Like `pid1.rs`, the tests skip without `sudo -n` unless
 //! `NL_INIT_ROOT_TESTS` is set, as CI sets it.
@@ -95,8 +96,10 @@ fn the_kernel_holds_what_print_shows() {
         assert!(printed.status.success(), "{}", show(&printed));
         // Loaded twice: the second load must replace the table, not add to it.
         let script = format!(
-            r#""$1" firewall load "$2" {scope} >/dev/null
-"$1" firewall load "$2" {scope}
+            r#"d=$(mktemp -d); "$1" filters "$2" "$d" >/dev/null
+"$1" firewall load "$d" {scope} >/dev/null
+"$1" firewall load "$d" {scope}
+rm -r "$d"
 if PATH="$PATH:/usr/sbin:/sbin" command -v nft >/dev/null; then
   echo ---; PATH="$PATH:/usr/sbin:/sbin" nft list ruleset
 fi"#
@@ -128,7 +131,10 @@ init, config = sys.argv[1], sys.argv[2]
 s = socket.socket()
 flags = struct.unpack("16sH", fcntl.ioctl(s, 0x8913, struct.pack("16sH", b"lo", 0)))[1]
 fcntl.ioctl(s, 0x8914, struct.pack("16sH", b"lo", flags | 1))
-subprocess.run([init, "firewall", "load", config, "core"], check=True, stdout=subprocess.DEVNULL)
+import tempfile
+d = tempfile.mkdtemp()
+subprocess.run([init, "filters", config, d], check=True, stdout=subprocess.DEVNULL)
+subprocess.run([init, "firewall", "load", d, "core"], check=True, stdout=subprocess.DEVNULL)
 listener = socket.socket()
 listener.bind(("127.0.0.1", 8443))
 listener.listen()
@@ -169,5 +175,73 @@ fn the_loaded_ruleset_lets_through_only_what_is_listed() {
          1105 udp/7001 refused\n\
          0 tcp/8443 refused\n"
     );
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The expressions of each rule in `nft --debug=netlink` output, by chain:
+/// a block starts with `inet ninelives <chain>` (then any handles) and
+/// holds the `[ ... ]` lines under it. The table and chain lines `nft -c`
+/// prints first hold no expressions and are left out, and so is the
+/// ruleset's text, which `list` prints after the debug lines.
+fn expressions(debug: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for line in debug.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("inet ninelives ") {
+            let chain = rest.split_whitespace().next().unwrap_or_default();
+            out.push((chain.to_string(), Vec::new()));
+        } else if line.starts_with('[') {
+            let expr = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            out.last_mut().unwrap().1.push(expr);
+        }
+    }
+    out.retain(|(_, exprs)| !exprs.is_empty());
+    out
+}
+
+/// The batch the init builds and the batch nft builds from the same rules
+/// as `init firewall print` writes them, expression by expression (#271).
+/// The test above compares what nft reads back with the printed text,
+/// which nft could print the same for two different programs; this one
+/// compares the programs. nft builds its own with `-c`, which checks the
+/// batch against the kernel and commits nothing; the init's is loaded, then
+/// listed with the same debug output, so both go through one printer.
+#[test]
+fn nft_builds_the_same_expressions_from_the_printed_rules() {
+    if !root_available() {
+        return;
+    }
+    let path = write_config("expressions");
+    for scope in ["first-boot", "core", "storage", "worker"] {
+        let script = format!(
+            r#"export PATH="$PATH:/usr/sbin:/sbin"
+if ! command -v nft >/dev/null; then echo "no nft" >&2; exit 3; fi
+printed=$(mktemp)
+d=$(mktemp -d)
+"$1" firewall print "$2" {scope} > "$printed"
+"$1" filters "$2" "$d" >/dev/null
+"$1" firewall load "$d" {scope} >/dev/null
+rm -r "$d"
+nft --debug=netlink list table inet ninelives
+echo ---
+nft delete table inet ninelives
+nft -c --debug=netlink -f "$printed"
+rm -f "$printed""#
+        );
+        let out = in_netns(&script, &path);
+        assert!(out.status.success(), "{scope}: {}", show(&out));
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (ours, nfts) = text.split_once("---\n").unwrap();
+        let (ours, nfts) = (expressions(ours), expressions(nfts));
+        assert!(
+            ours.len() >= 4,
+            "{scope}: {} rules read back:\n{text}",
+            ours.len()
+        );
+        for (i, (a, b)) in ours.iter().zip(&nfts).enumerate() {
+            assert_eq!(a, b, "{scope}: rule {i}, the init's then nft's");
+        }
+        assert_eq!(ours.len(), nfts.len(), "{scope}: rules");
+    }
     let _ = std::fs::remove_file(&path);
 }

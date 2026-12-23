@@ -1,0 +1,28 @@
+//! `ninelives:storage-local`'s volume store (decision 0021): a VM's disks
+//! are sparse raw files under the plugin's state directory on the data
+//! partition, made with no capability and handed to QEMU as open files.
+//!
+//! The store is the target of the plugin's driver steps (0013): each step
+//! carries the volume's fence epoch and an idempotency key, and the store
+//! checks the epoch, acts and records the step with nothing in between,
+//! because one process holds the state directory's lock and runs steps one
+//! at a time.
+//!
+//! Layout under the state directory:
+//!
+//! - `volumes/<id>.raw`: the volume, a sparse file whose length is the
+//!   guest's disk size.
+//! - `state/<id>`: the volume's record (epoch, length, deleted, recent keys),
+//!   replaced whole by rename, so a crash leaves the old record or the new.
+
+#![deny(unsafe_code)]
+
+mod id;
+mod state;
+#[cfg(target_os = "linux")]
+mod store;
+
+pub use id::{IdError, Key, VolumeId};
+pub use state::{MAX_KEYS, Record, RecordError};
+#[cfg(target_os = "linux")]
+pub use store::{ALIGN, Action, Facts, Observed, Outcome, Step, StepError, Store};

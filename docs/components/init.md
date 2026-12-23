@@ -1917,9 +1917,11 @@ What `init check` holds a pool to (`init/src/config/pool.rs`):
   `rlimits.core` is 0; `oom_score_adj` is -999 to 1000. No Landlock rule
   of any kind is at, under or above `/sys/fs/cgroup`, no write rule
   touches `/proc`, and devices are files under `/dev`. There is no
-  `ambient` key.
+  `ambient` key. The image build compiles the pool's own profile with the
+  services' (`image_seccomp.py`) and refuses one that allows `unshare`,
+  `setns`, `mount` or another mount call.
 - **The ceiling.** `memory_max` is a size, never `max`; `cpu_weight` is 1
-  to 10000; `pids_max` is at least the number of slots.
+  to 10000; `pids_max` is at least twice the number of slots, since each slot's launcher is a task under `children/` too.
 - **Slot state.** `state_quota = "64M"` gives each slot a directory,
   `$DATA/children/<service>/<slot>/`, owned by the slot's uid, as an ext4
   project of its own with that quota, at least 1M. Without it a pool's

@@ -16,7 +16,7 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use super::{
     CHILD_ALONE, CHILD_CGROUP, CHILD_FD, CHILD_IDS, CHILD_LANDLOCK, CHILD_NOT_EMPTY, CHILD_NS,
     CHILD_REACH, CHILD_STATE, Child, MARK, POOL_CHILD, POOL_FIRST, POOL_IO, POOL_REFUSE,
-    POOL_RESET, POOL_SECOND, POOL_START, SLEEPER, SLOTS, fdinfo_pid, slot_dir,
+    POOL_RESET, POOL_SECOND, POOL_START, SLEEPER, SLOTS, fdinfo_pid, slot_dir, started,
 };
 use crate::cgroups;
 use crate::relay::{self, Exit, MAX_MESSAGE, Reason, Reply};
@@ -231,8 +231,10 @@ fn first_instance(socket: &OwnedFd, pool: &crate::config::pool::Pool, data: &str
         }
     };
 
-    // A checking child in every other slot.
+    // A checking child in every other slot. One may exit before the next
+    // is started; its `exited` is kept.
     let mut running = Vec::new();
+    let mut early_exits = Vec::new();
     for slot in 0..SLEEPER {
         let uid = pool.first_uid.saturating_add(u32::from(slot));
         let args = [
@@ -249,12 +251,10 @@ fn first_instance(socket: &OwnedFd, pool: &crate::config::pool::Pool, data: &str
         if !start(socket, id, slot, &args, &one) {
             return code | POOL_IO;
         }
-        match answer(socket) {
-            Some((Reply::Started { id: got, slot: s }, Some(pidfd))) if got == id && s == slot => {
-                running.push((slot, pidfd));
-            }
-            other => {
-                line(&format!("slot {slot}'s start got {:?}", other.map(|o| o.0)));
+        match started(id, slot, &mut early_exits, || answer(socket)) {
+            Ok(pidfd) => running.push((slot, pidfd)),
+            Err(other) => {
+                line(&format!("slot {slot}'s start got {other:?}"));
                 code |= POOL_START;
             }
         }
@@ -299,7 +299,6 @@ fn first_instance(socket: &OwnedFd, pool: &crate::config::pool::Pool, data: &str
             Reason::FdKind,
         ),
     ];
-    let mut early_exits = Vec::new();
     for (id, slot, args, fds, want) in refusals {
         if !start(socket, id, slot, args, &fds) {
             code |= POOL_IO;

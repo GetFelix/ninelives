@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 
 use super::*;
+use crate::relay::{Exit, Reason};
 
 fn args(a: &[&str]) -> Vec<OsString> {
     a.iter().map(OsString::from).collect()
@@ -79,4 +80,50 @@ fn every_failure_has_its_own_bit() {
         );
         assert!(bits.iter().all(|b| b.count_ones() == 1 && *b < 128));
     }
+}
+
+#[test]
+fn a_start_is_answered_past_an_earlier_childs_exit() {
+    let exited = |slot| Reply::Exited {
+        slot,
+        exit: Exit::Code(0),
+    };
+    let up = |slot| Reply::Started {
+        id: u64::from(slot),
+        slot,
+    };
+    // Slot 0's child exits before slot 1's launcher answers, and slot 1's
+    // before slot 2's.
+    let mut replies = vec![
+        (up(0), Some('a')),
+        (exited(0), None),
+        (up(1), Some('b')),
+        (exited(1), None),
+        (up(2), Some('c')),
+    ]
+    .into_iter();
+    let mut early = Vec::new();
+    for (slot, pidfd) in [(0, 'a'), (1, 'b'), (2, 'c')] {
+        assert_eq!(
+            started(u64::from(slot), slot, &mut early, || replies.next()),
+            Ok(pidfd)
+        );
+    }
+    assert_eq!(early, [exited(0), exited(1)]);
+    // Nothing more, a refusal, another start's answer and a `started`
+    // without its pidfd are not the answer.
+    assert_eq!(
+        started::<char>(3, 0, &mut early, || replies.next()),
+        Err(None)
+    );
+    let refused = Reply::Refused {
+        id: 1,
+        reason: Reason::Setup,
+        errno: 5,
+    };
+    for (reply, pidfd) in [(refused, None), (up(2), Some('d')), (up(1), None)] {
+        let mut one = Some((reply.clone(), pidfd));
+        assert_eq!(started(1, 1, &mut early, || one.take()), Err(Some(reply)));
+    }
+    assert_eq!(early.len(), 2);
 }

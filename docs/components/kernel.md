@@ -712,6 +712,7 @@ booting through UEFI.
 | Entropy | `HW_RANDOM_VIRTIO`, which also seeds the boot | same; aarch64 KASLR also needs the firmware's RNG |
 | Clock | `RTC_DRV_CMOS`; `PTP_1588_CLOCK_KVM`, so chrony can use the hypervisor's clock (S15) | `RTC_DRV_PL031`; `PTP_1588_CLOCK_KVM` |
 | Power button, watchdog | as in the table above | as above; `i6300esb` is a PCI device and works on `virt` too |
+| TPM, for the attested join | `TCG_TPM`, `TCG_TIS` (qemu's `tpm-tis`), `TCG_CRB`; `HW_RANDOM_TPM` feeds the pool; `TCG_TPM2_HMAC=n` | `TCG_TPM`, `TCG_TIS` (qemu's `tpm-tis-device`), `TCG_CRB`; same |
 
 **The root, from M0.** The image design boots an erofs root on dm-verity,
 set up by the kernel itself with no initrd
@@ -1006,7 +1007,7 @@ line and the config are the check.
 | A queue discipline (`fq`, `fq_codel`) if N1 shows it matters | `NET_SCHED` with that one qdisc and no classifiers or actions, by decision record | Network design | M2 |
 | `panic_on_warn` | Off, as above; revisit with WARN counts from the M2 clusters | NineLives maintainers | M2 review of 0001 |
 | IPE (run only from the dm-verity root) and `CONFIG_KEYS` for S16's sealed key | Evaluate both with verified boot and encryption at rest; turning keys on also means choosing the seccomp deny errno again | M4 designs ([#9](https://github.com/GetFelix/ninelives/issues/9), [#60](https://github.com/GetFelix/ninelives/issues/60)) | M4 |
-| TPM drivers for M4 unsealing | `TCG_TPM` with `TCG_CRB` and `TCG_TIS` on x86_64; on aarch64 `TCG_TPM` with `TCG_TIS` (qemu's `tpm-tis-device`) and `TCG_CRB`, plus `TCG_FTPM_TEE` for a target whose TPM is firmware in TrustZone. Added with S16's design | M4 designs ([#9](https://github.com/GetFelix/ninelives/issues/9)) | M4 |
+| TPM drivers for M4 unsealing | `TCG_TPM`, `TCG_TIS` and `TCG_CRB` are built in on both architectures for the attested join ([#268](https://github.com/GetFelix/ninelives/issues/268), table above). Still open: `TCG_FTPM_TEE` for an aarch64 target whose TPM is firmware in TrustZone, and `TCG_TPM2_HMAC` once the kernel seals or unseals. Added with S16's design | M4 designs ([#9](https://github.com/GetFelix/ninelives/issues/9)) | M4 |
 | When to move to the next long-term line | By the rule above: listed as longterm, three months of point releases, and before twelve months from 6.18's end of life | NineLives maintainers | Late 2027 at the latest |
 
 How `io.weight` takes effect and who reads the kernel log are settled in

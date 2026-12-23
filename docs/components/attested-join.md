@@ -10,7 +10,8 @@ quote and certify checks are `join/src/tpm.rs`; the join's TPM commands
 (EK, AK, cluster key, PCR read, quote, certify, ActivateCredential) are
 `join/src/tpm/command.rs`; MakeCredential for an ECC EK is
 `issuer/src/credential.rs`. The version 2 exchange, the EK pin, the allowed
-images and swtpm in CI's boots are not built. It pulls part of M4's measured boot
+images and swtpm in CI's boots are not built. The kernel's TPM drivers are
+built in (`kernel/fragments/common.config`). It pulls part of M4's measured boot
 ([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
 forward for the core role, and adds the steps below to the
 [join](join.md#the-exchange-with-the-issuer) and the

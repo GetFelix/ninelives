@@ -68,6 +68,13 @@ const INTERMEDIATE: u8 = 11;
 const BREAK_GLASS: u8 = 12;
 const OPERATORS: u8 = 13;
 const REMOVE_OPERATOR: u8 = 14;
+// 15 is Log (security-log.md), served by the security log's slices.
+const ALLOW_IMAGE: u8 = 16;
+const REMOVE_IMAGE: u8 = 17;
+
+/// The longest allowed image's name: visible ASCII, as the build's output
+/// names it.
+pub const MAX_IMAGE_NAME: usize = 64;
 
 const OUTCOME_DONE: u8 = 1;
 const OUTCOME_REFUSED: u8 = 2;
@@ -146,7 +153,9 @@ fn no_host_bits(addr: &[u8], len: u8) -> bool {
 pub enum Command {
     /// Code 1: make a join token. Tag 3 the role, 1 byte as in Issued;
     /// tag 4 the node id; tag 5, optional, the lifetime in minutes, 1 byte,
-    /// `1..=60`; tag 6, optional, the source range as [`Source::encode`].
+    /// `1..=60`; tag 6, optional, the source range as [`Source::encode`];
+    /// tag 7, optional, the EK's pin (attested-join.md), only for a core
+    /// token, which the issuer checks.
     MakeToken {
         /// The role it joins as.
         role: Role,
@@ -156,6 +165,9 @@ pub enum Command {
         lifetime: Option<u8>,
         /// Where it may be redeemed from, if limited.
         source: Option<Source>,
+        /// The SHA-256 of the machine's EK `TPMT_PUBLIC`, for an attested
+        /// core join.
+        ek: Option<[u8; 32]>,
     },
     /// Code 2: revoke a token. Tag 3 the token id.
     RevokeToken {
@@ -243,6 +255,22 @@ pub enum Command {
         /// The name, as the list has it.
         name: String,
     },
+    /// Code 16: allow an image for attested joins. Tag 3 the UKI's
+    /// Authenticode SHA-256, tag 4 its expected PCR 11, tag 5 its name, 1
+    /// to [`MAX_IMAGE_NAME`] bytes of visible ASCII.
+    AllowImage {
+        /// The UKI's Authenticode SHA-256.
+        uki: [u8; 32],
+        /// PCR 11 after the stub measures it.
+        pcr11: [u8; 32],
+        /// What the build's output calls it.
+        name: String,
+    },
+    /// Code 17: stop allowing an image. Tag 3 the UKI's hash.
+    RemoveImage {
+        /// The UKI's Authenticode SHA-256.
+        uki: [u8; 32],
+    },
 }
 
 impl Command {
@@ -264,6 +292,8 @@ impl Command {
             Command::BreakGlass { .. } => BREAK_GLASS,
             Command::Operators { .. } => OPERATORS,
             Command::RemoveOperator { .. } => REMOVE_OPERATOR,
+            Command::AllowImage { .. } => ALLOW_IMAGE,
+            Command::RemoveImage { .. } => REMOVE_IMAGE,
         }
     }
 }
@@ -278,12 +308,14 @@ impl fmt::Debug for Command {
                 node,
                 lifetime,
                 source,
+                ek,
             } => f
                 .debug_struct("MakeToken")
                 .field("role", role)
                 .field("node", node)
                 .field("lifetime", lifetime)
                 .field("source", source)
+                .field("ek", ek)
                 .finish(),
             Command::RevokeToken { token } => {
                 f.debug_struct("RevokeToken").field("token", token).finish()
@@ -332,6 +364,15 @@ impl fmt::Debug for Command {
                 .debug_struct("RemoveOperator")
                 .field("name", name)
                 .finish(),
+            Command::AllowImage { uki, pcr11, name } => f
+                .debug_struct("AllowImage")
+                .field("uki", uki)
+                .field("pcr11", pcr11)
+                .field("name", name)
+                .finish(),
+            Command::RemoveImage { uki } => {
+                f.debug_struct("RemoveImage").field("uki", uki).finish()
+            }
         }
     }
 }
@@ -400,16 +441,25 @@ pub enum Table {
     Nodes,
     /// `3`: the issuing CAs' intermediates, cluster, internal then Raft.
     Intermediates,
+    /// `4`: the images allowed for attested joins, by the UKI's hash. Its
+    /// rows are of kind 7, since kind 4 is an alert's.
+    Images,
 }
 
 impl Table {
-    const ALL: [Table; 3] = [Table::Tokens, Table::Nodes, Table::Intermediates];
+    const ALL: [Table; 4] = [
+        Table::Tokens,
+        Table::Nodes,
+        Table::Intermediates,
+        Table::Images,
+    ];
 
     fn code(self) -> u8 {
         match self {
             Table::Tokens => 1,
             Table::Nodes => 2,
             Table::Intermediates => 3,
+            Table::Images => 4,
         }
     }
 
@@ -561,6 +611,16 @@ pub enum Row {
         /// Its P-256 SubjectPublicKeyInfo.
         spki: [u8; SPKI_LEN],
     },
+    /// An allowed image, for List's images table: the UKI's hash, its
+    /// PCR 11 and its name.
+    Image {
+        /// The UKI's Authenticode SHA-256, the table's key.
+        uki: [u8; 32],
+        /// Its expected PCR 11.
+        pcr11: [u8; 32],
+        /// Its name.
+        name: String,
+    },
 }
 
 /// A page's row kinds, which are their record tags in tag 4: the three List
@@ -569,6 +629,7 @@ pub enum Row {
 const ROW_ALERT: u16 = 4;
 const ROW_KEY: u16 = 5;
 const ROW_NEXT_KEY: u16 = 6;
+const ROW_IMAGE: u16 = 7;
 
 impl Row {
     fn kind(&self) -> u16 {
@@ -579,6 +640,7 @@ impl Row {
             Row::Alert { .. } => ROW_ALERT,
             Row::Key { .. } => ROW_KEY,
             Row::NextKey { .. } => ROW_NEXT_KEY,
+            Row::Image { .. } => ROW_IMAGE,
         }
     }
 
@@ -592,6 +654,7 @@ impl Row {
             Row::Alert { entry, .. } => entry.to_vec(),
             Row::Key { key, .. } => key.to_vec(),
             Row::NextKey { ca, .. } => vec![ca.code()],
+            Row::Image { uki, .. } => uki.to_vec(),
         }
     }
 
@@ -668,6 +731,14 @@ impl Row {
                 records::push(&mut out, 1, &[ca.code()])?;
                 records::push(&mut out, 2, spki)?;
             }
+            Row::Image { uki, pcr11, name } => {
+                if !valid_image_name(name.as_bytes()) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(&mut out, 1, uki)?;
+                records::push(&mut out, 2, pcr11)?;
+                records::push(&mut out, 3, name.as_bytes())?;
+            }
         }
         Ok(out)
     }
@@ -695,7 +766,12 @@ impl Row {
         let time = |bytes: &[u8]| -> Result<u64, MessageError> {
             Ok(u64::from_be_bytes(bytes.try_into().map_err(bad)?))
         };
-        let table = u8::try_from(kind).ok().and_then(Table::from_code);
+        // Kinds 1 to 3 are their tables' codes; the images table's rows
+        // are kind 7, and kind 4 is an alert's.
+        let table = u8::try_from(kind)
+            .ok()
+            .and_then(Table::from_code)
+            .filter(|t| *t != Table::Images);
         Ok(match (table, fields.as_slice()) {
             (None, [entry, code, subject, at]) if kind == ROW_ALERT => {
                 let [code] = (*code).try_into().map_err(bad)?;
@@ -722,6 +798,16 @@ impl Row {
                         [1] => true,
                         _ => return Err(MessageError::BadRow),
                     },
+                }
+            }
+            (None, [uki, pcr11, name]) if kind == ROW_IMAGE => {
+                if !valid_image_name(name) {
+                    return Err(MessageError::BadRow);
+                }
+                Row::Image {
+                    uki: (*uki).try_into().map_err(bad)?,
+                    pcr11: (*pcr11).try_into().map_err(bad)?,
+                    name: String::from_utf8(name.to_vec()).map_err(|_| MessageError::BadRow)?,
                 }
             }
             (None, [ca, spki]) if kind == ROW_NEXT_KEY => {
@@ -848,12 +934,13 @@ impl Answer {
 /// does not read.
 fn argument_tags(code: u8) -> Option<&'static [u16]> {
     Some(match code {
-        MAKE_TOKEN => &[3, 4, 5, 6],
+        MAKE_TOKEN => &[3, 4, 5, 6, 7],
         REVOKE_TOKEN | REVOKE_NODE | REFUSE_SERIAL | BREAK_GLASS | OPERATORS | REMOVE_OPERATOR => {
             &[3]
         }
         APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
-        ALERTS | ACTIVATE_KEY => &[3],
+        ALERTS | ACTIVATE_KEY | REMOVE_IMAGE => &[3],
+        ALLOW_IMAGE => &[3, 4, 5],
         INTERMEDIATE => &[3, 4, 5],
         EXPORT_KEYS => &[],
         _ => return None,
@@ -867,6 +954,7 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             node,
             lifetime,
             source,
+            ek,
         } => {
             if !valid_node_id(node) {
                 return Err(MessageError::BadNodeId);
@@ -885,6 +973,9 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
                     return Err(MessageError::BadSource);
                 }
                 records::push(body, 6, &source.encode())?;
+            }
+            if let Some(ek) = ek {
+                records::push(body, 7, ek)?;
             }
         }
         Command::RevokeToken { token } => {
@@ -971,6 +1062,19 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             records::push(body, 2, &[REMOVE_OPERATOR])?;
             records::push(body, 3, name.as_bytes())?;
         }
+        Command::AllowImage { uki, pcr11, name } => {
+            if !valid_image_name(name.as_bytes()) {
+                return Err(MessageError::Unencodable);
+            }
+            records::push(body, 2, &[ALLOW_IMAGE])?;
+            records::push(body, 3, uki)?;
+            records::push(body, 4, pcr11)?;
+            records::push(body, 5, name.as_bytes())?;
+        }
+        Command::RemoveImage { uki } => {
+            records::push(body, 2, &[REMOVE_IMAGE])?;
+            records::push(body, 3, uki)?;
+        }
     }
     Ok(())
 }
@@ -1022,8 +1126,8 @@ fn encode_page(body: &mut Vec<u8>, page: &Page) -> Result<(), MessageError> {
 fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
     let records = records::split(
         rows,
-        ROW_NEXT_KEY,
-        &[1, 2, 3, ROW_ALERT, ROW_KEY, ROW_NEXT_KEY],
+        ROW_IMAGE,
+        &[1, 2, 3, ROW_ALERT, ROW_KEY, ROW_NEXT_KEY, ROW_IMAGE],
     )
     .map_err(|_| MessageError::BadRow)?;
     if records.len() > MAX_LIST_ROWS {
@@ -1047,14 +1151,14 @@ fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
     Ok(Page { rows, next })
 }
 
-/// Reads an Admin message's fields, indexed by tag. Tags past 6 were
+/// Reads an Admin message's fields, indexed by tag. Tags past 7 were
 /// refused by the caller.
 pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, MessageError> {
     let field = |tag: u16| fields.get(usize::from(tag)).copied().flatten();
     let get = |tag: u16| field(tag).ok_or(MessageError::Missing(tag));
     let [code] = exact::<1>(2, get(2)?)?;
     let allowed = argument_tags(code).ok_or(MessageError::BadCommand(code))?;
-    if let Some(tag) = (3..=6).find(|t| field(*t).is_some() && !allowed.contains(t)) {
+    if let Some(tag) = (3..=7).find(|t| field(*t).is_some() && !allowed.contains(t)) {
         return Err(MessageError::UnexpectedTag {
             message: super::TYPE_ADMIN,
             tag,
@@ -1085,11 +1189,16 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
                 Some(content) => Some(Source::decode(content).ok_or(MessageError::BadSource)?),
                 None => None,
             };
+            let ek = match field(7) {
+                Some(content) => Some(exact::<32>(7, content)?),
+                None => None,
+            };
             Command::MakeToken {
                 role: role_from_wire(role)?,
                 node: node(4)?,
                 lifetime,
                 source,
+                ek,
             }
         }
         REVOKE_TOKEN => Command::RevokeToken {
@@ -1197,6 +1306,23 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
                 list: list.to_vec(),
             }
         }
+        ALLOW_IMAGE => {
+            let name = get(5)?;
+            if !valid_image_name(name) {
+                return Err(MessageError::WrongLength {
+                    tag: 5,
+                    length: name.len(),
+                });
+            }
+            Command::AllowImage {
+                uki: exact::<32>(3, get(3)?)?,
+                pcr11: exact::<32>(4, get(4)?)?,
+                name: String::from_utf8(name.to_vec()).map_err(|_| MessageError::BadRow)?,
+            }
+        }
+        REMOVE_IMAGE => Command::RemoveImage {
+            uki: exact::<32>(3, get(3)?)?,
+        },
         _ => {
             // REMOVE_OPERATOR: argument_tags knows no other code.
             let name = get(3)?;
@@ -1261,6 +1387,12 @@ pub(super) fn decode_answer(fields: &[Option<&[u8]>]) -> Result<Answer, MessageE
 /// bytes of visible ASCII. Which names a list may hold is the issuer's.
 fn valid_operator_name(name: &[u8]) -> bool {
     (1..=MAX_OPERATOR_NAME).contains(&name.len()) && name.iter().all(u8::is_ascii_graphic)
+}
+
+/// An allowed image's name: 1 to [`MAX_IMAGE_NAME`] bytes of visible ASCII.
+#[must_use]
+pub fn valid_image_name(name: &[u8]) -> bool {
+    (1..=MAX_IMAGE_NAME).contains(&name.len()) && name.iter().all(u8::is_ascii_graphic)
 }
 
 #[cfg(test)]

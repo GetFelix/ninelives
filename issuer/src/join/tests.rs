@@ -110,6 +110,7 @@ impl Lab {
                 source,
                 operator: "ana".into(),
                 time,
+                ek: None,
             }))
             .unwrap();
     }

@@ -12,12 +12,14 @@ fn commands() -> Vec<Command> {
             node: "worker-3".to_owned(),
             lifetime: None,
             source: None,
+            ek: None,
         },
         Command::MakeToken {
             role: Role::Core,
             node: "core-1".to_owned(),
             lifetime: Some(MAX_LIFETIME_MINUTES),
             source: Some(Source::V4([10, 1, 0, 0], 16)),
+            ek: None,
         },
         Command::MakeToken {
             role: Role::Storage,
@@ -27,6 +29,24 @@ fn commands() -> Vec<Command> {
                 [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 32,
             )),
+            ek: None,
+        },
+        Command::MakeToken {
+            role: Role::Core,
+            node: "core-2".to_owned(),
+            lifetime: None,
+            source: None,
+            ek: Some([0xe4; 32]),
+        },
+        Command::AllowImage {
+            uki: [0x71; 32],
+            pcr11: [0x72; 32],
+            name: "ninelives-0.3.0-x86_64".to_owned(),
+        },
+        Command::RemoveImage { uki: [0x71; 32] },
+        Command::List {
+            table: Table::Images,
+            after: Some(vec![0x71; 32]),
         },
         Command::RevokeToken { token: [0x11; 16] },
         Command::Approve {
@@ -91,6 +111,25 @@ fn commands() -> Vec<Command> {
 
 fn answers() -> Vec<Answer> {
     vec![
+        Answer {
+            outcome: Outcome::Done,
+            config: None,
+            page: Some(Page {
+                rows: vec![
+                    Row::Image {
+                        uki: [1; 32],
+                        pcr11: [2; 32],
+                        name: "a".repeat(MAX_IMAGE_NAME),
+                    },
+                    Row::Image {
+                        uki: [3; 32],
+                        pcr11: [4; 32],
+                        name: "ninelives-0.3.0".to_owned(),
+                    },
+                ],
+                next: Some(vec![3; 32]),
+            }),
+        },
         Answer::bare(Outcome::Done),
         Answer::bare(Outcome::Refused),
         Answer::bare(Outcome::NotFound),
@@ -247,6 +286,7 @@ fn make_token_matches_the_hand_written_layout() {
         node: "c1".to_owned(),
         lifetime: Some(60),
         source: Some(Source::V4([192, 168, 1, 0], 24)),
+        ek: None,
     })
     .encode()
     .unwrap();
@@ -423,6 +463,7 @@ fn a_lifetime_is_one_to_sixty_minutes() {
             node: "w".to_owned(),
             lifetime: Some(minutes),
             source: None,
+            ek: None,
         })
         .encode();
         assert!(matches!(encoded, Err(MessageError::BadLifetime(_))));
@@ -462,6 +503,7 @@ fn a_source_is_a_prefix_of_its_family() {
         node: "w".to_owned(),
         lifetime: None,
         source: Some(Source::V4([10, 0, 0, 1], 8)),
+        ek: None,
     })
     .encode();
     assert!(matches!(encoded, Err(MessageError::BadSource)));
@@ -679,7 +721,7 @@ fn a_row_reads_only_as_its_table_defines_it() {
     }
     assert_eq!(row(&good[..4]), MessageError::BadRow);
     // A table that is not one, in a List or a page.
-    let body = records(&[(1, &[14]), (2, &[7]), (3, &[4])]);
+    let body = records(&[(1, &[14]), (2, &[7]), (3, &[5])]);
     assert_eq!(err(&body), MessageError::BadRow);
     let mut rows = Vec::new();
     records::push(&mut rows, 4, &records(&good)).unwrap();
@@ -960,4 +1002,62 @@ fn a_next_key_row_holds_a_ca_and_a_p256_key() {
         Err(MessageError::BadKey)
     ));
     assert_eq!(next_key_row(Ca::Raft).key(), vec![3]);
+}
+
+#[test]
+fn an_image_s_name_is_visible_ascii_and_its_pin_and_hashes_are_32_bytes() {
+    for name in ["", "with space", "caf\u{e9}"] {
+        let m = Message::Admin(Command::AllowImage {
+            uki: [1; 32],
+            pcr11: [2; 32],
+            name: name.to_owned(),
+        });
+        assert!(m.encode().is_err(), "{name:?}");
+    }
+    let long = Message::Admin(Command::AllowImage {
+        uki: [1; 32],
+        pcr11: [2; 32],
+        name: "a".repeat(MAX_IMAGE_NAME + 1),
+    });
+    assert!(long.encode().is_err());
+    // Short hashes and pins, and a Make token's EK pin on another command.
+    let body = records(&[
+        (1, &[14]),
+        (2, &[16]),
+        (3, &[1; 31]),
+        (4, &[2; 32]),
+        (5, b"x"),
+    ]);
+    assert!(matches!(
+        err(&body),
+        MessageError::WrongLength { tag: 3, .. }
+    ));
+    let body = records(&[
+        (1, &[14]),
+        (2, &[1]),
+        (3, &[1]),
+        (4, b"core-1"),
+        (7, &[9; 31]),
+    ]);
+    assert!(matches!(
+        err(&body),
+        MessageError::WrongLength { tag: 7, .. }
+    ));
+    let body = records(&[(1, &[14]), (2, &[4]), (3, b"node-1"), (7, &[9; 32])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag { tag: 7, .. }
+    ));
+    // An image row is kind 7; a page holding one as kind 4 is not an alert.
+    let mut rows = Vec::new();
+    records::push(
+        &mut rows,
+        4,
+        &records(&[(1, &[1; 32]), (2, &[2; 32]), (3, b"x")]),
+    )
+    .unwrap();
+    assert_eq!(
+        err(&records(&[(1, &[15]), (2, &[1]), (4, &rows)])),
+        MessageError::BadRow
+    );
 }

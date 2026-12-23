@@ -91,7 +91,59 @@ fn every_entry() -> Vec<Entry> {
             subject: testutil::alert_subject().to_vec(),
             time: NOW,
         },
+        Entry::TokenMade(TokenMade {
+            ek: Some([0xe4; 32]),
+            ..match testutil::token_made(3, Role::Core, "c3") {
+                Entry::TokenMade(t) => t,
+                _ => panic!(),
+            }
+        }),
+        Entry::ImageAllowed {
+            uki: [0x71; 32],
+            pcr11: [0x72; 32],
+            name: "ninelives-0.3.0-x86_64".into(),
+            operator: "ana".into(),
+            time: NOW,
+        },
+        Entry::ImageRemoved {
+            uki: [0x71; 32],
+            operator: "ana".into(),
+            time: NOW,
+        },
     ]
+}
+
+#[test]
+fn only_a_core_token_holds_an_ek_pin_and_an_image_s_name_is_visible_ascii() {
+    let Entry::TokenMade(mut t) = testutil::token_made(4, Role::Storage, "s4") else {
+        panic!()
+    };
+    t.ek = Some([1; 32]);
+    let mut body = Entry::TokenMade(TokenMade {
+        ek: None,
+        ..t.clone()
+    })
+    .encode()
+    .unwrap();
+    ninelives_join::records::push(&mut body, 10, &[1; 32]).unwrap();
+    assert_eq!(Entry::decode(&body), Err(EntryError::Field(10)));
+    let image = |name: &[u8]| {
+        let mut b = Vec::new();
+        for (tag, c) in [
+            (1u16, &[17u8][..]),
+            (2, &[1; 32]),
+            (3, &[2; 32]),
+            (4, name),
+            (5, b"ana"),
+            (6, &NOW.to_be_bytes()),
+        ] {
+            ninelives_join::records::push(&mut b, tag, c).unwrap();
+        }
+        Entry::decode(&b)
+    };
+    assert!(image(b"ninelives-0.3.0").is_ok());
+    assert_eq!(image(b"with space"), Err(EntryError::Field(4)));
+    assert_eq!(image(&[b'a'; 65]), Err(EntryError::Field(4)));
 }
 
 #[test]
@@ -182,7 +234,7 @@ fn fields_are_held_to_their_types_rules() {
 
 #[test]
 fn types_this_version_does_not_read_are_refused() {
-    for ty in [0u8, 17, 255] {
+    for ty in [0u8, 19, 255] {
         assert_eq!(
             Entry::decode(&body(&[(1, &[ty])])),
             Err(EntryError::Type),

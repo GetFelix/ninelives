@@ -156,6 +156,7 @@ impl Lab {
                 source: None,
                 operator: "ana".into(),
                 time: NOW,
+                ek: None,
             }))
             .unwrap();
     }

@@ -498,6 +498,7 @@ fn make(
         node: node.into(),
         lifetime,
         source,
+        ek: None,
     }
 }
 
@@ -1028,4 +1029,116 @@ fn break_glass_that_has_closed_or_is_not_this_cluster_s_is_refused() {
     }
     assert_eq!(lab.entries(), before);
     assert!(!lab.registry.state().break_glass_open(NOW + DAY));
+}
+
+#[test]
+fn a_core_token_takes_an_ek_pin_and_no_other_does() {
+    let mut lab = Lab::new();
+    let pinned = Command::MakeToken {
+        role: Role::Core,
+        node: "core-3".into(),
+        lifetime: None,
+        source: None,
+        ek: Some([0xe4; 32]),
+    };
+    let config = made(lab.run("ana", &pinned, NOW).0);
+    let token = lab.registry.state().token(config.token_id()).unwrap();
+    assert_eq!(token.ek, Some([0xe4; 32]));
+    let storage = Command::MakeToken {
+        role: Role::Storage,
+        node: "store-3".into(),
+        lifetime: None,
+        source: None,
+        ek: Some([0xe4; 32]),
+    };
+    assert_eq!(lab.send("ana", &storage, NOW).0, answered(Outcome::Refused));
+    assert!(
+        lab.registry
+            .state()
+            .tokens_after(None)
+            .all(|(_, t)| t.node != "store-3")
+    );
+}
+
+fn allow(uki: u8, pcr11: u8, name: &str) -> Command {
+    Command::AllowImage {
+        uki: [uki; 32],
+        pcr11: [pcr11; 32],
+        name: name.into(),
+    }
+}
+
+#[test]
+fn images_are_allowed_once_listed_and_removed() {
+    let mut lab = Lab::new();
+    assert_eq!(
+        lab.send("ana", &allow(1, 11, "ninelives-0.3.0"), NOW).0,
+        answered(Outcome::Done)
+    );
+    // The same again writes nothing; another PCR 11 for it is refused.
+    let before = lab.registry.state().clone();
+    assert_eq!(
+        lab.send("ana", &allow(1, 11, "ninelives-0.3.0"), NOW).0,
+        answered(Outcome::Done)
+    );
+    assert_eq!(*lab.registry.state(), before);
+    assert_eq!(
+        lab.send("ana", &allow(1, 12, "ninelives-0.3.0"), NOW).0,
+        answered(Outcome::Refused)
+    );
+    // A new name for the same image and PCR 11 is kept.
+    lab.send("ana", &allow(1, 11, "ninelives-0.3.0-x86_64"), NOW);
+    lab.send("ana", &allow(2, 22, "ninelives-0.3.1"), NOW);
+    let rows = page(lab.run("ana", &list(Table::Images, None), NOW).0).rows;
+    assert_eq!(
+        rows,
+        [
+            Row::Image {
+                uki: [1; 32],
+                pcr11: [11; 32],
+                name: "ninelives-0.3.0-x86_64".into(),
+            },
+            Row::Image {
+                uki: [2; 32],
+                pcr11: [22; 32],
+                name: "ninelives-0.3.1".into(),
+            },
+        ]
+    );
+    let after = page(lab.run("ana", &list(Table::Images, Some(&[1; 32])), NOW).0).rows;
+    assert_eq!(after.len(), 1);
+    // Removed, removed again, and one never allowed.
+    let remove = |uki| Command::RemoveImage { uki: [uki; 32] };
+    assert_eq!(lab.send("ana", &remove(1), NOW).0, answered(Outcome::Done));
+    assert_eq!(lab.send("ana", &remove(1), NOW).0, answered(Outcome::Done));
+    assert_eq!(
+        lab.send("ana", &remove(9), NOW).0,
+        answered(Outcome::NotFound)
+    );
+    assert!(lab.registry.state().image(&[1; 32]).is_none());
+    // A short cursor is not an image's key.
+    assert_eq!(
+        lab.send("ana", &list(Table::Images, Some(&[1; 31])), NOW).0,
+        answered(Outcome::Refused)
+    );
+}
+
+#[test]
+fn at_most_sixty_four_images_are_allowed() {
+    let mut lab = Lab::new();
+    for n in 0..64u8 {
+        assert_eq!(
+            lab.send("ana", &allow(n, n, "image"), NOW).0,
+            answered(Outcome::Done)
+        );
+    }
+    assert_eq!(
+        lab.send("ana", &allow(64, 64, "image"), NOW).0,
+        answered(Outcome::Refused)
+    );
+    lab.send("ana", &Command::RemoveImage { uki: [0; 32] }, NOW);
+    assert_eq!(
+        lab.send("ana", &allow(64, 64, "image"), NOW).0,
+        answered(Outcome::Done)
+    );
 }

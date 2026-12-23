@@ -489,13 +489,13 @@ is left to M2, when the first cluster gets old enough to need it (see
 
 | Command | Code | Arguments | Result |
 |---|---|---|---|
-| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional | The join config blob, ready for the config partition |
+| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)) | The join config blob, ready for the config partition |
 | Revoke token | 2 | Token id | done, also if it was revoked already; not found; refused once the token is used or blocked |
 | Approve | 3 | Token id; the fingerprint the operator read on the console, 32 bytes | done; not found; refused if no Held matches, if the token is Blocked, or if the fingerprint differs |
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
 | Refuse serial | 5 | Serial | done, also if it was refused already; not found if the issuer never signed it |
 | Store Raft token | 6 | Node id; the ciphertext | done; not found; refused unless the node is an active core node |
-| List | 7 | What: tokens, nodes or intermediates; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
+| List | 7 | What: tokens, nodes, intermediates or allowed images; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
 | Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
 | Export keys | 9 | None | Both assertion public keys, with their ids, and which is active |
 | Activate key | 10 | Key id | done, also if it is active already; refused if the key is not in `config` |
@@ -503,6 +503,8 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Break glass | 12 | The root-signed authorization | done; refused if it does not verify or has expired |
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
 | Remove operator | 14 | An operator's name | done; not found if the name is not on the list or was removed already; refused for the sending operator's own name |
+| Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name | done, also if allowed already with the same PCR 11; refused for another PCR 11 or past 64 images ([attested join](attested-join.md#allowed-images)) |
+| Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
 
 Decided, for the Admin wire:
 

@@ -59,6 +59,7 @@ pub(crate) fn token_made(token: u32, role: Role, node: &str) -> Entry {
         source: None,
         operator: "ana".into(),
         time: NOW,
+        ek: None,
     })
 }
 

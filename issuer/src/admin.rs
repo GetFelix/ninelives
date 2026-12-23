@@ -272,7 +272,45 @@ fn run<D: Disk>(
             node,
             lifetime,
             source,
-        } => return make_token(registry, cx, *role, node, *lifetime, *source),
+            ek,
+        } => {
+            // Only a core machine attests (attested-join.md).
+            if ek.is_some() && *role != Role::Core {
+                return bare(Outcome::Refused);
+            }
+            return make_token(registry, cx, *role, node, *lifetime, *source, *ek);
+        }
+        Command::AllowImage { uki, pcr11, name } => match state.image(uki) {
+            Some(image) if image.pcr11 == *pcr11 && image.name == *name => {
+                return bare(Outcome::Done);
+            }
+            Some(image) if image.pcr11 != *pcr11 => return bare(Outcome::Refused),
+            None if state.image_count() >= crate::state::MAX_IMAGES => {
+                return bare(Outcome::Refused);
+            }
+            _ => Entry::ImageAllowed {
+                uki: *uki,
+                pcr11: *pcr11,
+                name: name.clone(),
+                operator: operator.to_owned(),
+                time: now,
+            },
+        },
+        Command::RemoveImage { uki } => {
+            if state.image(uki).is_none() {
+                // Removed already is done; never allowed is not found.
+                return bare(if state.image_ever(uki) {
+                    Outcome::Done
+                } else {
+                    Outcome::NotFound
+                });
+            }
+            Entry::ImageRemoved {
+                uki: *uki,
+                operator: operator.to_owned(),
+                time: now,
+            }
+        }
         Command::ExportKeys => {
             let assertions = cx.tools.assertions.lock().map_err(|_| Stop::Registry)?;
             let keys = std::iter::once((assertions.active(), true))
@@ -360,6 +398,7 @@ fn make_token<D: Disk>(
     node: &str,
     lifetime: Option<u8>,
     source: Option<wire_admin::Source>,
+    ek: Option<Hash>,
 ) -> Result<Option<Answer>, Stop> {
     let refused = Ok(Some(Answer::bare(Outcome::Refused)));
     let state = registry.state();
@@ -408,6 +447,7 @@ fn make_token<D: Disk>(
         }),
         operator: cx.operator.to_owned(),
         time: cx.now,
+        ek,
     });
     Ok(commit(registry, &entry)?.map(|outcome| match outcome {
         Outcome::Done => Answer {
@@ -520,6 +560,21 @@ fn list(state: &State, cas: &Cas, table: Table, after: Option<&[u8]>) -> Option<
                     incarnation: n.incarnation,
                     not_after: n.certs.values().map(|c| c.not_after).max().unwrap_or(0),
                     revoked: n.revoked,
+                })
+                .collect()
+        }
+        Table::Images => {
+            let after: Option<Hash> = match after {
+                Some(after) => Some(after.try_into().ok()?),
+                None => None,
+            };
+            state
+                .images_after(after.as_ref())
+                .take(take)
+                .map(|(uki, image)| Row::Image {
+                    uki: *uki,
+                    pcr11: image.pcr11,
+                    name: image.name.clone(),
                 })
                 .collect()
         }

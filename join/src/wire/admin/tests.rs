@@ -31,7 +31,7 @@ fn commands() -> Vec<Command> {
         Command::RevokeToken { token: [0x11; 16] },
         Command::Approve {
             token: [0x22; 16],
-            fingerprint: [0x33; 32],
+            fingerprint: [0x33; 16],
         },
         Command::RevokeNode {
             node: "node-7".to_owned(),

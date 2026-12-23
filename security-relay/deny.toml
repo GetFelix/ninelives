@@ -1,0 +1,34 @@
+# cargo deny for the relay, as for the issuer (decision 0005). It depends on the issuer and join
+# crates by path, and so on their dependencies, with the same licence exceptions. Only what ships is
+# checked. sha2 and zeroize are MIT OR Apache-2.0, as are their dependencies.
+# ring (the keys, and TLS through rustls, which is MIT OR Apache-2.0 OR ISC) is Apache-2.0 AND ISC, and its
+# untrusted and rustls-webpki (the answer's chain checks) are ISC; ISC is a
+# short permissive licence like MIT. rustls's subtle (constant-time compares) is
+# BSD-3-Clause, also short and permissive. Each is allowed for those crates
+# only, so a new ISC or BSD crate still needs a decision.
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.93
+exceptions = [
+    { name = "ring", allow = ["ISC"] },
+    { name = "untrusted", allow = ["ISC"] },
+    { name = "rustls-webpki", allow = ["ISC"] },
+    { name = "subtle", allow = ["BSD-3-Clause"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# The join crate, by path. Both are publish = false, so this is a path inside the repo, not a
+# registry dependency without a version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,11 @@
+QEMU 10.1.0
+  mirror  reconnect-delay=0      acked before kill 630, acked in the 2 s after 1389, acked but not on the peer 1393, client error: [], job: []
+  mirror  reconnect-delay=4000000 acked before kill 637, acked in the 2 s after 4, acked but not on the peer 0, client error: [], job: [('ready', 'ok')]
+          peer back: 1540 more acked, missing on peer 0
+  quorum  reconnect-delay=0      acked before kill 677, acked in the 2 s after 4, acked but not on the peer 0, client error: ['nbd_pwrite: write: command failed: Input/output error'], job: []
+  quorum  reconnect-delay=4000000 acked before kill 659, acked in the 2 s after 4, acked but not on the peer 0, client error: [], job: []
+          peer back: 1537 more acked, missing on peer 0
+  mirror  50 writes, each flushed by the client: the peer saw 0 flushes, 0 FUA writes
+  quorum  50 writes, each flushed by the client: the peer saw 50 flushes, 0 FUA writes
+  mirror  overlapping writes: copies differed after 0 of 112 quiet points
+  quorum  overlapping writes: copies differed after 767 of 948 quiet points

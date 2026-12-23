@@ -94,13 +94,29 @@ record calls current has every answered write.
 | The first, without `hold`, `fence`, `own gate`, `generation` or `compare` | | Each fails; the steps are in [model.txt](results/model.txt) |
 
 It leaves out unflushed writes and overlapping ones, which `torture.py`
-covers, and a third copy, which nothing here covers.
+covers. Nothing here covers a clean close followed by an open elsewhere, other
+than the live migration below, or a third copy.
 
 It changed the design twice. A disk must not be offered to its VM until the
 peer or the record has confirmed the open, or a holder that was replaced
 while it was opening serves an old copy. And the writes of a machine's own VM
 have to pass the same fence as its peer's, or a VM that was replaced writes
 into the copy its machine now keeps for the new one.
+
+## What the prototype gets wrong
+
+Its record takes an open from any machine whose copy is current, and does not
+ask which VM it is for. Tried by hand: the VM's machine was frozen, the VM was
+opened on the other, the first woke and its copy caught up. Then the first
+machine's service was restarted and asked to open the volume again, as after a
+crash. It got it. The old VM's write was answered over a newer one, and the
+new VM got I/O errors. The random test does not look for this, because it
+gives up the old VM when its service restarts. The design's V10 is the rule
+that is missing.
+
+It also shows the limit of the promise. With 200 blocks answered and not
+flushed, the VM's machine lost power. Opened on the other machine, none were
+missing; opened again on its own, 149 were.
 
 ## A guest
 

@@ -33,7 +33,9 @@ flowchart LR
 
 The promise, in the guest's terms: **whatever a flush covered survives losing
 either machine, or the power of both. Whatever was only answered survives
-losing either machine.** That is at least what one real disk promises. It
+losing either machine, if the VM then runs on the other.** That is at least
+what one real disk promises. A VM started again on the machine that lost power
+has what that machine's disk kept, which is everything a flush covered. It
 holds while both copies count; while only one does, the VM has what
 `storage-local` gives. A machine that loses power and a second that dies
 before the pause below is over count as losing both.
@@ -79,8 +81,10 @@ driver=nbd, server.type=unix, server.path=<socket>, export=<volume>, reconnect-d
 guest an I/O error. It is why the driver passes a path and not an open
 descriptor: a descriptor cannot be connected again. The service checks the
 caller's uid (`SO_PEERCRED`) against the pool slot
-([0017](../decisions/0017-jailed-child-pools.md)) the VM driver named, and a
-socket offers one volume.
+([0017](../decisions/0017-jailed-child-pools.md)) the VM driver named. A
+socket offers one volume to one start of its VM, and its path is not used
+again, so a QEMU that was replaced and still waits to reconnect never finds
+the disk of a later start.
 
 The disk is offered only after its open is confirmed (V8 below).
 
@@ -98,7 +102,8 @@ The record of a volume, written only by `volume-copies`:
 
 | Field | What it is |
 |---|---|
-| `epoch`, `holder` | The volume's fence epoch (0013) and the machine that opened it at that epoch |
+| `epoch`, `holder` | The volume's fence epoch (0013), one higher with every accepted open, and the machine that opened it at that epoch |
+| `start` | Which start of the VM it was opened for. `vm-placement`, `vm-ha` and a migration each write a new, higher one when they say which machine the VM is to run on |
 | `generation` | Goes up with every accepted request |
 | `current` | The copies that have every answered write |
 | `copies` | Every machine that keeps a file for the volume, current or not, and the copy's id: random, made when the file is, and kept beside it, so a machine whose disk was replaced does not pass for the copy it lost |
@@ -109,7 +114,7 @@ write, so who asks is known from the grant:
 
 | Request | When | Accepted if | Effect |
 |---|---|---|---|
-| `open(epoch)` | The VM is to run here | This machine's copy is current, and the epoch is above the record's | Holder and epoch change. If the last holder did not close cleanly, `current` becomes this copy alone |
+| `open(start)` | The VM is to run here, or this machine's service restarted under it | This machine's copy is current, and the start is the newest there is and names this machine. If it is the record's own start, this machine must be the holder | Holder, epoch and start change, and `clean` is cleared. If the last holder did not close cleanly, `current` becomes this copy alone |
 | `drop(copy, generation)` | A copy stopped answering | From the holder, at its epoch, at the record's generation | The copy leaves `current` |
 | `add(copy, generation)` | A copy has everything again | Same | The copy joins `current` |
 | `close(generation)` | The VM stopped or is moving | Same | `clean` is set |
@@ -119,10 +124,20 @@ race have one winner, and `fx why volume/7f3c` can say which copy counted when
 and who asked. A holder refused because the generation moved reads the record
 and asks again; one refused because the epoch moved is no longer the holder.
 
+The start is what keeps a replaced VM out. Its machine's copy becomes current
+again once it has caught up, and its QEMU may still be waiting for the socket.
+If a current copy were enough, a restart of that machine's service would take
+the volume from the VM that runs, and the old one would write from its old
+memory. The prototype has no starts, and there exactly that happened.
+
 `volume-copies` also places copies (below), and handles
 `use-copy(volume, machine)`, an operator's order to accept a copy that is
 behind. That one needs its own grant, `volume.force`, and its preview says how
-long ago the copy stopped counting.
+long ago the copy stopped counting. No fence reaches a holder that runs on
+with one copy and is cut off from the log: it asks nobody before it answers.
+So the order is refused while that machine has its lease, and otherwise the
+operator confirms that the machine is off. What it answered after the copy
+stopped counting is lost.
 
 ### Files
 
@@ -149,10 +164,11 @@ before a higher epoch is answered.
 1. A request to it fails, or is not answered within 3 s. A connection that
    closes, as on a planned stop, needs no wait.
 2. Writes and flushes stop being answered. Reads go on.
-3. The service tries the peer once more. If the same process answers, only the
-   connection was lost: it opens a new session, sends again what was in
-   flight, and goes on as before. (The prototype skips this step.) Otherwise
-   it sends `drop`, and from then on only the record's answer counts.
+3. If the request got no answer, the service tries the peer once more. If the
+   same process answers, only the connection was lost: it opens a new session,
+   sends again what was in flight, and goes on as before. (The prototype skips
+   this step.) Otherwise, or if the peer answered that a write or flush
+   failed, it sends `drop`, and from then on only the record's answer counts.
 4. The record drops the copy. Every held write is answered, and the VM goes
    on with one copy.
 
@@ -165,13 +181,23 @@ A volume may say `on-one-copy = "hold"` instead: writes wait until the second
 copy is back or a new one is made. That trades the VM's availability for never
 having an answered write on one machine only. The default is to go on.
 
+**A copy whose write or flush failed is not used again.** Linux reports a failed
+`fsync` once; the next one succeeds, with the data gone from the disk and
+still readable from the page cache. So the flush is not repeated, and a
+compare would find such a copy equal. The service on that machine remembers
+the failure, takes no more sessions for the copy, and once the other copy is
+current deletes it and makes it again under a new id.
+
 If neither the peer nor the log can be reached, the machine is probably the
 one cut off, and the other may be taking over. Writes wait, for as long as it takes.
 
 ### Losing the machine that runs the VM
 
-1. `vm-ha` sees the machine's lease expire and picks a machine from `hosts`.
-2. The service there sends `open` with the new epoch. If the old holder's
+1. `vm-ha` sees the machine's lease expire and picks a machine from `hosts`,
+   as a new start. It prefers the other machine even if the first is already
+   back, because the first may have lost writes that were answered and not
+   flushed, and opening its copy would drop the one that has them.
+2. The service there sends `open` with that start. If the old holder's
    `drop` got in first, this copy is no longer current and the open is
    refused: the old holder is alive, or was, with writes this copy lacks.
 3. Accepted, it raises the epoch on its own copy. That waits for a write in
@@ -238,8 +264,9 @@ the source's service flushes and sends `close`, the target's sends `open`,
 and the migration goes on. In the prototype the disk's part took 4 ms.
 
 To any other machine, the second copy is moved there first, then the VM. If
-the migration fails after the handover, the source opens the volume again,
-which is allowed because it was closed cleanly.
+the migration fails after the handover, the target closes, the VM gets a new
+start on the source, and the source opens the volume again. That is safe only
+while the VM has not run on the target.
 
 ### Backups (#336)
 
@@ -268,6 +295,10 @@ copy is lost. Backups read the holder's copy; nothing about them changes.
   hash.
 - **V8.** A disk is not offered to a VM until its open was confirmed by the
   peer accepting the epoch, or by the record leaving this copy alone.
+- **V10.** A volume is opened only for the newest start of its VM. A VM that was
+  replaced cannot get its disk back, whatever restarts on its machine.
+- **V11.** After a write or flush on a copy fails, no later flush of that copy is
+  answered, and the copy does not count again.
 - **V9.** The service holds no capability, opens files only under its own
   directory, and starts no process.
 
@@ -282,11 +313,12 @@ copy is lost. Backups read the holder's copy; nothing about them changes.
 | The network between the two, log reachable from both | The holder drops the other and goes on; nothing moves | |
 | The VM's machine is cut off from both | Its writes wait, and the VM starts on the other once the lease expires | The old one can complete no write |
 | The log | Nothing, while both copies answer. If a copy is lost too, writes wait for the log | Two failures |
-| The service on the VM's machine crashes | QEMU waits and reconnects; the service opens the volume again at a new epoch and compares copies | No I/O error reaches the guest |
+| The service on the VM's machine crashes | QEMU waits and reconnects; the service opens the volume again for the same start, at a new epoch, and compares copies. If the VM was started elsewhere since, the open is refused and the VM driver stops this QEMU | No I/O error reaches the guest |
 | The second machine is slow but answers | Every write is as slow as it is; a request over 3 s drops it. The service reports its latency | The alternative is a copy that is behind |
 | A connection flaps | Each loss pauses writes. After three in ten minutes the peer is left out for ten more | A VM that runs on one copy beats one that stutters |
 | A read fails on this machine's disk | Read from the peer if it is current, and reported | |
-| A write fails on this machine's disk | Not answered; the VM is paused and `vm-ha` moves it to the other copy | Going on would leave this copy behind as holder |
+| A write or flush fails on this machine's disk | Not answered and not tried again; the VM is paused and `vm-ha` moves it to the other copy | Going on would leave this copy behind as holder, and a second flush would say yes to lost data |
+| A write or flush fails on the second machine's disk | It is dropped, and its copy is made again from the start | As above |
 | The data partition fills | Cannot come from a guest: full lengths are promised within the quota (0021) | |
 | The two copies differ without anyone knowing (a disk returns wrong data) | Found by the periodic compare below, which cannot say which is right | Open question |
 
@@ -317,7 +349,9 @@ It answers T75, T78 and T90 for its volumes, and adds T92 to T95 to the
 
 | What | Where |
 |---|---|
-| V1, V2, V3, V5, V8: the model of the record protocol, and with each rule left out | CI, on every change to the protocol. A first version is in `experiments/`; the product's belongs beside felixd's TLA modules, with a third copy added |
+| V1, V2, V3, V5, V8, V10: the model of the record protocol, and with each rule left out | CI, on every change to the protocol. A first version is in `experiments/`; the product's belongs beside felixd's TLA modules, with a clean close, starts and a third copy added |
+| V10: cut off the VM's machine, start the VM on the other, let the first copy catch up, then restart the first machine's service with its old QEMU still waiting | The plugin conformance suite |
+| V11: a disk that fails one write-back, on each machine, through an injected `fsync` error | CI |
 | V1, V2, V4, V6, V7: random power loss, freezes, partitions and log outages under load, the promise checked after each and the files compared at the end | A short run in CI on every change, a long one nightly. Each rule has a switch that turns it off and must make the test fail |
 | V3 as S26's frozen-holder test | The plugin conformance suite |
 | V9 and the port | The image checks and the boot test, as for any service |
@@ -354,6 +388,7 @@ placing, rebuilding and draining; standby for live migration (#337).
   but not repair it.
 - **vhost-user-blk instead of NBD**, for speed. It gives the service the
   guest's memory, so it needs its own look at T86.
-- **How the epoch reaches the controller** if leases turn out to be per
-  machine and not per volume, which #264 measures. The controller's own count
-  of opens would serve; it is what the prototype used.
+- **What a start is made from**: the VM's lease epoch, if leases turn out to be
+  per volume or VM, or else the controller's own count of placements. #264
+  measures that. A count of opens alone, which the prototype used, is not
+  enough (V10).

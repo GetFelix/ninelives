@@ -38,7 +38,8 @@ every write to the copies on its machine. It serves a local VM's disk to QEMU
 as NBD on a Unix socket, and answers a write once its own file and the other
 machine's have it, and a flush once both have flushed. Which copies are
 current is a record per volume, decided on the log by a deterministic
-controller. Only a current copy may be opened. When the other machine stops
+controller. Only a current copy may be opened, and only for the newest start
+of its VM. When the other machine stops
 answering, the service holds the guest's writes until the record says that
 one copy counts, then goes on alone; it never answers a write that a copy the
 record calls current may lack. Each copy keeps the highest epoch it has seen

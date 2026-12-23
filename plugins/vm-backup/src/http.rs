@@ -7,8 +7,19 @@
 //! when the connection does, is refused: a cut connection would look like
 //! a shorter body.
 
-/// Longest status line and headers read.
+/// Longest status line and headers read, any `100 Continue` before them
+/// included.
 pub const MAX_HEAD: usize = 64 * 1024;
+
+/// Most bytes worth holding for a body of at most `max_body`: the head, the
+/// trailers, and as much again as the body for chunk framing. A transport
+/// stops there, or a server that sends its chunks a byte at a time or pads
+/// them with extensions would grow the buffer without end.
+pub const fn max_response(max_body: usize) -> usize {
+    max_body
+        .saturating_mul(2)
+        .saturating_add(MAX_HEAD.saturating_mul(2))
+}
 
 /// A whole response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +48,8 @@ pub enum HttpError {
     HeadTooLong,
     /// The body is longer than the caller allows.
     BodyTooLong,
-    /// Neither a length nor chunked, or both, or a length that is not a
-    /// number.
+    /// Neither a length nor chunked, or both, a length that is not a
+    /// number, or another transfer coding.
     Framing,
     /// A chunk's size line or its end is malformed.
     Chunk,
@@ -66,18 +77,34 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 /// `no_body` is set for a HEAD request. A body over `max_body` is refused
 /// as soon as its length is known.
 pub fn parse(buf: &[u8], no_body: bool, max_body: usize) -> Result<Option<Response>, HttpError> {
-    let Some(end) = find(buf, b"\r\n\r\n") else {
-        return if buf.len() > MAX_HEAD {
-            Err(HttpError::HeadTooLong)
-        } else {
-            Ok(None)
+    let mut at = 0usize;
+    loop {
+        let from = buf.get(at..).unwrap_or_default();
+        let Some(end) = find(from, b"\r\n\r\n") else {
+            return if buf.len() > MAX_HEAD {
+                Err(HttpError::HeadTooLong)
+            } else {
+                Ok(None)
+            };
         };
-    };
-    if end > MAX_HEAD {
-        return Err(HttpError::HeadTooLong);
+        if at.saturating_add(end) > MAX_HEAD {
+            return Err(HttpError::HeadTooLong);
+        }
+        let (status, headers) = parse_head(from.get(..end).unwrap_or_default())?;
+        at = at.saturating_add(end).saturating_add(4);
+        // 1xx answers (100 Continue) carry no body and come before the real
+        // one.
+        if !(100..200).contains(&status) {
+            let rest = buf.get(at..).unwrap_or_default();
+            return parse_body(status, headers, rest, no_body, max_body);
+        }
     }
-    let head =
-        std::str::from_utf8(buf.get(..end).unwrap_or_default()).map_err(|_| HttpError::Head)?;
+}
+
+type Head = (u16, Vec<(String, String)>);
+
+fn parse_head(head: &[u8]) -> Result<Head, HttpError> {
+    let head = std::str::from_utf8(head).map_err(|_| HttpError::Head)?;
     let mut lines = head.split("\r\n");
     let status_line = lines.next().ok_or(HttpError::Head)?;
     let mut parts = status_line.splitn(3, ' ');
@@ -97,29 +124,46 @@ pub fn parse(buf: &[u8], no_body: bool, max_body: usize) -> Result<Option<Respon
         }
         headers.push((k.to_ascii_lowercase(), v.trim().to_owned()));
     }
-    let rest = buf.get(end.saturating_add(4)..).unwrap_or_default();
-    // 1xx answers (100 Continue) carry no body and come before the real one.
-    if (100..200).contains(&status) {
-        return parse(rest, no_body, max_body);
-    }
+    Ok((status, headers))
+}
+
+fn parse_body(
+    status: u16,
+    headers: Vec<(String, String)>,
+    rest: &[u8],
+    no_body: bool,
+    max_body: usize,
+) -> Result<Option<Response>, HttpError> {
     let lengths: Vec<&str> = headers
         .iter()
         .filter(|(k, _)| k == "content-length")
         .map(|(_, v)| v.as_str())
         .collect();
-    let chunked = headers
+    let codings: Vec<&str> = headers
         .iter()
-        .any(|(k, v)| k == "transfer-encoding" && v.to_ascii_lowercase().contains("chunked"));
-    let response = |body: Vec<u8>| Response {
-        status,
-        headers: headers.clone(),
-        body,
+        .filter(|(k, _)| k == "transfer-encoding")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    let body = if no_body || status == 204 || status == 304 {
+        Some(Vec::new())
+    } else {
+        body(&lengths, &codings, rest, max_body)?
     };
-    if no_body || status == 204 || status == 304 {
-        return Ok(Some(response(Vec::new())));
-    }
-    match (lengths.as_slice(), chunked) {
-        ([n], false) => {
+    Ok(body.map(|body| Response {
+        status,
+        headers,
+        body,
+    }))
+}
+
+fn body(
+    lengths: &[&str],
+    codings: &[&str],
+    rest: &[u8],
+    max_body: usize,
+) -> Result<Option<Vec<u8>>, HttpError> {
+    match (lengths, codings) {
+        ([n], []) => {
             if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(HttpError::Framing);
             }
@@ -127,9 +171,11 @@ pub fn parse(buf: &[u8], no_body: bool, max_body: usize) -> Result<Option<Respon
             if n > max_body {
                 return Err(HttpError::BodyTooLong);
             }
-            Ok(rest.get(..n).map(|b| response(b.to_vec())))
+            Ok(rest.get(..n).map(<[u8]>::to_vec))
         }
-        ([], true) => Ok(dechunk(rest, max_body)?.map(response)),
+        // Chunked alone: `gzip, chunked` would hand back compressed bytes
+        // as the object's.
+        ([], [c]) if c.eq_ignore_ascii_case("chunked") => dechunk(rest, max_body),
         _ => Err(HttpError::Framing),
     }
 }

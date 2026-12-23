@@ -27,4 +27,4 @@ external_links_target_blank = false
 repo = "https://github.com/GetFelix/ninelives"
 # The film on the home page: its YouTube address, https://www.youtube.com/watch?v=... or
 # https://youtu.be/... Empty leaves the film off the page.
-film = ""
+film = "https://www.youtube.com/watch?v=kyrPgGtsttI"

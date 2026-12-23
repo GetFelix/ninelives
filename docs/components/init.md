@@ -1960,12 +1960,43 @@ uses.
 
 ### Child pools
 
-Not built. Decided in [0017](../decisions/0017-jailed-child-pools.md)
-([#344](https://github.com/GetFelix/ninelives/issues/344)), and built only
-after [#272](https://github.com/GetFelix/ninelives/issues/272)'s first two
-items (Felix, felixd and the join under their own profiles; filters
-compiled at build time). The second is built
+Partly built: the config and its checks. Nothing makes a slot or starts a
+child yet. Decided in [0017](../decisions/0017-jailed-child-pools.md)
+([#344](https://github.com/GetFelix/ninelives/issues/344)). The parts that
+start children land only after [#272](https://github.com/GetFelix/ninelives/issues/272)'s
+first two items (Felix, felixd and the join under their own profiles;
+filters compiled at build time); the config and its checks need neither.
+The second is built
 ([Filters compiled at build time](#filters-compiled-at-build-time)).
+
+What `init check` holds a pool to (`init/src/config/pool.rs`):
+
+- **Slots and uids.** `uids = { first, count }`, 1 to 256 slots, all
+  within 65536 to 2^31 - 1: above every named user (whose ids are at most
+  65533), past `nobody` and 65535, and clear of -1 to `setresuid` and of
+  ids that read as negative. No two pools share a uid.
+- **The group.** `gid` is 1 to 65533, the pool's own: not its service's,
+  another service's, the init's or another pool's. `/etc/group` holds it
+  as `<service>-pool`, and `/etc/passwd` holds no user among the pool's
+  uids. `users.toml` has one `[[uid_range]]` per pool (`first`, `count`,
+  `gid`, `service`, `requirement`) with the pool's numbers, no named user
+  inside and no overlap, checked by the image check.
+- **The service.** Only a long-running service with no ambient capability,
+  and not the console's shell.
+- **The child's program and profile.** `exec` and `seccomp` are plain
+  absolute paths; `args_max` is 1 to 512; `env` follows a service's rules
+  and nothing of the service's reaches a child; `fds` lists at most 16
+  kinds, each once, from `block`, `char MAJOR:MINOR`, `unix` and `tun`;
+  `rlimits.core` is 0; `oom_score_adj` is -999 to 1000. No Landlock rule
+  of any kind is at, under or above `/sys/fs/cgroup`, no write rule
+  touches `/proc`, and devices are files under `/dev`. There is no
+  `ambient` key.
+- **The ceiling.** `memory_max` is a size, never `max`; `cpu_weight` is 1
+  to 10000; `pids_max` is at least the number of slots.
+- **Slot state.** `state_quota = "64M"` gives each slot a directory,
+  `$DATA/children/<service>/<slot>/`, owned by the slot's uid, as an ext4
+  project of its own with that quota, at least 1M. Without it a pool's
+  slots have no state. `children` is a reserved state directory name.
 
 A service may declare `[service.children]`: a uid range reserved in
 `users.toml`, the pool's group, one program, the most arguments and fds a

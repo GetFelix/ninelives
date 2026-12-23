@@ -1,0 +1,157 @@
+//! The command line, and the order of the fds it names.
+
+use crate::spec::{SpecError, VmSpec};
+
+/// OVMF's code from Debian's `ovmf` package, read-only under `/usr`. The 4M
+/// build without Secure Boot, which needs SMM (see [`VmSpec`]).
+pub const FIRMWARE_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
+
+/// The child pool's `args_max` for the VM driver's pool (0017).
+pub const MAX_ARGS: usize = 128;
+/// The child pool's limit on one argument.
+pub const MAX_ARG_BYTES: usize = 4096;
+
+/// What one passed fd is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fd {
+    /// A connected Unix socket the driver speaks QMP on.
+    Control,
+    /// A connected Unix socket that carries the guest's serial console.
+    Console,
+    /// The VM's UEFI variable store, a file opened read-write.
+    FirmwareVars,
+    /// The n-th disk's volume, opened read-write, or read-only for a
+    /// read-only disk: QEMU takes an fd from its set only if the access mode
+    /// matches.
+    Disk(usize),
+    /// The n-th NIC's tap.
+    Nic(usize),
+}
+
+/// The fds a start passes for `spec`, in order. The pool puts the first on
+/// fd 0 and the rest on 3 upward.
+pub fn fd_order(spec: &VmSpec) -> Vec<Fd> {
+    let mut out = vec![Fd::Control, Fd::Console, Fd::FirmwareVars];
+    out.extend((0..spec.disks.len()).map(Fd::Disk));
+    out.extend((0..spec.nics.len()).map(Fd::Nic));
+    out
+}
+
+/// The fd number the child sees for the fd at `index` in [`fd_order`].
+fn fd_number(index: usize) -> usize {
+    if index == 0 {
+        0
+    } else {
+        index.saturating_add(2)
+    }
+}
+
+fn number_of(order: &[Fd], fd: Fd) -> usize {
+    order
+        .iter()
+        .position(|f| *f == fd)
+        .map(fd_number)
+        .unwrap_or(usize::MAX)
+}
+
+fn on_off(b: bool) -> &'static str {
+    if b { "on" } else { "off" }
+}
+
+/// QEMU's arguments for `spec`, without the program name, which the pool
+/// fixes. Every value comes from the checked spec or from constants here,
+/// so nothing a tenant writes reaches the command line unchecked.
+pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
+    spec.check()?;
+    let order = fd_order(spec);
+    let n = |fd: Fd| number_of(&order, fd);
+    let mut a: Vec<String> = Vec::new();
+    let mut push = |pair: &[&str]| a.extend(pair.iter().map(|s| (*s).to_owned()));
+
+    push(&[
+        "-name",
+        &format!("guest={},debug-threads=on", spec.id.as_str()),
+    ]);
+    // Nothing QEMU would add by itself: no default devices, no config files
+    // read from the host, no display.
+    push(&["-nodefaults", "-no-user-config", "-display", "none"]);
+    push(&[
+        "-machine",
+        "q35,accel=kvm,smm=off,usb=off,dump-guest-core=off,mem-merge=off,pflash0=fw-code,pflash1=fw-vars",
+    ]);
+    push(&["-cpu", "host"]);
+    push(&["-smp", &spec.vcpus.to_string()]);
+    push(&["-m", &format!("size={}M", spec.memory_mib)]);
+    push(&["-overcommit", "mem-lock=off"]);
+    // QEMU's own seccomp filter, under the pool's (T86): no execve, no
+    // setuid, no scheduler or resource changes, no obsolete calls.
+    push(&[
+        "-sandbox",
+        "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+    ]);
+    push(&["-msg", "timestamp=on"]);
+
+    push(&["-chardev", &format!("socket,id=qmp,fd={}", n(Fd::Control))]);
+    push(&["-mon", "chardev=qmp,mode=control"]);
+    push(&[
+        "-chardev",
+        &format!("socket,id=console,fd={}", n(Fd::Console)),
+    ]);
+    push(&["-serial", "chardev:console"]);
+
+    push(&[
+        "-blockdev",
+        &format!("driver=file,node-name=fw-code-file,filename={FIRMWARE_CODE},read-only=on"),
+    ]);
+    push(&[
+        "-blockdev",
+        "driver=raw,node-name=fw-code,file=fw-code-file,read-only=on",
+    ]);
+    let vars = n(Fd::FirmwareVars);
+    push(&["-add-fd", &format!("fd={vars},set={vars}")]);
+    push(&[
+        "-blockdev",
+        &format!("driver=file,node-name=fw-vars-file,filename=/dev/fdset/{vars}"),
+    ]);
+    push(&[
+        "-blockdev",
+        "driver=raw,node-name=fw-vars,file=fw-vars-file",
+    ]);
+
+    for (i, disk) in spec.disks.iter().enumerate() {
+        let fd = n(Fd::Disk(i));
+        let ro = on_off(disk.read_only);
+        push(&["-add-fd", &format!("fd={fd},set={fd}")]);
+        // O_DIRECT and native AIO (0021): the guest's own cache does the
+        // caching, and the host's page cache stays out of the way.
+        push(&[
+            "-blockdev",
+            &format!(
+                "driver=file,node-name=disk{i}-file,filename=/dev/fdset/{fd},cache.direct=on,aio=native,read-only={ro},discard=unmap"
+            ),
+        ]);
+        push(&[
+            "-blockdev",
+            &format!("driver=raw,node-name=disk{i},file=disk{i}-file,read-only={ro},discard=unmap"),
+        ]);
+        let boot = if disk.boot { ",bootindex=0" } else { "" };
+        push(&[
+            "-device",
+            &format!("virtio-blk-pci,drive=disk{i},serial={}{boot}", disk.serial),
+        ]);
+    }
+    for (i, nic) in spec.nics.iter().enumerate() {
+        push(&["-netdev", &format!("tap,id=nic{i},fd={}", n(Fd::Nic(i)))]);
+        push(&[
+            "-device",
+            &format!("virtio-net-pci,netdev=nic{i},mac={}", nic.mac),
+        ]);
+    }
+    // Entropy from QEMU's getrandom, not a path under /dev it cannot open.
+    push(&["-object", "rng-builtin,id=rng"]);
+    push(&["-device", "virtio-rng-pci,rng=rng"]);
+    Ok(a)
+}
+
+#[cfg(test)]
+mod tests;

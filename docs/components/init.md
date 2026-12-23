@@ -2148,7 +2148,8 @@ What `init check` holds a pool to (`init/src/config/pool.rs`):
 - **The child's program and profile.** `exec` and `seccomp` are plain
   absolute paths; `args_max` is 1 to 512; `env` follows a service's rules
   and nothing of the service's reaches a child; `fds` lists at most 16
-  kinds, each once, from `block`, `char MAJOR:MINOR`, `unix` and `tun`;
+  kinds, each once, from `block`, `char MAJOR:MINOR`, `unix`, `tun` and
+  `file` (a regular file);
   `rlimits.core` is 0; `oom_score_adj` is -999 to 1000. No Landlock rule
   of any kind is at, under or above `/sys/fs/cgroup`, no write rule
   touches `/proc`, and devices are files under `/dev`. There is no

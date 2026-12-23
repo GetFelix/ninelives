@@ -298,6 +298,9 @@ fn every_seed_is_accepted_and_holds() {
         };
         assert_eq!(cert::check(&der), all, "{name}");
     }
+    for (name, body) in seeds("tpm") {
+        assert!(tpm::check(&body).any(), "{name}");
+    }
 }
 
 #[test]
@@ -343,6 +346,11 @@ fn damaged_seeds_hold() {
     for (_, der) in seeds("cert") {
         damage(&der, &[0, 1, 2, 0x30, 0x7f, 0x80, 0xff], |b| {
             cert::check(b);
+        });
+    }
+    for (_, body) in seeds("tpm") {
+        damage(&body, &[0, 1, 2, 0x10, 0x7f, 0x80, 0xff], |b| {
+            let _ = tpm::check(b);
         });
     }
 }

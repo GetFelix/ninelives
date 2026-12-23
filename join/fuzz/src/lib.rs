@@ -9,6 +9,7 @@
 pub mod cert;
 pub mod config;
 pub mod frame;
+pub mod tpm;
 
 #[allow(unsafe_code)]
 mod sys;

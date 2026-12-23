@@ -46,6 +46,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "tpm"
+path = "fuzz_targets/tpm.rs"
+test = false
+doc = false
+bench = false
+
 [lints]
 workspace = true
 

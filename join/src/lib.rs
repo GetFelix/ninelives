@@ -27,6 +27,7 @@ pub mod records;
 pub mod run;
 pub mod state;
 pub mod tls;
+pub mod tpm;
 pub mod wire;
 
 #[cfg(target_os = "linux")]

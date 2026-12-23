@@ -223,6 +223,16 @@ fn fresh<M: Machine>(
             machine.wait(wait);
             Err(Stop::Retry)
         }
+        Outcome::OlderIssuer => {
+            let wait =
+                exchange::OLDER_ISSUER_RETRY.min(RUN_BUDGET.saturating_sub(machine.elapsed()));
+            machine.say(&format!(
+                "the issuer does not serve the attested join this image sends: upgrade the issuer; the token is unspent, waiting {} s to try again",
+                wait.as_secs()
+            ));
+            machine.wait(wait);
+            Err(Stop::Retry)
+        }
         Outcome::AwaitingApproval { fingerprint } => {
             machine.say(&format!(
                 "waiting for an operator to approve this machine; approve it only if the issuer shows the key fingerprint {fingerprint}"

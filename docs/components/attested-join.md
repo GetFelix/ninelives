@@ -144,7 +144,13 @@ exact lengths):
   both exchanges share. A join learns nothing from it about attestation.
 - **Join**, version `2` in tag 2, picks this exchange; version `1` is the
   exchange without attestation. An issuer that only knows version 1 answers
-  a version 2 Join with `bad_request`.
+  a version 2 Join with `bad_request`. A join that sent version 2 and gets
+  `bad_request` before any Challenge takes it as that older issuer: the
+  token is untouched, so the run says on the console to upgrade the issuer,
+  waits a minute and exits 75, and the machine joins once the issuer is
+  upgraded. It does not fall back to version 1, which would join a machine
+  built to attest without attestation. A `bad_request` after the Challenge
+  stays permanent, as in version 1.
 - **Challenge** gains tag 5, `attest`: one byte, `1`, present only in answer
   to a version 2 Join whose token holds an EK. Without it the exchange goes
   on as version 1 does, from Proof.

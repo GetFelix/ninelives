@@ -82,6 +82,11 @@ pub enum Outcome {
     /// The issuer asked for a retry: exit 75 once `delay` has passed (or
     /// the run's timeout ends the wait sooner).
     RetryAfter(Duration),
+    /// The Join was version 2 and the issuer refused it as unreadable before
+    /// any challenge: an issuer from before the attested join. Nothing was
+    /// spent or saved, so the run waits [`OLDER_ISSUER_RETRY`] and exits 75,
+    /// and the machine joins once the issuer is upgraded.
+    OlderIssuer,
     /// A core join held for an operator: show `fingerprint` on the console,
     /// then exit 75. The fingerprint is the join's own, computed from its
     /// keys, never the issuer's.
@@ -90,6 +95,10 @@ pub enum Outcome {
         fingerprint: String,
     },
 }
+
+/// How long a run waits before its retry when the issuer is older than the
+/// attested join.
+pub const OLDER_ISSUER_RETRY: Duration = Duration::from_secs(60);
 
 /// What the exchange needs from the image and the machine.
 pub struct Local<'a> {
@@ -168,6 +177,14 @@ pub fn exchange(
                 return Err(protocol());
             }
             (nonce, kinds, attest)
+        }
+        // An issuer that serves version 2 reads any well-formed Join, so a
+        // bad request here, before a challenge, says the issuer is older.
+        // The connection is the pinned issuer's, so no one else can send
+        // it. The token is untouched; joining as version 1 instead would
+        // quietly join without attestation on an image built for it.
+        Message::Refused(Refusal::BadRequest) if attester.is_some() => {
+            return Ok(Outcome::OlderIssuer);
         }
         Message::Refused(refusal) => return refused(refusal),
         _ => return Err(protocol()),

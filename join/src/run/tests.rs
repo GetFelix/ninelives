@@ -63,6 +63,7 @@ struct Fake {
     connects: usize,
     waited: Vec<Duration>,
     said: Vec<String>,
+    tpm: bool,
 }
 
 impl Fake {
@@ -76,6 +77,7 @@ impl Fake {
             connects: 0,
             waited: Vec::new(),
             said: Vec::new(),
+            tpm: false,
         }
     }
 
@@ -117,6 +119,28 @@ impl Machine for Fake {
     fn say(&mut self, line: &str) {
         assert!(!line.contains('\n'));
         self.said.push(line.to_owned());
+    }
+
+    fn tpm(&mut self) -> Option<Box<dyn crate::attest::Attester>> {
+        self.tpm
+            .then(|| -> Box<dyn crate::attest::Attester> { Box::new(Untouched) })
+    }
+}
+
+/// A TPM for runs whose issuer never asks for attestation.
+struct Untouched;
+
+impl crate::attest::Attester for Untouched {
+    fn endorse(&mut self, _: &dyn Data) -> Result<crate::attest::Endorsement, Stop> {
+        panic!("endorse asked for")
+    }
+
+    fn activate(&mut self, _: &[u8], _: &[u8]) -> Result<[u8; 32], Stop> {
+        panic!("activate asked for")
+    }
+
+    fn attest(&mut self, _: &[u8; 32]) -> Result<crate::attest::Evidence, Stop> {
+        panic!("attest asked for")
     }
 }
 
@@ -436,4 +460,31 @@ fn the_arguments_are_read_strictly() {
         .collect::<Vec<_>>()
         .join(",");
     assert!(args(&["--data", "/d", "--join-env", &many]).is_err());
+}
+
+#[test]
+fn a_machine_with_a_tpm_waits_for_an_older_issuer_and_joins_once_it_is_upgraded() {
+    let cas = Cas::new();
+    let partition = written(&cas);
+    let disk = Disk::default();
+    let older = Issuer::new(vec![
+        hello(),
+        Step::Give(Message::Refused(Refusal::BadRequest)),
+    ]);
+    let mut machine = Fake::new(Rc::clone(&partition), vec![older]);
+    machine.tpm = true;
+    assert_eq!(go(&disk, &mut machine), Exit::Retry);
+    assert!(machine.said("upgrade the issuer; the token is unspent"));
+    assert_eq!(machine.waited, [exchange::OLDER_ISSUER_RETRY]);
+    // Nothing is failed or used up: the config is still there.
+    assert_eq!(disk.file(FAILED), None);
+    assert!(!partition.zero());
+
+    // The upgraded issuer answers version 2 without asking for evidence,
+    // since this token holds no EK pin. The init's next run is a new
+    // process.
+    let mut machine = Fake::new(Rc::clone(&partition), vec![joins(&cas, Role::Worker)]);
+    machine.tpm = true;
+    assert_eq!(go(&disk, &mut machine), Exit::Done);
+    assert!(partition.zero());
 }

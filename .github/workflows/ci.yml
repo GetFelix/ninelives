@@ -83,6 +83,10 @@ jobs:
           chmod +x "$RUNNER_TEMP/cosign"
           echo "NL_COSIGN=$RUNNER_TEMP/cosign" >> "$GITHUB_ENV"
       - name: Unit tests
+        env:
+          # The service programs are held against libseccomp's for the same
+          # profiles (#271); the runner has libseccomp.so.2, so it must load.
+          NL_LIBSECCOMP: required
         run: python3 -m unittest discover -s scripts/tests -v
       - name: Kernel pin and fragments
         run: |

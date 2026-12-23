@@ -65,7 +65,7 @@ security history where they read.
   false record about itself. The record shows what a healthy machine
   reported and lets a reader see when a machine stops reporting or its
   chain breaks. A boot record backed by a TPM quote comes with the attested
-  join ([attested-join.md](attested-join.md)) and M3.
+  join ([attested-join.md](attested-join.md)) and M4.
 - **It is not a certificate transparency log.** A rogue certificate signed
   outside the registry does not appear in it. With every issued serial
   published, a monitor that compares the certificates brokers see against

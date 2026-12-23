@@ -8,7 +8,7 @@ the system does. These files say why it is built the way it is.
 | # | Decision | Status | Holds through |
 |---|---|---|---|
 | [0001](0001-linux-kernel.md) | The kernel is stock Linux | Accepted | M2, then reviewed |
-| [0002](0002-our-own-init.md) | PID 1 is our own init, written in Rust | Accepted | M2, then reviewed at M4 |
+| [0002](0002-our-own-init.md) | PID 1 is our own init, written in Rust | Accepted | M2, then reviewed at M5 |
 | [0003](0003-mkosi-image-build.md) | Images are built with mkosi, in CI | Accepted | M2 |
 | [0004](0004-components-from-pinned-releases.md) | Felix and felixd ship from pinned, verified releases, not a submodule | Accepted | Open-ended |
 | [0005](0005-rust-and-unsafe.md) | System code is Rust, and `unsafe` lives in one place | Accepted | Open-ended |
@@ -23,7 +23,7 @@ the system does. These files say why it is built the way it is.
 | [0014](0014-mission-control-manages-machines.md) | Mission control manages machines through recorded requests, never its own authority | Proposed | Until the operator tooling design |
 | [0015](0015-plugins.md) | Everything beyond running workloads is a plugin: any kinds, interfaces and screens; host parts by image profile, control and sandboxed parts through admission | Proposed | Until per-profile images cost more to build than run-time extensions |
 | [0016](0016-mission-control-for-teams.md) | Mission control for teams uses Felix's roles, tenants, OIDC sign-in and audit log, and runs no server of its own | Proposed | When the browser credential decision chooses a gateway, or Felix gains per-tenant audit or step-up sign-in |
-| [0017](0017-jailed-child-pools.md) | A service starts jailed children from a pool of uids its launcher holds: slot launchers forked before the drop, limits delegated inside a root-fixed ceiling, no new groups or capabilities after boot | Accepted | Until pool code passes 2.5k lines, needs a capability after the drop, or M4 moves children's lifecycle onto the log |
+| [0017](0017-jailed-child-pools.md) | A service starts jailed children from a pool of uids its launcher holds: slot launchers forked before the drop, limits delegated inside a root-fixed ceiling, no new groups or capabilities after boot | Accepted | Until pool code passes 2.5k lines, needs a capability after the drop, or M5 moves children's lifecycle onto the log |
 | [0018](0018-workloads-on-core-machines.md) | Whether core machines run user workloads is cluster policy; the default, and the recommendation for production, is no | Accepted | Until core machines hold no cluster-wide secrets |
 
 Decisions are measured against the

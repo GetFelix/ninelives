@@ -1,0 +1,359 @@
+# storage-replicated: a VM's disk on two machines
+
+Decision: [0022](../decisions/0022-vm-disks-on-two-machines.md) (proposed).
+Not built. What was tested, and on what, is in
+[experiments/replicated-disks](../experiments/replicated-disks/README.md).
+
+## What it does
+
+`ninelives:storage-replicated` is a plugin ([plugins.md](../plugins.md)) that
+provides `ninelives:volume/provider@1`. It keeps each volume as a raw file on
+two machines and writes both before it answers the guest. When the machine
+running the VM dies, the VM restarts on the other with its disk; when the
+other dies, the VM goes on.
+
+It has two parts. `nl-storage-replicated`, one service per machine, moves the
+data. `volume-copies`, a deterministic controller in felixd, decides where
+copies live and which of them count.
+
+```mermaid
+flowchart LR
+    subgraph a["machine a: runs the VM"]
+        q["QEMU"] -->|"NBD, Unix socket"| sa["nl-storage-replicated"]
+        sa --> fa[("v.raw")]
+    end
+    subgraph b["machine b: keeps the second copy"]
+        sb["nl-storage-replicated"] --> fb[("v.raw")]
+    end
+    sa -->|"writes, flushes, epoch: mTLS"| sb
+    sa -->|"open, drop, add, close"| log[("the log")]
+    log <--> c["volume-copies"]
+    c -->|"which copies count"| log
+```
+
+The promise, in the guest's terms: **whatever a flush covered survives losing
+either machine, or the power of both. Whatever was only answered survives
+losing either machine.** That is at least what one real disk promises. It
+holds while both copies count; while only one does, the VM has what
+`storage-local` gives. A machine that loses power and a second that dies
+before the pause below is over count as losing both.
+
+## What it does not do
+
+- **Keep a VM's memory.** The VM boots on the other machine, as after a power
+  cut. A second live copy of the VM is a separate, later question.
+- **Decide that a machine is dead.** `vm-ha` ([#333](https://github.com/GetFelix/ninelives/issues/333))
+  does, from the machine's lease. This part makes it safe to be wrong.
+- **Back up.** Deletions and corruption are copied like any write
+  ([#336](https://github.com/GetFelix/ninelives/issues/336)).
+- **Let two machines write at once.** One holder at a time.
+- **Keep more than two copies**, other than while one is being moved.
+- **Grow a disk under a running VM**, at first. QEMU's NBD client takes the
+  size when it connects and cannot change it, so a grow shows at the VM's next
+  start.
+- **Snapshots**, at first. As with `storage-local`, a stopped volume can be
+  copied.
+
+## Interfaces
+
+### To the VM driver
+
+The volume's observed entry carries, besides what every provider gives:
+
+| Field | What it is |
+|---|---|
+| `hosts` | The machines whose copy is current, so where the volume may be attached. `vm-placement` and `vm-ha` choose among these. |
+| `socket` | On the machine that holds it, the path of the volume's NBD socket |
+| `copies` | Each copy's machine and state: current, filling with bytes left, or behind since when |
+
+`shared` for this provider is `copies`. The property would become `none`, `copies` or `any`
+in the interface: `storage-local` is `none`, Ceph is `any`.
+
+QEMU attaches with its NBD client and one option that matters:
+
+```
+driver=nbd, server.type=unix, server.path=<socket>, export=<volume>, reconnect-delay=4294967295
+```
+
+`reconnect-delay` makes QEMU wait for a restarted service rather than give the
+guest an I/O error. It is why the driver passes a path and not an open
+descriptor: a descriptor cannot be connected again. The service checks the
+caller's uid (`SO_PEERCRED`) against the pool slot
+([0017](../decisions/0017-jailed-child-pools.md)) the VM driver named, and a
+socket offers one volume.
+
+The disk is offered only after its open is confirmed (V8 below).
+
+### Between machines
+
+One TCP port, TLS 1.3 with both machines' certificates (S10, S19). A session
+is for one volume. The holder sends its epoch, then frames: write, zero,
+flush, and hash a range. The keeper applies them in order and answers each.
+Frames have fixed limits, and a frame past the volume's length ends the
+session.
+
+### On the log
+
+The record of a volume, written only by `volume-copies`:
+
+| Field | What it is |
+|---|---|
+| `epoch`, `holder` | The volume's fence epoch (0013) and the machine that opened it at that epoch |
+| `generation` | Goes up with every accepted request |
+| `current` | The copies that have every answered write |
+| `copies` | Every machine that keeps a file for the volume, current or not, and the copy's id: random, made when the file is, and kept beside it, so a machine whose disk was replaced does not pass for the copy it lost |
+| `clean` | Set when the holder closed it with every copy flushed |
+
+The requests a machine's service makes, on a stream only that machine can
+write, so who asks is known from the grant:
+
+| Request | When | Accepted if | Effect |
+|---|---|---|---|
+| `open(epoch)` | The VM is to run here | This machine's copy is current, and the epoch is above the record's | Holder and epoch change. If the last holder did not close cleanly, `current` becomes this copy alone |
+| `drop(copy, generation)` | A copy stopped answering | From the holder, at its epoch, at the record's generation | The copy leaves `current` |
+| `add(copy, generation)` | A copy has everything again | Same | The copy joins `current` |
+| `close(generation)` | The VM stopped or is moving | Same | `clean` is set |
+
+The controller takes them in the log's order, so a takeover and a drop that
+race have one winner, and `fx why volume/7f3c` can say which copy counted when
+and who asked. A holder refused because the generation moved reads the record
+and asks again; one refused because the epoch moved is no longer the holder.
+
+`volume-copies` also places copies (below), and handles
+`use-copy(volume, machine)`, an operator's order to accept a copy that is
+behind. That one needs its own grant, `volume.force`, and its preview says how
+long ago the copy stopped counting.
+
+### Files
+
+Under the plugin's own state directory and quota on the data partition, kept
+by the same volume store as `storage-local`
+([#327](https://github.com/GetFelix/ninelives/issues/327)): `volumes/<id>.raw`,
+and `state/<id>` with the copy's id and the highest epoch it has seen, synced
+before a higher epoch is answered.
+
+## How it works
+
+### What the service is doing with a volume
+
+| State | Writes and flushes | Leaves when |
+|---|---|---|
+| Both | Go to both copies; answered when both have them | The peer fails: Hold. The VM stops: closed |
+| Hold | Wait | The record drops the peer: One. The record names another holder: over |
+| One | Go to this copy; the regions written are noted | The peer is reachable: catching up |
+| Catching up | Go to this copy, and to the peer where it is already up to date | Nothing is left to send: Both, then `add`. The peer fails: One |
+| Over | Refused, reads included; the VM driver stops this QEMU | |
+
+### Losing the second machine
+
+1. A request to it fails, or is not answered within 3 s. A connection that
+   closes, as on a planned stop, needs no wait.
+2. Writes and flushes stop being answered. Reads go on.
+3. The service tries the peer once more. If the same process answers, only the
+   connection was lost: it opens a new session, sends again what was in
+   flight, and goes on as before. (The prototype skips this step.) Otherwise
+   it sends `drop`, and from then on only the record's answer counts.
+4. The record drops the copy. Every held write is answered, and the VM goes
+   on with one copy.
+
+The wait must stay well under the 30 s after which a Linux guest's SCSI layer
+gives up on a request by default. If
+the controller was itself on the dead machine, step 4 also waits for its
+failover.
+
+A volume may say `on-one-copy = "hold"` instead: writes wait until the second
+copy is back or a new one is made. That trades the VM's availability for never
+having an answered write on one machine only. The default is to go on.
+
+If neither the peer nor the log can be reached, the machine is probably the
+one cut off, and the other may be taking over. Writes wait, for as long as it takes.
+
+### Losing the machine that runs the VM
+
+1. `vm-ha` sees the machine's lease expire and picks a machine from `hosts`.
+2. The service there sends `open` with the new epoch. If the old holder's
+   `drop` got in first, this copy is no longer current and the open is
+   refused: the old holder is alive, or was, with writes this copy lacks.
+3. Accepted, it raises the epoch on its own copy. That waits for a write in
+   hand, ends the old holder's session and refuses all its later ones.
+4. It offers the disk, and the VM boots.
+
+An old holder that was only cut off or frozen finds out by its next write:
+the peer refuses it, `drop` is refused, and it is over. Until then its VM may
+read its own old copy, as 0013 accepts for any holder that is not told; it can
+complete no write. Its port on the guest network is fenced separately (#346).
+
+### Catching up
+
+**A machine that was away while the VM ran on.** The service has noted, in
+64 KiB regions, everything written since the peer last flushed. It sends those
+regions and nothing else. The regions the peer had answered but not flushed
+are in the set, because a power cut may have taken them.
+
+**After the VM's machine crashed**, or its service did. Its copy may hold writes
+that were never answered and that the current copy does not have, and nothing
+on disk says where. So the two are compared: both hash each 64 KiB region that
+either has data in, and those that differ are sent. In general, **a copy is
+trusted to differ only where noted if the process that notes has run without
+a break since the two were last equal. Otherwise it is compared.** The map of
+regions is kept in memory only, so losing it costs time and nothing else.
+
+In both cases the VM keeps running. A region is locked while it is compared
+or copied, and a write to it waits. When nothing is left to send, the service
+first begins to hold writes for the peer, then flushes, then asks to `add`,
+naming the generation from before it began. If the peer fails in between, the
+`drop` moves the generation and the late `add` is refused.
+
+The copying is capped so it does not starve guests or Felix (N4). The cap is
+to be set from measurement.
+
+### Placing copies
+
+- `volume-copies` picks two machines when a volume is made, among those whose
+  image and token carry the plugin, that the tenant's labels allow (#348),
+  with room for the full length on each (0021 promises no more than it has).
+  Where machines carry a rack or site label, two different ones.
+- Each machine reports its room as facts, as `storage-local` does. Both copies
+  count, and Capacity shows the volume's cost on both.
+- The VM runs where a copy is. A machine that keeps a VM's second copy should
+  also have the CPU and memory to run it, which mission control's "lose a
+  machine" view checks.
+- **A machine that stays away** for 15 minutes (longer than an image
+  upgrade's reboot) has its copies made again on a third machine: the written
+  part of the disk is sent there while the VM runs, and it joins `current` at
+  the end. If the old machine comes back after that, the record no longer
+  lists its file, and its service deletes it.
+- **Draining a machine** makes the new copy first and drops the old one after,
+  so there are always two. For the VM's own machine, the VM is migrated to its
+  second copy first. This needs room for a third copy while it runs.
+- **With only two machines** there is nowhere to rebuild. The volume runs on
+  one copy, and mission control says so, until the other is back.
+
+### Live migration (#337)
+
+Between the volume's two machines nothing has to be copied. The target's
+service offers the disk in standby: reads come from its own copy and writes
+wait. QEMU migrates the memory with `pause-before-switchover`. In that pause
+the source's service flushes and sends `close`, the target's sends `open`,
+and the migration goes on. In the prototype the disk's part took 4 ms.
+
+To any other machine, the second copy is moved there first, then the VM. If
+the migration fails after the handover, the source opens the volume again,
+which is allowed because it was closed cleanly.
+
+### Backups (#336)
+
+A backup is still needed for everything that is copied faithfully: a deleted
+file, a bad upgrade, ransomware. It is also the way back when the only current
+copy is lost. Backups read the holder's copy; nothing about them changes.
+
+## Invariants
+
+- **V1.** A write or flush is answered only when every copy that the record
+  may call current has it. "May" includes a request whose answer was lost.
+- **V2.** Every copy the record calls current has every answered write of
+  every holder so far, except that a machine that has just lost power may lack
+  writes no flush covered, until it is dropped. A copy that is not current is
+  never opened, except by an operator's `use-copy`.
+- **V3.** Every write to a copy, whether from this machine's VM or from the
+  peer, passes one gate that holds the copy's epoch and session. Raising it
+  waits for writes in hand and refuses every later one.
+- **V4.** Opening a session on a copy ends the one before it, before the first
+  new frame is applied. A connection that stalled cannot deliver old writes
+  after new ones.
+- **V5.** A request to the record names the generation it was decided on. Every
+  accepted request moves it.
+- **V6.** Writes that overlap are applied to both copies in the same order.
+- **V7.** A region is taken as equal only from an unbroken map or a compared
+  hash.
+- **V8.** A disk is not offered to a VM until its open was confirmed by the
+  peer accepting the epoch, or by the record leaving this copy alone.
+- **V9.** The service holds no capability, opens files only under its own
+  directory, and starts no process.
+
+## Failure modes
+
+| What fails | What happens | Why that is acceptable |
+|---|---|---|
+| The second machine | Writes pause up to 3 s plus the record's answer, then go on with one copy | Going on sooner could lose answered writes |
+| The VM's machine | The VM boots on the other after its lease expires, with every answered write | |
+| Both at once | The VM is down until a machine with a current copy is back; every flushed write is there | As one machine losing power |
+| The VM's machine, while the other is behind | The VM does not start on the older copy. It waits, or an operator uses `use-copy` or a backup | Starting it would quietly undo writes |
+| The network between the two, log reachable from both | The holder drops the other and goes on; nothing moves | |
+| The VM's machine is cut off from both | Its writes wait, and the VM starts on the other once the lease expires | The old one can complete no write |
+| The log | Nothing, while both copies answer. If a copy is lost too, writes wait for the log | Two failures |
+| The service on the VM's machine crashes | QEMU waits and reconnects; the service opens the volume again at a new epoch and compares copies | No I/O error reaches the guest |
+| The second machine is slow but answers | Every write is as slow as it is; a request over 3 s drops it. The service reports its latency | The alternative is a copy that is behind |
+| A connection flaps | Each loss pauses writes. After three in ten minutes the peer is left out for ten more | A VM that runs on one copy beats one that stutters |
+| A read fails on this machine's disk | Read from the peer if it is current, and reported | |
+| A write fails on this machine's disk | Not answered; the VM is paused and `vm-ha` moves it to the other copy | Going on would leave this copy behind as holder |
+| The data partition fills | Cannot come from a guest: full lengths are promised within the quota (0021) | |
+| The two copies differ without anyone knowing (a disk returns wrong data) | Found by the periodic compare below, which cannot say which is right | Open question |
+
+## Security
+
+Runs as its own user, no capabilities, seccomp, Landlock limited to its state
+directory and sockets (S6). No device-mapper, no loop devices, no io_uring.
+
+- **Ports.** One TCP port (S7), open on the cluster interface of machines that
+  carry the plugin. Outbound for its uid: that port, and Felix (S18).
+- **A keeper checks its caller:** the certificate's machine must be the
+  volume's holder in the record at that epoch. For an epoch it has not seen,
+  the keeper reads the record itself, and refuses if it cannot. So an invented
+  high epoch (T78) does not work here.
+- **NBD from QEMU is hostile input** (T95): QEMU parses what the guest sends,
+  and may be taken over by it. The parser is small, bounded and fuzzed.
+- **What a break-in reaches.** One service holds every replicated volume on
+  its machine, both those it serves and those it keeps, as `storage-local`
+  does for its own.
+- **A second machine is trusted like the first** (T92). It can read the disk
+  and spoil its copy.
+- **At rest**, both files are as the data partition is: plaintext until S16.
+
+It answers T75, T78 and T90 for its volumes, and adds T92 to T95 to the
+[threat model](../threat-model.md#workloads-guests-and-plugins-sharing-a-machine).
+
+## Test plan
+
+| What | Where |
+|---|---|
+| V1, V2, V3, V5, V8: the model of the record protocol, and with each rule left out | CI, on every change to the protocol. A first version is in `experiments/`; the product's belongs beside felixd's TLA modules, with a third copy added |
+| V1, V2, V4, V6, V7: random power loss, freezes, partitions and log outages under load, the promise checked after each and the files compared at the end | A short run in CI on every change, a long one nightly. Each rule has a switch that turns it off and must make the test fail |
+| V3 as S26's frozen-holder test | The plugin conformance suite |
+| V9 and the port | The image checks and the boot test, as for any service |
+| Failover, loss of the second machine, a restarted service, live migration, with a guest that checks its own flushed records | Three machines in CI, with #333's kill test |
+| The NBD and peer parsers | Fuzzed |
+| Latency and throughput against `storage-local`, and Felix's p99 during a rebuild (N4) | Real machines with NVMe and 10 Gbit/s, before the plugin is called ready |
+
+## What it needs first
+
+1. `ninelives:volume/provider@1` with `shared` as three values and `hosts`,
+   which goes into plugins.md when 0022 is accepted.
+2. The volume store (#327), with the gate of V3 in it.
+3. The driver runtime and QEMU attach (#264), with an NBD socket path among
+   what a VM's slot may reach (#345).
+4. System control programs that workers cannot forge (#273).
+
+Then, in order: the service with two fixed copies and catching up; the
+controller with open, drop and add; `vm-ha` choosing from `hosts` (#333);
+placing, rebuilding and draining; standby for live migration (#337).
+
+## Open questions
+
+- **How a slot's QEMU reaches the socket.** The socket belongs to another uid,
+  so the path has to be open to the pool's uids, with `SO_PEERCRED` as the
+  check. Decided with #345.
+- **3 s, 15 minutes and the copying cap.** Starting points, set by the
+  measurements in the test plan.
+- **Whether to note written regions on disk**, so that a crash of the VM's
+  machine needs no full compare. It costs a synced write the first time a
+  region is written after it was quiet. Left out until a compare is shown to
+  take too long: at 1 GB/s, 1 TiB of data takes about 18 minutes, on one copy.
+- **A periodic compare of copies that are in step.** Cheap to add, since the
+  compare exists. With two copies and no checksums it can report a difference
+  but not repair it.
+- **vhost-user-blk instead of NBD**, for speed. It gives the service the
+  guest's memory, so it needs its own look at T86.
+- **How the epoch reaches the controller** if leases turn out to be per
+  machine and not per volume, which #264 measures. The controller's own count
+  of opens would serve; it is what the prototype used.

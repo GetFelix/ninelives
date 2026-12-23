@@ -562,7 +562,7 @@ refused at the target (S26).
 
 ## Worked example: storage
 
-All three implement `ninelives:volume/provider@1`, so `vm-qemu` uses
+All of these implement `ninelives:volume/provider@1`, so `vm-qemu` uses
 whichever is enabled without knowing which.
 
 **Local (`ninelives:storage-local`).** Sparse raw files on the machine's
@@ -576,6 +576,17 @@ checked with the step. Room and use go in node facts
 Once S16 lands (M4) the files sit inside the data partition's dm-crypt
 device; until then they are plaintext, as the data partition is, and the
 threat model says so. This is #327's first step.
+
+**On two machines (`ninelives:storage-replicated`, proposed, not decided).**
+The same raw files, each on two machines, written by a service of our own that
+QEMU reaches over NBD on a Unix socket. A write is answered once both machines
+have it, and a controller records which copies are current, so a VM restarts
+with its disk on the other machine and a copy that is behind is never started.
+The fence is an epoch kept with each copy. It would change the interface:
+`shared` becomes `none`, `copies` or `any`, and a volume's observed entry lists
+the machines it may be attached on, for `vm-ha` to choose from. Proposed in
+[0022](decisions/0022-vm-disks-on-two-machines.md), designed in
+[storage-replicated](components/storage-replicated.md).
 
 **ZFS.** Not first-party. ZFS is an out-of-tree module under the CDDL;
 0001 and 0007 rule out out-of-tree modules and loadable modules, and a

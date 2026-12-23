@@ -1,0 +1,72 @@
+the design: 264322 states, 15 s, no violation
+without hold: 1208 states, 0 s, FAILS after:
+    A opens at epoch 1
+    A fences its copy
+    A connects, session 1, and serves
+    A write 1
+    A write 1 on its own copy
+    A loses the session
+    A answers 1
+    record calls B current: it is at 0 and 1 was answered
+without fence: 2009 states, 0 s, FAILS after:
+    A opens at epoch 1
+    A fences its copy
+    A connects, session 1, and serves
+    A write 1
+    A write 1 on its own copy
+    B opens at epoch 2
+    B fences its copy and serves
+    B applies 1 from session 1
+    A answers 1: A answers 1 after epoch 2 opened without it
+without own gate: 74470 states, 9 s, FAILS after:
+    A opens at epoch 1
+    A fences its copy
+    A connects, session 1, and serves
+    A write 1
+    B opens at epoch 2
+    B fences its copy and serves
+    B connects, session 2
+    B write 2
+    B write 2 on its own copy
+    B answers 2
+    B copies 2 over
+    A applies 2 from session 2
+    A write 1 on its own copy
+    B copy done
+    B caught up; writes wait for both
+    B asks to add, generation 2
+    record: add from B, current ['A', 'B'], answer lost
+    record calls A current: it is at 1 and 2 was answered
+without generation: 33271 states, 3 s, FAILS after:
+    A opens at epoch 1
+    A fences its copy
+    A asks to drop, generation 1
+    A connects, session 1, and serves
+    record: drop from A, current ['A']
+    A caught up; writes wait for both
+    A write 1
+    A write 1 on its own copy
+    A loses the session
+    A asks to drop, generation 2
+    record: drop from A, current ['A']
+    A answers 1
+    A asks to add late, generation 3
+    record: add from A, current ['A', 'B']
+    record calls B current: it is at 0 and 1 was answered
+without compare: 70196 states, 5 s, FAILS after:
+    A opens at epoch 1
+    A fences its copy
+    A asks to drop, generation 1
+    record: drop from A, current ['A']
+    A write 1
+    A write 1 on its own copy
+    A answers 1
+    A dies
+    A returns
+    A opens at epoch 2
+    A fences its copy and serves
+    A connects, session 1
+    A caught up; writes wait for both
+    A asks to add, generation 3
+    record: add from A, current ['A', 'B'], answer lost
+    record calls B current: it is at 0 and 1 was answered

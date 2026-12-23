@@ -497,7 +497,9 @@ its signed `InRelease` files and indexes, the bootstrap step's `.deb`s, mkosi,
 kernel-hardening-checker and the components with their signatures. The image
 jobs upload it as `image-store-qemu-ARCH` on pushes to main, the builds that
 are released; a pull request's store is not kept, since nothing is released
-from it. `tools/image.sh --store DIR` seeds a build's work directory with a
+from it. A push whose run a newer push replaced while it waited (ci.yml's
+concurrency) keeps none either, so a release tags a main commit whose run
+finished. `tools/image.sh --store DIR` seeds a build's work directory with a
 kept store, and the fetch phase then reads what the store holds instead of
 downloading it: `fetch_image.py`, the bootstrap step and the lock's
 regeneration (`image_lock.py generate --mirror`) each check every file against

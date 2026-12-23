@@ -567,7 +567,7 @@ whichever is enabled without knowing which.
 
 **Local (`ninelives:storage-local`).** Sparse raw files on the machine's
 data partition, made by a service with no capabilities and handed to QEMU
-as open descriptors ([0019](decisions/0019-vm-disks-are-files.md)). No
+as open descriptors ([0021](decisions/0021-vm-disks-are-files.md)). No
 device-mapper, so no `CAP_SYS_ADMIN`. Volumes are thin (unwritten blocks
 cost nothing, nothing is overcommitted) and not shared; snapshots start as
 copies of a stopped volume. The fence is the driver's own per-volume epoch,
@@ -662,7 +662,7 @@ with no change to mission control.
 | #264 VM driver | Built as `ninelives:vm-qemu` on the SDK's driver runtime; the runtime is extracted as it is written |
 | #325 mission control manages VMs and nodes | VM operations come from `vm-qemu`'s declarations; `fx vm` is generated from them; adds the plugins page and `fx plugin` |
 | #326 bare-metal join | Joins a `compute` image; Make token takes the plugin set |
-| #327 local volumes | Becomes `ninelives:storage-local` implementing `volume/provider@1`; files on the data partition ([0019](decisions/0019-vm-disks-are-files.md)), not LVM-thin or ZFS |
+| #327 local volumes | Becomes `ninelives:storage-local` implementing `volume/provider@1`; files on the data partition ([0021](decisions/0021-vm-disks-are-files.md)), not LVM-thin or ZFS |
 | #328 image library | Part of `vm-qemu`; images stored as volumes from the provider |
 | #329 cloud-init seeds | Part of `vm-qemu` |
 | #330 guest bridge and VLANs | Becomes `ninelives:net-bridge` implementing `net/port@1` |

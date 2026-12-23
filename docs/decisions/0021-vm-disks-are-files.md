@@ -1,4 +1,4 @@
-# 0019: A VM's disks are files on the data partition, made with no capability
+# 0021: A VM's disks are files on the data partition, made with no capability
 
 **Status:** Accepted, 2026-12-23. It answers the storage half of
 [#349](https://github.com/GetFelix/ninelives/issues/349) and settles the

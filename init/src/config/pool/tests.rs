@@ -85,7 +85,7 @@ fn a_service_without_a_pool_has_none() {
 fn every_fd_kind_parses_and_each_is_listed_once() {
     let pool = pool_of(&pool_with(
         r#"fds = ["unix"]"#,
-        r#"fds = ["block", "char 10:232", "unix", "tun"]"#,
+        r#"fds = ["block", "char 10:232", "unix", "tun", "file"]"#,
     ));
     assert_eq!(
         pool.fds,
@@ -96,7 +96,8 @@ fn every_fd_kind_parses_and_each_is_listed_once() {
                 minor: 232
             },
             FdKind::Unix,
-            FdKind::Tun
+            FdKind::Tun,
+            FdKind::File
         ]
     );
     refused(
@@ -104,7 +105,8 @@ fn every_fd_kind_parses_and_each_is_listed_once() {
         "`unix` is listed twice",
     );
     for bad in [
-        "file",
+        "regular",
+        "File",
         "char 10",
         "char :1",
         "char 10:x",

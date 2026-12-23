@@ -2,12 +2,12 @@
 //! `TPMS_ATTEST` and signatures, which the join and the issuer each take
 //! from the other side.
 //!
-//! The same bytes go to all three decoders. Each must stay within its
+//! The same bytes go to all four decoders, the event log's included. Each must stay within its
 //! bounds on memory, and a public area it accepts must decode again from
 //! the bytes it kept, to the same thing, since its name and its pin are
 //! hashes of those bytes.
 
-use ninelives_join::tpm::{Attest, Public, Signature};
+use ninelives_join::tpm::{Attest, Public, Signature, eventlog};
 
 use crate::peak;
 
@@ -27,13 +27,15 @@ pub struct Accepted {
     pub attest: bool,
     /// `TPMT_SIGNATURE`.
     pub signature: bool,
+    /// The firmware's event log.
+    pub eventlog: bool,
 }
 
 impl Accepted {
     /// Whether any decoder took them.
     #[must_use]
     pub fn any(self) -> bool {
-        self.public || self.attest || self.signature
+        self.public || self.attest || self.signature || self.eventlog
     }
 }
 
@@ -60,9 +62,16 @@ pub fn check(data: &[u8]) -> Accepted {
     bounded("attest", held, data.len());
     let (signature, held) = peak(|| Signature::parse(data));
     bounded("signature", held, data.len());
+    let (log, held) = peak(|| eventlog::replay(data));
+    bounded("event log", held, data.len());
+    if let Ok(log) = &log {
+        // At most one application per event, each at least an event long.
+        assert!(log.applications.len() <= eventlog::MAX_EVENTS);
+    }
     Accepted {
         public: public.is_ok(),
         attest: attest.is_ok(),
         signature: signature.is_ok(),
+        eventlog: log.is_ok(),
     }
 }

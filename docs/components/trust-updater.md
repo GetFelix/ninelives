@@ -7,7 +7,7 @@ it is newer than the set it has. Tracked in
 [#107](https://github.com/GetFelix/ninelives/issues/107).
 
 Status: designed here, not built. Decided in the join design: the trust
-update path is a signed single-purpose updater, built in M3
+update path is a signed single-purpose updater, built in M4
 ([join.md, Trust](join.md#certificates-per-role)).
 
 ## Why

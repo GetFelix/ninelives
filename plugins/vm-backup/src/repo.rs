@@ -1,0 +1,455 @@
+//! The repository's steps over a [`Store`]: opening it, a backup, a
+//! restore, listing and deleting backups (vm-backup.md, "The repository in
+//! the bucket", "Restore"). [`S3Store`] is the store `nl-backup` uses; the
+//! tests use one in memory.
+//!
+//! Collection, which deletes chunks no manifest names, needs the objects'
+//! ages and the controller's guard (vm-backup.md, "Retention and
+//! collection") and comes with the service.
+
+use std::fmt;
+use std::os::fd::AsFd;
+use std::time::Instant;
+
+use rustix::fs::fstat;
+use rustix::io::Errno;
+
+use crate::chunks::{stored_chunks, write_chunk};
+use crate::format::{CHUNK, ChunkId, FormatError, Manifest, ManifestDisk, RepoKey, config_text};
+use crate::http::Response;
+use crate::https::{self, Tls, TransportError};
+use crate::s3::{self, Credentials, Endpoint, Request, S3Error};
+
+/// The AEAD tag a sealed chunk adds.
+const TAG: usize = 16;
+/// Largest manifest object read: 8 disks of 64 TiB in 4 MiB chunks would
+/// be far more, but a manifest names only stored chunks, about 70 bytes
+/// each; 64 MiB is a million of them, 4 TiB of data.
+const MAX_MANIFEST: usize = 64 << 20;
+/// The `config` object is a few lines.
+const MAX_CONFIG: usize = 4096;
+
+/// Why a store request failed.
+#[derive(Debug)]
+pub enum StoreError {
+    Transport(TransportError),
+    S3(S3Error),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(e) => write!(f, "{e}"),
+            Self::S3(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+/// The bucket, as the repository needs it.
+pub trait Store {
+    /// Writes `body` at `key`, replacing what is there.
+    fn put(&self, key: &str, body: &[u8]) -> Result<(), StoreError>;
+    /// Writes `body` at `key` only if nothing is there: `false` if
+    /// something was.
+    fn put_new(&self, key: &str, body: &[u8]) -> Result<bool, StoreError>;
+    /// The object at `key`, at most `max` bytes, or `None`.
+    fn get(&self, key: &str, max: usize) -> Result<Option<Vec<u8>>, StoreError>;
+    fn exists(&self, key: &str) -> Result<bool, StoreError>;
+    /// Deletes `key`; deleting what is not there is not an error.
+    fn delete(&self, key: &str) -> Result<(), StoreError>;
+    /// Every key that starts with `prefix`.
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError>;
+}
+
+/// An S3-compatible bucket over HTTPS.
+#[derive(Debug, Clone)]
+pub struct S3Store {
+    pub endpoint: Endpoint,
+    pub credentials: Credentials,
+    pub tls: Tls,
+    /// Seconds since 1970, for signing.
+    pub now: fn() -> i64,
+}
+
+/// The system clock, for [`S3Store::now`].
+pub fn system_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+impl S3Store {
+    fn call(&self, mut request: Request, body: &[u8], max: usize) -> Result<Response, StoreError> {
+        request
+            .sign(&self.endpoint, &self.credentials, (self.now)())
+            .map_err(StoreError::S3)?;
+        // An error's body is read up to the list limit, for its code.
+        https::send(
+            &self.tls,
+            &self.endpoint,
+            &request,
+            body,
+            max.max(s3::MAX_LIST_BODY),
+        )
+        .map_err(StoreError::Transport)
+    }
+}
+
+fn expect_ok(r: &Response) -> Result<(), StoreError> {
+    s3::check_status(r.status, &r.body).map_err(StoreError::S3)
+}
+
+impl Store for S3Store {
+    fn put(&self, key: &str, body: &[u8]) -> Result<(), StoreError> {
+        let r = self.call(Request::put(&self.endpoint, key, body), body, 0)?;
+        expect_ok(&r)
+    }
+
+    fn put_new(&self, key: &str, body: &[u8]) -> Result<bool, StoreError> {
+        let r = self.call(Request::put_new(&self.endpoint, key, body), body, 0)?;
+        if r.status == 412 {
+            return Ok(false);
+        }
+        expect_ok(&r).map(|()| true)
+    }
+
+    fn get(&self, key: &str, max: usize) -> Result<Option<Vec<u8>>, StoreError> {
+        let r = self.call(Request::get(&self.endpoint, key), &[], max)?;
+        if r.status == 404 {
+            return Ok(None);
+        }
+        expect_ok(&r)?;
+        if r.body.len() > max {
+            return Err(StoreError::S3(S3Error::Body("object too long")));
+        }
+        Ok(Some(r.body))
+    }
+
+    fn exists(&self, key: &str) -> Result<bool, StoreError> {
+        let r = self.call(Request::head(&self.endpoint, key), &[], 0)?;
+        if r.status == 404 {
+            return Ok(false);
+        }
+        expect_ok(&r).map(|()| true)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), StoreError> {
+        let r = self.call(Request::delete(&self.endpoint, key), &[], 0)?;
+        if r.status == 404 {
+            return Ok(());
+        }
+        expect_ok(&r)
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        let mut keys = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let request = Request::list(&self.endpoint, prefix, after.as_deref());
+            let r = self.call(request, &[], s3::MAX_LIST_BODY)?;
+            expect_ok(&r)?;
+            let page = s3::parse_list(&r.body).map_err(StoreError::S3)?;
+            keys.extend(page.keys);
+            match page.next {
+                // A store that hands back the token it was given would loop.
+                Some(next) if after.as_deref() != Some(next.as_str()) => after = Some(next),
+                Some(_) => return Err(StoreError::S3(S3Error::Body("list token repeated"))),
+                None => return Ok(keys),
+            }
+        }
+    }
+}
+
+/// Why a repository step failed.
+#[derive(Debug)]
+pub enum RepoError {
+    Store(StoreError),
+    Format(FormatError),
+    /// The bucket's `config` is not this repository's: another key, format
+    /// or chunk size. Nothing was written.
+    Config,
+    /// Reading a disk or writing a new volume failed.
+    Disk(Errno),
+    /// The step's deadline passed before it finished. A backup that stops
+    /// here has uploaded no manifest.
+    Deadline,
+    /// The manifest is not in the bucket.
+    NoBackup,
+    /// A chunk the manifest names is missing, or does not open with this
+    /// key or give its id.
+    Chunk(ChunkId),
+    /// The restore's targets do not match the manifest's disks: by serial,
+    /// or a target whose length is not the disk's.
+    Targets(String),
+}
+
+impl fmt::Display for RepoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(e) => write!(f, "bucket: {e}"),
+            Self::Format(e) => write!(f, "{e}"),
+            Self::Config => f.write_str("the bucket's config is another repository's"),
+            Self::Disk(e) => write!(f, "disk: {e}"),
+            Self::Deadline => f.write_str("deadline passed"),
+            Self::NoBackup => f.write_str("no such backup"),
+            Self::Chunk(id) => write!(f, "chunk {} missing or altered", id.hex()),
+            Self::Targets(why) => write!(f, "restore targets: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for RepoError {}
+
+impl From<StoreError> for RepoError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
+impl From<FormatError> for RepoError {
+    fn from(e: FormatError) -> Self {
+        Self::Format(e)
+    }
+}
+
+/// One disk to back up: its serial, a descriptor of its snapshot, and its
+/// length.
+pub struct Source<F> {
+    pub serial: String,
+    pub fd: F,
+    pub length: u64,
+}
+
+/// What a backup sent.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BackupReport {
+    /// The manifest's object key.
+    pub manifest: String,
+    /// Chunks the manifests name, and how many of them were uploaded now.
+    pub chunks: u64,
+    pub uploaded: u64,
+    /// Bytes uploaded, sealed chunks and the manifest.
+    pub bytes: u64,
+}
+
+/// A repository in a store, under a prefix.
+pub struct Repo<'a, S> {
+    store: &'a S,
+    prefix: String,
+    key: &'a RepoKey,
+}
+
+impl<'a, S: Store> Repo<'a, S> {
+    /// Opens the repository under `prefix`, writing its `config` if there
+    /// is none. A `config` that is another repository's is refused before
+    /// anything else is read or written.
+    pub fn open(store: &'a S, prefix: &str, key: &'a RepoKey) -> Result<Self, RepoError> {
+        let prefix = prefix.trim_end_matches('/').to_owned();
+        let config_key = format!("{prefix}/config");
+        let ours = config_text(key);
+        let held = match store.get(&config_key, MAX_CONFIG)? {
+            Some(held) => held,
+            None if store.put_new(&config_key, ours.as_bytes())? => ours.clone().into_bytes(),
+            // Another machine wrote it first: read what it wrote.
+            None => store.get(&config_key, MAX_CONFIG)?.unwrap_or_default(),
+        };
+        if held != ours.as_bytes() {
+            return Err(RepoError::Config);
+        }
+        Ok(Self { store, prefix, key })
+    }
+
+    /// Backs `disks` up as backup `backup` of `vm`, taken at `time` with
+    /// `spec`. Chunks the bucket already holds are not sent again. The
+    /// manifest goes last, and only if every chunk went and `deadline` has
+    /// not passed.
+    pub fn back_up<F: AsFd>(
+        &self,
+        vm: &str,
+        backup: &str,
+        time: i64,
+        spec: &str,
+        disks: &[Source<F>],
+        deadline: Instant,
+    ) -> Result<BackupReport, RepoError> {
+        let mut manifest = Manifest {
+            vm: vm.to_owned(),
+            backup: backup.to_owned(),
+            time,
+            spec: spec.to_owned(),
+            disks: Vec::new(),
+        };
+        // Checked before any upload, with the disks as they will be.
+        let mut probe = manifest.clone();
+        probe.disks = disks
+            .iter()
+            .map(|d| ManifestDisk {
+                serial: d.serial.clone(),
+                length: d.length,
+                chunks: Vec::new(),
+            })
+            .collect();
+        probe.check()?;
+
+        let mut report = BackupReport::default();
+        for disk in disks {
+            let mut chunks = Vec::new();
+            let mut failed: Option<RepoError> = None;
+            let walked = stored_chunks(&disk.fd, disk.length, |offset, bytes| {
+                let step = (|| {
+                    if Instant::now() >= deadline {
+                        return Err(RepoError::Deadline);
+                    }
+                    let (id, object) = self.key.seal_chunk(bytes)?;
+                    let name = id.object(&self.prefix);
+                    if !self.store.exists(&name)? {
+                        self.store.put(&name, &object)?;
+                        report.uploaded = report.uploaded.saturating_add(1);
+                        report.bytes = report.bytes.saturating_add(object.len() as u64);
+                    }
+                    report.chunks = report.chunks.saturating_add(1);
+                    chunks.push((offset, id));
+                    Ok(())
+                })();
+                step.map_err(|e| {
+                    failed = Some(e);
+                    Errno::CANCELED
+                })
+            });
+            if let Some(e) = failed {
+                return Err(e);
+            }
+            walked.map_err(RepoError::Disk)?;
+            manifest.disks.push(ManifestDisk {
+                serial: disk.serial.clone(),
+                length: disk.length,
+                chunks,
+            });
+        }
+        manifest.check()?;
+        if Instant::now() >= deadline {
+            return Err(RepoError::Deadline);
+        }
+        let name = manifest.object(&self.prefix);
+        let sealed = self.key.seal_manifest(&name, &manifest.encode())?;
+        self.store.put(&name, &sealed)?;
+        report.bytes = report.bytes.saturating_add(sealed.len() as u64);
+        report.manifest = name;
+        Ok(report)
+    }
+
+    /// The object key of backup `backup` of `vm`, once both are checked as
+    /// a manifest's names.
+    fn manifest_key(&self, vm: &str, backup: &str) -> Result<String, RepoError> {
+        let probe = Manifest {
+            vm: vm.to_owned(),
+            backup: backup.to_owned(),
+            time: 0,
+            spec: "-".to_owned(),
+            disks: vec![ManifestDisk {
+                serial: "d".to_owned(),
+                length: 0,
+                chunks: Vec::new(),
+            }],
+        };
+        probe.check()?;
+        Ok(probe.object(&self.prefix))
+    }
+
+    /// The manifest of backup `backup` of `vm`.
+    pub fn manifest(&self, vm: &str, backup: &str) -> Result<Manifest, RepoError> {
+        let name = self.manifest_key(vm, backup)?;
+        let object = self
+            .store
+            .get(&name, MAX_MANIFEST)?
+            .ok_or(RepoError::NoBackup)?;
+        let text = self.key.open_manifest(&name, &object)?;
+        let manifest = Manifest::decode(&text)?;
+        // The object key is sealed in as associated data, so these hold;
+        // checked anyway, as a restore writes by them.
+        if manifest.vm != vm || manifest.backup != backup {
+            return Err(RepoError::NoBackup);
+        }
+        Ok(manifest)
+    }
+
+    /// Restores backup `backup` of `vm` into `targets`, one new volume per
+    /// disk by serial, each already as long as the disk. Every chunk is
+    /// checked against its id before it is written; offsets the manifest
+    /// leaves out are not written, so they stay holes. On an error the
+    /// targets hold part of the backup and are the caller's to delete.
+    pub fn restore<F: AsFd>(
+        &self,
+        vm: &str,
+        backup: &str,
+        targets: &[(String, F)],
+        deadline: Instant,
+    ) -> Result<Manifest, RepoError> {
+        let manifest = self.manifest(vm, backup)?;
+        if targets.len() != manifest.disks.len() {
+            return Err(RepoError::Targets(format!(
+                "{} targets for {} disks",
+                targets.len(),
+                manifest.disks.len()
+            )));
+        }
+        for disk in &manifest.disks {
+            let (_, fd) = targets
+                .iter()
+                .find(|(serial, _)| *serial == disk.serial)
+                .ok_or_else(|| RepoError::Targets(format!("no target for {}", disk.serial)))?;
+            let size = fstat(fd).map_err(RepoError::Disk)?.st_size;
+            if u64::try_from(size).ok() != Some(disk.length) {
+                return Err(RepoError::Targets(format!(
+                    "{} is {size} bytes, not {}",
+                    disk.serial, disk.length
+                )));
+            }
+            let max = usize::try_from(CHUNK)
+                .unwrap_or(usize::MAX)
+                .saturating_add(TAG);
+            for (offset, id) in &disk.chunks {
+                if Instant::now() >= deadline {
+                    return Err(RepoError::Deadline);
+                }
+                let object = self
+                    .store
+                    .get(&id.object(&self.prefix), max)?
+                    .ok_or(RepoError::Chunk(*id))?;
+                let bytes = self
+                    .key
+                    .open_chunk(id, object)
+                    .map_err(|_| RepoError::Chunk(*id))?;
+                let end = offset.saturating_add(bytes.len() as u64);
+                if end > disk.length {
+                    return Err(RepoError::Chunk(*id));
+                }
+                write_chunk(fd, *offset, &bytes).map_err(RepoError::Disk)?;
+            }
+        }
+        Ok(manifest)
+    }
+
+    /// Every backup in the bucket, as (vm, backup), in key order.
+    pub fn backups(&self) -> Result<Vec<(String, String)>, RepoError> {
+        let under = format!("{}/backups/", self.prefix);
+        let keys = self.store.list(&under)?;
+        Ok(keys
+            .iter()
+            .filter_map(|k| k.strip_prefix(&under))
+            .filter_map(|rest| rest.split_once('/'))
+            .filter(|(vm, backup)| !vm.is_empty() && !backup.is_empty() && !backup.contains('/'))
+            .map(|(vm, backup)| (vm.to_owned(), backup.to_owned()))
+            .collect())
+    }
+
+    /// Deletes a backup's manifest. Its chunks stay until a collection.
+    pub fn delete_backup(&self, vm: &str, backup: &str) -> Result<(), RepoError> {
+        self.store.delete(&self.manifest_key(vm, backup)?)?;
+        Ok(())
+    }
+}

@@ -66,8 +66,8 @@ the issuer already carry, as rustls will be for the S3 connection.
 A **manifest** names the VM, the backup's id and time (the log's), the VM's
 spec as it was, and for each disk its serial, length and the (offset, chunk
 id) pairs of its stored chunks. It is sealed the same way, with its own
-object key as associated data and a random nonce. It is uploaded last, so a backup that stops
-part way leaves chunks and no manifest.
+object key as associated data and a random nonce. It is uploaded last, so
+a backup that stops part way leaves chunks and no manifest.
 
 ### Keys and credentials
 

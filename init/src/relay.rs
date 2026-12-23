@@ -381,8 +381,7 @@ pub(crate) enum FdInfo {
     },
     /// A regular file.
     File,
-    /// Anything else: a directory, a symlink (an `O_PATH` fd), a pipe, a
-    /// pidfd.
+    /// Anything else: a directory, a pipe, a pidfd.
     Other,
 }
 

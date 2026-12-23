@@ -209,7 +209,7 @@ fn an_fd_passes_only_as_a_kind_the_pool_lists() {
     );
     assert_eq!(check_fds(&vm, &[FdInfo::Block, kvm, tap]), Ok(()));
     // A regular file passes only where the pool lists `file` (0021); a
-    // directory, pipe or `O_PATH` fd never does.
+    // directory or a pipe never does.
     assert_eq!(fd_kind(&vm, FdInfo::File), None);
     let files = pool(r#""unix", "file", "tun""#);
     assert_eq!(fd_kind(&files, FdInfo::File), Some(FdKind::File));

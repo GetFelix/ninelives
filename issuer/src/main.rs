@@ -255,6 +255,20 @@ mod linux {
             maker,
         )
         .map_err(|e| fail("assertion key", PERMANENT, e))?;
+        let shared = match &loaded.log_key {
+            Some(k) => shared.with_log_key(
+                ring::signature::EcdsaKeyPair::from_pkcs8(
+                    &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+                    k,
+                    &rng,
+                )
+                .map_err(|e| fail("log key", PERMANENT, e))?,
+            ),
+            None => {
+                say("no log key in Start: Log is refused");
+                shared
+            }
+        };
         let listener = TcpListener::bind(args.listen).map_err(|e| fail("listen", TEMPORARY, e))?;
         say(&format!("serving on {}", args.listen));
         let log: Arc<Log> = Arc::new(|peer, done| say(&format!("{peer}: {done:?}")));

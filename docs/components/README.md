@@ -19,3 +19,4 @@ code. The required sections are in
 | `fx` (M5) | [fx.md](fx.md) ([#12](https://github.com/GetFelix/ninelives/issues/12)) | Design in review ([0011](../decisions/0011-fx-is-a-client.md) proposed); `fx why`, `fx at` and `fx what-if` in [`tools/fx/`](../../tools/fx/); `fx run` in review |
 | Mission control | [mission-control.md](mission-control.md) | Design in review ([0012](../decisions/0012-mission-control-is-a-dioxus-client.md) proposed); first build, on sample data, in [`tools/mission-control/`](../../tools/mission-control/) |
 | Attested join for core machines | [attested-join.md](attested-join.md) ([#268](https://github.com/GetFelix/ninelives/issues/268)) | Design in review; not built |
+| Guest network floor (compute profile) | [guest-network.md](guest-network.md) ([#346](https://github.com/GetFelix/ninelives/issues/346)) | Design accepted; not built |

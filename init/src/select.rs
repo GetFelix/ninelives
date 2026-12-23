@@ -230,6 +230,7 @@ fn spec(config: &'static Config, s: &'static Service) -> Spec {
         roles: &s.roles,
         join_env: !s.join_env.is_empty(),
         reboot_on_loss: s.reboot_on_loss,
+        children: s.children.is_some(),
         holds_certificate: s.renews.is_some()
             || config
                 .services

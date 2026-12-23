@@ -6,7 +6,8 @@ inputs produced a record. It is a client on the user's own computer
 ([0011](../decisions/0011-fx-is-a-client.md)), tracked in
 [#12](https://github.com/GetFelix/ninelives/issues/12).
 
-Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/).
+Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/),
+and `fx issuer`'s read-only commands.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)).
 
@@ -75,6 +76,7 @@ refused. A path names exactly one stream.
 | `fx at <offset\|time> /proc/<id> inspect` | The workload's spec, its first claim, the nearest snapshot, the modules and the inputs after the snapshot, as `felixd replay --to` does | Nothing | 2 |
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
+| `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx node replace <id> --role <role> --reason <text>` | Nothing yet: it previews the steps of [replacing a compromised machine](replace-compromised.md) for that role | Nothing | replace-compromised.md slice 2 |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
@@ -348,6 +350,48 @@ itself.
 The walk ends early, with the reason, when a record is trimmed, a record's
 version or kind is one fx does not know, a read fails, the claim is not found
 within the bound, it has taken 64 hops, or it would visit a record twice.
+
+### `fx issuer`
+
+The operator's commands at the issuer ([issuer.md](issuer.md#admin-commands)),
+which `fx node replace` also sends ([replace-compromised.md](replace-compromised.md)).
+The read-only ones come first:
+
+| Command | Admin command | Prints |
+|---|---|---|
+| `fx issuer list tokens\|nodes\|intermediates` | List, page after page until the table ends | One row per line: a token's id, role, node, expiry and state; a node's id, role, incarnation, last `notAfter` and whether it was revoked; an intermediate's CA, SHA-256 and `notAfter` |
+| `fx issuer alerts [--after <hash>]` | Alerts, one page | Each alert's entry hash, code, subject and time, then the cursor to give `--after` next |
+| `fx issuer keys [--jwks]` | Export keys | Each assertion key's id, whether it is active and its SHA-256; with `--jwks`, the JWK set for Felix's inline `jwks` |
+
+Each command is its own TLS 1.3 connection, as the issuer takes one request
+per connection, through the join's own client (`ninelives-join`'s `wire` and
+`tls`): the issuer is checked against the root's pin exactly as a joining
+machine checks it, and fx presents the operator's self-signed certificate.
+Decided:
+
+- **Settings.** `--issuer` (`FX_ISSUER`, `ip:port` or `host:port`, comma
+  separated, tried in order), `--issuer-name` (`FX_ISSUER_NAME`, the name on
+  the issuer's certificate), `--issuer-root` (`FX_ISSUER_ROOT`, the SHA-256
+  of the issuer root's SubjectPublicKeyInfo in 64 hex digits, the pin a join
+  config carries), and `--operator-cert` and `--operator-key`
+  (`FX_OPERATOR_CERT`, `FX_OPERATOR_KEY`), the operator's certificate and its
+  PKCS#8 P-256 key in PEM. All are required; the key file must be the user's
+  own and private (I7). None reaches the Felix settings, and the Felix
+  settings are not read.
+- **Bounds.** `list` stops after 1000 pages (100,000 rows) and says so,
+  since a table that large is not something to page through on a terminal.
+  A page whose rows are not the table asked for, or whose cursor does not
+  move forward, ends the command as a protocol error.
+- **Output.** Every string from the issuer is escaped as the log's are (I2):
+  an alert's subject is whatever the alert names. Times are RFC 3339 in UTC.
+  `--json` prints one object.
+- **Exit status.** 0 when the issuer answered done; 1 when it answered
+  refused or not found (an Alerts cursor it does not hold is not found); 2
+  for a usage, settings or connection error, or an answer that breaks the
+  protocol.
+- **Later slices.** Make token, Approve and Revoke node, which change the
+  registry, come next, each previewed and sent only with `--yes`; then Log
+  (#269) once the issuer serves it.
 
 ### Output
 

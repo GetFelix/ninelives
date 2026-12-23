@@ -132,6 +132,10 @@ pub(crate) enum Action {
     /// exits and closes the config partition with it (init.md, "The join's
     /// config partition fd"). Only `phases` sends it.
     Release,
+    /// Write `1` to each of its pool's slots' `run/cgroup.kill` (0017): its
+    /// children go with it once it is stopped or has failed for good. Only
+    /// the machine sends it, and only for a service with a pool.
+    KillChildren,
 }
 
 /// A service state change, for the records (init.md, "State reports").

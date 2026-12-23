@@ -17,8 +17,8 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   aarch64, or the workflows themselves. Everything else waits for the next
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
-- one per Rust crate job (`init`, `fx`, `mission_control`, `join`, `fuzz`,
-  `issuer`): the change touches that crate, a crate it builds from, a file
+- one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`,
+  `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 
 Anything but a pull request runs everything. `lint` and `python` always
@@ -50,8 +50,9 @@ CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.
 # files outside them its tests read.
 CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
-    "fx": re.compile(r"^(tools/fx/|images/components\.toml$)"),
+    "fx": re.compile(r"^(tools/fx/|join/|images/components\.toml$)"),
     "mission_control": re.compile(r"^tools/mission-control/"),
+    "storage_local": re.compile(r"^plugins/storage-local/"),
     "join": re.compile(r"^join/"),
     "fuzz": re.compile(r"^join/"),
     "issuer": re.compile(r"^(issuer/|join/)"),

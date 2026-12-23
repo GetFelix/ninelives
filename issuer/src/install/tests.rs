@@ -195,7 +195,8 @@ fn a_request_then_its_answer_provision_the_issuer() {
 
     let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
     let start = registry.state().start().unwrap().clone();
-    assert_eq!(start, c.request.start(NOW * 1000));
+    assert!(start.log_key.is_some());
+    assert_eq!(start, c.request.start(NOW * 1000, start.log_key.unwrap()));
     assert_eq!(
         registry.state().operators().unwrap().list.contents.sequence,
         1
@@ -207,6 +208,29 @@ fn a_request_then_its_answer_provision_the_issuer() {
     assert_eq!(loaded.config.broker_port, c.request.broker_port);
     assert_eq!(loaded.config.addresses, c.request.addresses);
     assert_eq!(loaded.assertion_keys.len(), 1);
+    // The log key is the one Start names.
+    let log_key = loaded.log_key.unwrap();
+    assert_eq!(
+        crate::provision::spki(&log_key, &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING),
+        start.log_key
+    );
+    // Another key in its file is refused, rather than signing records no
+    // reader can check.
+    let other = ring::signature::EcdsaKeyPair::generate_pkcs8(
+        &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        &ring::rand::SystemRandom::new(),
+    )
+    .unwrap();
+    let mut text = Vec::new();
+    ninelives_join::pem::push(&mut text, "PRIVATE KEY", other.as_ref());
+    issuer
+        .data
+        .write("issuer/keys/log.key", &text, 0o600)
+        .unwrap();
+    assert!(matches!(
+        load(&issuer.data, &keys, registry.state()),
+        Err(InstallError::Config)
+    ));
 }
 
 #[test]

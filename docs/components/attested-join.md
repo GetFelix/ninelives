@@ -1,0 +1,275 @@
+# Attested join
+
+A core machine's join, checked by the issuer against the machine's TPM: that
+the machine is the one the operator meant, that it booted a NineLives image
+the cluster allows, and that its cluster key cannot leave it. Tracked in
+[#268](https://github.com/GetFelix/ninelives/issues/268).
+
+Status: designed here, not built. It pulls part of M4's measured boot
+([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
+forward for the core role, and adds the steps below to the
+[join](join.md#the-exchange-with-the-issuer) and the
+[issuer](issuer.md). Storage and worker roles join as today until M4.
+
+## Why
+
+A join token is a bearer secret, not bound to hardware
+([join.md, The token](join.md#the-token)). Whoever redeems it first, from
+anywhere that reaches the issuer, gets the node id and role it names, and the
+theft shows only when the real machine is refused. For a core machine that
+is the control plane: its Raft token, every tenant's signing-key seeds (T24)
+and the cluster-admin token (T25). The machine's keys are software keys in
+files until M4, so a copied disk or a reused key is a working identity until
+the next renewal.
+
+## What it does
+
+- **Binds a core token to one TPM.** The operator gives the expected
+  endorsement key (EK) when making a core token, as its SHA-256. The issuer
+  redeems the token only for a machine that proves it holds that EK's TPM.
+  A stolen token is useless without the machine.
+- **Checks what booted, as far as the firmware can say.** The machine
+  quotes PCR 4, 11, 12 and 13 under a fresh nonce and sends the firmware's
+  event log. PCR 4 is extended by the firmware, before the UKI runs, with
+  the Authenticode hash of every EFI application it starts. The issuer
+  replays the log to the quoted PCR 4 and requires the one application to
+  be an allowed UKI. PCR 11 is what the systemd stub measures inside that
+  UKI: the kernel and its command line with the root hash. PCR 12 and 13
+  must be at their initial value: no override or extension was loaded
+  ([image.md, The ESP](image.md#the-esp-is-input-to-the-stub)). PCR 11
+  alone is not enough: the stub extends it, not the firmware, so a loader
+  of someone's own could extend PCR 11 with an allowed image's published
+  values and leave 12 and 13 alone. PCR 4 shows that loader. This trusts
+  the firmware to measure honestly; until Secure Boot with only NineLives'
+  keys (M4, S13), a machine whose firmware was replaced can still lie, so
+  before M4 this pins the machine firmly and the image only as far as its
+  firmware is honest.
+- **Makes the cluster key TPM-resident.** The join creates the machine's
+  cluster key in the TPM under the endorsement hierarchy, non-duplicable, and
+  the TPM certifies it with the attestation key (AK). The issuer records it
+  with the node. From then on every renewal needs a signature from that key
+  (join.md, "From M4"), so a service key copied off the machine cannot renew
+  past its 24 hours.
+
+## What it does not do
+
+- **It does not authenticate the issuer to the machine.** The machine still
+  trusts the issuer root fingerprint in its config partition. A rewritten
+  config makes the machine join someone else's cluster; attestation tells
+  our issuer nothing about it, and that machine holds none of ours. Verified
+  boot (S13) is what keeps the config partition's reader honest.
+- **It does not protect service keys at rest.** Felix and felixd load PEM
+  files. Encryption at rest (S16) does that, at M4.
+- **It does not cover storage and worker machines in M2.** Their tokens stay
+  bearer tokens; the same steps apply to them once the image's TPM drivers
+  and a measured UKI are in every release (M4).
+- **It does not trust any TPM.** A genuine TPM from any vendor is not enough:
+  the EK the operator pinned is.
+
+## The exchange, with attestation
+
+The join's messages ([join.md](join.md#the-exchange-with-the-issuer)) gain
+two steps for a token whose record holds an EK. Every other token takes the
+exchange as it is.
+
+1. **Join**: unchanged.
+2. **Challenge**: the nonce, as today, plus `attest = true`.
+3. **Endorse**, machine to issuer: the EK's public area, its certificate from
+   the TPM's NV index if it has one, and the public area of the AK, a
+   restricted signing key (ECC P-256) the join creates under the endorsement
+   hierarchy. The EK is the TCG's default template L-1 (RSA 2048) or L-2
+   (ECC P-256), read from the TPM's persistent handle or created from the
+   template; the pin is the SHA-256 of its public area, whichever it is.
+4. **Activate**, issuer to machine: the issuer checks `SHA-256(EK public)`
+   against the token's pinned value, and that the AK's public area has
+   `restricted`, `sign`, `fixedTPM`, `fixedParent` and
+   `sensitiveDataOrigin` set and `decrypt` clear, so only the TPM can have
+   made it and it can sign only what the TPM itself produced. Then it runs
+   `MakeCredential` for the AK's name with a fresh 32-byte secret,
+   encrypted to the EK: RSA-OAEP for an RSA EK, ECDH for an ECC one. Only
+   the TPM that holds both keys can open it.
+5. **Proof**, machine to issuer: as today, plus
+   - the secret, from `ActivateCredential`;
+   - a `TPM2_Quote` by the AK over PCR 4, 11, 12 and 13 in the SHA-256
+     bank, with the qualifying data
+     `SHA-256("ninelives-attest-v1" || exporter || nonce || token id)`, so
+     the quote is bound to this TLS session and this redemption;
+   - the firmware's event log, for PCR 4;
+   - the cluster key's public area and its `TPM2_Certify` by the AK, which
+     says the key is in this TPM, fixed to it and not duplicable.
+6. **Issued** or **Refused**: the issuer checks, in order:
+   1. the secret;
+   2. the quote's and the certify's `TPMS_ATTEST`: the `TPM_GENERATED`
+      magic, the type (`TPM_ST_ATTEST_QUOTE`, `TPM_ST_ATTEST_CERTIFY`), the
+      signature by the AK, and the qualifying data;
+   3. the quote's selection: exactly PCRs 4, 11, 12 and 13, SHA-256 bank,
+      and its digest against the PCR values sent;
+   4. the event log replays to PCR 4, and its one EFI application is an
+      allowed UKI;
+   5. PCR 12 and 13 at their initial values, PCR 11 in the allowed set for
+      that UKI;
+   6. the cluster key's attributes in the certify (`fixedTPM`,
+      `fixedParent`, `sensitiveDataOrigin`, `sign`, not `decrypt`).
+
+   An EK that does not match the pin is refused and alerted, and the token
+   is not spent: with the EK pinned, a thief with the wrong TPM cannot use
+   it, so spending it would only let the thief burn the real machine's
+   token. Any later failure, with the pinned EK, is `token_refused` with
+   the token spent, since the right TPM failing a check is either an
+   image the operator has not allowed or the machine itself under attack;
+   the issuer raises an alert with the step that failed. On success the
+   registry records the EK hash, the AK and the cluster key with the node.
+
+The exchange's messages are version 2 with these layouts: version 1 refuses
+unknown tags, so the new steps cannot be added to it. A join with a token
+that holds no EK may use either version.
+
+**Retries.** A core join retries while it waits for approval, and a
+different key set on a retry blocks the token (join.md). So the AK and the
+cluster key are created once, on the first run, and their public and
+private areas (wrapped by the TPM, useless off it) are kept under
+`$DATA/join/pending` beside the service keys. A retry loads them and
+runs the whole exchange again: the same AK, a fresh secret to activate, and
+a new quote over the new nonce. The fingerprint the operator compares at approval
+covers the cluster key as well as the service keys.
+
+The core role's operator approval ([join.md](join.md#the-exchange-with-the-issuer))
+still applies after these checks, and shows the PCR 11 value and which
+allowed image it matched.
+
+## Allowed images
+
+The issuer keeps a list of allowed images, each the UKI's Authenticode hash
+and its expected PCR 11. Until images are signed (M4), the build computes
+both and publishes them beside the `.efi` output. PCR 11 is computed for
+the stub's own measurements only, with no boot phase strings, since our
+init never runs `systemd-pcrphase` and nothing extends PCR 11 after the
+stub. An operator adds an image to the issuer's list with an Admin command,
+which shows the image it came from.
+From M4 the list is replaced by the offline-signed expected PCR 11 values
+the image design already plans (image.md, "PCR policy key"), and the issuer
+checks the signature instead of a list.
+
+An image update changes PCR 11. A machine already joined does not attest
+again until it renews (below), so an operator adds the new image's value
+before rolling it out, and removes old values once no machine runs them.
+
+## Renewal
+
+A core machine's renewal message gains a signature by its TPM-resident
+cluster key over the renewal's own nonce. The issuer refuses a renewal
+without it for a node registered with one. A quote is not required at
+renewal in this slice; adding PCR 4 and 11 to renewal is the M4 step that
+makes an updated image re-attest.
+
+**Who opens the TPM.** One small service, `nl-tpm`, at a uid of its own in
+the `tss` group, is the only process that opens `/dev/tpmrm0` after the
+join; the join opens it during the join only. The renewal helpers ask
+`nl-tpm` over a socket to sign their renewal's nonce with the cluster key,
+and it signs nothing else. A compromised `nl-tpm` can sign renewals for
+this machine's own identity, which the machine already holds, and extend
+PCRs, which makes the next attestation fail: a denial, not a forgery.
+
+**At M4.** image.md seals the machine's cluster key under a PCR 11 policy
+with a minimum version (Rollback). Here the key has no policy, so any OS
+booted on that machine can ask the TPM to sign a renewal. At M4 the key
+gets the same policy: `PolicyAuthorize` with the PCR policy key over PCR 4
+and 11, and the NV counter for the minimum version, so only an allowed,
+current image on this machine can use it.
+
+## Changes this needs elsewhere
+
+| Where | Change | Owner |
+|---|---|---|
+| Kernel | `CONFIG_TCG_TPM`, `CONFIG_TCG_CRB` and `CONFIG_TCG_TIS` (x86_64), `CONFIG_TCG_TIS` over the platform's interface (aarch64), built in, no modules (S2) | kernel policy and fragments |
+| Image | The UKI's Authenticode hash and expected PCR 11 as outputs; the join's and `nl-tpm`'s uids in the `tss` group for `/dev/tpmrm0`, and no others | image build, `users.toml` |
+| Init | `/dev/tpmrm0` in the join's and `nl-tpm`'s Landlock rules only; `nl-tpm` as a core service | init config |
+| Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending` | join |
+| `nl-tpm` | Signs a renewal nonce with the cluster key for the renewal helpers, nothing else | new, small |
+| Issuer | The checks above, the EK pin on Make token, the allowed-images list and its Admin commands, the registry columns | issuer |
+| CI | swtpm beside qemu for the core boot test, with a CI-only EK CA | ci.yml, `tools/boot.sh` |
+| Threat model | T5 and T71 gain this mitigation for core joins; the stolen-token and copied-key rows for core machines move from gap to built when it ships | threat-model.md |
+
+## The TPM code
+
+The join speaks TPM 2.0 commands to `/dev/tpmrm0` itself, through a small
+encoder and decoder for the commands it needs (CreatePrimary, Create, Load,
+ReadPublic, NV_Read, StartAuthSession and PolicySecret for the EK's policy,
+ActivateCredential, Quote, Certify, FlushContext), in safe Rust. The issuer
+uses the same crate to parse `TPMS_ATTEST` and public areas, verifies with
+the P-256 code it has, and computes `MakeCredential` in software against the
+EK's public key (ECDH, KDFe, AES-128-CFB and an HMAC, from the TPM
+specification), so it needs no TPM of its own. Both parsers take input from the other side, so
+the crate gets a fuzz target in CI like the join's other parsers (#271).
+
+Not `tss-esapi`: it wraps the C TSS libraries, which would add a C stack
+with its own parsers to the join and the issuer, against 0005's preference
+for safe Rust. Not a TPM daemon (`tpm2-abrmd`): the kernel's resource
+manager (`/dev/tpmrm0`) does what the join needs.
+
+## Invariants
+
+- **A1.** A core token whose record holds an EK hash is redeemed only by a
+  machine that activates a credential encrypted to that EK.
+- **A2.** The issuer signs a core certificate only after a quote by the
+  activated AK, whose qualifying data names this TLS session, this nonce and
+  this token.
+- **A3.** In that quote, PCR 4 replays from an event log whose one EFI
+  application is an allowed UKI, PCR 11 is that UKI's allowed value, and
+  PCR 12 and 13 are at their initial values. Before Secure Boot this holds
+  only as far as the firmware measures honestly.
+- **A6.** The AK is a restricted signing key made in the TPM, and every
+  quote and certify is `TPM_GENERATED` by it.
+- **A4.** The node's cluster key is certified by the AK as fixed to the TPM,
+  and renewals for the node require its signature.
+- **A5.** An EK already registered to a live node is refused for another node
+  until that node is revoked.
+
+## Failure modes
+
+| What | What happens | Why |
+|---|---|---|
+| The machine has no TPM, or the kernel sees none | The join cannot answer the Endorse step; `token_refused`, alert | A core token with an EK pin was meant for a machine with that TPM |
+| The EK differs from the pin | Refused before any credential is made, alert naming the token; the token is not spent | A token used on another machine is the theft this exists for, and spending it would let the thief burn it |
+| PCR 11 is not on the list | `token_refused`, alert with the value | An image the operator has not allowed, or a modified one |
+| A loader of someone's own extends PCR 11 with an allowed image's values | PCR 4's event log shows the loader, not an allowed UKI; `token_refused`, alert | The firmware measures what it starts before the stub runs |
+| The AK is not restricted or not made in the TPM | Refused at Activate, before a credential is made | Such a key could sign a made-up quote |
+| PCR 12 or 13 changed | `token_refused`, alert | Something was loaded beside the UKI |
+| A quote from another session | The qualifying data does not match; `token_refused` | A recorded quote cannot be replayed |
+| The TPM is slow | Each command has a 10 s budget inside the run's 300 s; a timeout is a retry (exit 75) | Firmware TPMs can take seconds for key creation |
+| The operator rolls out an image before allowing it | Joins of new core machines on it are refused; running machines are unaffected until M4 adds re-attestation at renewal | Visible in the alert, fixed by one Admin command |
+
+## Test plan
+
+| What | Proves | Where |
+|---|---|---|
+| A core join under swtpm with the pinned EK and an allowed image | A1 to A4 | qemu boot test with swtpm |
+| The same token on a second swtpm instance | A1 | qemu, negative |
+| An image built with one extra command-line word | A3 | qemu, negative |
+| A quote captured from one run, replayed in another | A2 | issuer unit test |
+| A cluster key created without `fixedTPM` | A4 | issuer unit test on Certify |
+| A loader that extends PCR 11 itself with an allowed image's values | A3 | qemu with swtpm, negative |
+| An AK without `restricted`, without `fixedTPM`, or with `decrypt`; a quote that is not `TPM_GENERATED`, of the wrong type, the wrong bank or the wrong PCR selection | A6 | issuer unit tests |
+| A core join that waits for approval and retries three times | Same AK and cluster key each time; the token is not blocked | qemu with swtpm |
+| An EK that differs from the pin | The token is not spent | issuer unit test |
+| A second node with a registered EK | A5 | issuer unit test |
+| Every TPM structure decoder | No panics, bounded allocation | fuzz target in CI |
+
+## Slices
+
+1. This design, and the kernel and image changes (TPM drivers, PCR 11
+   output), owned by the kernel and image work.
+2. The TPM crate with its fuzz target.
+3. swtpm in CI's qemu boots, with a CI-only EK CA.
+4. The join's Endorse, Activate and Proof steps.
+5. The issuer's checks, the EK pin, the allowed-images list and the Admin
+   commands.
+6. Renewal signed by the cluster key.
+
+## Open questions
+
+| Question | Who decides | By when |
+|---|---|---|
+| Whether to also accept any EK whose certificate chains to a listed manufacturer CA, for sites that cannot read EKs in advance, at the cost of A1 becoming "a genuine TPM" | Gabriel | Before slice 5 |
+| How an issuer machine attests at the ceremony and on later starts, since issuer machines are not joined | Gabriel, with the issuer's ceremony design | Before slice 5 |
+| Where clouds' vTPM EKs come from (each cloud's API) | With M6's cloud images | M6 |

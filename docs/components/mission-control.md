@@ -96,7 +96,7 @@ marked essential, but every action stays available.
 
 ### Roles
 
-Five role templates ship as Felix policy lines for a tenant `T` (and, for the
+Six role templates ship as Felix policy lines for a tenant `T` (and, for the
 operator tenant, cluster scope). A tenant admin applies one through the Access
 page, which shows the lines first; after that it is an ordinary Felix role.
 
@@ -105,6 +105,7 @@ page, which shows the lines first; after that it is an ordinary Felix role.
 | Viewer | See every workload, record and request in the tenant | `stream.subscribe` and `cache.read` on `T/*/*` |
 | Operator | Viewer, plus submit and stop work | Viewer, plus `stream.publish` on the tenant's intake stream |
 | Machine operator | Drain, reboot and power machines (0014), in the operator tenant | `node.view:cluster:*`, `cache.write` on felixd's `drains` cache, `stream.publish` on `sys.nodeops`, and admission's `node.*` grants; never Felix's `node.manage`, which changes broker membership |
+| VM operator | Operator, plus create, start, stop, delete and open the console of VMs | Operator, plus admission's `vm.*` grants from `vm-qemu` on `vm:*` |
 | Tenant admin | Manage the tenant's roles, assignments and identity providers | `tenant.manage`, `rbac.view`, `rbac.policy.manage`, `rbac.assignment.manage` on `tenant:T` |
 | Auditor | Read everything and export the audit, change nothing | Viewer, `rbac.view:tenant:T`; in the operator tenant also `audit.view:cluster:*` |
 
@@ -163,6 +164,55 @@ shape the pages need and is the only source in this build.
 `sys.intake`, the same request `fx run` writes; Stop writes a stop request for
 one workload. Each shows the exact request before it is sent, and admission
 decides.
+
+**Operations (designed, previewed, not sent).** Every operation on a machine
+or a VM is a request made with the person's own credentials and decided by
+the authority that decides it from the command line
+([0014](../decisions/0014-mission-control-manages-machines.md) for machines,
+[0015](../decisions/0015-plugins.md) for VMs). Mission control holds no
+authority of its own. Each one exists first as an `fx` command on the same
+path, and each is planned before it is sent, as Run plans a workload: the
+exact request, who carries it out, the grant it needs and admission's
+answer, quorum check included for machines.
+
+| Operation | Request | Carried out by | Grant | `fx` |
+|---|---|---|---|---|
+| Drain, drain and return, undrain | `put` or `delete` of the machine's key in felixd's `drains` cache; a return adds the return intent as a node fact (felixd #82) | felixd's agent on the machine | `cache.write` on `drains` | `fx node drain [--return]`, `fx node undrain` |
+| Reboot, power off | `sys.nodeops` record: kind, machine, boot id, deadline, request id, requester | `nl-ops` on the machine, through the init's request FIFO, once admission's answer is on the log | admission's `node.reboot` or `node.poweroff` on `node:<id>` | `fx node reboot`, `fx node poweroff` |
+| Power on, hard power off, reimage | `sys.nodeops` record of that kind | The BMC or hypervisor driver, fenced at its target ([0013](../decisions/0013-actuation-contract.md)) | `node.power` or `node.reimage` on `node:<id>` | `fx node power`, `fx node reimage` |
+| Make join token, approve core join | Issuer Admin command 1 or 3 | The issuer | An operator certificate on the list the offline root signed; desktop and mobile builds only | `fx node token`, `fx node approve` |
+| Revoke token, revoke node | Issuer Admin command 2 or 4 | The issuer | As above | `fx node revoke` |
+| Create a VM | `ninelives:vm/create@1` on `sys.intake`, fields from its schema | Admission, then `vm-placement` picks a machine and writes desired state; `storage-local`, `net-bridge` and `nl-vm-driver` act on it | `vm.create` on `vm:<name>`, the name from the request | `fx vm create` |
+| Start, stop, reconfigure, delete a VM | `ninelives:vm/start@1`, `stop@1`, `reconfigure@1` or `delete@1` on `sys.intake` | Admission, then the VM control program folds the request and writes desired state; `nl-vm-driver` on the VM's host acts on that, fenced by the VM's lease. A delete is done once desired state is removed, with no driver up | `vm.start`, `vm.stop`, `vm.reconfigure` or `vm.delete` on `vm:<name>` | `fx vm start`, `stop`, `reconfigure`, `delete` |
+| Migrate a VM | `ninelives:vm/migrate@1` | Admission, then the control program writes the new desired state; `nl-vm-driver` on both machines acts on it, and the lease moves once the target runs ([#337](https://github.com/GetFelix/ninelives/issues/337)) | `vm.migrate` on `vm:<name>` | `fx vm migrate` |
+| Open a VM's console | None on the log; a session through `nl-vm-console`, recorded when it opens and closes ([#332](https://github.com/GetFelix/ninelives/issues/332)) | `nl-vm-console`, over mutual TLS as the person | `vm.console` on `vm:<name>` | `fx vm console` |
+
+Every row that writes a request also needs `stream.publish` on the stream it
+goes to, `sys.nodeops` or `sys.intake`, beside the grant in its row; the
+Roles table and the session's grants carry both. A driver never acts on a
+request itself: it acts only on the desired state that a control program
+wrote after admission accepted the request (T84).
+
+The VM rows come from `vm-qemu`'s declarations, not from mission control: a
+plugin that is not enabled adds no row, and another plugin's resource types
+add their own the same way. The machine rows are fixed by 0014. The node page
+([#335](https://github.com/GetFelix/ninelives/issues/335)) and the VM pages
+([#334](https://github.com/GetFelix/ninelives/issues/334)) preview them
+against the sample; none is sent until the read path
+([#274](https://github.com/GetFelix/ninelives/issues/274)), `nl-ops` and the
+VM driver ([#264](https://github.com/GetFelix/ninelives/issues/264)) exist.
+
+**Alerts (designed, previewed, not sent).** An alert rule is a record on
+`sys.alerts` (`ninelives:alert/rule@1`: subject, metric, threshold, how many
+reports running, target), set through a request like any other write.
+Whether it fires is decided by a workload that folds the collector's reports
+and the rules, so a firing traces back with `fx why` and replay checks it.
+The notification is an effect (`ninelives:notify/mail@1` or
+`ninelives:notify/webhook@1`, 0013), sent at most once per firing under that
+workload's lease; a webhook's secret is a credential its executor resolves
+and never on the log. Stats shows the sample's rules, whether each would be
+firing over the sample's reports, and the record each was written as
+([#339](https://github.com/GetFelix/ninelives/issues/339)).
 
 **Sign-in (planned, not built).** OIDC authorization code with PKCE as a
 public client, against an issuer the tenant trusts; the IdP's token is

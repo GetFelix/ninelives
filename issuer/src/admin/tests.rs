@@ -173,8 +173,30 @@ impl Lab {
             cas: &self.cas,
             keys: &self.keys,
             assertions: &self.assertions,
+            log: None,
         };
         admin(&mut self.registry, tools, cert, command, now)
+    }
+
+    /// Admin with a log key, from operator `from`.
+    fn run_logged(&mut self, from: &str, command: &Command, key: &EcdsaKeyPair) -> Message {
+        let cert = [&self.ana, &self.bo, &self.cy]
+            .into_iter()
+            .find(|o| o.name == from)
+            .unwrap()
+            .cert
+            .clone();
+        let tools = Tools {
+            maker: &self.maker,
+            rng: &self.rng,
+            cas: &self.cas,
+            keys: &self.keys,
+            assertions: &self.assertions,
+            log: Some(key),
+        };
+        admin(&mut self.registry, tools, &cert, command, NOW)
+            .unwrap()
+            .0
     }
 
     fn commit(&mut self, entry: &Entry) {
@@ -292,6 +314,7 @@ fn no_list_means_no_operators() {
         cas: &cas,
         keys: &keys,
         assertions: &assertions,
+        log: None,
     };
     let (message, note) = admin(&mut registry, tools, &ana.cert, &remove("bo"), NOW).unwrap();
     let message = message.encode().unwrap().to_vec();
@@ -507,6 +530,7 @@ fn made(message: Message) -> Box<JoinConfig> {
         outcome: Outcome::Done,
         config: Some(config),
         page: None,
+        log: None,
     }) = message
     else {
         panic!("not a config");
@@ -661,6 +685,7 @@ fn page(message: Message) -> Page {
             outcome: Outcome::Done,
             config: None,
             page: Some(page),
+            log: None,
         }) => page,
         other => panic!("not a page: {other:?}"),
     }
@@ -1028,4 +1053,152 @@ fn break_glass_that_has_closed_or_is_not_this_cluster_s_is_refused() {
     }
     assert_eq!(lab.entries(), before);
     assert!(!lab.registry.state().break_glass_open(NOW + DAY));
+}
+
+fn log_key() -> (EcdsaKeyPair, [u8; ninelives_join::keys::SPKI_LEN]) {
+    let rng = SystemRandom::new();
+    let pkcs8 =
+        EcdsaKeyPair::generate_pkcs8(&ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+            .unwrap();
+    let spki = crate::provision::spki(
+        pkcs8.as_ref(),
+        &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+    )
+    .unwrap();
+    let key = EcdsaKeyPair::from_pkcs8(
+        &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        pkcs8.as_ref(),
+        &rng,
+    )
+    .unwrap();
+    (key, spki)
+}
+
+fn log_page_of(message: Message) -> LogPage {
+    match message {
+        Message::AdminAnswer(Answer {
+            outcome: Outcome::Done,
+            config: None,
+            page: None,
+            log: Some(log),
+        }) => log,
+        other => panic!("not a log page: {other:?}"),
+    }
+}
+
+#[test]
+fn log_pages_through_the_registry_in_signed_linked_records() {
+    let mut lab = Lab::new();
+    lab.commit(&alert(1));
+    lab.commit(&token_made(1, Role::Worker, "node-1"));
+    lab.commit(&alert(2));
+    let (key, spki) = log_key();
+    let total = crate::log::read(&lab.disk.bytes.borrow())
+        .unwrap()
+        .entries
+        .len() as u64;
+    let last = total - 1;
+
+    let first = log_page_of(lab.run_logged(
+        "bo",
+        &Command::Log {
+            after: None,
+            max: 2,
+        },
+        &key,
+    ));
+    let mut seen: Vec<crate::mirror::Mirrored> = first
+        .records
+        .iter()
+        .map(|r| crate::mirror::verify(r, &spki).unwrap())
+        .collect();
+    assert_eq!(seen.iter().map(|m| m.index).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(seen[0].previous, crate::log::GENESIS);
+    let rest = log_page_of(lab.run_logged(
+        "bo",
+        &Command::Log {
+            after: Some(1),
+            max: 100,
+        },
+        &key,
+    ));
+    seen.extend(
+        rest.records
+            .iter()
+            .map(|r| crate::mirror::verify(r, &spki).unwrap()),
+    );
+    assert_eq!(seen.len() as u64, total);
+    // Each record names the one before it, across the two pages.
+    for pair in seen.windows(2) {
+        assert_eq!(pair[1].previous, pair[0].chain);
+        assert_eq!(pair[1].index, pair[0].index + 1);
+    }
+    // The TokenMade record leaves its secret's hash out.
+    assert!(seen.iter().any(|m| !m.removed.is_empty()));
+    // The head names the last entry, and the reader has seen it.
+    for page in [&first, &rest] {
+        let head = crate::mirror::Head::verify(&page.head, &spki).unwrap();
+        assert_eq!((head.index, head.chain), (last, lab.registry.last()));
+        assert_eq!(head.time, NOW);
+    }
+    assert_eq!(seen.last().unwrap().chain, lab.registry.last());
+
+    // From the last entry: the head alone, which a relay posts every
+    // minute. Past it: not found.
+    let current = log_page_of(lab.run_logged(
+        "bo",
+        &Command::Log {
+            after: Some(last),
+            max: 100,
+        },
+        &key,
+    ));
+    assert!(current.records.is_empty());
+    assert!(matches!(
+        lab.run_logged(
+            "bo",
+            &Command::Log {
+                after: Some(last + 1),
+                max: 100,
+            },
+            &key,
+        ),
+        Message::AdminAnswer(Answer {
+            outcome: Outcome::NotFound,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_issuer_with_no_log_key_refuses_log() {
+    let mut lab = Lab::new();
+    assert_eq!(
+        lab.send(
+            "bo",
+            &Command::Log {
+                after: None,
+                max: 1
+            },
+            NOW
+        )
+        .0,
+        answered(Outcome::Refused)
+    );
+}
+
+#[test]
+fn log_is_a_read_and_writes_nothing() {
+    let mut lab = Lab::new();
+    let (key, _) = log_key();
+    let before = lab.entries();
+    let _ = lab.run_logged(
+        "bo",
+        &Command::Log {
+            after: None,
+            max: 100,
+        },
+        &key,
+    );
+    assert_eq!(lab.entries(), before);
 }

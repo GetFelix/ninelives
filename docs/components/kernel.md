@@ -55,7 +55,7 @@ test reads the effective state back from the running kernel.
   as [Deployment profiles](#deployment-profiles) says.
 - **Not the verified boot design.** The root boots through dm-verity from M0
   ([image design](image.md#boot-without-an-initrd)); signing the kernel, the
-  command line and the root hash is M3
+  command line and the root hash is M4
   ([#9](https://github.com/GetFelix/ninelives/issues/9)). This page lists
   only what the kernel must build in for both.
 - **Not the exact command line.** The image design owns it. This page lists
@@ -143,7 +143,7 @@ kernel/
     x86_64.config             architecture hardening and CPU support
     aarch64.config
     qemu.config               M0 to M2 targets' drivers
-    <cloud>.config            one per M5 target
+    <cloud>.config            one per M6 target
     profile-compute.config    a deployment profile's options, then its
     profile-compute-<arch>.config  architecture's
   resolved/
@@ -353,7 +353,7 @@ are from the [threat model](../threat-model.md) and
 | `CONFIG_KEXEC=n`, `CONFIG_KEXEC_FILE=n`, `CONFIG_CRASH_DUMP=n`, `CONFIG_KEXEC_HANDOVER=n` | kexec replaces the running kernel with any image root supplies, which undoes verified boot from inside. The cost is no kdump (see S11 under [Open questions](#open-questions)). |
 | `CONFIG_HIBERNATION=n`, `CONFIG_SUSPEND=n` | Hibernation writes all memory, credentials included, to disk and reads it back as trusted kernel state. The init has no suspend. |
 | `CONFIG_BINFMT_MISC=n`, `CONFIG_BINFMT_SCRIPT=n` | No interpreter registration and no `#!` scripts. There is no shell or interpreter in the image (S1), so a script on any mount cannot run. |
-| `CONFIG_STATIC_USERMODEHELPER=y` with an empty path, `CONFIG_UEVENT_HELPER=n` | The kernel never starts a user program on its own (core dump pipes, `request-key`, hotplug, `poweroff_cmd`). Each of those helpers would run as full root. One consequence: with an empty helper path, `call_usermodehelper` returns 0 without running anything, so `orderly_poweroff` thinks it succeeded and never falls back to a forced power-off. A host shutdown request that arrives that way (Hyper-V's `hv_utils`, Xen's shutdown watch) does nothing. The M5 targets on those hypervisors need another path. The power button is not affected: on both architectures it is an ACPI button that reports `KEY_POWER` to PID 1 as an input event, with no helper involved. |
+| `CONFIG_STATIC_USERMODEHELPER=y` with an empty path, `CONFIG_UEVENT_HELPER=n` | The kernel never starts a user program on its own (core dump pipes, `request-key`, hotplug, `poweroff_cmd`). Each of those helpers would run as full root. One consequence: with an empty helper path, `call_usermodehelper` returns 0 without running anything, so `orderly_poweroff` thinks it succeeded and never falls back to a forced power-off. A host shutdown request that arrives that way (Hyper-V's `hv_utils`, Xen's shutdown watch) does nothing. The M6 targets on those hypervisors need another path. The power button is not affected: on both architectures it is an ACPI button that reports `KEY_POWER` to PID 1 as an input event, with no helper involved. |
 | `CONFIG_COREDUMP=n` | See [Core dumps](#core-dumps). |
 
 #### Lockdown in confidentiality mode (T16, T22, T47)
@@ -386,7 +386,7 @@ and is amended to match.
 | No network, IPC, UTS or time namespaces (`NET_NS`, `IPC_NS`, `UTS_NS`, `TIME_NS` off) | Nothing in the image uses them: the init isolates services with uids, cgroups, Landlock and seccomp ([init design](init.md#what-it-does-not-do)). |
 | `CONFIG_PID_NS=y`, kept for one sysctl | `vm.memfd_noexec` (below) is built only with PID namespaces. Creating one needs `CAP_SYS_ADMIN`, which no process holds after the drop, and with no user namespaces there is no way to get it. Mount and cgroup namespaces cannot be compiled out and need the same capability. |
 | `CONFIG_USERFAULTFD=n` | userfaultfd lets a process stall the kernel at a chosen page fault, which turns narrow race conditions into reliable exploits. Nothing in the image uses it. Stronger than `vm.unprivileged_userfaultfd=0`. |
-| `CONFIG_KEYS=n` | No `add_key`, `keyctl` or `request_key`. Nothing uses the kernel keyring until M3 may need it for S16's sealed key (see [Open questions](#open-questions)). The seccomp deny errno, `EKEYREJECTED`, relies on it: only the keys code returns that errno ([init design](init.md#the-config)). |
+| `CONFIG_KEYS=n` | No `add_key`, `keyctl` or `request_key`. Nothing uses the kernel keyring until M4 may need it for S16's sealed key (see [Open questions](#open-questions)). The seccomp deny errno, `EKEYREJECTED`, relies on it: only the keys code returns that errno ([init design](init.md#the-config)). |
 | `CONFIG_SYSVIPC=n`, `CONFIG_POSIX_MQUEUE=n`, `CONFIG_CHECKPOINT_RESTORE=n`, `CONFIG_KCMP=n`, `CONFIG_FHANDLE=n`, `CONFIG_SYSFS_SYSCALL=n`, `CONFIG_UID16=n`, `CONFIG_AIO=n`, every `CRYPTO_USER_API_*` option (no `AF_ALG`) | Unused system calls and socket families with a history of bugs. The qemu test that runs every real service under its real profile for five minutes ([init design](init.md#test-plan)) catches anything we were wrong about. |
 | `vm.memfd_noexec=2` | A memfd can never be made executable, so a service cannot run code from memory and bypass the `noexec` data partition. Landlock does not cover this: its rules are about paths, and a memfd lives on an internal mount it does not check. |
 
@@ -434,7 +434,7 @@ Landlock and seccomp, and a MAC policy nobody writes is surface without
 protection. LoadPin and SafeSetID are off too: with no modules and no kexec,
 LoadPin would guard only firmware loads from the read-only root, and
 nothing changes uid after the drop. IPE (only run what the dm-verity root
-holds) is the likely addition in M3 and is an open question.
+holds) is the likely addition in M4 and is an open question.
 
 #### Information that makes exploits reliable (T16)
 
@@ -466,7 +466,7 @@ remove it.
 | Return addresses | aarch64: `SHADOW_CALL_STACK` and `ARM64_PTR_AUTH_KERNEL`. x86_64 has no kernel shadow stack upstream: return addresses there are protected only by the stack protector and the return thunks of the CPU mitigations. |
 | User space return addresses | aarch64: `ARM64_GCS`, the guarded control stack for user space, used where the CPU has it and the program asks for it. x86_64: `X86_USER_SHADOW_STACK`, from upstream's `hardening.config`. The kernel's own return addresses are the row above. |
 | aarch64 extras | `ARM64_MTE` (used where the CPU has it), `ARM64_E0PD`, `UNMAP_KERNEL_AT_EL0`. Hardware tag KASAN (`KASAN_HW_TAGS`, in upstream's arm64 `hardening.config`) is off: it costs memory and CPU on every allocation and reports a bad access rather than panicking. |
-| Hostile DMA (T54) | `IOMMU_SUPPORT`, `IOMMU_DEFAULT_DMA_STRICT`, `INTEL_IOMMU_DEFAULT_ON`, `AMD_IOMMU`, `EFI_DISABLE_PCI_DMA`. In qemu with no virtual IOMMU this is inert; it matters on bare metal (M5). |
+| Hostile DMA (T54) | `IOMMU_SUPPORT`, `IOMMU_DEFAULT_DMA_STRICT`, `INTEL_IOMMU_DEFAULT_ON`, `AMD_IOMMU`, `EFI_DISABLE_PCI_DMA`. In qemu with no virtual IOMMU this is inert; it matters on bare metal (M6). |
 
 KASLR is a speed bump, not a wall: side channels against it are public on
 both architectures. Removing kallsyms, debugfs and pointer leaks takes away
@@ -572,14 +572,14 @@ client sends before it has an address, and opening one needs `CAP_NET_RAW`.
   felixd, not a kernel default that would slow every service.
 - SMT stays on. `nosmt` would halve the CPUs a machine has. On a cloud, the
   guest's view of sibling vCPUs says little about the host's cores, so
-  `nosmt` in a guest buys less than it costs. Bare metal (M5) reopens this.
+  `nosmt` in a guest buys less than it costs. Bare metal (M6) reopens this.
 - **Microcode** (x86_64): `CONFIG_MICROCODE` with
   `CONFIG_MICROCODE_LATE_LOADING=n`. There is no initrd
   (`CONFIG_BLK_DEV_INITRD=n`), so microcode is built into the kernel with
   `CONFIG_FW_LOADER` and `CONFIG_EXTRA_FIRMWARE`, listing the files from
   Debian's `intel-microcode` and `amd64-microcode` packages (pinned like
   every package). The early loader tries built-in firmware first, so it
-  loads before the kernel starts PID 1, and from M3 the UKI's signature
+  loads before the kernel starts PID 1, and from M4 the UKI's signature
   covers it. From 6.14 the AMD loader also refuses any patch whose hash is
   not in the kernel's table; CI check 6 catches that at build time. The cost: a microcode update is a
   kernel rebuild. That is the same pull request, review and tests as a point
@@ -654,8 +654,8 @@ line does not repeat it: lockdown, `init_on_alloc`, `init_on_free`,
 `dmesg_restrict`, `slab_nomerge`, hardened usercopy, IOMMU strict mode,
 `mmap_min_addr`. The rest are `sysctl.` words, which the kernel applies
 before it starts PID 1, so no process ever sees the defaults and the init
-needs to write no sysctl. From M3 the command line is inside the signed kernel
-image (S13); before M3 it is as trusted as the kernel file itself (T46).
+needs to write no sysctl. From M4 the command line is inside the signed kernel
+image (S13); before M4 it is as trusted as the kernel file itself (T46).
 
 `panic_on_warn` is deliberately not set. A `WARN` is a kernel bug report,
 not proof of corruption, and every machine in a cluster runs the same
@@ -735,7 +735,7 @@ the image design is where that belongs.
 **Other filesystems:** ext4 with `QUOTA` and `QFMT_V2` (the data
 partition), tmpfs, proc, sysfs, devtmpfs, cgroup2, securityfs. Off: every
 other disk filesystem, FUSE, overlayfs, NFS, CIFS, 9p, squashfs, and vfat
-(the kernel never mounts the EFI partition). M3 adds, for S16, `DM_CRYPT`
+(the kernel never mounts the EFI partition). M4 adds, for S16, `DM_CRYPT`
 and `DM_INTEGRITY` or authenticated encryption.
 
 **Off for every M0 to M2 target:** USB, Thunderbolt, FireWire, sound, DRM,
@@ -848,7 +848,7 @@ Each is checked by a test in the [Test plan](#test-plan).
 - **K14.** The resolved config passes kernel-hardening-checker with only
   the exceptions in `hardening-exceptions.toml`.
 - **K15.** On a machine where the platform lets the guest load microcode
-  (bare metal, M5), the revision in `/proc/cpuinfo` is at least the pinned
+  (bare metal, M6), the revision in `/proc/cpuinfo` is at least the pinned
   package's for that CPU, before PID 1 starts.
 
 ## Failure modes
@@ -904,7 +904,7 @@ interface writes the root), N2. The netfilter/tc rule in S2 or S7, pending.
 | T17, T67 (reading another service or PID 1) | Yama 3, non-dumpable processes, no kallsyms |
 | T18, T70 (calling out, rewriting traffic) | nftables only, nfnetlink only for the loader, no tc, no tunnels, tap or xfrm |
 | T22 (secrets in crash dumps) | No memory dumps exist; what survives a panic is the log |
-| T47 (command line changes) | CI's exact command line; signed from M3 |
+| T47 (command line changes) | CI's exact command line; signed from M4 |
 | T54 (hostile devices) | No USB or hotplug buses, strict IOMMU where one exists |
 | T56 (CPU flaws) | All mitigations, PTI forced, TSX off, early microcode |
 | T64 (repeated crashes) | Oops panics and reboots; accepted |
@@ -928,7 +928,7 @@ enable them.
 | kCFI or FineIBT | Indirect calls in the network and filesystem paths | Small |
 | No tc | No `fq` or `fq_codel` | Unknown; measured, see above |
 | No io_uring | Felix's optional io_uring flusher is unavailable | Already its own N1 cell |
-| Strict IOMMU | DMA unmaps on NVMe and NICs, bare metal only | Measured in M5 |
+| Strict IOMMU | DMA unmaps on NVMe and NICs, bare metal only | Measured in M6 |
 | No SVE on aarch64 | Only code with an SVE path, such as glibc's string functions, falls back to NEON on Graviton 3 and 4 | Small: Felix, felixd and wasmtime use no SVE; an N1 cell boots an SVE image to check |
 
 The perf check: when an N1 cell falls outside the band, a diagnostic run
@@ -979,10 +979,10 @@ line and the config are the check.
 | Read the LSMs that run and compare as a set; query the Landlock ABI | qemu. *Built:* the inspector (`nl-inspect`) reads them with `lsm_list_modules`, compares them as a set with capability, landlock, lockdown and yama, and needs Landlock ABI 6 or later; either failing sets its kernel bit (16) | K8 |
 | From each service's real profile, open `NETLINK_NETFILTER`; hash `nft list ruleset` (test image) after loading and at the end of the run | qemu | K9 |
 | From a test service with `CAP_NET_ADMIN`, send `RTM_NEWQDISC`, `RTM_NEWTFILTER`, `RTM_NEWACTION` | qemu | K10 |
-| Read `/sys/devices/system/cpu/vulnerabilities/*` | qemu (reported), cloud boot test (fails on `Vulnerable`, M5). *Built:* the qemu half. The inspector prints one line per file, cut to its first line and 200 bytes, and a count of those that start with `Vulnerable`, into its output; only a directory it cannot read fails it. qemu's CPU is not a machine NineLives ships on, so a `Vulnerable` line there fails nothing | K11, S17 |
+| Read `/sys/devices/system/cpu/vulnerabilities/*` | qemu (reported), cloud boot test (fails on `Vulnerable`, M6). *Built:* the qemu half. The inspector prints one line per file, cut to its first line and 200 bytes, and a count of those that start with `Vulnerable`, into its output; only a directory it cannot read fails it. qemu's CPU is not a machine NineLives ships on, so a `Vulnerable` line there fails nothing | K11, S17 |
 | Two boots that panic; compare the printed kernel offsets; search the console for KASLR being disabled | qemu. *Built:* every qemu boot fails on a `KASLR disabled` line, and an aarch64 boot also fails unless the kernel says `KASLR enabled`, which arm64 prints only when the image was placed with a seed. qemu gets a `virtio-rng-pci` device, which seeds the pool and serves AAVMF's EFI RNG protocol. The two panicking boots are the image's two corrupted boots (image.md, "Boot test"), on both architectures: dm-verity's panic runs the architecture's panic notifier, which prints `Kernel Offset: 0x… from 0x…` or `Kernel Offset: disabled`. Each must print one nonzero offset, and the second must differ from the first. No forced-panic service is needed, and the test image's boots stay clean. On x86_64 the offset is one of about 500 2 MiB slots in the 1 GiB image range, so about one run in 500 fails by chance; a rerun settles it, and two equal offsets in a row are a real failure | K12 |
 | Read `/sys/kernel/security/`, `/proc/sys/kernel/core_pattern`; crash a test service and check nothing was run and no file was written | qemu. *Built so far:* the inspector fails its kernel bit (16) unless opening `/proc/sys/kernel/core_pattern` gives `ENOENT`. The test image's `probe-dump` checks it is dumpable and aborts; its next instance must find nothing but its note in its working directory, and the boot test wants exactly one exit, by `SIGABRT`, before the stop. That the crash ran nothing rests on `core_pattern` being absent and the inspector finding every process in a service's cgroup; the inspector runs before the crash, so a helper started by the crash is not looked for | K13 |
-| Microcode revision against the pinned package | bare metal (M5) | K15 |
+| Microcode revision against the pinned package | bare metal (M6) | K15 |
 | `UDP_SEGMENT` and `UDP_GRO` on the image's UDP sockets | qemu | N2 |
 | Every real service under its real profile for five minutes, traced with `strace` in the trace test image; fail on any call that returned one of the errors listed under [How the config is produced](#how-the-config-is-produced) and is not listed as expected, or `EKEYREJECTED`, the seccomp deny errno ([init design](init.md#the-config)) | qemu | nothing a service needs is compiled out or denied |
 | Hash every built-in AMD microcode patch against the pinned tree's table | CI | the built-in AMD microcode loads |
@@ -998,14 +998,14 @@ line and the config are the check.
 |---|---|---|---|
 | **S11 asks for kernel crash dumps holding memory.** With kexec compiled out that is impossible on the machine. | S11 changes to "the kernel's panic log", kept through pstore (ramoops on qemu, EFI variables where the platform keeps them) and copied to the data partition by the init before the drop. That needs `PSTORE`, `PSTORE_RAM`, `PSTORE_CONSOLE` and `PSTORE_ZONE=n` in the config, `EFI_VARS_PSTORE` where the platform keeps EFI variables, and on qemu a ramoops region on the command line (`ramoops.mem_address`, `ramoops.mem_size`, `ramoops.console_size`) that the image design reserves in memory. Memory dumps are taken from the hypervisor in test environments only. | S11 design, requirement change | M1 |
 | Kernel audit (`CONFIG_AUDIT`) for Landlock and seccomp denials. Landlock ABI 7's denial logging needs it. | Off in M0, so 6.18 is not chosen for that logging. If the S6 profile work needs denial records, audit comes in with that design, in every image, not only test images. | S6 profile design | M1 |
-| Host shutdown requests that go through `orderly_poweroff` (Hyper-V `hv_utils`, Xen) do nothing with the empty helper path | Each M5 target on those hypervisors shows how its stop request arrives; if it is not the ACPI button, that target needs a decision (a helper is not the answer) | M5 design | M5 |
+| Host shutdown requests that go through `orderly_poweroff` (Hyper-V `hv_utils`, Xen) do nothing with the empty helper path | Each M6 target on those hypervisors shows how its stop request arrives; if it is not the ACPI button, that target needs a decision (a helper is not the answer) | M6 design | M6 |
 | `KSTACK_ERASE` with Clang needs a newer compiler feature than Debian 13's Clang may have | Check the resolved config at the first build; if it does not land, list it as an exception until a pinned toolchain supports it | #3 | M0 |
 | Whether felixd asks for speculative store bypass and branch predictor isolation for its WebAssembly workloads | felixd's choice, filed upstream; the kernel leaves the `prctl` controls available | felixd, threat model | M2 |
-| `nosmt` on bare metal | Measured and decided with the first bare metal target | M5 design | M5 |
+| `nosmt` on bare metal | Measured and decided with the first bare metal target | M6 design | M6 |
 | A queue discipline (`fq`, `fq_codel`) if N1 shows it matters | `NET_SCHED` with that one qdisc and no classifiers or actions, by decision record | Network design | M2 |
 | `panic_on_warn` | Off, as above; revisit with WARN counts from the M2 clusters | NineLives maintainers | M2 review of 0001 |
-| IPE (run only from the dm-verity root) and `CONFIG_KEYS` for S16's sealed key | Evaluate both with verified boot and encryption at rest; turning keys on also means choosing the seccomp deny errno again | M3 designs ([#9](https://github.com/GetFelix/ninelives/issues/9), [#60](https://github.com/GetFelix/ninelives/issues/60)) | M3 |
-| TPM drivers for M3 unsealing | `TCG_TPM` with `TCG_CRB` and `TCG_TIS` on x86_64; on aarch64 `TCG_TPM` with `TCG_TIS` (qemu's `tpm-tis-device`) and `TCG_CRB`, plus `TCG_FTPM_TEE` for a target whose TPM is firmware in TrustZone. Added with S16's design | M3 designs ([#9](https://github.com/GetFelix/ninelives/issues/9)) | M3 |
+| IPE (run only from the dm-verity root) and `CONFIG_KEYS` for S16's sealed key | Evaluate both with verified boot and encryption at rest; turning keys on also means choosing the seccomp deny errno again | M4 designs ([#9](https://github.com/GetFelix/ninelives/issues/9), [#60](https://github.com/GetFelix/ninelives/issues/60)) | M4 |
+| TPM drivers for M4 unsealing | `TCG_TPM` with `TCG_CRB` and `TCG_TIS` on x86_64; on aarch64 `TCG_TPM` with `TCG_TIS` (qemu's `tpm-tis-device`) and `TCG_CRB`, plus `TCG_FTPM_TEE` for a target whose TPM is firmware in TrustZone. Added with S16's design | M4 designs ([#9](https://github.com/GetFelix/ninelives/issues/9)) | M4 |
 | When to move to the next long-term line | By the rule above: listed as longterm, three months of point releases, and before twelve months from 6.18's end of life | NineLives maintainers | Late 2027 at the latest |
 
 How `io.weight` takes effect and who reads the kernel log are settled in

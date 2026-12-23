@@ -5,21 +5,25 @@
 #![deny(unsafe_code)]
 
 mod access;
+mod alerts;
 mod audit;
 mod chart;
 mod data;
 mod nodeops;
 mod pages;
 mod plan;
+mod plugins;
 mod shell;
 mod teams;
 mod ui;
 mod view;
+mod wizard;
 
 use dioxus::prelude::*;
 
 use pages::{
-    Access, Audit, Capacity, Cluster, Machines, Node, Overview, Run, Stats, Why, Workloads,
+    Access, Audit, Capacity, Cluster, Create, Machines, Node, Overview, Resource, Resources, Run,
+    Stats, Why, Workloads,
 };
 use shell::Shell;
 use view::View;
@@ -49,6 +53,9 @@ pub(crate) enum Route {
         Why {},
         #[route("/run")]
         Run {},
+        // A plugin's create wizard, on Run (#334).
+        #[route("/run/:noun")]
+        Create { noun: String },
         #[route("/stats")]
         Stats {},
         // The view is the table's filter, sort, columns and grouping, so a
@@ -57,6 +64,11 @@ pub(crate) enum Route {
         Machines { view: View },
         #[route("/machines/:id")]
         Node { id: String },
+        // A plugin's resources, by the noun it declares (#334).
+        #[route("/r/:noun")]
+        Resources { noun: String },
+        #[route("/r/:noun/:name")]
+        Resource { noun: String, name: String },
         #[route("/access")]
         Access {},
         #[route("/audit")]

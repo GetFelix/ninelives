@@ -11,6 +11,7 @@ mod overview;
 mod resource;
 mod run;
 mod stats;
+mod usage;
 mod why;
 mod workloads;
 

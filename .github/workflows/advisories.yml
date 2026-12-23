@@ -1,0 +1,241 @@
+name: Advisories
+
+# Opens a draft pull request when an upstream fix for something the image
+# pins is out (#57, S9):
+#
+# - kernel: a kernel.org release of the pinned series.
+#   scripts/kernel_release.py reads kernel.org's release list, and
+#   scripts/fetch_kernel.py --bump verifies the release's signature against
+#   kernel/keys/ before it writes kernel/VERSION; the list is never trusted.
+#   A changed resolved config fails CI's check 1 with the new config as an
+#   artifact (kernel/README.md, "Bumping the version").
+# - debian: a fix in Debian's security archive for a package in the image.
+#   scripts/debian_advisories.py reads Debian's security tracker, moves the
+#   snapshot in images/tools.toml, and scripts/image_lock.py regenerates both
+#   locks, checking every index against the archive's signed InRelease; the
+#   tracker is never trusted. One snapshot bump is open at a time.
+#
+# CI on each pull request builds, checks and boots it.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: advisories
+  cancel-in-progress: false
+
+jobs:
+  kernel:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      version-sha256: ${{ steps.bump.outputs.version-sha256 }}
+      body-sha256: ${{ steps.bump.outputs.body-sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Look for a newer release of the pinned series
+        id: release
+        run: python3 -I scripts/kernel_release.py | tee -a "$GITHUB_OUTPUT"
+      - name: Pin it
+        id: bump
+        if: steps.release.outputs.version != ''
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          RELEASED: ${{ steps.release.outputs.released }}
+        run: |
+          found=0
+          git ls-remote --exit-code --heads origin "bump/kernel-$VERSION" >/dev/null || found=$?
+          case $found in
+            0) echo "bump/kernel-$VERSION already exists; leaving it as it is"; exit 0 ;;
+            2) ;;
+            *) exit "$found" ;;
+          esac
+          python3 -I scripts/fetch_kernel.py --out "$RUNNER_TEMP/kernel" --bump "$VERSION"
+          python3 -I scripts/fetch_kernel.py --check
+          mkdir "$RUNNER_TEMP/out"
+          cp kernel/VERSION "$RUNNER_TEMP/out/VERSION"
+          python3 -I scripts/kernel_release.py --body "$VERSION" "$RELEASED" > "$RUNNER_TEMP/out/body.md"
+          # open checks these, so it takes only what this job wrote.
+          {
+            echo "version=$VERSION"
+            echo "version-sha256=$(sha256sum "$RUNNER_TEMP/out/VERSION" | cut -d' ' -f1)"
+            echo "body-sha256=$(sha256sum "$RUNNER_TEMP/out/body.md" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.bump.outputs.version != ''
+        with:
+          name: kernel-bump
+          path: ${{ runner.temp }}/out
+
+  debian:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      # To list open pull requests; this job writes nothing.
+      pull-requests: read
+    outputs:
+      snapshot: ${{ steps.bump.outputs.snapshot }}
+      tools-sha256: ${{ steps.bump.outputs.tools-sha256 }}
+      lock-sha256: ${{ steps.bump.outputs.lock-sha256 }}
+      lock-aarch64-sha256: ${{ steps.bump.outputs.lock-aarch64-sha256 }}
+      body-sha256: ${{ steps.bump.outputs.body-sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Look for security fixes to the image's packages
+        id: check
+        run: |
+          python3 -I scripts/debian_advisories.py check --save "$RUNNER_TEMP/tracker.json" \
+            --report "$RUNNER_TEMP/before.json" | tee -a "$GITHUB_OUTPUT"
+      - name: Move the snapshot and regenerate the locks
+        id: bump
+        if: steps.check.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # One snapshot bump at a time: an open one is reviewed, and a later
+          # run moves past it once it merges. Open pull requests, not
+          # branches: a merged bump's branch is kept.
+          open=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.head.repo.full_name == env.GITHUB_REPOSITORY and (.head.ref | startswith("bump/debian-"))) | "#\(.number) \(.head.ref)"')
+          if [[ -n $open ]]; then
+            echo "a snapshot bump is open already; leaving it as it is:"
+            echo "$open"
+            exit 0
+          fi
+          snapshot=$(date -u +%Y%m%dT%H0000Z)
+          python3 -I scripts/debian_advisories.py move "$snapshot"
+          NL_ARCH=x86_64 python3 -I scripts/image_lock.py generate images/debian.lock
+          NL_ARCH=aarch64 python3 -I scripts/image_lock.py generate images/debian-aarch64.lock
+          python3 -I scripts/image_lock.py check
+          mkdir "$RUNNER_TEMP/out"
+          cp images/tools.toml images/debian.lock images/debian-aarch64.lock "$RUNNER_TEMP/out/"
+          set +e
+          python3 -I scripts/debian_advisories.py body --tracker "$RUNNER_TEMP/tracker.json" \
+            --before "$RUNNER_TEMP/before.json" "$snapshot" > "$RUNNER_TEMP/out/body.md"
+          rc=$?
+          set -e
+          case $rc in
+            0) ;;
+            # The snapshot has none of the fixes yet; a later run takes them.
+            3) exit 0 ;;
+            *) exit "$rc" ;;
+          esac
+          # open-debian checks these, so it takes only what this job wrote.
+          {
+            echo "snapshot=$snapshot"
+            echo "tools-sha256=$(sha256sum "$RUNNER_TEMP/out/tools.toml" | cut -d' ' -f1)"
+            echo "lock-sha256=$(sha256sum "$RUNNER_TEMP/out/debian.lock" | cut -d' ' -f1)"
+            echo "lock-aarch64-sha256=$(sha256sum "$RUNNER_TEMP/out/debian-aarch64.lock" | cut -d' ' -f1)"
+            echo "body-sha256=$(sha256sum "$RUNNER_TEMP/out/body.md" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.bump.outputs.snapshot != ''
+        with:
+          name: debian-bump
+          path: ${{ runner.temp }}/out
+
+  # The only jobs with a write token, and they build and run nothing fetched.
+  open:
+    needs: kernel
+    if: needs.kernel.outputs.version != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ needs.kernel.outputs.version }}
+      # As in bump.yml: a pull request opened with the workflow's own token
+      # does not start CI; NL_BUMP_TOKEN does.
+      GH_TOKEN: ${{ secrets.NL_BUMP_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-bump
+          path: ${{ runner.temp }}/bump
+      - name: Check the files are the ones the kernel job wrote
+        env:
+          VERSION_SHA256: ${{ needs.kernel.outputs.version-sha256 }}
+          BODY_SHA256: ${{ needs.kernel.outputs.body-sha256 }}
+        run: |
+          echo "$VERSION_SHA256  $RUNNER_TEMP/bump/VERSION" | sha256sum -c -
+          echo "$BODY_SHA256  $RUNNER_TEMP/bump/body.md" | sha256sum -c -
+      - name: Open the pull request
+        run: |
+          branch="bump/kernel-$VERSION"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if git -c "http.extraheader=$auth" ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists; leaving it as it is"
+            exit 0
+          fi
+          git switch -c "$branch"
+          cp "$RUNNER_TEMP/bump/VERSION" kernel/VERSION
+          git add kernel/VERSION
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Bump the kernel to $VERSION" -m "Opened by .github/workflows/advisories.yml (#57)."
+          git -c "http.extraheader=$auth" push -q origin "$branch"
+          gh pr create --draft --base main --head "$branch" \
+            --title "Bump the kernel to $VERSION" --body-file "$RUNNER_TEMP/bump/body.md"
+
+  open-debian:
+    needs: debian
+    if: needs.debian.outputs.snapshot != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      SNAPSHOT: ${{ needs.debian.outputs.snapshot }}
+      GH_TOKEN: ${{ secrets.NL_BUMP_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: debian-bump
+          path: ${{ runner.temp }}/bump
+      - name: Check the files are the ones the debian job wrote
+        env:
+          TOOLS_SHA256: ${{ needs.debian.outputs.tools-sha256 }}
+          LOCK_SHA256: ${{ needs.debian.outputs.lock-sha256 }}
+          LOCK_AARCH64_SHA256: ${{ needs.debian.outputs.lock-aarch64-sha256 }}
+          BODY_SHA256: ${{ needs.debian.outputs.body-sha256 }}
+        run: |
+          echo "$TOOLS_SHA256  $RUNNER_TEMP/bump/tools.toml" | sha256sum -c -
+          echo "$LOCK_SHA256  $RUNNER_TEMP/bump/debian.lock" | sha256sum -c -
+          echo "$LOCK_AARCH64_SHA256  $RUNNER_TEMP/bump/debian-aarch64.lock" | sha256sum -c -
+          echo "$BODY_SHA256  $RUNNER_TEMP/bump/body.md" | sha256sum -c -
+      - name: Open the pull request
+        run: |
+          branch="bump/debian-$SNAPSHOT"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if git -c "http.extraheader=$auth" ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists; leaving it as it is"
+            exit 0
+          fi
+          git switch -c "$branch"
+          cp "$RUNNER_TEMP/bump/tools.toml" images/tools.toml
+          cp "$RUNNER_TEMP/bump/debian.lock" images/debian.lock
+          cp "$RUNNER_TEMP/bump/debian-aarch64.lock" images/debian-aarch64.lock
+          git add images/tools.toml images/debian.lock images/debian-aarch64.lock
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Move the Debian snapshot to $SNAPSHOT for security fixes" \
+              -m "Opened by .github/workflows/advisories.yml (#57)."
+          git -c "http.extraheader=$auth" push -q origin "$branch"
+          gh pr create --draft --base main --head "$branch" \
+            --title "Move the Debian snapshot to $SNAPSHOT for security fixes" --body-file "$RUNNER_TEMP/bump/body.md"

@@ -8,7 +8,9 @@ install (docs/components/image.md, "Building the root", steps 2 to 5):
      using dpkg's own file lists, then delete dpkg's database
   2. unpack Felix and felixd from the verified archives, refusing anything
      but regular files, and install them 0:0 mode 0555
-  3. add the init, its config from images/init.toml, /etc/passwd and
+  3. add the init, its config from images/init.toml, the filters the init
+     compiles from that config (`init filters`: its own seccomp filter, the
+     launchers' prefixes and a packet filter per scope), /etc/passwd and
      /etc/group from images/users.toml, and os-release with the variant;
      the test variant adds images/test/'s services and users and the
      seccomp program they name, and the issuer variant images/issuer/'s and
@@ -45,6 +47,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import image_common as ic  # noqa: E402
@@ -76,6 +79,9 @@ NSSWITCH = "passwd: files\ngroup: files\nhosts: files dns\n"
 LD_SO_CONF = "include /etc/ld.so.conf.d/*.conf\n"
 TOP_LEVEL_LINKS = {"/bin": "usr/bin", "/sbin": "usr/sbin", "/lib": "usr/lib", "/lib64": "usr/lib64"}
 INSTALL_MODE = 0o555
+# Where the init reads the filters it compiled at build time (init.md,
+# "Filters compiled at build time").
+FILTERS_DIR = "/usr/lib/ninelives/filters"
 # Where the rebuild puts libfaketime for the package install (scripts/image-build.sh).
 # It is not in any package, so it must be gone before the root is sealed (I3).
 FAKETIME_DIR = "usr/lib/ninelives-faketime"
@@ -192,6 +198,15 @@ def write_file(root: pathlib.Path, path: str, data: str | bytes, mode: int = 0o4
         target.unlink()
     target.write_bytes(data.encode() if isinstance(data, str) else data)
     os.chmod(target, mode)
+
+
+def compile_filters(init: pathlib.Path, config: pathlib.Path) -> dict[str, bytes]:
+    """The filters `init filters` compiles from config, by the path the init
+    reads each from. init is the copy installed in the root, run here as
+    check_image.py runs it; it compiles nothing once installed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([str(init), "filters", str(config), tmp], check=True, stdout=subprocess.DEVNULL, timeout=60)
+        return {f"{FILTERS_DIR}/{f.name}": f.read_bytes() for f in sorted(pathlib.Path(tmp).iterdir())}
 
 
 def normalise(root: pathlib.Path, sde: int) -> None:
@@ -321,6 +336,10 @@ def main() -> int:
     write_file(root, "/usr/lib/ninelives/init.toml", config)
     origins["/usr/lib/ninelives/init.toml"] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(config).hexdigest(),
                                               "origin": "generated", "package": "ninelives-image"}
+    for path, data in compile_filters(root / "usr/lib/ninelives/init", root / "usr/lib/ninelives/init.toml").items():
+        write_file(root, path, data)
+        origins[path] = {"type": "file", "mode": 0o444, "sha256": hashlib.sha256(data).hexdigest(),
+                         "origin": "generated", "package": "ninelives-init"}
 
     for path, data in ic.variant_files(args.variant).items():
         write_file(root, path, data)

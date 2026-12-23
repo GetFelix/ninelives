@@ -323,3 +323,91 @@ fn anything_unexpected_in_the_replies_is_a_failure() {
     assert_eq!(read_replies(&reply(1, 5, 0), &mut pending), Err(EPROTO));
     assert_eq!(pending, [1].into());
 }
+
+#[test]
+fn a_batch_file_reads_back_as_encode_wrote_it() {
+    let c = valid();
+    for scope in [
+        Scope::FirstBoot,
+        Scope::Role(Role::Core),
+        Scope::Role(Role::Storage),
+        Scope::Role(Role::Worker),
+    ] {
+        let batch = encode(&compile(&c, scope), 1).unwrap();
+        assert_eq!(read_batch(&batch.bytes), Some(batch), "{scope:?}");
+    }
+}
+
+/// The first-boot batch's bytes, and where each message starts.
+fn batch_and_starts() -> (Vec<u8>, Vec<usize>) {
+    let bytes = encode(&compile(&valid(), Scope::FirstBoot), 1)
+        .unwrap()
+        .bytes;
+    let mut starts = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        starts.push(at);
+        at += u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    }
+    (bytes, starts)
+}
+
+#[test]
+fn a_batch_file_is_refused_unless_it_is_whole() {
+    let (bytes, starts) = batch_and_starts();
+    assert_eq!(read_batch(&[]), None);
+    assert_eq!(read_batch(&bytes[..bytes.len() - 4]), None, "cut short");
+    let mut longer = bytes.clone();
+    longer.extend([0; 4]);
+    assert_eq!(read_batch(&longer), None, "a trailing word");
+    // Without its end marker, or its begin marker.
+    let last = *starts.last().unwrap();
+    assert_eq!(read_batch(&bytes[..last]), None);
+    assert_eq!(read_batch(&bytes[starts[1]..]), None);
+    // Begin and end with nothing between them.
+    let mut empty = bytes[..starts[1]].to_vec();
+    empty.extend(&bytes[last..]);
+    assert_eq!(read_batch(&empty), None);
+    // A message dropped from the middle leaves a gap in the sequence.
+    let mut gap = bytes[..starts[2]].to_vec();
+    gap.extend(&bytes[starts[3]..]);
+    assert_eq!(read_batch(&gap), None);
+    assert_eq!(read_batch(&vec![0; MAX_BATCH + 1]), None);
+}
+
+#[test]
+fn a_batch_file_reaches_only_the_ninelives_table() {
+    let (bytes, starts) = batch_and_starts();
+    let rule = starts[7];
+    let edited = |at: usize, with: &[u8]| {
+        let mut b = bytes.clone();
+        b[at..at + with.len()].copy_from_slice(with);
+        read_batch(&b)
+    };
+    // As written, then each field of one rule's message changed.
+    assert!(edited(rule, &bytes[rule..rule + 4]).is_some());
+    let ty = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE;
+    assert!(edited(rule + 4, &ty.to_ne_bytes()).is_some());
+    // Another nf_tables message (DELRULE), another subsystem.
+    assert_eq!(
+        edited(rule + 4, &((NFNL_SUBSYS_NFTABLES << 8) | 8).to_ne_bytes()),
+        None
+    );
+    assert_eq!(
+        edited(rule + 4, &((9u16 << 8) | NFT_MSG_NEWRULE).to_ne_bytes()),
+        None
+    );
+    // No acknowledgement asked for, or a flag encode never sets (REPLACE).
+    let flags = NLM_F_REQUEST | NLM_F_CREATE | NLM_F_APPEND;
+    assert_eq!(edited(rule + 6, &flags.to_ne_bytes()), None);
+    assert_eq!(
+        edited(rule + 6, &(flags | NLM_F_ACK | 0x100).to_ne_bytes()),
+        None
+    );
+    // Another family, another table of the same length.
+    assert_eq!(edited(rule + 16, &[NFPROTO_IPV4]), None);
+    assert_eq!(edited(rule + 24, b"ninelivez"), None);
+    // The end marker for another subsystem.
+    let last = *starts.last().unwrap();
+    assert_eq!(edited(last + 18, &9u16.to_be_bytes()), None);
+}

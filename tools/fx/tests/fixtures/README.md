@@ -42,7 +42,7 @@ cluster upgraded in place can still hold their records.
 
 ## Components
 
-`components/` holds the components `fx at` is tested with (`src/at/tests.rs`),
+`components/` holds the components `fx at` and `fx what-if` are tested with (`src/at/tests.rs`, `src/whatif/tests.rs`),
 built by felixd-testkit. They run only in tests, under felixd-runtime's
 sandbox. `components/SHA256SUMS` lists them, and a test checks each against it.
 

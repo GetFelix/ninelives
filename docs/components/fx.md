@@ -7,7 +7,8 @@ inputs produced a record. It is a client on the user's own computer
 [#12](https://github.com/GetFelix/ninelives/issues/12).
 
 Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/).
-`fx run` and `fx what-if` are not.
+`fx what-if` is designed below ([`fx what-if`](#fx-what-if)). `fx run` is not
+built.
 
 ## What it does
 
@@ -31,17 +32,19 @@ names point, not how people write them.
   admission token, not the control plane token. Operator commands that need
   them (`felixd init`, `felixd drain`, `felixd run --upgrade-at`, system
   workloads) stay with `felixd`, run by an operator.
-- **It writes nothing but intake requests.** `fx why` and `fx at` make no
+- **It writes nothing but intake requests.** `fx why`, `fx at` and `fx what-if` make no
   write call at all. `fx run` publishes one request on `sys.intake` and uploads
   its module, which is what felixd's submitter role allows. It never writes a
   spec, a lease or a workload's streams.
 - **It does not rebuild state by itself in `why`.** `why` reports the records
   that are on the log. Rebuilding state is `fx at`, which replays the module.
 - **`fx at` only replays what ran.** It runs the module and inputs the
-  workload's output stream was written under, as felixd would. Trying another
-  module on recorded inputs, and comparing a replay's outputs with the
-  stream's, stay with `felixd replay --module` and `felixd replay --diff`,
-  which are operator tools.
+  workload's output stream was written under, as felixd would. Another
+  module runs only in `fx what-if`, which compares and writes nothing.
+- **`fx what-if` performs no effect.** A request the module makes is
+  compared with the one recorded and answered only by a response already on
+  the log. Nothing reaches an executor, and no request history never made is
+  sent anywhere.
 - **It keeps no state.** No cache, no history file, no config it writes.
 - **It is not the name service.** Until #11, paths map to felixd's names by a
   fixed rule (below). Per-user views of the tree come with #11.
@@ -78,19 +81,7 @@ page first. How `fx at` reuses felixd's replay is below.
 
 `fx what-if <module> /proc/<id>` answers "what would this change have decided
 over that history" ([#263](https://github.com/GetFelix/ninelives/issues/263)).
-It runs `<module>`, a changed scheduler, policy or workload, over the
-workload's recorded inputs and prints every decision that comes out
-differently: outputs, rejections and effect requests, decoded both ways and
-counted by output name. It is `felixd replay --what-if`
-([felixd#370](https://github.com/GetFelix/felixd/pull/370), design in
-[felixd#367](https://github.com/GetFelix/felixd/pull/367)) with paths for
-names, so it ships with the felixd release that has it and reuses its code
-the way `fx at` does. Executors are record-only: a recorded response reaches
-the module only when it asked the same request, and a request history never
-answered is listed as unanswered, never sent. Like `fx at` it needs no lease
-and writes nothing. It starts with the scheduler (`fx what-if policy.wasm
-/proc/scheduler`), which already runs on felixd; `felixd replay --placements`
-gives the same history as node moves.
+How it reuses felixd's `replay --what-if` is below, after `fx at`.
 
 ### `fx at`
 
@@ -194,6 +185,61 @@ state was rebuilt, 1 when the replay stopped (an input fails the workload, a
 module does not restore a snapshot, history is trimmed, the input cap), 2 for
 a usage, configuration or connection error before it started.
 
+### `fx what-if`
+
+`fx what-if <module> /proc/<id> [--from <offset|time>] [--to <offset|time>]
+[--max-inputs n]` runs `<module>`, a changed scheduler, policy or workload,
+over workload `<id>`'s recorded inputs and lists every decision it makes
+otherwise: outputs, rejections and effect requests, decoded both ways and
+counted by output name. `<module>` is the path of a component file on the
+user's computer, read before fx connects and at most 64 MiB, or the sha256 of
+a module in the `modules` cache. A file needs no upload, so trying a change
+writes nothing anywhere.
+
+It is `felixd replay --what-if` at the release fx links (0.2.0-preview.2,
+[felixd#370](https://github.com/GetFelix/felixd/pull/370)), by the same
+steps:
+
+1. Read the workload's spec as `fx at` does, then its output stream: the
+   decisions on it, and the spec records its claims name. Those give the
+   spec the stream was written under and the limits and effects each input
+   ran under (felixd-core's `check::judged_from`). If Felix trimmed the
+   stream's head, the comparison starts after the step of its last trim
+   record.
+2. Find the first input compared, `--from` (0 by default), and where to
+   stop: `--to`, or the last input with a recorded decision, since the
+   workload may not have reached later ones.
+3. Restore the nearest snapshot of an input below the first one into a fresh
+   instance of `<module>`, with its outstanding effect requests, when the
+   module declares it can read the recorded module's snapshot layout
+   (`module::can_restore`). Otherwise start from the initial state and say
+   why. The spec's upgrades do not apply: `<module>` runs every input.
+4. Run each input from there, under the limits its spec set, skipping the
+   inputs an operator skipped. A recorded response is stepped only when the
+   module asked the same request (kind, credential, body and held) at the same
+   input and index; otherwise it is withheld. A request the stream does not
+   record is unanswered. Changed decisions after the first unanswered request
+   or withheld response are marked, since the module may be acting on
+   answers the history cannot give.
+5. Compare each input's decisions with the recorded ones from `--from` on.
+
+The comparison, the record-only answering and the report are felixd-core's
+(`whatif::Decisions`, `Tracker`, `WhatIf`), so fx and felixd find the same
+changes. fx ports only the reading, as `fx at` does: felixd-agent's
+`what_if` finds stream ends with a write.
+
+**Output.** Text: the workload, the module's hash and the name given, where
+the state began and how many inputs ran, then felixd's summary (inputs
+compared, inputs with a changed decision, counts by kind and by output name),
+the number of unanswered requests and withheld responses, each changed
+decision both ways, and each withheld response. `--json`: felixd-core's
+report as one object, with the same fields beside it. Every string is escaped
+as I2 says, and at most 1,000 changed inputs and withheld responses are
+listed; the rest are counted. Exit status: 0 when the comparison ran,
+whatever it found; 1 when it stopped (an input fails the module, history is
+trimmed, the input cap); 2 for a usage, configuration or connection error, or
+a module file that cannot be read.
+
 ### The `why` walk
 
 For a record at offset `o` on workload `W`'s output stream:
@@ -234,6 +280,7 @@ object with the hops and how the walk ended, for programs. In both, every
 string and byte that came from the log is escaped (below). Exit status: 0 when
 the walk reached a source record or a record felixd wrote, 1 when it ended
 early, 2 for a usage, configuration or connection error before the walk.
+`fx at` and `fx what-if` give their own output, above.
 
 ### Configuration
 
@@ -262,7 +309,8 @@ as the only trust root. A 0.8 broker refuses a 0.7 client, so fx moves with
 the Felix the images pin. The `why` walk calls only
 `read` (a range of one stream) and `cache_get` (`workloads`). `fx at` also
 calls `offset_for_time`, reads past a stream's end to learn where it ends,
-and calls `cache_get` on `modules`. The type that holds the connection exposes
+and calls `cache_get` on `modules`. `fx what-if` makes the same calls as
+`fx at`. The type that holds the connection exposes
 nothing else.
 
 ### Records read
@@ -296,7 +344,7 @@ Anything else is refused, never guessed.
 
 ## Invariants
 
-- **I1.** `fx why` and `fx at` make no Felix call that writes. The interface
+- **I1.** `fx why`, `fx at` and `fx what-if` make no Felix call that writes. The interface
   they read through has no write method, and the Felix adapter calls only
   `read`, `offset_for_time` and `cache_get`.
 - **I2.** Text output is printable ASCII and line feeds. Every byte that came
@@ -327,8 +375,13 @@ Anything else is refused, never guessed.
 - **I10.** `fx at` rebuilds the state `felixd replay --to` rebuilds at that
   release: the same lineage, snapshot, modules, upgrades, inputs and stopping
   point, in felixd's own host.
-- **I11.** `fx at` runs only modules whose bytes match their hash, under the
-  spec's limits, with no imports, and at most `--max-inputs` inputs.
+- **I11.** `fx at` and `fx what-if` run only modules whose bytes match their
+  hash, or the user's own file, under the spec's limits, with no imports, and
+  at most `--max-inputs` inputs.
+- **I12.** `fx what-if` finds the changes `felixd replay --what-if` finds at
+  that release, and performs no effect: a request is answered only by a
+  response already on the log, and only when the module asked the same
+  request.
 
 ## Failure modes
 
@@ -349,6 +402,10 @@ Anything else is refused, never guessed.
 | Inputs before the target are trimmed and no snapshot covers them | Exit 1, naming the oldest offset `fx at` can reach | Retention is a policy |
 | A module in the `modules` cache does not match its hash | Exit 1 before compiling it | A changed module would give a state that looks right and is not |
 | A hostile module | It runs with no imports under fuel and memory limits; the worst it can do is fail its own step or return a large state, cut as I2 says | The same sandbox runs it on every node; fx adds the input cap |
+| `fx what-if`'s module cannot read the workload's snapshots | It starts from the initial state and says why, as felixd does | A state the module cannot read would make every comparison wrong |
+| `fx what-if`'s module fails an input | Exit 1: "input n fails the module" with the guest's reason, escaped | The comparison has no decision there to show; the reason is the finding |
+| The output stream's head is trimmed and no trim record says where its decisions start | Exit 1, naming the stream | Comparing against decisions that are gone would count them as removed |
+| A what-if changes many inputs | The summary counts all; the first 1,000 are listed | A history of a million inputs must not flood a terminal |
 | fx itself panics | The process ends; it wrote nothing, so nothing needs repair | It runs on a person's computer and holds no state |
 
 ## Security
@@ -369,8 +426,9 @@ intake, so admission decides it, and the request carries the user's principal
 as publisher (T14's mitigation, an admission policy that lists requesters,
 applies to it unchanged).
 
-**Runs untrusted code** in `fx at`: workload modules, which anyone with
-submit rights can write. They run in felixd-runtime with no imports, so they
+**Runs untrusted code** in `fx at` and `fx what-if`: workload modules, which
+anyone with submit rights can write, and in `fx what-if` the module file the
+user names. They run in felixd-runtime with no imports, so they
 reach nothing on the computer, under the spec's fuel and memory limits and
 fx's input cap. fx's CI refuses any dependency with a RustSec advisory, which
 is what keeps the Wasm engine patched.
@@ -399,9 +457,10 @@ principal in tenant `t` and namespace `n`:
 | `cache.read` | `cache:t/n/workloads` | The fallback when a claim is not found |
 
 A user with fewer gets a walk that ends at the first record they cannot read.
-`fx at` needs the same read on `stream:t/n/*`, which covers the workload's
-inputs, merge log, output stream and `wl.<id>.snap`, and `cache.read` on
-`cache:t/n/modules`. Unlike `felixd replay`, it needs no publish grant.
+`fx at` and `fx what-if` need the same read on `stream:t/n/*`, which covers
+the workload's inputs, merge log, response stream, output stream and
+`wl.<id>.snap`, and `cache.read` on `cache:t/n/modules`. Unlike
+`felixd replay`, they need no publish grant.
 `fx run` needs felixd's submitter role.
 
 ### Requirements and threats
@@ -428,6 +487,7 @@ answered by I2.
 | I9 | Decoding the fixture records felixd-core v0.1.0, v0.2.0-preview.1 and v0.2.0-preview.2 wrote, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails, and against the release fx links | unit, CI |
 | I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, effects, upgrades alone and due together, whole and chunked snapshots, trimmed input, snapshot and output streams, short and empty reads. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches. For a merge and for effects, a component whose state is everything each step was given must hold the timestamps, keys, publishers and answers a node gives | unit |
 | I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |
+| I12 | Recorded decisions written with felixd-core's encoders from what the recorded module stepped: the same module changes nothing; another changes exactly the inputs it decides otherwise; `--from`, `--to` and times bound the comparison, which stops at the last recorded decision; a snapshot the module can read is restored with its outstanding requests, one it cannot is not; effects: the recorded module steps its answer, one that never asks has it withheld; escaped and cut output | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions
@@ -437,5 +497,5 @@ answered by I2.
 | Who issues users' tokens and client certificates | The operator tooling design (not written, [join.md](join.md)) | Before fx is used against a production cluster |
 | A read-only role in felixd for the grants above | felixd | Slice 2 |
 | Whether `fx why` moves to felixd-core's decoders once fx links it | This page | After `fx at` |
-| How `fx run` and `fx what-if` reuse felixd's submit and replay code | This page, updated in their slices | Slices 3 and 4 |
+| How `fx run` reuses felixd's submit code | This page, updated in its slice | Slice 3 |
 | Whether fx is published as a release binary, and how | NineLives maintainers | First published image (S12) |

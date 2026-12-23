@@ -539,3 +539,39 @@ fn an_attested_core_join_is_held_with_its_cluster_key_in_the_fingerprint() {
         "{answer:?}"
     );
 }
+
+#[test]
+fn an_exchange_abandoned_after_the_activate_leaves_the_token_for_the_next_run() {
+    // The machine's TPM opened the credential, then the connection dropped
+    // before the Proof: nothing is written and the token stays open.
+    let mut lab = Lab::new(false);
+    lab.token(TOKEN, "core-1", None);
+    let first = endorsed(&mut lab, TOKEN);
+    drop(first);
+    assert!(lab.alerts().is_empty());
+    assert!(lab.reg.state().node("core-1").is_none());
+
+    // The next run makes no new keys (the AK and cluster key are kept on
+    // the machine), gets a new credential with a new secret, and joins.
+    let ch = endorsed(&mut lab, TOKEN);
+    let keys = KeySet::generate(kinds_for(Role::Core)).unwrap();
+    let answer = lab.prove(&ch, &keys, Some(&attested(&ch, &evidence())));
+    assert!(
+        matches!(answer, (Message::Issued(_), Note::Issued)),
+        "{answer:?}"
+    );
+
+    // The first exchange's secret does not open the second.
+    let mut lab = Lab::new(false);
+    lab.token(TOKEN, "core-1", None);
+    let old = endorsed(&mut lab, TOKEN);
+    let ch = endorsed(&mut lab, TOKEN);
+    let mut stale = attested(&ch, &evidence());
+    stale.secret = old.attesting.as_ref().unwrap().secret.unwrap();
+    assert_ne!(stale.secret, ch.attesting.as_ref().unwrap().secret.unwrap());
+    let keys = KeySet::generate(kinds_for(Role::Core)).unwrap();
+    assert_eq!(
+        refused_why(lab.prove(&ch, &keys, Some(&stale))),
+        Why::Attestation(1)
+    );
+}

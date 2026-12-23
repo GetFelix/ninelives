@@ -7,7 +7,7 @@ What is here is the part that runs once a record and admission's answer for it a
 | Module | Does |
 |---|---|
 | `request` | Reads a `ninelives:node/op@1` record, canonical only, at most 1 KiB; `reboot` and `poweroff` are its kinds |
-| `check` | This machine, this boot, a deadline neither passed nor more than 900 s ahead, admission's accept, not already acted on, in that order |
+| `check` | This machine, this boot, a deadline neither passed nor more than 900 s ahead, admission's accept of this very request, not already acted on, in that order |
 | `journal` | `acted` in the state directory: this boot's request ids, synced before the byte; another boot's journal is emptied on open, a torn last line dropped |
 | `fifo` | One byte, `r` or `p`, to the init's request FIFO, opened non-blocking |
 | `act` | All of the above for one record, and the line it logs |

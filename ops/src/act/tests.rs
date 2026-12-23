@@ -17,7 +17,7 @@ fn me() -> Me {
 
 fn yes(n: u8) -> Answer {
     Answer {
-        request: rid(n),
+        request: request(n),
         accepted: true,
     }
 }
@@ -60,19 +60,19 @@ fn an_admitted_request_writes_its_byte_once_across_restarts() {
     let (path, mut reader) = fifo(&d);
     let mut j = Journal::open(d.path(), boot(BOOT)).unwrap();
     let rec = request(1).encode();
-    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), NOW);
+    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), || NOW);
     assert!(matches!(out, Outcome::Acted(_)), "{out}");
     assert_eq!(drain(&mut reader), b"r");
 
     // The same request again, then after a restart: nothing more.
-    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), NOW);
+    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), || NOW);
     assert!(
         matches!(out, Outcome::Skipped(_, Skip::AlreadyActed)),
         "{out}"
     );
     drop(j);
     let mut j = Journal::open(d.path(), boot(BOOT)).unwrap();
-    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), NOW);
+    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), || NOW);
     assert!(
         matches!(out, Outcome::Skipped(_, Skip::AlreadyActed)),
         "{out}"
@@ -87,8 +87,11 @@ fn an_admitted_request_writes_its_byte_once_across_restarts() {
         &mut j,
         &path,
         off.encode().as_bytes(),
-        Some(&yes(2)),
-        NOW,
+        Some(&Answer {
+            request: off.clone(),
+            accepted: true,
+        }),
+        || NOW,
     );
     assert!(matches!(out, Outcome::Acted(_)), "{out}");
     assert_eq!(drain(&mut reader), b"p");
@@ -101,18 +104,13 @@ fn nothing_but_an_admitted_request_reaches_the_fifo_or_the_journal() {
     let mut j = Journal::open(d.path(), boot(BOOT)).unwrap();
     let rec = request(1).encode();
     let bad = rec.replace("kind reboot", "kind reimage");
-    let out = handle(&me(), &mut j, &path, bad.as_bytes(), Some(&yes(1)), NOW);
+    let out = handle(&me(), &mut j, &path, bad.as_bytes(), Some(&yes(1)), || NOW);
     assert!(matches!(out, Outcome::Ignored(_)), "{out}");
-    let out = handle(&me(), &mut j, &path, rec.as_bytes(), None, NOW);
+    let out = handle(&me(), &mut j, &path, rec.as_bytes(), None, || NOW);
     assert!(matches!(out, Outcome::Skipped(_, Skip::NoAnswer)), "{out}");
-    let out = handle(
-        &me(),
-        &mut j,
-        &path,
-        rec.as_bytes(),
-        Some(&yes(1)),
-        NOW + 301,
-    );
+    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), || {
+        NOW + 301
+    });
     assert!(
         matches!(out, Outcome::Skipped(_, Skip::PastDeadline)),
         "{out}"
@@ -128,7 +126,7 @@ fn a_fifo_with_no_reader_spends_the_request() {
     drop(reader);
     let mut j = Journal::open(d.path(), boot(BOOT)).unwrap();
     let rec = request(1).encode();
-    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), NOW);
+    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), || NOW);
     match &out {
         Outcome::NotSent(_, e) => assert_eq!(e.raw_os_error(), Some(6), "ENXIO"),
         other => panic!("{other}"),
@@ -145,9 +143,26 @@ fn a_journal_that_cannot_record_keeps_the_fifo_quiet() {
         j.record(&request(n)).unwrap();
     }
     let rec = request(1).encode();
-    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), NOW);
+    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), || NOW);
     assert!(matches!(out, Outcome::NotRecorded(..)), "{out}");
     assert_eq!(drain(&mut reader), b"");
+}
+
+#[test]
+fn a_disk_that_stalls_past_the_deadline_stops_nothing() {
+    let d = TempDir::new();
+    let (path, mut reader) = fifo(&d);
+    let mut j = Journal::open(d.path(), boot(BOOT)).unwrap();
+    let rec = request(1).encode();
+    let reads = std::cell::Cell::new(0);
+    let clock = || {
+        reads.set(reads.get() + 1);
+        if reads.get() == 1 { NOW } else { NOW + 301 }
+    };
+    let out = handle(&me(), &mut j, &path, rec.as_bytes(), Some(&yes(1)), clock);
+    assert!(matches!(out, Outcome::Late(_)), "{out}");
+    assert_eq!(drain(&mut reader), b"");
+    assert!(j.has(&rid(1)));
 }
 
 #[test]
@@ -163,16 +178,19 @@ fn another_machines_record_is_not_logged() {
         &path,
         r.encode().as_bytes(),
         Some(&yes(1)),
-        NOW,
+        || NOW,
     );
     assert!(!out.logged());
+    let power = request(1).encode().replace("kind reboot", "kind power");
+    let out = handle(&me(), &mut j, &path, power.as_bytes(), None, || NOW);
+    assert!(!out.logged(), "{out}");
     let out = handle(
         &me(),
         &mut j,
         &path,
         request(1).encode().as_bytes(),
         Some(&yes(1)),
-        NOW,
+        || NOW,
     );
     assert!(out.logged());
     assert_eq!(

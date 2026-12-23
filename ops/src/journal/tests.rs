@@ -114,3 +114,18 @@ fn a_symlinked_journal_is_not_followed() {
         Err(JournalError::Io(_))
     ));
 }
+
+#[test]
+fn a_failed_write_is_the_last_until_it_is_opened_again() {
+    let d = TempDir::new();
+    let mut j = Journal::open(d.path(), boot(BOOT)).unwrap();
+    j.record(&request(1)).unwrap();
+    // A descriptor that cannot be written, as a full disk would refuse it.
+    let good = std::mem::replace(&mut j.file, File::open(d.path().join(NAME)).unwrap());
+    assert!(matches!(j.record(&request(2)), Err(JournalError::Io(_))));
+    j.file = good;
+    assert!(matches!(j.record(&request(3)), Err(JournalError::Broken)));
+    let mut j = Journal::open(d.path(), boot(BOOT)).unwrap();
+    assert!(j.has(&rid(1)) && !j.has(&rid(2)));
+    j.record(&request(3)).unwrap();
+}

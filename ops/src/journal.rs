@@ -39,6 +39,9 @@ pub enum JournalError {
     /// The file holds something no journal writes, or more than
     /// [`MAX_LINES`] lines.
     Corrupt,
+    /// An earlier write or sync failed, so the file may end in part of a
+    /// line, or hold one that is not on disk. Opening it again settles it.
+    Broken,
     /// [`MAX_LINES`] requests were already acted on this boot.
     Full,
 }
@@ -48,6 +51,7 @@ impl fmt::Display for JournalError {
         match self {
             JournalError::Io(e) => write!(f, "journal: {e}"),
             JournalError::Corrupt => f.write_str("journal: not a journal nl-ops wrote"),
+            JournalError::Broken => f.write_str("journal: an earlier write failed"),
             JournalError::Full => f.write_str("journal: full for this boot"),
         }
     }
@@ -71,6 +75,7 @@ pub struct Journal {
     file: File,
     boot: BootId,
     acted: Vec<RequestId>,
+    broken: bool,
 }
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -166,7 +171,12 @@ impl Journal {
             OFlags::WRONLY | OFlags::APPEND | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
         )?);
-        Ok(Self { file, boot, acted })
+        Ok(Self {
+            file,
+            boot,
+            acted,
+            broken: false,
+        })
     }
 
     /// Replaces the journal with `lines`: written to `acted.new`, synced,
@@ -201,14 +211,21 @@ impl Journal {
     }
 
     /// Records `request` as acted on and syncs the file. Only once this
-    /// returns may its byte go to the FIFO (O2).
+    /// returns may its byte go to the FIFO (O2). After a failure it records
+    /// nothing more: a line written after part of another would be one no
+    /// journal has, and `nl-ops` could not open it again.
     pub fn record(&mut self, request: &Request) -> Result<(), JournalError> {
+        if self.broken {
+            return Err(JournalError::Broken);
+        }
         if self.acted.len() >= MAX_LINES {
             return Err(JournalError::Full);
         }
+        self.broken = true;
         self.file
             .write_all(line(&self.boot, &request.request, request.kind).as_bytes())?;
         fsync(&self.file)?;
+        self.broken = false;
         self.acted.push(request.request.clone());
         Ok(())
     }

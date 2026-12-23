@@ -25,7 +25,7 @@ acted on at most once per boot.
 
 - It never decides who may. Admission decides, against the `node.reboot` and
   `node.poweroff` grants; `nl-ops` only checks that admission's accept for
-  that request id is on the log. The request's `by` field is shown in its
+  that request, every field of it, is on the log. The request's `by` field is shown in its
   log and nowhere relied on.
 - It does no other operation. Drains are felixd's (`drains` cache); power
   on, hard power off and reimage are the BMC or hypervisor driver's under
@@ -72,8 +72,11 @@ The text is canonical: a record that does not encode back to the same bytes
 (a second space, `+5`, `05`, upper-case hex, a carriage return) is ignored.
 A record over 1 KiB is ignored unread.
 
-**Admission's answer** for a request: its id and accept or refuse, read
-from wherever admission writes its answers for `sys.nodeops`. That place is
+**Admission's answer** for a request: the request's whole text and accept or
+refuse. An answer counts only for the request it quotes, byte for byte. The
+id alone would not do: the sender picks it, so someone allowed to reboot one
+machine could have that accepted and send the same id again to power off
+another. Read from wherever admission writes its answers for `sys.nodeops`. That place is
 not settled (Open questions); the code takes the answer as a value.
 
 **Its boot id**: read once at start from `/proc/sys/kernel/random/boot_id`.
@@ -103,7 +106,7 @@ reason it did not act. The init keeps it with every service's output.
 
 - **O1.** `nl-ops` writes to the FIFO only for a request that names this
   machine, this boot, a deadline not yet passed, and whose admission answer
-  is an accept.
+  is an accept that quotes that same request.
 - **O2.** No request id is written to the FIFO twice in one boot, across
   restarts of `nl-ops`: the id is in the synced journal before the byte is
   written.
@@ -125,6 +128,12 @@ reason it did not act. The init keeps it with every service's output.
 - **The journal cannot be written or synced** (disk full, I/O error).
   Nothing is written to the FIFO. Acting without the journal could repeat
   a reboot after an `nl-ops` restart, so the request is dropped and logged.
+  The journal then records nothing more until it is opened again, which
+  drops the part of a line the failure may have left: `nl-ops` exits, and
+  the init restarts it.
+- **The disk stalls while the journal is synced.** The deadline is checked
+  again after the sync. Past it, nothing is written to the FIFO: the machine
+  does not stop long after the person gave up on the request.
 - **Power is cut between the journal's sync and the byte.** The request is
   spent and the machine did not stop. After the power comes back the boot
   id is new, so the request can never match again; the person sees the new
@@ -158,8 +167,8 @@ reboot or power off its own machine and nothing more: the FIFO takes two
 bytes, both stops. That is a denial, and the reason 0014 keeps this power
 out of felixd, whose workload runtime is the larger target.
 
-Threats: T76 (a forged request acts only with admission's accept for its
-id on the log) and T77 (a request for another machine or another boot is
+Threats: T76 (a forged request acts only with admission's accept for that
+same request on the log, not one that borrows an accepted id) and T77 (a request for another machine or another boot is
 ignored, whoever wrote it). The init's stop path keeps its bound: no
 process but the kernel, the init and `nl-stop`'s members can request a stop.
 
@@ -167,19 +176,20 @@ process but the kernel, the init and `nl-stop`'s members can request a stop.
 
 | Invariant or failure | Test | Where |
 |---|---|---|
-| O1 | Each check refused alone: another machine, another boot, a passed deadline, no answer, a refusal; and a request that passes all of them acts | unit (`ops/src/check/tests.rs`) |
+| O1 | Each check refused alone: another machine, another boot, a passed deadline, no answer, a refusal, an accept for the same id with any other field changed; and a request that passes all of them acts | unit (`ops/src/check/tests.rs`) |
 | O2 | Act, open the journal again as a restarted `nl-ops`, offer the same request: it is not written. A journal from another boot is emptied on open, and a torn last line is dropped | unit, temporary directory |
 | O3 | A deadline 901 s ahead is ignored, 900 s acts | unit |
 | O4 | Every non-canonical spelling, every missing, extra or reordered line, a record over 1 KiB, `kind power` and `kind reimage` | unit, and a fuzz target in a later slice |
 | O5 | The FIFO in a temporary directory reads back `r` or `p` and nothing else | unit |
 | FIFO without a reader | `ENXIO` is returned and the journal still holds the id | unit |
-| Journal cannot record | A full journal: nothing reaches the FIFO | unit |
+| Journal cannot record | A full journal: nothing reaches the FIFO. A failed write: nothing more is recorded until it is opened again | unit |
+| Disk stall | The deadline passes during the sync: nothing reaches the FIFO | unit |
 | End to end | A test image's `nl-ops` acts on a request a test service writes, and the machine reboots once | qemu, once it is fed (Open questions) |
 
 ## Open questions
 
 | Question | Proposal | Decides | Needed by |
 |---|---|---|---|
-| Where admission's answers for `sys.nodeops` are, and their form | Admission decides node requests as it decides workload requests, and writes each answer keyed by the request id; `nl-ops` subscribes to that output too. Needs admission to know the `node.*` grants | felixd's admission, with NineLives | Before `nl-ops` reads the log |
+| Where admission's answers for `sys.nodeops` are, and their form | Admission decides node requests as it decides workload requests, and writes each answer with the request's text in it; `nl-ops` subscribes to that output too. Needs admission to know the `node.*` grants | felixd's admission, with NineLives | Before `nl-ops` reads the log |
 | `nl-ops`'s credentials | The join writes an `ops` credential directory per machine, its principal granted `stream.subscribe` on `sys.nodeops` and on admission's answers only | [join.md](join.md), [#73](https://github.com/GetFelix/ninelives/issues/73) | Before an image runs it |
 | `init check` lets only `console` have gid 901 | Allow `nl-ops` too, by name, and no other | init | Before an image runs it |

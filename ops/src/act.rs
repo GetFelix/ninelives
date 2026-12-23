@@ -23,16 +23,23 @@ pub enum Outcome {
     Acted(Request),
     /// Decided on, but the journal could not record it: nothing was written.
     NotRecorded(Request, JournalError),
+    /// Recorded, but its deadline passed before the journal was synced:
+    /// nothing was written, and the request is spent.
+    Late(Request),
     /// Recorded, but the FIFO write failed: the request is spent.
     NotSent(Request, io::Error),
 }
 
 impl Outcome {
     /// Whether the outcome belongs in the log. A record for another machine
-    /// is every other machine's business and is not logged.
+    /// is every other machine's business and is not logged, nor is a kind
+    /// that is the driver's.
     #[must_use]
     pub fn logged(&self) -> bool {
-        !matches!(self, Outcome::Skipped(_, Skip::OtherMachine))
+        !matches!(
+            self,
+            Outcome::Skipped(_, Skip::OtherMachine) | Outcome::Ignored(ParseError::OtherKind)
+        )
     }
 }
 
@@ -63,6 +70,10 @@ impl fmt::Display for Outcome {
                 head(f, r)?;
                 write!(f, "not acted on, {e}")
             }
+            Outcome::Late(r) => {
+                head(f, r)?;
+                f.write_str("recorded, but its deadline passed before that was on disk")
+            }
             Outcome::NotSent(r, e) => {
                 head(f, r)?;
                 write!(f, "recorded, but the request FIFO refused it: {e}")
@@ -71,26 +82,31 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// Handles one record from `sys.nodeops`, read at `now`, with admission's
-/// `answer` for it, if one was found.
+/// Handles one record from `sys.nodeops`, with admission's `answer` for it,
+/// if one was found. `now` reads the clock: once to decide, and again after
+/// the journal is synced, because a disk that stalls there must not stop the
+/// machine long after the person gave up on the request.
 pub fn handle(
     me: &Me,
     journal: &mut Journal,
     fifo_path: &Path,
     record: &[u8],
     answer: Option<&Answer>,
-    now: u64,
+    now: impl Fn() -> u64,
 ) -> Outcome {
     let request = match Request::parse(record) {
         Ok(r) => r,
         Err(e) => return Outcome::Ignored(e),
     };
     let acted = journal.has(&request.request);
-    if let Err(skip) = check::decide(me, &request, answer, acted, now) {
+    if let Err(skip) = check::decide(me, &request, answer, acted, now()) {
         return Outcome::Skipped(request, skip);
     }
     if let Err(e) = journal.record(&request) {
         return Outcome::NotRecorded(request, e);
+    }
+    if now() > request.deadline {
+        return Outcome::Late(request);
     }
     match fifo::send(fifo_path, request.kind) {
         Ok(()) => Outcome::Acted(request),

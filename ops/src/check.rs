@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::request::{BootId, Request, RequestId};
+use crate::request::{BootId, Request};
 
 /// The furthest ahead a deadline may be when the request is read (O3).
 /// Mission control's requests carry 300 s.
@@ -17,10 +17,13 @@ pub struct Me {
     pub boot: BootId,
 }
 
-/// Admission's answer for one request id, as read from its output.
+/// Admission's answer, as read from its output, with the whole request it
+/// answers. An id alone would not do: the sender picks it, so someone
+/// accepted to reboot one machine could send that id again in a request to
+/// power off another.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Answer {
-    pub request: RequestId,
+    pub request: Request,
     pub accepted: bool,
 }
 
@@ -35,7 +38,7 @@ pub enum Skip {
     PastDeadline,
     /// Its deadline is more than [`MAX_AHEAD_S`] ahead.
     TooFarAhead,
-    /// No admission answer for its id.
+    /// No admission answer for this very request.
     NoAnswer,
     /// Admission refused it.
     Refused,
@@ -80,7 +83,7 @@ pub fn decide(
         return Err(Skip::TooFarAhead);
     }
     match answer {
-        Some(a) if a.request == request.request => {
+        Some(a) if a.request == *request => {
             if !a.accepted {
                 return Err(Skip::Refused);
             }

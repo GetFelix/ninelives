@@ -1,13 +1,14 @@
 # fx
 
-The `fx` command: asks a NineLives cluster's log why a record exists, and
-what a workload's state was after an input. It is a
+The `fx` command: asks a NineLives cluster's log why a record exists, what a
+workload's state was after an input, and what a changed module would have
+decided over its history. It is a
 client a person runs on their own computer, with their own Felix credentials
 ([decision 0011](../../docs/decisions/0011-fx-is-a-client.md)); it is never
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
-`fx why` and `fx at` are built. `fx run` is not.
+`fx why`, `fx at` and `fx what-if` are built. `fx run` is not.
 
 ## What it does
 
@@ -42,6 +43,21 @@ than this build's. It stops with exit 1 when it cannot be sure: Felix does
 not serve every record it needs, or a time is before the inputs Felix still
 holds.
 
+```sh
+fx what-if policy.wasm /proc/scheduler
+fx what-if policy.wasm /proc/scheduler --from 2026-12-01T00:00:00Z --json
+```
+
+runs `policy.wasm`, a component file on this computer (or the sha256 of a
+module in the `modules` cache), over workload `scheduler`'s recorded inputs
+the way `felixd replay --what-if` does, and lists every decision it makes
+otherwise: outputs, rejections and effect requests, both ways, counted by
+output name. It starts from the nearest snapshot the module declares it can
+read, runs each input under the limits its spec set, and is record-only for
+effects: a recorded response reaches the module only when it asked the same
+request, and nothing is ever performed. `--from` and `--to` take offsets or
+RFC 3339 times; by default it compares every input with a recorded decision.
+
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
 defaults that reach a network: the brokers, server name, tenant, token file
@@ -68,14 +84,17 @@ and CA file are required.
 - `fx at` gives the state `felixd replay --to` gives (I10), tested on
   components built from felixd's example workloads
   ([tests/fixtures/components](tests/fixtures/components/)).
-- `fx at` runs a module only after checking it against its hash, under the
-  limits in its spec, with no imports, and runs no more inputs than
-  `--max-inputs` (I11).
+- `fx at` and `fx what-if` run a module only after checking it against its
+  hash (or the user's own file), under the limits in its spec, with no
+  imports, and run no more inputs than `--max-inputs` (I11).
+- `fx what-if` finds the changes `felixd replay --what-if` finds, with
+  felixd-core's own comparison, and performs no effect (I12).
 
 Exit status: 0 when the walk reached a source record, a record felixd wrote
-itself or the answer to an effect request, or the state was rebuilt; 1 when
-either stopped early (the reason is printed); 2 for a usage, settings or
-connection error.
+itself or the answer to an effect request, the state was rebuilt, or the
+comparison ran, whatever it found; 1 when any stopped early (the reason is
+printed); 2 for a usage, settings or connection error, or a module file that
+cannot be read.
 
 ## Building and testing
 

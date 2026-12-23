@@ -2212,6 +2212,22 @@ The build refuses a program with any other return, a jump out of the
 program or more than 3584 instructions. The launcher's fixed rules go in
 front of it as before.
 
+Because those programs are assembled by hand, jump offsets included, a
+script test holds each one against libseccomp's program for the same
+profile ([#271](https://github.com/GetFelix/ninelives/issues/271),
+`scripts/tests/test_seccomp_libseccomp.py`). It builds libseccomp's with
+one masked-equal rule per combination of allowed values, through the
+system's `libseccomp.so.2` and ctypes, and runs both through one classic
+BPF interpreter for every number in the architecture's table and a few
+past it, and for each conditional call with each allowed value, its
+neighbours, another high word and the bits outside the mask set. Every
+verdict must match, on both architectures, and libseccomp's number for each
+call by name must equal `syscalls.toml`'s. Two tests break a program on
+purpose, a jump one too far and a changed value in a condition, and must be
+caught. CI's python job requires libseccomp to load. The launcher's fixed
+rules and PID 1's own filter are the init's to compare once they are
+compiled at build time (#366).
+
 How they were made: Felix v0.8.0-preview.4 and felixd v0.2.0-preview.2 ran
 on Debian 13's glibc as three machines in one network namespace, through
 `smoke_cluster.py`'s own run (form the Raft group, finalize, submit the

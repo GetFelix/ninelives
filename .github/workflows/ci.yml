@@ -23,13 +23,22 @@ on:
 
 permissions: {}
 
-# A pull request keeps one run, the newest. Anything else (a push to main,
-# the daily run, a run by hand) gets a group of its own commit: GitHub keeps
-# only one waiting run per group and cancels the rest, so with a shared group
-# a burst of merges left every commit but the first and the last cancelled,
-# which shows on main as a red cross with no failed job.
+# A pull request keeps one run, the newest, and cancels its older ones.
+#
+# Pushes to main share one group and cancel nothing that has started: a run
+# under way finishes, and a newer push replaces the run still waiting behind
+# it, since GitHub keeps one waiting run per group. So a burst of merges
+# runs the first commit and the last, and the ones between show a cancelled
+# run with no failed job. Each push to main runs every job on the whole
+# tree, so the last run covers them all; what is lost is a result per
+# commit. With a group per commit, every merge queued a full run that
+# nothing cancelled, and they held every pull request's jobs for hours.
+#
+# The daily run and a run by hand keep a group of their own commit, so
+# neither replaces nor is replaced by a push. Nothing in this workflow
+# publishes or signs; a release takes a commit whose run finished.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || (github.event_name == 'push' && 'push-main' || github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -123,6 +132,36 @@ jobs:
         # HEAD is the merge commit; its first parent is the target branch as
         # the pull request was merged onto it, so the diff is the PR's own.
         run: python3 -I scripts/check_pins.py HEAD^1 HEAD
+
+  # The init's unit tests on aarch64 (#370): the call numbers PID 1's own
+  # filter and the launcher's and service's prefixes name come from libc for
+  # the machine they are built for, and only a run on aarch64 compares
+  # aarch64's with images/seccomp/syscalls.toml and runs the filters
+  # through the interpreter with them. The root tests stay on x86_64.
+  init-aarch64:
+    # A crate job, on the other architecture: it runs whenever the init
+    # job does, not only for the full set.
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.init == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04-arm
+    defaults:
+      run:
+        working-directory: init
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: test
+        run: cargo test --locked --bin init
+      - name: test, test image's init
+        run: cargo test --locked --features test-image --bin init
 
   init:
     needs: kernel-changes
@@ -2586,12 +2625,14 @@ jobs:
   rebuild:
     permissions:
       contents: read
+      # To find the last main commit whose run passed (rebuild.yml, plan).
+      actions: read
     uses: ./.github/workflows/rebuild.yml
 
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, fx, mission-control, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

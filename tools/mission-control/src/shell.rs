@@ -585,7 +585,9 @@ pub(crate) fn Shell() -> Element {
                                     }
                                 }
                             }
-                            li { class: "t-h", "Cluster" }
+                            if !crate::plugins::cluster(&plugins, &resources).is_empty() {
+                                li { class: "t-h", "Cluster" }
+                            }
                             for o in crate::plugins::cluster(&plugins, &resources) {
                                 ResourceRow {
                                     key: "cluster-{o.name}",

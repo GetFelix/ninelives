@@ -565,7 +565,6 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     if jwks && !matches!(ask, Ask::Keys { .. }) {
         return Err("--jwks is for fx issuer keys".to_owned());
     }
-    let control_plane = crate::controlplane::settings(&given, env)?.map(Box::new);
     let grants = matches!(&ask, Ask::MakeToken { role, .. } if needs_grant(*role));
     if !grants
         && given
@@ -577,12 +576,20 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         );
     }
     let conn = Box::new(issuer_conn(&given, env)?);
+    // Only where they are used: half of them in the environment is no reason
+    // to refuse another command.
+    let control_plane = if grants {
+        crate::controlplane::spelled(&conn.name)?;
+        crate::controlplane::settings(&given, env)?.map(Box::new)
+    } else {
+        None
+    };
     Ok(Command::Issuer {
         ask,
         json,
         yes,
         conn,
-        control_plane: if grants { control_plane } else { None },
+        control_plane,
     })
 }
 
@@ -975,6 +982,24 @@ mod tests {
                     .contains("make-token core|storage")
             );
         }
+        // In the environment they are for the commands that take them: set,
+        // whole or not, they stop no other.
+        let half = |v: &str| (v == "FX_CONTROL_PLANE").then(|| "cp.example:8443".to_owned());
+        assert!(parse(&issuer_args(&["list", "nodes"]), &half).is_ok());
+        assert!(
+            parse(
+                &issuer_args(&["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"]),
+                &half
+            )
+            .unwrap_err()
+            .contains("--tenant is required")
+        );
+        // The group granted holds the issuer's name as its certificate has
+        // it.
+        let mut words = issuer_args(&["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"]);
+        let at = words.iter().position(|w| w == "--issuer-name").unwrap();
+        words[at + 1] = words[at + 1].to_uppercase();
+        assert!(parse(&words, &none).unwrap_err().contains("lower case"));
         // The address names its certificate's host.
         let mut words = vec!["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"];
         words.extend_from_slice(&["--control-plane", "10.0.0.5:8443"]);

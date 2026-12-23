@@ -47,6 +47,24 @@ pub(crate) const SETTINGS: [(&str, &str); 6] = [
     ("--key-file", "FX_KEY_FILE"),
 ];
 
+/// Refuses an issuer name in another spelling than its certificate's: TLS
+/// takes it in any case, but Felix compares principals and groups, which
+/// hold the name, byte for byte.
+pub(crate) fn spelled(issuer: &str) -> Result<(), String> {
+    if issuer.ends_with('.')
+        || !issuer
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b))
+    {
+        return Err(
+            "--issuer-name must be spelled as on the issuer's certificate, in lower case: it \
+             goes into what the control plane is asked for"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 /// The control plane, when `--control-plane` or its variable is set.
 pub(crate) fn settings(
     given: &[(&str, String)],

@@ -196,21 +196,11 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
     let run = if yes {
         let conn = crate::config::issuer_conn(&given, env)?;
         let control_plane = crate::controlplane::settings(&given, env)?;
-        // Step 4 hashes the name into each principal's id. TLS takes it in
-        // any case, and another spelling would name principals that don't
-        // exist, which the control plane revokes without complaint.
-        if control_plane.is_some()
-            && (conn.name.ends_with('.')
-                || !conn
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b)))
-        {
-            return Err(
-                "--issuer-name must be spelled as on the issuer's certificate, in lower case, \
-                 for step 4"
-                    .to_owned(),
-            );
+        // Step 4 hashes the name into each principal's id: another spelling
+        // would name principals that don't exist, which the control plane
+        // revokes without complaint.
+        if control_plane.is_some() {
+            crate::controlplane::spelled(&conn.name)?;
         }
         Some(Box::new(RunWith {
             conn,

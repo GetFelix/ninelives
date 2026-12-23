@@ -277,7 +277,9 @@ operator approval for core joins, decided and described
 [below](#the-exchange-with-the-issuer), and an optional source address range fixed
 at token creation (below). M3 adds hardware binding: the
 issuer also checks a TPM attestation that the keys' machine booted a
-NineLives image (0008, "Later proofs of identity").
+NineLives image (0008, "Later proofs of identity"). For core tokens that
+step comes forward, with the token pinned to the machine's TPM:
+[attested-join.md](attested-join.md).
 
 ### Machine keys
 

@@ -207,17 +207,27 @@ fn prlimit64_is_allowed_only_on_its_own_pid() {
 }
 
 #[test]
-fn another_architecture_goes_straight_to_the_services_program() {
-    let launcher = launcher_program(&service_program()).unwrap();
+fn another_architecture_is_denied_before_the_services_program() {
+    // A program that allows everything and checks no architecture, as the
+    // image build's programs check none (they start from the number).
+    let allow_all = vec![Insn {
+        code: 0x06,
+        jt: 0,
+        jf: 0,
+        k: RET_ALLOW,
+    }];
+    let launcher = launcher_program(&allow_all).unwrap();
     for call in start_calls() {
         assert_eq!(run(&launcher, call, 0x4000_0003, 0), DENY, "{call}");
     }
+    assert_eq!(run(&launcher, libc::SYS_getpid, 0x4000_0003, 0), DENY);
+    assert_eq!(run(&launcher, libc::SYS_getpid, AUDIT_ARCH, 0), RET_ALLOW);
 }
 
 #[test]
 fn the_launchers_program_fits_the_kernels_limit() {
-    // The prefix init.md gives: 31 instructions.
-    assert_eq!(launcher_program(&service_program()[5..]).unwrap().len(), 32);
+    // The prefix init.md gives: 32 instructions.
+    assert_eq!(launcher_program(&service_program()[5..]).unwrap().len(), 33);
     let room = MAX_INSNS - launcher_program(&service_program()).unwrap().len() + 6;
     let fits = vec![service_program()[5]; room];
     assert_eq!(launcher_program(&fits).unwrap().len(), MAX_INSNS);

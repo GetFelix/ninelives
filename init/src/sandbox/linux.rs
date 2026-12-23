@@ -14,7 +14,7 @@ use super::{
     stack,
 };
 use crate::config::Service;
-use crate::filters::{self, Shape};
+use crate::filters::{self, Program};
 use crate::sys;
 
 /// What a launcher keeps for its starts: the service's ruleset, to apply
@@ -51,9 +51,9 @@ pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
     }
     let program = read_program(&root, &service.seccomp)?;
     let program = instructions(&program).ok_or(Errno::INVAL)?;
-    let launcher = read_filter(&root, filters::LAUNCHER, Shape::Prefix)?;
+    let launcher = read_filter(&root, filters::LAUNCHER, Program::Launcher)?;
     let launcher = stack(&launcher, &program).ok_or(Errno::TOOBIG)?;
-    let prefix = read_filter(&root, filters::SERVICE, Shape::Prefix)?;
+    let prefix = read_filter(&root, filters::SERVICE, Program::Service)?;
     let program = stack(&prefix, &program).ok_or(Errno::TOOBIG)?;
     Ok(Built {
         ruleset,
@@ -73,7 +73,7 @@ pub(crate) fn apply_own(built: &Built) -> Result<(), Errno> {
 /// PID 1's own filter, as the image build compiled it, read and checked
 /// as [`read_filter`] does.
 pub(crate) fn read_own() -> Result<Vec<Insn>, Errno> {
-    read_filter(&open_root()?, filters::OWN, Shape::Whole)
+    read_filter(&open_root()?, filters::OWN, Program::Own)
 }
 
 /// `/`, to open every path beneath it.
@@ -86,12 +86,12 @@ fn open_root() -> Result<OwnedFd, Errno> {
 }
 
 /// One of the image build's compiled filters (`filters::DIR`), read as a
-/// service's program is, then checked: `EINVAL` unless it is a program of
-/// `shape` the init's compilers could have written.
-fn read_filter(root: &OwnedFd, name: &str, shape: Shape) -> Result<Vec<Insn>, Errno> {
+/// service's program is, then checked: `EINVAL` unless it is `which`, as
+/// the init's compiler for it could have written it.
+fn read_filter(root: &OwnedFd, name: &str, which: Program) -> Result<Vec<Insn>, Errno> {
     let path = format!("{}/{name}", filters::DIR);
     let program = instructions(&read_program(root, &path)?).ok_or(Errno::INVAL)?;
-    if !filters::check(&program, shape) {
+    if !filters::check_as(&program, which) {
         return Err(Errno::INVAL);
     }
     Ok(program)

@@ -77,6 +77,7 @@ refused. A path names exactly one stream.
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
+| `fx node replace <id> --role <role> --reason <text>` | Nothing yet: it previews the steps of [replacing a compromised machine](replace-compromised.md) for that role | Nothing | replace-compromised.md slice 2 |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 

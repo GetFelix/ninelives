@@ -151,6 +151,63 @@ fn stacking_the_files_makes_the_launchers_filters() {
     );
 }
 
+#[test]
+fn a_config_with_a_pool_gets_the_two_pool_prefixes() {
+    use crate::config::pool::tests::{POOL, with_pool};
+    let c = load(&with_pool(POOL));
+    let files = compile(&c).unwrap();
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names[..5],
+        [
+            "own.bpf",
+            "launcher.bpf",
+            "service.bpf",
+            "pool-launcher.bpf",
+            "slot-launcher.bpf"
+        ]
+    );
+    let program = |name: &str| {
+        let (_, bytes) = files.iter().find(|(n, _)| n == name).unwrap();
+        instructions(bytes).unwrap()
+    };
+    let pool = program(POOL_LAUNCHER);
+    assert_eq!(pool, sandbox::pool_launcher_prefix().unwrap());
+    assert!(check_as(&pool, Program::PoolLauncher));
+    assert!(!check(&pool, Shape::Whole));
+    let slot = program(SLOT_LAUNCHER);
+    assert_eq!(slot, sandbox::slot_launcher_prefix().unwrap());
+    assert!(check_as(&slot, Program::SlotLauncher));
+    assert!(!check(&slot, Shape::Whole));
+}
+
+/// Each launcher's prefix tests every call the narrower one before it
+/// does, so a wider one must be refused for what it adds.
+#[test]
+fn no_launchers_prefix_passes_as_another() {
+    let prefixes = [
+        (Program::Launcher, sandbox::launcher_prefix().unwrap()),
+        (
+            Program::PoolLauncher,
+            sandbox::pool_launcher_prefix().unwrap(),
+        ),
+        (
+            Program::SlotLauncher,
+            sandbox::slot_launcher_prefix().unwrap(),
+        ),
+        (Program::Service, service_filter::prefix().unwrap()),
+    ];
+    for (which, _) in &prefixes {
+        for (other, prefix) in &prefixes {
+            assert_eq!(
+                check_as(prefix, *which),
+                which == other,
+                "{other:?} as {which:?}"
+            );
+        }
+    }
+}
+
 /// What the compilers write passes as itself, and nothing the review of
 /// #365 and #366 named passes in its place (#370).
 #[test]
@@ -171,7 +228,13 @@ fn each_file_must_be_the_program_its_loader_expects() {
     assert!(!check_as(&own[..own.len() - 1], Program::Own));
     // A lone allow as PID 1's filter, and as either prefix.
     let allow = [insn(0x06, 0, 0, RET_ALLOW)];
-    for which in [Program::Own, Program::Launcher, Program::Service] {
+    for which in [
+        Program::Own,
+        Program::Launcher,
+        Program::Service,
+        Program::PoolLauncher,
+        Program::SlotLauncher,
+    ] {
         assert!(!check_as(&allow, which), "{which:?}");
     }
     // The architecture check in place but leading to an allow, and an

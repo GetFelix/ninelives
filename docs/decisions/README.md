@@ -19,12 +19,13 @@ the system does. These files say why it is built the way it is.
 | [0010](0010-felixd-agent-on-foreign-hosts.md) | felixd runs as an agent on hosts NineLives does not boot (clowder profile) | Proposed | Open |
 | [0011](0011-fx-is-a-client.md) | `fx` is a client on the user's own computer, not a shell in the image | Proposed | Until the name service ([#11](https://github.com/GetFelix/ninelives/issues/11)) |
 | [0012](0012-mission-control-is-a-dioxus-client.md) | Mission control is one Dioxus client for web, desktop and mobile, on the shared design language | Proposed | Until the read path is designed |
-| [0013](0013-actuation-contract.md) | Every actuation carries a fencing token its target checks; effects for one-shot calls, drivers for resources with a lifecycle | Proposed | Until Felix offers a fence a target can check directly |
-| [0014](0014-mission-control-manages-machines.md) | Mission control manages machines through recorded requests, never its own authority | Proposed | Until the operator tooling design |
-| [0015](0015-plugins.md) | Everything beyond running workloads is a plugin: any kinds, interfaces and screens; host parts by image profile, control and sandboxed parts through admission | Proposed | Until per-profile images cost more to build than run-time extensions |
+| [0013](0013-actuation-contract.md) | Every actuation carries a fencing token its target checks; effects for one-shot calls, drivers for resources with a lifecycle | Accepted | Until Felix offers a fence a target can check directly |
+| [0014](0014-mission-control-manages-machines.md) | Mission control manages machines through recorded requests, never its own authority | Accepted | Until the operator tooling design |
+| [0015](0015-plugins.md) | Everything beyond running workloads is a plugin: any kinds, interfaces and screens; host parts by image profile, control and sandboxed parts through admission | Accepted | Until per-profile images cost more to build than run-time extensions |
 | [0016](0016-mission-control-for-teams.md) | Mission control for teams uses Felix's roles, tenants, OIDC sign-in and audit log, and runs no server of its own | Proposed | When the browser credential decision chooses a gateway, or Felix gains per-tenant audit or step-up sign-in |
 | [0017](0017-jailed-child-pools.md) | A service starts jailed children from a pool of uids its launcher holds: slot launchers forked before the drop, limits delegated inside a root-fixed ceiling, no new groups or capabilities after boot | Accepted | Until pool code passes 2.5k lines, needs a capability after the drop, or M5 moves children's lifecycle onto the log |
 | [0018](0018-workloads-on-core-machines.md) | Whether core machines run user workloads is cluster policy; the default, and the recommendation for production, is no | Accepted | Until core machines hold no cluster-wide secrets |
+| [0021](0021-vm-disks-are-files.md) | A VM's disks are sparse raw files on the data partition, made with no capability and handed to QEMU as descriptors | Accepted | Until a measured need for block-device speed or live snapshots |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

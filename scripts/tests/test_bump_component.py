@@ -1,7 +1,9 @@
 """Tests for scripts/bump_component.py (#52). The verified SHA256SUMS source
 is replaced, so these need neither the network nor cosign."""
+import io
 import pathlib
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -126,6 +128,97 @@ class Bump(unittest.TestCase):
         self.manifest.write_text(odd, encoding="utf-8")
         with self.assertRaises(bc.BumpError):
             bc.bump("felixd", "0.2.0", self.manifest, self.dir, self.fetch(sums_for("felixd", "0.2.0")))
+
+
+def tar(files: dict[str, bytes], mtime: int = 0, first: tuple = ()) -> bytes:
+    """A tar of files, after the members in first, which may repeat a name."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as t:
+        for name, data in [*first, *files.items()]:
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode = len(data), mtime, 0o644
+            t.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+PIN = {"url": "https://github.com/GetFelix/felixd/archive/refs/tags/v0.2.0.tar.gz",
+       "sha256": "c" * 64, "commit": "d" * 40}
+
+
+class SourceArchive(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        self.manifest = self.dir / "components.toml"
+        self.manifest.write_text(REAL, encoding="utf-8")
+        self.asked = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def source(self, comp, version, out):
+        self.asked.append((comp["name"], version))
+        return {**PIN, "url": f"{comp['source']}/archive/refs/tags/v{version}.tar.gz"}
+
+    def test_the_same_files_are_no_difference_whatever_the_headers(self):
+        files = {"felixd-0.2.0/": b"", "felixd-0.2.0/README": b"hi"}
+        self.assertEqual(bc.archive_differences(tar(files), tar(files)), [])
+        self.assertEqual(bc.archive_differences(tar(files, 1), tar(files, 2)), [])
+
+    def test_an_added_removed_or_changed_file_differs(self):
+        tag = {"x/a": b"1", "x/b": b"2"}
+        got = bc.archive_differences(tar({"x/a": b"1", "x/b": b"3", "x/c": b""}), tar(tag))
+        self.assertEqual(got, ["x/c: only in GitHub's archive", "x/b: differs"])
+        self.assertEqual(bc.archive_differences(tar({"x/a": b"1"}), tar(tag)), ["x/b: only in the tag"])
+
+    def test_a_file_held_twice_differs(self):
+        # Extracting leaves the last copy; a reader that stops at the first
+        # sees another file.
+        tag = {"x/a": b"1"}
+        self.assertEqual(bc.archive_differences(tar(tag, first=(("x/a", b"2"),)), tar(tag)), ["x/a: differs"])
+
+    def test_pinning_adds_the_table_in_front_of_the_first_sub_table(self):
+        result, changed = bc.pin_source("felixd", "0.1.0", self.manifest, self.dir, self.source)
+        self.assertTrue(changed)
+        felixd = {c["name"]: c for c in tomllib.loads(result)["component"]}["felixd"]
+        self.assertEqual(felixd["source_archive"]["commit"], "d" * 40)
+        self.assertEqual(felixd["source_archive"]["url"],
+                         "https://github.com/GetFelix/felixd/archive/refs/tags/v0.1.0.tar.gz")
+        self.assertLess(result.index("[component.source_archive]"), result.index("[component.signature]"))
+        # Again, nothing changes.
+        self.manifest.write_text(result, encoding="utf-8")
+        _, changed = bc.pin_source("felixd", "0.1.0", self.manifest, self.dir, self.source)
+        self.assertFalse(changed)
+
+    def test_a_leading_comment_stays_with_its_table(self):
+        result, _ = bc.pin_source("felix", "0.8.0-preview.1", self.manifest, self.dir, self.source)
+        block = result[slice(*bc.block_span(result, "felix"))]
+        self.assertLess(block.index("[component.source_archive]"), block.index("# Felix publishes"))
+        self.assertLess(block.index("# Felix publishes"), block.index("[component.signature]"))
+
+    def test_pinning_needs_the_version_the_manifest_pins(self):
+        with self.assertRaises(bc.BumpError):
+            bc.pin_source("felixd", "0.2.0", self.manifest, self.dir, self.source)
+        self.assertEqual(self.asked, [])
+
+    def test_a_bump_moves_a_pinned_archive_and_leaves_an_unpinned_one(self):
+        fetch = lambda comp, new, out: sums_for("felixd", new)  # noqa: E731
+        # Unpinned: the bump asks for no source archive.
+        bc.bump("felixd", "0.2.0", self.manifest, self.dir, fetch, self.source)
+        self.assertEqual(self.asked, [])
+        pinned, _ = bc.pin_source("felixd", "0.1.0", self.manifest, self.dir, self.source)
+        self.manifest.write_text(pinned, encoding="utf-8")
+        result, _ = bc.bump("felixd", "0.2.0", self.manifest, self.dir, fetch, self.source)
+        felixd = {c["name"]: c for c in tomllib.loads(result)["component"]}["felixd"]
+        self.assertEqual(self.asked[-1], ("felixd", "0.2.0"))
+        self.assertTrue(felixd["source_archive"]["url"].endswith("/v0.2.0.tar.gz"))
+
+    def test_dropping_a_pinned_archive_fails_the_check(self):
+        pinned, _ = bc.pin_source("felixd", "0.1.0", self.manifest, self.dir, self.source)
+        base = self.dir / "base.toml"
+        base.write_text(pinned, encoding="utf-8")
+        self.assertEqual(check_components.check_against_base(self.manifest, base),
+                         ["component 'felixd': source_archive dropped"])
 
 
 class Body(unittest.TestCase):

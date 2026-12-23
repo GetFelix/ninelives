@@ -115,10 +115,12 @@ In order, each refusing the set and leaving the installed one current:
    are the installed set's, which is a no-op.
 5. Every certificate is a CA certificate with the key usages 0008 gives
    roots, unexpired, and each root file holds one or two.
-6. At least one root in each of tags 5, 6 and 7 is already installed, or
-   tag 4 holds one; and no tag holds two roots that are both new. A step
-   that replaces a root outright, with no overlap, would cut the machine
-   off its peers, so the updater refuses it.
+6. Each of tags 4 to 7 keeps at least one root that the installed set
+   holds for the same CA, so no CA's roots are all new. A step that
+   replaces a root outright, with no overlap, would cut the machine off its
+   peers, so the updater refuses it. And tag 8 names the key of one of the
+   set's own issuer roots, so a set cannot hand the next signature to a key
+   it does not trust.
 
 ### Delivery
 

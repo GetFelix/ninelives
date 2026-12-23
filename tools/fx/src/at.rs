@@ -52,7 +52,7 @@ pub(crate) struct Options {
 }
 
 /// Records asked for in one read, as the walk asks.
-const PAGE: u64 = 256;
+pub(crate) const PAGE: u64 = 256;
 
 /// Records read at a time looking for one record, as felixd does.
 const LOOK_RECORDS: u64 = 16;
@@ -142,7 +142,7 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
 }
 
 /// Refuses a replay that would run more inputs than asked for (I11).
-fn check_cap(needed: u64, start: &Start, max: u64) -> Result<()> {
+pub(crate) fn check_cap(needed: u64, start: &Start, max: u64) -> Result<()> {
     if needed > max {
         bail!("this replay would run {needed} inputs from {start}, more than --max-inputs {max}");
     }
@@ -150,7 +150,7 @@ fn check_cap(needed: u64, start: &Start, max: u64) -> Result<()> {
 }
 
 /// A read error as an error, naming the stream.
-fn failed(stream: &StreamRef, error: ReadError) -> anyhow::Error {
+pub(crate) fn failed(stream: &StreamRef, error: ReadError) -> anyhow::Error {
     match error {
         ReadError::Trimmed { oldest } => Trimmed {
             stream: stream.name.clone(),
@@ -167,9 +167,9 @@ fn failed(stream: &StreamRef, error: ReadError) -> anyhow::Error {
 
 /// Felix holds `stream` only from `oldest` on.
 #[derive(Debug)]
-struct Trimmed {
-    stream: String,
-    oldest: u64,
+pub(crate) struct Trimmed {
+    pub(crate) stream: String,
+    pub(crate) oldest: u64,
 }
 
 impl std::fmt::Display for Trimmed {
@@ -188,7 +188,7 @@ impl std::error::Error for Trimmed {}
 /// created, or whose leader is moving, is refused for a moment. One still
 /// refused after that is an error and never taken to be empty, since a stream
 /// fx is not shown would give a state that lacks its records.
-async fn served<T, F, Fut>(stream: &StreamRef, mut call: F) -> Result<T>
+pub(crate) async fn served<T, F, Fut>(stream: &StreamRef, mut call: F) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, ReadError>>,
@@ -207,12 +207,17 @@ where
 }
 
 /// The offset the next record of `stream` will have.
-async fn tail<L: Log>(log: &L, stream: &StreamRef) -> Result<u64> {
+pub(crate) async fn tail<L: Log>(log: &L, stream: &StreamRef) -> Result<u64> {
     served(stream, || log.tail(stream)).await
 }
 
 /// The records at `from..end`, all of them.
-async fn read_range<L: Log>(log: &L, stream: &StreamRef, from: u64, end: u64) -> Result<Vec<Rec>> {
+pub(crate) async fn read_range<L: Log>(
+    log: &L,
+    stream: &StreamRef,
+    from: u64,
+    end: u64,
+) -> Result<Vec<Rec>> {
     walk::read(log, stream, from, end)
         .await
         .map_err(|e| failed(stream, e))
@@ -244,7 +249,7 @@ async fn read_held<L: Log>(
 /// The workload's spec as felixd's replay takes it: the module and inputs of
 /// the spec its output stream was written under, the upgrades and skipped
 /// inputs of the cached spec.
-async fn open<L: Log>(log: &L, id: &str) -> Result<WorkloadSpec> {
+pub(crate) async fn open<L: Log>(log: &L, id: &str) -> Result<WorkloadSpec> {
     let value = log
         .cache_get(names::WORKLOADS, id)
         .await
@@ -326,7 +331,7 @@ async fn first_held<L: Log>(
 }
 
 /// The spec in the `sys.specs` record at `offset`, which must be `id`'s.
-async fn read_spec<L: Log>(log: &L, id: &str, offset: u64) -> Result<WorkloadSpec> {
+pub(crate) async fn read_spec<L: Log>(log: &L, id: &str, offset: u64) -> Result<WorkloadSpec> {
     let stream = StreamRef::named(names::SPECS);
     let at = format!("{}:{offset}", names::SPECS);
     let found = read_range(log, &stream, offset, offset.saturating_add(1))
@@ -347,7 +352,12 @@ async fn read_spec<L: Log>(log: &L, id: &str, offset: u64) -> Result<WorkloadSpe
 
 /// The step a replay to `to` stops below on `stream`, whose tail is
 /// `input_tail`.
-async fn end_of<L: Log>(log: &L, stream: &StreamRef, to: Target, input_tail: u64) -> Result<u64> {
+pub(crate) async fn end_of<L: Log>(
+    log: &L,
+    stream: &StreamRef,
+    to: Target,
+    input_tail: u64,
+) -> Result<u64> {
     match to {
         Target::Offset(offset) => {
             if offset >= input_tail {
@@ -433,13 +443,13 @@ async fn last_below<L: Log>(
 
 /// A snapshot found on the snapshot stream.
 #[derive(Clone, Debug)]
-enum Snapshot {
+pub(crate) enum Snapshot {
     Whole(Taken, Vec<u8>),
     Chunked(Manifest),
 }
 
 impl Snapshot {
-    fn taken(&self) -> Taken {
+    pub(crate) fn taken(&self) -> Taken {
         match self {
             Snapshot::Whole(taken, _) => *taken,
             Snapshot::Chunked(manifest) => manifest.taken,
@@ -449,7 +459,7 @@ impl Snapshot {
 
 /// The snapshots in `records` that can be restored: every chunk a manifest
 /// names is at or after the first record Felix still holds.
-fn restorable(stream: &StreamRef, records: &[Rec]) -> Result<Vec<Snapshot>> {
+pub(crate) fn restorable(stream: &StreamRef, records: &[Rec]) -> Result<Vec<Snapshot>> {
     let first_held = records.first().map_or(0, |r| r.offset);
     let mut found = Vec::new();
     for record in records {
@@ -469,7 +479,11 @@ fn restorable(stream: &StreamRef, records: &[Rec]) -> Result<Vec<Snapshot>> {
 }
 
 /// The state's chunks, read and checked against the manifest.
-async fn chunks<L: Log>(log: &L, stream: &StreamRef, snapshot: &Snapshot) -> Result<Vec<Vec<u8>>> {
+pub(crate) async fn chunks<L: Log>(
+    log: &L,
+    stream: &StreamRef,
+    snapshot: &Snapshot,
+) -> Result<Vec<Vec<u8>>> {
     let manifest = match snapshot {
         Snapshot::Whole(_, state) => return Ok(vec![state.clone()]),
         Snapshot::Chunked(manifest) => manifest,
@@ -500,7 +514,7 @@ async fn chunks<L: Log>(log: &L, stream: &StreamRef, snapshot: &Snapshot) -> Res
 
 /// Module `hash` from the `modules` cache, whole and checked against its
 /// hash (I11).
-async fn module_bytes<L: Log>(log: &L, hash: &str) -> Result<Vec<u8>> {
+pub(crate) async fn module_bytes<L: Log>(log: &L, hash: &str) -> Result<Vec<u8>> {
     let get = |key: String| async move {
         log.cache_get(names::MODULES, &key)
             .await
@@ -597,6 +611,9 @@ async fn start<L: Log>(
     workload
         .restore(&state)
         .map_err(|e| anyhow!("restore the snapshot of input {taken}: {e}"))?;
+    // The effect requests outstanding when it was taken, as felixd's restore
+    // sets them: a request asked at the bound is held.
+    workload.set_outstanding(header.outstanding);
     Ok(Begun {
         workload,
         module,
@@ -752,8 +769,8 @@ async fn rebuild<L: Log>(
 
 /// A workload's steps in order: the records of its one input, or of its
 /// inputs in merge log order.
-struct Feed {
-    stream: StreamRef,
+pub(crate) struct Feed {
+    pub(crate) stream: StreamRef,
     sources: Option<Vec<Source>>,
 }
 
@@ -766,7 +783,7 @@ struct Source {
 }
 
 /// What one step is given.
-struct StepInput {
+pub(crate) struct StepInput {
     stream: String,
     offset: u64,
     timestamp_micros: u64,
@@ -774,7 +791,7 @@ struct StepInput {
     payload: Vec<u8>,
     publisher: Option<String>,
     /// The answer to an effect request, for a record of the response stream.
-    response: Option<Response>,
+    pub(crate) response: Option<Response>,
 }
 
 impl StepInput {
@@ -836,7 +853,7 @@ impl StepInput {
         }))
     }
 
-    fn as_input(&self) -> Input<'_> {
+    pub(crate) fn as_input(&self) -> Input<'_> {
         Input {
             stream: &self.stream,
             // Specs do not record incarnations yet, so felixd gives 0.
@@ -852,7 +869,7 @@ impl StepInput {
 }
 
 /// What a feed record is to the workload.
-enum Fed {
+pub(crate) enum Fed {
     Input(StepInput),
     /// A step that is given nothing, such as an output under another name.
     Passed,
@@ -867,7 +884,7 @@ impl From<Option<StepInput>> for Fed {
 }
 
 impl Feed {
-    fn new(id: &str, spec: &WorkloadSpec) -> Feed {
+    pub(crate) fn new(id: &str, spec: &WorkloadSpec) -> Feed {
         if !spec.merged() {
             let input = spec.inputs.first().map_or("", String::as_str);
             return Feed {
@@ -892,7 +909,7 @@ impl Feed {
     }
 
     /// What the feed record `record` gives the workload.
-    async fn input<L: Log>(&mut self, log: &L, record: &Rec) -> Result<Fed> {
+    pub(crate) async fn input<L: Log>(&mut self, log: &L, record: &Rec) -> Result<Fed> {
         let Some(sources) = &mut self.sources else {
             return StepInput::read(
                 &self.stream.name,
@@ -1055,4 +1072,4 @@ fn older_than_snapshots(
 
 #[cfg(test)]
 #[allow(clippy::arithmetic_side_effects)]
-mod tests;
+pub(crate) mod tests;

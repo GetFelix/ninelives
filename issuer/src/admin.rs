@@ -176,7 +176,10 @@ fn log_page<D: Disk>(
         let cost = record.len().checked_add(4)?;
         if bytes.checked_add(cost)? > MAX_LOG_BYTES {
             if records.is_empty() {
-                return None;
+                // A record that fills a page alone never fits: a retry
+                // would ask for it forever. The largest entry (an operator
+                // list, 16 KiB) is far below the page, so this is a bug.
+                return Some(Answer::bare(Outcome::Refused));
             }
             break;
         }

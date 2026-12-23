@@ -66,6 +66,11 @@ const COUNT_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) struct LinuxOs {
     console: Console,
+    /// The clock watch's timer (T69), and what the loop has read of the
+    /// clock: its first reading went out, and the kernel's first sync.
+    clock_timer: Option<OwnedFd>,
+    clock_read: bool,
+    clock_synced: bool,
     signals: Option<OwnedFd>,
     buttons: Vec<OwnedFd>,
     /// The request FIFO, open for reading and writing, so it never hangs up.
@@ -252,6 +257,9 @@ impl LinuxOs {
             console,
             signals,
             buttons,
+            clock_timer: None,
+            clock_read: false,
+            clock_synced: false,
             request,
             watchdog: None,
             kernel_log: None,
@@ -274,6 +282,15 @@ impl LinuxOs {
             #[cfg(feature = "test-image")]
             skip_sync: false,
         };
+        match clock::watch_timer() {
+            Ok(fd) => os.clock_timer = Some(fd),
+            Err(e) => os.console.write(&Record {
+                step: Some("clock watch"),
+                result: Some("not armed"),
+                error: e.raw_os_error(),
+                ..Record::new(MachineState::Booting)
+            }),
+        }
         // First of the worker's jobs, so the previous boot's records are
         // read before this boot's are appended.
         if os.data.is_some() && os.hand(Job::Previous).is_err() {
@@ -536,6 +553,47 @@ impl LinuxOs {
     /// Reads the ready kernel log into its hold. The first loss is recorded
     /// once, as a service's is; a kernel log that cannot be read is
     /// recorded and no longer polled.
+    /// The clock watch's part of a wakeup (T69): a set clock if the timer
+    /// was cancelled, else a reading on the first wakeup and on the one
+    /// where the kernel first reports a sync.
+    fn read_clock(&mut self, set: bool, events: &mut Vec<Event>) {
+        if set && let Some(fd) = &self.clock_timer {
+            // ECANCELED is the set clock; the timer is armed again for the
+            // next. A timer that cannot be armed again is dropped and
+            // recorded: the watch is blind from then on.
+            let mut buf = [0u8; 8];
+            let _ = read(fd, &mut buf);
+            if let Err(e) = clock::arm(fd) {
+                self.clock_timer = None;
+                self.console.write(&Record {
+                    step: Some("clock watch"),
+                    result: Some("not armed"),
+                    error: e.raw_os_error(),
+                    ..Record::new(self.machine)
+                });
+            }
+            if let Some(sample) = clock::sample() {
+                self.clock_read = true;
+                self.clock_synced |= sample.synced;
+                events.push(Event::ClockSet(sample));
+            }
+            return;
+        }
+        if self.clock_read && self.clock_synced {
+            return;
+        }
+        if let Some(sample) = clock::sample()
+            && (!self.clock_read || sample.synced)
+        {
+            self.clock_read = true;
+            self.clock_synced = sample.synced;
+            events.push(Event::ClockRead {
+                sample,
+                hourly: false,
+            });
+        }
+    }
+
     fn read_kernel_log(&mut self) {
         let Some(fd) = &self.kernel_log else { return };
         let drained = output::linux::drain_kernel(fd, &mut self.kernel_held);
@@ -995,6 +1053,9 @@ impl Os for LinuxOs {
         if let Some(fd) = &self.kernel_log {
             fds.push(PollFd::new(fd, PollFlags::IN));
         }
+        if let Some(fd) = &self.clock_timer {
+            fds.push(PollFd::new(fd, PollFlags::IN));
+        }
         // Three slots per service, each polled only if its fd is open, so
         // the order below can find them.
         let mut polled = Vec::with_capacity(self.services.len());
@@ -1138,6 +1199,11 @@ impl Os for LinuxOs {
         } else {
             PollFlags::empty()
         };
+        let clock_set = if self.clock_timer.is_some() {
+            ready.next().unwrap_or(PollFlags::empty())
+        } else {
+            PollFlags::empty()
+        };
         let mut services = Vec::with_capacity(polled.len());
         for (socket, cgroup, output) in polled {
             let mut take = |open: bool| {
@@ -1156,6 +1222,7 @@ impl Os for LinuxOs {
         if !kernel_log.is_empty() {
             self.read_kernel_log();
         }
+        self.read_clock(!clock_set.is_empty(), events);
         for (index, (unit, (socket, cgroup, output))) in
             self.services.iter_mut().zip(services).enumerate()
         {
@@ -1308,6 +1375,10 @@ impl Os for LinuxOs {
     fn read_block(&mut self, service: &'static str, dir: &'static str) -> Result<(), &'static str> {
         self.hand(Job::Block { service, dir })
             .map_err(|_| "no thread to read the block")
+    }
+
+    fn clock(&mut self) -> Option<crate::clock_watch::Sample> {
+        clock::sample()
     }
 
     fn sync_records(&mut self) -> Result<(), i32> {

@@ -10,7 +10,9 @@ sit on top of it; leases come from the IPAM controller
 VLANs are `ninelives:net-bridge`'s ([#330](https://github.com/GetFelix/ninelives/issues/330),
 [0015](../decisions/0015-plugins.md)).
 
-**Status:** design. Nothing here is built. The compute kernel profile in
+**Status:** proposed; whether a guest may keep an address it set itself
+is waiting on a decision (see [Open questions](#open-questions)). Nothing
+here is built. The compute kernel profile in
 #347 carries what it needs: bridge, 802.1Q, TUN and nftables' bridge
 family.
 
@@ -31,9 +33,10 @@ packet filter after boot.
 - IPv6 for guests. A guest port sends ARP and IPv4 only until IPv6 has a
   design of its own (router advertisements and DHCPv6 need the same
   treatment as DHCPv4 here).
-- Static guest addresses. A guest configured with an address by cloud-init
-  or by hand has no pin and can send only DHCP; the responder always offers
-  the lease's address, so a fixed address is a fixed lease.
+- Addresses NineLives does not record. A guest may set its address itself
+  (by hand, by cloud-init, or because it was imported that way), but only
+  to its lease's address; any other address has no pin. See
+  [Guests that set their own address](#guests-that-set-their-own-address).
 - Choosing addresses. The IPAM controller (#331) does; the responder only
   answers from the leases it reads.
 - Keeping guest traffic off the physical network's other hosts. The uplink
@@ -104,6 +107,30 @@ from `yiaddr` (bit 192, 32 bits), with the profile's lease time as its
 timeout. A renewal's ACK refreshes the pin; a lease that lapses takes its
 pin with it.
 
+### Guests that set their own address
+
+A guest with no DHCP client never sends a DISCOVER, so the responder also
+sends each guest an unsolicited DHCPACK for its lease when the guest's port
+appears, and again at half the lease time while the VM runs. The ACK goes
+to the guest's MAC with a transaction id no client asked for; a DHCP client
+drops it, and a guest without one has nothing listening on port 68. The
+bridge rule learns the pin from it all the same. So a guest whose address
+was set inside it is pinned as long as that address is its lease.
+
+- **Imported VMs** ([#341](https://github.com/GetFelix/ninelives/issues/341)),
+  which often come from Proxmox or ESXi with addresses set by hand: the
+  import reads the guest's address (from the source's configuration or the
+  guest agent) and records it as the VM's lease, so the guest keeps it
+  unchanged.
+- **A VM restarted on another machine**
+  ([#333](https://github.com/GetFelix/ninelives/issues/333), and later
+  replicated disks): the lease is the VM's on the log, not the machine's.
+  The new machine's responder reads it, announces it on the new port, and
+  the guest keeps its address. The old machine's pin names a port that is
+  gone (G5) and expires there.
+- **A live migration**, later: the target's responder announces the lease
+  on the target port at switch-over, before the guest's first frame there.
+
 The host's `inet ninelives` table gains two rules at the top of its input
 chain: drop anything arriving on a guest bridge or port, and drop sources
 in the deployment's guest subnets on any interface. The subnets are listed
@@ -119,9 +146,9 @@ change.
 - **G2.** A frame from a guest port is forwarded only if it is DHCP to a
   responder port, or ARP or IPv4 whose source MAC and address are pinned
   for that port.
-- **G3.** A pin exists only after the responder's ACK to that port named
-  that MAC and address, and for no longer than the lease time after the
-  last such ACK.
+- **G3.** A pin exists only after a responder's ACK to that port, asked
+  for or announced, named that MAC and address, and for no longer than the
+  lease time after the last such ACK.
 - **G4.** No guest bridge or guest port has an address, and the host's input
   chain drops anything arriving on one.
 - **G5.** A guest port's name is never used twice in one boot.
@@ -174,9 +201,17 @@ addresses), T90 (the helper's reach, bounded by G1).
 | The helper's attempt to open `NETLINK_NETFILTER` is refused | qemu, as for the DHCP client | G1 |
 | Two guests on two tenants' VLANs: neither reaches the other, the host, Felix's ports or 169.254.169.254; one that sends with the other's MAC or address, a static address, or as a DHCP server gets nothing through | qemu, three machines (#346's done criterion) | G2, G4, G6 |
 | A pin appears on ACK, refreshes on renewal and lapses without one; a deleted VM's port name never returns | qemu | G3, G5 |
+| A guest with no DHCP client and its lease's address set by hand is pinned by the announcement and reachable; with any other address it gets nothing through | qemu | G2, G3 |
+| A VM stopped on one machine and started on another keeps its address and is reachable there | qemu, two machines | G3 |
 | The responder stopped: guests keep sending until lapse, then only DHCP | fault | Failure modes |
 
 ## Open questions
+
+- Whether a guest may use an address NineLives has not recorded. This
+  design says no: a guest's address is its lease, whether DHCP or the guest
+  itself sets it, and imports record the address they find. Allowing
+  unrecorded addresses would need a writer after boot or trust in the
+  guest's first frame, both turned down above. Gabriel decides.
 
 - IPv6 for guests: its own design, before any guest needs it.
 - The lease time the profile sets, which bounds how long a revoked or

@@ -19,13 +19,26 @@ checks them against these hashes.
 --body writes the pull request description, which says to update the
 component's contract page where it has one (docs/felixd-contract.md).
 
-Exit 0 with the manifest changed, 3 if it already pins VERSION, 1 on any
-other refusal.
+A component with a [component.source_archive] (S12, #100) gets the new
+tag's archive pinned too: GitHub's archive of v<VERSION> is downloaded and
+hashed, the tag is fetched from the component's repository, and the
+archive must hold exactly what `git archive` of the tag's commit holds,
+member for member, or the bump is refused. --pin-source does the same for
+the version the manifest already pins, adding the table if there is none.
+
+Exit 0 with the manifest changed, 3 if it already pins VERSION (and, with
+--pin-source, that version's archive), 1 on any other refusal.
 """
 import argparse
+import gzip
+import hashlib
+import io
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 
@@ -118,6 +131,95 @@ def rewrite(text: str, name: str, new: str, hashes: dict[str, str]) -> str:
     return text[:start] + block + text[end:]
 
 
+def archive_differences(ours: bytes, theirs: bytes) -> list[str]:
+    """What differs between two tar streams, member by member: name, type,
+    mode, link target and content. Empty when they hold the same files,
+    whatever their headers' times and owners say."""
+    if ours == theirs:
+        return []
+
+    def members(data: bytes) -> dict[str, tuple]:
+        out = {}
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as t:
+            for m in t.getmembers():
+                content = t.extractfile(m).read() if m.isfile() else b""
+                out[m.name.rstrip("/")] = (m.type, m.mode & 0o777, m.linkname, hashlib.sha256(content).hexdigest())
+        return out
+
+    a, b = members(ours), members(theirs)
+    differ = [f"{n}: only in GitHub's archive" for n in sorted(set(a) - set(b))]
+    differ += [f"{n}: only in the tag" for n in sorted(set(b) - set(a))]
+    differ += [f"{n}: differs" for n in sorted(set(a) & set(b)) if a[n] != b[n]]
+    return differ
+
+
+def source_pin(comp: dict, version: str, out: pathlib.Path) -> dict[str, str]:
+    """The source_archive table for tag v<version>: GitHub's archive of the
+    tag, its SHA-256, and the commit the tag names, once the archive has
+    been compared with `git archive` of that commit."""
+    name, source = comp["name"], comp["source"].rstrip("/")
+    url = f"{source}/archive/refs/tags/v{version}.tar.gz"
+    path = out / f"{name}-v{version}-source.tar.gz"
+    path.unlink(missing_ok=True)
+    ic.download(url, path)
+    data = path.read_bytes()
+    repo = out / f"{name}-v{version}.git"
+    shutil.rmtree(repo, ignore_errors=True)
+
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+
+    try:
+        subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True, capture_output=True)
+        git("fetch", "-q", "--depth", "1", source, f"refs/tags/v{version}:refs/tags/v{version}")
+        commit = git("rev-parse", f"v{version}^{{commit}}").decode("ascii").strip()
+        # GitHub names the top directory after the repository and the tag
+        # without its v.
+        prefix = f"{source.rsplit('/', 1)[1]}-{version}/"
+        tar = git("archive", "--format=tar", f"--prefix={prefix}", f"v{version}")
+    except (subprocess.CalledProcessError, UnicodeDecodeError) as e:
+        raise BumpError(f"{name} v{version}: fetching the tag failed: {e}") from e
+    try:
+        differ = archive_differences(gzip.decompress(data), tar)
+    except (OSError, EOFError, tarfile.TarError) as e:
+        raise BumpError(f"{name} v{version}: the source archive does not read: {e}") from e
+    if differ:
+        raise BumpError(f"{name} v{version}: GitHub's archive is not the tag's tree: " + "; ".join(differ[:10]))
+    return {"url": url, "sha256": hashlib.sha256(data).hexdigest(), "commit": commit}
+
+
+def set_source_archive(text: str, name: str, pin: dict[str, str]) -> str:
+    """The manifest with component name's [component.source_archive] set to
+    pin: its three values rewritten where the table exists, else the table
+    added in front of the component's first sub-table."""
+    start, end = block_span(text, name)
+    block = text[start:end]
+    header = "[component.source_archive]"
+    lines = block.split("\n")
+    if header in (line.strip() for line in lines):
+        at = next(i for i, line in enumerate(lines) if line.strip() == header)
+        seen = set()
+        for i in range(at + 1, len(lines)):
+            if lines[i].startswith("["):
+                break
+            m = re.fullmatch(r'(url|sha256|commit)(\s*=\s*)"[^"]*"(\s*(#.*)?)', lines[i])
+            if m:
+                lines[i] = f'{m.group(1)}{m.group(2)}"{pin[m.group(1)]}"{m.group(3)}'
+                seen.add(m.group(1))
+        if seen != {"url", "sha256", "commit"}:
+            raise BumpError(f"{name}: cannot rewrite its source_archive table")
+        return text[:start] + "\n".join(lines) + text[end:]
+    at = next((i for i, line in enumerate(lines) if i > 0 and line.startswith("[")), None)
+    if at is None:
+        raise BumpError(f"{name}: no sub-table to put source_archive in front of")
+    # In front of the sub-table and any comment lines that lead into it.
+    while at > 0 and lines[at - 1].startswith("#"):
+        at -= 1
+    table = [header, f'url = "{pin["url"]}"', f'sha256 = "{pin["sha256"]}"', f'commit = "{pin["commit"]}"', ""]
+    lines[at:at] = table
+    return text[:start] + "\n".join(lines) + text[end:]
+
+
 def new_filenames(comp: dict, new: str) -> dict[str, str]:
     """Each architecture's artifact file name at the new version."""
     return {arch: retag(a["url"], comp["version"], new).rsplit("/", 1)[1] for arch, a in comp["artifacts"].items()}
@@ -161,6 +263,9 @@ def body(comp: dict, new: str, hashes: dict[str, str]) -> str:
         "",
     ]
     lines += [f"- {arch}: `{digest}`" for arch, digest in sorted(hashes.items())]
+    if comp.get("source_archive"):
+        lines += ["", f"The source archive of tag v{new} is pinned too, after it matched `git archive` "
+                  "of the tag's commit member for member (S12)."]
     if name in check_components.REBUILT:
         lines += ["", f"The bump workflow opens this only after {name}, rebuilt from tag v{new}, "
                   "matched the release byte for byte (S23)."]
@@ -177,9 +282,11 @@ def body(comp: dict, new: str, hashes: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def bump(name: str, new: str, manifest: pathlib.Path, out: pathlib.Path, fetch=verified_sums) -> tuple[str, dict]:
+def bump(name: str, new: str, manifest: pathlib.Path, out: pathlib.Path, fetch=verified_sums,
+         source=source_pin) -> tuple[str, dict]:
     """The new manifest text and the component as it was. fetch is the
-    verified SHA256SUMS source, replaced in tests."""
+    verified SHA256SUMS source and source the source archive's pin, both
+    replaced in tests."""
     text = manifest.read_text(encoding="utf-8")
     data = tomllib.loads(text)
     comp = next((c for c in data.get("component", []) if c.get("name") == name), None)
@@ -196,13 +303,35 @@ def bump(name: str, new: str, manifest: pathlib.Path, out: pathlib.Path, fetch=v
             raise BumpError(f"the signed SHA256SUMS of {name} v{new} does not list {filename}")
         hashes[arch] = sums[filename]
     result = rewrite(text, name, new, hashes)
+    if comp.get("source_archive") is not None:
+        result = set_source_archive(result, name, source(comp, new, out))
+    return checked(result, manifest), comp
+
+
+def pin_source(name: str, version: str, manifest: pathlib.Path, out: pathlib.Path,
+               source=source_pin) -> tuple[str, bool]:
+    """The manifest with the source archive of the version it already pins
+    for name, and whether that changed anything."""
+    text = manifest.read_text(encoding="utf-8")
+    comp = next((c for c in tomllib.loads(text).get("component", []) if c.get("name") == name), None)
+    if comp is None:
+        raise BumpError(f"no component named {name!r}")
+    parse_version(version)
+    if comp["version"] != version:
+        raise BumpError(f"{name} is at {comp['version']}, not {version}; bump it first")
+    result = set_source_archive(text, name, source(comp, version, out))
+    return checked(result, manifest), result != text
+
+
+def checked(result: str, manifest: pathlib.Path) -> str:
+    """result, once it passes check_components against manifest."""
     with tempfile.TemporaryDirectory() as d:
         candidate = pathlib.Path(d) / "components.toml"
         candidate.write_text(result, encoding="utf-8")
         errors = check_components.check(candidate) + check_components.check_against_base(candidate, manifest)
     if errors:
         raise BumpError("the result fails check_components: " + "; ".join(errors))
-    return result, comp
+    return result
 
 
 def main() -> int:
@@ -212,7 +341,24 @@ def main() -> int:
     parser.add_argument("--manifest", type=pathlib.Path, default=MANIFEST)
     parser.add_argument("--out", type=pathlib.Path, help="work directory for downloads")
     parser.add_argument("--body", type=pathlib.Path, help="write the pull request description here")
+    parser.add_argument("--pin-source", action="store_true",
+                        help="pin the source archive of VERSION, which the manifest already pins")
     args = parser.parse_args()
+    if args.pin_source:
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = args.out or pathlib.Path(tmp)
+                out.mkdir(parents=True, exist_ok=True)
+                result, changed = pin_source(args.name, args.version, args.manifest, out)
+        except (BumpError, OSError) as e:
+            print(f"bump_component: {e}", file=sys.stderr)
+            return 1
+        if not changed:
+            print(f"bump_component: {args.name} {args.version}'s source archive is already pinned")
+            return UNCHANGED
+        args.manifest.write_text(result, encoding="utf-8")
+        print(f"bump_component: pinned {args.name} {args.version}'s source archive")
+        return 0
     try:
         with tempfile.TemporaryDirectory() as tmp:
             out = args.out or pathlib.Path(tmp)

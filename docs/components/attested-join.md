@@ -128,9 +128,9 @@ that holds no EK may use either version.
 different key set on a retry blocks the token (join.md). So the AK and the
 cluster key are created once, on the first run, and their public and
 private areas (wrapped by the TPM, useless off it) are kept under
-`$DATA/join/pending` beside the service keys. A retry loads them and quotes
-again over the new nonce; the Activate step is repeated only if the
-issuer's answer changed. The fingerprint the operator compares at approval
+`$DATA/join/pending` beside the service keys. A retry loads them and
+runs the whole exchange again: the same AK, a fresh secret to activate, and
+a new quote over the new nonce. The fingerprint the operator compares at approval
 covers the cluster key as well as the service keys.
 
 The core role's operator approval ([join.md](join.md#the-exchange-with-the-issuer))

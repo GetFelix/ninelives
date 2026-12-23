@@ -223,7 +223,7 @@ pub(crate) const AUDIT_ARCH: u32 = 0xc000_00b7;
 /// What starting a service takes beyond the service's own profile
 /// (init.md, "Launchers", step 9): the launcher's loop, then its child up
 /// to `execve`. `prlimit64` is allowed only on pid 0, below.
-fn start_calls() -> [libc::c_long; 22] {
+pub(crate) fn start_calls() -> [libc::c_long; 22] {
     [
         // The launcher's loop.
         libc::SYS_recvmsg,
@@ -300,26 +300,40 @@ fn slot_calls() -> Vec<libc::c_long> {
     calls
 }
 
+/// Every call `pool-launcher.bpf` tests by number: a launcher's and
+/// [`pool_calls`].
+pub(crate) fn pool_launcher_calls() -> Vec<libc::c_long> {
+    let mut calls = start_calls().to_vec();
+    calls.extend(pool_calls());
+    calls
+}
+
+/// Every call `slot-launcher.bpf` tests by number: a launcher's and
+/// [`slot_calls`].
+pub(crate) fn slot_launcher_calls() -> Vec<libc::c_long> {
+    let mut calls = start_calls().to_vec();
+    calls.extend(slot_calls());
+    calls
+}
+
 /// The prefix of a pool service's launcher's own filter: a launcher's,
 /// with [`pool_calls`].
 pub(crate) fn pool_launcher_prefix() -> Option<Vec<Insn>> {
-    let mut calls = start_calls().to_vec();
-    calls.extend(pool_calls());
-    prefix_for(&calls)
+    prefix_for(&pool_launcher_calls())
 }
 
 /// The prefix of a slot's launcher's own filter, in front of the pool's
 /// program: a launcher's, with [`slot_calls`].
 pub(crate) fn slot_launcher_prefix() -> Option<Vec<Insn>> {
-    let mut calls = start_calls().to_vec();
-    calls.extend(slot_calls());
-    prefix_for(&calls)
+    prefix_for(&slot_launcher_calls())
 }
 
 fn prefix_for(calls: &[libc::c_long]) -> Option<Vec<Insn>> {
-    // ld arch, jeq arch, ld nr, one jeq per call, then the prlimit64 check
-    // (jeq nr, ld low, jeq 0, ld high, jeq 0), then ret allow.
-    let allow = calls.len().checked_add(8)?;
+    // ld arch, jeq arch, ret deny, ld nr, one jeq per call, then the
+    // prlimit64 check (jeq nr, ld low, jeq 0, ld high, jeq 0), then ret
+    // allow. Another architecture is denied here: the service's program
+    // after it starts from the call's number and checks no architecture.
+    let allow = calls.len().checked_add(9)?;
     let ld = |k| Insn {
         code: LD_ABS,
         jt: 0,
@@ -349,7 +363,18 @@ fn prefix_for(calls: &[libc::c_long]) -> Option<Vec<Insn>> {
     let nr = |call: libc::c_long| u32::try_from(call).ok();
     let mut out = Vec::with_capacity(allow.checked_add(1)?);
     out.push(ld(ARCH));
-    out.push(jeq(out.len(), AUDIT_ARCH, false)?);
+    out.push(Insn {
+        code: JEQ,
+        jt: 1,
+        jf: 0,
+        k: AUDIT_ARCH,
+    });
+    out.push(Insn {
+        code: RET,
+        jt: 0,
+        jf: 0,
+        k: crate::own_filter::DENY,
+    });
     out.push(ld(NR));
     for &call in calls {
         out.push(jeq(out.len(), nr(call)?, true)?);

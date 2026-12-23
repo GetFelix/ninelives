@@ -7,7 +7,7 @@ use ninelives_join::config::{JoinConfig, Roots, TokenSecret, encode_unpadded};
 use ninelives_join::keys::{SIGNATURE_LEN, SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::state::Role;
 use ninelives_join::wire::admin::{
-    Answer, Ca, Command, IntermediateStep, Outcome, Page, Row, Source, Table, TokenState,
+    Answer, Ca, Command, IntermediateStep, LogPage, Outcome, Page, Row, Source, Table, TokenState,
 };
 use ninelives_join::wire::{Fetch, Issued, IssuedCert, Kind, Message, ProofEntry, Refusal};
 use std::time::Duration;
@@ -76,6 +76,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
             outcome: Outcome::Done,
             config,
             page,
+            log: None,
         })
     };
     let page = |rows: Vec<Row>| {
@@ -212,6 +213,23 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         (
+            "admin-log",
+            admin(Command::Log {
+                after: Some(41),
+                max: 100,
+            }),
+        ),
+        (
+            "answer-log",
+            Message::AdminAnswer(Answer {
+                log: Some(LogPage {
+                    head: vec![18; 40],
+                    records: vec![vec![19; 24], vec![20; 8]],
+                }),
+                ..Answer::bare(Outcome::Done)
+            }),
+        ),
+        (
             "answer-tokens",
             page(vec![Row::Token {
                 token: [15; 16],
@@ -301,6 +319,9 @@ fn every_seed_is_accepted_and_holds() {
         };
         assert_eq!(cert::check(&der), all, "{name}");
     }
+    for (name, body) in seeds("tpm") {
+        assert!(tpm::check(&body).any(), "{name}");
+    }
 }
 
 #[test]
@@ -346,6 +367,11 @@ fn damaged_seeds_hold() {
     for (_, der) in seeds("cert") {
         damage(&der, &[0, 1, 2, 0x30, 0x7f, 0x80, 0xff], |b| {
             cert::check(b);
+        });
+    }
+    for (_, body) in seeds("tpm") {
+        damage(&body, &[0, 1, 2, 0x10, 0x7f, 0x80, 0xff], |b| {
+            let _ = tpm::check(b);
         });
     }
 }

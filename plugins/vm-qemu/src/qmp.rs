@@ -6,16 +6,23 @@
 //! writes what it likes here. Lines are bounded, parsed by serde_json, and
 //! anything that is not a message this module knows is an error that ends
 //! the session; the driver then treats the VM as it would a QEMU that
-//! stopped answering.
+//! stopped answering. A reply is waited for [`REPLY_LIMIT`] at most, so one
+//! VM's QEMU cannot hold up the driver by answering a byte at a time; the
+//! stream needs a read and a write timeout of its own, no longer than that,
+//! since nothing here can end a blocked read.
 
 use std::io::{Read, Write};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
 /// Longest line read from QEMU. Its replies to the commands here and its
 /// events are a few hundred bytes.
 pub const MAX_LINE: usize = 64 * 1024;
-/// Most events kept while waiting for one reply.
+/// Longest a command waits for its reply, and a handshake for its greeting.
+pub const REPLY_LIMIT: Duration = Duration::from_secs(10);
+/// Most events kept until [`Session::take_events`]. The guest causes some,
+/// such as `RTC_CHANGE`, so take them after every command.
 pub const MAX_EVENTS: usize = 256;
 
 /// A command the driver sends.
@@ -76,8 +83,10 @@ pub enum QmpError {
     /// QEMU closed the socket.
     Closed,
     /// A line longer than [`MAX_LINE`], or more events than [`MAX_EVENTS`]
-    /// before a reply.
+    /// not taken.
     TooMuch,
+    /// No whole reply in [`REPLY_LIMIT`].
+    Slow,
     /// A line that is not a message this module knows.
     Message(&'static str),
     /// The reply's id is not the command's.
@@ -95,6 +104,7 @@ impl std::fmt::Display for QmpError {
             Self::Io(e) => write!(f, "QMP socket: {e}"),
             Self::Closed => f.write_str("QEMU closed QMP"),
             Self::TooMuch => f.write_str("QMP sent too much"),
+            Self::Slow => f.write_str("QMP reply took too long"),
             Self::Message(why) => write!(f, "QMP message: {why}"),
             Self::Id => f.write_str("QMP reply for another command"),
             Self::Refused { class, desc } => write!(f, "QMP refused: {class}: {desc}"),
@@ -192,7 +202,13 @@ impl RunState {
     }
 }
 
-/// A QMP session on a connected stream.
+fn limit() -> Option<Instant> {
+    Instant::now().checked_add(REPLY_LIMIT)
+}
+
+/// A QMP session on a connected stream. Any error but
+/// [`QmpError::Refused`] ends it: what comes next on the stream may be an
+/// earlier command's reply.
 pub struct Session<S> {
     stream: S,
     buf: Vec<u8>,
@@ -213,7 +229,7 @@ impl<S: Read + Write> Session<S> {
             version: String::new(),
             events: Vec::new(),
         };
-        match s.read_message()? {
+        match s.read_message(limit())? {
             Message::Greeting { version } => s.version = version,
             _ => return Err(QmpError::Message("no greeting")),
         }
@@ -221,7 +237,7 @@ impl<S: Read + Write> Session<S> {
         Ok(s)
     }
 
-    fn read_line(&mut self) -> Result<Vec<u8>, QmpError> {
+    fn read_line(&mut self, until: Option<Instant>) -> Result<Vec<u8>, QmpError> {
         loop {
             if let Some(at) = self.buf.iter().position(|&b| b == b'\n') {
                 let mut line: Vec<u8> = self.buf.drain(..=at).collect();
@@ -234,6 +250,9 @@ impl<S: Read + Write> Session<S> {
             if self.buf.len() > MAX_LINE {
                 return Err(QmpError::TooMuch);
             }
+            if until.is_some_and(|until| Instant::now() >= until) {
+                return Err(QmpError::Slow);
+            }
             let mut piece = [0u8; 4096];
             let n = self.stream.read(&mut piece).map_err(QmpError::Io)?;
             if n == 0 {
@@ -244,8 +263,8 @@ impl<S: Read + Write> Session<S> {
         }
     }
 
-    fn read_message(&mut self) -> Result<Message, QmpError> {
-        let line = self.read_line()?;
+    fn read_message(&mut self, until: Option<Instant>) -> Result<Message, QmpError> {
+        let line = self.read_line(until)?;
         if line.len() > MAX_LINE {
             return Err(QmpError::TooMuch);
         }
@@ -261,8 +280,9 @@ impl<S: Read + Write> Session<S> {
             .write_all(command.line(id).as_bytes())
             .and_then(|()| self.stream.flush())
             .map_err(QmpError::Io)?;
+        let until = limit();
         loop {
-            match self.read_message()? {
+            match self.read_message(until)? {
                 Message::Return { id: got, value } if got == id => return Ok(value),
                 Message::Error {
                     id: got,
@@ -292,12 +312,13 @@ impl<S: Read + Write> Session<S> {
         std::mem::take(&mut self.events)
     }
 
-    /// Reads one event, blocking until one comes or the socket ends.
+    /// Reads one event, blocking until one comes, the stream's own timeout
+    /// passes or the socket ends.
     pub fn wait_event(&mut self) -> Result<(String, Value), QmpError> {
         if !self.events.is_empty() {
             return Ok(self.events.remove(0));
         }
-        match self.read_message()? {
+        match self.read_message(None)? {
             Message::Event { name, data } => Ok((name, data)),
             _ => Err(QmpError::Message("a reply with no command")),
         }

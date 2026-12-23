@@ -2361,6 +2361,23 @@ change outside the policy as a compromised time client.
   the allowed skew; that is a requirement on Felix, tracked with the
   threat model. A slew under 1000 ppm is not caught: at most 3.6 s an hour,
   which the hourly check bounds to that much before it trips.
+- **Built** ([#270](https://github.com/GetFelix/ninelives/issues/270)):
+  the policy is `clock_watch.rs`, pure, and the machine applies it. The
+  timer is made before the drop; PID 1's own filter allows
+  `timerfd_settime` to arm it again after each wakeup, and `adjtimex` and
+  `clock_adjtime`, which only read without `CAP_SYS_TIME`. The loop reads
+  the clocks and `STA_UNSYNC` on its first wakeup, on every wakeup until
+  the kernel first reports a sync, at each set clock and at each hourly
+  `uptime` record. A step is judged by the sync state PID 1 had seen before
+  it, since a client steps and then reports the sync, and both can land
+  between two wakeups. A service holds a certificate if it renews one
+  (`renews`) or another service renews its, and the 60 s bound applies
+  once such a service has started this boot. A breach is recorded as
+  `"step":"clock"` with `result` `step`, `step before sync` or `slew` and
+  its size in `clock_ms`, then goes through the launcher-loss limit as the
+  `time` service's. At the limit the time service is retired: its instance
+  killed, `failed` with `result` `retired`, never started again this boot.
+  A timer that cannot be armed is recorded as `clock watch`, `not armed`.
 
 **The network (T70).** The DHCP applier keeps `CAP_NET_ADMIN` with netlink
 limited to `NETLINK_ROUTE`. What that reaches is narrower than the threat
@@ -2531,7 +2548,7 @@ lands at a random point of the shutdown.
 | felixd connects with its client certificate. Gated on [felixd#275](https://github.com/GetFelix/felixd/issues/275); until then the test checks the files are in place | qemu | mTLS handoff |
 | A test program under the felixd renewal helper's profile replaces a file in felixd's credential directory; under felixd's profile the same write is refused, and neither can write `$DATA/trust` | qemu (test image) | renewal, Landlock |
 | Unit traces: a launcher lost while its service runs gives `degraded` and no other action; the next start gives a record, its `fsync`, ordered shutdown and `reboot`; with record histories holding 2 such reboots in the last 24 h of summed uptime, spread over several boots, `failed` and no reboot; with 2 reboots just over 24 h of summed uptime back, a reboot; a wall clock set forward or back changes nothing; a torn record, a gap in the boot counter, or records reaching neither 24 h back nor the first boot give no reboot; a failed record write gives no reboot; launchers exiting after a stop request give `stopped` | unit | I23 |
-| Unit traces for the clock policy ([#69](https://github.com/GetFelix/ninelives/issues/69)): before the first sync and with no certificate holder running, any step passes; with one running, one step of 60 s passes and a second step, or one of 61 s, gives `clock` and a lost-launcher reboot; after the sync a 1 s step passes and a 1.1 s step does not; an hour with 1000 ppm of slew passes and one with 1001 does not; at the reboot limit, time service `failed` and no reboot | unit | T69 |
+| Unit traces for the clock policy ([#69](https://github.com/GetFelix/ninelives/issues/69)): before the first sync and with no certificate holder running, any step passes; with one running, one step of 60 s passes and a second step, or one of 61 s, gives `clock` and a lost-launcher reboot; after the sync a 1 s step passes and a 1.1 s step does not; an hour with 1000 ppm of slew passes and one with 1001 does not; at the reboot limit, time service `failed` and no reboot | unit. *Built* ([#270](https://github.com/GetFelix/ninelives/issues/270)): `clock_watch/tests.rs` for the policy, and the machine's `t69_` traces for the record, the reboot, the retired time service at the limit, the holder, and the hourly reading. Not yet: a qemu test that steps the clock, which needs a test-image service with `CAP_SYS_TIME` | T69 |
 | qemu: a test-image probe with `CAP_SYS_TIME` steps the clock 10 s after the first sync; PID 1 records `clock`, shuts down in order and reboots. A lease with a route through an off-link gateway or an extra interface is refused and the previous lease stays | qemu, test image | T69, T70 |
 | A fault hook makes the broker's launcher exit: the broker keeps running and the machine reports `degraded`; then the broker exits: ordered shutdown and reboot. The same again reboots once more; a third time within the day: no reboot, `failed`, the reason reported. For the time service: `failed`, `degraded`, no reboot | qemu (test image) | I23, launcher rows |
 | A normal power-off: no `launcher lost` record | qemu. *Built:* `boot_image.py` fails any record that names a lost launcher, as its step or its result, on every boot it powers off: the button (`--powerdown`), the test image's services and the development image's shell. A loss while up already showed as `degraded`; one during the stop passed as a plain stopping record | I23 |

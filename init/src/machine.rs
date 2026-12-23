@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use crate::approval::{self, Fingerprint};
+use crate::clock_watch;
 use crate::config;
 use crate::phases::{self, Phases};
 use crate::provisioning;
@@ -119,6 +120,15 @@ pub(crate) enum Event {
     /// The worker synced the records file after a launcher-loss record, or
     /// could not, with this errno.
     RecordsSynced(Result<(), i32>),
+    /// The kernel cancelled the clock timer: the wall clock was set. The
+    /// clocks read just after (T69).
+    ClockSet(clock_watch::Sample),
+    /// A reading of the clocks with no step: the first, one on a wakeup
+    /// before the first sync, or the hourly one `SampleClock` asked for.
+    ClockRead {
+        sample: clock_watch::Sample,
+        hourly: bool,
+    },
     /// The loop woke up; deadlines are checked against the time.
     Tick,
 }
@@ -157,6 +167,9 @@ pub(crate) enum Action {
     /// Hand every record so far to the worker, then `fsync` the records
     /// file and its directory; the worker reports `RecordsSynced`.
     SyncRecords,
+    /// Read the clocks, for the hourly slew check, and report
+    /// `ClockRead` with `hourly`.
+    SampleClock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +212,10 @@ pub(crate) struct Machine {
     loss_pending: Option<&'static str>,
     /// When the next uptime record is due.
     uptime_at: Duration,
+    /// What PID 1 has seen of the wall clock (T69).
+    clock: clock_watch::Watch,
+    /// A service holding a certificate has started this boot.
+    holder_started: bool,
 }
 
 impl Machine {
@@ -225,6 +242,8 @@ impl Machine {
             losses: 0,
             loss_pending: None,
             uptime_at: now.saturating_add(UPTIME_EVERY),
+            clock: clock_watch::Watch::default(),
+            holder_started: false,
         };
         // A child that exited before the signal mask was set raised a SIGCHLD
         // the kernel dropped, so reap once before waiting for any (I2).
@@ -409,6 +428,14 @@ impl Machine {
                 }));
             }
             Event::Ledger(ledger) => self.ledger = Some(ledger),
+            Event::ClockSet(sample) => {
+                let breach = self.clock.stepped(sample, self.holder_started);
+                self.on_clock(breach, now, &mut actions);
+            }
+            Event::ClockRead { sample, hourly } => {
+                let breach = self.clock.read(sample, hourly);
+                self.on_clock(breach, now, &mut actions);
+            }
             Event::RecordsSynced(synced) => self.on_records_synced(synced, now, &mut actions),
             Event::Tick => self.on_tick(now, &mut actions),
         }
@@ -493,6 +520,7 @@ impl Machine {
                 step: Some("uptime"),
                 ..Record::new(self.state())
             }));
+            actions.push(Action::SampleClock);
             self.uptime_at = now.saturating_add(UPTIME_EVERY);
         }
         match self.phase {
@@ -579,6 +607,9 @@ impl Machine {
                     if matches!(report, Report::Failed(_) | Report::LauncherLost) {
                         self.degrade(actions);
                     }
+                    if report == Report::Starting && self.services.holds_certificate(index) {
+                        self.holder_started = true;
+                    }
                     if report == Report::Failed(Why::LauncherLost)
                         && self.services.reboots_on_loss(index)
                     {
@@ -614,21 +645,31 @@ impl Machine {
     /// have (init.md, "A launcher that dies cannot be replaced"; I23).
     /// Within the limit, the reboot's record goes out and is synced first;
     /// otherwise the service stays `failed` and the record says why.
-    fn launcher_loss(&mut self, name: &'static str, now: Duration, actions: &mut Vec<Action>) {
+    /// Whether the reboot was refused, at the limit or with the count
+    /// unknown.
+    fn launcher_loss(
+        &mut self,
+        name: &'static str,
+        now: Duration,
+        actions: &mut Vec<Action>,
+    ) -> bool {
         // A stop already under way, or a reboot already on its way.
         if self.phase != Phase::Up || self.loss_pending.is_some() {
-            return;
+            return false;
         }
         let verdict = self
             .ledger
             .map_or(Verdict::CountUnknown, |l| l.verdict(now, self.losses));
         match verdict.reason() {
-            Some(reason) => actions.push(Action::Record(Record {
-                service: Some(name),
-                step: Some(ledger::STEP),
-                result: Some(reason),
-                ..Record::new(self.state())
-            })),
+            Some(reason) => {
+                actions.push(Action::Record(Record {
+                    service: Some(name),
+                    step: Some(ledger::STEP),
+                    result: Some(reason),
+                    ..Record::new(self.state())
+                }));
+                true
+            }
             None => {
                 // The record the next boots count. It counts this boot too,
                 // even if its sync fails: refusing is the safe error.
@@ -641,7 +682,38 @@ impl Machine {
                 self.losses = self.losses.saturating_add(1);
                 self.loss_pending = Some(name);
                 actions.push(Action::SyncRecords);
+                false
             }
+        }
+    }
+
+    /// A clock change outside the policy (T69): recorded, then handled as
+    /// a lost launcher of the time service, a reboot within the limit. At
+    /// the limit the time service is retired for the rest of the boot, so
+    /// the clock only drifts, and the machine is `degraded`.
+    fn on_clock(
+        &mut self,
+        breach: Option<clock_watch::Breach>,
+        now: Duration,
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(breach) = breach else {
+            return;
+        };
+        actions.push(Action::Record(Record {
+            step: Some(clock_watch::STEP),
+            result: Some(breach.result()),
+            clock_ms: Some(breach.ms()),
+            ..Record::new(self.state())
+        }));
+        if self.launcher_loss(clock_watch::TIME_SERVICE, now, actions)
+            && let Some(index) = self.services.index_of(clock_watch::TIME_SERVICE)
+        {
+            let done = self
+                .services
+                .handle(now, phases::Event::Service(index, service::Event::Retire));
+            self.services_did(done, now, actions);
+            self.degrade(actions);
         }
     }
 
@@ -811,6 +883,10 @@ pub(crate) fn service_record(machine: MachineState, name: &'static str, report: 
         },
         Report::Failed(Why::LauncherLost) | Report::LauncherLost => Record {
             result: Some("launcher lost"),
+            ..record
+        },
+        Report::Failed(Why::Retired) => Record {
+            result: Some("retired"),
             ..record
         },
         Report::Starting

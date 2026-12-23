@@ -81,6 +81,14 @@ pub(crate) fn calls() -> Vec<(libc::c_long, Check)> {
         (libc::SYS_ppoll, Any),
         (libc::SYS_nanosleep, Any),
         (libc::SYS_clock_gettime, Any),
+        // The clock watch (T69): re-arming its timerfd, and the kernel's
+        // sync state. `adjtimex` and `clock_adjtime` can set the clock only
+        // with `CAP_SYS_TIME`, which PID 1 never holds, so only the read
+        // goes through; glibc's `adjtimex` is `clock_adjtime` on some
+        // machines.
+        (libc::SYS_timerfd_settime, Any),
+        (libc::SYS_adjtimex, Any),
+        (libc::SYS_clock_adjtime, Any),
         (libc::SYS_restart_syscall, Any),
         // Children: reaping, and the two signals a stop sends.
         (libc::SYS_wait4, Any),

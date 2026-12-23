@@ -5,11 +5,11 @@ the machine is the one the operator meant, that it booted a NineLives image
 the cluster allows, and that its cluster key cannot leave it. Tracked in
 [#268](https://github.com/GetFelix/ninelives/issues/268).
 
-Status: designed here, not built. It pulls part of M3's measured boot
+Status: designed here, not built. It pulls part of M4's measured boot
 ([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
 forward for the core role, and adds the steps below to the
 [join](join.md#the-exchange-with-the-issuer) and the
-[issuer](issuer.md). Storage and worker roles join as today until M3.
+[issuer](issuer.md). Storage and worker roles join as today until M4.
 
 ## Why
 
@@ -19,7 +19,7 @@ anywhere that reaches the issuer, gets the node id and role it names, and the
 theft shows only when the real machine is refused. For a core machine that
 is the control plane: its Raft token, every tenant's signing-key seeds (T24)
 and the cluster-admin token (T25). The machine's keys are software keys in
-files until M3, so a copied disk or a reused key is a working identity until
+files until M4, so a copied disk or a reused key is a working identity until
 the next renewal.
 
 ## What it does
@@ -41,14 +41,14 @@ the next renewal.
   of someone's own could extend PCR 11 with an allowed image's published
   values and leave 12 and 13 alone. PCR 4 shows that loader. This trusts
   the firmware to measure honestly; until Secure Boot with only NineLives'
-  keys (M3, S13), a machine whose firmware was replaced can still lie, so
-  before M3 this pins the machine firmly and the image only as far as its
+  keys (M4, S13), a machine whose firmware was replaced can still lie, so
+  before M4 this pins the machine firmly and the image only as far as its
   firmware is honest.
 - **Makes the cluster key TPM-resident.** The join creates the machine's
   cluster key in the TPM under the endorsement hierarchy, non-duplicable, and
   the TPM certifies it with the attestation key (AK). The issuer records it
   with the node. From then on every renewal needs a signature from that key
-  (join.md, "From M3"), so a service key copied off the machine cannot renew
+  (join.md, "From M4"), so a service key copied off the machine cannot renew
   past its 24 hours.
 
 ## What it does not do
@@ -59,10 +59,10 @@ the next renewal.
   our issuer nothing about it, and that machine holds none of ours. Verified
   boot (S13) is what keeps the config partition's reader honest.
 - **It does not protect service keys at rest.** Felix and felixd load PEM
-  files. Encryption at rest (S16) does that, at M3.
+  files. Encryption at rest (S16) does that, at M4.
 - **It does not cover storage and worker machines in M2.** Their tokens stay
   bearer tokens; the same steps apply to them once the image's TPM drivers
-  and a measured UKI are in every release (M3).
+  and a measured UKI are in every release (M4).
 - **It does not trust any TPM.** A genuine TPM from any vendor is not enough:
   the EK the operator pinned is.
 
@@ -140,13 +140,13 @@ allowed image it matched.
 ## Allowed images
 
 The issuer keeps a list of allowed images, each the UKI's Authenticode hash
-and its expected PCR 11. Until images are signed (M3), the build computes
+and its expected PCR 11. Until images are signed (M4), the build computes
 both and publishes them beside the `.efi` output. PCR 11 is computed for
 the stub's own measurements only, with no boot phase strings, since our
 init never runs `systemd-pcrphase` and nothing extends PCR 11 after the
 stub. An operator adds an image to the issuer's list with an Admin command,
 which shows the image it came from.
-From M3 the list is replaced by the offline-signed expected PCR 11 values
+From M4 the list is replaced by the offline-signed expected PCR 11 values
 the image design already plans (image.md, "PCR policy key"), and the issuer
 checks the signature instead of a list.
 
@@ -159,7 +159,7 @@ before rolling it out, and removes old values once no machine runs them.
 A core machine's renewal message gains a signature by its TPM-resident
 cluster key over the renewal's own nonce. The issuer refuses a renewal
 without it for a node registered with one. A quote is not required at
-renewal in this slice; adding PCR 4 and 11 to renewal is the M3 step that
+renewal in this slice; adding PCR 4 and 11 to renewal is the M4 step that
 makes an updated image re-attest.
 
 **Who opens the TPM.** One small service, `nl-tpm`, at a uid of its own in
@@ -170,9 +170,9 @@ and it signs nothing else. A compromised `nl-tpm` can sign renewals for
 this machine's own identity, which the machine already holds, and extend
 PCRs, which makes the next attestation fail: a denial, not a forgery.
 
-**At M3.** image.md seals the machine's cluster key under a PCR 11 policy
+**At M4.** image.md seals the machine's cluster key under a PCR 11 policy
 with a minimum version (Rollback). Here the key has no policy, so any OS
-booted on that machine can ask the TPM to sign a renewal. At M3 the key
+booted on that machine can ask the TPM to sign a renewal. At M4 the key
 gets the same policy: `PolicyAuthorize` with the PCR policy key over PCR 4
 and 11, and the NV counter for the minimum version, so only an allowed,
 current image on this machine can use it.
@@ -237,7 +237,7 @@ manager (`/dev/tpmrm0`) does what the join needs.
 | PCR 12 or 13 changed | `token_refused`, alert | Something was loaded beside the UKI |
 | A quote from another session | The qualifying data does not match; `token_refused` | A recorded quote cannot be replayed |
 | The TPM is slow | Each command has a 10 s budget inside the run's 300 s; a timeout is a retry (exit 75) | Firmware TPMs can take seconds for key creation |
-| The operator rolls out an image before allowing it | Joins of new core machines on it are refused; running machines are unaffected until M3 adds re-attestation at renewal | Visible in the alert, fixed by one Admin command |
+| The operator rolls out an image before allowing it | Joins of new core machines on it are refused; running machines are unaffected until M4 adds re-attestation at renewal | Visible in the alert, fixed by one Admin command |
 
 ## Test plan
 
@@ -272,4 +272,4 @@ manager (`/dev/tpmrm0`) does what the join needs.
 |---|---|---|
 | Whether to also accept any EK whose certificate chains to a listed manufacturer CA, for sites that cannot read EKs in advance, at the cost of A1 becoming "a genuine TPM" | Gabriel | Before slice 5 |
 | How an issuer machine attests at the ceremony and on later starts, since issuer machines are not joined | Gabriel, with the issuer's ceremony design | Before slice 5 |
-| Where clouds' vTPM EKs come from (each cloud's API) | With M5's cloud images | M5 |
+| Where clouds' vTPM EKs come from (each cloud's API) | With M6's cloud images | M6 |

@@ -96,7 +96,7 @@ marked essential, but every action stays available.
 
 ### Roles
 
-Five role templates ship as Felix policy lines for a tenant `T` (and, for the
+Six role templates ship as Felix policy lines for a tenant `T` (and, for the
 operator tenant, cluster scope). A tenant admin applies one through the Access
 page, which shows the lines first; after that it is an ordinary Felix role.
 
@@ -105,6 +105,7 @@ page, which shows the lines first; after that it is an ordinary Felix role.
 | Viewer | See every workload, record and request in the tenant | `stream.subscribe` and `cache.read` on `T/*/*` |
 | Operator | Viewer, plus submit and stop work | Viewer, plus `stream.publish` on the tenant's intake stream |
 | Machine operator | Drain, reboot and power machines (0014), in the operator tenant | `node.view:cluster:*`, `cache.write` on felixd's `drains` cache, `stream.publish` on `sys.nodeops`, and admission's `node.*` grants; never Felix's `node.manage`, which changes broker membership |
+| VM operator | Operator, plus create, start, stop, delete and open the console of VMs | Operator, plus admission's `vm.*` grants from `vm-qemu` on `vm:*` |
 | Tenant admin | Manage the tenant's roles, assignments and identity providers | `tenant.manage`, `rbac.view`, `rbac.policy.manage`, `rbac.assignment.manage` on `tenant:T` |
 | Auditor | Read everything and export the audit, change nothing | Viewer, `rbac.view:tenant:T`; in the operator tenant also `audit.view:cluster:*` |
 

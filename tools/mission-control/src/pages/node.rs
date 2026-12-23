@@ -55,7 +55,9 @@ fn request_id(id: &str, action: Action) -> String {
 #[component]
 pub(crate) fn Node(id: String) -> Element {
     let session = use_context::<Signal<Session>>();
-    let mut picked = use_signal(|| None::<Action>);
+    // The router reuses this page between machines, so a pick is kept with
+    // the machine it was made on.
+    let mut picked_on = use_signal(|| None::<(String, Action)>);
     let mut tab = use_signal(|| Tab::Summary);
     let s = session.read().clone();
     let machines = data::machines();
@@ -88,6 +90,7 @@ pub(crate) fn Node(id: String) -> Element {
     } else {
         ("ok", "up")
     };
+    let picked = || picked_on().filter(|(on, _)| *on == m.id).map(|(_, a)| a);
     let rid = picked().map(|a| request_id(m.id, a)).unwrap_or_default();
     let preview = picked().map(|a| {
         let ask = Ask {
@@ -108,7 +111,10 @@ pub(crate) fn Node(id: String) -> Element {
             button {
                 key: "{a.name()}",
                 class: if picked() == Some(a) { "btn on" } else { "btn" },
-                onclick: move |_| picked.set(Some(a)),
+                onclick: {
+                    let here = m.id.to_string();
+                    move |_| picked_on.set(Some((here.clone(), a)))
+                },
                 {a.name()}
                 "…"
             }
@@ -127,7 +133,7 @@ pub(crate) fn Node(id: String) -> Element {
             Panel {
                 title: format!("{} {}: preview", p.action.name(), m.id),
                 meta: "0014".to_string(),
-                Plan { p, m: m.clone(), gate: gate.clone().unwrap_or(Ok(())), on_close: move |_| picked.set(None) }
+                Plan { p, m: m.clone(), gate: gate.clone().unwrap_or(Ok(())), on_close: move |_| picked_on.set(None) }
             }
         }
         nav { class: "tabbar", "aria-label": "Machine views",

@@ -34,9 +34,22 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    WhatIf {
+        /// A component file's path or a module's sha256, as given.
+        module: String,
+        /// The workload's path, `/proc/<id>`.
+        path: String,
+        /// The first input compared, an offset or RFC 3339 time, as given.
+        from: Option<String>,
+        /// Where comparing stops, as given.
+        to: Option<String>,
+        max_inputs: u64,
+        json: bool,
+        conn: Box<Conn>,
+    },
 }
 
-/// Inputs `fx at` runs at most unless `--max-inputs` says otherwise (I11).
+/// Inputs `fx at` and `fx what-if` run at most unless `--max-inputs` says otherwise (I11).
 pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 /// How to reach Felix, and as whom.
@@ -56,6 +69,8 @@ pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
+       fx what-if <module> /proc/<id> [--from <offset|time>]
+             [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -65,6 +80,15 @@ snapshot, and prints its state after the input at <offset>, or after every
 input appended before <time> (RFC 3339, such as 2026-10-24T14:02:00Z). It
 reads only. --from-start trusts no snapshot and replays from the initial
 state. It runs at most 1000000 inputs unless --max-inputs says more.
+
+what-if runs <module>, a component file or the sha256 of a module in the
+modules cache, over a workload's recorded inputs and lists every decision
+(output, rejection or effect request) it makes otherwise. Effects are
+record-only: a recorded response reaches the module only when it asked the
+same request, and nothing is ever performed. It compares from --from (the
+first input by default) to --to or the last input with a recorded decision,
+starting from the nearest snapshot the module can read. It reads only, and
+runs at most 1000000 inputs unless --max-inputs says more.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 
@@ -79,8 +103,9 @@ Settings, each a flag or the environment variable beside it:
   --key-file <path>          FX_KEY_FILE      its key, private to you
   --timeout-secs <n>         FX_TIMEOUT_SECS  default 30
 
-Exit status: 0 when the walk reached its end or the state was rebuilt, 1
-when either stopped early, 2 for a usage, settings or connection error.
+Exit status: 0 when the walk reached its end, the state was rebuilt or the
+comparison ran, whatever it found; 1 when any stopped early; 2 for a usage,
+settings or connection error.
 ";
 
 const SETTINGS: [(&str, &str); 9] = [
@@ -106,6 +131,7 @@ pub(crate) fn parse(
         Some("--version" | "version") => return Ok(Command::Version),
         Some("why") => "why",
         Some("at") => "at",
+        Some("what-if") => "what-if",
         Some(other) => {
             return Err(format!(
                 "unknown command {:?}",
@@ -117,13 +143,22 @@ pub(crate) fn parse(
     let mut json = false;
     let mut from_start = false;
     let mut max_inputs = None;
+    let mut from = None;
+    let mut to = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
             json = true;
         } else if command == "at" && arg == "--from-start" {
             from_start = true;
-        } else if command == "at" && arg == "--max-inputs" {
+        } else if command == "what-if" && (arg == "--from" || arg == "--to") {
+            let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
+            let slot = if arg == "--from" { &mut from } else { &mut to };
+            if slot.is_some() {
+                return Err(format!("{arg} given twice"));
+            }
+            *slot = Some(value.clone());
+        } else if (command == "at" || command == "what-if") && arg == "--max-inputs" {
             let value = args.next().ok_or("--max-inputs needs a value")?;
             if max_inputs.is_some() {
                 return Err("--max-inputs given twice".to_owned());
@@ -158,6 +193,13 @@ pub(crate) fn parse(
         ("why", _) => return Err("give one record".to_owned()),
         ("at", [position, path, verb]) if verb == "inspect" => {
             Shape::At(position.clone(), path.clone())
+        }
+        ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
+        ("what-if", _) => {
+            return Err(
+                "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm /proc/scheduler"
+                    .to_owned(),
+            );
         }
         _ => {
             return Err(
@@ -229,6 +271,15 @@ pub(crate) fn parse(
             json,
             conn,
         },
+        Shape::WhatIf(module, path) => Command::WhatIf {
+            module,
+            path,
+            from,
+            to,
+            max_inputs: max_inputs.unwrap_or(MAX_INPUTS),
+            json,
+            conn,
+        },
     })
 }
 
@@ -236,6 +287,7 @@ pub(crate) fn parse(
 enum Shape {
     Why(String),
     At(String, String),
+    WhatIf(String, String),
 }
 
 fn broker(text: &str) -> Result<Broker, String> {
@@ -512,6 +564,81 @@ mod tests {
         // The replay flags are fx at's alone.
         let mut a = full();
         a.extend(args(&["--from-start"]));
+        assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
+    fn reads_fx_what_if() {
+        let what_if = |extra: &[&str]| {
+            let mut a = args(&["what-if"]);
+            a.extend(args(extra));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        let Command::WhatIf {
+            module,
+            path,
+            from,
+            to,
+            max_inputs,
+            json,
+            ..
+        } = what_if(&["policy.wasm", "/proc/scheduler"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (module.as_str(), path.as_str()),
+            ("policy.wasm", "/proc/scheduler")
+        );
+        assert_eq!((from, to), (None, None));
+        assert_eq!(max_inputs, MAX_INPUTS);
+        assert!(!json);
+        let Command::WhatIf {
+            from,
+            to,
+            max_inputs,
+            json,
+            ..
+        } = what_if(&[
+            "--from",
+            "2026-10-24T14:02:00Z",
+            "policy.wasm",
+            "/proc/scheduler",
+            "--to",
+            "90",
+            "--max-inputs",
+            "50",
+            "--json",
+        ])
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(from.as_deref(), Some("2026-10-24T14:02:00Z"));
+        assert_eq!(to.as_deref(), Some("90"));
+        assert_eq!(max_inputs, 50);
+        assert!(json);
+        for bad in [
+            &["policy.wasm"][..],
+            &["policy.wasm", "/proc/scheduler", "more"],
+            &["policy.wasm", "/proc/scheduler", "--from"],
+            &[
+                "policy.wasm",
+                "/proc/scheduler",
+                "--from",
+                "1",
+                "--from",
+                "2",
+            ],
+            &["policy.wasm", "/proc/scheduler", "--from-start"],
+            &["policy.wasm", "/proc/scheduler", "--max-inputs", "0"],
+        ] {
+            assert!(what_if(bad).is_err(), "{bad:?}");
+        }
+        // --from and --to are what-if's alone.
+        let mut a = full();
+        a.extend(args(&["--from", "1"]));
         assert!(parse(&a, &none).is_err());
     }
 }

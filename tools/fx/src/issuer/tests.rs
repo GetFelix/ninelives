@@ -356,6 +356,7 @@ fn make_token_writes_the_padded_config_to_a_new_private_file() {
         outcome: Outcome::Done,
         config: Some(token_config([0x3c; 16])),
         page: None,
+        log: None,
     })]);
     let ask = make(out.clone());
     let got = run(&mut s, &ask).unwrap();

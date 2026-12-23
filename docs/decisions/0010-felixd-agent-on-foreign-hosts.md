@@ -2,7 +2,7 @@
 
 **Status:** Proposed. Nothing depends on it, and nothing in it is built.
 Needed only for the clowder profile described below, which no milestone
-plans yet. NineLives is paused until Felix 0.8 ships.
+plans yet.
 
 ## Context
 
@@ -82,7 +82,7 @@ The join design applies with these differences:
 | Property of a NineLives machine | On a foreign host |
 |---|---|
 | Measured, verified boot (S13) and encryption at rest sealed to it (S16) | None that the cluster can check. Whatever the host does is the host owner's. |
-| Atomic A/B upgrades with rollback (S22, M3) | The agent is upgraded alone, through the host's package manager. The rest of the host follows its owner's schedule. |
+| Atomic A/B upgrades with rollback (S22, M4) | The agent is upgraded alone, through the host's package manager. The rest of the host follows its owner's schedule. |
 | Minimal surface, hardened kernel, read-only root (S1, S2, S3) | No. The host may run shells, compilers, other agents and other management software. |
 | No root after early boot (S24) and per-service isolation (S6) | The agent runs as its own user with a seccomp filter and Landlock where the kernel has them, but the host has root, and so does its operator. |
 | Patch deadline (S9) | Covers the agent only. The host's kernel and packages are its owner's. |
@@ -167,7 +167,7 @@ None of these is decided.
   owners for the same VMs. Does the agent adopt existing VMs, or only manage
   ones it created?
 - Should a cloud VM join with its provider's
-  signed identity document instead of a token, as M5 plans for NineLives
+  signed identity document instead of a token, as M6 plans for NineLives
   machines?
 - Is there a cheap attestation check (a TPM quote of the host's boot) that
   would let a foreign host earn more trust, or is that a different role?

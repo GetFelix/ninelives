@@ -11,7 +11,7 @@ production, operator approval of a core join's key fingerprint as a gate
 before the issuer signs. All are accepted; see
 [Refinements of 0008](../components/join.md#refinements-of-0008). Root
 updates on a running machine, which Consequences leaves open, are decided as
-a signed single-purpose updater built in M3
+a signed single-purpose updater built in M4
 ([#107](https://github.com/GetFelix/ninelives/issues/107)). The text below is
 unchanged.
 
@@ -327,9 +327,9 @@ not certificates and stay with
   needs the trust update path described in Consequences.
 
 **Later proofs of identity.** TPM attestation comes with measured boot
-(M3, S13, S16) as a second factor: the issuer then also checks that the key
+(M4, S13, S16) as a second factor: the issuer then also checks that the key
 it signs lives in the machine's TPM and that the machine booted a NineLives
-image. Cloud instance identity comes with cloud images (M5,
+image. Cloud instance identity comes with cloud images (M6,
 [#13](https://github.com/GetFelix/ninelives/issues/13)) as an alternative
 to the token for machines an autoscaler starts, accepted only for an
 account and image the operator listed at the issuer. Neither changes the

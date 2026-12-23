@@ -137,6 +137,17 @@ with open(log, "w") as f:
 """
 
 
+# The kernel's line for a host stall, as #364's run printed it.
+STALL = "[    3.1] clocksource: Long readout interval, skipping watchdog check: cs_nsec: 1601970844 wd_nsec: 1601970216"
+
+
+def cut_by_stall(script: list[str]) -> list[str]:
+    """A first boot whose console stops in the middle of the emergency record, then shows the host's stall,
+    and loses the records after it."""
+    at = script.index(DROP_FAILED)
+    return [*script[:at], DROP_FAILED[:len(DROP_FAILED) // 2], STALL, POWER_DOWN, "exit"]
+
+
 class Verdicts(unittest.TestCase):
     def test_the_previous_shutdown_record_must_say_what_and_which_boot(self):
         log = "\n".join(boot(previous("unknown", 2)))
@@ -320,6 +331,15 @@ class Verdicts(unittest.TestCase):
         errors = fi.first_boot_errors(log, "drop-fail", "no power off")
         self.assertTrue(any("no power-off (stopped: no power off)" in e for e in errors), errors)
 
+    def test_a_stall_counts_only_with_a_record_cut_off(self):
+        whole = "\n".join(l for l in DROP_FAIL_FIRST if l != "exit")
+        self.assertIsNone(fi.stalled(whole))
+        self.assertIsNone(fi.stalled(whole + "\n" + STALL))
+        cut = "\n".join(l for l in cut_by_stall(DROP_FAIL_FIRST) if l != "exit")
+        self.assertEqual(fi.stalled(cut), STALL)
+        skew = "[    9.0] clocksource: timekeeping watchdog on CPU0: Marking clocksource 'tsc' as unstable because the skew is too large:"
+        self.assertEqual(fi.stalled(cut.replace(STALL, skew)), skew)
+
     def test_a_first_boot_must_find_no_block_on_a_fresh_disk(self):
         log = "\n".join(l for l in OFF_FIRST if l not in ("await powerdown", "exit"))
         found = log.replace(rec("booting", step=bi.WRITER_BLOCK, result="missing"),
@@ -379,7 +399,7 @@ class Run(unittest.TestCase):
         results = [json.loads(l[len("fault-result: "):]) for l in out.getvalue().splitlines()
                    if l.startswith("fault-result: ")]
         args = [json.loads((fake.parent / f"args{n}").read_text())
-                for n in range(1, 3) if (fake.parent / f"args{n}").exists()]
+                for n in range(1, 5) if (fake.parent / f"args{n}").exists()]
         return status, results, args, d
 
     def drive(self, args: list[str]) -> tuple[str, str]:
@@ -475,6 +495,36 @@ class Run(unittest.TestCase):
         self.assertEqual(results[0]["stopped"], ["powered off", "ready"])
         self.assertTrue(any("id=fault0" in a for a in args[0]))
         self.assertFalse(any("fault0" in a for a in args[1]))
+
+    def test_a_stalled_runner_that_cut_a_record_runs_the_fault_once_more(self):
+        stalled = cut_by_stall(DROP_FAIL_FIRST)
+        status, results, _, d = self.run_faults(
+            [stalled, second("clean", block="missing"), DROP_FAIL_FIRST, second("clean", block="missing")],
+            "--fault", "drop-fail")
+        self.assertEqual(status, 0, results)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["ok"])
+        self.assertIn("Long readout interval", results[0]["retried"]["stall"])
+        self.assertTrue(any("no emergency record" in e for e in results[0]["retried"]["errors"]))
+        self.assertTrue((d / "out" / "serial-drop-fail-1.stalled.log").exists())
+        self.assertIn("Long readout interval", (d / "out" / "serial-drop-fail-1.stalled.log").read_text())
+
+    def test_a_fault_that_fails_again_after_a_stall_fails(self):
+        stalled = cut_by_stall(DROP_FAIL_FIRST)
+        status, results, _, _ = self.run_faults(
+            [stalled, second("clean", block="missing"), stalled, second("clean", block="missing")],
+            "--fault", "drop-fail")
+        self.assertEqual(status, 1)
+        self.assertFalse(results[0]["ok"])
+        self.assertIn("retried", results[0])
+
+    def test_a_failure_without_a_stall_is_not_run_again(self):
+        status, results, args, _ = self.run_faults(
+            [DROP_FAIL_FIRST, second("clean", block="found"), DROP_FAIL_FIRST, second("clean", block="missing")],
+            "--fault", "drop-fail")
+        self.assertEqual(status, 1)
+        self.assertNotIn("retried", results[0])
+        self.assertEqual(len(args), 2)
 
     def test_a_writer_block_after_a_failed_drop_fails(self):
         status, results, _, _ = self.run_faults([DROP_FAIL_FIRST, second("clean", block="found")],

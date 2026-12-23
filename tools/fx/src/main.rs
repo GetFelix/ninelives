@@ -1,5 +1,6 @@
 //! `fx`: asks a NineLives cluster's log why a record exists, what a
-//! workload held after an input, and what another module would have decided.
+//! workload held after an input, and what another module would have decided,
+//! and asks its admission to run a module.
 //!
 //! A client run by a person on their own computer, with their own
 //! credentials (decision 0011). The design is docs/components/fx.md.
@@ -9,9 +10,11 @@
 mod at;
 mod config;
 mod felix;
+mod intake;
 mod path;
 mod records;
 mod render;
+mod run;
 mod walk;
 mod whatif;
 
@@ -201,7 +204,101 @@ fn main() -> ExitCode {
                 }
             })
         }
+        Command::Run {
+            module,
+            path,
+            inputs,
+            wait,
+            json,
+            conn,
+        } => {
+            let id = match path::parse_workload(&path) {
+                Ok(id) => id,
+                Err(error) => return fail(&format!("--as: {error}")),
+            };
+            let mut streams = Vec::new();
+            for input in &inputs {
+                match path::parse_path(input) {
+                    Ok(stream) if stream.space == path::Space::Workload => {
+                        streams.push(stream.name)
+                    }
+                    Ok(_) => {
+                        return fail(&format!("--in {input}: a workload reads no system stream"));
+                    }
+                    Err(error) => return fail(&format!("--in {input}: {error}")),
+                }
+            }
+            // Read and compiled before connecting, so nothing is written for
+            // a module felixd would refuse.
+            let file = match run::read_module(&module) {
+                Ok(file) => file,
+                Err(error) => return fail(&format!("{error:#}")),
+            };
+            if let Err(error) = config::check_files(&conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let client = match felix::connect(&conn).await {
+                    Ok(client) => client,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                let felix = felix::Felix::over(client.clone(), &conn);
+                let submitter = intake::Submitter::over(client, &conn);
+                let ask = run::Ask {
+                    id,
+                    inputs: streams,
+                    wait,
+                };
+                match run::run(&felix, &submitter, &ask, &file).await {
+                    Ok(submitted) => {
+                        let text = if json {
+                            let mut j = render::run_json(&submitted);
+                            j.push('\n');
+                            j
+                        } else {
+                            render::run_text(&submitted)
+                        };
+                        let code = match submitted.settled {
+                            run::Settled::Accepted { .. } => ExitCode::SUCCESS,
+                            run::Settled::Rejected { .. } => ExitCode::from(1),
+                        };
+                        out(&text, code)
+                    }
+                    Err(run::Stopped::Unasked(error)) => fail(&format!("fx run: {error:#}")),
+                    Err(run::Stopped::NoAdmission(why)) => {
+                        run_stopped(&format!("{why:#}"), None, json)
+                    }
+                    Err(run::Stopped::MayHaveAsked { asked_at, why }) => {
+                        run_stopped(&format!("{why:#}"), Some(asked_at), json)
+                    }
+                    Err(run::Stopped::Unsettled { request, why }) => run_stopped(
+                        &format!("the request at sys.intake:{request}: {why:#}"),
+                        Some(request),
+                        json,
+                    ),
+                }
+            })
+        }
     }
+}
+
+/// Prints why `fx run` stopped with nothing settled, escaped, with exit
+/// status 1. `request` is the `sys.intake` offset it asked at, if it got that
+/// far, so a script can look for the decision rather than ask twice.
+fn run_stopped(why: &str, request: Option<u64>, json: bool) -> ExitCode {
+    if json {
+        let mut j = render::run_stopped_json(why, request);
+        j.push('\n');
+        return out(&j, ExitCode::from(1));
+    }
+    stopped("run", why, false)
 }
 
 /// Prints why `fx <command>` stopped, escaped, and exits 1.

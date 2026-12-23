@@ -666,7 +666,7 @@ with no change to mission control.
 | #328 image library | Part of `vm-qemu`; images stored as volumes from the provider |
 | #329 cloud-init seeds | Part of `vm-qemu` |
 | #330 guest bridge and VLANs | Becomes `ninelives:net-bridge` implementing `net/port@1` |
-| #331 guest IP leases | A controller in `net-bridge` |
+| #331 guest IP leases | A controller in `net-bridge`; guests get them by DHCP from `nl-guest-dhcp`, whose acknowledgements pin each port ([guest-network.md](components/guest-network.md)) |
 | #332 console proxy | `vm-qemu`'s `nl-vm-console`, its port declared in the manifest |
 | #333 restart elsewhere | `vm-ha` in `vm-qemu`; uses the provider's `shared` property, backup restore otherwise |
 | #334 resource tree, VM page, wizard | Rendered from declarations; the widget set is built here |

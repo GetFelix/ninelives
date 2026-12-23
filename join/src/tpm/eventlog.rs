@@ -1,0 +1,233 @@
+//! The firmware's event log, replayed to PCR 4 (attested-join.md, step 6,
+//! check 4): the issuer checks that the events for PCR 4 give the value
+//! the AK quoted, and that they started exactly one EFI application, whose
+//! digest is the UKI's Authenticode hash.
+//!
+//! The log is the TCG PC Client Platform Firmware Profile's crypto-agile
+//! format, as Linux exposes it in
+//! `/sys/kernel/security/tpm0/binary_bios_measurements`: a first event in
+//! the SHA-1 format holding the Spec ID event, which lists each bank's
+//! digest size, then `TCG_PCR_EVENT2` entries. Every integer is
+//! little-endian, unlike the TPM's own structures.
+
+use std::fmt;
+
+use sha2::{Digest, Sha256};
+
+use super::ALG_SHA256;
+
+/// The most a log may be. Logs of real machines run from a few KiB to
+/// tens of KiB, most of it Secure Boot's variables.
+pub const MAX_LOG: usize = 256 * 1024;
+/// The most events a log may hold.
+pub const MAX_EVENTS: usize = 2048;
+/// The most digest banks the Spec ID event may list.
+const MAX_BANKS: u32 = 8;
+/// The longest digest any bank has (SHA-512).
+const MAX_DIGEST: u16 = 64;
+
+/// `EV_NO_ACTION`: not extended into any PCR.
+const EV_NO_ACTION: u32 = 0x0000_0003;
+/// `EV_EFI_BOOT_SERVICES_APPLICATION`: an EFI application started, its
+/// digest the image's Authenticode hash.
+pub const EV_EFI_BOOT_SERVICES_APPLICATION: u32 = 0x8000_0003;
+
+/// The PCR the firmware measures boot applications into.
+const PCR_BOOT: u32 = 4;
+
+/// Why bytes are not a log, or not one that matches the quote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Invalid {
+    /// It ends inside an event.
+    Short,
+    /// A size or count is over its bound.
+    TooLong,
+    /// The first event is not the Spec ID event of a crypto-agile log.
+    NotAgile,
+    /// The log has no SHA-256 bank.
+    NoSha256,
+    /// An event's digests are not the banks the Spec ID event listed, in
+    /// its order.
+    Banks,
+    /// The SHA-256 digests for PCR 4 do not replay to the quoted value.
+    Replay,
+    /// PCR 4 records no EFI application, or more than one.
+    Applications(usize),
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Invalid::Short => f.write_str("the event log ends inside an event"),
+            Invalid::TooLong => f.write_str("the event log is over its bounds"),
+            Invalid::NotAgile => f.write_str("not a crypto-agile event log"),
+            Invalid::NoSha256 => f.write_str("the event log has no SHA-256 bank"),
+            Invalid::Banks => f.write_str("an event's digests are not the log's banks"),
+            Invalid::Replay => f.write_str("PCR 4's events do not replay to the quoted value"),
+            Invalid::Applications(n) => write!(f, "PCR 4 records {n} EFI applications, not one"),
+        }
+    }
+}
+
+impl std::error::Error for Invalid {}
+
+/// Reads little-endian fields, never past its input.
+struct Le<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Le<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], Invalid> {
+        let (head, tail) = self.rest.split_at_checked(n).ok_or(Invalid::Short)?;
+        self.rest = tail;
+        Ok(head)
+    }
+
+    fn u8(&mut self) -> Result<u8, Invalid> {
+        Ok(u8::from_le_bytes(
+            self.take(1)?.try_into().map_err(|_| Invalid::Short)?,
+        ))
+    }
+
+    fn u16(&mut self) -> Result<u16, Invalid> {
+        Ok(u16::from_le_bytes(
+            self.take(2)?.try_into().map_err(|_| Invalid::Short)?,
+        ))
+    }
+
+    fn u32(&mut self) -> Result<u32, Invalid> {
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().map_err(|_| Invalid::Short)?,
+        ))
+    }
+
+    /// A 4-byte size and that many bytes.
+    fn sized(&mut self) -> Result<&'a [u8], Invalid> {
+        let len = usize::try_from(self.u32()?).map_err(|_| Invalid::TooLong)?;
+        if len > MAX_LOG {
+            return Err(Invalid::TooLong);
+        }
+        self.take(len)
+    }
+}
+
+/// PCR 4 as the log replays it, and the EFI applications it records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replayed {
+    /// PCR 4's SHA-256 value after every event for it.
+    pub pcr4: [u8; 32],
+    /// The SHA-256 digest of each EFI application PCR 4 records, in order.
+    pub applications: Vec<[u8; 32]>,
+}
+
+/// The Spec ID event's signature for a crypto-agile log.
+const SPEC_ID: &[u8; 16] = b"Spec ID Event03\0";
+
+/// Reads the log and replays PCR 4's SHA-256 bank.
+///
+/// # Errors
+///
+/// See [`Invalid`]; this checks the log's shape, not the quote.
+pub fn replay(log: &[u8]) -> Result<Replayed, Invalid> {
+    if log.len() > MAX_LOG {
+        return Err(Invalid::TooLong);
+    }
+    let mut r = Le { rest: log };
+    // The first event, in the SHA-1 format: PCR 0, EV_NO_ACTION, a zero
+    // digest, and the Spec ID event.
+    let (pcr, kind) = (r.u32()?, r.u32()?);
+    if pcr != 0 || kind != EV_NO_ACTION || r.take(20)? != [0; 20] {
+        return Err(Invalid::NotAgile);
+    }
+    let mut spec = Le { rest: r.sized()? };
+    if spec.take(16)? != SPEC_ID {
+        return Err(Invalid::NotAgile);
+    }
+    let _platform_class = spec.u32()?;
+    let (_minor, major, _errata, _uintn) = (spec.u8()?, spec.u8()?, spec.u8()?, spec.u8()?);
+    if major != 2 {
+        return Err(Invalid::NotAgile);
+    }
+    let count = spec.u32()?;
+    if count == 0 || count > MAX_BANKS {
+        return Err(Invalid::TooLong);
+    }
+    let mut banks = Vec::new();
+    for _ in 0..count {
+        let (alg, size) = (spec.u16()?, spec.u16()?);
+        if size == 0 || size > MAX_DIGEST {
+            return Err(Invalid::TooLong);
+        }
+        banks.push((alg, size));
+    }
+    let vendor = usize::from(spec.u8()?);
+    spec.take(vendor)?;
+    if !spec.rest.is_empty() {
+        return Err(Invalid::NotAgile);
+    }
+    if !banks
+        .iter()
+        .any(|(alg, size)| *alg == ALG_SHA256 && *size == 32)
+    {
+        return Err(Invalid::NoSha256);
+    }
+
+    let mut pcr4 = [0u8; 32];
+    let mut applications = Vec::new();
+    let mut events = 0usize;
+    while !r.rest.is_empty() {
+        events = events.checked_add(1).ok_or(Invalid::TooLong)?;
+        if events > MAX_EVENTS {
+            return Err(Invalid::TooLong);
+        }
+        let (pcr, kind) = (r.u32()?, r.u32()?);
+        // Each event carries a digest for every bank, in the listed order.
+        if r.u32()? != count {
+            return Err(Invalid::Banks);
+        }
+        let mut sha256 = None;
+        for (alg, size) in &banks {
+            if r.u16()? != *alg {
+                return Err(Invalid::Banks);
+            }
+            let digest = r.take(usize::from(*size))?;
+            if *alg == ALG_SHA256 {
+                sha256 = Some(<[u8; 32]>::try_from(digest).map_err(|_| Invalid::Banks)?);
+            }
+        }
+        r.sized()?;
+        let digest = sha256.ok_or(Invalid::Banks)?;
+        if pcr != PCR_BOOT || kind == EV_NO_ACTION {
+            continue;
+        }
+        let mut h = Sha256::new();
+        h.update(pcr4);
+        h.update(digest);
+        pcr4 = h.finalize().into();
+        if kind == EV_EFI_BOOT_SERVICES_APPLICATION {
+            applications.push(digest);
+        }
+    }
+    Ok(Replayed { pcr4, applications })
+}
+
+/// Checks the log against the quoted PCR 4 and returns the one EFI
+/// application's digest, which the issuer looks up among its allowed
+/// images.
+///
+/// # Errors
+///
+/// See [`Invalid`].
+pub fn check(log: &[u8], quoted_pcr4: &[u8; 32]) -> Result<[u8; 32], Invalid> {
+    let replayed = replay(log)?;
+    if replayed.pcr4 != *quoted_pcr4 {
+        return Err(Invalid::Replay);
+    }
+    match replayed.applications.as_slice() {
+        [one] => Ok(*one),
+        other => Err(Invalid::Applications(other.len())),
+    }
+}
+
+#[cfg(test)]
+mod tests;

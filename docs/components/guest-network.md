@@ -120,8 +120,11 @@ was set inside it is pinned as long as that address is its lease.
 - **Imported VMs** ([#341](https://github.com/GetFelix/ninelives/issues/341)),
   which often come from Proxmox or ESXi with addresses set by hand: the
   import reads the guest's address (from the source's configuration or the
-  guest agent) and records it as the VM's lease, so the guest keeps it
-  unchanged; nothing in the guest has to change first.
+  guest agent) and records it, with the NIC's MAC, as the VM's lease, so
+  the guest keeps both. The announcement pins it without the guest ever
+  asking, so nothing in the guest has to change first. Keeping the MAC
+  matters as much as the address: a guest that sees a new MAC often treats
+  the NIC as new and drops the address configured on the old one.
 - **A VM restarted on another machine**
   ([#333](https://github.com/GetFelix/ninelives/issues/333), and later
   replicated disks): the lease is the VM's on the log, not the machine's.

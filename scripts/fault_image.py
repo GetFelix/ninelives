@@ -60,12 +60,11 @@ done record is on the console and probe-flood has exited 0, and the
 machine must power off after the ordered shutdown. The second boot, with
 no switch, must read `forced` with `boot_count` 2: the flood rotated the
 first boot's own `previous shutdown` record out of both records files, and
-the count goes on from its shutdown's `stopping` records, which carry it
-too (init.md, "Reading the count"; #255). Its usage records,
-written as step 5 finds $DATA/init, must show the records and
-probe-flood's output each in exactly two files, the current one and the
-one rotated out, each within its bound: the bound held, and the rotation
-is what held it.
+the count goes on from its shutdown's own steps, which carry it too
+(init.md, "Where the count is"; #255). Its usage records, written as step
+5 finds $DATA/init, must show the records and probe-flood's output each in
+exactly two files, the current one and the one rotated out, each within
+its bound: the bound held, and the rotation is what held it.
 
 panic (init.md, "Failure modes", the init panics): the first boot has the
 switch saying `init-panic`. Once the machine is up, the test init syncs

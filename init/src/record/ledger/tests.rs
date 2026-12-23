@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::machine::{Action, BootOutcome, Event, Machine};
 use crate::record::{Header, MachineState, Record, encode_json};
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -338,7 +339,7 @@ impl Boot {
 }
 
 #[test]
-fn uptime_and_state_records_carry_the_count_and_others_do_not() {
+fn the_machine_s_records_carry_the_count_and_a_service_s_do_not() {
     let uptime = Record {
         step: Some(UPTIME),
         ..Record::new(MachineState::Up)
@@ -346,14 +347,16 @@ fn uptime_and_state_records_carry_the_count_and_others_do_not() {
     assert_eq!(stamp(uptime, Some(4)).boot_count, Some(4));
     let up = Record::new(MachineState::Up);
     assert_eq!(stamp(up, Some(4)).boot_count, Some(4));
+    // A stop's records name the step they are about.
     let stopping = Record {
-        action: Some("power-off"),
+        action: Some("poweroff"),
+        step: Some("power button"),
         ..Record::new(MachineState::Stopping)
     };
     assert_eq!(stamp(stopping, Some(4)).boot_count, Some(4));
     // Before the count is out, nothing changes.
     assert_eq!(stamp(up, None), up);
-    // A service's record, or any other step, is left as it is.
+    // A service's record is left as it is.
     let service = Record {
         service: Some("felixd"),
         state: Some("running"),
@@ -393,4 +396,29 @@ fn a_boot_whose_previous_shutdown_rotated_out_keeps_its_count() {
     // Both reboots still count: 1 h and 5 h of uptime back.
     assert_eq!(l.recent, [Some(HOUR), Some(5 * HOUR)]);
     assert_eq!(l.verdict(HOUR, 0), Verdict::LimitReached);
+}
+
+#[test]
+fn an_ordered_shutdown_carries_the_count_past_a_flood() {
+    // All that is left of boot 1 is a flood's last record and what its
+    // shutdown wrote, as PID 1 writes it (#255).
+    let at = Duration::from_secs(5);
+    let (mut machine, _) = Machine::start(BootOutcome::Up, at);
+    let actions = machine.handle(at, Event::PowerButton);
+    let mut boot = Boot::new(1).put(
+        at,
+        None,
+        Record {
+            step: Some("flood"),
+            ..Record::new(MachineState::Up)
+        },
+    );
+    for action in actions {
+        if let Action::Record(record) = action {
+            boot = boot.put(at, None, stamp(record, Some(1)));
+        }
+    }
+    let l = read(vec![boot]);
+    assert_eq!(l.count, 2);
+    assert!(l.complete);
 }

@@ -59,7 +59,7 @@ pub(crate) struct Record {
     pub(crate) delay: Option<Duration>,
     pub(crate) orphans_reaped: Option<u64>,
     /// This boot's place in the count of boots (I23), on its `previous
-    /// shutdown` record.
+    /// shutdown` record and the machine's own records after it.
     pub(crate) boot_count: Option<u64>,
     /// A size in bytes, on the test image's `fault hook: init usage`
     /// records.

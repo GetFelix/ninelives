@@ -187,7 +187,15 @@ Once it exits no process holds `CAP_NET_ADMIN` with access to
   namespace of its own: loads each scope twice, checks that `nft list
   ruleset` shows exactly what `init firewall print` does (where `nft` is
   installed; it is not in the image), and connects as several uids over
-  loopback to check that only the listed ones get through.
+  loopback to check that only the listed ones get through. It also holds
+  the encoder against `nft` itself
+  ([#271](https://github.com/GetFelix/ninelives/issues/271)): for each
+  scope, the expressions the kernel holds after the init's batch (`nft
+  --debug=netlink list table`) must equal, rule by rule, the expressions
+  `nft -c --debug=netlink` builds from the printed rules. Both go through
+  libnftnl's one printer, so a payload offset, a byte order or a register
+  the init gets wrong shows even where `nft list` would print the same
+  text. That comparison requires `nft` when the root tests run.
 - Still to come with the services ([#48](https://github.com/GetFelix/ninelives/issues/48)):
   the qemu tests S7 and S18 name, a scan from outside the machine and a
   connection to an unlisted address from each service's uid.

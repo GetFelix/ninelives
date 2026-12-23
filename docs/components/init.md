@@ -1960,14 +1960,32 @@ uses.
 
 ### Child pools
 
-Partly built: the config and its checks. Nothing makes a slot or starts a
-child yet. Decided in [0017](../decisions/0017-jailed-child-pools.md)
+Partly built: the config and its checks, the pool's cgroup tree in the
+boot's plan, and the slots' directories on the data partition. Nothing
+forks a slot launcher or starts a child yet. Decided in [0017](../decisions/0017-jailed-child-pools.md)
 ([#344](https://github.com/GetFelix/ninelives/issues/344)). The parts that
 start children land only after [#272](https://github.com/GetFelix/ninelives/issues/272)'s
 first two items (Felix, felixd and the join under their own profiles;
 filters compiled at build time); the config and its checks need neither.
 The second is built
 ([Filters compiled at build time](#filters-compiled-at-build-time)).
+
+The tree, made as root in boot step 6 with every other group
+(`init/src/cgroups.rs`), for a service with a pool:
+
+| Group | Limits | Owned files |
+|---|---|---|
+| `<service>/` | the service's own plus the ceiling (`memory.max`, `pids.max`); `+cpu +memory +io +pids` passed down | `cgroup.procs` the service's, `cgroup.kill` the init's, as without a pool |
+| `<service>/run/` | the service's own `memory.min`, `memory.low`, `memory.max` and `pids.max`, moved here from `<service>/` | as without a pool |
+| `<service>/children/` | the ceiling: `cpu.weight`, `memory.max`, `pids.max`; every controller passed down | none: its limit files stay root's |
+| `children/<slot>/` | none written; the service sets them before each start | `memory.max`, `cpu.max`, `io.max`, `pids.max` the service's; `cgroup.procs` the slot uid's |
+| `children/<slot>/launcher/` | | `cgroup.procs` the init's |
+| `children/<slot>/run/` | `memory.oom.group` 1 | `cgroup.procs` the slot uid's, `cgroup.kill` the service's |
+
+The slots' directories, made in boot step 5 when the pool sets
+`state_quota`: `$DATA/children/` and `$DATA/children/<service>/`, root's
+and 0755, then `$DATA/children/<service>/<slot>/`, the slot uid's with the
+pool's group, 0700, each its own project with that quota.
 
 What `init check` holds a pool to (`init/src/config/pool.rs`):
 

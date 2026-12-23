@@ -29,8 +29,11 @@ and records each is safer than a runbook.
 
 `fx node replace <id>` runs the steps below for the machine's role, in
 order. Each step is a request the person's own credentials make (0014), is
-recorded, and is idempotent, so a run that stops can be run again and
-continues where it stopped. Mission control's node page offers the same
+recorded, and is idempotent, so a run that stops can be run again. The
+records only guide a second run: before it skips a step, it checks that
+step's real state at its owner (the issuer, the control plane, the Raft
+members, the target), since after a core compromise the thief can mint any
+tenant's tokens and write "done" for a step it never let happen. Mission control's node page offers the same
 command, with every step previewed before anything is sent.
 
 ### Every role
@@ -39,8 +42,15 @@ command, with every step previewed before anything is sent.
    (0013): power it off hard, or, where the driver supports it, take its
    network ports down and keep it running for forensics. This comes first
    because every later step ends something the machine could otherwise
-   still use while the steps run. A machine with no driver is cut off by
-   hand, and the command waits for the person to confirm it.
+   still use while the steps run. The driver's lease holder must be another
+   machine, since a machine asked to cut itself off can ignore the request
+   and record "done"; and the result must be seen by something other than
+   the machine being replaced: the BMC's or hypervisor's own power state,
+   or the switch's port state, read by the command. If neither holds, or
+   the machine has no driver, the person cuts it off by hand and confirms
+   that it is off or unplugged, and the command records that as their
+   word. Step 1 stops the machine itself, not a copy of its keys elsewhere,
+   which only expiry ends (What it does not do).
 2. **Revoke at the issuer**: Admin command 4, revoke node. Renewals and
    assertions stop at once, and its current serials are refused (join.md,
    step 1).
@@ -51,10 +61,12 @@ command, with every step previewed before anything is sent.
    principals, which ends their refresh chains and the broker streams their
    tokens opened, and remove the `node-<id>` group's grant (join.md, steps
    3 and 4).
-5. **Leave felixd**: remove the node from its namespaces' `nodes`, so its
-   leases lapse and its workloads move at once rather than at lease expiry.
-   Workloads it held move like after any lost machine; effects it had in
-   flight are fenced at their targets (0013).
+5. **Confirm its work moved.** Its leases lapse by their own time to live,
+   usually before steps 1 to 4 are done; removing it from felixd's `nodes`
+   would not end them sooner. This step only waits until every lease the
+   machine held has lapsed and been taken by another node, and lists where
+   each workload went. Effects it had in flight are fenced at their targets
+   (0013).
 6. **Rotate what it could resolve**: every actuation credential the machine
    could resolve, because its role served that kind (a BMC password, a
    hypervisor API key, a storage token), is rotated at its target and in
@@ -87,12 +99,16 @@ Between steps 5 and 8:
 ### Core machines, in addition
 
 A core machine holds the control plane's secrets, so everything those
-secrets protect must change. Between steps 4 and 8:
+secrets protect must change.
 
-- **Leave Raft membership first**, before anything that needs the
-  remaining members to agree, so the machine cannot vote on what follows.
-  With three core machines, two remain: the cluster keeps a quorum but
-  survives no further loss until the replacement joins.
+- **Leave Raft membership first**, right after step 1 and before step 2,
+  since step 4 and everything after it need the remaining members to
+  agree, and the machine must not vote on them (S25). With three core
+  machines, two remain: the cluster keeps a quorum but survives no further
+  loss until the replacement joins.
+
+Between steps 4 and 8:
+
 - **Rotate the Raft peer token** on every remaining member. Today that means
   restarting every member together
   ([felix#2813](https://github.com/GetFelix/felix/issues/2813)), which is a
@@ -137,7 +153,9 @@ fx node replace <id> --reason <text> [--keep-evidence] [--retire] [--yes]
   running the command again continues.
 - `--retire` skips step 9.
 - The run's state is a record on `sys.nodeops` per step, keyed by node and
-  step, so a second run, from `fx` or mission control, sees what is done.
+  step, so a second run, from `fx` or mission control, sees what was
+  claimed done; it checks each claim at the step's owner before it skips
+  the step.
 
 Grants: the issuer operator certificate for step 2, the control plane's
 `tenant.manage` and `rbac.*` for step 4, `node.power` or `node.reimage` on
@@ -152,7 +170,8 @@ command does not ask for one.
 - **R2.** The machine is cut off before any step that its cooperation could
   undo.
 - **R3.** A run stopped at any step and run again ends in the same state as
-  a run that never stopped.
+  a run that never stopped, whatever the step records say, since each step
+  is skipped only once its owner shows it done.
 - **R4.** A revoked node id never joins again.
 
 ## Failure modes
@@ -160,7 +179,8 @@ command does not ask for one.
 | What | What happens | Why |
 |---|---|---|
 | The driver cannot reach the BMC or hypervisor | Step 1 stops the run and asks for the machine to be cut off by hand | Revoking while it still runs leaves it 24 hours of certificates and open streams |
-| The run stops partway | The next run reads the step records and continues | R3 |
+| The run stops partway | The next run reads the step records, checks each at its owner, and does what is not done | R3 |
+| Step records were forged | The check at the owner finds the step not done, and the run does it | Records are a guide, not proof |
 | A core replacement while another core machine is down | Refused before step 1 unless forced: leaving Raft would lose quorum | A forced run is the operator's choice to take the control plane down |
 | A credential's owner cannot rotate it now | The run waits at step 6, and the node page shows the credential as exposed | Skipping it leaves a working credential with the attacker |
 

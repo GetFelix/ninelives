@@ -1982,6 +1982,16 @@ The tree, made as root in boot step 6 with every other group
 | `children/<slot>/launcher/` | | `cgroup.procs` the init's |
 | `children/<slot>/run/` | `memory.oom.group` 1 | `cgroup.procs` the slot uid's, `cgroup.kill` the service's |
 
+A slot's `cpu.max` exists only when the kernel builds `CFS_BANDWIDTH`,
+and its `io.max` only with `BLK_DEV_THROTTLING`; on a kernel without one,
+the `chown` of that file in step 6 fails and the boot stops in
+`emergency`, as for any group the init cannot set up. Decided: the image
+check does not hold each image's pools against its kernel. Every image of
+a target boots that target's one kernel, `kernel/policy.toml` requires
+both options, and `scripts/tests/test_cgroup_kernel.py` ties every cgroup
+file the init names to the options that make it exist, so a kernel without
+one fails CI's kernel check before any image is built from it.
+
 The slots' directories, made in boot step 5 when the pool sets
 `state_quota`: `$DATA/children/` and `$DATA/children/<service>/`, root's
 and 0755, then `$DATA/children/<service>/<slot>/`, the slot uid's with the

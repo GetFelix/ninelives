@@ -1,6 +1,7 @@
-//! Sends the batch `encode` built and checks that the kernel took every
-//! message. Needs `CAP_NET_ADMIN`; the firewall service holds it in phase 0
-//! only (init.md, "What each service keeps").
+//! Sends the batch the image build wrote, once `read_batch` has checked it,
+//! and checks that the kernel took every message. Needs `CAP_NET_ADMIN`; the
+//! firewall service holds it in phase 0 only (init.md, "What each service
+//! keeps").
 
 use std::collections::BTreeSet;
 
@@ -10,13 +11,13 @@ use rustix::net::{
     AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, sendto, socket_with,
 };
 
-use super::{Ruleset, encode, read_replies};
+use super::{Batch, read_replies};
 
-/// Loads the ruleset in one transaction. Returns the errno of the first
-/// thing that failed; the kernel applies the batch whole or not at all, so
-/// on any error the ruleset loaded before, if any, is still in place.
-pub(crate) fn load(r: &Ruleset) -> Result<(), i32> {
-    let batch = encode(r, 1).map_err(|_| Errno::MSGSIZE.raw_os_error())?;
+/// Loads the batch, which `read_batch` checked, in one transaction.
+/// Returns the errno of the first thing that failed; the kernel applies the
+/// batch whole or not at all, so on any error the ruleset loaded before, if
+/// any, is still in place.
+pub(crate) fn load(batch: &Batch) -> Result<(), i32> {
     let fd = socket_with(
         AddressFamily::NETLINK,
         SocketType::RAW,
@@ -37,7 +38,7 @@ pub(crate) fn load(r: &Ruleset) -> Result<(), i32> {
     // nfnetlink runs the batch inside sendto, so every reply is queued by
     // now. Reading without blocking means a reply that never comes is a
     // failure, not a hang.
-    let mut pending: BTreeSet<u32> = batch.acked.into_iter().collect();
+    let mut pending: BTreeSet<u32> = batch.acked.iter().copied().collect();
     let mut buf = vec![0u8; 64 * 1024];
     while !pending.is_empty() {
         let (got, _) = match recv(&fd, buf.as_mut_slice(), RecvFlags::DONTWAIT) {

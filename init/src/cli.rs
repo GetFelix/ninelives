@@ -1,25 +1,33 @@
 //! What the binary does when it is not PID 1. `init check <file>`, which CI
 //! and the image build run on every image's config (init.md, "The
 //! config"), and with the image's `/etc/passwd` and `/etc/group` after it
-//! compares the config's users with the image's (`accounts`), and `init firewall`, which prints the packet filter a config
-//! makes or, as the firewall service in phase 0, loads it (firewall.md).
-//! The test image's init also has `init probe` (`probe.rs`). Anything else
-//! is refused, so the binary never mounts or reboots anything outside PID 1.
+//! compares the config's users with the image's (`accounts`); `init
+//! filters`, which the image build runs to compile every filter the image
+//! loads (`filters.rs`); and `init firewall`, which prints the packet filter
+//! a config makes, for review, or, as the firewall service in phase 0,
+//! loads the one the image build compiled (firewall.md). The test image's
+//! init also has `init probe` (`probe.rs`). Anything else is refused, so
+//! the binary never mounts or reboots anything outside PID 1.
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 
 use crate::accounts;
 use crate::config::{self, Config, Role};
+use crate::filters;
 use crate::firewall::{self, Scope};
 
 const USAGE: &str = "init: runs only as PID 1; `init check <init.toml> [<passwd> <group>]` checks a config, \
 and its users against the image's; \
-`init firewall print|load <init.toml> first-boot|core|storage|worker` prints or loads its packet filter";
+`init filters <init.toml> <dir>` compiles the filters the image loads into dir; \
+`init firewall print <init.toml> <scope>` prints a config's packet filter for a scope; \
+`init firewall load <dir> <scope>` loads the one `init filters` wrote \
+(scope: first-boot|core|storage|worker|issuer)";
 
-/// Exit status: 0 done, 1 the config is invalid or the kernel refused the
-/// ruleset, 2 usage or I/O error.
+/// Exit status: 0 done, 1 the config is invalid, a batch file is not one
+/// `init filters` wrote, or the kernel refused the ruleset, 2 usage or I/O
+/// error.
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
     let args: Vec<OsString> = args.into_iter().collect();
@@ -37,29 +45,25 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             Err(status) => status,
         },
         [cmd, path, passwd, group] if cmd == "check" => check_accounts(path, passwd, group),
+        [cmd, path, dir] if cmd == "filters" => write_filters(path, dir),
         [cmd, action, path, scope] if cmd == "firewall" => {
             let Some(scope) = parse_scope(scope) else {
                 eprintln!("{USAGE}");
                 return 2;
             };
-            let print = if action == "print" {
-                true
+            if action == "print" {
+                let config = match read_config("init firewall", path) {
+                    Ok(c) => c,
+                    Err(status) => return status,
+                };
+                print!("{}", firewall::render(&firewall::compile(&config, scope)));
+                0
             } else if action == "load" {
-                false
+                load_batch(path, scope)
             } else {
                 eprintln!("{USAGE}");
-                return 2;
-            };
-            let config = match read_config("init firewall", path) {
-                Ok(c) => c,
-                Err(status) => return status,
-            };
-            let ruleset = firewall::compile(&config, scope);
-            if print {
-                print!("{}", firewall::render(&ruleset));
-                return 0;
+                2
             }
-            load(&ruleset)
         }
         #[cfg(feature = "test-image")]
         [cmd, rest @ ..] if cmd == "probe" => probe(rest),
@@ -90,16 +94,71 @@ fn probe(args: &[OsString]) -> i32 {
     }
 }
 
+/// `init filters`: checks the config, compiles every filter the image
+/// loads, and writes each into `dir`, which must exist, refusing to
+/// replace a file already there.
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+fn write_filters(path: &OsString, dir: &OsString) -> i32 {
+    let config = match read_config("init filters", path) {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    let Some(files) = filters::compile(&config) else {
+        eprintln!("init filters: a filter did not compile");
+        return 1;
+    };
+    let dir = std::path::Path::new(dir);
+    for (name, bytes) in &files {
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(name))
+            .and_then(|mut f| f.write_all(bytes));
+        if let Err(e) = written {
+            eprintln!("init filters: {}: {e}", dir.join(name).display());
+            return 2;
+        }
+    }
+    println!(
+        "init filters: {}: wrote {} files to {}",
+        path.to_string_lossy(),
+        files.len(),
+        dir.display()
+    );
+    0
+}
+
+/// `init firewall load`: the scope's batch from `dir`, checked
+/// (`firewall::read_batch`), then sent.
+#[allow(clippy::print_stderr)]
+fn load_batch(dir: &OsString, scope: Scope) -> i32 {
+    let path = std::path::Path::new(dir).join(filters::firewall_file(scope));
+    let bytes = match read_capped(&path.clone().into_os_string(), firewall::MAX_BATCH) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("init firewall: {}: {e}", path.display());
+            return 2;
+        }
+    };
+    let Some(batch) = firewall::read_batch(&bytes) else {
+        eprintln!(
+            "init firewall: {}: not a batch `init filters` wrote",
+            path.display()
+        );
+        return 1;
+    };
+    load(&batch)
+}
+
 #[cfg(target_os = "linux")]
 #[allow(clippy::print_stdout, clippy::print_stderr)]
-fn load(ruleset: &firewall::Ruleset) -> i32 {
-    match firewall::linux::load(ruleset) {
+fn load(batch: &firewall::Batch) -> i32 {
+    match firewall::linux::load(batch) {
         Ok(()) => {
             println!(
-                "init firewall: loaded table inet {}, {} input and {} output rules",
+                "init firewall: loaded table inet {}, {} messages",
                 firewall::TABLE,
-                ruleset.input.len(),
-                ruleset.output.len()
+                batch.acked.len()
             );
             0
         }
@@ -115,7 +174,7 @@ fn load(ruleset: &firewall::Ruleset) -> i32 {
 
 #[cfg(not(target_os = "linux"))]
 #[allow(clippy::print_stderr)]
-fn load(_: &firewall::Ruleset) -> i32 {
+fn load(_: &firewall::Batch) -> i32 {
     eprintln!("init firewall: loading needs Linux");
     2
 }

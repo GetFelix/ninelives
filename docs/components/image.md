@@ -618,9 +618,10 @@ need.
    `/etc/passwd` and `/etc/group` from `images/users.toml`, and the files in
    `rootfs/` are added. *Built so far:* the init and its config (from
    `images/init.toml`), `passwd`, `group`, `os-release` and
-   `nsswitch.conf`. The init has no filters yet
-   ([#48](https://github.com/GetFelix/ninelives/issues/48)), and `rootfs/`
-   has no files to copy.
+   `nsswitch.conf`, and the filters the init loads, which the installed
+   init compiles from the installed config with `init filters` into
+   `/usr/lib/ninelives/filters/` (init.md, "Filters compiled at build
+   time"). `rootfs/` has no files to copy.
 4. Every package that is installed has to be in `images/packages.toml` or in
    `rootfs/removals.toml`, which gives each removal a reason; a package in
    neither fails the build, so a new dependency is never dropped silently.
@@ -705,7 +706,7 @@ the machine's fixed role, `role = "issuer"`, into the base config's
 `[machine]` table itself (`image_common.fix_issuer_role`; init.md, "A
 fixed role"). Its `executables.toml` adds `nl-issuer` with its shared
 libraries pinned, and its seccomp program is allow-all behind the same
-rules, as every service's is until the filters are compiled at build time
+rules, until `nl-issuer` has a seccomp profile of its own
 ([#272](https://github.com/GetFelix/ninelives/issues/272)).
 `scripts/init-build.sh build --issuer` builds `nl-issuer` in the
 `init-binary` job with the init's pinned toolchain and the crates of

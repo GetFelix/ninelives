@@ -936,8 +936,8 @@ The issuer image ships a looser sandbox for now, each point to tighten as
 its piece lands: Landlock reads `$DATA` itself, because `nl-issuer` opens
 `$DATA` to work beneath it and opening a directory is Landlock's
 `READ_DIR` (the other directories there are each their owner's, 0700);
-the seccomp program is allow-all until the filters are compiled at build
-time ([#272](https://github.com/GetFelix/ninelives/issues/272)); and no
+the seccomp program is allow-all until `nl-issuer` has a profile of its
+own ([#272](https://github.com/GetFelix/ninelives/issues/272)); and no
 image loads a packet filter yet, so TCP 7443 and the empty outbound list
 are in the config (`listen`, no `connect`) but enforced only once the
 firewall service ships.

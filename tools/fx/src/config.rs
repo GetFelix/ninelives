@@ -47,7 +47,6 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
-<<<<<<< HEAD
     Run {
         /// The component file's path, as given.
         module: String,
@@ -65,10 +64,6 @@ pub(crate) enum Command {
 /// How long `fx run` waits for admission unless `--wait-secs` says otherwise.
 pub(crate) const WAIT_SECS: u64 = 60;
 
-=======
-}
-
->>>>>>> origin/main
 /// Inputs `fx at` and `fx what-if` run at most unless `--max-inputs` says otherwise (I11).
 pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
@@ -91,11 +86,8 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--max-inputs <n>] [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
-<<<<<<< HEAD
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
              [--json] [settings]
-=======
->>>>>>> origin/main
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -115,7 +107,6 @@ first input by default) to --to or the last input with a recorded decision,
 starting from the nearest snapshot the module can read. It reads only, and
 runs at most 1000000 inputs unless --max-inputs says more.
 
-<<<<<<< HEAD
 run asks the cluster to run <module>, a component file, as workload <id>,
 reading the streams the --in paths name, and waits up to 60 seconds (or
 --wait-secs) for admission to decide and record it. Admission decides under
@@ -123,8 +114,6 @@ the cluster's policy, as you: a workload is changed only by its owner. It
 writes the module to the modules cache and one request to sys.intake, and
 nothing else. Everything but the module and its inputs is felixd's default.
 
-=======
->>>>>>> origin/main
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 
 Settings, each a flag or the environment variable beside it:
@@ -138,17 +127,11 @@ Settings, each a flag or the environment variable beside it:
   --key-file <path>          FX_KEY_FILE      its key, private to you
   --timeout-secs <n>         FX_TIMEOUT_SECS  default 30
 
-<<<<<<< HEAD
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
 comparison ran, whatever it found, or the workload was accepted and
 recorded; 1 when any stopped early, or the request was rejected or not
 settled in time; 2 for a usage, settings or connection error, a module
 refused before anything was written, or a write Felix refused.
-=======
-Exit status: 0 when the walk reached its end, the state was rebuilt or the
-comparison ran, whatever it found; 1 when any stopped early; 2 for a usage,
-settings or connection error.
->>>>>>> origin/main
 ";
 
 const SETTINGS: [(&str, &str); 9] = [
@@ -175,10 +158,7 @@ pub(crate) fn parse(
         Some("why") => "why",
         Some("at") => "at",
         Some("what-if") => "what-if",
-<<<<<<< HEAD
         Some("run") => "run",
-=======
->>>>>>> origin/main
         Some(other) => {
             return Err(format!(
                 "unknown command {:?}",
@@ -192,12 +172,9 @@ pub(crate) fn parse(
     let mut max_inputs = None;
     let mut from = None;
     let mut to = None;
-<<<<<<< HEAD
     let mut inputs: Vec<String> = Vec::new();
     let mut run_as = None;
     let mut wait_secs = None;
-=======
->>>>>>> origin/main
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
@@ -211,7 +188,6 @@ pub(crate) fn parse(
                 return Err(format!("{arg} given twice"));
             }
             *slot = Some(value.clone());
-<<<<<<< HEAD
         } else if command == "run" && arg == "--in" {
             let value = args.next().ok_or("--in needs a path")?;
             inputs.push(value.clone());
@@ -233,8 +209,6 @@ pub(crate) fn parse(
                     .filter(|t| (1..=3600).contains(t))
                     .ok_or("--wait-secs is 1 to 3600")?,
             );
-=======
->>>>>>> origin/main
         } else if (command == "at" || command == "what-if") && arg == "--max-inputs" {
             let value = args.next().ok_or("--max-inputs needs a value")?;
             if max_inputs.is_some() {
@@ -272,7 +246,6 @@ pub(crate) fn parse(
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
-<<<<<<< HEAD
         ("run", [module]) => match run_as.take() {
             Some(path) if !inputs.is_empty() => Shape::Run(module.clone(), path),
             Some(_) => {
@@ -287,8 +260,6 @@ pub(crate) fn parse(
                     .to_owned(),
             );
         }
-=======
->>>>>>> origin/main
         ("what-if", _) => {
             return Err(
                 "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm /proc/scheduler"
@@ -374,7 +345,6 @@ pub(crate) fn parse(
             json,
             conn,
         },
-<<<<<<< HEAD
         Shape::Run(module, path) => Command::Run {
             module,
             path,
@@ -383,8 +353,6 @@ pub(crate) fn parse(
             json,
             conn,
         },
-=======
->>>>>>> origin/main
     })
 }
 
@@ -393,10 +361,7 @@ enum Shape {
     Why(String),
     At(String, String),
     WhatIf(String, String),
-<<<<<<< HEAD
     Run(String, String),
-=======
->>>>>>> origin/main
 }
 
 fn broker(text: &str) -> Result<Broker, String> {
@@ -750,7 +715,6 @@ mod tests {
         a.extend(args(&["--from", "1"]));
         assert!(parse(&a, &none).is_err());
     }
-<<<<<<< HEAD
 
     #[test]
     fn reads_fx_run() {
@@ -847,6 +811,4 @@ mod tests {
         a.extend(args(&["--in", "/stream/orders"]));
         assert!(parse(&a, &none).is_err());
     }
-=======
->>>>>>> origin/main
 }

@@ -35,14 +35,14 @@ fn line(text: &str) {
     println!("init probe pool: {text}");
 }
 
-fn config() -> Option<crate::config::Config> {
+pub(crate) fn config() -> Option<crate::config::Config> {
     let bytes = std::fs::read(crate::boot::CONFIG).ok()?;
     crate::config::load(&bytes).ok()
 }
 
 /// One answer on the pool socket within [`ANSWER`], and the fd that came
 /// with it.
-fn answer(socket: &OwnedFd) -> Option<(Reply, Option<OwnedFd>)> {
+pub(crate) fn answer(socket: &OwnedFd) -> Option<(Reply, Option<OwnedFd>)> {
     let timeout = Timespec {
         tv_sec: i64::try_from(ANSWER.as_secs()).unwrap_or(30),
         tv_nsec: 0,
@@ -87,7 +87,13 @@ fn send(socket: &OwnedFd, message: &[u8], fds: &[BorrowedFd<'_>]) -> bool {
     .is_ok_and(|n| n == message.len())
 }
 
-fn start(socket: &OwnedFd, id: u64, slot: u16, args: &[&str], fds: &[BorrowedFd<'_>]) -> bool {
+pub(crate) fn start(
+    socket: &OwnedFd,
+    id: u64,
+    slot: u16,
+    args: &[&str],
+    fds: &[BorrowedFd<'_>],
+) -> bool {
     let args: Vec<&[u8]> = args.iter().map(|a| a.as_bytes()).collect();
     match relay::encode_start(id, slot, &args) {
         Some(message) => send(socket, &message, fds),

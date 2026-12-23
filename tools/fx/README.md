@@ -9,7 +9,8 @@ client a person runs on their own computer, with their own Felix credentials
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
-`fx why`, `fx at`, `fx what-if` and `fx run` are built.
+`fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
+read-only commands.
 
 ## What it does
 
@@ -78,6 +79,21 @@ exists, it refuses before writing anything if the workload has output and the
 module or inputs differ (admission would accept it and the node would park it
 as a spec conflict), or if its spec sets anything fx run would send as the
 default.
+
+```sh
+fx issuer list nodes
+fx issuer alerts --after <hash>
+fx issuer keys --jwks
+```
+
+asks the cluster's issuer, as an operator, through Admin: `list` reads the
+tokens, nodes or intermediates table page by page to its end, `alerts` the
+alerts after the hash the last run printed, and `keys` the assertion keys,
+or with `--jwks` the JWK set for Felix's inline `jwks`. Each is one TLS 1.3
+connection through the join's own client, checked against the issuer root's
+pin, with your operator certificate. They read only, and the issuer logs each
+with your name. These take their own settings (`--issuer`, `--issuer-name`,
+`--issuer-root`, `--operator-cert`, `--operator-key`), not Felix's.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no

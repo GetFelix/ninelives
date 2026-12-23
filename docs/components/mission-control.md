@@ -142,7 +142,7 @@ plugin never changes a role by itself.
 - It does not enforce permissions. It greys out what a person's grants do
   not allow and says which grant is missing; the request would be refused
   anyway. What an absent plugin would add is not greyed out but not shown
-  at all (decision 0015, proposed, rule 9).
+  at all (decision 0015, rule 9).
 
 ## Interfaces
 

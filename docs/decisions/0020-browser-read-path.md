@@ -25,8 +25,10 @@ A browser page cannot do that:
   needs a protocol the brokers do not speak, or something in between that
   does.
 - **No safe place for a key.** A page's memory is readable by every script
-  it runs, its storage outlives the tab, and a certificate in the browser's
-  own store is offered to any site that asks for one.
+  it runs, and its storage outlives the tab. A certificate in the browser's
+  own store is better kept, but it is not the page's alone: any site whose
+  server asks for a client certificate from that issuer can have the person
+  pick it, and a person who clicks through that prompt hands it over.
 
 So every way of giving a browser live data either changes Felix, adds a
 service in front of it, or moves credentials somewhere less safe. Each one
@@ -110,17 +112,30 @@ turned down: it is an installed program with more risk than A.
 
 ## Consequences
 
-- The web build never fetches from a cluster. Its content security policy
-  allows its own files only, and a test checks no web-build module depends
-  on a networking crate (I2 already does this for every build).
+- The web build never fetches from a cluster, and a test checks no web-build
+  module depends on a networking crate (I2 already does this for every
+  build).
+- The web build has no content security policy today, and one has to be
+  added: `default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'` (what
+  a Wasm page needs to compile its module, and nothing that lets a string
+  become code), `connect-src 'none'`, `object-src 'none'`,
+  `base-uri 'none'` and `frame-ancestors 'none'`, served as a header by
+  whatever hosts the sample and checked by a test on the built page.
 - The desktop and mobile builds get the read path from #274: felixd's
   records crate, a read-only role and materialized views. Sign-in is OIDC
   with PKCE as a public client (0016), the refresh token and the client
   certificate's key in the platform key store.
 - Mission control's phone layout stays: the mobile app uses it, and so does
   the sample on a phone's browser.
-- 0016's open question about a gateway holding sessions is closed for now;
-  its reopen clause names this record.
+- 0016's open question about a gateway holding sessions is closed for now.
+  This change updates 0016's reopen clause to name this record instead of
+  #274.
+- 0016's sign-in and script defence for the browser build no longer apply
+  to a live cluster: under A the browser build has no sign-in at all, and
+  its script defence matters only for the sample. And 0012 says a browser
+  tab is where most people will first open mission control; under A they
+  first install the desktop or mobile app, and the browser shows the
+  sample only. Both records say so with this change.
 - #338's sign-in and #339's graphs are built in the native builds first.
 
 ## Reopen when

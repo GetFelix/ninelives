@@ -1,0 +1,33 @@
+# The test image's VM jail probe's seccomp profile (#345; init.md, "Child
+# pools"). scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/vm-escape.bpf for each architecture, as the
+# program of the probe-vm pool; a call not listed here is refused with
+# EKEYREJECTED.
+#
+# It stands in for the layer NineLives puts under a VM's QEMU until QEMU is
+# in an image: no socket of any family, no namespace, no mount, no ptrace.
+# What it allows is what `init probe child vm-escape` calls, recorded with
+# `strace -f` from the probe on x86_64, plus Rust std's start-up calls that
+# a static binary makes on some targets. The image build refuses a pool
+# program that allows a namespace or mount call. Calls only aarch64 has are
+# listed beside their x86_64 forms, so the profile builds for both.
+
+program = "/usr/lib/ninelives/init"
+
+[[allow]]
+why = "Start and exit: the launcher's execve, std's runtime setup"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "getrandom",
+         "rt_sigaction", "rt_sigprocmask", "sigaltstack", "poll", "ppoll", "getpid", "gettid", "exit", "exit_group"]
+
+[[allow]]
+why = "Memory"
+calls = ["brk", "mmap", "munmap", "mprotect", "madvise"]
+
+[[allow]]
+why = "Files: reading the config and its own program, and every open it tries; Landlock refuses all but /usr"
+calls = ["open", "openat", "close", "read", "pread64", "write", "fstat", "newfstatat", "statx", "lseek", "fcntl",
+         "access", "faccessat", "faccessat2"]
+
+[[allow]]
+why = "Its pids.max check: forking until the slot's limit refuses, then reaping what it forked, which exits by itself"
+calls = ["clone", "clone3", "wait4", "waitid", "clock_nanosleep", "nanosleep", "futex", "sched_yield"]

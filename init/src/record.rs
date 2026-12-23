@@ -59,8 +59,10 @@ pub(crate) struct Record {
     pub(crate) delay: Option<Duration>,
     pub(crate) orphans_reaped: Option<u64>,
     /// This boot's place in the count of boots (I23), on its `previous
-    /// shutdown` record.
+    /// shutdown` record and the machine's own records after it.
     pub(crate) boot_count: Option<u64>,
+    /// A clock change's size in milliseconds, on a `clock` record (T69).
+    pub(crate) clock_ms: Option<i64>,
     /// A size in bytes, on the test image's `fault hook: init usage`
     /// records.
     pub(crate) bytes: Option<u64>,
@@ -90,6 +92,7 @@ impl Record {
             delay: None,
             orphans_reaped: None,
             boot_count: None,
+            clock_ms: None,
             bytes: None,
             files: None,
             fingerprint: None,
@@ -321,6 +324,13 @@ pub(crate) fn encode_json(out: &mut impl Out, header: &Header<'_>, record: &Reco
     if let Some(n) = record.boot_count {
         out.put(b",\"boot_count\":");
         put_u64(out, n);
+    }
+    if let Some(ms) = record.clock_ms {
+        out.put(b",\"clock_ms\":");
+        if ms < 0 {
+            out.put(b"-");
+        }
+        put_u64(out, ms.unsigned_abs());
     }
     if let Some(n) = record.bytes {
         out.put(b",\"bytes\":");

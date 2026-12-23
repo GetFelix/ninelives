@@ -1,0 +1,23 @@
+# storage-local
+
+`ninelives:storage-local`'s volume store ([0021](../../docs/decisions/0021-vm-disks-are-files.md), [#327](https://github.com/GetFelix/ninelives/issues/327)): a VM's disks are sparse raw files under the plugin's state directory on the data partition, made with no capability and handed to the VM's QEMU as open files.
+
+What is here is the target side of the plugin's driver (0013): the store that checks each step's fence epoch, acts, and records the step and its idempotency key, plus the probe and the node facts. The service that receives steps from felixd's driver runtime and passes descriptors to the VM driver comes with that runtime ([#264](https://github.com/GetFelix/ninelives/issues/264)); nothing in an image runs this yet.
+
+| Call | Does |
+|---|---|
+| `Store::open(dir, capacity)` | Locks the state directory (one process at a time) and makes `volumes/` and `state/` in it, mode 0700 |
+| `step(Create { length })` | A sparse file of `length` bytes (a multiple of 4096), if the capacity has room for all of it; nothing is overcommitted |
+| `step(Grow { length })` | Grows the file; shrinking is refused, and so is a file shorter than its record |
+| `step(Delete)` | Records the volume deleted, then removes the file; the id is never reused |
+| `open_volume(id, direct)` | The file opened read-write (with `O_DIRECT` for QEMU's `cache=none`), only if its length is the record's |
+| `probe()`, `facts()` | Every volume's record and file, and `capacity`, `allocated`, `written` and `volumes` for `facts.plg.storage-local.pool` |
+| `sweep()` | Removes files no live record keeps and temporary records |
+
+Each step is checked, acted on and recorded with no other step between, because the store holds the directory's `flock` and takes `&mut self`. A step with an epoch older than one the volume has seen is refused (`Fenced`), and a newer one is kept even if the step is then refused or replayed; a key seen in the volume's last 64 steps is `Replayed`. A crash between acting and recording leaves something the next step or the probe sees: a file with no record (reused empty by its create, removed by a sweep), a file longer than its record (not opened until a grow, to its old length or a new one, sets it), or a deleted record with its file (removed by replaying the delete or a sweep). Nothing follows a symlink.
+
+```
+cargo test
+```
+
+The tests run on whatever filesystem holds the temporary directory; `O_DIRECT` is checked where it has it.

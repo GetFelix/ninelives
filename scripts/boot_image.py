@@ -547,7 +547,31 @@ CRASH, DEAF, FS, CREDS, INSPECT = "probe-crash", "probe-deaf", "probe-fs", "prob
 ORPHANS, SYSCTL, ENV, CGROUP = "probe-orphans", "probe-sysctl", "probe-env", "probe-cgroup"
 LIMITS, ESCALATE, LINKS = "probe-limits", "probe-escalate", "probe-links"
 SECRET = "probe-secret"
+# The child pool's service (0017): its first two instances each check and
+# exit 0; the third sleeps (init/src/probe/pool.rs).
+POOL = "probe-pool"
+POOL_BITS = [(1, "its first message was not slots, or listed what it should not"),
+             (2, "a start that should have been made was refused or never answered"),
+             (4, "a checking child exited with anything but 0: its ids, sandbox, reach or slot directory "
+                 "were not what the pool says, or it found what an earlier child left at its uid; or the "
+                 "daemon child's exit never came or was not 0"),
+             (8, "a start its launcher must refuse was not, or for another reason"),
+             (16, "slot 0's directory was not empty after reset"),
+             (32, "its second instance did not find the sleeper in slots, or could not stop it"),
+             (64, "its pool socket failed, broke the layout or went quiet")]
+# A VM's jail without QEMU (#345): its first instance starts the escape
+# probe in a pool shaped as a VM's and exits with its verdict; later
+# instances sleep (init/src/probe/vm.rs). The child's own failures are on
+# the service's output as "the child ended ..." with its code.
+VM = "probe-vm"
+VM_BITS = [(1, "its pool socket failed, broke the layout or went quiet, or the first message was not slots"),
+           (2, "it could not write slot 0's pids.max"),
+           (4, "the escape probe's start was refused, or it exited with anything but 0: it opened a path "
+               "outside /usr, wrote a file, made a socket, was not stopped by its filter, forked past its "
+               "pids.max, or its stdin was not its socket")]
 NOSYS, TRACE, FILL, FLOOD = "probe-nosys", "probe-trace", "probe-fill", "probe-flood"
+# Under felixd's real profile, what it leaves out fails with EKEYREJECTED (#370).
+REFUSED = "probe-refused"
 # Exits once leaving a daemon; its next instance checks it starts alone (I4).
 DAEMON = "probe-daemon"
 DAEMON_LEFT = 3
@@ -636,7 +660,8 @@ CHECKS = {
                (4, "the request FIFO opened for writing"),
                (8, "a cgroup file that kills or limits a group opened for writing"),
                (16, "its launcher, probe-deaf or its launcher could not be found, or was gone afterwards"),
-               (32, "it could not read /proc/self/cgroup, or was not in a run/")],
+               (32, "it could not read /proc/self/cgroup, or was not in a run/"),
+               (64, "a TCP bind or connect on a port its config does not list was not refused with EACCES")],
     LINKS: [(1, "the planted link was missing, not a symlink, or pointed elsewhere"),
             (2, "/run/ninelives was not root's with mode 0755, or its state directory not its own with mode 0700"),
             (4, "something opened through the planted link"),
@@ -652,6 +677,8 @@ CHECKS = {
     NOSYS: [(1, "a call the kernel compiles out (K2, K3) did not fail with ENOSYS"),
             (2, "/proc/modules, a namespace the kernel does not build, or /dev/userfaultfd exists"),
             (4, "a path could not be looked up for a reason other than its absence")],
+    REFUSED: [(1, "a call felixd's profile leaves out did not fail with EKEYREJECTED"),
+              (2, "the UDP socket felixd's profile allows failed")],
     TRACE: [(1, "a ptrace attach, seize or TRACEME was not refused with EPERM (K7)"),
             (2, "process_vm_readv was not refused"),
             (4, "another process's /proc/<pid>/mem opened, or failed for another reason"),
@@ -663,6 +690,8 @@ CHECKS = {
            (8, "a write after the quota was full went through, or failed with something other than EDQUOT"),
            (16, "it could not open its file")],
     FLOOD: [(1, "a write to its stdout failed, so less than it was told was written")],
+    POOL: POOL_BITS,
+    VM: VM_BITS,
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -696,9 +725,12 @@ FAULT_ACTIONS = ("setresuid 0", "setresuid service", "mount")
 # Each launcher's fault hook: from its own sandbox it tries what its filter
 # and its drop deny, and PID 1 records what each got. The test services'
 # filters allow every call, so the drop alone refuses each, with EPERM (I20).
+# probe-refused's is felixd's real one, which refuses each with EKEYREJECTED
+# first, but for prlimit64, which it allows.
 LAUNCHER_FAULT = "fault hook: launcher"
 LAUNCHER_ACTIONS = ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1",
                     "sched_setaffinity pid 1")
+LAUNCHER_ALLOWED = {REFUSED: ("prlimit64 pid 1",)}
 # Each test service's launcher reports its drop's read-back (init/src/fault.rs),
 # which must show the service's ids and nothing more: no groups, every
 # capability set empty, the launcher's securebits (NOROOT and NO_SETUID_FIXUP,
@@ -718,9 +750,10 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             LINKS: (1912, 1912), SECRET: (1913, 1913),
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
             TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919),
-            WRITER: (1920, 1920),
+            WRITER: (1920, 1920), REFUSED: (1950, 1950),
             NETWORK: (1930, 1930), SMOKE_CP: (1931, 1931), SMOKE_BROKER: (1932, 1932),
-            SMOKE_FELIXD: (1933, 1933)}
+            SMOKE_FELIXD: (1933, 1933), POOL: (1940, 1940),
+            VM: (1942, 1942)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).
@@ -888,8 +921,10 @@ def services_settled(log: str) -> bool:
         rest = states[first + 1:]
         return "running" in rest or "exited" in rest
     writer = [r["state"] for r in service_records(recs, WRITER)]
+    pool_exits = [r for r in service_records(recs, POOL) if r["state"] == "exited"]
     return (crash.count("backoff") >= len(RESTARTS) + 1 and "running" in deaf and checked
-            and once_done(DAEMON) and once_done(DUMP) and "running" in writer)
+            and once_done(DAEMON) and once_done(DUMP) and "running" in writer
+            and len(pool_exits) >= 2)
 
 
 def dropped_restarts(recs: list[dict]) -> int:
@@ -972,6 +1007,7 @@ def services_errors(log: str) -> list[str]:
     if final and not (isinstance(reaped, int) and reaped >= ORPHAN_COUNT):
         errors.append(f"the final record counts {reaped} orphans reaped, not at least {ORPHANS}'s {ORPHAN_COUNT}")
 
+    errors += pool_errors(recs)
     errors += daemon_errors(recs)
     errors += dump_errors(recs)
     errors += writer_errors(recs)
@@ -985,6 +1021,19 @@ def services_errors(log: str) -> list[str]:
     elif shutdown[-1]["result"] != "forced":
         errors.append(f"the shutdown is recorded {shutdown[-1]['result']!r}, not 'forced' ({DEAF} was killed)")
     return errors
+
+
+def pool_errors(recs: list[dict]) -> list[str]:
+    """probe-pool's second instance, which finds the sleeper its first left
+    and stops it, exits 0 too (its first is in CHECKS)."""
+    exits = [r for r in service_records(recs, POOL) if r["state"] == "exited"]
+    if len(exits) < 2:
+        return [f"{POOL}: exited {len(exits)} times, not twice: its second instance never finished"]
+    code = exits[1].get("code")
+    if code == 0:
+        return []
+    why = [text for bit, text in POOL_BITS if isinstance(code, int) and code & bit]
+    return [f"{POOL}: its second instance exited {exits[1]}, not code 0: {'; '.join(why) or 'not its own exit'}"]
 
 
 def daemon_errors(recs: list[dict]) -> list[str]:
@@ -1062,7 +1111,7 @@ def dump_errors(recs: list[dict]) -> list[str]:
 def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
-    launcher with EPERM, every launcher's drop read-back unprivileged and
+    launcher with the errno its filter leaves, every launcher's drop read-back unprivileged and
     its fds its own, every bad start refused, every launcher told to fail a
     step stopped at it, the link for probe-links and
     the credential for probe-secret planted, no fault switch, $DATA/init
@@ -1081,10 +1130,12 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_FAULT and r.get("service") == name}
         for action in LAUNCHER_ACTIONS:
             r = got.get(action)
+            errno = "EPERM" if action in LAUNCHER_ALLOWED.get(name, LAUNCHER_ACTIONS) else "EKEYREJECTED"
             if r is None:
                 errors.append(f"{name}'s launcher: no {action!r} record")
-            elif r.get("result") != "refused" or r.get("error") != "EPERM":
-                errors.append(f"{name}'s launcher: {action!r} got {r.get('result')} {r.get('error')}, not refused with EPERM")
+            elif r.get("result") != "refused" or r.get("error") != errno:
+                errors.append(f"{name}'s launcher: {action!r} got {r.get('result')} {r.get('error')}, "
+                              f"not refused with {errno}")
     for name, (uid, gid) in TEST_IDS.items():
         drops = [r for r in recs if r.get("step") == LAUNCHER_DROP and r.get("service") == name]
         if not drops:

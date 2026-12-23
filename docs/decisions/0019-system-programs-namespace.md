@@ -1,6 +1,6 @@
 # 0019: System programs run in a namespace only core machines are nodes of
 
-**Status:** Proposed. Answers the design half of
+**Status:** Accepted, 2026-12-23. Answers the design half of
 [#273](https://github.com/GetFelix/ninelives/issues/273), the entry gate for
 M5. Not built: it needs a role group from the issuer, a second felixd agent
 on core machines, and the read grants below.

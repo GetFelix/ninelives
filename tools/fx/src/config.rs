@@ -47,7 +47,30 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    /// `fx issuer ...`: an Admin command at the issuer.
+    Issuer {
+        ask: crate::issuer::Ask,
+        json: bool,
+        conn: Box<crate::issuer::IssuerConn>,
+    },
+    /// `fx node replace`, which previews only and needs no settings.
+    Replace(Box<crate::replace::Ask>),
+    Run {
+        /// The component file's path, as given.
+        module: String,
+        /// The workload to run it as, `/proc/<id>`.
+        path: String,
+        /// The paths of the streams it reads, in the order given.
+        inputs: Vec<String>,
+        /// How long to wait for admission's decision and its spec record.
+        wait: Duration,
+        json: bool,
+        conn: Box<Conn>,
+    },
 }
+
+/// How long `fx run` waits for admission unless `--wait-secs` says otherwise.
+pub(crate) const WAIT_SECS: u64 = 60;
 
 /// Inputs `fx at` and `fx what-if` run at most unless `--max-inputs` says otherwise (I11).
 pub(crate) const MAX_INPUTS: u64 = 1_000_000;
@@ -71,6 +94,13 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--max-inputs <n>] [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
+       fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
+             [--json] [settings]
+       fx issuer list tokens|nodes|intermediates [--json] [issuer settings]
+       fx issuer alerts [--after <hash>] [--json] [issuer settings]
+       fx issuer keys [--jwks] [--json] [issuer settings]
+       fx node replace <id> --role <core|storage|worker> --reason <text>
+             [--keep-evidence] [--retire] [--json]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -87,8 +117,31 @@ modules cache, over a workload's recorded inputs and lists every decision
 record-only: a recorded response reaches the module only when it asked the
 same request, and nothing is ever performed. It compares from --from (the
 first input by default) to --to or the last input with a recorded decision,
-starting from the nearest snapshot the module can read. It reads only, and
+whichever is first, starting from the nearest snapshot the module can read. It
+exits 1 when no input in that range has a recorded decision. It reads only, and
 runs at most 1000000 inputs unless --max-inputs says more.
+
+run asks the cluster to run <module>, a component file, as workload <id>,
+reading the streams the --in paths name, and waits up to 60 seconds (or
+--wait-secs) for admission to decide and record it. Admission decides under
+the cluster's policy, as you: a workload is changed only by its owner. It
+writes the module to the modules cache and one request to sys.intake, and
+nothing else. Everything but the module and its inputs is felixd's default,
+so it refuses a workload whose spec sets more, or that has output from
+another module or inputs.
+
+issuer asks the cluster's issuer, as an operator: list reads a registry
+table to its end, alerts the alerts after --after (the hash the last run
+printed), and keys the assertion keys, or with --jwks the JWK set for
+Felix's inline jwks. Each is read-only, and the issuer logs it with your
+name.
+node replace lists, in order, every step that replaces a machine believed
+compromised: cutting it off, revoking it at the issuer and the control plane,
+rotating what it could reach, the wipe and the rejoin under a new id, with the
+extra steps its role needs, the request each makes, who carries it out and the
+grant it needs. This build previews only: it sends nothing and needs no
+settings. --keep-evidence adds a disk snapshot before the wipe; --retire leaves
+out the rejoin.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 
@@ -103,9 +156,20 @@ Settings, each a flag or the environment variable beside it:
   --key-file <path>          FX_KEY_FILE      its key, private to you
   --timeout-secs <n>         FX_TIMEOUT_SECS  default 30
 
-Exit status: 0 when the walk reached its end, the state was rebuilt or the
-comparison ran, whatever it found; 1 when any stopped early; 2 for a usage,
-settings or connection error.
+Issuer settings, for fx issuer only, each required:
+  --issuer <host:port,...>   FX_ISSUER        the issuer's addresses
+  --issuer-name <name>       FX_ISSUER_NAME   the name on its certificate
+  --issuer-root <hex>        FX_ISSUER_ROOT   SHA-256 of its root's public key
+  --operator-cert <path>     FX_OPERATOR_CERT your operator certificate, PEM
+  --operator-key <path>      FX_OPERATOR_KEY  its PKCS#8 key, private to you
+
+Exit status: 0 when the walk reached its end, the state was rebuilt, the
+comparison ran, whatever it found, or the workload was accepted and
+recorded; 1 when any stopped early, or the request was rejected, not
+settled in time or may have been published with its answer lost, or
+admission does not run, or the issuer answered refused or not found; 2 for a
+usage, settings or connection error, a module refused before anything was
+written, a write Felix refused, or an issuer answer that breaks the protocol.
 ";
 
 const SETTINGS: [(&str, &str); 9] = [
@@ -132,6 +196,15 @@ pub(crate) fn parse(
         Some("why") => "why",
         Some("at") => "at",
         Some("what-if") => "what-if",
+        Some("run") => "run",
+        Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("node") => {
+            let rest: Vec<String> = args.cloned().collect();
+            if rest.iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::replace::parse(&rest).map(|ask| Command::Replace(Box::new(ask)));
+        }
         Some(other) => {
             return Err(format!(
                 "unknown command {:?}",
@@ -145,6 +218,9 @@ pub(crate) fn parse(
     let mut max_inputs = None;
     let mut from = None;
     let mut to = None;
+    let mut inputs: Vec<String> = Vec::new();
+    let mut run_as = None;
+    let mut wait_secs = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
@@ -158,6 +234,27 @@ pub(crate) fn parse(
                 return Err(format!("{arg} given twice"));
             }
             *slot = Some(value.clone());
+        } else if command == "run" && arg == "--in" {
+            let value = args.next().ok_or("--in needs a path")?;
+            inputs.push(value.clone());
+        } else if command == "run" && arg == "--as" {
+            let value = args.next().ok_or("--as needs a path")?;
+            if run_as.is_some() {
+                return Err("--as given twice".to_owned());
+            }
+            run_as = Some(value.clone());
+        } else if command == "run" && arg == "--wait-secs" {
+            let value = args.next().ok_or("--wait-secs needs a value")?;
+            if wait_secs.is_some() {
+                return Err("--wait-secs given twice".to_owned());
+            }
+            wait_secs = Some(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|t| (1..=3600).contains(t))
+                    .ok_or("--wait-secs is 1 to 3600")?,
+            );
         } else if (command == "at" || command == "what-if") && arg == "--max-inputs" {
             let value = args.next().ok_or("--max-inputs needs a value")?;
             if max_inputs.is_some() {
@@ -195,6 +292,20 @@ pub(crate) fn parse(
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
+        ("run", [module]) => match run_as.take() {
+            Some(path) if !inputs.is_empty() => Shape::Run(module.clone(), path),
+            Some(_) => {
+                return Err("give each stream the workload reads with --in <path>".to_owned());
+            }
+            None => return Err("give the workload with --as /proc/<id>".to_owned()),
+        },
+        ("run", _) => {
+            return Err(
+                "give fx run <module> --in <path>... --as /proc/<id>, such as \
+                 fx run stats.wasm --in /stream/orders --as /proc/stats"
+                    .to_owned(),
+            );
+        }
         ("what-if", _) => {
             return Err(
                 "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm /proc/scheduler"
@@ -280,7 +391,132 @@ pub(crate) fn parse(
             json,
             conn,
         },
+        Shape::Run(module, path) => Command::Run {
+            module,
+            path,
+            inputs,
+            wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
+            json,
+            conn,
+        },
     })
+}
+
+const ISSUER_SETTINGS: [(&str, &str); 5] = [
+    ("--issuer", "FX_ISSUER"),
+    ("--issuer-name", "FX_ISSUER_NAME"),
+    ("--issuer-root", "FX_ISSUER_ROOT"),
+    ("--operator-cert", "FX_OPERATOR_CERT"),
+    ("--operator-key", "FX_OPERATOR_KEY"),
+];
+
+/// `fx issuer`'s words and settings, after the word `issuer`.
+fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Command, String> {
+    use crate::issuer::{Ask, IssuerConn};
+    use ninelives_join::wire::admin::Table;
+    let mut args = args.iter();
+    let mut words: Vec<String> = Vec::new();
+    let mut json = false;
+    let mut jwks = false;
+    let mut after = None;
+    let mut given: Vec<(&str, String)> = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--json" {
+            json = true;
+        } else if arg == "--jwks" {
+            jwks = true;
+        } else if arg == "--after" {
+            let value = args.next().ok_or("--after needs a hash")?;
+            if after.is_some() {
+                return Err("--after given twice".to_owned());
+            }
+            after = Some(hex32(value).ok_or("--after is the 64 hex digits fx printed")?);
+        } else if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        } else if let Some((flag, _)) = ISSUER_SETTINGS.iter().find(|(f, _)| f == arg) {
+            let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
+            if given.iter().any(|(f, _)| f == flag) {
+                return Err(format!("{flag} given twice"));
+            }
+            given.push((flag, value.clone()));
+        } else if arg.starts_with('-') {
+            return Err(format!(
+                "unknown flag {:?}",
+                crate::render::escape(arg.as_bytes())
+            ));
+        } else {
+            words.push(arg.clone());
+        }
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let ask = match words.as_slice() {
+        ["list", "tokens"] => Ask::List(Table::Tokens),
+        ["list", "nodes"] => Ask::List(Table::Nodes),
+        ["list", "intermediates"] => Ask::List(Table::Intermediates),
+        ["alerts"] => Ask::Alerts { after },
+        ["keys"] => Ask::Keys { jwks },
+        _ => {
+            return Err(
+                "give fx issuer list tokens|nodes|intermediates, fx issuer alerts or fx issuer keys"
+                    .to_owned(),
+            );
+        }
+    };
+    if after.is_some() && !matches!(ask, Ask::Alerts { .. }) {
+        return Err("--after is for fx issuer alerts".to_owned());
+    }
+    if jwks && !matches!(ask, Ask::Keys { .. }) {
+        return Err("--jwks is for fx issuer keys".to_owned());
+    }
+    let need = |flag: &str| -> Result<String, String> {
+        let var = ISSUER_SETTINGS
+            .iter()
+            .find(|(f, _)| *f == flag)
+            .map_or("", |(_, v)| *v);
+        given
+            .iter()
+            .find(|(f, _)| *f == flag)
+            .map(|(_, v)| v.clone())
+            .or_else(|| env(var))
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("{flag} or {var} is required"))
+    };
+    let addresses: Vec<String> = need("--issuer")?
+        .split(',')
+        .map(|a| a.trim().to_owned())
+        .collect();
+    for a in &addresses {
+        broker(a).map_err(|_| {
+            format!(
+                "issuer address {:?} is not host:port",
+                crate::render::escape(a.as_bytes())
+            )
+        })?;
+    }
+    let name = need("--issuer-name")?;
+    let root = hex32(&need("--issuer-root")?)
+        .ok_or("--issuer-root is the 64 hex digits of the root's SHA-256")?;
+    let conn = Box::new(IssuerConn {
+        addresses,
+        name,
+        root,
+        cert_file: need("--operator-cert")?.into(),
+        key_file: need("--operator-key")?.into(),
+    });
+    Ok(Command::Issuer { ask, json, conn })
+}
+
+/// 64 hex digits, either case, as 32 bytes.
+fn hex32(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(text.as_bytes().chunks(2)) {
+        let pair = std::str::from_utf8(pair).ok()?;
+        *byte = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
 }
 
 /// The words a command was given.
@@ -288,6 +524,7 @@ enum Shape {
     Why(String),
     At(String, String),
     WhatIf(String, String),
+    Run(String, String),
 }
 
 fn broker(text: &str) -> Result<Broker, String> {
@@ -378,6 +615,97 @@ mod tests {
 
     fn none(_: &str) -> Option<String> {
         None
+    }
+
+    fn issuer_args(words: &[&str]) -> Vec<String> {
+        let mut a = args(&["issuer"]);
+        a.extend(args(words));
+        a.extend(args(&[
+            "--issuer",
+            "10.0.0.9:7443,issuer.example:7443",
+            "--issuer-name",
+            "issuer.example",
+            "--issuer-root",
+            &"ab".repeat(32),
+            "--operator-cert",
+            "/tmp/op.pem",
+            "--operator-key",
+            "/tmp/op.key",
+        ]));
+        a
+    }
+
+    #[test]
+    fn fx_issuer_reads_its_own_settings() {
+        use crate::issuer::Ask;
+        use ninelives_join::wire::admin::Table;
+        let Command::Issuer { ask, json, conn } =
+            parse(&issuer_args(&["list", "nodes", "--json"]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::List(Table::Nodes));
+        assert!(json);
+        assert_eq!(conn.addresses, ["10.0.0.9:7443", "issuer.example:7443"]);
+        assert_eq!(conn.root, [0xab; 32]);
+        let hash = "0f".repeat(32);
+        let Command::Issuer { ask, .. } =
+            parse(&issuer_args(&["alerts", "--after", &hash]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            ask,
+            Ask::Alerts {
+                after: Some([0x0f; 32])
+            }
+        );
+        let Command::Issuer { ask, .. } = parse(&issuer_args(&["keys", "--jwks"]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::Keys { jwks: true });
+        // The environment fills a setting, and the Felix settings are not needed.
+        let mut a = issuer_args(&["keys"]);
+        let i = a.iter().position(|x| x == "--issuer-name").unwrap();
+        a.drain(i..i + 2);
+        let env = |var: &str| (var == "FX_ISSUER_NAME").then(|| "from.env".to_owned());
+        let Command::Issuer { conn, .. } = parse(&a, &env).unwrap() else {
+            panic!()
+        };
+        assert_eq!(conn.name, "from.env");
+    }
+
+    #[test]
+    fn fx_issuer_refuses_what_it_does_not_take() {
+        for (words, needle) in [
+            (&["list"][..], "give fx issuer"),
+            (&["list", "operators"], "give fx issuer"),
+            (&["alerts", "--after", "abc"], "64 hex digits"),
+            (&["keys", "--after", &"00".repeat(32)], "--after is for"),
+            (&["alerts", "--jwks"], "--jwks is for"),
+            (&["keys", "--brokers", "x:1"], "unknown flag"),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
+        for drop in [
+            "--issuer",
+            "--issuer-name",
+            "--issuer-root",
+            "--operator-cert",
+            "--operator-key",
+        ] {
+            let mut a = issuer_args(&["keys"]);
+            let i = a.iter().position(|x| x == drop).unwrap();
+            a.drain(i..i + 2);
+            let error = parse(&a, &none).unwrap_err();
+            assert!(error.contains(drop), "{drop}: {error}");
+        }
+        let mut a = issuer_args(&["keys"]);
+        let i = a.iter().position(|x| x == "--issuer-root").unwrap();
+        a[i + 1] = "zz".repeat(32);
+        assert!(parse(&a, &none).unwrap_err().contains("--issuer-root"));
     }
 
     #[test]
@@ -639,6 +967,102 @@ mod tests {
         // --from and --to are what-if's alone.
         let mut a = full();
         a.extend(args(&["--from", "1"]));
+        assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
+    fn reads_fx_run() {
+        let run = |extra: &[&str]| {
+            let mut a = args(&["run"]);
+            a.extend(args(extra));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        let Command::Run {
+            module,
+            path,
+            inputs,
+            wait,
+            json,
+            ..
+        } = run(&[
+            "stats.wasm",
+            "--in",
+            "/stream/orders",
+            "--as",
+            "/proc/stats",
+        ])
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (module.as_str(), path.as_str()),
+            ("stats.wasm", "/proc/stats")
+        );
+        assert_eq!(inputs, ["/stream/orders"]);
+        assert_eq!(wait, Duration::from_secs(WAIT_SECS));
+        assert!(!json);
+        let Command::Run {
+            inputs, wait, json, ..
+        } = run(&[
+            "--in",
+            "/stream/orders",
+            "--as",
+            "/proc/stats",
+            "stats.wasm",
+            "--in",
+            "/proc/prices",
+            "--wait-secs",
+            "5",
+            "--json",
+        ])
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(inputs, ["/stream/orders", "/proc/prices"]);
+        assert_eq!(wait, Duration::from_secs(5));
+        assert!(json);
+        for bad in [
+            &["stats.wasm", "--as", "/proc/stats"][..],
+            &["stats.wasm", "--in", "/stream/orders"],
+            &["--in", "/stream/orders", "--as", "/proc/stats"],
+            &["a.wasm", "b.wasm", "--in", "/stream/o", "--as", "/proc/s"],
+            &[
+                "a.wasm",
+                "--in",
+                "/stream/o",
+                "--as",
+                "/proc/s",
+                "--as",
+                "/proc/t",
+            ],
+            &[
+                "a.wasm",
+                "--in",
+                "/stream/o",
+                "--as",
+                "/proc/s",
+                "--wait-secs",
+                "0",
+            ],
+            &[
+                "a.wasm",
+                "--in",
+                "/stream/o",
+                "--as",
+                "/proc/s",
+                "--max-inputs",
+                "5",
+            ],
+            &["a.wasm", "--in"],
+        ] {
+            assert!(run(bad).is_err(), "{bad:?}");
+        }
+        // --in and --as are run's alone.
+        let mut a = full();
+        a.extend(args(&["--in", "/stream/orders"]));
         assert!(parse(&a, &none).is_err());
     }
 }

@@ -5,7 +5,7 @@
 
 use std::io::{IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
 use rustix::io::{Errno, read, write};
 use rustix::net::{
@@ -26,6 +26,10 @@ use crate::launch::{self, MAX_DATAGRAM, Reply, Step, Value};
 use crate::sandbox::linux::Built;
 use crate::sys::{self, Argv, Cloned};
 
+/// A pool service's end of its pool socket (0017; init.md, "Child pools"):
+/// its stdin, which a service can take without `unsafe`.
+pub(crate) const POOL_FD: i32 = 0;
+
 /// What a launcher holds for its starts.
 pub(crate) struct Launcher<'a> {
     pub(crate) socket: &'a OwnedFd,
@@ -44,7 +48,7 @@ pub(crate) struct Launcher<'a> {
 }
 
 /// A child that reported `ready` and waits for `go`.
-struct Waiting {
+pub(crate) struct Waiting {
     generation: u64,
     /// The launcher's end of the child's `go` pipe.
     go: OwnedFd,
@@ -58,8 +62,7 @@ struct Waiting {
 /// sees its `go` pipe close and exits too. A newer `start` drops the
 /// waiting child's pipes the same way before it clones the next one.
 pub(crate) fn serve(launcher: &Launcher<'_>) -> ! {
-    let mut starts = Starts::default();
-    let mut waiting: Option<Waiting> = None;
+    let mut pid1 = Pid1::default();
     let mut buffer = vec![0u8; MAX_DATAGRAM];
     loop {
         let len = match receive(launcher.socket, &mut buffer) {
@@ -71,55 +74,84 @@ pub(crate) fn serve(launcher: &Launcher<'_>) -> ! {
         let Some(bytes) = buffer.get(..len) else {
             sys::exit_now(1)
         };
-        let Ok(command) = launch::decode_command(bytes) else {
-            sys::exit_now(1)
-        };
-        let accepted = match starts.accept(
-            &command,
-            &launcher.service.join_env,
-            launcher.service.phase == 0,
-        ) {
-            Ok(accepted) => accepted,
-            Err(_) => sys::exit_now(1),
-        };
-        let sent = match accepted {
+        if pid1.command(launcher, bytes, None).is_err() {
+            sys::exit_now(1);
+        }
+    }
+}
+
+/// Where a launcher stands with PID 1: the starts it accepted and the
+/// child that waits for `go`.
+#[derive(Default)]
+pub(crate) struct Pid1 {
+    starts: Starts,
+    waiting: Option<Waiting>,
+}
+
+/// PID 1 sent what the order does not allow, or the reply did not go: the
+/// launcher must exit.
+#[derive(Debug)]
+pub(crate) struct Broken;
+
+impl Pid1 {
+    /// One message from PID 1, answered. `pool` is the service's end of a
+    /// new pool socket, for a `start` of a pool's service (0017), which the
+    /// child gets as fd 0.
+    pub(crate) fn command(
+        &mut self,
+        launcher: &Launcher<'_>,
+        bytes: &[u8],
+        pool: Option<&OwnedFd>,
+    ) -> Result<Option<u64>, Broken> {
+        let command = launch::decode_command(bytes).map_err(|_| Broken)?;
+        let accepted = self
+            .starts
+            .accept(
+                &command,
+                &launcher.service.join_env,
+                launcher.service.phase == 0,
+            )
+            .map_err(|_| Broken)?;
+        let (sent, started) = match accepted {
             Accepted::Start {
                 generation,
                 values,
                 scope,
             } => {
                 // Closing its go pipe makes a still-waiting child exit.
-                waiting = None;
-                match start(launcher, generation, values, scope) {
+                self.waiting = None;
+                match start(launcher, generation, values, scope, pool) {
                     Started::Ready(child, pidfd) => {
-                        starts.ready(generation);
-                        waiting = Some(child);
-                        send(launcher.socket, Reply::Ready { generation }, Some(&pidfd))
+                        self.starts.ready(generation);
+                        self.waiting = Some(child);
+                        (
+                            send(launcher.socket, Reply::Ready { generation }, Some(&pidfd)),
+                            Some(generation),
+                        )
                     }
                     Started::Failed { step, errno } => {
-                        failed(launcher.socket, generation, step, errno)
+                        (failed(launcher.socket, generation, step, errno), None)
                     }
                 }
             }
-            Accepted::Go { generation } => match waiting.take() {
-                Some(child) if child.generation == generation => go(launcher.socket, child),
-                _ => sys::exit_now(1),
+            Accepted::Go { generation } => match self.waiting.take() {
+                Some(child) if child.generation == generation => (go(launcher.socket, child), None),
+                _ => return Err(Broken),
             },
         };
-        if sent.is_err() {
-            sys::exit_now(1);
-        }
+        sent.map_err(|_| Broken)?;
+        Ok(started)
     }
 }
 
-enum Started {
+pub(crate) enum Started {
     Ready(Waiting, OwnedFd),
     Failed { step: Step, errno: i32 },
 }
 
 /// One `recvmsg`. A message cut short, or one carrying fds or other
 /// ancillary data, is refused: PID 1 sends neither.
-fn receive(socket: &OwnedFd, buffer: &mut [u8]) -> Result<usize, Errno> {
+pub(crate) fn receive(socket: &OwnedFd, buffer: &mut [u8]) -> Result<usize, Errno> {
     let msg = recvmsg(
         socket,
         &mut [IoSliceMut::new(buffer)],
@@ -208,11 +240,12 @@ fn read_record(errors: &OwnedFd) -> Vec<u8> {
 /// Everything before `ready`: build the child's arguments, clone it into
 /// the service's `run/` group at the service's OOM score, and wait for its
 /// setup.
-fn start(
+pub(crate) fn start(
     launcher: &Launcher<'_>,
     generation: u64,
     values: &[Value<'_>],
     scope: Option<Scope>,
+    pool: Option<&OwnedFd>,
 ) -> Started {
     let fail = |step: Step, e: Errno| Started::Failed {
         step,
@@ -258,6 +291,7 @@ fn start(
                 capabilities: launcher.capabilities,
                 console: launcher.service.console,
                 config: launcher.config,
+                pool,
             })
         }
         Ok(Cloned::Parent(pidfd)) => pidfd,
@@ -307,6 +341,9 @@ struct Child<'a> {
     console: bool,
     /// Its fd 3 is the config partition, kept across `execve`.
     config: bool,
+    /// Its service's end of the pool socket (0017), which goes on fd 0 in
+    /// place of `/dev/null`.
+    pool: Option<&'a OwnedFd>,
 }
 
 /// The child's whole life. Never returns: it must not run the launcher's
@@ -369,7 +406,12 @@ impl Child<'_> {
             // Close-on-exec, not closed: the ruleset, the program and the
             // error pipe are still needed until `execve`. Above fd 3 for
             // the join, whose fd 3 is the config partition.
-            Step::CloseRange => sys::cloexec_from(if self.config { 4 } else { 3 }).map_err(io),
+            Step::CloseRange => {
+                if let Some(pool) = self.pool {
+                    sys::dup3(pool.as_raw_fd(), POOL_FD).map_err(io)?;
+                }
+                sys::cloexec_from(if self.config { 4 } else { 3 }).map_err(io)
+            }
             Step::Chdir => chdir(self.exec.dir.as_c_str()),
             Step::Rlimits => {
                 for &(limit, soft) in &self.exec.rlimits {
@@ -404,7 +446,7 @@ impl Child<'_> {
     }
 }
 
-fn resource(limit: Limit) -> Resource {
+pub(crate) fn resource(limit: Limit) -> Resource {
     match limit {
         Limit::Nofile => Resource::Nofile,
         Limit::Nproc => Resource::Nproc,

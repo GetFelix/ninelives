@@ -205,6 +205,8 @@ const SERVICE_CREDENTIALS_QUOTA: u64 = 4 << 20;
 /// The smallest `quota` a service may have. A project quota of 0 is no
 /// limit at all, so 0 must never reach the kernel.
 pub(crate) const MIN_QUOTA: u64 = 1 << 20;
+/// Where every pool's slot directories are, beneath `$DATA` (0017).
+pub(crate) const CHILDREN: &str = "children";
 
 /// The data partition has one inode per 16 KiB (data.md), so a project may
 /// use that share of the inodes and no more: a service making empty files
@@ -281,6 +283,25 @@ pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
             } else {
                 dirs.push(dir(state, (s.uid, s.gid), 0o700, quota));
             }
+        }
+    }
+    // A pool's slot directories (0017): each its slot's own, as its own
+    // project, under root-owned `children/<service>/`. The service empties
+    // one through its launcher before the slot changes hands.
+    let pools: Vec<_> = config
+        .services
+        .iter()
+        .filter_map(|s| Some((s, s.children.as_ref()?, s.children.as_ref()?.state_quota?)))
+        .collect();
+    if !pools.is_empty() {
+        dirs.push(dir(CHILDREN, (0, 0), 0o755, MIN_QUOTA));
+    }
+    for (s, pool, quota) in pools {
+        let base = format!("{CHILDREN}/{}", s.name);
+        dirs.push(dir(&base, (0, 0), 0o755, MIN_QUOTA));
+        for (i, uid) in (0..pool.count).zip(pool.uids()) {
+            let uid = u32::try_from(uid).unwrap_or(u32::MAX);
+            dirs.push(dir(&format!("{base}/{i}"), (uid, pool.gid), 0o700, quota));
         }
     }
     // setgid again, so each service can read the credentials the join and

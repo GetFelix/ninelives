@@ -11,6 +11,11 @@ the result here; every subcommand only reads files.
   cmdline     a kernel command line against policy.toml
   hardening   kernel-hardening-checker's JSON report against the exceptions
   emit        the policy's command line words or sysctls, for the checker
+
+fragments, config, cmdline and emit take --profile NAME for a deployment
+profile (decision 0015): its fragments go after the target's and
+kernel/profiles/NAME.toml changes the policy. Without it, a subcommand
+checks the base image, as before.
 """
 import argparse
 import json
@@ -24,6 +29,8 @@ KERNEL = ROOT / "kernel"
 # Our architecture names and the kernel's.
 SRCARCH = {"x86_64": "x86", "aarch64": "arm64"}
 TARGETS = ("qemu",)
+# Deployment profiles with a kernel of their own (0015): kernel/profiles/<name>.toml.
+PROFILES = ("compute",)
 
 SET_LINE = re.compile(r"(CONFIG_\w+)=(.*)")
 UNSET_LINE = re.compile(r"# (CONFIG_\w+) is not set")
@@ -50,10 +57,16 @@ def show(value: str | None) -> str:
     return "not set" if value is UNSET else value
 
 
-def fragment_paths(directory: pathlib.Path, arch: str, target: str) -> list[pathlib.Path]:
+def fragment_paths(directory: pathlib.Path, arch: str, target: str, profile: str | None = None) -> list[pathlib.Path]:
     names = ["common", arch, target, f"{target}-{arch}"]
+    if profile is not None:
+        names += [f"profile-{profile}", f"profile-{profile}-{arch}"]
     paths = [directory / f"{n}.config" for n in names]
     return [p for p in paths if p.is_file()]
+
+
+def is_profile_fragment(name: str) -> bool:
+    return name.startswith("profile-")
 
 
 def lint_fragment(path: pathlib.Path) -> list[str]:
@@ -108,6 +121,9 @@ class Policy:
         self.image_prefixes = [param_key(p) for p in cc.get("image_prefixes", []) + oc.get("image_prefixes", [])]
         for sym in sorted(self.set.keys() & self.not_applicable.keys()):
             self.errors.append(f"policy: {sym} is both set and not applicable")
+        # A profile's lifts: options it may turn on that the base policy or a
+        # base fragment turns off (apply_profile).
+        self.lift: dict[str, str] = {}
         for sym in [*self.set, *self.unset, *self.not_applied, *self.not_applicable]:
             if not re.fullmatch(r"CONFIG_[A-Z0-9_]+", sym):
                 self.errors.append(f"policy: {sym!r} is not a CONFIG_ option name")
@@ -117,6 +133,44 @@ class Policy:
         for word in self.required:
             if self.image_owned(param_key(word)):
                 self.errors.append(f"policy: required word {word!r} is also an image parameter")
+
+    def apply_profile(self, data: dict, name: str, base_fragment_unsets: set[str]) -> None:
+        """Change this policy by a profile's file (kernel/profiles/<name>.toml)."""
+        common, own = data.get("common", {}), data.get(self.arch, {})
+        for part in (common, own):
+            for sym, why in part.get("lift", {}).items():
+                if not str(why).strip():
+                    self.errors.append(f"profile {name}: lift {sym} has no reason")
+                if sym not in self.unset and sym not in base_fragment_unsets:
+                    self.errors.append(f"profile {name}: lift {sym}, which neither policy.toml's unset list "
+                                       "nor a base fragment turns off")
+                self.lift[sym] = why
+        self.unset -= self.lift.keys()
+        for part in (common, own):
+            for sym in part.get("applicable", []):
+                if sym not in self.not_applicable:
+                    self.errors.append(f"profile {name}: {sym} is applicable but not in policy.toml's not_applicable")
+                self.not_applicable.pop(sym, None)
+            for sym, value in part.get("set", {}).items():
+                if sym in self.set and self.set[sym] != value:
+                    self.errors.append(f"profile {name}: {sym} set to {value!r}, policy.toml has {self.set[sym]!r}")
+                if sym in self.unset:
+                    self.errors.append(f"profile {name}: {sym} is set but policy.toml unsets it and no lift says why")
+                self.set[sym] = value
+            for sym in part.get("unset", []):
+                if sym in self.set:
+                    self.errors.append(f"policy: {sym} is both set and unset")
+                self.unset.add(sym)
+            words = part.get("cmdline", {}).get("required", [])
+            for word in words:
+                if self.image_owned(param_key(word)):
+                    self.errors.append(f"profile {name}: required word {word!r} is also an image parameter")
+            self.required += words
+            if part.get("sysctl") or part.get("upstream_not_applied") or part.get("all_listed"):
+                self.errors.append(f"profile {name}: sysctls, upstream_not_applied and all_listed are the base policy's")
+        for sym in [*self.set, *self.unset, *self.lift]:
+            if not re.fullmatch(r"CONFIG_[A-Z0-9_]+", sym):
+                self.errors.append(f"profile {name}: {sym!r} is not a CONFIG_ option name")
 
     def image_owned(self, key: str) -> bool:
         return key in self.image_keys or any(key.startswith(p) for p in self.image_prefixes)
@@ -139,8 +193,19 @@ def normalize_word(word: str) -> str:
     return _fold(key) + sep + value
 
 
-def load_policy(path: pathlib.Path, arch: str) -> Policy:
-    return Policy(tomllib.loads(path.read_text(encoding="utf-8")), arch)
+def load_policy(path: pathlib.Path, arch: str, profile: str | None = None, target: str = "qemu",
+                fragments_dir: pathlib.Path = KERNEL / "fragments",
+                profiles_dir: pathlib.Path = KERNEL / "profiles") -> Policy:
+    """policy.toml for arch, changed by a profile's file if one is named. A
+    profile may lift what the target's base fragments turn off."""
+    policy = Policy(tomllib.loads(path.read_text(encoding="utf-8")), arch)
+    if profile is not None:
+        unsets = set()
+        for p in fragment_paths(fragments_dir, arch, target):
+            unsets |= {s for s, v in parse_config(p.read_text(encoding="utf-8"), p.name).items() if v is UNSET}
+        data = tomllib.loads((profiles_dir / f"{profile}.toml").read_text(encoding="utf-8"))
+        policy.apply_profile(data, profile, unsets)
+    return policy
 
 
 def kconfig_symbols(source: pathlib.Path, arch: str) -> set[str]:
@@ -182,10 +247,17 @@ def check_config(
     for name, values in fragments.items():
         for sym, want in values.items():
             if sym in ours:
-                errors.append(f"{name}: {sym} is also in {ours[sym][0]}")
+                lifted = (is_profile_fragment(name) and not is_profile_fragment(ours[sym][0])
+                          and sym in policy.lift and ours[sym][1] is UNSET and want is not UNSET)
+                if not lifted:
+                    errors.append(f"{name}: {sym} is also in {ours[sym][0]}")
             ours[sym] = (name, want)
-            if not landed(sym, want):
-                errors.append(f"{name}: {sym}={show(want)} did not land, resolved is {show(resolved.get(sym, UNSET))}")
+    for sym, (name, want) in ours.items():
+        if not landed(sym, want):
+            errors.append(f"{name}: {sym}={show(want)} did not land, resolved is {show(resolved.get(sym, UNSET))}")
+    for sym in sorted(policy.lift):
+        if not any(is_profile_fragment(n) and sym in v for n, v in fragments.items()):
+            errors.append(f"profile: {sym} is lifted but no profile fragment sets it")
 
     upstream_lines: dict[str, str | None] = {}
     for name, values in upstream.items():
@@ -256,8 +328,9 @@ def check_cmdline(text: str, policy: Policy) -> list[str]:
     return errors
 
 
-def check_hardening(report: list[dict], exceptions: list[dict], arch: str) -> list[str]:
+def check_hardening(report: list[dict], exceptions: list[dict], arch: str, profile: str | None = None) -> list[str]:
     errors = []
+    here = profile or "base"
     results: dict[tuple[str, str], bool] = {}
     for item in report:
         key = (item["type"], item["option_name"])
@@ -265,6 +338,10 @@ def check_hardening(report: list[dict], exceptions: list[dict], arch: str) -> li
     excused = {}
     for e in exceptions:
         if arch not in e.get("arch", []):
+            continue
+        # profiles: where the exception holds, "base" for the image without
+        # one; every profile when left out.
+        if here not in e.get("profiles", ["base", *PROFILES]):
             continue
         if not e.get("reason", "").strip():
             errors.append(f"hardening-exceptions: {e.get('option')} has no reason")
@@ -285,25 +362,31 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--policy", type=pathlib.Path, default=KERNEL / "policy.toml")
     parser.add_argument("--fragments-dir", type=pathlib.Path, default=KERNEL / "fragments")
+    parser.add_argument("--profiles-dir", type=pathlib.Path, default=KERNEL / "profiles")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("lint")
     p = sub.add_parser("fragments")
     p.add_argument("--arch", choices=SRCARCH, required=True)
+    p.add_argument("--profile", choices=PROFILES)
     p.add_argument("--target", choices=TARGETS, required=True)
     p = sub.add_parser("config")
     p.add_argument("--arch", choices=SRCARCH, required=True)
+    p.add_argument("--profile", choices=PROFILES)
     p.add_argument("--target", choices=TARGETS, required=True)
     p.add_argument("--config", type=pathlib.Path, required=True, help="the resolved .config")
     p.add_argument("--source", type=pathlib.Path, required=True, help="the kernel tree it was resolved in")
     p = sub.add_parser("cmdline")
     p.add_argument("--arch", choices=SRCARCH, required=True)
+    p.add_argument("--profile", choices=PROFILES)
     p.add_argument("--cmdline", type=pathlib.Path, required=True)
     p = sub.add_parser("hardening")
     p.add_argument("--arch", choices=SRCARCH, required=True)
+    p.add_argument("--profile", choices=PROFILES)
     p.add_argument("--report", type=pathlib.Path, required=True, help="kernel-hardening-checker -m json output")
     p.add_argument("--exceptions", type=pathlib.Path, default=KERNEL / "hardening-exceptions.toml")
     p = sub.add_parser("emit")
     p.add_argument("--arch", choices=SRCARCH, required=True)
+    p.add_argument("--profile", choices=PROFILES)
     p.add_argument("what", choices=["cmdline", "sysctl"])
     args = parser.parse_args()
 
@@ -314,13 +397,16 @@ def main() -> int:
             parse_config(path.read_text(encoding="utf-8"), path.name, errors)
         for arch in SRCARCH:
             errors += load_policy(args.policy, arch).errors
+            for profile in PROFILES:
+                errors += load_policy(args.policy, arch, profile, fragments_dir=args.fragments_dir,
+                                      profiles_dir=args.profiles_dir).errors
     elif args.command == "fragments":
-        print("\n".join(str(p) for p in fragment_paths(args.fragments_dir, args.arch, args.target)))
+        print("\n".join(str(p) for p in fragment_paths(args.fragments_dir, args.arch, args.target, args.profile)))
     elif args.command == "config":
-        policy = load_policy(args.policy, args.arch)
+        policy = load_policy(args.policy, args.arch, args.profile, args.target, args.fragments_dir, args.profiles_dir)
         resolved = parse_config(args.config.read_text(encoding="utf-8"), str(args.config))
         fragments = {}
-        for path in fragment_paths(args.fragments_dir, args.arch, args.target):
+        for path in fragment_paths(args.fragments_dir, args.arch, args.target, args.profile):
             errors += lint_fragment(path)
             fragments[path.name] = parse_config(path.read_text(encoding="utf-8"), path.name, errors)
         upstream = {}
@@ -330,13 +416,16 @@ def main() -> int:
                 upstream[rel] = parse_config(path.read_text(encoding="utf-8"), rel)
         errors += check_config(resolved, fragments, upstream, policy, kconfig_symbols(args.source, args.arch))
     elif args.command == "cmdline":
-        errors = check_cmdline(args.cmdline.read_text(encoding="utf-8"), load_policy(args.policy, args.arch))
+        policy = load_policy(args.policy, args.arch, args.profile, fragments_dir=args.fragments_dir,
+                             profiles_dir=args.profiles_dir)
+        errors = check_cmdline(args.cmdline.read_text(encoding="utf-8"), policy)
     elif args.command == "hardening":
         report = json.loads(args.report.read_text(encoding="utf-8"))
         exceptions = tomllib.loads(args.exceptions.read_text(encoding="utf-8")).get("exception", [])
-        errors = check_hardening(report, exceptions, args.arch)
+        errors = check_hardening(report, exceptions, args.arch, args.profile)
     elif args.command == "emit":
-        policy = load_policy(args.policy, args.arch)
+        policy = load_policy(args.policy, args.arch, args.profile, fragments_dir=args.fragments_dir,
+                             profiles_dir=args.profiles_dir)
         if args.what == "cmdline":
             print(" ".join(policy.required))
         else:

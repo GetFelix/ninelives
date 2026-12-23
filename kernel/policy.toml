@@ -148,6 +148,12 @@ unset = [
   "CONFIG_OPENVSWITCH",
   # T16: protocol families no service uses.
   "CONFIG_IP_SCTP",
+  # S18, #272: protocols whose sockets go round Landlock's TCP bind and
+  # connect rights: MPTCP sockets bind and connect with both handled and no
+  # rule (tried on 6.18), and SMC carries TCP connections in a family of its
+  # own. Both are off by default; listed so a config change cannot bring them.
+  "CONFIG_MPTCP",
+  "CONFIG_SMC",
   "CONFIG_TIPC",
   "CONFIG_RDS",
   "CONFIG_L2TP",
@@ -265,7 +271,12 @@ CONFIG_CGROUPS = "y"
 CONFIG_MEMCG = "y"
 CONFIG_CGROUP_PIDS = "y"
 CONFIG_CGROUP_SCHED = "y"
+CONFIG_FAIR_GROUP_SCHED = "y"
+CONFIG_BLK_CGROUP = "y"
 CONFIG_BLK_CGROUP_IOCOST = "y"
+# init: a child pool's slot limits, cpu.max and io.max (0017).
+CONFIG_CFS_BANDWIDTH = "y"
+CONFIG_BLK_DEV_THROTTLING = "y"
 CONFIG_SIGNALFD = "y"
 CONFIG_EPOLL = "y"
 CONFIG_TIMERFD = "y"

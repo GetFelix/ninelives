@@ -39,6 +39,10 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 # Wipes a made token's secret once its config is encoded (issuer.md I12), and the type the join's
 # config and Data trait return. The join's version, so nothing new enters the lockfile.
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+# AES-128 in CFB mode for MakeCredential (attested-join.md, step 4), which ring does not offer.
+# RustCrypto's, on the same generation as sha2 above, so it adds four small crates: aes, cipher,
+# cpubits and inout.
+aes = { version = "0.9.4", default-features = false }
 
 # Not used directly: ring's randomness, for serials and signatures, with no /dev/urandom fallback,
 # as the join's.

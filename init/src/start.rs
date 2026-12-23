@@ -103,7 +103,7 @@ pub(crate) enum Limit {
 }
 
 impl Limit {
-    fn from_name(name: &str) -> Option<Limit> {
+    pub(crate) fn from_name(name: &str) -> Option<Limit> {
         match name {
             "nofile" => Some(Limit::Nofile),
             "nproc" => Some(Limit::Nproc),

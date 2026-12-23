@@ -61,6 +61,7 @@ impl Link for FakeIssuer {
                     rows: self.nodes.clone(),
                     next: None,
                 }),
+                log: None,
             }),
             Command::RevokeNode { node } => {
                 if self.refuse {

@@ -146,6 +146,7 @@ registry: without --yes each prints what it would send and sends nothing.
 make-token writes the new token's config, padded to a config partition, to
 --out, a new file only you can read; it holds the token's secret. The issuer
 logs every command with your name.
+
 node replace lists, in order, every step that replaces a machine believed
 compromised: cutting it off, revoking it at the issuer and the control plane,
 rotating what it could reach, the wipe and the rejoin under a new id, with the

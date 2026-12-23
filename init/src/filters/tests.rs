@@ -150,3 +150,36 @@ fn stacking_the_files_makes_the_launchers_filters() {
         service_filter::service_program(&service)
     );
 }
+
+/// What the compilers write passes as itself, and nothing the review of
+/// #365 and #366 named passes in its place (#370).
+#[test]
+fn each_file_must_be_the_program_its_loader_expects() {
+    let own = own_filter::program().unwrap();
+    let launcher = sandbox::launcher_prefix().unwrap();
+    let service = service_filter::prefix().unwrap();
+    assert!(check_as(&own, Program::Own));
+    assert!(check_as(&launcher, Program::Launcher));
+    assert!(check_as(&service, Program::Service));
+    // One in another's place.
+    assert!(!check_as(&launcher, Program::Service));
+    assert!(!check_as(&service, Program::Launcher));
+    assert!(!check_as(&service, Program::Own));
+    // Cut short: the first 8 bytes, one instruction, and all but the last.
+    assert!(!check_as(&service[..1], Program::Service));
+    assert!(!check_as(&service[..service.len() - 1], Program::Service));
+    assert!(!check_as(&own[..own.len() - 1], Program::Own));
+    // A lone allow as PID 1's filter, and as either prefix.
+    let allow = [insn(0x06, 0, 0, RET_ALLOW)];
+    for which in [Program::Own, Program::Launcher, Program::Service] {
+        assert!(!check_as(&allow, which), "{which:?}");
+    }
+    // The architecture check in place but leading to an allow, and an
+    // architecture test that is not first.
+    let mut lax = own.clone();
+    lax[2] = insn(0x06, 0, 0, RET_ALLOW);
+    assert!(!check_as(&lax, Program::Own));
+    let mut late = vec![insn(0x20, 0, 0, 0)];
+    late.extend_from_slice(&own);
+    assert!(!check_as(&late, Program::Own));
+}

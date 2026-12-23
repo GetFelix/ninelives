@@ -296,8 +296,10 @@ decision: accepted with its spec record's offset, or rejected with admission's
 reason and detail, escaped. `--json`: one object with the same fields. Exit
 status: 0 when the workload was accepted and its spec recorded; 1 when it was
 rejected, not decided or recorded in time, accepted as another spec, or
-skipped by the projector; 2 for a usage, configuration or connection error,
-a module refused before writing, or a write Felix refused.
+skipped by the projector, when the publish's answer was lost (naming the
+intake offset it asked at, in `--json` as `request`), or when admission does
+not run; 2 for a usage, configuration or connection error, a module refused
+before writing, or a write Felix refused.
 
 ### The `why` walk
 
@@ -474,10 +476,11 @@ Anything else is refused, never guessed.
 | The output stream's head is trimmed and no trim record says where its decisions start | Exit 1, naming the stream | Comparing against decisions that are gone would count them as removed |
 | A what-if changes many inputs | The summary counts all; the first 1,000 are listed | A history of a million inputs must not flood a terminal |
 | `fx run`'s module imports something or is not a component | Exit 2 before connecting | Nothing was written, and felixd would refuse it on every node |
-| Admission does not run, or does not decide within `--wait-secs` | Exit 1; the request may be decided later | Admission is a workload; fx reports what it saw and leaves the request on the log |
+| Admission does not run (`workloads` has no entry for it) | Exit 1 before writing anything | Nothing would decide the request |
+| Admission does not decide within `--wait-secs` | Exit 1, naming the request's intake offset; the request may be decided later | Admission is a workload; fx reports what it saw and leaves the request on the log |
 | The answer to `fx run`'s publish is lost | Exit 1, saying the request may have been published and naming the intake offset it was asked at | Retrying could ask twice; admission decides whatever is on the log |
-| Admission's module is older than the spec needs | Exit 1 before writing, naming the level | Admission would accept the spec without what it does not know |
-| Admission accepts another spec than asked | Exit 1, saying admission's module is older and the workload runs without the missing settings | felixd says the same; the user decides |
+| Admission accepts another spec than was sent (module included) | Exit 1, saying admission's module is older and the workload runs without the missing settings | felixd says the same; the user decides |
+| A broker's leader moves while fx waits | The read is waited out, as `fx at` does | A leader move is not an answer from admission |
 | fx itself panics | The process ends; it wrote nothing, so nothing needs repair | It runs on a person's computer and holds no state |
 
 ## Security

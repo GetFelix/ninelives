@@ -17,10 +17,12 @@ and [security page](https://github.com/GetFelix/felix/blob/v0.8.0-preview.4/docs
 and felixd's [grants](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.2/docs/design.md#grants)
 and [credentials](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.2/docs/design.md#credentials).
 
-**What is built.** None of the image is built yet: no image build, kernel,
-init or join exists in this repository. Every NineLives mitigation below is a
-requirement, and a threat counts as closed only once that requirement's check
-passes. Where this page says Felix or felixd does something, that is in the
+**What is built.** The image builds and boots in qemu in CI (x86_64 and
+aarch64), with the pinned kernel and our init as PID 1; the join and the
+issuer are built, and no production image runs them yet. What a booted
+machine runs today is in the [README](../README.md). Every NineLives
+mitigation below is a requirement, and a threat counts as closed only once
+that requirement's check passes. Where this page says Felix or felixd does something, that is in the
 pinned release.
 
 ## How to read it
@@ -72,7 +74,7 @@ These are assumptions, not threats we defend against:
 | A3 | **Machine credentials**: join token, node tokens and refresh tokens, the broker's node credential, broker and Raft TLS keys, the Raft peer token, the bootstrap token, and the CA keys that issue certificates | Data partition (S8), except the join token, which arrives on a config partition or from cloud metadata, and the CA keys, whose home is not decided ([#16](https://github.com/GetFelix/ninelives/issues/16)) | Act as a machine, or as the control plane |
 | A4 | **Node identity**: the node id felixd and the broker use, and the certificate names bound to it | Data partition, from the join | Pose as another machine, take its work |
 | A5 | **Workload outputs and decisions**: what workloads write, which felixd keeps exactly once | Part of A1 | Forge or suppress results other systems act on |
-| A6 | **The image and its signing chain**: this repository, `components.toml`, the Debian snapshot pin, kernel source and keys, CI, the build, and the image signing keys (from M3) | GitHub, CI runners, wherever signing keys are kept (S13) | Ship code that runs on every machine |
+| A6 | **The image and its signing chain**: this repository, `components.toml`, the Debian snapshot pin, kernel source and keys, CI, the build, and the image signing keys (from M4) | GitHub, CI runners, wherever signing keys are kept (S13) | Ship code that runs on every machine |
 | A7 | **Availability**: a quorum of core machines, leases, the time source | Spread across the cluster | Stop work, or make failover churn |
 
 ## Attackers
@@ -84,10 +86,12 @@ These are assumptions, not threats we defend against:
 | X3 | **Compromised service** | Code execution as one service's user (broker, control plane, felixd, DHCP or time client, the join, the diagnostics interface), through a bug | Read other services' secrets, become root, call out |
 | X4 | **Compromised machine or peer node** | Root on one machine, with all of its credentials. Also covers credentials stolen from a machine and used elsewhere. | Move to other machines and to the log |
 | X5 | **Malicious upstream** | A release of Felix or felixd, a Debian package, the kernel source, a Rust crate, mkosi, a GitHub Action or CI tool | Get code into every image |
-| X6 | **Compromised CI or release pipeline** | Control of a workflow, a runner, a maintainer's GitHub account, or (from M3) a signing key | Publish an image that machines accept |
+| X6 | **Compromised CI or release pipeline** | Control of a workflow, a runner, a maintainer's GitHub account, or (from M4) a signing key | Publish an image that machines accept |
 | X7 | **Physical access** | The disk (stolen, decommissioned, or a cloud snapshot), the console, or a device port | Read the data partition, change what boots |
+| X8 | **Hostile VM guest** | Root inside a VM, which its tenant controls by design, with the guest's virtual devices and its network | Escape to the host, reach other guests' disks and networks, the host's and Felix's ports, or another tenant's secrets through shared hardware |
 
-X2 is treated as X3 for felixd. X3 is analysed at the service's own uid in
+X2 is treated as X3 for felixd. A plugin's host part that is compromised is X3
+at that part's uid, with the capabilities and devices its plugin needs. X3 is analysed at the service's own uid in
 [No root after early boot](#no-root-after-early-boot), and as X4 for when it
 also has a kernel exploit.
 
@@ -102,15 +106,17 @@ also has a kernel exploit.
 | B5 | **Control plane** | Who may mint credentials, change RBAC and membership, and place shards, versus everyone else | Raft peer token plus mutual TLS between members (S10), though any Raft certificate can speak for any member ([felix#2802](https://github.com/GetFelix/felix/issues/2802)); `felix-controlplane` audience tokens over server-authenticated TLS, since Felix's API takes no client certificate; the join (S20) |
 | B6 | **Build pipeline** | Source and upstream inputs, and the bytes a machine boots | Pinned and verified inputs (S4, S21, S23), reproducible builds (S5), signatures and verified boot (S13), authenticated updates (S22) |
 | B7 | **Actuation** | The log and the world outside it: hypervisors, storage, network, BMCs and other services an effect or a driver calls | A fencing token on every call, checked at the target; callers authenticated by machine certificate and role; typed calls only; no secrets on the log (S26, [0013](decisions/0013-actuation-contract.md)). Not built: felixd serves only `time/now`, which acts on nothing |
+| B8 | **VM** | A guest and its host: QEMU's device model, KVM and the host kernel, the guest's disks and taps, and the guest network | Not built. Planned: QEMU at a uid of its own per VM from a reserved range, under its own seccomp sandbox and Landlock ([#345](https://github.com/GetFelix/ninelives/issues/345), [0017](decisions/0017-jailed-child-pools.md)); no host address on guest bridges and per-port anti-spoofing ([#346](https://github.com/GetFelix/ninelives/issues/346)); a compute kernel profile ([#347](https://github.com/GetFelix/ninelives/issues/347)); untrusted tenants only on workers labelled for them ([#348](https://github.com/GetFelix/ninelives/issues/348)) |
 
 ```mermaid
 flowchart LR
     subgraph build["B6: build pipeline"]
-        src["source and pinned inputs"] --> ci["CI build, twice"] --> sign["signing (M3)"]
+        src["source and pinned inputs"] --> ci["CI build, twice"] --> sign["signing (M4)"]
     end
     subgraph m["one machine (B1)"]
         subgraph svc["services (B2)"]
             fx["felixd"] --- wasm["workloads (B3)"]
+            qemu["VM guests (B8, planned)"]
             br["broker"]
             cp["control plane (core only, B5)"]
         end
@@ -120,6 +126,7 @@ flowchart LR
     net(("cluster network (X1)")) <--> m
     br -->|"records of many tenants (B4)"| data
     cp -->|"signing keys, RBAC"| data
+    fx -->|"effects, fenced (B7)"| world(("hypervisors, storage, BMCs"))
 ```
 
 ## What one compromised machine can do
@@ -272,15 +279,19 @@ Between the kernel starting PID 1 and the drop, PID 1 is uid 0 with every
 capability. Anything that subverts it in that window gets the machine with
 nothing to escalate. What it handles there:
 
-- **The kernel command line and the root.** Fixed by the image. Before M3
+- **The kernel command line and the root.** Fixed by the image. Before M4
   nothing verifies them, but an attacker who can change them has already
-  replaced the init itself (T46). From M3 they are signed and verified (S13).
+  replaced the init itself (T46). From M4 they are signed and verified (S13).
 - **The data partition**, which PID 1 mounts. The filesystem metadata is
   parsed by the kernel and can be crafted by anyone who wrote the disk offline
   (X7). S16 requires authenticated encryption, so a block changed offline is
   refused before the filesystem parses it. That does not cover root on the
-  running machine, which writes through the decrypted device (T19). PID 1
-  reads no file from the data partition before the drop.
+  running machine, which writes through the decrypted device (T19). Before
+  the drop PID 1 reads one file from the data partition, the join's role
+  file, as root, because the packet filter it loads depends on the role. It
+  reads it beneath `$DATA` with no links or mount crossings, on a `nodev`
+  partition, and takes from it only a role or a fixed reason, never the
+  file's bytes ([init](components/init.md)).
 - **Devices** as they appear. A hostile device attacks the kernel's driver,
   not PID 1 (T54).
 - **Its own code.** A bug in the early-boot path runs as root. That path stays
@@ -349,19 +360,19 @@ From source to a booted machine, every input and what checks it.
 | Kernel | An upstream LTS tarball | PGP signature against fingerprints pinned in `kernel/keys/` (S4, [0007](decisions/0007-kernel-from-upstream-source.md)) | A malicious commit that upstream accepted | Accepted: nobody reviews the kernel line by line, and S2 shrinks what is compiled in |
 | Rust crates | NineLives' own dependencies | `Cargo.lock`, `cargo deny` for advisories and licenses, a sentence per new dependency ([0005](decisions/0005-rust-and-unsafe.md)) | A malicious release of a crate we already depend on | Accepted with few dependencies; no crates exist yet |
 | Build | All of the above, in mkosi on a CI runner | Built twice, the second time clean, and compared (S5) | Anything common to both builds: the same mkosi, runner image, snapshot and components produce the same malicious bytes twice | S21 for the tools; the common-mode case is accepted until the first published image, then S12's provenance lets anyone rebuild elsewhere |
-| Signing | The built image | Detached signature, keys outside CI (S13) | Theft of the key; a CI compromise that gets an unsigned malicious image booted on development machines | S13 from M3; before M3 no image is published |
+| Signing | The built image | Detached signature, keys outside CI (S13) | Theft of the key; a CI compromise that gets an unsigned malicious image booted on development machines | S13 from M4; before M4 no image is published |
 | Publishing | Image, SBOM, provenance, GPL source | Release workflow fails if any is missing (S12) | | S12 |
-| Boot and update | The signed image on a machine | Secure boot, dm-verity, minimum version (S13); authenticated, fresh updates (S22) | | M3 |
+| Boot and update | The signed image on a machine | Secure boot, dm-verity, minimum version (S13); authenticated, fresh updates (S22) | | M4 |
 
 ## Boot integrity
 
-Before M3 there is none. Anyone who can write the disk (X7, the hypervisor, or
+Before M4 there is none. Anyone who can write the disk (X7, the hypervisor, or
 root on the machine with X4) can replace the kernel or the root, and the
 machine boots it. The read-only root (S3) stops a service writing through the
 mounted filesystem, not root writing the block device. That is accepted for
 M1 and M2, which run development clusters and publish no images.
 
-From M3 (S13): the firmware checks a signed unified kernel image, so the
+From M4 (S13): the firmware checks a signed unified kernel image, so the
 kernel command line is signed too. The firmware's key database holds only
 NineLives keys: a cloud's default database trusts the Microsoft UEFI CA, and
 any shim it signed boots anything its distribution signed. The kernel then
@@ -437,13 +448,34 @@ integration is built against them
 | # | Threat | X | B | Mitigation | Check |
 |---|---|---|---|---|---|
 | T75 | A lease holder frozen between deciding to act and acting (a pause, a `SIGSTOP`, a slow disk) wakes after the next holder took over and acts anyway: a second power-off, a second VM, a late write to a moved disk. It needs no attacker, and X4 can do it on purpose. | X4 | B7 | Every call carries a fencing token (workload or resource, epoch); the target refuses a lower epoch atomically; a new holder raises every bound target before it answers `unknown` or performs anything. The log's own fence only stops the stale answer, not the action. | gap: S26 |
-| T76 | Forge a request, or a response such as "powered off: ok", so an executor acts on a decision no controller made, or the log records something that did not happen and every replay repeats it | X4 | B4, B7 | Per-lease tokens limit who writes a workload's streams; a target acts only on calls from an authenticated executor of the kind, not on a record because it is on the log. Responses are not signed yet: a holder that is compromised can still record a false outcome. | upstream gap ([felixd#74](https://github.com/GetFelix/felixd/issues/74)); response signing open |
+| T76 | Forge a request, or a response such as "powered off: ok", so an executor acts on a decision no controller made, or the log records something that did not happen and every replay repeats it | X4 | B4, B7 | Per-lease tokens limit who writes a workload's streams; a target acts only on calls from an authenticated executor of the kind, not on a record because it is on the log. Responses are not signed yet: a holder that is compromised can still record a false outcome. Planned: the executor signs each response with its machine's identity and names its image measurement, engine version and, for inference, the model hash ([inference as an effect](inference-as-effect.md)), so a reader can tell which machine claims an outcome, and a response forged by anything else fails its signature check. Signing does not stop a compromised executor from signing a false outcome of its own. | upstream gap ([felixd#74](https://github.com/GetFelix/felixd/issues/74)); response signing needs machine identity ([#16](https://github.com/GetFelix/ninelives/issues/16)) |
 | T77 | Confused deputy: a well-formed request for a resource its workload may not touch (another tenant's VM, a core machine's BMC) | X2 | B7 | Kinds and credentials are bound in the spec and admission allows none by default ([felixd#97](https://github.com/GetFelix/felixd/issues/97)); a target checks the call's resource against what the token's domain may touch, and takes only the kind's typed body, never a command line | S26 |
 | T78 | Fence out the real holder by raising a target with an invented high epoch, stalling the resource | X4 | B7 | Only authenticated callers whose role may run the kind can raise; a refused holder is visible in its outcomes and metrics. It is a stall, not a rollback or a second action. Checking the epoch against a Felix lease token needs the token to carry felixd's epoch. | accepted until Felix lease tokens carry the epoch |
 | T79 | Put a secret (a disk key, a BMC password, a tenant token) in a request or response, where the replicated log keeps it for good | X2 | B4 | A request names a credential (1 to 64 bytes of `a-z`, `0-9` and `-`); the executor resolves it. Kind bodies are typed, and no kind's type has a field for a secret. | felixd's credential name check; review of each kind's type |
 | T80 | Reissue after `unknown` under a new effect id, so a target that deduplicates cannot tell it is a repeat | X2 | B7 | A request carries an idempotency key the workload derives from the resource and its intent; a reissue names the same key | gap: S26 |
 | T81 | Hold a workload's executor with a slow or hung target, since it performs one request at a time | X4 | B7 | Every call has a deadline the target honours; outstanding requests are bounded per workload. An executor's own bound and parallel calls are not built. | gap: S26 for deadlines |
 | T82 | Compromise one executor and reach every kind of hardware through the credentials it holds | X3 | B2, B7 | Each kind's executor holds only that kind's credentials, and a machine's role decides which kinds it may serve, so a BMC executor cannot reach storage | open: executor isolation per kind is not designed |
+| T83 | An executor resolves a credential for a kind or resource the spec did not bind: a request names `bmc-core-1` from a workload bound only to `vm/driver` | X2, X4 | B7 | The executor resolves a credential only from the spec record the request's claim names, and only one bound there to the request's kind; a name the spec does not list is refused before any lookup, and the refusal is the recorded outcome | gap: S26; credential resolution is not built in felixd ([felixd#74](https://github.com/GetFelix/felixd/issues/74)) |
+| T84 | A worker forges a control program's output (a placement decision, a desired state), and drivers and executors act on it because it is on the program's stream | X4 | B4, B7 | Control programs run in the `system` namespace of the cluster tenant, which only core machines' system agents join as nodes, each with a subject of its own, so a worker holds no grant on their outputs ([0019](decisions/0019-system-programs-namespace.md), proposed) ([#273](https://github.com/GetFelix/ninelives/issues/273)); a driver acts only on desired state written by the program's current lease holder. Until both, any node that can take the lease can write the decision. | gap: [#273](https://github.com/GetFelix/ninelives/issues/273), upstream ([felixd#74](https://github.com/GetFelix/felixd/issues/74)) |
+
+### Workloads, guests and plugins sharing a machine
+
+Three of these rows are true today: felixd runs tenants' Wasm workloads in
+one process, at one uid and in one cgroup, with the node token, so T85, and
+the workload halves of T89 and T91, hold on every machine that runs
+workloads. The VM and plugin rows are not reachable yet, since felixd runs
+no VMs and no plugin host parts; they are here so that work is built
+against them ([0015](decisions/0015-plugins.md)).
+
+| # | Threat | X | B | Mitigation | Check |
+|---|---|---|---|---|---|
+| T85 | One Wasm runtime escape reaches every workload on the machine: they share felixd's process, uid, cgroup and node token, so the escape can claim any lease in the namespace, and one OOM in felixd's cgroup stops every workload there | X2 | B3, B4 | Worker processes that hold no token, key or connection to Felix: the agent keeps those, sends the worker each step and checks every answer ([felixd#379](https://github.com/GetFelix/felixd/issues/379), [felixd#406](https://github.com/GetFelix/felixd/pull/406)); a uid and cgroup per worker are planned (felixd#379 step 5 and the child pools, [0017](decisions/0017-jailed-child-pools.md)); per-lease tokens ([felixd#74](https://github.com/GetFelix/felixd/issues/74)). A worker is one per key, not one per workload: workloads with the same owner, module, effect kinds, credential names and inputs share one, so an escape there can read and forge the results of the workloads that share its worker, but takes no lease and reaches no other key's. Until the uid and cgroup land, it shares felixd's. The escape itself is T11 | gap: upstream, both |
+| T86 | Escape a VM through QEMU's device model, into the host as QEMU's user | X8 | B8 | QEMU at a uid of its own per VM, with `-sandbox on`; its disks and tap handed in as open file descriptors, so its Landlock rule set allows only reading and executing under `/usr`; no capabilities, and no `/dev/kvm` for the driver that starts it ([#345](https://github.com/GetFelix/ninelives/issues/345), [#349](https://github.com/GetFelix/ninelives/issues/349)); an escape gets one VM's files | gap: #345, #349 |
+| T87 | Escape a VM through KVM or vhost into the host kernel | X8 | B8, B2 | A compute kernel profile with only the KVM, vhost and bridge options VMs need, patched on deadline ([#347](https://github.com/GetFelix/ninelives/issues/347)); untrusted tenants only on workers labelled for them, so an escape lands where nothing else of value runs ([#348](https://github.com/GetFelix/ninelives/issues/348)). A kernel bug still wins. | gap: #347, #348; kernel bugs accepted as T16 |
+| T88 | From a guest, reach the host's services, Felix's ports, cloud metadata or another tenant's guests, or spoof another guest's address | X8 | B8, B1 | No host address on guest bridges; per-port rules pin each port's source MAC and address to its lease; tenant VLANs apart by default; Felix, management and metadata addresses dropped from guest bridges ([#346](https://github.com/GetFelix/ninelives/issues/346), [#330](https://github.com/GetFelix/ninelives/issues/330), [#331](https://github.com/GetFelix/ninelives/issues/331)) | gap: #346 |
+| T89 | Read another tenant's guest or workload memory through SMT or cache side channels | X8, X2 | B8 | Mitigations on (S17); SMT off or core scheduling on workers that host more than one tenant, decided in the compute profile ([#347](https://github.com/GetFelix/ninelives/issues/347)); trust classes keep untrusted tenants apart ([#348](https://github.com/GetFelix/ninelives/issues/348)) | gap: S17, #347 |
+| T90 | A compromised plugin host part (a VM, storage or network driver) uses the capabilities and devices its plugin needs to reach another plugin's targets, every VM on the machine, the host's network or its disks | X3 | B2, B7 | Each host part at its own uid with only its declared ceiling; privileged steps (creating a tap, an LVM volume) in small helpers that take typed requests, so the driver holds no `CAP_NET_ADMIN` or raw disk access ([#349](https://github.com/GetFelix/ninelives/issues/349)); a target checks the caller's fence and resource (T77) | gap: #349, S26 |
+| T91 | A noisy neighbour: one workload, tenant or VM takes the machine's CPU, memory, I/O or log space from the others | X2, X8 | B2, B3, B4 | Per workload: fuel, memory limits and, with worker processes, a cgroup each ([felixd#379](https://github.com/GetFelix/felixd/issues/379)); per VM: its cgroup's CPU, memory and I/O limits from its spec ([#345](https://github.com/GetFelix/ninelives/issues/345)); per tenant: Felix's publish caps, with storage quotas missing (T58) | gap: felixd#379, #345; log quotas upstream (T58) |
 
 ### Services on one machine
 
@@ -452,13 +484,13 @@ integration is built against them
 | T16 | Become root from a service, through a kernel bug, a capability or a setuid program | X3 | B2 | No root process to attack, no setuid binaries or file capabilities, no capability that amounts to root; seccomp and Landlock per service; no shell or compiler; hardened kernel with lockdown and no modules; patch deadline. A kernel bug still wins. | the no-root rule (S24), S6, S1, S2, S9; kernel bugs accepted ([0001](decisions/0001-linux-kernel.md)) |
 | T17 | Read another service's credentials | X3 | B2 | Credentials readable only by their service; Landlock limits each service to its own files | S8, S6 |
 | T18 | Call out from a compromised service: exfiltrate, fetch tools, reach cloud metadata | X3 | B1 | Each service connects only where its role needs; cloud metadata only from the join | gap: S18 |
-| T19 | Persist across a reboot | X3, X4 | B2, B6 | Read-only root; nothing on the data partition can be executed; from M3, dm-verity. Against X4 this is partial: root writes the data partition through the mounted filesystem or the decrypted device, including configs, CA bundles and join output read at every start, and filesystem metadata parsed before the drop. | S3, S13 for X3; partial for X4: S25, reprovision from outside ([#75](https://github.com/GetFelix/ninelives/issues/75)) |
+| T19 | Persist across a reboot | X3, X4 | B2, B6 | Read-only root; nothing on the data partition can be executed; from M4, dm-verity. Against X4 this is partial: root writes the data partition through the mounted filesystem or the decrypted device, including configs, CA bundles and join output read at every start, and filesystem metadata parsed before the drop. | S3, S13 for X3; partial for X4: S25, reprovision from outside ([#75](https://github.com/GetFelix/ninelives/issues/75)) |
 | T20 | Exploit the DHCP or time client, which parse network input and need some privilege | X1, X3 | B2 | Clients chosen without shell hooks ([0006](decisions/0006-debian-base.md)); each runs as its own uid with only the capability it needs. Those capabilities are still large (T69, T70). | the no-root rule (S24), S6, S1 |
 | T21 | Exploit PID 1 through the join config, which comes from cloud metadata or a config partition | X1, X7 | B2 | The join runs as its own isolated service, not inside PID 1. The init and join designs must hold to this. | gap: init and [join](components/join.md#reading-it-without-root) designs ([#46](https://github.com/GetFelix/ninelives/issues/46), [#5](https://github.com/GetFelix/ninelives/issues/5)); PID 1 opens the raw partition and never reads it |
 | T22 | Read secrets out of the diagnostics interface: a kernel crash dump holds memory, credentials included | X3, X4 | B1 | Crash dumps are treated as secrets: reading one needs more than reading service output | S11, S8 |
 | T23 | Secrets written to service output or to the log | X3 | B2, B4 | felixd formats tokens as placeholders and tests for leaks; Felix's output is not tested by us; S8's test scans everything captured | S8 |
 | T67 | Take over PID 1 after the drop | X3, X1 | B2 | PID 1's input after the drop is the launcher channel (fixed-size typed messages: started, exited with a status) and the services' output pipes, which it copies to bounded storage without parsing. It takes no network input and does not parse the join config. It keeps only `CAP_KILL` and `CAP_SYS_BOOT`; launchers run only their fixed program; `/proc/sys` read-only after boot. | the no-root rule (S24); gap: init design ([#46](https://github.com/GetFelix/ninelives/issues/46)) lists them |
-| T68 | Subvert PID 1 before the drop, while it is uid 0 with every capability | X7, X6 | B2, B6 | A small early path that reads no network input, no join config and no data partition files; signed kernel, command line and root from M3; a crafted data partition needs the disk key (S16) | the no-root rule (S24), S13, S16; accepted before M3 (T46) |
+| T68 | Subvert PID 1 before the drop, while it is uid 0 with every capability | X7, X6 | B2, B6 | A small early path that reads no network input, no join config, and from the data partition only the join's role file, constrained as [From kernel exec to the drop](#from-kernel-exec-to-the-drop) says; signed kernel, command line and root from M4; a crafted data partition needs the disk key (S16) | the no-root rule (S24), S13, S16; accepted before M4 (T46) |
 | T69 | A compromised time client sets the clock; on a core machine, minted tokens outlive their TTL on every broker | X1, X3 | B2, B5 | Authenticated time stops a network attacker, not the client itself. PID 1 watches the clock (cancel-on-set `timerfd`, hourly rate check) and treats a step over 1 s after the first sync, a step over 60 s before it once a certificate holder runs, or a slew over 1000 ppm as a compromised client: ordered shutdown and reboot, rate limited. Left: tokens minted in the seconds before the shutdown, which Felix bounds only if brokers reject an `iat` ahead of their clock; a slew under 1000 ppm. | S15, [init design](components/init.md#bounding-the-clock-and-the-network-helpers) |
 | T70 | A compromised DHCP client uses `CAP_NET_ADMIN` to open ports, lift egress limits or reroute traffic, `CAP_NET_RAW` to sniff or spoof, or chains a parser bug with an nf_tables or tc bug into root | X1, X3 | B2, B1 | The parser holds no capability; a separate applier holds them, with seccomp allowing netlink only for `NETLINK_ROUTE` and denying the xtables `setsockopt` options, and a kernel without legacy xtables or unused tc classifiers and actions (S2). The packet filter loads before the drop, so no service needs `NETLINK_NETFILTER`. Unprivileged user namespaces are off, so no service gets `CAP_NET_ADMIN` in a namespace of its own. TLS keeps rerouted or sniffed traffic unreadable. Left: a parser bug reaches the applier only through a typed lease; an applier bug can reroute traffic, spoof frames on the local link, but not get around S7 or S18: tc is compiled out and the packet filter's hooks run after any route. The applier applies only one interface's address, default route, on-link static routes, MTU and DNS. A route-handling kernel bug is still root. | S6, S2, S24, S10, [init design](components/init.md#bounding-the-clock-and-the-network-helpers) |
 | T71 | A compromised join installs an attacker's CA or credentials for every service, or takes the Raft peer token on a core machine | X1, X7 | B2, B5 | The join runs only on first boot and its uid never runs again; it writes each service's directory without being able to read the others afterwards; the CAs it installs must match the fingerprints in the join config; it never carries the Raft peer token or any Felix token | gap: [join design](components/join.md) ([#5](https://github.com/GetFelix/ninelives/issues/5)), S20 |
@@ -495,20 +527,20 @@ integration is built against them
 | T41 | A malicious release of a Rust crate we depend on | X5 | B6 | `Cargo.lock`, `cargo deny`, few dependencies | accepted |
 | T42 | A malicious change merged to `main` | X6 | B6 | Pull request and `CI ok` required. An approving review by someone other than the author is not enforced, and cannot be with one maintainer account, which is also the identity agents act through. | gap, decision open ([#71](https://github.com/GetFelix/ninelives/issues/71)) |
 | T43 | A pull request workflow that steals secrets or writes to the repository | X6 | B6 | Workflows run with `contents: read` and no secrets. Publishing credentials only in the release workflow on a protected tag. | S21 |
-| T44 | Theft of the image signing key | X6 | B6 | Kept outside CI's reach, rotation written down | S13 (M3) |
+| T44 | Theft of the image signing key | X6 | B6 | Kept outside CI's reach, rotation written down | S13 (M4) |
 | T45 | Users cannot tell what an image contains or where it came from | X5, X6 | B6 | SBOM, provenance, source | S12 |
 
 ### Boot, updates and physical access
 
 | # | Threat | X | B | Mitigation | Check |
 |---|---|---|---|---|---|
-| T46 | Replace the kernel or root on disk, or boot another signed loader | X7, X4 | B6 | Signed kernel image and dm-verity root; a key database with only NineLives keys, so a stock signed shim does not boot. Before M3, none. | S13; accepted before M3 (no published images) |
+| T46 | Replace the kernel or root on disk, or boot another signed loader | X7, X4 | B6 | Signed kernel image and dm-verity root; a key database with only NineLives keys, so a stock signed shim does not boot. Before M4, none. | S13; accepted before M4 (no published images) |
 | T47 | Change the kernel command line (`init=`, `mitigations=off`, lockdown off) | X7, X4 | B6 | The command line is inside the signed kernel image | S13, S17 |
-| T48 | Boot an older signed image with known holes | X6, X7 | B6 | From M3, an old image boots but gets no credentials: they are TPM-sealed under a PCR policy signed offline and a minimum-version NV floor | S13 |
+| T48 | Boot an older signed image with known holes | X6, X7 | B6 | From M4, an old image boots but gets no credentials: they are TPM-sealed under a PCR policy signed offline and a minimum-version NV floor | S13 |
 | T49 | A production machine boots a development image with a console shell | X6, X7 | B6 | Production refuses development images | gap: S22 |
 | T50 | A malicious, old, withheld or badly timed update | X6, X1 | B6 | Signed, fresh, staged updates; versions reported | gap: S22 |
 | T51 | A rollback onto a Felix that cannot read the data | X6, X4 | B6 | Rollback limited to images whose Felix reads the data partition | gap: S22 |
-| T52 | Read the data partition from a stolen disk or a cloud snapshot: credentials, signing seeds, the log | X7 | B1 | Encryption at rest with the key sealed to the machine's boot state | gap: S16 (M3); accepted before M3 |
+| T52 | Read the data partition from a stolen disk or a cloud snapshot: credentials, signing seeds, the log | X7 | B1 | Encryption at rest with the key sealed to the machine's boot state | gap: S16 (M4); accepted before M4 |
 | T53 | A console login | X7 | B1 | No shell in production images | S1 |
 | T54 | DMA from a device | X7 | B1 | IOMMU on in strict mode, through the hardening config | S2 |
 | T55 | Firmware or bootloader implants, cold-boot memory reads | X7 | B1 | None | accepted (hardware and firmware are trusted) |
@@ -572,7 +604,7 @@ Upstream, where only Felix or felixd can fix it:
 - Linux is a large trusted base; a kernel bug reachable from a service gives
   root ([0001](decisions/0001-linux-kernel.md), T16).
 - Debian packages and accepted upstream kernel commits are trusted (T36, T38).
-- Before M3, nothing checks what boots and the data partition is plaintext
+- Before M4, nothing checks what boots and the data partition is plaintext
   (T46, T52). M1 and M2 run development clusters and publish no images.
 - Losing a core majority stops the cluster (T61), and a broker cut off from
   the control plane fails open on revocation (T62).
@@ -581,7 +613,7 @@ Upstream, where only Felix or felixd can fix it:
 
 | Question | Needed by | Proposal |
 |---|---|---|
-| Does a change to `main` need an approving review from a second identity (T42, [#71](https://github.com/GetFelix/ninelives/issues/71))? All work, agents included, goes through one maintainer account. | M3, and before any published image | Decided: a separate reviewer identity whose approval the ruleset requires, set up in M3. Until then the gap stays open. |
+| Does a change to `main` need an approving review from a second identity (T42, [#71](https://github.com/GetFelix/ninelives/issues/71))? All work, agents included, goes through one maintainer account. | M4, and before any published image | Decided: a separate reviewer identity whose approval the ruleset requires, set up in M4. Until then the gap stays open. |
 | Where do the CA keys and the join's minting live? ([#16](https://github.com/GetFelix/ninelives/issues/16), [#73](https://github.com/GetFelix/ninelives/issues/73)) | M1 | Not on a machine that runs workloads; short-lived certificates renewed by each machine |
 | Who rebuilds a published image outside GitHub, so a common-mode build compromise is caught (T39)? | First published image | Anyone, from the S12 provenance; a scheduled rebuild on a second CI provider |
 
@@ -591,6 +623,6 @@ This page changes in the same pull request as anything that changes a row:
 a component design, a requirement, or a bump of Felix or felixd that changes
 what they protect. It is revised before native programs
 ([felixd#75](https://github.com/GetFelix/felixd/issues/75)), effects
-([felixd#71](https://github.com/GetFelix/felixd/issues/71)), upgrades (M3)
-and real hardware (M5) ship. Like a decision record, it gets an independent
+([felixd#71](https://github.com/GetFelix/felixd/issues/71)), upgrades (M4)
+and real hardware (M6) ship. Like a decision record, it gets an independent
 adversarial review.

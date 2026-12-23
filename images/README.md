@@ -9,7 +9,12 @@ signed is in [the image build design](../docs/components/image.md).
 CI's `image` job builds the x86_64 qemu `production` image from the commit,
 checks it and uploads it as the `image-qemu-x86_64` artifact; `image-aarch64`
 does the same for aarch64 on an arm64 runner (`image-qemu-aarch64`), and every
-job below has an `-aarch64` twin. `kernel-rebuild`, `init-rebuild` and `image-rebuild` build the kernel, the init and the image again on other runners with the paths, CPU count, clock and user name changed (the scripts pin the umask and locale), and `image-compare` fails unless the image's `SHA256SUMS`, the kernel and the init are identical, with a diffoscope report if not. To run the same
+job below has an `-aarch64` twin. `kernel-rebuild`, `init-rebuild` and `image-rebuild` build the kernel, the init and the image again on other runners with the paths, CPU count, clock and user name changed (the scripts pin the umask and locale), and `image-compare` fails unless the image's `SHA256SUMS`, the kernel and the init are identical, with a diffoscope report if not. On a pull request the image jobs run only
+when it touches what goes into an image, and the aarch64 twins and the second
+build and compare run only when it also changes a pin (`components.toml`,
+`tools.toml`, `packages.toml`, a Debian lock, the kernel, a Rust toolchain),
+anything aarch64 or a workflow; a push to main and the daily run run them all
+(`scripts/ci_changes.py`, #276). To run the same
 build on a Linux host with docker or podman:
 
 ```sh

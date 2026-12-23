@@ -5,8 +5,8 @@
 
 [project]
 stage = "Early build"
-summary = "An image builds and boots in qemu on x86_64 and aarch64, with our own init as PID 1. The init can start services, but the image lists none yet."
-updated = "2026-12-16"
+summary = "An image builds and boots in qemu on x86_64 and aarch64, with our own init as PID 1. The init starts services; the production image lists none yet, and a test image runs Felix and felixd on three VMs in CI and checks a failover."
+updated = "2026-12-23"
 
 [[milestones]]
 id = "M0"
@@ -41,8 +41,9 @@ issues = [
   { n = 6, title = "Ship Felix and felixd in the image" },
   { n = 48, title = "init: services, cgroups, restart and ordered shutdown" },
   { n = 16, title = "Design: how a machine proves its identity on first join" },
-  { n = 49, title = "CI: check that the image stays on standard system calls" },
-  { n = 50, title = "Fault injection on a schedule" },
+  { n = 63, title = "One machine, its own credentials" },
+  { n = 64, title = "Authenticated join and bootstrap" },
+  { n = 265, title = "CI: three-VM Felix and felixd smoke test that kills the lease holder" },
   { n = 51, title = "Test against felixd's main branch nightly" },
   { n = 52, title = "Bump images/components.toml when felixd or Felix releases" },
 ]
@@ -53,15 +54,30 @@ number = 3
 title = "Survives losing a machine"
 status = "planned"
 proves = "The central claim: kill a machine and its workload carries on elsewhere with nothing lost or repeated."
-ends = "Five VMs form a cluster, run a workload, lose one VM, and the workload continues. CI runs this."
+ends = "Five VMs (three core, two storage) form a cluster, run a workload, lose one VM, and the workload continues. CI runs this."
 issues = [
   { n = 7, title = "Five-VM demo: lose a machine, keep the workload" },
+  { n = 268, title = "Attested join for core and issuer machines" },
   { n = 54, title = "Boot the image's root on Asterinas in CI" },
   { n = 53, title = "Review the kernel decision once M2 passes" },
 ]
 
 [[milestones]]
 id = "M3"
+number = 7
+title = "Resources on the log"
+status = "planned"
+proves = "One real action on real infrastructure, end to end, that survives a frozen lease holder."
+ends = "The actuation contract, one controller and one hypervisor, fx why through effects, and what-if replay."
+issues = [
+  { n = 260, title = "Actuation contract: effects, drivers and fenced targets" },
+  { n = 261, title = "Fault test: a lease holder frozen between start and perform" },
+  { n = 263, title = "What-if replay: run a changed control program over recorded inputs" },
+  { n = 264, title = "A VM placement controller and one hypervisor, end to end" },
+]
+
+[[milestones]]
+id = "M4"
 number = 4
 title = "Atomic upgrades"
 status = "planned"
@@ -70,15 +86,17 @@ ends = "An upgrade switches atomically and falls back on a failed boot. Images a
 issues = [
   { n = 8, title = "A/B root partitions with rollback (proposed)" },
   { n = 9, title = "Signed images and secure boot" },
+  { n = 60, title = "Encryption at rest" },
+  { n = 66, title = "Authenticated, fresh, safe updates" },
 ]
 
 [[milestones]]
-id = "M4"
+id = "M5"
 number = 5
 title = "System programs on the log"
 status = "planned"
 proves = "The operating system is made of programs on the log, so its own decisions can be replayed like any other workload's."
-ends = "The scheduler, the name service and the fx shell run as programs on the log."
+ends = "The scheduler and the name service run as programs on the log, with fx as the client people ask them through."
 issues = [
   { n = 10, title = "Scheduler as a program on the log" },
   { n = 11, title = "Name service and namespace tree" },
@@ -86,7 +104,7 @@ issues = [
 ]
 
 [[milestones]]
-id = "M5"
+id = "M6"
 number = 6
 title = "Real hardware and clouds"
 status = "planned"

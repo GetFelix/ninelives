@@ -31,7 +31,7 @@ each commented with the requirement it serves:
   unprivileged userfaultfd off, BPF JIT hardening on.
 - **No loadable modules.** Everything the image needs is built in, so
   nothing can be loaded at run time. Each target's drivers (virtio for
-  qemu, then each cloud and board in M5) are listed in that target's
+  qemu, then each cloud and board in M6) are listed in that target's
   fragment. Firmware those drivers need comes from Debian's firmware
   packages, pinned like every other package ([0006](0006-debian-base.md)).
 - **Networking:** what Felix's QUIC stack uses, UDP segmentation and
@@ -74,5 +74,5 @@ kernel change runs the image's boot, durability and network tests
 - Following LTS security releases ourselves turns out to be slower than
   the deadline in the requirements.
 - A target (a cloud, a board) needs drivers that cannot reasonably be
-  built in, or support that is not in mainline yet. The Raspberry Pi (M5)
+  built in, or support that is not in mainline yet. The Raspberry Pi (M6)
   is the likely first case.

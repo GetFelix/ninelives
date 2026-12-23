@@ -13,6 +13,19 @@ So far: **retention**. `plan(policy, backups)` says which backups a policy keeps
 
 The rules are restic's `forget --keep-*` and Proxmox's `keep-*`, so a policy reads the same to anyone who knows either. Their results add up: a backup kept by any rule is kept. A policy that keeps nothing is refused rather than pruning everything, as are times outside 1970 to 9999 and an id listed twice. Ties in time go to the larger id, so the plan does not depend on the order backups arrive in.
 
+With the `host` feature, the **repository format** `nl-backup` writes ([vm-backup.md](../../docs/components/vm-backup.md)):
+
+| Item | What |
+|---|---|
+| `RepoKey::new(key)` | HKDF-SHA256 from the 32-byte repository key to three keys: chunk ids, sealing, and the fingerprint `config` shows |
+| `chunk_id`, `seal_chunk`, `open_chunk` | HMAC-SHA256 ids; ChaCha20-Poly1305 with the id as associated data and its first 12 bytes as nonce, so a chunk always seals to the same object; opening checks the bytes give the id |
+| `seal_manifest`, `open_manifest` | The same cipher, a random nonce in front, the manifest's object key as associated data |
+| `Manifest` | VM, backup, time, and per disk its serial, length and (offset, chunk id) pairs, as strict text |
+| `stored_chunks(fd, length, each)` | The 4 MiB chunks of a snapshot that hold data, found with `SEEK_DATA`; all-zero chunks skipped |
+| `write_chunk(fd, offset, bytes)` | Writes one chunk into a restore's volume |
+
+The cryptography is ring's, the library the join and the issuer already carry. Retention needs none of it, so the controller's build has no dependencies.
+
 ```
-cargo test
+cargo test --features host
 ```

@@ -360,9 +360,10 @@ jobs:
       - name: rustfmt
         run: cargo fmt --check
       - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        # Both the controller's pure build and nl-backup's (the host feature).
+        run: cargo clippy --locked --all-targets -- -D warnings && cargo clippy --locked --all-targets --features host -- -D warnings
       - name: test
-        run: cargo test --locked
+        run: cargo test --locked --features host
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:

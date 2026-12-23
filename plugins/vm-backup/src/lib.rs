@@ -1,11 +1,23 @@
 //! VM backups (#336): the parts of the backup plugin that decide, as
-//! opposed to the parts that copy. plugins.md makes backups a plugin of
-//! their own with a backup-target interface; its controller is
-//! deterministic, so what it decides is a pure function of what is on the
-//! log. This crate holds those functions, starting with retention.
+//! opposed to the parts that copy, and with the `host` feature, the
+//! repository format `nl-backup` writes ([vm-backup.md]).
+//!
+//! [vm-backup.md]: ../../docs/components/vm-backup.md
 
 #![deny(unsafe_code)]
 
 mod retention;
 
+#[cfg(all(feature = "host", target_os = "linux"))]
+mod chunks;
+#[cfg(all(feature = "host", target_os = "linux"))]
+mod format;
+
 pub use retention::{Backup, MAX_TIME, Plan, Policy, PolicyError, Reason, plan};
+
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub use chunks::{stored_chunks, write_chunk};
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub use format::{
+    CHUNK, ChunkId, FormatError, MAX_DISKS, Manifest, ManifestDisk, RepoKey, config_text,
+};

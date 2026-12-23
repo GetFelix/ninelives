@@ -281,7 +281,10 @@ pub(crate) fn run(link: &mut dyn Link, ask: &Ask) -> Result<Got, Fail> {
                 return Err(Fail::Answered(answer.outcome));
             }
             let rows = answer.page.map(|p| p.rows).unwrap_or_default();
-            if rows.iter().any(|r| !matches!(r, Row::Key { .. })) {
+            // An issuer always has an active key. A set with none, or with a
+            // key left out for its point, would lock out whoever trusts it.
+            let good = |r: &Row| matches!(r, Row::Key { spki, .. } if point(spki).is_some());
+            if rows.is_empty() || !rows.iter().all(good) {
                 return Err(protocol());
             }
             Ok(Got {

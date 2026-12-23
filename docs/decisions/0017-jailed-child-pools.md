@@ -254,6 +254,14 @@ Landlock rules on `/sys/fs/cgroup`.
 
 ### Amended while building, 2026-12-23
 
+- **Regular files.** `fds` may list `file`, a regular file by `fstat`. A
+  VM's disks and its UEFI variable store are files on the data partition
+  ([0021](0021-vm-disks-are-files.md)), opened by the service in its own
+  directory and passed like any other fd. A directory or a pipe is still
+  never a kind a pool can list. An `O_PATH` fd to a regular file passes
+  too, as `fstat` sees its file, and gives the child nothing it could not
+  already reach: it cannot read or write through it, and opening the file
+  again by path is checked against the child's own uid.
 - **Where the fds go.** A start's first fd goes on the child's stdin, fd 0,
   in place of the slot launcher's `/dev/null`, and the rest on 3 upward,
   past stdout and stderr. The service gets its pool socket as its stdin

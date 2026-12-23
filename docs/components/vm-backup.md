@@ -75,6 +75,11 @@ id) pairs of its stored chunks. It is sealed the same way, with its own
 object key as associated data and a random nonce. It is uploaded last, so
 a backup that stops part way leaves chunks and no manifest.
 
+A manifest is at most 64 MiB, about 2.7 TiB of a VM's data that is not
+zeros. A backup that would pass it is refused while it runs: written, it
+could not be read back, and it would stop every collection. Splitting a
+manifest over several objects would lift this and needs a new format.
+
 ### Keys and credentials
 
 The repository key (32 bytes) and the S3 access key come from the

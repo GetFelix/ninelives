@@ -4,7 +4,9 @@
 [#349](https://github.com/GetFelix/ninelives/issues/349) and settles the
 first step of local volumes
 ([#327](https://github.com/GetFelix/ninelives/issues/327)) under
-[0015](0015-plugins.md). Not built: it is `ninelives:storage-local`'s first
+[0015](0015-plugins.md). [0022](0022-vm-disks-on-two-machines.md) adds a second
+storage plugin that keeps a disk on two machines, and replaces what is said
+here about HA restart with the disk staying with Ceph. Not built: it is `ninelives:storage-local`'s first
 version, after the VM jail ([#345](https://github.com/GetFelix/ninelives/issues/345)).
 The net-bridge helper in #349 is not decided here.
 
@@ -93,10 +95,9 @@ raw has none. A format is added only with a need for what it brings.
   the end of a file it has open for writing. What stops that is the
   plugin's quota, at the cost of the other volumes' room. The plugin compares
   each file's length with its spec and reports one that grew.
-- A child pool ([0017](0017-jailed-child-pools.md)) can pass a block device,
-  a listed character device, a Unix socket or a tap, and no regular file.
-  `storage-local`'s first version adds that kind to the pool's list and to the
-  launcher's `fstat` check.
+- A child pool ([0017](0017-jailed-child-pools.md)) passes a regular file
+  only if its `fds` lists `file`, added to 0017 for this; the VM driver's
+  pool lists it.
 - T90's storage part closes without a helper: `nl-storage-local` holds no
   capability and reaches only its own directory. #349 is left with the
   net-bridge helper.

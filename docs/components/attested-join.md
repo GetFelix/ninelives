@@ -10,8 +10,9 @@ quote and certify checks are `join/src/tpm.rs`; the join's TPM commands
 (EK, AK, cluster key, PCR read, quote, certify, ActivateCredential) are
 `join/src/tpm/command.rs`; MakeCredential for an ECC EK is
 `issuer/src/credential.rs`; the event log's replay to PCR 4 is
-`join/src/tpm/eventlog.rs`. The version 2 exchange, the EK pin, the allowed
-images and swtpm in CI's boots are not built. It pulls part of M4's measured boot
+`join/src/tpm/eventlog.rs`; the kernel's TPM drivers are built in
+(`kernel/fragments/common.config`). The version 2 exchange, the EK pin, the
+allowed images and swtpm in CI's boots are not built. It pulls part of M4's measured boot
 ([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
 forward for the core role, and adds the steps below to the
 [join](join.md#the-exchange-with-the-issuer) and the
@@ -72,6 +73,12 @@ the next renewal.
   and a measured UKI are in every release (M4).
 - **It does not trust any TPM.** A genuine TPM from any vendor is not enough:
   the EK the operator pinned is.
+- **It does not stop someone on the TPM's bus.** Whoever holds the opened
+  machine (X7) and sits between the CPU and a discrete TPM can keep back
+  what the firmware measures and extend PCRs with an allowed image's values
+  instead, and the TPM quotes them. The keys still cannot leave the TPM. The
+  kernel's own HMAC sessions (`TCG_TPM2_HMAC`) would not help: they cover
+  neither the firmware's commands nor those sent through `/dev/tpmrm0`.
 
 ## The exchange, with attestation
 
@@ -134,47 +141,6 @@ The exchange's messages are version 2 with these layouts: version 1 refuses
 unknown tags, so the new steps cannot be added to it. A join with a token
 that holds no EK may use either version.
 
-**Version 2 layouts.** Decided, in [join.md](join.md#the-exchange-with-the-issuer)'s
-encoding (tag 1 the message type, then each field once, in tag order, with
-exact lengths):
-
-- **Hello** is unchanged, version `1`: its version is the framing's, which
-  both exchanges share. A join learns nothing from it about attestation.
-- **Join**, version `2` in tag 2, picks this exchange; version `1` is the
-  exchange without attestation. An issuer that only knows version 1 answers
-  a version 2 Join with `bad_request`.
-- **Challenge** gains tag 5, `attest`: one byte, `1`, present only in answer
-  to a version 2 Join whose token holds an EK. Without it the exchange goes
-  on as version 1 does, from Proof.
-- **Endorse**, type 16, machine to issuer, only after a Challenge with
-  `attest`: tag 2 the EK's public area and tag 3 the AK's, each a
-  `TPMT_PUBLIC` of 1 to 1024 bytes; tag 4, optional, the EK's certificate
-  from the TPM's NV index, DER, 1 to 4096 bytes.
-- **Activate**, type 17, issuer to machine, only after an Endorse: tag 2
-  the credential (`TPM2B_ID_OBJECT`'s content) and tag 3 the encrypted
-  secret (`TPM2B_ENCRYPTED_SECRET`'s content), each 1 to 1024 bytes.
-- **Proof**, after an Activate, carries tags 3 to 10 beside tag 2's keys,
-  all of them or none: 3 the secret ActivateCredential returned, 32 bytes;
-  4 the quote's `TPMS_ATTEST` and 5 its `TPMT_SIGNATURE`; 6 the four PCR
-  values, 128 bytes, PCRs 4, 11, 12 and 13 in that order; 7 the event log;
-  8 the cluster key's `TPMT_PUBLIC`; 9 its certify's `TPMS_ATTEST` and 10
-  that signature. An attest is 1 to 2048 bytes and a signature 1 to 256.
-- **The event log** is the firmware's log with only its Spec ID event and
-  PCR 4's events, at most 32 KiB, so the Proof fits a frame. The join
-  drops the other PCRs' events, which nothing checks; the replay to the
-  quoted PCR 4 still holds the kept events to the TPM.
-- **Qualifying data** for the quote and the certify is
-  `SHA-256("ninelives-attest-v1" ‖ exporter ‖ nonce ‖ token id)`, with the
-  Proof's 32 bytes of exporter output, the Challenge's nonce and the
-  token id, 99 bytes in all.
-- **The approval fingerprint** for an attested core join is SHA-256 over
-  the kinds and public keys as join.md has it, then the byte `7` and the
-  cluster key's `TPMT_PUBLIC`.
-
-A message out of this order, or a version 2 field in a version 1 exchange,
-is the other side breaking the protocol: permanent on the join's side,
-`bad_request` on the issuer's.
-
 **Retries.** A core join retries while it waits for approval, and a
 different key set on a retry blocks the token (join.md). So the AK and the
 cluster key are created once, on the first run, and their public and
@@ -232,14 +198,47 @@ gets the same policy: `PolicyAuthorize` with the PCR policy key over PCR 4
 and 11, and the NV counter for the minimum version, so only an allowed,
 current image on this machine can use it.
 
+## How the join reaches the TPM
+
+Two things on a booted machine belong to root and nothing else, and the
+join runs at its own uid after the privilege drop:
+
+- **`/dev/tpmrm0`**, which devtmpfs makes `root:root 0600`. The init, in
+  boot step 5 beside the request FIFO, opens it with `O_PATH | O_NOFOLLOW`,
+  checks that it is a character device whose number matches
+  `/sys/class/tpmrm/tpmrm0/dev`, and sets its group to `tss` (gid 903, fixed
+  in `images/users.toml` and the init, like `nl-stop` and `nl-inspect`) and
+  its mode to 0660, through the fd: `fchownat` and `fchmodat2` with
+  `AT_EMPTY_PATH`, since `fchown` and `fchmod` refuse an `O_PATH` fd. Only the join and `nl-tpm` are in `tss`,
+  and `init check` refuses gid 903 for any other service. `/dev/tpm0`, the
+  raw device without the resource manager, stays `root:root 0600`: nothing
+  uses it. A machine with no TPM has no `/dev/tpmrm0`, and the join sends
+  version 1 (above).
+- **The firmware's event log**, `/sys/kernel/security/tpm0/binary_bios_measurements`,
+  which securityfs makes `root:root 0440`. On a first boot only (no
+  `$DATA/join/role`), and only when the config runs a join, the init in
+  boot step 5 mounts securityfs read-only, reads the log (at most 256 KiB,
+  the join's own bound), writes it to `$DATA/join/eventlog` (`nl-join`,
+  0440, synced) and unmounts securityfs again, all before any service runs.
+  The join reads that file. A log over 256 KiB, or none, leaves no file, and
+  an attested join stops with the reason on the console.
+
+Copying the log, not mounting securityfs for the join, keeps securityfs
+unmounted after boot, as it is today: it holds lockdown and the LSMs'
+files, which no service needs. The copy is the bytes the firmware logged,
+and the issuer replays it against the PCR 4 the TPM quoted, so a changed
+copy fails check 4 rather than passing. Turned down: setting the
+securityfs file's owner, which leaves securityfs mounted, and giving the
+join `CAP_DAC_READ_SEARCH`, which reaches every file on the machine.
+
 ## Changes this needs elsewhere
 
 | Where | Change | Owner |
 |---|---|---|
 | Kernel | `CONFIG_TCG_TPM`, `CONFIG_TCG_CRB` and `CONFIG_TCG_TIS` (x86_64), `CONFIG_TCG_TIS` over the platform's interface (aarch64), built in, no modules (S2) | kernel policy and fragments |
-| Image | The UKI's Authenticode hash and expected PCR 11 as outputs; the join's and `nl-tpm`'s uids in the `tss` group for `/dev/tpmrm0`, and no others | image build, `users.toml` |
-| Init | `/dev/tpmrm0` in the join's and `nl-tpm`'s Landlock rules only; `nl-tpm` as a core service | init config |
-| Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending` | join |
+| Image | The UKI's Authenticode hash and expected PCR 11 as outputs; the `tss` group, gid 903, with the join's and `nl-tpm`'s uids in it and no others | image build, `users.toml` |
+| Init | In boot step 5, `/dev/tpmrm0` to group `tss`, 0660, and on a first boot the event log copied to `$DATA/join/eventlog` ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)); `init check` keeps gid 903 to the join and `nl-tpm`; `/dev/tpmrm0` in their Landlock rules only; `nl-tpm` as a core service | init, init config |
+| Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending`; the event log read from `$DATA/join/eventlog` | join |
 | `nl-tpm` | Signs a renewal nonce with the cluster key for the renewal helpers, nothing else | new, small |
 | Issuer | The checks above, the EK pin on Make token, the allowed-images list and its Admin commands, the registry columns | issuer |
 | CI | swtpm beside qemu for the core boot test, with a CI-only EK CA | ci.yml, `tools/boot.sh` |

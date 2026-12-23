@@ -13,9 +13,9 @@
 
 - A VM whose storage or port refused the driver's epoch is drained, whatever the claim says.
 - With the claim in doubt or lost, no step at all: silence never kills a running VM.
-- A desired entry older than the one last acted on moves nothing, so a cache that is behind can't move a VM backwards.
+- A desired entry older than the one last acted on, or than the one QEMU was started for, moves nothing, so a cache that is behind can't move a VM backwards.
 - Off or deleted: ACPI power-down, then a kill after 2 minutes. Deleted, and stopped: give up the claim.
-- On: open the volumes, then start. A newer spec powers down and starts again. A start whose control socket doesn't answer in a minute is killed. A crash restarts after 10 s, doubling per crash in a row up to 5 minutes.
+- On: open the volumes, then start. Another spec powers down and starts again; a newer entry with the same spec restarts nothing. A start whose control socket doesn't answer in a minute is killed, wanted or not, and counts as a crash. A crash restarts after 10 s, doubling per crash in a row up to 5 minutes.
 
 What the command line holds, and why:
 

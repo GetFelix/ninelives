@@ -130,6 +130,47 @@ The exchange's messages are version 2 with these layouts: version 1 refuses
 unknown tags, so the new steps cannot be added to it. A join with a token
 that holds no EK may use either version.
 
+**Version 2 layouts.** Decided, in [join.md](join.md#the-exchange-with-the-issuer)'s
+encoding (tag 1 the message type, then each field once, in tag order, with
+exact lengths):
+
+- **Hello** is unchanged, version `1`: its version is the framing's, which
+  both exchanges share. A join learns nothing from it about attestation.
+- **Join**, version `2` in tag 2, picks this exchange; version `1` is the
+  exchange without attestation. An issuer that only knows version 1 answers
+  a version 2 Join with `bad_request`.
+- **Challenge** gains tag 5, `attest`: one byte, `1`, present only in answer
+  to a version 2 Join whose token holds an EK. Without it the exchange goes
+  on as version 1 does, from Proof.
+- **Endorse**, type 16, machine to issuer, only after a Challenge with
+  `attest`: tag 2 the EK's public area and tag 3 the AK's, each a
+  `TPMT_PUBLIC` of 1 to 1024 bytes; tag 4, optional, the EK's certificate
+  from the TPM's NV index, DER, 1 to 4096 bytes.
+- **Activate**, type 17, issuer to machine, only after an Endorse: tag 2
+  the credential (`TPM2B_ID_OBJECT`'s content) and tag 3 the encrypted
+  secret (`TPM2B_ENCRYPTED_SECRET`'s content), each 1 to 1024 bytes.
+- **Proof**, after an Activate, carries tags 3 to 10 beside tag 2's keys,
+  all of them or none: 3 the secret ActivateCredential returned, 32 bytes;
+  4 the quote's `TPMS_ATTEST` and 5 its `TPMT_SIGNATURE`; 6 the four PCR
+  values, 128 bytes, PCRs 4, 11, 12 and 13 in that order; 7 the event log;
+  8 the cluster key's `TPMT_PUBLIC`; 9 its certify's `TPMS_ATTEST` and 10
+  that signature. An attest is 1 to 2048 bytes and a signature 1 to 256.
+- **The event log** is the firmware's log with only its Spec ID event and
+  PCR 4's events, at most 32 KiB, so the Proof fits a frame. The join
+  drops the other PCRs' events, which nothing checks; the replay to the
+  quoted PCR 4 still holds the kept events to the TPM.
+- **Qualifying data** for the quote and the certify is
+  `SHA-256("ninelives-attest-v1" ‖ exporter ‖ nonce ‖ token id)`, with the
+  Proof's 32 bytes of exporter output, the Challenge's nonce and the
+  token id, 99 bytes in all.
+- **The approval fingerprint** for an attested core join is SHA-256 over
+  the kinds and public keys as join.md has it, then the byte `7` and the
+  cluster key's `TPMT_PUBLIC`.
+
+A message out of this order, or a version 2 field in a version 1 exchange,
+is the other side breaking the protocol: permanent on the join's side,
+`bad_request` on the issuer's.
+
 **Retries.** A core join retries while it waits for approval, and a
 different key set on a retry blocks the token (join.md). So the AK and the
 cluster key are created once, on the first run, and their public and

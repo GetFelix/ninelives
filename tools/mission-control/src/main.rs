@@ -8,6 +8,7 @@ mod access;
 mod audit;
 mod chart;
 mod data;
+mod nodeops;
 mod pages;
 mod plan;
 mod shell;
@@ -17,7 +18,9 @@ mod view;
 
 use dioxus::prelude::*;
 
-use pages::{Access, Audit, Capacity, Cluster, Machines, Overview, Run, Stats, Why, Workloads};
+use pages::{
+    Access, Audit, Capacity, Cluster, Machines, Node, Overview, Run, Stats, Why, Workloads,
+};
 use shell::Shell;
 use view::View;
 
@@ -52,6 +55,8 @@ pub(crate) enum Route {
         // view is a link (I11).
         #[route("/machines?:view")]
         Machines { view: View },
+        #[route("/machines/:id")]
+        Node { id: String },
         #[route("/access")]
         Access {},
         #[route("/audit")]

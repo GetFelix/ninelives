@@ -57,6 +57,9 @@ pub(crate) struct Compared {
     pub(crate) start: Start,
     /// Inputs run, from the start to the end of the comparison.
     pub(crate) steps: u64,
+    /// Where `--to` asked comparing to stop, when no decision is recorded
+    /// that far and the comparison stopped at the last one instead.
+    pub(crate) asked_end: Option<u64>,
     pub(crate) report: WhatIf,
 }
 
@@ -113,7 +116,16 @@ pub(crate) async fn what_if<L: Log>(
         first..end,
     )
     .map_err(|e| anyhow!("{} holds a record that does not decode: {e}", out.name))?;
+    let range_end = end;
+    let asked_end = options.to.is_some().then_some(end);
     let end = end.min(recorded.end());
+    let asked_end = asked_end.filter(|asked| *asked > end);
+    if end <= from {
+        bail!(
+            "{}",
+            nothing_to_compare(from, range_end, options.to.is_some(), recorded.end())
+        );
+    }
     at::check_cap(end.saturating_sub(first), &start, options.max_inputs)?;
     let mut tracker = Tracker::new(&recorded, from, first);
     let steps = run(
@@ -127,14 +139,40 @@ pub(crate) async fn what_if<L: Log>(
     )
     .await
     .map_err(|e| explained(e, &start))?;
+    let report = tracker.finish(end);
+    if report.inputs == 0 {
+        bail!(
+            "{}",
+            nothing_to_compare(from, range_end, options.to.is_some(), recorded.end())
+        );
+    }
     Ok(Compared {
         id: id.to_owned(),
         module: candidate.hash,
         feed: feed.stream.name.clone(),
         start,
         steps,
-        report: tracker.finish(end.max(from)),
+        asked_end,
+        report,
     })
+}
+
+/// Why a what-if from `from` compared no input. `range_end` is where the
+/// input stream or `--to` (`to_given`) ended the range; recorded decisions
+/// were found only below `recorded_end`.
+fn nothing_to_compare(from: u64, range_end: u64, to_given: bool, recorded_end: u64) -> String {
+    if range_end <= from && to_given {
+        format!("--to ends the comparison at or before --from {from}; nothing to compare")
+    } else if range_end <= from {
+        format!("the input stream has no input at or after --from {from}; nothing to compare")
+    } else if recorded_end == 0 {
+        "no decision is recorded for these inputs; nothing to compare".to_owned()
+    } else {
+        format!(
+            "the last recorded decision is for input {}, below --from {from}; nothing to compare",
+            recorded_end.saturating_sub(1)
+        )
+    }
 }
 
 /// The first step a comparison from `from` takes on `feed`: an offset as

@@ -1,0 +1,73 @@
+# felix-broker's seccomp profile (docs/components/init.md, "Service
+# profiles"). scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/felix-broker.bpf for each architecture; a call
+# not listed here is refused with EKEYREJECTED.
+#
+# Recorded from Felix v0.8.0-preview.4 on Debian 13's glibc, three brokers
+# through smoke_cluster.py's whole run (form, finalize, the counter, a
+# producer, the lease holder's machine killed, takeover, check, stop), under
+# `strace -f`, then read against the binary's dependencies (tokio, quinn,
+# rustls, openraft, mimalloc). Each rule says where its calls come from.
+# The order is the order the program tests them in, most frequent first.
+# Calls only aarch64 has (the *at forms of x86_64's older calls) are listed
+# beside them, so the same profile builds for both; scripts/image_seccomp.py
+# leaves out what an architecture lacks.
+
+program = "/usr/lib/felix/felix-broker"
+
+[[allow]]
+why = "The hot path: tokio's epoll loop and futex wakeups, QUIC datagrams with GSO and GRO"
+calls = ["futex", "epoll_wait", "epoll_pwait", "recvmmsg", "sendmsg", "recvmsg", "write", "writev", "read", "recvfrom", "sendto"]
+
+[[allow]]
+why = "The durable log: segment files, the Raft caches' state, fsync on every commit"
+calls = ["openat", "open", "close", "pread64", "pwrite64", "fsync", "fdatasync", "lseek", "fstat", "statx",
+         "newfstatat", "getdents64", "flock", "mkdir", "mkdirat", "rename", "renameat", "renameat2", "unlink",
+         "unlinkat", "readlink", "readlinkat", "access", "faccessat", "faccessat2", "fallocate", "ftruncate"]
+
+[[allow]]
+why = "Sockets: QUIC on UDP, the control plane over HTTP, the metrics listener"
+calls = ["bind", "connect", "listen", "accept4", "getsockname", "getpeername", "getsockopt", "setsockopt",
+         "shutdown", "epoll_create1", "epoll_ctl", "eventfd2", "fcntl", "poll", "ppoll"]
+
+[[allow]]
+why = "IPv4 and IPv6 sockets only: no netlink, packet or Unix socket"
+calls = ["socket"]
+args = [{ arg = 0, in = [2, 10] }]   # AF_INET, AF_INET6
+
+[[allow]]
+why = "tokio's signal driver wakes itself through a Unix socket pair"
+calls = ["socketpair"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX
+
+[[allow]]
+why = "std's set_nonblocking, and the test image's `init probe planted` waiting for the Raft ports"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421] }]   # FIONBIO
+
+[[allow]]
+why = "Memory: glibc and mimalloc"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Threads: glibc's pthread_create (clone3 only; seccomp cannot read its flags, see init.md), and the scheduler calls the launcher's rules hold to the caller"
+calls = ["clone3", "set_robust_list", "rseq", "gettid", "sched_getaffinity", "sched_setaffinity", "sched_yield",
+         "exit"]
+
+[[allow]]
+why = "Thread names, glibc's named mappings, and mimalloc turning transparent huge pages off for itself"
+calls = ["prctl"]
+args = [{ arg = 0, in = [15, 41, 0x53564d41] }]   # PR_SET_NAME, PR_SET_THP_DISABLE, PR_SET_VMA
+
+[[allow]]
+why = "Signals: the SIGTERM handler, stack overflow guards, abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "restart_syscall"]
+
+[[allow]]
+why = "Time and randomness: clock_gettime and gettimeofday only when the clock source has no vDSO"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup, the launcher's execve, mimalloc's sizing"
+calls = ["execve", "arch_prctl", "set_tid_address", "prlimit64", "getpid", "geteuid", "uname", "sysinfo",
+         "exit_group"]

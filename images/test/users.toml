@@ -308,3 +308,27 @@ count = 4
 gid = 1941
 service = "probe-pool"
 requirement = "test image: the child pool's four slots (0017, #344)"
+
+[[user]]
+name = "probe-vm"
+uid = 1942
+gid = 1942
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the VM jail probe's pool service (#345)"
+
+[[group]]
+name = "probe-vm"
+gid = 1942
+
+[[group]]
+name = "probe-vm-pool"
+gid = 1943
+
+[[uid_range]]
+first = 300100
+count = 2
+gid = 1943
+service = "probe-vm"
+requirement = "test image: the VM jail probe's two slots (#345)"
+

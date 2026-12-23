@@ -559,6 +559,16 @@ POOL_BITS = [(1, "its first message was not slots, or listed what it should not"
              (16, "slot 0's directory was not empty after reset"),
              (32, "its second instance did not find the sleeper in slots, or could not stop it"),
              (64, "its pool socket failed, broke the layout or went quiet")]
+# A VM's jail without QEMU (#345): its first instance starts the escape
+# probe in a pool shaped as a VM's and exits with its verdict; later
+# instances sleep (init/src/probe/vm.rs). The child's own failures are on
+# the service's output as "the child ended ..." with its code.
+VM = "probe-vm"
+VM_BITS = [(1, "its pool socket failed, broke the layout or went quiet, or the first message was not slots"),
+           (2, "it could not write slot 0's pids.max"),
+           (4, "the escape probe's start was refused, or it exited with anything but 0: it opened a path "
+               "outside /usr, wrote a file, made a socket, entered a namespace or mounted, forked past its "
+               "pids.max, or its stdin was not its socket")]
 NOSYS, TRACE, FILL, FLOOD = "probe-nosys", "probe-trace", "probe-fill", "probe-flood"
 # Exits once leaving a daemon; its next instance checks it starts alone (I4).
 DAEMON = "probe-daemon"
@@ -676,6 +686,7 @@ CHECKS = {
            (16, "it could not open its file")],
     FLOOD: [(1, "a write to its stdout failed, so less than it was told was written")],
     POOL: POOL_BITS,
+    VM: VM_BITS,
 }
 CRASH_CODE = 3
 # The init times a backoff or a stop from the instant it handles the event,
@@ -733,7 +744,8 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919),
             WRITER: (1920, 1920),
             NETWORK: (1930, 1930), SMOKE_CP: (1931, 1931), SMOKE_BROKER: (1932, 1932),
-            SMOKE_FELIXD: (1933, 1933), POOL: (1940, 1940)}
+            SMOKE_FELIXD: (1933, 1933), POOL: (1940, 1940),
+            VM: (1942, 1942)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).

@@ -293,7 +293,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(names, ["network", "smoke-controlplane", "smoke-broker", "smoke-felixd", "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret", "probe-pool",
-                                 "probe-daemon", "probe-dump", "probe-nosys", "probe-trace",
+                                 "probe-vm", "probe-daemon", "probe-dump", "probe-nosys", "probe-trace",
                                  "probe-fill", "probe-flood", "probe-writer"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
@@ -308,7 +308,7 @@ class Variants(unittest.TestCase):
             self.assertEqual(s["exec"][:2], ["/usr/lib/ninelives/init", "probe"])
         for arch in ("x86_64", "aarch64"):
             profiles = {f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, arch)
-                        for p in ("felix-controlplane", "felix-broker", "felixd")}
+                        for p in ("felix-controlplane", "felix-broker", "felixd", "vm-escape")}
             self.assertEqual(ic.variant_files("test", arch), {
                 **profiles,
                 ic.TEST_SECCOMP: ic.ALLOW_ALL,

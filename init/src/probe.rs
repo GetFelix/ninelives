@@ -36,6 +36,7 @@ mod pool;
 mod process;
 mod secret;
 mod trace;
+mod vm;
 pub(crate) mod writer;
 
 /// What the probe was asked to do.
@@ -66,6 +67,10 @@ pub(crate) enum Probe {
     Pool,
     /// A child in one of its slots: see [`pool`].
     Child(pool::Child),
+    /// `probe vm`: the VM jail pool's service (#345).
+    Vm,
+    /// `probe child vm-escape`: a VM jail's escape probe.
+    VmEscape,
     /// The inspector, run as the one service in `nl-inspect`, which sees
     /// every process: no root-owned file is writable on a writable mount
     /// outside `/proc`, `/sys` and `/dev` (I19); no exited child of PID 1
@@ -367,6 +372,8 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, rest @ ..] if what == "planted" => planted::parse(rest).map(Probe::Planted),
         [what] if what == "pool" => Some(Probe::Pool),
+        [what] if what == "vm" => Some(Probe::Vm),
+        [what, escape] if what == "child" && escape == "vm-escape" => Some(Probe::VmEscape),
         [what, rest @ ..] if what == "child" => pool::parse_child(rest).map(Probe::Child),
         [what, other] if what == "escalate" => other
             .to_str()
@@ -600,6 +607,8 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Flood(mib) => flood::run(mib),
         Probe::Writer => writer::run(),
         Probe::Pool => pool::linux::run_pool(),
+        Probe::Vm => vm::linux::run_service(),
+        Probe::VmEscape => vm::linux::run_escape(),
         Probe::Child(what) => pool::linux::run_child(&what),
     }
 }

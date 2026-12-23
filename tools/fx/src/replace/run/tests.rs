@@ -102,7 +102,7 @@ fn ask(role: &str) -> Ask {
 
 fn go(ask: &Ask, cut_off: bool, issuer: &mut FakeIssuer) -> (Report, Vec<Duration>) {
     let mut waited = Vec::new();
-    let report = run(ask, cut_off, issuer, &mut |d| waited.push(d));
+    let report = run(ask, cut_off, issuer, None, &mut |d| waited.push(d));
     (report, waited)
 }
 
@@ -240,4 +240,107 @@ fn the_run_s_json_says_it_ran() {
     assert_eq!(j["preview"], false);
     assert_eq!(j["exit"], 2);
     assert_eq!(j["steps"][2]["result"], "done");
+}
+
+/// A control plane that records the principals it was asked to revoke.
+#[derive(Default)]
+struct FakeControlPlane {
+    revoked: Vec<String>,
+    answer: Option<std::result::Result<Revoked, String>>,
+}
+
+impl ControlPlane for FakeControlPlane {
+    fn revoke(&mut self, principal: &str) -> std::result::Result<Revoked, String> {
+        self.revoked.push(principal.to_owned());
+        self.answer.clone().unwrap_or(Ok(Revoked::Ended(1)))
+    }
+}
+
+const ISS: &str = "issuer.cluster.example";
+
+fn go_cp(ask: &Ask, issuer: &mut FakeIssuer, cp: &mut FakeControlPlane) -> Report {
+    run(ask, true, issuer, Some((ISS, cp)), &mut |_| {})
+}
+
+fn principal(service: &str) -> String {
+    principal_id(ISS, &format!("nl/worker-2/{}/{service}", "ab".repeat(16)))
+}
+
+#[test]
+fn with_the_control_plane_a_worker_s_principal_is_revoked_and_the_run_stops_at_step_5() {
+    let mut issuer = FakeIssuer::new(WireRole::Worker, false);
+    let mut cp = FakeControlPlane::default();
+    let report = go_cp(&ask("worker"), &mut issuer, &mut cp);
+    assert_eq!(cp.revoked, [principal("felixd")]);
+    let r = results(&report);
+    assert_eq!(r[4], ("4", Result::Done));
+    assert_eq!(r[5], ("5", Result::Stopped));
+    assert!(
+        report.lines[4]
+            .said
+            .contains("felixd (1 refresh tokens ended)")
+    );
+    assert_eq!(report.exit, 2);
+}
+
+#[test]
+fn a_storage_machine_s_grant_is_left_with_the_reason_and_the_request() {
+    let mut issuer = FakeIssuer::new(WireRole::Storage, false);
+    let mut cp = FakeControlPlane::default();
+    let report = go_cp(&ask("storage"), &mut issuer, &mut cp);
+    assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
+    let r = results(&report);
+    assert_eq!(r[4], ("4", Result::Done));
+    assert_eq!(r[5], ("4", Result::Stopped));
+    assert!(
+        report.lines[5]
+            .said
+            .contains("every principal of the tenant")
+    );
+    assert!(
+        report.lines[5]
+            .said
+            .contains("group:issuer.cluster.example#node-worker-2")
+    );
+    // Nothing after it is marked stopped a second time.
+    assert!(r[6..].iter().all(|(_, res)| *res == Result::NotRun));
+}
+
+#[test]
+fn a_partial_or_failed_revocation_stops_at_step_4() {
+    for answer in [
+        Ok(Revoked::Partly),
+        Err("could not reach the control plane".to_owned()),
+    ] {
+        let mut issuer = FakeIssuer::new(WireRole::Storage, false);
+        let mut cp = FakeControlPlane {
+            answer: Some(answer),
+            ..FakeControlPlane::default()
+        };
+        let report = go_cp(&ask("storage"), &mut issuer, &mut cp);
+        // The first principal's failure stops the run before the second.
+        assert_eq!(cp.revoked.len(), 1);
+        let r = results(&report);
+        assert_eq!(r[4], ("4", Result::Stopped));
+        assert!(r[5..].iter().all(|(_, res)| *res == Result::NotRun));
+        assert_eq!(report.exit, 2);
+    }
+}
+
+#[test]
+fn the_control_plane_is_not_asked_before_the_wait() {
+    let mut issuer = FakeIssuer::new(WireRole::Worker, false);
+    issuer.lie = true;
+    let mut cp = FakeControlPlane::default();
+    let _ = go_cp(&ask("worker"), &mut issuer, &mut cp);
+    assert!(cp.revoked.is_empty());
+    let mut cp = FakeControlPlane::default();
+    let _ = run(
+        &ask("worker"),
+        false,
+        &mut FakeIssuer::new(WireRole::Worker, false),
+        Some((ISS, &mut cp)),
+        &mut |_| {},
+    );
+    assert!(cp.revoked.is_empty());
 }

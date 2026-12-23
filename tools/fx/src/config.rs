@@ -108,7 +108,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--lifetime-mins <n>] [--from <prefix>] [--yes] [issuer settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
-             [--yes [--cut-off] issuer settings]
+             [--yes [--cut-off] issuer settings [control plane settings]]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -154,9 +154,12 @@ grant it needs, and sends nothing. --keep-evidence adds a disk snapshot before
 the wipe; --retire leaves out the rejoin. With --yes it runs the issuer's
 steps for a worker or storage machine: it reads the role from the issuer,
 takes --cut-off as your word that the machine is powered off or unplugged,
-revokes it at the issuer and waits 150 s, then stops with exit 2 at the
-control plane's step, which you do by hand for now. Run it again to go on:
-what the issuer shows done is skipped.
+revokes it at the issuer and waits 150 s. With --control-plane host:port
+(FX_CONTROL_PLANE), --tenant, --token-file and --ca-file (and --cert-file and
+--key-file when the control plane asks for a certificate) it then revokes the
+machine's Felix principals there. It stops with exit 2 at the first step fx
+does not run yet. Run it again to go on: what the issuer shows done is
+skipped, and revoking again is harmless.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 

@@ -439,7 +439,7 @@ fn row_of(row: &Row, table: Table) -> bool {
     )
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for b in bytes {
         let _ = write!(out, "{b:02x}");
@@ -504,7 +504,7 @@ fn point(spki: &[u8; SPKI_LEN]) -> Option<(&[u8], &[u8])> {
     Some((x, y))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
 }
 

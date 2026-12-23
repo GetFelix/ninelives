@@ -3,8 +3,8 @@
 //!
 //! Without `--yes` it prints every step, the request each makes, who carries
 //! it out and the grant it needs, and sends nothing. With `--yes` it runs the
-//! issuer's steps ([`run`]); the control plane's and the drivers' come in
-//! later slices.
+//! issuer's steps and step 4's revocations at the control plane ([`run`]);
+//! the drivers' come in a later slice.
 
 use std::fmt::Write as _;
 
@@ -57,6 +57,66 @@ pub(crate) struct RunWith {
     /// `--cut-off`: the person's word that the machine is powered off or
     /// unplugged, since no driver does step 1 yet.
     pub(crate) cut_off: bool,
+    /// The control plane, for step 4, when `--control-plane` is set.
+    pub(crate) control_plane: Option<crate::controlplane::CpConn>,
+}
+
+/// The settings for step 4: the control plane's address, then fx's own
+/// Felix settings, which the control plane takes too.
+pub(crate) const CONTROL_PLANE_SETTINGS: [(&str, &str); 6] = [
+    ("--control-plane", "FX_CONTROL_PLANE"),
+    ("--tenant", "FX_TENANT"),
+    ("--token-file", "FX_TOKEN_FILE"),
+    ("--ca-file", "FX_CA_FILE"),
+    ("--cert-file", "FX_CERT_FILE"),
+    ("--key-file", "FX_KEY_FILE"),
+];
+
+fn control_plane(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<crate::controlplane::CpConn>, String> {
+    let get = |flag: &str| -> Option<String> {
+        let var = CONTROL_PLANE_SETTINGS
+            .iter()
+            .find(|(f, _)| *f == flag)
+            .map_or("", |(_, v)| *v);
+        given
+            .iter()
+            .find(|(f, _)| *f == flag)
+            .map(|(_, v)| v.clone())
+            .or_else(|| env(var))
+            .filter(|v| !v.is_empty())
+    };
+    let Some(address) = get("--control-plane") else {
+        return Ok(None);
+    };
+    match address.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty()
+                && host.parse::<std::net::IpAddr>().is_err()
+                && port.parse::<u16>().is_ok() => {}
+        _ => {
+            return Err(
+                "--control-plane is host:port, the host the name on its certificate".to_owned(),
+            );
+        }
+    }
+    let need =
+        |flag: &str| get(flag).ok_or_else(|| format!("{flag} is required with --control-plane"));
+    let identity = match (get("--cert-file"), get("--key-file")) {
+        (Some(c), Some(k)) => Some((c.into(), k.into())),
+        (None, None) => None,
+        _ => return Err("--cert-file and --key-file go together".to_owned()),
+    };
+    Ok(Some(crate::controlplane::CpConn {
+        address,
+        tenant: need("--tenant")?,
+        token_file: need("--token-file")?.into(),
+        ca_file: need("--ca-file")?.into(),
+        identity,
+        timeout: std::time::Duration::from_secs(30),
+    }))
 }
 
 /// Who carries a step out.
@@ -157,6 +217,7 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
             "--cut-off" => cut_off = true,
             flag if crate::config::ISSUER_SETTINGS
                 .iter()
+                .chain(CONTROL_PLANE_SETTINGS.iter())
                 .any(|(f, _)| *f == flag) =>
             {
                 let v = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -165,6 +226,7 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
                 }
                 let flag = crate::config::ISSUER_SETTINGS
                     .iter()
+                    .chain(CONTROL_PLANE_SETTINGS.iter())
                     .map(|(f, _)| *f)
                     .find(|f| *f == flag)
                     .unwrap_or_default();
@@ -193,9 +255,13 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
         Some(Box::new(RunWith {
             conn: crate::config::issuer_conn(&given, env)?,
             cut_off,
+            control_plane: control_plane(&given, env)?,
         }))
     } else if cut_off || !given.is_empty() {
-        return Err("--cut-off and the issuer settings are for a run, with --yes".to_owned());
+        return Err(
+            "--cut-off, the issuer settings and the control plane settings are for a run, with --yes"
+                .to_owned(),
+        );
     } else {
         None
     };

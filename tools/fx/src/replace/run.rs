@@ -17,6 +17,7 @@ use std::time::Duration;
 use ninelives_join::wire::admin::{Outcome, Row, Table};
 
 use super::{Ask, Role};
+use crate::controlplane::{ControlPlane, Revoked, principal_id};
 use crate::issuer::{self, Fail, Link};
 use crate::render::escape;
 
@@ -87,6 +88,7 @@ impl Lines {
 /// The issuer's record of the machine.
 struct Node {
     role: ninelives_join::state::Role,
+    incarnation: [u8; 16],
     not_after: u64,
     revoked: bool,
 }
@@ -97,11 +99,12 @@ fn read_node(link: &mut dyn Link, id: &str) -> std::result::Result<Option<Node>,
         Row::Node {
             node,
             role,
+            incarnation,
             not_after,
             revoked,
-            ..
         } if node == id => Some(Node {
             role,
+            incarnation,
             not_after,
             revoked,
         }),
@@ -147,6 +150,7 @@ pub(crate) fn run(
     ask: &Ask,
     cut_off: bool,
     link: &mut dyn Link,
+    control_plane: Option<(&str, &mut dyn ControlPlane)>,
     wait: &mut dyn FnMut(Duration),
 ) -> Report {
     // A node id is a DNS label, checked by parse, so it needs no escaping.
@@ -268,9 +272,72 @@ pub(crate) fn run(
         ),
     );
 
-    // Steps 4 on are not run by fx yet.
-    let mut first = true;
-    for step in super::plan(ask).into_iter().skip_while(|s| s.label != "4") {
+    // Step 4 at the control plane, when fx can reach it.
+    let mut stopped = false;
+    let mut from = "4";
+    if let Some((iss, cp)) = control_plane {
+        let services: &[&str] = match ask.role {
+            Role::Storage => &["felixd", "broker"],
+            Role::Worker | Role::Core => &["felixd"],
+        };
+        let mut ended = Vec::new();
+        for service in services {
+            let sub = format!("nl/{n}/{}/{service}", issuer::hex(&node.incarnation));
+            match cp.revoke(&principal_id(iss, &sub)) {
+                Ok(Revoked::Ended(count)) => {
+                    ended.push(format!("{service} ({count} refresh tokens ended)"));
+                }
+                Ok(Revoked::Partly) => {
+                    lines.push(
+                        "4",
+                        Result::Stopped,
+                        format!(
+                            "the control plane revoked {service}'s refresh tokens but not its broker \
+                             sessions, since a member predates revocations: run again once the \
+                             control plane is upgraded"
+                        ),
+                    );
+                    stopped = true;
+                    break;
+                }
+                Err(error) => {
+                    lines.push("4", Result::Stopped, error);
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+        if !stopped {
+            lines.push(
+                "4",
+                Result::Done,
+                format!(
+                    "revoked {n}'s principals at the control plane, ending their refresh chains and \
+                     broker streams: {}",
+                    ended.join(", ")
+                ),
+            );
+            from = "5";
+            if ask.role == Role::Storage {
+                lines.push(
+                    "4",
+                    Result::Stopped,
+                    format!(
+                        "fx does not remove the node-{n} group's grant: Felix revokes every principal \
+                         of the tenant when a group's grant is removed, so every machine would \
+                         authenticate again. Only the issuer can assert that group, and it refuses {n} \
+                         now. To remove it by hand: DELETE /v1/tenants/<tenant>/rbac/policies \
+                         {{\"subject\": \"group:{iss}#node-{n}\", \"object\": \"node:{n}\", \
+                         \"action\": \"node.manage\"}}"
+                    ),
+                );
+                stopped = true;
+            }
+        }
+    }
+
+    // The steps fx does not run yet.
+    for step in super::plan(ask).into_iter().skip_while(|s| s.label != from) {
         if step.label == "9" {
             lines.push(
                 "9",
@@ -282,19 +349,24 @@ pub(crate) fn run(
             );
             continue;
         }
-        let (result, by_hand) = if first {
-            first = false;
-            (
-                Result::Stopped,
-                "fx does not run this step yet; do it by hand, then the steps after it in order: ",
-            )
+        if stopped {
+            lines.push(
+                &step.label,
+                Result::NotRun,
+                format!("{}: {}", step.what, step.request),
+            );
+            continue;
+        }
+        stopped = true;
+        let how = if step.label == "4" {
+            "fx does this step only with --control-plane; do it by hand, then the steps after it in order"
         } else {
-            (Result::NotRun, "")
+            "fx does not run this step yet; do it by hand, then the steps after it in order"
         };
         lines.push(
             &step.label,
-            result,
-            format!("{by_hand}{}: {}", step.what, step.request),
+            Result::Stopped,
+            format!("{how}: {}: {}", step.what, step.request),
         );
     }
     lines.end(2)

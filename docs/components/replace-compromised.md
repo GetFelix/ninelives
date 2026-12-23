@@ -8,9 +8,18 @@ machine (requirement S25). Tracked in
 Status: proposed here. `fx node replace` previews the steps (slice 2), and
 with `--yes` runs the issuer's part of slice 3 for a worker or storage
 machine: the role from the issuer, step 1 on the person's word
-(`--cut-off`), step 2 checked at the issuer before and after, and step 3's
-wait. It stops at step 4, which is by hand until fx has a control plane
-client, and step 9 is `fx issuer make-token`. A core machine is refused,
+(`--cut-off`), step 2 checked at the issuer before and after, step 3's
+wait, and with `--control-plane` step 4's revocation of each of the
+machine's principals (`felixd`, and `broker` on storage), computed from the
+issuer's name and the node's current incarnation. It leaves the
+`node-<id>` group's grant: Felix cannot tell an IdP group's members, so
+removing a group's grant revokes every principal of the tenant, which
+would make every machine authenticate again in the middle of an incident.
+Only the issuer can assert the group, and it refuses the revoked node, so
+the grant is no use to anyone without the issuer's key, which yields every
+node's grant anyway. Whether to remove it later is an open question below.
+The run stops at the first step it does not run, and step 9 is
+`fx issuer make-token`. A core machine is refused,
 since it must leave Raft before step 2. Step records on `sys.nodeops` are
 not written yet; a second run checks the issuer instead. The pieces it orders are designed
 elsewhere: revocation and the wipe in [join.md](join.md#wipe-and-rejoin-s25),
@@ -222,3 +231,4 @@ command does not ask for one.
 |---|---|---|
 | Whether step 1 powers off by default or keeps the machine up with its network cut, for forensics | Gabriel | Before slice 4 |
 | Whether a replaced core machine's tenant key rotation should be done per tenant, in waves, to spread the authentication outage | Gabriel | Before slice 5 |
+| Whether step 4 removes the `node-<id>` group's grant, which revokes every principal of the cluster tenant, or leaves it until Felix can revoke a group's members only | Gabriel | Before a storage machine is replaced for real |

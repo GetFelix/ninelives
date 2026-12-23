@@ -1,0 +1,594 @@
+//! What `nl-backup` does for one step (vm-backup.md, "Services and
+//! steps"): its config, its command line, and running a step against a
+//! [`Store`]. The binary adds only the descriptors it inherits
+//! ([`crate::sys`]) and the S3 connection.
+//!
+//! The VM driver's host side runs `nl-backup` once per step, as its own
+//! user, and passes it the snapshots or new volumes as inherited
+//! descriptors (B6): `nl-backup` opens no volume by path. The step's
+//! outcome is its exit status and the `name=value` lines it prints.
+
+use std::fmt;
+use std::time::{Duration, Instant};
+
+use crate::format::{MAX_DISKS, MAX_SPEC, RepoKey};
+use crate::repo::{Repo, RepoError, Source, Store};
+use crate::s3::{Credentials, Endpoint};
+
+/// Longest config file read.
+pub const MAX_CONFIG_FILE: usize = 16 * 1024;
+/// Longest secret file read: a key with a newline or two.
+pub const MAX_SECRET_FILE: usize = 1024;
+/// A step's time limit when the command line gives none.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3600);
+/// The longest limit a step takes: a day.
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
+
+/// Where the repository is and where its secrets are, from the config
+/// file: one `name value` per line, `#` comments, every name at most once.
+///
+/// ```text
+/// endpoint s3.example.net
+/// port 9000
+/// region us-east-1
+/// bucket ninelives-backups
+/// prefix cluster-a
+/// ca /var/lib/ninelives/trust/backup-ca.pem
+/// access-key-file /var/lib/ninelives/credentials/nl-backup/access-key
+/// secret-key-file /var/lib/ninelives/credentials/nl-backup/secret-key
+/// repository-key-file /var/lib/ninelives/credentials/nl-backup/repository-key
+/// ```
+///
+/// `port` is optional (443). The secrets are files, not values, so the
+/// config itself holds nothing secret and the files can come from
+/// whichever secret source the cluster settles on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub endpoint: Endpoint,
+    pub prefix: String,
+    pub ca: String,
+    pub access_key_file: String,
+    pub secret_key_file: String,
+    pub repository_key_file: String,
+}
+
+/// Why the config, a secret or the command line was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UsageError {
+    /// A config line: its number and what is wrong.
+    Config(usize, &'static str),
+    /// A name the config needs and does not have.
+    Missing(&'static str),
+    /// A secret file's content.
+    Secret(&'static str),
+    /// The command line.
+    Args(String),
+}
+
+impl fmt::Display for UsageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(line, why) => write!(f, "config line {line}: {why}"),
+            Self::Missing(name) => write!(f, "config: no {name}"),
+            Self::Secret(which) => write!(f, "{which}: not a usable secret"),
+            Self::Args(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+fn path_ok(p: &str) -> bool {
+    p.starts_with('/') && !p.split('/').any(|c| c == "..") && !p.contains('\0')
+}
+
+fn prefix_ok(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 256
+        && p.split('/').all(|c| {
+            !c.is_empty()
+                && c != "."
+                && c != ".."
+                && c.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self, UsageError> {
+        let mut fields: [Option<String>; 9] = Default::default();
+        const NAMES: [&str; 9] = [
+            "endpoint",
+            "port",
+            "region",
+            "bucket",
+            "prefix",
+            "ca",
+            "access-key-file",
+            "secret-key-file",
+            "repository-key-file",
+        ];
+        for (n, line) in text.lines().enumerate() {
+            let number = n.saturating_add(1);
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (name, value) = line
+                .split_once(char::is_whitespace)
+                .map(|(n, v)| (n, v.trim()))
+                .ok_or(UsageError::Config(number, "no value"))?;
+            if value.is_empty() || value.contains(char::is_whitespace) {
+                return Err(UsageError::Config(number, "one value, no spaces"));
+            }
+            let slot = NAMES
+                .iter()
+                .position(|known| *known == name)
+                .and_then(|i| fields.get_mut(i))
+                .ok_or(UsageError::Config(number, "unknown name"))?;
+            if slot.is_some() {
+                return Err(UsageError::Config(number, "name given twice"));
+            }
+            *slot = Some(value.to_owned());
+        }
+        let [
+            endpoint,
+            port,
+            region,
+            bucket,
+            prefix,
+            ca,
+            access,
+            secret,
+            repo,
+        ] = fields;
+        let port = port
+            .map(|p| p.parse::<u16>())
+            .transpose()
+            .map_err(|_| UsageError::Missing("valid port"))?;
+        let endpoint = Endpoint {
+            host: endpoint.ok_or(UsageError::Missing("endpoint"))?,
+            port,
+            region: region.ok_or(UsageError::Missing("region"))?,
+            bucket: bucket.ok_or(UsageError::Missing("bucket"))?,
+        };
+        endpoint
+            .check()
+            .map_err(|_| UsageError::Missing("valid endpoint, port, region and bucket"))?;
+        let prefix = prefix.ok_or(UsageError::Missing("prefix"))?;
+        if !prefix_ok(&prefix) {
+            return Err(UsageError::Missing("valid prefix"));
+        }
+        let file = |v: Option<String>, name: &'static str| {
+            v.filter(|p| path_ok(p)).ok_or(UsageError::Missing(name))
+        };
+        Ok(Self {
+            endpoint,
+            prefix,
+            ca: file(ca, "absolute ca path")?,
+            access_key_file: file(access, "absolute access-key-file path")?,
+            secret_key_file: file(secret, "absolute secret-key-file path")?,
+            repository_key_file: file(repo, "absolute repository-key-file path")?,
+        })
+    }
+
+    /// The S3 credentials from the two key files' contents.
+    pub fn credentials(access: &[u8], secret: &[u8]) -> Result<Credentials, UsageError> {
+        let access = secret_text(access).ok_or(UsageError::Secret("access-key-file"))?;
+        let secret = secret_text(secret).ok_or(UsageError::Secret("secret-key-file"))?;
+        Ok(Credentials::new(access, secret))
+    }
+}
+
+/// A secret file's one line: printable ASCII, no spaces, one trailing
+/// newline at most.
+fn secret_text(bytes: &[u8]) -> Option<&str> {
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    (!bytes.is_empty() && bytes.iter().all(u8::is_ascii_graphic))
+        .then(|| std::str::from_utf8(bytes).ok())
+        .flatten()
+}
+
+/// The repository key from its file: 64 hex digits, one trailing newline
+/// at most.
+pub fn repository_key(bytes: &[u8]) -> Result<RepoKey, UsageError> {
+    let bad = UsageError::Secret("repository-key-file");
+    let text = secret_text(bytes).ok_or_else(|| bad.clone())?;
+    if text.len() != 64 {
+        return Err(bad);
+    }
+    let mut key = [0u8; 32];
+    for (i, byte) in key.iter_mut().enumerate() {
+        let at = i.saturating_mul(2);
+        let pair = text
+            .get(at..at.saturating_add(2))
+            .ok_or_else(|| bad.clone())?;
+        *byte = u8::from_str_radix(pair, 16).map_err(|_| bad.clone())?;
+    }
+    RepoKey::new(&key).map_err(|_| bad)
+}
+
+/// One step, as the command line names it. Descriptors are numbers here;
+/// the binary takes them before the step runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Opens the repository (writing its `config` if the bucket has none)
+    /// and prints the key's fingerprint.
+    Check,
+    BackUp {
+        vm: String,
+        backup: String,
+        time: i64,
+        spec_fd: i32,
+        disks: Vec<(String, i32)>,
+    },
+    Restore {
+        vm: String,
+        backup: String,
+        disks: Vec<(String, i32)>,
+    },
+    /// Whether a backup's manifest is in the bucket: the probe for a backup
+    /// whose outcome is unknown (B2: the manifest goes last).
+    Has {
+        vm: String,
+        backup: String,
+    },
+    List,
+    Delete {
+        vm: String,
+        backup: String,
+    },
+    Collect,
+}
+
+/// A command line: the config file, the step and its time limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    pub config: String,
+    pub timeout: Duration,
+    pub step: Step,
+}
+
+pub const USAGE: &str = "usage: nl-backup --config PATH [--timeout SECS] STEP
+steps:
+  check
+  back-up --vm VM --backup ID --time SECS --spec-fd FD --disk SERIAL=FD...
+  restore --vm VM --backup ID --disk SERIAL=FD...
+  has --vm VM --backup ID
+  list
+  delete --vm VM --backup ID
+  collect
+descriptors are inherited, 3 or more, each named once";
+
+fn args_err(why: impl Into<String>) -> UsageError {
+    UsageError::Args(why.into())
+}
+
+fn fd_number(s: &str) -> Result<i32, UsageError> {
+    s.parse::<i32>()
+        .ok()
+        .filter(|n| (3..=1023).contains(n))
+        .ok_or_else(|| args_err(format!("descriptor {s:?}: 3 to 1023")))
+}
+
+/// A VM or backup id: the characters an object key segment can hold
+/// unescaped, as the manifest checks them.
+fn id_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && s != "."
+        && s != ".."
+}
+
+impl Command {
+    pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Self, UsageError> {
+        let mut config = None;
+        let mut timeout = None;
+        let mut step = None;
+        let mut vm = None;
+        let mut backup = None;
+        let mut time = None;
+        let mut spec_fd = None;
+        let mut disks: Vec<(String, i32)> = Vec::new();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let mut value = |name: &str| {
+                args.next()
+                    .ok_or_else(|| args_err(format!("{name} needs a value")))
+            };
+            let once = |slot: &Option<String>, name: &str| {
+                if slot.is_some() {
+                    Err(args_err(format!("{name} given twice")))
+                } else {
+                    Ok(())
+                }
+            };
+            match arg.as_str() {
+                "--config" => {
+                    once(&config, "--config")?;
+                    config = Some(value("--config")?);
+                }
+                "--timeout" => {
+                    once(&timeout, "--timeout")?;
+                    timeout = Some(value("--timeout")?);
+                }
+                "--vm" => {
+                    once(&vm, "--vm")?;
+                    vm = Some(value("--vm")?);
+                }
+                "--backup" => {
+                    once(&backup, "--backup")?;
+                    backup = Some(value("--backup")?);
+                }
+                "--time" => {
+                    once(&time, "--time")?;
+                    time = Some(value("--time")?);
+                }
+                "--spec-fd" => {
+                    once(&spec_fd, "--spec-fd")?;
+                    spec_fd = Some(value("--spec-fd")?);
+                }
+                "--disk" => {
+                    let v = value("--disk")?;
+                    let (serial, fd) = v
+                        .split_once('=')
+                        .ok_or_else(|| args_err("--disk is SERIAL=FD"))?;
+                    if !id_ok(serial) {
+                        return Err(args_err(format!("disk serial {serial:?}")));
+                    }
+                    disks.push((serial.to_owned(), fd_number(fd)?));
+                }
+                s if s.starts_with('-') => return Err(args_err(format!("unknown option {s}"))),
+                s => {
+                    if step.is_some() {
+                        return Err(args_err(format!("a second step {s:?}")));
+                    }
+                    step = Some(s.to_owned());
+                }
+            }
+        }
+        let config = config.ok_or_else(|| args_err("no --config"))?;
+        if !path_ok(&config) {
+            return Err(args_err("--config is an absolute path"));
+        }
+        let timeout = match timeout {
+            None => DEFAULT_TIMEOUT,
+            Some(t) => t
+                .parse::<u64>()
+                .ok()
+                .map(Duration::from_secs)
+                .filter(|d| !d.is_zero() && *d <= MAX_TIMEOUT)
+                .ok_or_else(|| args_err("--timeout is 1 to 86400 seconds"))?,
+        };
+        let step_name = step.ok_or_else(|| args_err("no step"))?;
+        let id = |v: Option<String>, name: &str| {
+            v.filter(|s| id_ok(s))
+                .ok_or_else(|| args_err(format!("{step_name} needs a valid {name}")))
+        };
+        let uses_disks = matches!(step_name.as_str(), "back-up" | "restore");
+        let unused = |present: bool, name: &str| {
+            if present {
+                Err(args_err(format!("{step_name} takes no {name}")))
+            } else {
+                Ok(())
+            }
+        };
+        if !uses_disks {
+            unused(!disks.is_empty(), "--disk")?;
+        }
+        if step_name != "back-up" {
+            unused(time.is_some(), "--time")?;
+            unused(spec_fd.is_some(), "--spec-fd")?;
+        }
+        let names_backup = matches!(step_name.as_str(), "back-up" | "restore" | "has" | "delete");
+        if !names_backup {
+            unused(vm.is_some(), "--vm")?;
+            unused(backup.is_some(), "--backup")?;
+        }
+        let step = match step_name.as_str() {
+            "check" => Step::Check,
+            "list" => Step::List,
+            "collect" => Step::Collect,
+            "has" => Step::Has {
+                vm: id(vm, "--vm")?,
+                backup: id(backup, "--backup")?,
+            },
+            "delete" => Step::Delete {
+                vm: id(vm, "--vm")?,
+                backup: id(backup, "--backup")?,
+            },
+            "restore" => Step::Restore {
+                vm: id(vm, "--vm")?,
+                backup: id(backup, "--backup")?,
+                disks: checked_disks(disks, None)?,
+            },
+            "back-up" => {
+                let spec_fd = fd_number(&spec_fd.ok_or_else(|| args_err("no --spec-fd"))?)?;
+                Step::BackUp {
+                    vm: id(vm, "--vm")?,
+                    backup: id(backup, "--backup")?,
+                    time: time
+                        .and_then(|t| t.parse::<i64>().ok())
+                        .filter(|t| *t >= 0)
+                        .ok_or_else(|| args_err("--time is seconds since 1970"))?,
+                    disks: checked_disks(disks, Some(spec_fd))?,
+                    spec_fd,
+                }
+            }
+            other => return Err(args_err(format!("unknown step {other:?}"))),
+        };
+        Ok(Self {
+            config,
+            timeout,
+            step,
+        })
+    }
+
+    /// Every descriptor the step names, for the binary to take.
+    pub fn descriptors(&self) -> Vec<i32> {
+        match &self.step {
+            Step::BackUp { spec_fd, disks, .. } => std::iter::once(*spec_fd)
+                .chain(disks.iter().map(|(_, fd)| *fd))
+                .collect(),
+            Step::Restore { disks, .. } => disks.iter().map(|(_, fd)| *fd).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// One to [`MAX_DISKS`] disks, no serial or descriptor twice, and none the
+/// spec's.
+fn checked_disks(
+    disks: Vec<(String, i32)>,
+    spec_fd: Option<i32>,
+) -> Result<Vec<(String, i32)>, UsageError> {
+    if disks.is_empty() || disks.len() > MAX_DISKS {
+        return Err(args_err(format!("1 to {MAX_DISKS} --disk")));
+    }
+    for (i, (serial, fd)) in disks.iter().enumerate() {
+        let later = disks.get(i.saturating_add(1)..).unwrap_or_default();
+        if later.iter().any(|(s, _)| s == serial) {
+            return Err(args_err(format!("disk {serial} given twice")));
+        }
+        if later.iter().any(|(_, f)| f == fd) || spec_fd == Some(*fd) {
+            return Err(args_err(format!("descriptor {fd} given twice")));
+        }
+    }
+    Ok(disks)
+}
+
+/// A step's descriptors, taken: the spec's text for a backup, and each
+/// disk's descriptor by serial.
+pub struct Taken<F> {
+    pub spec: Option<String>,
+    pub disks: Vec<(String, F)>,
+}
+
+/// Why a step failed, as the binary reports it.
+#[derive(Debug)]
+pub enum StepError {
+    Usage(UsageError),
+    Repo(RepoError),
+}
+
+impl fmt::Display for StepError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Usage(e) => write!(f, "{e}"),
+            Self::Repo(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for StepError {}
+
+impl From<RepoError> for StepError {
+    fn from(e: RepoError) -> Self {
+        Self::Repo(e)
+    }
+}
+
+impl From<UsageError> for StepError {
+    fn from(e: UsageError) -> Self {
+        Self::Usage(e)
+    }
+}
+
+/// Checks a spec read from its descriptor: at most [`MAX_SPEC`] bytes of
+/// one line of text, a trailing newline allowed.
+pub fn spec_text(bytes: Vec<u8>) -> Result<String, UsageError> {
+    let bad = || args_err("the spec descriptor holds no valid spec");
+    let mut text = String::from_utf8(bytes).map_err(|_| bad())?;
+    if text.ends_with('\n') {
+        text.pop();
+    }
+    if text.is_empty() || text.len() > MAX_SPEC || text.contains(char::is_control) {
+        return Err(bad());
+    }
+    Ok(text)
+}
+
+/// Runs `command`'s step on `store` with `key` and the descriptors taken,
+/// and returns the `name=value` lines to print.
+pub fn run<S: Store, F: std::os::fd::AsFd>(
+    store: &S,
+    prefix: &str,
+    key: &RepoKey,
+    command: &Command,
+    taken: Taken<F>,
+) -> Result<Vec<String>, StepError> {
+    let deadline = Instant::now()
+        .checked_add(command.timeout)
+        .ok_or_else(|| args_err("--timeout"))?;
+    let repo = Repo::open(store, prefix, key)?;
+    let lines = match &command.step {
+        Step::Check => vec![format!("fingerprint={}", key.fingerprint_hex())],
+        Step::BackUp {
+            vm, backup, time, ..
+        } => {
+            let spec = taken.spec.ok_or_else(|| args_err("no spec"))?;
+            let mut sources = Vec::with_capacity(taken.disks.len());
+            for (serial, fd) in taken.disks {
+                // Snapshots are plain files (0021), whose length is their
+                // size; a device's would read as 0.
+                let stat = rustix::fs::fstat(&fd).map_err(RepoError::Disk)?;
+                let length = u64::try_from(stat.st_size)
+                    .ok()
+                    .filter(|_| {
+                        rustix::fs::FileType::from_raw_mode(stat.st_mode)
+                            == rustix::fs::FileType::RegularFile
+                    })
+                    .ok_or_else(|| {
+                        RepoError::Targets(format!("{serial} is not a snapshot file"))
+                    })?;
+                sources.push(Source { serial, fd, length });
+            }
+            let report = repo.back_up(vm, backup, *time, &spec, &sources, deadline)?;
+            vec![
+                format!("manifest={}", report.manifest),
+                format!("chunks={}", report.chunks),
+                format!("uploaded={}", report.uploaded),
+                format!("bytes={}", report.bytes),
+            ]
+        }
+        Step::Restore { vm, backup, .. } => {
+            let manifest = repo.restore(vm, backup, &taken.disks, deadline)?;
+            let mut lines = vec![format!("time={}", manifest.time)];
+            lines.extend(
+                manifest
+                    .disks
+                    .iter()
+                    .map(|d| format!("disk={} {} {}", d.serial, d.length, d.chunks.len())),
+            );
+            lines
+        }
+        Step::Has { vm, backup } => match repo.manifest(vm, backup) {
+            Ok(m) => vec!["present=yes".to_owned(), format!("time={}", m.time)],
+            Err(RepoError::NoBackup) => vec!["present=no".to_owned()],
+            Err(e) => return Err(e.into()),
+        },
+        Step::List => repo
+            .backups()?
+            .into_iter()
+            .map(|(vm, backup)| format!("backup={vm} {backup}"))
+            .collect(),
+        Step::Delete { vm, backup } => {
+            repo.delete_backup(vm, backup)?;
+            vec!["deleted=yes".to_owned()]
+        }
+        Step::Collect => {
+            let r = repo.collect(deadline)?;
+            vec![
+                format!("named={}", r.named),
+                format!("young={}", r.young),
+                format!("deleted={}", r.deleted),
+            ]
+        }
+    };
+    Ok(lines)
+}
+
+#[cfg(test)]
+mod tests;

@@ -45,6 +45,16 @@ pub(crate) enum Role {
 impl Role {
     pub(crate) const ALL: [Role; 4] = [Role::Core, Role::Storage, Role::Worker, Role::Executor];
 
+    /// The role a join token names (join.md: core, storage or worker). An
+    /// effect executor joins as a worker and advertises its effect kinds.
+    pub(crate) fn join_role(self) -> &'static str {
+        match self {
+            Role::Core => "core",
+            Role::Storage => "storage",
+            Role::Worker | Role::Executor => "worker",
+        }
+    }
+
     pub(crate) fn group(self) -> &'static str {
         match self {
             Role::Core => "Core",
@@ -117,6 +127,63 @@ const fn m(
         net_in,
         net_out,
         last_report,
+    }
+}
+
+/// What a machine's node page shows beyond the Machines table: what it
+/// runs, since when, and whether it is drained.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct NodeFacts {
+    /// The image release and its build, as the init reports it.
+    pub(crate) image: &'static str,
+    pub(crate) kernel: &'static str,
+    /// The boot id the init reports; a `sys.nodeops` request names it.
+    pub(crate) boot_id: &'static str,
+    pub(crate) booted: &'static str,
+    pub(crate) cpu: &'static str,
+    pub(crate) disk: &'static str,
+    /// Whether `drains` holds a mark for it.
+    pub(crate) drained: bool,
+    /// The serial of its current node certificate.
+    pub(crate) serial: &'static str,
+}
+
+/// The sample's facts for machine `id`. Every machine runs the same image
+/// but gpu-1, which an update has not reached yet.
+pub(crate) fn facts(id: &str) -> NodeFacts {
+    let (boot_id, booted, serial) = match id {
+        "core-1" => ("b7f3c1e0", "Dec 19, 09:12", "4e1a"),
+        "core-2" => ("2c91a4d8", "Dec 19, 09:14", "4e1b"),
+        "core-3" => ("90d2e6f1", "Dec 19, 09:16", "4e1c"),
+        "storage-1" => ("5ab0e372", "Dec 19, 09:20", "4e20"),
+        "storage-2" => ("e14c8b09", "Dec 19, 09:22", "4e21"),
+        "worker-1" => ("7d3f0a5c", "Dec 21, 16:40", "4e33"),
+        "worker-2" => ("c06b9e21", "Dec 21, 16:44", "4e34"),
+        "worker-3" => ("1f8e7d42", "Dec 21, 16:48", "4e35"),
+        _ => ("a9c4b2e7", "Dec 12, 11:03", "4d02"),
+    };
+    let role = machines().iter().find(|m| m.id == id).map(|m| m.role);
+    let (cpu, disk) = match role {
+        Some(Role::Core) => ("AMD EPYC 4344P, 8 cores", "480 GB NVMe"),
+        Some(Role::Storage) => ("AMD EPYC 4464P, 16 cores", "2 × 3.84 TB NVMe"),
+        Some(Role::Executor) => ("AMD EPYC 9254, 24 cores, 1 × L40S", "960 GB NVMe"),
+        _ => ("AMD EPYC 9354, 32 cores", "960 GB NVMe"),
+    };
+    let (image, kernel) = if id == "gpu-1" {
+        ("0.2.0 (build 5e0c1a7)", "6.18.61")
+    } else {
+        ("0.3.0 (build 81d4f2b)", "6.18.64")
+    };
+    NodeFacts {
+        image,
+        kernel,
+        boot_id,
+        booted,
+        cpu,
+        disk,
+        // Drained before it stopped reporting, so it holds nothing.
+        drained: id == "worker-2",
+        serial,
     }
 }
 

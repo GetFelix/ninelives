@@ -63,9 +63,10 @@ command, with every step previewed before anything is sent.
    3 and 4).
 5. **Confirm its work moved.** Its leases lapse by their own time to live,
    usually before steps 1 to 4 are done; removing it from felixd's `nodes`
-   would not end them sooner. This step only waits until every lease the
-   machine held has lapsed and been taken by another node, and lists where
-   each workload went. Effects it had in flight are fenced at their targets
+   would not end them sooner. This step waits only until every lease the
+   machine held has lapsed, then lists where each workload went and which
+   have no other node to run on. Those do not hold up the steps after it: an
+   exposed credential matters more than a workload waiting for room. Effects it had in flight are fenced at their targets
    (0013).
 6. **Rotate what it could resolve**: every actuation credential the machine
    could resolve, because its role served that kind (a BMC password, a

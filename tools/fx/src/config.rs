@@ -98,7 +98,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
              [--json] [settings]
-       fx issuer list tokens|nodes|intermediates [--json] [issuer settings]
+       fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
        fx issuer revoke-node <id> [--yes] [issuer settings]
@@ -495,6 +495,7 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         ["list", "tokens"] => Ask::List(Table::Tokens),
         ["list", "nodes"] => Ask::List(Table::Nodes),
         ["list", "intermediates"] => Ask::List(Table::Intermediates),
+        ["list", "images"] => Ask::List(Table::Images),
         ["alerts"] => Ask::Alerts { after },
         ["keys"] => Ask::Keys { jwks },
         ["revoke-node", node] => Ask::RevokeNode(node_id(node)?),
@@ -513,7 +514,7 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         },
         _ => {
             return Err(
-                "give fx issuer list tokens|nodes|intermediates, alerts, keys, revoke-node <id>, \
+                "give fx issuer list tokens|nodes|intermediates|images, alerts, keys, revoke-node <id>, \
                  revoke-token <token> or make-token <role> <node> --out <path>"
                     .to_owned(),
             );

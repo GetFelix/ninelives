@@ -363,16 +363,26 @@ fn run<D: Disk>(
             }
             return make_token(registry, cx, *role, node, *lifetime, *source, *ek);
         }
-        Command::AllowImage { uki, pcr11, name } => match state.image(uki) {
-            Some(image) if image.pcr11 == *pcr11 && image.name == *name => {
+        Command::AllowImage {
+            uki,
+            kernel,
+            pcr11,
+            name,
+        } => match state.image(uki) {
+            Some(image)
+                if image.pcr11 == *pcr11 && image.kernel == *kernel && image.name == *name =>
+            {
                 return bare(Outcome::Done);
             }
-            Some(image) if image.pcr11 != *pcr11 => return bare(Outcome::Refused),
+            Some(image) if image.pcr11 != *pcr11 || image.kernel != *kernel => {
+                return bare(Outcome::Refused);
+            }
             None if state.image_count() >= crate::state::MAX_IMAGES => {
                 return bare(Outcome::Refused);
             }
             _ => Entry::ImageAllowed {
                 uki: *uki,
+                kernel: *kernel,
                 pcr11: *pcr11,
                 name: name.clone(),
                 operator: operator.to_owned(),
@@ -662,6 +672,7 @@ fn list(state: &State, cas: &Cas, table: Table, after: Option<&[u8]>) -> Option<
                 .take(take)
                 .map(|(uki, image)| Row::Image {
                     uki: *uki,
+                    kernel: image.kernel,
                     pcr11: image.pcr11,
                     name: image.name.clone(),
                 })

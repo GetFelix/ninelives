@@ -394,6 +394,8 @@ pub enum Entry {
     ImageAllowed {
         /// The UKI's Authenticode SHA-256.
         uki: Hash,
+        /// The kernel's, when the firmware measures it after the UKI.
+        kernel: Option<Hash>,
         /// Its expected PCR 11.
         pcr11: Hash,
         /// Its name, as the build's output gives it.
@@ -726,6 +728,7 @@ impl Entry {
             }
             Entry::ImageAllowed {
                 uki,
+                kernel,
                 pcr11,
                 name,
                 operator,
@@ -736,6 +739,9 @@ impl Entry {
                 records::push(&mut out, 4, name.as_bytes())?;
                 records::push(&mut out, 5, operator.as_bytes())?;
                 records::push(&mut out, 6, &time.to_be_bytes())?;
+                if let Some(kernel) = kernel {
+                    records::push(&mut out, 7, kernel)?;
+                }
             }
             Entry::ImageRemoved {
                 uki,
@@ -1010,13 +1016,14 @@ impl Entry {
                 }
             }
             17 => {
-                f.last(6)?;
+                f.last(7)?;
                 let name = f.one(4)?;
                 if !ninelives_join::wire::admin::valid_image_name(name) {
                     return Err(EntryError::Field(4));
                 }
                 Entry::ImageAllowed {
                     uki: exact(2, f.one(2)?)?,
+                    kernel: f.opt(7)?.map(|c| exact(7, c)).transpose()?,
                     pcr11: exact(3, f.one(3)?)?,
                     name: String::from_utf8(name.to_vec()).map_err(|_| EntryError::Field(4))?,
                     operator: operator(5, f.one(5)?)?,

@@ -504,7 +504,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
 | Remove operator | 14 | An operator's name | done; not found if the name is not on the list or was removed already; refused for the sending operator's own name |
 | Log | 15 | The index of the last entry read, optional; the most entries wanted, `1..=100` | The entries after it as signed mirror records, oldest first, at most 100 and 48 KiB, and the signed head ([security-log.md](security-log.md#records)); not found past the last entry; refused when Start names no log key |
-| Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name | done, also if allowed already with the same PCR 11; refused for another PCR 11 or past 64 images ([attested join](attested-join.md#allowed-images)) |
+| Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name; optionally the kernel's Authenticode hash, where the firmware measures it after the UKI | done, also if allowed already with the same PCR 11 and kernel; refused for another PCR 11 or kernel, or past 64 images ([attested join](attested-join.md#allowed-images)) |
 | Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
 
 Decided, for the Admin wire:

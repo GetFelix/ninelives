@@ -273,6 +273,9 @@ pub const MAX_IMAGES: usize = 64;
 /// An image allowed for attested joins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
+    /// The kernel's Authenticode SHA-256, when the firmware measures it
+    /// after the UKI.
+    pub kernel: Option<Hash>,
     /// Its expected PCR 11.
     pub pcr11: Hash,
     /// Its name.
@@ -386,6 +389,21 @@ impl State {
     #[must_use]
     pub fn image(&self, uki: &Hash) -> Option<&Image> {
         self.images.get(uki)
+    }
+
+    /// The allowed image whose boot starts exactly these EFI applications,
+    /// in order (attested-join.md, check 4): its UKI alone, or its UKI then
+    /// its kernel where it has one. A list that only holds the UKI
+    /// somewhere matches nothing, since a loader may have run before it.
+    #[must_use]
+    pub fn image_started(&self, applications: &[Hash]) -> Option<(&Hash, &Image)> {
+        let (uki, kernel) = match applications {
+            [uki] => (uki, None),
+            [uki, kernel] => (uki, Some(*kernel)),
+            _ => return None,
+        };
+        let (uki, image) = self.images.get_key_value(uki)?;
+        (image.kernel == kernel).then_some((uki, image))
     }
 
     /// The allowed images after `after`, or from the first, hashes in
@@ -526,9 +544,13 @@ impl State {
                 .map_err(|_| Refusal::Intermediate)?,
             Entry::Alert { .. } => {}
             Entry::ImageAllowed {
-                uki, pcr11, name, ..
+                uki,
+                kernel,
+                pcr11,
+                name,
+                ..
             } => match self.images.get(uki) {
-                Some(image) if image.pcr11 == *pcr11 => {
+                Some(image) if image.pcr11 == *pcr11 && image.kernel == *kernel => {
                     // The same image again: its name is the newest given.
                     if let Some(image) = self.images.get_mut(uki) {
                         image.name.clone_from(name);
@@ -541,6 +563,7 @@ impl State {
                     self.images.insert(
                         *uki,
                         Image {
+                            kernel: *kernel,
                             pcr11: *pcr11,
                             name: name.clone(),
                         },

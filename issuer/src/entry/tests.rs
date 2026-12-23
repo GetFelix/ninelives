@@ -107,6 +107,7 @@ fn every_entry() -> Vec<Entry> {
         }),
         Entry::ImageAllowed {
             uki: [0x71; 32],
+            kernel: Some([0x73; 32]),
             pcr11: [0x72; 32],
             name: "ninelives-0.3.0-x86_64".into(),
             operator: "ana".into(),

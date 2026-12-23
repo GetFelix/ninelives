@@ -361,7 +361,7 @@ The read-only ones come first:
 
 | Command | Admin command | Prints |
 |---|---|---|
-| `fx issuer list tokens\|nodes\|intermediates` | List, page after page until the table ends | One row per line: a token's id, role, node, expiry and state; a node's id, role, incarnation, last `notAfter` and whether it was revoked; an intermediate's CA, SHA-256 and `notAfter` |
+| `fx issuer list tokens\|nodes\|intermediates\|images` | List, page after page until the table ends | One row per line: a token's id, role, node, expiry and state; a node's id, role, incarnation, last `notAfter` and whether it was revoked; an intermediate's CA, SHA-256 and `notAfter`; an allowed image's name, UKI hash, kernel hash where it has one, and PCR 11 |
 | `fx issuer alerts [--after <hash>]` | Alerts, one page | Each alert's entry hash, code, subject and time, then the cursor to give `--after` next |
 | `fx issuer keys [--jwks]` | Export keys | Each assertion key's id, whether it is active and its SHA-256; with `--jwks`, the JWK set for Felix's inline `jwks` |
 

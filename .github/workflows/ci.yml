@@ -126,6 +126,10 @@ jobs:
   # aarch64's with images/seccomp/syscalls.toml and runs the filters
   # through the interpreter with them. The root tests stay on x86_64.
   init-aarch64:
+    # A crate job, on the other architecture: it runs whenever the init
+    # job does, not only for the full set.
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.init == 'true'
     permissions:
       contents: read
     runs-on: ubuntu-24.04-arm

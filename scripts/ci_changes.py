@@ -18,9 +18,9 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`,
-  `vm_qemu`, `join`, `fuzz`, `issuer`): the change touches that crate, a
-  crate it builds from, a file outside it that its tests read, or what every
-  crate job runs.
+  `vm_qemu`, `vm_driver`, `join`, `fuzz`, `issuer`): the change touches that
+  crate, a crate it builds from, a file outside it that its tests read, or
+  what every crate job runs.
 
 Anything but a pull request runs everything. `lint` and `python` always
 run and are not listed.
@@ -55,6 +55,7 @@ CRATES = {
     "mission_control": re.compile(r"^tools/mission-control/"),
     "storage_local": re.compile(r"^plugins/storage-local/"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
+    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu)/"),
     "join": re.compile(r"^join/"),
     "fuzz": re.compile(r"^join/"),
     "issuer": re.compile(r"^(issuer/|join/)"),

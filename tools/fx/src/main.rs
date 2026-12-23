@@ -16,6 +16,7 @@ mod issuer;
 mod path;
 mod records;
 mod render;
+mod replace;
 mod run;
 mod walk;
 mod whatif;
@@ -235,6 +236,15 @@ fn main() -> ExitCode {
                     Err(error) => stopped("what-if", &format!("{error:#}"), json),
                 }
             })
+        }
+        Command::Replace(ask) => {
+            let steps = replace::plan(&ask);
+            let text = if ask.json {
+                replace::json(&ask, &steps)
+            } else {
+                replace::text(&ask, &steps)
+            };
+            out(&text, ExitCode::SUCCESS)
         }
         Command::Run {
             module,

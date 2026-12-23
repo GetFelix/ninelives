@@ -38,6 +38,7 @@ fn page(rows: Vec<Row>, next: Option<&[u8]>) -> Result<Answer, String> {
             rows,
             next: next.map(<[u8]>::to_vec),
         }),
+        log: None,
     })
 }
 

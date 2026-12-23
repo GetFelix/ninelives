@@ -89,6 +89,8 @@ jobs:
     if: needs.bump.outputs.changed == 'true'
     permissions:
       contents: read
+      # rebuild.yml's plan asks for it; a bump plans from its manifest.
+      actions: read
     uses: ./.github/workflows/rebuild.yml
     with:
       manifest-artifact: bump

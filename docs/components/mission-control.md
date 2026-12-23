@@ -122,8 +122,9 @@ plugin never changes a role by itself.
 - It never runs on a NineLives machine and is never served by one (S1, S7).
 - It does not manage machines in this build. Drain, reboot, power, join
   tokens and revocation are designed in
-  [0014](../decisions/0014-mission-control-manages-machines.md) and are not
-  built.
+  [0014](../decisions/0014-mission-control-manages-machines.md). Machines and
+  each node page preview them (the request, who carries it out, the grants
+  and admission's answer) and send nothing.
 - It keeps nothing of its own. Every figure comes from records or the
   metrics a reader is allowed to see, and nothing it shows is cached past the
   page.
@@ -314,6 +315,10 @@ not cover yet:
 - I10: unit tests on the bulk plan: one request per row, one set id for
   machine operations, a set refused when together it breaks quorum.
 - I11: a round-trip test on the view encoding.
+- The node page: unit tests in `src/nodeops.rs`. A reboot names the machine,
+  its boot, a deadline and the request id; a lost machine cannot be rebooted
+  but can be drained; drains are marks in `drains`; an undrain needs a mark;
+  the issuer's commands name the node.
 
 ## Open questions
 

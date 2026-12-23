@@ -3,7 +3,9 @@
 //! worker thread call once boot is over. Everything else, the `setuid`
 //! family, `mount`, `ptrace`, `bpf`, `kexec_load`, module loading,
 //! `quotactl`, `clone` and `clone3`, `execve`, sockets and every `ioctl`,
-//! fails with `EKEYREJECTED` (#85). Pure: `linux` loads it.
+//! fails with `EKEYREJECTED` (#85). Pure: the image build compiles it
+//! (`init filters`, `filters.rs`), and `linux` reads that file back, checks
+//! it and loads it.
 //!
 //! The list comes from an audit of every call after `host::LinuxOs::new`,
 //! in the code and in Rust's std and glibc beneath it, on both machines.

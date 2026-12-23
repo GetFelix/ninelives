@@ -217,8 +217,11 @@ fn nft_builds_the_same_expressions_from_the_printed_rules() {
             r#"export PATH="$PATH:/usr/sbin:/sbin"
 if ! command -v nft >/dev/null; then echo "no nft" >&2; exit 3; fi
 printed=$(mktemp)
+d=$(mktemp -d)
 "$1" firewall print "$2" {scope} > "$printed"
-"$1" firewall load "$2" {scope} >/dev/null
+"$1" filters "$2" "$d" >/dev/null
+"$1" firewall load "$d" {scope} >/dev/null
+rm -r "$d"
 nft --debug=netlink list table inet ninelives
 echo ---
 nft delete table inet ninelives

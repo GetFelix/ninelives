@@ -70,7 +70,7 @@ cannot start an issuer on a core machine.
 
 | Path | Mode | Holds |
 |---|---|---|
-| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys) |
+| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one) |
 | `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
@@ -507,8 +507,9 @@ is left to M2, when the first cluster gets old enough to need it (see
 
 Decided, for the Admin wire:
 
-- Arguments take tags 3 to 6 in the table's order, and only Make token
-  has optional ones: tag 5, the lifetime, 1 byte; tag 6, the source range
+- Arguments take tags 3 to 6 in the table's order. The cursors of List,
+  Alerts and Log are optional, and so are two of Make token's: tag 5, the
+  lifetime, 1 byte, and tag 6, the source range
   as the registry's TokenMade keeps it (the family, `4` or `6`, the address,
   then the prefix length). Without tag 5 the issuer's default applies.
 - A node id is checked as the join checks one, and an operator name on the
@@ -558,6 +559,11 @@ Decided, for the Admin wire:
   written first and the issuer switches keys only once it is on disk, so
   a disk that fails answers `retry` and leaves the key as it was.
 - KeyActive is entry type 13: the key's id, the operator and the time.
+- Log's cursor is tag 3, the 8-byte index of the last entry read; without
+  it the page starts at Start. Tag 4 is the most entries wanted, 2 bytes.
+  Its result is AdminAnswer tag 6, the signed head, and tag 7, the mirror
+  records, each a record of tag 1; tag 7 is absent when the cursor is the
+  last entry. Log reads the registry and writes nothing.
 
 **Replacing an intermediate** runs 0008's prepare, activate, taint and
 revoke as the Intermediate command's steps, one CA at a time. Decided, for

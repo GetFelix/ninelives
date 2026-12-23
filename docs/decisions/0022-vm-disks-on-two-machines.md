@@ -1,10 +1,12 @@
 # 0022: A VM's disk can live on two machines, written by a service of our own
 
-**Status:** Proposed, 2026-12-23. It adds a second storage plugin beside
+**Status:** Accepted, 2026-12-23. It adds a second storage plugin beside
 `storage-local` ([0021](0021-vm-disks-are-files.md)), for the restart in
-[#333](https://github.com/GetFelix/ninelives/issues/333). If accepted, it
-replaces 0021's statement that HA restart with the disk stays with Ceph;
-everything else in 0021 holds. Nothing is built. The design is
+[#333](https://github.com/GetFelix/ninelives/issues/333). It replaces 0021's
+statement that HA restart with the disk stays with Ceph; everything else in
+0021 holds. Nothing is built, and it is built after local volumes and backups.
+**The plugin is not offered to users until it has been measured on real disks
+and a real network.** The design is
 [storage-replicated](../components/storage-replicated.md), and the tests
 behind this record are in
 [experiments/replicated-disks](../experiments/replicated-disks/README.md).
@@ -51,6 +53,12 @@ What `storage-replicated` declares on `ninelives:volume/provider@1`:
 `shared = "copies"` (new: attachable on the machines its observed entry
 lists), `thin = true`, `snapshots = false` to start, and `encrypted` as the
 data partition.
+
+**No released profile carries it, and `fx` and mission control do not offer
+it, until the measurements in the design's
+[test plan](../components/storage-replicated.md#test-plan) have been made on
+machines with NVMe disks and a 10 Gbit/s network, and their results are in this
+repository.** Everything measured so far ran in a sandbox with neither.
 
 `storage-local` stays. A volume names its provider, so a VM that does not
 need a second copy does not pay for one.
@@ -125,10 +133,10 @@ already give that.
   The network bounds write speed: 1 Gbit/s is about 110 MB/s for all the VMs
   on a machine together. Reads stay on the machine.
 - Every request makes one more trip between processes, reads included. In a
-  sandbox that added about 35 us to a 4 KiB read. It is to be measured on real
-  disks before the plugin is called ready.
-- Losing the second machine pauses the guest's writes for the timeout, 3 s
-  proposed. Losing the log pauses nothing while both machines are up. Losing
+  sandbox that added about 35 us to a 4 KiB read. What it costs on real disks
+  is one of the measurements the plugin waits for.
+- Losing the second machine pauses the guest's writes for the timeout, set to
+  3 s for now. Losing the log pauses nothing while both machines are up. Losing
   both at once pauses the VM's writes until one is back.
 - After a VM's machine crashes, its copy is compared with the current one
   block by block before it counts again. That reads the written part of both

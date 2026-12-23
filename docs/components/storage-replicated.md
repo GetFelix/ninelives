@@ -1,7 +1,8 @@
 # storage-replicated: a VM's disk on two machines
 
-Decision: [0022](../decisions/0022-vm-disks-on-two-machines.md) (proposed).
-Not built. What was tested, and on what, is in
+Decision: [0022](../decisions/0022-vm-disks-on-two-machines.md) (accepted).
+Not built, and not offered to users until it has been measured on real disks
+and a real network (the last row of the test plan). What was tested, and on what, is in
 [experiments/replicated-disks](../experiments/replicated-disks/README.md).
 
 ## What it does
@@ -68,7 +69,7 @@ The volume's observed entry carries, besides what every provider gives:
 | `socket` | On the machine that holds it, the path of the volume's NBD socket |
 | `copies` | Each copy's machine and state: current, filling with bytes left, or behind since when |
 
-`shared` for this provider is `copies`. The property would become `none`, `copies` or `any`
+`shared` for this provider is `copies`. The property is `none`, `copies` or `any`
 in the interface: `storage-local` is `none`, Ceph is `any`.
 
 QEMU attaches with its NBD client and one option that matters:
@@ -349,7 +350,7 @@ It answers T75, T78 and T90 for its volumes, and adds T92 to T95 to the
 
 | What | Where |
 |---|---|
-| V1, V2, V3, V5, V8, V10: the model of the record protocol, and with each rule left out | CI, on every change to the protocol. A first version is in `experiments/`; the product's belongs beside felixd's TLA modules, with a clean close, starts and a third copy added |
+| V1, V2, V3, V5, V8, V10: the model of the record protocol, and with each rule left out | CI, on every change to the protocol. A first version is in `experiments/`; the product's belongs beside felixd's TLA modules, with a third copy added |
 | V10: cut off the VM's machine, start the VM on the other, let the first copy catch up, then restart the first machine's service with its old QEMU still waiting | The plugin conformance suite |
 | V11: a disk that fails one write-back, on each machine, through an injected `fsync` error | CI |
 | V1, V2, V4, V6, V7: random power loss, freezes, partitions and log outages under load, the promise checked after each and the files compared at the end | A short run in CI on every change, a long one nightly. Each rule has a switch that turns it off and must make the test fail |
@@ -357,12 +358,12 @@ It answers T75, T78 and T90 for its volumes, and adds T92 to T95 to the
 | V9 and the port | The image checks and the boot test, as for any service |
 | Failover, loss of the second machine, a restarted service, live migration, with a guest that checks its own flushed records | Three machines in CI, with #333's kill test |
 | The NBD and peer parsers | Fuzzed |
-| Latency and throughput against `storage-local`, and Felix's p99 during a rebuild (N4) | Real machines with NVMe and 10 Gbit/s, before the plugin is called ready |
+| Latency and throughput against `storage-local`, and Felix's p99 during a rebuild (N4) | Real machines with NVMe and 10 Gbit/s. No released profile carries the plugin before this is done |
 
 ## What it needs first
 
 1. `ninelives:volume/provider@1` with `shared` as three values and `hosts`,
-   which goes into plugins.md when 0022 is accepted.
+   as in [plugins.md](../plugins.md#kinds-and-interfaces).
 2. The volume store (#327), with the gate of V3 in it.
 3. The driver runtime and QEMU attach (#264), with an NBD socket path among
    what a VM's slot may reach (#345).

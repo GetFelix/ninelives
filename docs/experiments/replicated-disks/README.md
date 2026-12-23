@@ -80,26 +80,50 @@ refusals of a stale copy, nothing lost. The same test with one rule left out, by
 
 ## The model
 
-`model.py` explores one volume, one block and two machines: opens, writes,
-crashes, lost answers, late messages and late requests, in every order. It
-checks that no holder serves a copy that lacks an answered write, that an old
-holder answers nothing the new one opened without, and that every copy the
-record calls current has every answered write.
+`model.py` explores one volume, one block and two machines, in every order:
+placing the VM on either machine, rightly or not, opens, writes, clean
+closes, machine crashes, restarts of the service alone, lost answers, late
+messages and late requests. A VM that was replaced is never stopped: its QEMU
+waits for its disk as long as its machine is up. It checks that
+
+- no holder serves a copy that lacks an answered write,
+- no write of a replaced VM is answered, unless the new one's copy had it,
+- a disk is never offered to an older start after a newer one has run,
+- every copy the record calls current has every answered write, and
+- two copies in step, with nothing in flight, are the same.
 
 | Bounds | States | Result |
 |---|---|---|
-| 2 writes, 2 opens, 1 crash, 1 timeout, 2 sessions | 264,322 | Holds |
-| 2 writes, 3 opens, 1 crash, 1 timeout, 3 sessions | 1,250,806 | Holds |
-| 2 writes, 2 opens, 1 crash, 2 timeouts, 3 sessions | 2,337,140 | Holds |
-| The first, without `hold`, `fence`, `own gate`, `generation` or `compare` | | Each fails; the steps are in [model.txt](results/model.txt) |
+| 2 opens, 2 starts, 1 crash, 1 timeout | 271,602 | Holds |
+| 3 opens, 3 starts, 1 service restart | 174,423 | Holds |
+| 3 opens, 3 starts, 1 crash, clean closes | 3,624,241 | Holds |
+| 3 opens, 3 starts, 1 crash, 1 timeout, 1 service restart | 12,863,913 | Holds |
+| 4 opens, 2 starts, 1 timeout, 2 service restarts, 3 sessions | 1,459,895 | Holds |
+| 3 opens, 2 starts, 1 service restart, clean closes, 3 sessions | 462,642 | Holds |
 
-It leaves out unflushed writes and overlapping ones, which `torture.py`
-covers. Nothing here covers a clean close followed by an open elsewhere, other
-than the live migration below, or a third copy.
+All have 2 writes, and 2 sessions unless it says otherwise. Each rule left out
+makes it fail, and the steps are in [model.txt](results/model.txt):
 
-It changed the design twice. A disk must not be offered to its VM until the
-peer or the record has confirmed the open, or a holder that was replaced
-while it was opening serves an old copy. And the writes of a machine's own VM
+| Left out | What goes wrong |
+|---|---|
+| `hold`, `fence`, `generation` | A copy that lacks an answered write counts, or a replaced VM's write is answered |
+| `own gate` | A replaced VM writes into the copy its machine now keeps for the new one |
+| `compare`, `clean` (an open clears the flag that says the copies are equal) | Two copies count as in step and differ |
+| `start`: open only for the newest start of the VM | A replaced VM gets its disk back and its writes are answered |
+| `socket`: one socket for each start | The same, on a machine the VM has come back to |
+
+The sequence below that the prototype gets wrong is also in the model as a
+fixed order of events. Without starts, the replaced VM's write is answered.
+With them, the record refuses the open and the new VM keeps the disk.
+
+The model leaves out flushes, so also failed ones (V11), overlapping writes,
+an operator's `use-copy`, a VM that goes back to its old memory after a failed
+migration, and a third copy. `torture.py` covers the first of a flush's jobs,
+surviving a power loss, and overlapping writes. Nothing here covers the rest.
+
+It changed the design twice before the review. A disk must not be offered to
+its VM until the peer or the record has confirmed the open, or a holder that
+was replaced while it was opening serves an old copy. And the writes of a machine's own VM
 have to pass the same fence as its peer's, or a VM that was replaced writes
 into the copy its machine now keeps for the new one.
 
@@ -171,7 +195,8 @@ module, Rust, and PyPy for the model.
 python3 qemu_paths.py
 python3 torture.py 101 60                     # seed, seconds
 RDISK_BREAK=hold python3 torture.py 201 60    # must fail
-pypy3 model.py
+pypy3 model.py            # about five minutes, 3 GB of memory
+pypy3 model.py wide 1     # wider bounds: 0, 1 or 2; 0 takes much longer
 python3 speed.py
 python3 compare.py
 ```

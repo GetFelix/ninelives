@@ -1,50 +1,57 @@
-the design: 264322 states, 15 s, no violation
-without hold: 1208 states, 0 s, FAILS after:
-    A opens at epoch 1
+a replaced VM asks for its disk again, as designed: stops at "record: epoch 3 for A, start 1": record refuses A's open for start 1
+the same without starts: A answers write 3 of start 1, which start 2 had replaced
+the design (writes 2, epochs 2, starts 2, crashes 1, timeouts 1, sessions 2, restarts 0): 271602 states, 11 s, no violation
+the design (writes 2, epochs 3, starts 3, crashes 0, timeouts 0, sessions 2, restarts 1): 174423 states, 13 s, no violation
+the design (writes 2, epochs 3, starts 3, crashes 1, timeouts 0, sessions 2, restarts 0, closes 1): 3624241 states, 127 s, no violation
+without hold (writes 2, epochs 2, starts 2, crashes 1, timeouts 1, sessions 2, restarts 0): 1786 states, 0 s, FAILS after:
+    A asks to open for start 1
+    record: epoch 1 for A, start 1, current ['A', 'B']
     A fences its copy
-    A connects, session 1, and serves
-    A write 1
+    A connects, session 1, and serves start 1
+    A write 1 by start 1
     A write 1 on its own copy
     A loses the session
     A answers 1
     record calls B current: it is at 0 and 1 was answered
-without fence: 2009 states, 0 s, FAILS after:
-    A opens at epoch 1
+without fence (writes 2, epochs 2, starts 2, crashes 1, timeouts 1, sessions 2, restarts 0): 6864 states, 2 s, FAILS after:
+    A asks to open for start 1
+    record: epoch 1 for A, start 1, current ['A', 'B']
     A fences its copy
-    A connects, session 1, and serves
-    A write 1
+    A connects, session 1, and serves start 1
+    A write 1 by start 1
     A write 1 on its own copy
-    B opens at epoch 2
-    B fences its copy and serves
+    start 2 of the VM is placed on B
+    B asks to open for start 2
+    record: epoch 2 for B, start 2, current ['B']
+    B fences its copy and serves start 2
     B applies 1 from session 1
-    A answers 1: A answers 1 after epoch 2 opened without it
-without own gate: 74470 states, 9 s, FAILS after:
-    A opens at epoch 1
+    A answers 1: A answers write 1 of start 1, which start 2 had replaced
+without own gate (writes 2, epochs 2, starts 2, crashes 1, timeouts 1, sessions 2, restarts 0): 30950 states, 5 s, FAILS after:
+    A asks to open for start 1
+    record: epoch 1 for A, start 1, current ['A', 'B']
     A fences its copy
-    A connects, session 1, and serves
-    A write 1
-    B opens at epoch 2
-    B fences its copy and serves
+    A connects, session 1, and serves start 1
+    A write 1 by start 1
+    start 2 of the VM is placed on B
+    B asks to open for start 2
+    record: epoch 2 for B, start 2, current ['B']
+    B fences its copy and serves start 2
     B connects, session 2
-    B write 2
-    B write 2 on its own copy
-    B answers 2
-    B copies 2 over
-    A applies 2 from session 2
+    B copies 0 over
+    A applies 0 from session 2
     A write 1 on its own copy
     B copy done
     B caught up; writes wait for both
-    B asks to add, generation 2
-    record: add from B, current ['A', 'B'], answer lost
-    record calls A current: it is at 1 and 2 was answered
-without generation: 33271 states, 3 s, FAILS after:
-    A opens at epoch 1
+    B is in step: but the copies are at 1 and 0
+without generation (writes 2, epochs 2, starts 2, crashes 1, timeouts 1, sessions 2, restarts 0): 35657 states, 4 s, FAILS after:
+    A asks to open for start 1
+    record: epoch 1 for A, start 1, current ['A', 'B']
     A fences its copy
     A asks to drop, generation 1
-    A connects, session 1, and serves
+    A connects, session 1, and serves start 1
     record: drop from A, current ['A']
     A caught up; writes wait for both
-    A write 1
+    A write 1 by start 1
     A write 1 on its own copy
     A loses the session
     A asks to drop, generation 2
@@ -53,20 +60,55 @@ without generation: 33271 states, 3 s, FAILS after:
     A asks to add late, generation 3
     record: add from A, current ['A', 'B']
     record calls B current: it is at 0 and 1 was answered
-without compare: 70196 states, 5 s, FAILS after:
-    A opens at epoch 1
+without compare (writes 2, epochs 2, starts 2, crashes 1, timeouts 1, sessions 2, restarts 0): 11831 states, 1 s, FAILS after:
+    A asks to open for start 1
+    record: epoch 1 for A, start 1, current ['A', 'B']
     A fences its copy
-    A asks to drop, generation 1
-    record: drop from A, current ['A']
-    A write 1
+    A connects, session 1, and serves start 1
+    A write 1 by start 1
     A write 1 on its own copy
-    A answers 1
-    A dies
-    A returns
-    A opens at epoch 2
-    A fences its copy and serves
-    A connects, session 1
-    A caught up; writes wait for both
-    A asks to add, generation 3
-    record: add from A, current ['A', 'B'], answer lost
-    record calls B current: it is at 0 and 1 was answered
+    start 2 of the VM is placed on B
+    B asks to open for start 2
+    record: epoch 2 for B, start 2, current ['B']
+    B fences its copy and serves start 2
+    B connects, session 2
+    B caught up; writes wait for both
+    B is in step: but the copies are at 1 and 0
+without start (writes 2, epochs 3, starts 3, crashes 0, timeouts 0, sessions 2, restarts 1): 4408 states, 1 s, FAILS after:
+    A asks to open for start 1
+    start 2 of the VM is placed on B
+    B asks to open for start 2
+    record: epoch 1 for B, start 2, current ['A', 'B']
+    B fences its copy
+    B connects, session 1, and serves start 2
+    record: epoch 2 for A, start 1, current ['A']
+    A fences its copy and serves start 1
+    A write 1 by start 1
+    A write 1 on its own copy
+    A answers 1: A answers write 1 of start 1, which start 2 had replaced
+without socket (writes 2, epochs 3, starts 3, crashes 0, timeouts 0, sessions 2, restarts 1): 4621 states, 1 s, FAILS after:
+    A asks to open for start 1
+    record: epoch 1 for A, start 1, current ['A', 'B']
+    start 2 of the VM is placed on A
+    A fences its copy
+    A connects, session 1, and serves start 1
+    A's service restarts, its QEMU waits
+    A asks to open for start 2
+    record: epoch 2 for A, start 2, current ['A']
+    A fences its copy and serves start 2
+    A write 1 by start 1
+    A write 1 on its own copy
+    A answers 1: A answers write 1 of start 1, which start 2 had replaced
+without clean (writes 2, epochs 3, starts 3, crashes 1, timeouts 0, sessions 2, restarts 0, closes 1): 11941 states, 1 s, FAILS after:
+    A asks to open for start 1
+    record: epoch 1 for A, start 1, current ['A', 'B']
+    A fences its copy
+    A connects, session 1, and serves start 1
+    A write 1 by start 1
+    A write 1 on its own copy
+    start 2 of the VM is placed on B
+    B asks to open for start 2
+    record: epoch 2 for B, start 2, current ['A', 'B']
+    B fences its copy
+    B connects, session 2, and serves start 2
+    B is in step: but the copies are at 1 and 0

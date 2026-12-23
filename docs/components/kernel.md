@@ -685,6 +685,7 @@ From the [init design](init.md):
 | The init uses | Config |
 |---|---|
 | cgroup v2 with `cgroup.kill`, `nsdelegate`, `memory_recursiveprot`, and the cpu, memory, io and pids controllers | `CGROUPS`, `MEMCG`, `CGROUP_PIDS`, `CGROUP_SCHED`, `FAIR_GROUP_SCHED`, `BLK_CGROUP`, `BLK_CGROUP_IOCOST` (for `io.weight`) |
+| A child pool slot's limits ([0017](../decisions/0017-jailed-child-pools.md)): `cpu.max` and `io.max` | `CFS_BANDWIDTH`, `BLK_DEV_THROTTLING`. A cgroup file the init writes exists only if its option is built, and a missing one stops the boot in `emergency` at the file's `chown`. `scripts/tests/test_cgroup_kernel.py` ties every cgroup file named in the init's source to its options, and fails unless `policy.toml` requires each and every resolved config has it |
 | `clone3` with `CLONE_INTO_CGROUP` and `CLONE_PARENT`, `waitid`, pidfds | core, always built |
 | Landlock ABI 6 or later, seccomp filters, `no_new_privs`, securebits, ambient capabilities | `SECURITY_LANDLOCK`, `SECCOMP_FILTER`, `MULTIUSER`; the rest is core |
 | `signalfd`, `epoll`, `timerfd`, `eventfd` | `SIGNALFD`, `EPOLL`, `TIMERFD`, `EVENTFD` (each behind `EXPERT`, so listed) |

@@ -183,3 +183,34 @@ fn a_service_process_holds_its_own_oom_score_and_no_other() {
         assert_eq!(oom_problem(None, time_as(kind)), None, "{kind:?}");
     }
 }
+
+#[test]
+fn a_slot_s_launcher_and_child_are_its_own() {
+    let mut s = services();
+    s.push(Service {
+        group: "ninelives/felixd/children/2".to_string(),
+        uid: 200_002,
+        gid: 2100,
+        caps: 0,
+        oom: 500,
+    });
+    let e = |c: &str| expected(c, &s, PID1).map(|x| (x.uid, x.gid, x.caps, x.oom, x.kind));
+    assert_eq!(
+        e("0::/ninelives/felixd/children/2/launcher\n"),
+        Some((200_002, 2100, 0, None, Kind::Launcher))
+    );
+    assert_eq!(
+        e("0::/ninelives/felixd/children/2/run\n"),
+        Some((200_002, 2100, 0, Some(500), Kind::Service))
+    );
+    // The service's own leaves stay the service's.
+    assert_eq!(e("0::/ninelives/felixd/run\n").map(|x| x.0), Some(1105));
+    // Inner nodes of the pool, and a slot not listed, are no process's.
+    for c in [
+        "0::/ninelives/felixd/children\n",
+        "0::/ninelives/felixd/children/2\n",
+        "0::/ninelives/felixd/children/3/run\n",
+    ] {
+        assert_eq!(e(c), None, "{c:?}");
+    }
+}

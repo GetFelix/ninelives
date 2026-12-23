@@ -1943,11 +1943,12 @@ was reviewed and compared, and no compiler runs on a machine.
 | `own.bpf` | PID 1's own filter (`own_filter.rs`) | PID 1, step 6 of the drop |
 | `launcher.bpf` | The prefix of every launcher's own filter: its start calls and `prlimit64` on pid 0 (`sandbox.rs`) | Each launcher, in front of its service's program |
 | `service.bpf` | The prefix of every service's filter: the rules each service keeps (`service_filter.rs`) | Each launcher, in front of its service's program, for the child |
+| `pool-launcher.bpf`, `slot-launcher.bpf` | The prefixes of a pool service's launcher and of a slot's launcher ([Child pools](#child-pools)), written only for a config with a pool | That launcher, in front of its program |
 | `firewall-<scope>.batch` | The packet filter for that scope, one nfnetlink batch (`firewall.rs`, [firewall.md](firewall.md)) | The firewall service, for the scope PID 1 passes it |
 
 A batch is written for every scope PID 1 can pass on a machine with that
 config: the fixed role alone where `machine.role` fixes one, otherwise
-`first-boot`, `core`, `storage` and `worker`. Only the three programs depend
+`first-boot`, `core`, `storage` and `worker`. Only the programs depend
 on the architecture, through the syscall numbers; the batches depend only
 on the config.
 
@@ -1971,8 +1972,10 @@ reader expects, as its compiler always writes it
 ([#370](https://github.com/GetFelix/ninelives/issues/370)): the
 architecture loaded and tested first, another architecture going to a
 deny inside the file, a whole program ending in that deny, and every call
-its compiler names (PID 1's list, the launcher's start calls and
-`prlimit64`, the service prefix's rules) tested by number. So a file cut
+its compiler names (PID 1's list, a launcher's start calls and
+`prlimit64` with what a pool's adds, the service prefix's rules) tested by
+number. A launcher's prefix must also test none of the calls that only a
+wider one does, a slot's being the widest. So a file cut
 short, a lone allow, or one program in another's place fails. What each
 allows beyond that is held by the image check, which runs the image's own
 init's `init filters` on the image's own config again and requires the
@@ -2009,14 +2012,119 @@ uses.
 
 ### Child pools
 
-Partly built: the config and its checks. Nothing makes a slot or starts a
-child yet. Decided in [0017](../decisions/0017-jailed-child-pools.md)
+Built: the config and its checks, the pool's cgroup tree and the slots'
+directories, the slot launchers, the relay and its checks, and the test
+image's pool, which `boot_image.py --services` runs. Decided in [0017](../decisions/0017-jailed-child-pools.md)
 ([#344](https://github.com/GetFelix/ninelives/issues/344)). The parts that
 start children land only after [#272](https://github.com/GetFelix/ninelives/issues/272)'s
 first two items (Felix, felixd and the join under their own profiles;
 filters compiled at build time), which are both built
 ([Filters compiled at build time](#filters-compiled-at-build-time)); the
 config and its checks need neither.
+
+The tree, made as root in boot step 6 with every other group
+(`init/src/cgroups.rs`), for a service with a pool:
+
+| Group | Limits | Owned files |
+|---|---|---|
+| `<service>/` | the service's own plus the ceiling (`memory.max`, `pids.max`); `+cpu +memory +io +pids` passed down | `cgroup.procs` the service's, `cgroup.kill` the init's, as without a pool |
+| `<service>/run/` | the service's own `memory.min`, `memory.low`, `memory.max` and `pids.max`, moved here from `<service>/` | as without a pool |
+| `<service>/children/` | the ceiling: `cpu.weight`, `memory.max`, `pids.max`; every controller passed down | none: its limit files stay root's |
+| `children/<slot>/` | none written; the service sets them before each start | `memory.max`, `cpu.max`, `io.max`, `pids.max` the service's; `cgroup.procs` the slot uid's |
+| `children/<slot>/launcher/` | | `cgroup.procs` the init's |
+| `children/<slot>/run/` | `memory.oom.group` 1 | `cgroup.procs` the slot uid's, `cgroup.kill` the service's |
+
+A slot's `cpu.max` exists only when the kernel builds `CFS_BANDWIDTH`,
+and its `io.max` only with `BLK_DEV_THROTTLING`; on a kernel without one,
+the `chown` of that file in step 6 fails and the boot stops in
+`emergency`, as for any group the init cannot set up. Decided: the image
+check does not hold each image's pools against its kernel. Every image of
+a target boots that target's one kernel, `kernel/policy.toml` requires
+both options, and `scripts/tests/test_cgroup_kernel.py` ties every cgroup
+file the init names to the options that make it exist, so a kernel without
+one fails CI's kernel check before any image is built from it.
+
+The slots' directories, made in boot step 5 when the pool sets
+`state_quota`: `$DATA/children/` and `$DATA/children/<service>/`, root's
+and 0755, then `$DATA/children/<service>/<slot>/`, the slot uid's with the
+pool's group, 0700, each its own project with that quota.
+
+How a child is started (`init/src/slot`, `init/src/relay.rs`):
+
+- **Slot launchers.** Before its drop PID 1 forks one launcher per slot,
+  before the service's own, and waits for each `up`; a slot that fails
+  fails the service's launcher, and the slots forked so far are killed. A
+  slot launcher joins `<slot>/launcher/`, drops as a service's launcher
+  does to the slot's uid and the pool's group with no capability, and
+  enters the pool's Landlock rules (with read and write on its slot's
+  directory, if any) and the pool's program behind `slot-launcher.bpf`,
+  which adds to a launcher's calls only `ppoll`, `fstat`, `getsockopt`,
+  `fcntl`, `socketpair`, `waitid`, `getdents64`, `openat`, `unlinkat` and
+  `lseek`. Its stdio is the service's output pipe, which each child
+  inherits, and it writes one line there per start, refusal, exit and
+  `reset`. A child can write the same text, so those lines are a log and
+  nothing reads them as what happened; the replies on the pool socket
+  are.
+- **The service's side.** The service's launcher holds the slots'
+  sockets, and gives each instance of its service a new `SOCK_SEQPACKET`
+  pool socket as its stdin, fd 0, in place of `/dev/null`, sending `slots`
+  on it first. A program takes fd 0 through its standard library, with no
+  `unsafe`. Its own filter is `pool-launcher.bpf`: a launcher's calls
+  and `ppoll`, `fstat`, `getsockopt`, `fcntl` and `socketpair`. The two
+  `.bpf` files are written only for a config with a pool. A pool's service
+  may have one Landlock write rule under `/sys/fs/cgroup`: exactly its own
+  `children/` group, where ownership still leaves it only its slots'
+  limit files and `run/cgroup.kill`.
+- **The relay.** Messages are fixed layouts in one datagram of at most
+  64 KiB (`relay.rs`). The service's launcher checks each `start` (slot in
+  the pool and free, at most `args_max` printable arguments under 4 KiB,
+  at most 16 fds, each of a kind the pool lists, by `fstat` and
+  `SO_DOMAIN`) and passes it on; the slot's launcher checks it again
+  against its own slot. A slot whose launcher ends, breaks the layout or
+  answers out of turn is lost until the next boot, and a start in flight
+  there is refused. A service that breaks the layout is cut off until its
+  next start. A start in flight belongs to the instance that made it: a
+  new instance never hears an earlier one's `started` or `refused`, whose
+  ids are not its own. The slot stays busy after such a `started`, as
+  `slots` said, and its `exited` goes to the new instance; after such a
+  `refused` the slot is free with no exit to say so, and the new instance
+  gets `slots` again. A service takes `slots` at any time as the busy set
+  from then on. Every `reset` is answered: refused by the service's
+  launcher for a busy, lost or unknown slot, for one sent with fds, or
+  past four waiting in one slot; otherwise answered by the slot's
+  launcher once the directory is empty, or refused `reset` with the errno
+  when it will not empty, after which the slot is lost. A `start` sent
+  after an emptied answer finds the directory empty.
+- **The child.** Cloned with `clone3` into `<slot>/run/` at the pool's
+  `oom_score_adj`, as the slot launcher's own child (no `CLONE_PARENT`, so
+  it can reap it through the pidfd); signals reset; a new session; stderr a copy of stdout;
+  the start's first fd on its stdin, fd 0, and the rest on 3 upward, in
+  order (with none, stdin stays `/dev/null`), everything above
+  close-on-exec;
+  the pool's rlimits, hard and soft alike so it cannot raise its own; the pool's Landlock ruleset and its program behind
+  the service prefix; then `execve` of the pool's program with the start's
+  arguments and only the pool's `env`. A failure before `execve` comes
+  back on a close-on-exec pipe as `refused` with the step's errno. When
+  it exits, the slot's launcher kills whatever is left in `<slot>/run/`
+  and waits for `populated 0`, killing again each second, through
+  `run/cgroup.kill` and `run/cgroup.events`, which it opened while root;
+  only then does `exited` go out and the slot become free, so nothing one
+  tenant forked shares the uid with the next. `reset` empties the slot's
+  directory, never following a link, and only while no child runs. It
+  walks the tree one directory at a time with one fd, making each `0700`
+  first, so no mode or depth a child leaves can keep the slot out of use.
+- **Children go with their service.** A crash and restart of the service
+  keep its children, which the new instance finds in `slots`. Once the
+  service is stopped, has failed for good or has lost its launcher, PID 1
+  writes each slot's `run/cgroup.kill`, opened while root before the
+  drop: a service's own kill at its deadline reaches only its `run/`.
+- **A child that confines itself.** The service prefix in front of the
+  pool's program refuses none of `seccomp`, the `landlock_*` calls and
+  `prctl`, so the pool's program decides. One for children that sandbox
+  themselves at start, such as felixd's workers, allows `seccomp` with
+  `SECCOMP_SET_MODE_FILTER` only, the three `landlock_*` calls, and
+  `prctl` with `PR_SET_NO_NEW_PRIVS` and `PR_SET_NAME` only, all of which
+  only narrow the child.
 
 What `init check` holds a pool to (`init/src/config/pool.rs`):
 
@@ -2467,7 +2575,7 @@ agent itself calls for it, and how `felixd.bpf` treats each:
 | `slots`, `started` with a pidfd, `exited` | `recvmsg` | allowed |
 | Frames on each channel | `read`, `write`, `sendmsg`, `recvmsg`, epoll | allowed |
 | Not dumpable, so a worker cannot read it | `prctl(PR_SET_DUMPABLE, 0)` | allowed |
-| A slot's limits before each start, `cgroup.kill` to stop one | `openat` and `write` on its slot's files | allowed by seccomp; Landlock has no rule yet, since `init check` refuses a write rule under `/sys/fs/cgroup` until 0017's pool is built |
+| A slot's limits before each start, `cgroup.kill` to stop one | `openat` and `write` on its slot's files | allowed by seccomp; Landlock allows it once the agent's service has a pool, through its one write rule on its own `children/` group |
 | Starting workers itself, plain Linux's backend | `clone`, `wait4` or `waitid`, `dup2` or `dup3`, `kill`, `PR_SET_PDEATHSIG` | refused: it would run every worker under the agent's own uid, which the pool exists to avoid, so `--workers on` without a pool fails with `EKEYREJECTED` rather than running unisolated |
 
 Allowing the pool's calls costs nothing the agent does not already make.
@@ -2796,7 +2904,7 @@ lands at a random point of the shutdown.
 | Power cut during shutdown, then boot: `previous_shutdown: unknown`, Felix starts | fault. *Built so far:* `fault_image.py`'s `power-cut` (`fault-test`, x86_64): the first boot must read `none` with `boot_count` 1, a fresh disk; 40 s after its ready line, so the kernel has written back what the init wrote, and once `probe-deaf` runs, the power button is pressed and qemu is killed 1 s after the stop record (0 to 4 s on the daily run), before the shutdown record, which `probe-deaf`'s 5 s deadline holds back. The second boot must reach the ready line with no failure on the console and read `unknown` with `boot_count` 2. Decided: the cut is qemu killed with `SIGKILL`, which drops what the guest had not written, like a power cut; a cut that lands after the shutdown record, or a machine already off, fails the test as a fault that missed. Still to come: Felix starting, once the image has Felix | power loss row |
 | Power-off by the button, then boot: the shutdown that killed `probe-deaf` reads `forced`, and the count goes on | fault. *Built so far:* `fault_image.py`'s `power-off` (`fault-test`, x86_64): the first boot is held to the power-down boot's checks, and the second must read `forced` with `boot_count` 2, so the shutdown record and its `sync` reached the disk and were read back. Decided: the test image's shutdown is `forced`, not `clean`, because `probe-deaf` is killed at its deadline; a `clean` boot pair waits for an image whose services all stop on `SIGTERM` | I9, I10, `previous_shutdown` |
 | Three machines run Felix and felixd as services; the machine whose felixd agent holds a workload's lease is killed, and another agent takes the workload over with nothing lost or repeated | qemu (test image), three machines. *Built so far:* `scripts/smoke_cluster.py` (CI's `smoke` job, x86_64, #265) boots three copies of the test image on one host bridge, each running `smoke-controlplane`, `smoke-broker` and `smoke-felixd`, the Felix and felixd releases the image ships (images/components.toml), at uids 1931 to 1933. Each starts through `init probe planted`, which adds the per-machine values (node id, advertised addresses, Raft peer token) from a file the host wrote into its state directory before the first boot and execs the program; a missing file leaves it idle. The host forms the control plane's Raft group in a network namespace at the machines' addresses, initializes a development tenant, mints its tokens and copies each member's data onto its machine's disk with a CA and certificates, since Felix mints development tokens only on a loopback listener. It then submits felixd's counter workload with a producer, kills the holder's qemu with `SIGKILL`, and passes once another agent holds the lease, the output has grown by 30 and `felixd check --complete` finds no gap, duplicate or divergence. Decided: no join, and development credentials, as #265 asks: the control-plane API is plain HTTP on the test network and Raft peers authenticate by token alone; the services' names are the smoke test's own, so the base config can take the real ones; the producer runs each batch of 10 as a fresh `felixctl pub`, killed after 15 s, because a long-lived one stops publishing and never exits once the broker that owns its stream dies. The same failover also runs daily, and on a manual run with `felixd_main`, against felixd's main branch (CI's `felixd-main` jobs, #51): felixd and its counter workload are built from main, `tools/image.sh --felixd` puts that felixd in the test image in place of the release's (test variant only, never published, listed in the image's inventory as `main@COMMIT`), and a failure opens or comments on one tracking issue; those jobs are not part of CI ok | felixd and Felix together (#116) |
-| A test-image service with a pool of four slots starts children running `init probe child`; no child can write its slot's or the pool's limit files or another `cgroup.procs`, leave `<slot>/run/`, signal, ptrace or `prlimit` another child or a slot launcher, run outside the range or gain a capability, call `unshare`, `setns`, `mount` or a namespace `clone3`, or open a path outside its rules; a busy slot, a seventeenth fd, an unlisted fd kind and oversized arguments are refused with nothing started; an exit frees the slot; a restarted service finds its children in `slots`; `reset` empties a slot's directory | qemu (test image). Not built ([0017](../decisions/0017-jailed-child-pools.md), [#344](https://github.com/GetFelix/ninelives/issues/344)) | Child pools |
+| A test-image service with a pool of four slots starts children running `init probe child`; no child can write its slot's or the pool's limit files or another `cgroup.procs`, leave `<slot>/run/`, signal, ptrace or `prlimit` another child or a slot launcher, run outside the range or gain a capability, call `unshare`, `setns`, `mount` or a namespace `clone3`, or open a path outside its rules; a busy slot, a seventeenth fd, an unlisted fd kind and oversized arguments are refused with nothing started; an exit frees the slot; a restarted service finds its children in `slots`; `reset` empties a slot's directory | qemu (test image). *Built so far:* `probe-pool` (`boot_image.py --services`), with four slots at uids 300000 to 300003: a sleeper in slot 3 and `init probe child check` in slots 0 to 2, each checking its ids and capabilities, that its slot's limit files, its launcher's and the pool's `cgroup.procs` and its service's group do not open for writing, that signal 0, `ptrace` and `prlimit` on its slot's launcher and on the sleeper are refused, that `unshare`, `setns` and `mount` fail, that paths outside its rules do not open, that the start's fd is its stdin and it holds nothing past stderr, and that it can write its slot's directory; a busy slot, a slot past the pool, nine arguments, seventeen fds and a pipe are refused for their own reasons; `reset` empties slot 0's directory; the second instance finds the sleeper in `slots` and stops it through its slot's `cgroup.kill`, and `nl-inspect` checks every slot launcher and child against its slot. Not yet: `clone3` with a namespace flag, checked by `unshare` alone, and a service killed in the middle of a start ([0017](../decisions/0017-jailed-child-pools.md), [#344](https://github.com/GetFelix/ninelives/issues/344)) | Child pools |
 
 ## Open questions
 

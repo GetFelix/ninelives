@@ -42,6 +42,8 @@ mod linux {
         /// fd 3, taken before anything else is opened, so no other file
         /// can land on the number when the init passed none.
         config: Option<io::Result<ConfigFd>>,
+        /// `--data`, where the init copied the firmware's event log.
+        data: Option<std::path::PathBuf>,
     }
 
     impl Machine for System {
@@ -93,11 +95,13 @@ mod linux {
         }
 
         fn tpm(&mut self) -> Option<Box<dyn ninelives_join::attest::Attester>> {
-            // No TPM, or none this join may open (Landlock, the tss group):
-            // the join is version 1, and a token with an EK pin is refused
-            // with an alert at the issuer.
+            // No TPM, or none this join may open (the init gives it the
+            // join's group on a first boot, and Landlock): the join is
+            // version 1, and a token with an EK pin is refused with an alert
+            // at the issuer.
             let device = Device::open(std::path::Path::new(TPM)).ok()?;
-            Some(Box::new(Tpm::new(device)))
+            let log = self.data.as_ref()?.join(ninelives_join::attest::EVENT_LOG);
+            Some(Box::new(Tpm::new(device, log)))
         }
     }
 
@@ -114,6 +118,7 @@ mod linux {
         let mut machine = System {
             started: Instant::now(),
             config: Some(ConfigFd::take()),
+            data: None,
         };
         // A wrong argument is an image that `init check` should have
         // refused: stop for good. `join/failed` is not written, since
@@ -135,6 +140,7 @@ mod linux {
                 };
             }
         };
+        machine.data = Some(args.data.clone());
         let join_env: Vec<&str> = args.join_env.iter().map(String::as_str).collect();
         run::run(&data, &mut machine, &join_env)
     }

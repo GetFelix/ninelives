@@ -1095,8 +1095,12 @@ Decided with I23 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
   `stopping`). A boot that writes more than both records files hold
   rotates its `previous shutdown` record out, and its later records still
   carry the count ([#255](https://github.com/GetFelix/ninelives/issues/255)).
-  Only a boot that floods before its first state change after the count
-  loses it, and then the next boot starts again at 1, as below.
+  The count is lost only when a boot writes more than both files hold
+  after its last record that carries it, and then ends without another:
+  an ordered shutdown writes `stopping` records, which carry it, so this
+  takes a power cut, a panic or a hang within the hour after such a
+  flood. The next boot then starts again at 1, as below, which refuses
+  launcher-loss reboots until the new count covers 24 hours.
 - **Reading the count.** Lines are grouped by boot id across
   `records.jsonl.1` then `records.jsonl`. A boot's uptime is its last
   record's `mono_ms`. Walking back from the newest boot, the walk stops at a

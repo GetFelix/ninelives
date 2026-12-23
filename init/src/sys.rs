@@ -418,15 +418,25 @@ struct LandlockPathBeneathAttr {
     parent_fd: i32,
 }
 
+/// `struct landlock_net_port_attr`, ABI 4.
+#[repr(C)]
+struct LandlockNetPortAttr {
+    allowed_access: u64,
+    port: u64,
+}
+
 const _: () = {
     assert!(size_of::<LandlockRulesetAttr>() == 24);
     assert!(size_of::<LandlockPathBeneathAttr>() == 12);
+    assert!(size_of::<LandlockNetPortAttr>() == 16);
 };
 
 /// `LANDLOCK_CREATE_RULESET_VERSION`: ask for the ABI version instead.
 const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
 /// `LANDLOCK_RULE_PATH_BENEATH`.
 const LANDLOCK_RULE_PATH_BENEATH: libc::c_int = 1;
+/// `LANDLOCK_RULE_NET_PORT`.
+const LANDLOCK_RULE_NET_PORT: libc::c_int = 2;
 
 /// `ptrace(PTRACE_SEIZE, pid, 0, 0)`, which only the test image's launcher
 /// fault hook makes, on PID 1, to see it refused (`fault`). Seize, not
@@ -582,12 +592,12 @@ pub(crate) fn landlock_abi() -> io::Result<u32> {
     u32::try_from(rc).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
 }
 
-/// A new, close-on-exec Landlock ruleset handling `fs` rights and the
-/// `scoped` scopes, and no network rights.
-pub(crate) fn landlock_ruleset(fs: u64, scoped: u64) -> io::Result<OwnedFd> {
+/// A new, close-on-exec Landlock ruleset handling `fs` and `net` rights
+/// and the `scoped` scopes.
+pub(crate) fn landlock_ruleset(fs: u64, net: u64, scoped: u64) -> io::Result<OwnedFd> {
     let attr = LandlockRulesetAttr {
         handled_access_fs: fs,
-        handled_access_net: 0,
+        handled_access_net: net,
         scoped,
     };
     // SAFETY: the kernel reads `size_of::<LandlockRulesetAttr>()` bytes
@@ -628,6 +638,31 @@ pub(crate) fn landlock_add_path(
             libc::SYS_landlock_add_rule,
             ruleset.as_fd().as_raw_fd(),
             LANDLOCK_RULE_PATH_BENEATH,
+            &raw const attr,
+            0u32,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Adds a rule granting the network `access` on TCP `port` to `ruleset`.
+pub(crate) fn landlock_add_port(ruleset: impl AsFd, access: u64, port: u16) -> io::Result<()> {
+    let attr = LandlockNetPortAttr {
+        allowed_access: access,
+        port: u64::from(port),
+    };
+    // SAFETY: the kernel reads one `struct landlock_net_port_attr`, 16
+    // bytes (checked above), from the pointer, which points to an
+    // initialised value of that size. The descriptor is borrowed for the
+    // call.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_add_rule,
+            ruleset.as_fd().as_raw_fd(),
+            LANDLOCK_RULE_NET_PORT,
             &raw const attr,
             0u32,
         )

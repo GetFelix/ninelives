@@ -60,6 +60,8 @@ env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/smoke-controlplan
 seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"
 landlock = { read = ["/etc/ld.so.cache", "/proc"], write = ["/var/lib/ninelives/smoke-controlplane"], execute = ["/usr/lib"] }
 listen = ["tcp/8443", "tcp/9444"]
+# The metrics listener, on loopback only (FELIX_CONTROLPLANE_METRICS_BIND).
+listen_local = ["tcp/8080"]
 connect = ["tcp/9444"]
 stop_timeout_s = 10
 rlimits = { nofile = 65536 }
@@ -79,6 +81,8 @@ env = { RUST_LOG = "info", NL_PLANTED_WAIT_TCP = "10.77.0.11:9444,10.77.0.12:944
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
 landlock = { read = ["/etc/ld.so.cache", "/proc"], write = ["/var/lib/ninelives/smoke-broker"], execute = ["/usr/lib"] }
 listen = ["udp/5000", "udp/5001"]
+# The metrics listener, on loopback only (FELIX_BROKER_METRICS_BIND).
+listen_local = ["tcp/8081"]
 connect = ["tcp/8443", "tcp/9444", "udp/5001"]
 stop_timeout_s = 10
 rlimits = { nofile = 65536 }

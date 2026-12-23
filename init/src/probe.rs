@@ -133,7 +133,7 @@ pub(crate) enum Probe {
     /// `ptrace` on each, and the request FIFO and the cgroup files that
     /// kill or limit a group do not open for writing. Exits 0 when all
     /// hold, otherwise with a bit for each part that does not
-    /// ([`escalate::ESCALATE_SIGNAL`] to [`escalate::ESCALATE_UNREADABLE`]).
+    /// ([`escalate::ESCALATE_SIGNAL`] to [`escalate::ESCALATE_NET`]).
     Escalate(String),
     /// Check that a symlink planted in its state directory before the boot
     /// changed nothing outside it (init.md, hostile symlink): its state

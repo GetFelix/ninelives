@@ -6,11 +6,12 @@
 //! Each list grants a fixed set of rights, and every right the kernel's
 //! Landlock ABI 6 knows is handled, so anything not granted by a rule is
 //! denied. A directory rule covers everything below it; a rule on a file
-//! may only carry the rights that apply to files.
+//! may only carry the rights that apply to files. TCP `bind` and `connect`
+//! are handled too, and allowed only on the ports the service lists.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
-use crate::config::Landlock;
+use crate::config::{Landlock, METADATA_PORT, Port, Proto, Service};
 
 /// The Landlock ABI the launcher needs: 6 (Linux 6.12) adds the signal and
 /// abstract unix socket scopes, without which a service could signal its
@@ -69,6 +70,39 @@ const WRITE: u64 = READ
     | REFER;
 /// `devices`: read, write and ioctl the listed device files, nothing else.
 const DEVICE: u64 = READ_FILE | WRITE_FILE | IOCTL_DEV;
+
+/// `LANDLOCK_ACCESS_NET_BIND_TCP` and `LANDLOCK_ACCESS_NET_CONNECT_TCP`
+/// (ABI 4): every service's ruleset handles both, so a TCP `bind` or
+/// `connect` goes through only on a port its config lists (#272). Landlock
+/// has no UDP rights; UDP rests on the packet filter alone.
+pub(crate) const BIND_TCP: u64 = 1 << 0;
+pub(crate) const CONNECT_TCP: u64 = 1 << 1;
+pub(crate) const HANDLED_NET: u64 = BIND_TCP | CONNECT_TCP;
+
+/// The TCP ports a service may bind and connect to, each once, in port
+/// order: `listen` and `listen_local` bind, `connect` connects, and
+/// `metadata` connects to [`METADATA_PORT`]. Landlock checks the port and
+/// not the address, so the packet filter still decides where a connection
+/// may go and who may reach a listener.
+pub(crate) fn ports(service: &Service) -> Vec<(u16, u64)> {
+    let mut out: std::collections::BTreeMap<u16, u64> = std::collections::BTreeMap::new();
+    let tcp = |p: &&Port| p.proto == Proto::Tcp;
+    for p in service
+        .listen
+        .iter()
+        .chain(&service.listen_local)
+        .filter(tcp)
+    {
+        *out.entry(p.number).or_default() |= BIND_TCP;
+    }
+    for p in service.connect.iter().filter(tcp) {
+        *out.entry(p.number).or_default() |= CONNECT_TCP;
+    }
+    if service.metadata {
+        *out.entry(METADATA_PORT.number).or_default() |= CONNECT_TCP;
+    }
+    out.into_iter().collect()
+}
 
 /// One rule: a path and the rights it grants beneath it.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -8,8 +8,8 @@ use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, open, openat2};
 use rustix::io::{Errno, read};
 
 use super::{
-    HANDLED_FS, INSN_BYTES, Insn, MIN_ABI, SCOPED, instructions, launcher_program, program_insns,
-    relative, rules,
+    HANDLED_FS, HANDLED_NET, INSN_BYTES, Insn, MIN_ABI, SCOPED, instructions, launcher_program,
+    ports, program_insns, relative, rules,
 };
 use crate::config::Service;
 use crate::service_filter;
@@ -36,7 +36,10 @@ pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
     if abi < MIN_ABI {
         return Err(Errno::OPNOTSUPP);
     }
-    let ruleset = sys::landlock_ruleset(HANDLED_FS, SCOPED).map_err(io)?;
+    let ruleset = sys::landlock_ruleset(HANDLED_FS, HANDLED_NET, SCOPED).map_err(io)?;
+    for (port, access) in ports(service) {
+        sys::landlock_add_port(&ruleset, access, port).map_err(io)?;
+    }
     let root = open(
         "/",
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,

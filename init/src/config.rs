@@ -275,6 +275,10 @@ pub(crate) struct Service {
     pub(crate) connect: Vec<Port>,
     /// What the service accepts from other machines (S7).
     pub(crate) listen: Vec<Port>,
+    /// Ports it binds for this machine alone, on loopback: its Landlock
+    /// rules let it bind them, and the packet filter opens nothing for
+    /// them, since it accepts loopback already (#272).
+    pub(crate) listen_local: Vec<Port>,
     /// Whether it may reach `machine.metadata`.
     pub(crate) metadata: bool,
     /// `on_launcher_loss = "reboot"`: a lost launcher reboots the machine,
@@ -580,7 +584,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 28] = [
+const SERVICE_KEYS: [&str; 29] = [
     "name",
     "roles",
     "phase",
@@ -606,6 +610,7 @@ const SERVICE_KEYS: [&str; 28] = [
     "state_of",
     "connect",
     "listen",
+    "listen_local",
     "metadata",
     "on_launcher_loss",
     "console",
@@ -663,6 +668,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let state_of = f.string("state_of", false, p);
     let connect = parse_ports(&f, "connect", p);
     let listen = parse_ports(&f, "listen", p);
+    let listen_local = parse_ports(&f, "listen_local", p);
     let metadata = f.boolean("metadata", p).unwrap_or(false);
     let console = f.boolean("console", p).unwrap_or(false);
     let reboot_on_loss = match f.string("on_launcher_loss", false, p).as_deref() {
@@ -703,6 +709,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         state_of,
         connect: connect?,
         listen: listen?,
+        listen_local: listen_local?,
         metadata,
         reboot_on_loss,
         console,
@@ -980,21 +987,29 @@ fn check_network(c: &Config, p: &mut Problems) {
         let at = format!("service {}", s.name);
         // Phase 0 runs before any interface is configured, and the packet
         // filter itself is phase 0: nothing there has a network to use.
-        if s.phase == 0 && (!s.connect.is_empty() || !s.listen.is_empty() || s.metadata) {
+        let listens = !s.listen.is_empty() || !s.listen_local.is_empty();
+        if s.phase == 0 && (!s.connect.is_empty() || listens || s.metadata) {
             p.add(
                 &at,
-                "a phase 0 service has no `connect`, `listen` or `metadata`",
+                "a phase 0 service has no `connect`, `listen`, `listen_local` or `metadata`",
             );
         }
-        if !s.listen.is_empty() && s.kind == Kind::Once {
-            p.add(&at, "only a long-running service may `listen`");
+        if listens && s.kind == Kind::Once {
+            p.add(
+                &at,
+                "only a long-running service may `listen` or `listen_local`",
+            );
         }
-        for port in &s.listen {
+        // One port is one listener, whether the network or only this
+        // machine reaches it.
+        for port in s.listen.iter().chain(&s.listen_local) {
             if let Some(other) = listened.insert(*port, &s.name) {
-                p.add(
-                    &at,
-                    format!("listens on {} as service {other} does", show_port(*port)),
-                );
+                let whose = if other == s.name {
+                    "in both `listen` and `listen_local`".to_string()
+                } else {
+                    format!("as service {other} does")
+                };
+                p.add(&at, format!("listens on {} {whose}", show_port(*port)));
             }
         }
         if s.metadata {

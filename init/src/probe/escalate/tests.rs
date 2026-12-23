@@ -83,3 +83,14 @@ fn every_failure_has_its_own_bit() {
     assert_eq!(all.count_ones() as usize, bits.len());
     assert!(all < 128);
 }
+
+#[test]
+fn only_landlocks_refusal_counts_for_a_tcp_bind_or_connect() {
+    assert!(net_refused(Err(13)));
+    // Bound, refused by nothing listening, or timed out at the packet
+    // filter: none is Landlock's.
+    assert!(!net_refused(Ok(())));
+    assert!(!net_refused(Err(111)));
+    assert!(!net_refused(Err(5)));
+    assert!(!net_refused(Err(1)));
+}

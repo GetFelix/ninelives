@@ -387,8 +387,8 @@ fn store_lists_every_page() {
     let pki = pki("pages");
     let (tx, rx) = std::sync::mpsc::channel();
     let pages = [
-        "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>nl/a</Key></Contents><NextContinuationToken>t+1</NextContinuationToken></ListBucketResult>",
-        "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>nl/b</Key></Contents></ListBucketResult>",
+        "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>nl/a</Key><LastModified>2026-12-23T00:00:00.000Z</LastModified></Contents><NextContinuationToken>t+1</NextContinuationToken></ListBucketResult>",
+        "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>nl/b</Key><LastModified>2026-12-23T00:00:01.000Z</LastModified></Contents></ListBucketResult>",
     ];
     let mut queue = pages.into_iter();
     let port = serve_many(&pki, 2, move |req| {
@@ -400,10 +400,19 @@ fn store_lists_every_page() {
                 .to_owned(),
         )
         .unwrap();
-        reply("200 OK", queue.next().unwrap())
+        let body = queue.next().unwrap();
+        format!(
+            "HTTP/1.1 200 OK\r\nDate: Wed, 23 Dec 2026 21:34:17 GMT\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
     });
     let s = store(&pki, port);
-    assert_eq!(s.list("nl/").unwrap(), ["nl/a", "nl/b"]);
+    let listing = s.list("nl/").unwrap();
+    let keys: Vec<&str> = listing.objects.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["nl/a", "nl/b"]);
+    assert_eq!(listing.objects[1].modified, 1_797_984_001);
+    assert_eq!(listing.now, Some(1_797_984_000 + 21 * 3600 + 34 * 60 + 17));
     let first = rx.recv().unwrap();
     let second = rx.recv().unwrap();
     assert!(!first.contains("continuation-token"), "{first}");

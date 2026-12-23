@@ -12,7 +12,7 @@ use std::fmt::{self, Write as _};
 use ring::digest::{SHA256, digest};
 use ring::hmac::{self, HMAC_SHA256};
 
-use crate::retention::{DAY, MAX_TIME, civil};
+use crate::retention::{DAY, MAX_TIME, civil, days_from_civil};
 
 /// SHA-256 of an empty payload, hex.
 pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -399,10 +399,18 @@ pub fn authorization(
     )
 }
 
+/// One object in a listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub key: String,
+    /// When it was last written, seconds since 1970, by the bucket's clock.
+    pub modified: i64,
+}
+
 /// One page of a ListObjectsV2 answer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListPage {
-    pub keys: Vec<String>,
+    pub objects: Vec<Listed>,
     /// The token for the next page, when the listing goes on.
     pub next: Option<String>,
 }
@@ -482,12 +490,16 @@ pub fn parse_list(body: &[u8]) -> Result<ListPage, S3Error> {
     if !xml.contains("<ListBucketResult") {
         return Err(S3Error::Body("not a ListBucketResult"));
     }
-    let mut keys = Vec::new();
+    let mut objects = Vec::new();
     for contents in inner(xml, "Contents")? {
-        let mut key = elements(contents, "Key")?;
-        match (key.pop(), key.is_empty()) {
-            (Some(k), true) => keys.push(k),
-            _ => return Err(S3Error::Body("Contents without one Key")),
+        let key = elements(contents, "Key")?;
+        let modified = elements(contents, "LastModified")?;
+        match (key.as_slice(), modified.as_slice()) {
+            ([k], [m]) => objects.push(Listed {
+                key: k.clone(),
+                modified: parse_iso8601(m).ok_or(S3Error::Body("LastModified"))?,
+            }),
+            _ => return Err(S3Error::Body("Contents without one Key and LastModified")),
         }
     }
     let truncated = match elements(xml, "IsTruncated")?.as_slice() {
@@ -500,7 +512,67 @@ pub fn parse_list(body: &[u8]) -> Result<ListPage, S3Error> {
         (true, _) => return Err(S3Error::Body("truncated without a token")),
         (false, _) => None,
     };
-    Ok(ListPage { keys, next })
+    Ok(ListPage { objects, next })
+}
+
+fn digits(s: &str) -> Option<i64> {
+    if s.is_empty() || s.len() > 4 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn at(days: i64, h: i64, m: i64, sec: i64) -> Option<i64> {
+    if !(0..24).contains(&h) || !(0..60).contains(&m) || !(0..61).contains(&sec) {
+        return None;
+    }
+    days.checked_mul(DAY)?
+        .checked_add(h.checked_mul(3600)?)?
+        .checked_add(m.checked_mul(60)?)?
+        .checked_add(sec.min(59))
+}
+
+/// S3's `LastModified`, `2026-12-23T21:34:17.000Z`, as seconds since 1970.
+/// Fractions of a second are dropped; only `Z` is taken as a zone.
+pub fn parse_iso8601(s: &str) -> Option<i64> {
+    let s = s.strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let time = time.split_once('.').map_or(time, |(t, frac)| {
+        if frac.bytes().all(|b| b.is_ascii_digit()) {
+            t
+        } else {
+            ""
+        }
+    });
+    let d: Vec<&str> = date.split('-').collect();
+    let t: Vec<&str> = time.split(':').collect();
+    match (d.as_slice(), t.as_slice()) {
+        ([y, mo, da], [h, mi, se]) if y.len() == 4 && mo.len() == 2 && da.len() == 2 => {
+            let days = days_from_civil(digits(y)?, digits(mo)?, digits(da)?)?;
+            at(days, digits(h)?, digits(mi)?, digits(se)?)
+        }
+        _ => None,
+    }
+}
+
+/// An HTTP `Date` header, `Wed, 23 Dec 2026 21:34:17 GMT` (RFC 9110's
+/// IMF-fixdate, which every S3 store sends), as seconds since 1970.
+pub fn parse_http_date(s: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let parts: Vec<&str> = s.split(' ').collect();
+    let [_, day, month, year, time, "GMT"] = parts.as_slice() else {
+        return None;
+    };
+    let month = MONTHS.iter().position(|m| m == month)?;
+    let month = i64::try_from(month).ok()?.checked_add(1)?;
+    let t: Vec<&str> = time.split(':').collect();
+    let [h, m, sec] = t.as_slice() else {
+        return None;
+    };
+    let days = days_from_civil(digits(year)?, month, digits(day)?)?;
+    at(days, digits(h)?, digits(m)?, digits(sec)?)
 }
 
 /// What a status and an error body mean: `Ok` for 2xx; otherwise the

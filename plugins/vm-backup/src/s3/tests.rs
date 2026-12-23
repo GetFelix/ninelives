@@ -207,9 +207,11 @@ fn dates() {
 #[test]
 fn lists() {
     let page = br#"<?xml version="1.0" encoding="UTF-8"?>
-<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>backups</Name><Prefix>nl/</Prefix><KeyCount>2</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>true</IsTruncated><Contents><Key>nl/a&amp;b</Key><LastModified>2026-12-23T00:00:00.000Z</LastModified><Size>5</Size></Contents><Contents><Key>nl/c</Key><Size>1</Size></Contents><NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken></ListBucketResult>"#;
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>backups</Name><Prefix>nl/</Prefix><KeyCount>2</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>true</IsTruncated><Contents><Key>nl/a&amp;b</Key><LastModified>2026-12-23T00:00:00.000Z</LastModified><Size>5</Size></Contents><Contents><Key>nl/c</Key><LastModified>2026-12-23T00:00:01Z</LastModified><Size>1</Size></Contents><NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken></ListBucketResult>"#;
     let got = parse_list(page).unwrap();
-    assert_eq!(got.keys, ["nl/a&b", "nl/c"]);
+    let keys: Vec<&str> = got.objects.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["nl/a&b", "nl/c"]);
+    assert_eq!(got.objects[0].modified, 1_797_984_000);
     assert_eq!(
         got.next.as_deref(),
         Some("1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=")
@@ -218,13 +220,17 @@ fn lists() {
     assert_eq!(parse_list(last).unwrap(), ListPage::default());
     let cut = br"<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>";
     assert!(parse_list(cut).is_err());
-    let no_flag = br"<ListBucketResult><Contents><Key>a</Key></Contents></ListBucketResult>";
+    let no_flag = br"<ListBucketResult><Contents><Key>a</Key><LastModified>2026-12-23T00:00:00Z</LastModified></Contents></ListBucketResult>";
     assert!(parse_list(no_flag).is_err());
-    let bad = br"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a&bogus;</Key></Contents></ListBucketResult>";
+    let bad = br"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a&bogus;</Key><LastModified>2026-12-23T00:00:00Z</LastModified></Contents></ListBucketResult>";
     assert!(parse_list(bad).is_err());
     assert!(parse_list(b"<Error><Code>AccessDenied</Code></Error>").is_err());
-    let refs = br"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#x41;&#66;</Key></Contents></ListBucketResult>";
-    assert_eq!(parse_list(refs).unwrap().keys, ["AB"]);
+    let refs = br"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#x41;&#66;</Key><LastModified>1970-01-01T00:00:00.5Z</LastModified></Contents></ListBucketResult>";
+    let got = parse_list(refs).unwrap();
+    assert_eq!(got.objects[0].key, "AB");
+    assert_eq!(got.objects[0].modified, 0);
+    let undated = br"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a</Key></Contents></ListBucketResult>";
+    assert!(parse_list(undated).is_err());
 }
 
 #[test]
@@ -243,4 +249,38 @@ fn statuses() {
         check_status(500, b"<Error><Code>a\r\nb</Code></Error>"),
         Err(S3Error::Status(500, None))
     );
+}
+
+#[test]
+fn times() {
+    assert_eq!(
+        parse_iso8601("2026-12-23T00:00:00.000Z"),
+        Some(1_797_984_000)
+    );
+    assert_eq!(parse_iso8601("2000-02-29T12:00:00Z"), Some(951_825_600));
+    assert_eq!(parse_iso8601("2026-02-29T00:00:00Z"), None);
+    assert_eq!(parse_iso8601("2026-12-23T24:00:00Z"), None);
+    assert_eq!(parse_iso8601("2026-12-23T00:00:00+01:00"), None);
+    assert_eq!(parse_iso8601("2026-12-23T00:00:00.x0Z"), None);
+    assert_eq!(parse_iso8601("1969-12-31T23:59:59Z"), None);
+    assert_eq!(
+        parse_http_date("Wed, 23 Dec 2026 21:34:17 GMT"),
+        Some(1_797_984_000 + 21 * 3600 + 34 * 60 + 17)
+    );
+    assert_eq!(parse_http_date("Wed, 23 Dec 2026 21:34:17 UTC"), None);
+    assert_eq!(parse_http_date("Wed, 31 Feb 2026 00:00:00 GMT"), None);
+    assert_eq!(parse_http_date("Wednesday, 23-Dec-26 21:34:17 GMT"), None);
+    for t in [0, 951_825_600, 1_766_534_461, 253_402_300_799] {
+        let d = amz_date(t).unwrap();
+        let iso = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &d[0..4],
+            &d[4..6],
+            &d[6..8],
+            &d[9..11],
+            &d[11..13],
+            &d[13..15]
+        );
+        assert_eq!(parse_iso8601(&iso), Some(t), "{iso}");
+    }
 }

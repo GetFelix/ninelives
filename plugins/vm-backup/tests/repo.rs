@@ -10,7 +10,7 @@
     clippy::panic
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek as _, SeekFrom, Write as _};
@@ -18,12 +18,19 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use nl_vm_backup::repo::{Repo, RepoError, Source, Store, StoreError};
+use nl_vm_backup::repo::{
+    CollectReport, GRACE, Listing, Repo, RepoError, Source, Store, StoreError,
+};
+use nl_vm_backup::s3::Listed;
 use nl_vm_backup::{CHUNK, RepoKey};
 
+/// A bucket in memory, with a clock the test moves: each object keeps the
+/// time it was last written.
 #[derive(Default)]
 struct Memory {
     objects: RefCell<BTreeMap<String, Vec<u8>>>,
+    written: RefCell<BTreeMap<String, i64>>,
+    clock: Cell<i64>,
     puts: RefCell<u32>,
 }
 
@@ -33,6 +40,9 @@ impl Store for Memory {
         self.objects
             .borrow_mut()
             .insert(key.to_owned(), body.to_vec());
+        self.written
+            .borrow_mut()
+            .insert(key.to_owned(), self.clock.get());
         Ok(())
     }
     fn put_new(&self, key: &str, body: &[u8]) -> Result<bool, StoreError> {
@@ -56,14 +66,20 @@ impl Store for Memory {
         self.objects.borrow_mut().remove(key);
         Ok(())
     }
-    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
-        Ok(self
-            .objects
-            .borrow()
-            .keys()
-            .filter(|k| k.starts_with(prefix))
-            .cloned()
-            .collect())
+    fn list(&self, prefix: &str) -> Result<Listing, StoreError> {
+        Ok(Listing {
+            objects: self
+                .written
+                .borrow()
+                .iter()
+                .filter(|(k, _)| k.starts_with(prefix) && self.objects.borrow().contains_key(*k))
+                .map(|(k, t)| Listed {
+                    key: k.clone(),
+                    modified: *t,
+                })
+                .collect(),
+            now: Some(self.clock.get()),
+        })
     }
 }
 
@@ -296,4 +312,103 @@ fn bad_names_are_refused_before_any_upload() {
         Err(RepoError::Format(_))
     ));
     assert_eq!(*store.puts.borrow(), puts);
+}
+
+#[test]
+fn collection_keeps_named_and_young_chunks() {
+    let store = Memory::default();
+    store.clock.set(1_000_000);
+    let key = RepoKey::new(&[8; 32]).unwrap();
+    let repo = Repo::open(&store, "nl", &key).unwrap();
+    let (a, b) = (temp("ca"), temp("cb"));
+    let len = 2 * CHUNK;
+    let one = [Source {
+        serial: "boot".to_owned(),
+        fd: disk(&a, len, &[(0, b"kept"), (CHUNK, b"only in b-1")]),
+        length: len,
+    }];
+    repo.back_up("vm-5", "b-1", 10, SPEC, &one, later())
+        .unwrap();
+    let two = [Source {
+        serial: "boot".to_owned(),
+        fd: disk(&b, len, &[(0, b"kept"), (CHUNK, b"only in b-2")]),
+        length: len,
+    }];
+    repo.back_up("vm-5", "b-2", 20, SPEC, &two, later())
+        .unwrap();
+    let chunks = || {
+        store
+            .objects
+            .borrow()
+            .keys()
+            .filter(|k| k.starts_with("nl/chunks/"))
+            .count()
+    };
+    assert_eq!(chunks(), 3);
+    // A key under chunks/ that is not a chunk is never touched.
+    store.put("nl/chunks/zz/not-a-chunk", b"x").unwrap();
+
+    repo.delete_backup("vm-5", "b-1").unwrap();
+    // Unnamed now, but young.
+    store.clock.set(1_000_000 + GRACE - 1);
+    assert_eq!(
+        repo.collect(later()).unwrap(),
+        CollectReport {
+            named: 2,
+            young: 1,
+            deleted: 0
+        }
+    );
+    store.clock.set(1_000_000 + GRACE);
+    assert_eq!(
+        repo.collect(later()).unwrap(),
+        CollectReport {
+            named: 2,
+            young: 0,
+            deleted: 1
+        }
+    );
+    assert_eq!(chunks(), 3);
+    assert!(
+        store
+            .objects
+            .borrow()
+            .contains_key("nl/chunks/zz/not-a-chunk")
+    );
+    // b-2 still restores whole.
+    let r = temp("cr");
+    let targets = [("boot".to_owned(), target(&r, len))];
+    repo.restore("vm-5", "b-2", &targets, later()).unwrap();
+    assert_eq!(fs::read(&b.0).unwrap(), fs::read(&r.0).unwrap());
+}
+
+#[test]
+fn an_unreadable_manifest_stops_collection_before_any_delete() {
+    let store = Memory::default();
+    let key = RepoKey::new(&[9; 32]).unwrap();
+    let repo = Repo::open(&store, "nl", &key).unwrap();
+    let a = temp("ua");
+    let one = [Source {
+        serial: "boot".to_owned(),
+        fd: disk(&a, CHUNK, &[(0, b"x")]),
+        length: CHUNK,
+    }];
+    repo.back_up("vm-6", "b-1", 10, SPEC, &one, later())
+        .unwrap();
+    store
+        .objects
+        .borrow_mut()
+        .get_mut("nl/backups/vm-6/b-1")
+        .unwrap()[0] ^= 1;
+    store.clock.set(GRACE * 10);
+    assert!(repo.collect(later()).is_err());
+    assert_eq!(
+        store
+            .objects
+            .borrow()
+            .keys()
+            .filter(|k| k.starts_with("nl/chunks/"))
+            .count(),
+        1
+    );
 }

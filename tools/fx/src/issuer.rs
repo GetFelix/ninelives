@@ -331,15 +331,22 @@ fn write(link: &mut dyn Link, ask: &Ask, command: &Command) -> Result<Got, Fail>
                 let _ = std::fs::remove_file(out);
                 return Err(protocol());
             };
-            let token = match save_config(&mut f, &config) {
-                Ok(token) => token,
+            let (token, padded) = match read_config(&config) {
+                Ok(read) => read,
                 Err(error) => {
                     let _ = std::fs::remove_file(out);
                     return Err(Fail::Error(format!(
-                        "{error}; the token was made, so revoke it if it is not used"
+                        "{error}; the token was made, so revoke it: fx issuer list tokens shows it"
                     )));
                 }
             };
+            if let Err(error) = save_config(&mut f, &padded) {
+                let _ = std::fs::remove_file(out);
+                return Err(Fail::Error(format!(
+                    "{error}; token {} was made and its config is gone, so revoke it",
+                    hex(&token)
+                )));
+            }
             format!(
                 "made {} token {} for node {}; its config is in {}, which holds the token's secret: \
                  write it to the machine's config partition and delete the file",
@@ -370,11 +377,10 @@ fn create_private(path: &std::path::Path) -> Result<std::fs::File, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Pads the config to the partition's size, checks it reads as the join
-/// will read it, writes it and syncs it. Returns the token id.
-fn save_config(file: &mut std::fs::File, config: &TokenConfig) -> Result<[u8; 16], String> {
+/// Pads the config to the partition's size and checks it reads as the join
+/// will read it. Returns the token id and the padded config.
+fn read_config(config: &TokenConfig) -> Result<([u8; 16], zeroize::Zeroizing<Vec<u8>>), String> {
     use ninelives_join::config::{PARTITION_SIZE, Source as Partition, parse};
-    use std::io::Write;
     let mut padded = zeroize::Zeroizing::new(config.expose().to_vec());
     if padded.len() > PARTITION_SIZE {
         return Err("the issuer's config is larger than a config partition".to_owned());
@@ -384,10 +390,15 @@ fn save_config(file: &mut std::fs::File, config: &TokenConfig) -> Result<[u8; 16
         Ok(Partition::Config(c)) => *c.token_id(),
         _ => return Err("the issuer's config does not read as a join config".to_owned()),
     };
-    file.write_all(&padded)
+    Ok((token, padded))
+}
+
+/// Writes the config and syncs it.
+fn save_config(file: &mut std::fs::File, padded: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    file.write_all(padded)
         .and_then(|()| file.sync_all())
-        .map_err(|e| format!("writing the config: {e}"))?;
-    Ok(token)
+        .map_err(|e| format!("writing the config: {e}"))
 }
 
 fn protocol() -> Fail {

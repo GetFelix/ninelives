@@ -264,11 +264,26 @@ def pool_problems(profile: dict, name: str) -> list[str]:
             for call in sorted(allowed & POOL_FORBIDDEN)]
 
 
+def listen_problems(service: dict, profile: dict, stem: str) -> list[str]:
+    """Why a service may not run under this profile: it allows `listen` and
+    the service lists no TCP port in `listen` or `listen_local`. Landlock's
+    bind right covers `bind` but not a `listen` on a socket that was never
+    bound, which takes a free port of the kernel's choosing (#272), so a
+    service with no listener is kept from making one by its filter. A child
+    pool lists no port at all."""
+    allowed = {c for rule in profile.get("allow", []) for c in rule.get("calls", [])}
+    tcp = [p for key in ("listen", "listen_local") for p in service.get(key, []) if str(p).startswith("tcp/")]
+    if "listen" in allowed and not tcp:
+        return [f"service {service.get('name')!r}: profile {stem} allows listen, but the service lists no TCP port "
+                "in listen or listen_local, and an unbound listen takes a port Landlock does not cover"]
+    return []
+
+
 def programs_for(config: dict, arch: str, profiles: pathlib.Path = PROFILES) -> dict[str, bytes]:
     """The compiled program, by install path, for every service in an init
     config whose `seccomp`, or whose child pool's `seccomp`, names one of
     images/seccomp/'s profiles. A pool's profile must also pass
-    `pool_problems`."""
+    `pool_problems`, and a service's `listen_problems`."""
     names = set(profile_names(profiles))
     out = {}
     for service in config.get("service", []):
@@ -281,9 +296,13 @@ def programs_for(config: dict, arch: str, profiles: pathlib.Path = PROFILES) -> 
             if path != f"{INSTALL_DIR}/{stem}.bpf" or stem not in names:
                 continue
             if for_pool:
-                problems = pool_problems(load_profile(stem, profiles), stem)
-                if problems:
-                    raise ValueError("; ".join(problems))
+                profile = load_profile(stem, profiles)
+                problems = pool_problems(profile, stem)
+                problems += listen_problems({"name": f"{service.get('name')}'s child pool"}, profile, stem)
+            else:
+                problems = listen_problems(service, load_profile(stem, profiles), stem)
+            if problems:
+                raise ValueError("; ".join(problems))
             if path not in out:
                 out[path] = compile_profile(stem, arch, profiles)
     return out

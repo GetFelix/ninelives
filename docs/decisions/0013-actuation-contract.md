@@ -1,6 +1,6 @@
 # 0013: Every actuation carries a fencing token its target checks
 
-**Status:** Proposed. The first fenced executor path in felixd depends on it,
+**Status:** Accepted, 2026-12-23. The first fenced executor path in felixd depends on it,
 in its own pull request. Needed before felixd serves a second effect kind,
 and before any hypervisor, storage, network or BMC integration is written.
 

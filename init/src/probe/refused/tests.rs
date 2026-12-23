@@ -15,6 +15,7 @@ fn the_calls_match_felixds_profile() {
     assert!(profile.contains("calls = [\"socket\"]"));
     assert!(!profile.contains("\"mount\""));
     assert!(!profile.contains("\"unshare\""));
+    assert!(!profile.contains("\"listen\""));
     // socket is allowed only for AF_INET and AF_INET6.
     assert!(profile.contains("args = [{ arg = 0, in = [2, 10] }]"));
 }

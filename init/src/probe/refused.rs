@@ -31,8 +31,11 @@ pub(crate) struct Call {
 }
 
 /// What `felixd.toml` leaves out: a Unix socket (it allows `AF_INET` and
-/// `AF_INET6` only), `mount`, and `unshare`.
-pub(crate) fn refused() -> [Call; 3] {
+/// `AF_INET6` only), `mount`, `unshare`, and `listen`. felixd lists no TCP
+/// port to listen on, and the image build keeps `listen` out of the profile
+/// of every such service: a `listen` on a socket that was never bound takes
+/// a free port, which Landlock's bind right does not cover (#272).
+pub(crate) fn refused() -> [Call; 4] {
     [
         Call {
             name: "socket(AF_UNIX)",
@@ -48,6 +51,13 @@ pub(crate) fn refused() -> [Call; 3] {
             name: "unshare(CLONE_NEWNS)",
             nr: libc::SYS_unshare,
             args: [CLONE_NEWNS, 0, 0, 0, 0, 0],
+        },
+        // On fd 0, `/dev/null`: had it gone through, it would fail with
+        // `ENOTSOCK`, which the probe reports.
+        Call {
+            name: "listen",
+            nr: libc::SYS_listen,
+            args: [0, 1, 0, 0, 0, 0],
         },
     ]
 }

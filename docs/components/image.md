@@ -596,7 +596,10 @@ against their tags. A component's source archive is pinned in
 archive of the `v<version>` tag, its SHA-256, and the full commit the tag
 named when it was compared. `check_components.py` requires the URL to be that
 tag's archive in the component's own repository, so a version bump that
-leaves the old archive fails review until it is pinned again. Debian's packages are out of reach this way; for them
+leaves the old archive fails, and refuses a change that drops the table.
+`bump_component.py` makes the comparison and writes the pin, on each bump of a
+component that has one and with `--pin-source` for the version already pinned.
+Debian's packages are out of reach this way; for them
 NineLives relies on Debian's own reproducible builds and keeps the exposure
 small: every network-facing binary (Felix, felixd, the time and DHCP
 clients) has its `DT_NEEDED` libraries listed in `images/executables.toml`,

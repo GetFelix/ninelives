@@ -275,7 +275,12 @@ What each part is for:
 - `connect`, `listen` and `metadata` (true only on the join) are the
   service's lines in the packet filter, and `machine.metadata` the cloud
   metadata addresses only the join may reach. The firewall service builds
-  its ruleset from them ([firewall.md](firewall.md)).
+  its ruleset from them ([firewall.md](firewall.md)). `listen_local` lists
+  ports a service binds for this machine alone, such as a metrics
+  listener on `127.0.0.1`: the packet filter opens nothing for them, since
+  it accepts loopback already. The TCP ports among all four are also the
+  service's Landlock network rules ([Service
+  profiles](#service-profiles)).
 - `on_launcher_loss = "reboot"` marks the services whose lost launcher
   reboots the machine, within I23's limit: Felix, felixd and their renewal
   helpers ([A launcher that dies cannot be
@@ -370,7 +375,7 @@ join's `exec` ends with exactly `--data <data_mount>` and, when any
 service lists `join_env`, `--join-env` with every such name once, in byte
 order, joined by commas, the names the join lets the issuer set
 ([join design](join.md#files-the-join-writes)); and
-ports, `listen`, `metadata` and `machine.metadata` follow the rules in
+ports, `listen`, `listen_local`, `metadata` and `machine.metadata` follow the rules in
 [firewall.md](firewall.md#the-config); and the Felix settings S10 lists
 ([requirements](../requirements.md#s10-settings)) hold in every service's
 `env`: none of the never-set settings appears at any value, in `env` or
@@ -2561,7 +2566,34 @@ read, they do without: felixd's cgroup memory files (it reads
 `/proc/meminfo`), glibc's `/sys/devices/system/cpu/online` (it falls back
 to `/proc/stat`), mimalloc's transparent huge page setting, and the
 broker's run marks in `/dev/shm`, which the earlier rules already refused.
-No profile has Landlock network rights; that is #272's third item.
+
+**TCP in Landlock ([#272](https://github.com/GetFelix/ninelives/issues/272)).**
+Every service's ruleset handles `LANDLOCK_ACCESS_NET_BIND_TCP` and
+`LANDLOCK_ACCESS_NET_CONNECT_TCP` (ABI 4; the launcher needs 6), and allows
+a TCP `bind` only on a port in `listen` or `listen_local` and a `connect`
+only to a port in `connect`, or to the metadata port for the join. A
+service with no TCP port can do neither. It is a second check behind the
+packet filter, which still decides the addresses: Landlock sees only the
+port. What it adds is that a compromised service cannot bind a listener
+on any port it likes, loopback included, which the filter's loopback rule
+would let through, and that an unlisted connection fails at once with
+`EACCES` instead of waiting at the filter. The bind right does not cover a
+`listen` on a socket that was never bound: the kernel then picks a free
+port itself, and Landlock allows it (tried on 6.18). So the image build
+refuses a service profile that allows `listen` for a service with no TCP
+port in `listen` or `listen_local` (`image_seccomp.py`,
+`listen_problems`); felixd's and the join's profiles leave it out, and
+only the Felix control plane and broker, which listen, have it. MPTCP
+sockets go round both rights and SMC carries TCP in a family of its own,
+so `kernel/policy.toml` requires both off. A child pool lists no port, so its
+children can do neither, whatever the service lists, and its profile may not
+allow `listen`. Landlock has no UDP rights, so
+UDP rests on the packet filter alone. The test image's `probe-escalate`
+lists no port, and a TCP `bind` and `connect` on loopback from it must
+each fail with `EACCES`; it runs under the allow-all program, so its
+unbound `listen` would go through, and `probe-refused`, under
+`felixd.bpf`, shows that call refused with `EKEYREJECTED`. The test image's Felix control plane and broker
+list their metrics listeners in `listen_local`.
 
 **felixd's workers ([felixd#379](https://github.com/GetFelix/felixd/blob/main/docs/proposals/379-credential-free-workers.md)).**
 On NineLives a worker is a child of felixd's pool ([0017](../decisions/0017-jailed-child-pools.md)),

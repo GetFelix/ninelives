@@ -7,6 +7,15 @@
 | `VmSpec::check` | 1 to 64 vCPUs, 128 MiB to 1 TiB of memory in even MiB, 1 to 8 disks with one boot disk and unique serials, up to 4 NICs with unique unicast MACs |
 | `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables, each disk, each tap. The pool puts them on fd 0, then 3 upward |
 | `args(spec)` | QEMU's arguments, naming each fd by the number the child sees |
+| `next(desired, qemu, history, claim, now)` | The driver's next step for one VM: open its disks, start, power down, kill, drain, release, wait, or nothing |
+
+`next` is the driver loop's decision, pure so each rule is tested alone (felixd's [driver-workloads.md](https://github.com/GetFelix/felixd/blob/main/docs/driver-workloads.md), "Reconciling"):
+
+- A VM whose storage or port refused the driver's epoch is drained, whatever the claim says.
+- With the claim in doubt or lost, no step at all: silence never kills a running VM.
+- A desired entry older than the one last acted on moves nothing, so a cache that is behind can't move a VM backwards.
+- Off or deleted: ACPI power-down, then a kill after 2 minutes. Deleted, and stopped: give up the claim.
+- On: open the volumes, then start. A newer spec powers down and starts again. A start whose control socket doesn't answer in a minute is killed. A crash restarts after 10 s, doubling per crash in a row up to 5 minutes.
 
 What the command line holds, and why:
 

@@ -7,8 +7,8 @@ inputs produced a record. It is a client on the user's own computer
 [#12](https://github.com/GetFelix/ninelives/issues/12).
 
 Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/).
-`fx what-if` is designed below ([`fx what-if`](#fx-what-if)). `fx run` is not
-built.
+`fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
+[`fx run`](#fx-run)).
 
 ## What it does
 
@@ -76,8 +76,7 @@ refused. A path names exactly one stream.
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 
-`fx run` reuses felixd's submit code; its slice settles how and updates this
-page first. How `fx at` reuses felixd's replay is below.
+How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 
 `fx what-if <module> /proc/<id>` answers "what would this change have decided
 over that history" ([#263](https://github.com/GetFelix/ninelives/issues/263)).
@@ -240,6 +239,62 @@ whatever it found; 1 when it stopped (an input fails the module, history is
 trimmed, the input cap); 2 for a usage, configuration or connection error, or
 a module file that cannot be read.
 
+### `fx run`
+
+`fx run <module> --in <path>... --as /proc/<id> [--wait-secs n]` asks the
+cluster to run `<module>`, a component file on the user's computer, as
+workload `<id>`, reading the streams the `--in` paths name, and waits for
+admission's decision. It is the submitter half of `felixd run`
+([submitting work in felixd's design](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.2/docs/design.md#submitting-work)):
+the request goes through intake, so admission decides it under the cluster's
+policy, and the requester admission records is the principal the broker
+authenticated, never a name in the request. The requester of a workload's
+first accepted request owns it, and admission rejects a change or stop from
+anyone else unless its policy lists them as an operator (felixd #380), so
+`fx run` on an existing workload's id is a change only its owner can make.
+
+Each `--in` path names one stream (`/proc/<id>` names that workload's output
+stream). Several are merged through a merge log, as felixd does. The spec is
+felixd's defaults for everything else: snapshot cadence, limits, no effects,
+no group, no labels. Settings beyond the module and its inputs, upgrades,
+skips and stops stay with `felixd run`, an operator tool; a later slice can
+add the ones users need.
+
+By the same steps as felixd-agent's `admission::request`, ported onto a
+separate writing adapter:
+
+1. Before connecting, read the file (at most 64 MiB), and compile it with
+   felixd-runtime: a module that imports anything, or is not a component of
+   a contract felixd runs, is refused before anything is written.
+2. Check that admission runs: `workloads` holds its entry. Without it a
+   request would wait forever.
+3. Read where `wl.admission.out` and `sys.specs` end, past their tails, so
+   the decision and the record are after them.
+4. If the spec needs a record level, check that admission's last decision
+   says its module reads it, so admission cannot accept the spec without what
+   it does not know (felixd #65).
+5. Upload the module to `modules` under its sha256, chunked as
+   felixd-core's `module::split` cuts it, chunks first. The keys are the
+   content's hashes, so an upload changes nothing a reader trusts: a wrong
+   value under a hash is refused on read.
+6. Publish one request (felixd-core's `admission::Request`, replication
+   factor 3) on `sys.intake` with a conditional publish at the tail read
+   just before, as felixd does; a refused write reads the new tail and tries
+   again. A write whose answer is lost is not retried, and fx says the
+   request may have been published.
+7. Wait up to `--wait-secs` (60 by default) for the decision naming the
+   request's offset. On acceptance, check that the accepted spec is the one
+   asked for (an older admission module drops what it does not know), then
+   wait for the spec record admission's projector writes for it.
+
+**Output.** Text: the module's hash and size, the request's offset, then the
+decision: accepted with its spec record's offset, or rejected with admission's
+reason and detail, escaped. `--json`: one object with the same fields. Exit
+status: 0 when the workload was accepted and its spec recorded; 1 when it was
+rejected, not decided or recorded in time, accepted as another spec, or
+skipped by the projector; 2 for a usage, configuration or connection error,
+a module refused before writing, or a write Felix refused.
+
 ### The `why` walk
 
 For a record at offset `o` on workload `W`'s output stream:
@@ -382,6 +437,13 @@ Anything else is refused, never guessed.
   that release, and performs no effect: a request is answered only by a
   response already on the log, and only when the module asked the same
   request.
+- **I13.** `fx run` writes only two things: the module's values in `modules`,
+  under keys named by its own hash, and one request on `sys.intake`. The
+  adapter it writes through has no other write method, and a test fails if
+  its source calls one. It writes nothing before the module compiles in
+  felixd-runtime with no imports, and never writes a spec, a lease, a
+  workload's streams or any other cache. The read-only commands cannot reach
+  that adapter.
 
 ## Failure modes
 
@@ -406,6 +468,11 @@ Anything else is refused, never guessed.
 | `fx what-if`'s module fails an input | Exit 1: "input n fails the module" with the guest's reason, escaped | The comparison has no decision there to show; the reason is the finding |
 | The output stream's head is trimmed and no trim record says where its decisions start | Exit 1, naming the stream | Comparing against decisions that are gone would count them as removed |
 | A what-if changes many inputs | The summary counts all; the first 1,000 are listed | A history of a million inputs must not flood a terminal |
+| `fx run`'s module imports something or is not a component | Exit 2 before connecting | Nothing was written, and felixd would refuse it on every node |
+| Admission does not run, or does not decide within `--wait-secs` | Exit 1; the request may be decided later | Admission is a workload; fx reports what it saw and leaves the request on the log |
+| The answer to `fx run`'s publish is lost | Exit 1, saying the request may have been published and naming the intake offset it was asked at | Retrying could ask twice; admission decides whatever is on the log |
+| Admission's module is older than the spec needs | Exit 1 before writing, naming the level | Admission would accept the spec without what it does not know |
+| Admission accepts another spec than asked | Exit 1, saying admission's module is older and the workload runs without the missing settings | felixd says the same; the user decides |
 | fx itself panics | The process ends; it wrote nothing, so nothing needs repair | It runs on a person's computer and holds no state |
 
 ## Security
@@ -421,7 +488,7 @@ token (T2). It never reads a machine's credentials, and a production machine
 has no fx to run them with.
 
 **Reaches** the brokers listed, and only them. **Can touch** what the user's
-grants allow, and through `why` and `at` only by reading. `fx run` goes through
+grants allow, and through `why`, `at` and `what-if` only by reading. `fx run` goes through
 intake, so admission decides it, and the request carries the user's principal
 as publisher (T14's mitigation, an admission policy that lists requesters,
 applies to it unchanged).
@@ -461,7 +528,9 @@ A user with fewer gets a walk that ends at the first record they cannot read.
 the workload's inputs, merge log, response stream, output stream and
 `wl.<id>.snap`, and `cache.read` on `cache:t/n/modules`. Unlike
 `felixd replay`, they need no publish grant.
-`fx run` needs felixd's submitter role.
+`fx run` needs felixd's submitter role: publish on `sys.intake`, read on
+`sys.specs` and `wl.admission.out`, write on `cache:t/n/modules`, read on
+`workloads`. No control plane right: fx never creates a stream.
 
 ### Requirements and threats
 
@@ -488,6 +557,7 @@ answered by I2.
 | I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, effects, upgrades alone and due together, whole and chunked snapshots, trimmed input, snapshot and output streams, short and empty reads. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches. For a merge and for effects, a component whose state is everything each step was given must hold the timestamps, keys, publishers and answers a node gives | unit |
 | I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |
 | I12 | Recorded decisions written with felixd-core's encoders from what the recorded module stepped: the same module changes nothing; another changes exactly the inputs it decides otherwise; `--from`, `--to` and times bound the comparison, which stops at the last recorded decision; a snapshot the module can read is restored with its outstanding requests, one it cannot is not; effects: the recorded module steps its answer, one that never asks has it withheld; escaped and cut output | unit |
+| I13 | The writing adapter's source has only the two writes; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions
@@ -497,5 +567,5 @@ answered by I2.
 | Who issues users' tokens and client certificates | The operator tooling design (not written, [join.md](join.md)) | Before fx is used against a production cluster |
 | A read-only role in felixd for the grants above | felixd | Slice 2 |
 | Whether `fx why` moves to felixd-core's decoders once fx links it | This page | After `fx at` |
-| How `fx run` reuses felixd's submit code | This page, updated in its slice | Slice 3 |
+| Which spec settings `fx run` offers beyond the module and inputs | This page, from what users ask for | After slice 3 |
 | Whether fx is published as a release binary, and how | NineLives maintainers | First published image (S12) |

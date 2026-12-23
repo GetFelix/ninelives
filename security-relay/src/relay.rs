@@ -75,6 +75,10 @@ pub enum Problem {
     /// The issuer holds fewer entries than `security.registry`: the stream is
     /// another registry's, or the issuer lost entries.
     StreamAhead { tail: u64 },
+    /// The stream's next offset is before what this relay already saw on
+    /// it: it was made again, or lost records. The next round starts from
+    /// there.
+    StreamBack { tail: u64, seen: u64 },
     /// A record did not verify, at this position in the page.
     Invalid { at: usize, why: Invalid },
     /// A record did not follow the one before it.
@@ -95,6 +99,10 @@ impl fmt::Display for Problem {
             Problem::StreamAhead { tail } => write!(
                 f,
                 "security.registry holds {tail} records, more than the issuer's registry"
+            ),
+            Problem::StreamBack { tail, seen } => write!(
+                f,
+                "security.registry holds {tail} records and held {seen}; copying again from there"
             ),
             Problem::Invalid { at, why } => write!(f, "record {at} of the page: {why}"),
             Problem::Break { index } => write!(f, "record {index} does not follow the one before"),
@@ -200,6 +208,12 @@ impl Relay {
         if tail == 0 {
             self.last = Some(GENESIS);
         }
+        // The record at `tail - 1` was asked for and is not there, so the
+        // stream holds one the registry does not. Going on would take the
+        // registry's next entry for it and never publish that entry.
+        if self.last.is_none() && records.is_empty() {
+            return Err(Problem::StreamAhead { tail });
+        }
         for (at, bytes) in records.iter().enumerate() {
             let m =
                 mirror::verify(bytes, &self.log_key).map_err(|why| Problem::Invalid { at, why })?;
@@ -222,7 +236,11 @@ impl Relay {
                     self.last = None;
                     return Ok(());
                 }
-                Ok(Published::Refused { tail }) => return Err(Problem::StreamAhead { tail }),
+                Ok(Published::Refused { tail }) => {
+                    self.next = None;
+                    self.last = None;
+                    return Err(Problem::StreamBack { tail, seen: next });
+                }
                 Err(e) => {
                     self.next = None;
                     self.last = None;

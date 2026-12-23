@@ -314,3 +314,36 @@ fn a_stream_ahead_of_the_issuer_and_an_unreachable_issuer_are_problems() {
         Some(Problem::Issuer(_))
     ));
 }
+
+#[test]
+fn a_stream_one_record_ahead_is_a_problem_until_it_is_made_again() {
+    let (k, mut issuer, records) = setup(3, 100);
+    // Something else published one record where the registry's next goes.
+    let mut streams = FakeStreams {
+        registry: records.iter().take(2).cloned().collect(),
+        ..FakeStreams::default()
+    };
+    streams.registry.push(b"junk".to_vec());
+    issuer.records.truncate(2);
+    let mut relay = Relay::new(k.spki, NAME.to_owned());
+    for now in [0, 1_000] {
+        let r = relay.round(&mut issuer, &mut streams, now);
+        assert_eq!(r.problem, Some(Problem::StreamAhead { tail: 3 }));
+    }
+}
+
+#[test]
+fn a_stream_made_again_is_filled_from_the_start() {
+    let (k, mut issuer, records) = setup(4, 100);
+    issuer.records.truncate(3);
+    let mut streams = FakeStreams::default();
+    let mut relay = Relay::new(k.spki, NAME.to_owned());
+    assert_eq!(relay.round(&mut issuer, &mut streams, 0).published, 3);
+    streams.registry.clear();
+    issuer.records = records.clone();
+    let r = relay.round(&mut issuer, &mut streams, 1_000);
+    assert_eq!(r.problem, Some(Problem::StreamBack { tail: 0, seen: 3 }));
+    let r = relay.round(&mut issuer, &mut streams, 2_000);
+    assert_eq!((r.published, r.problem), (4, None));
+    assert_eq!(streams.registry, records);
+}

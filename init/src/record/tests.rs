@@ -366,3 +366,16 @@ fn a_usage_record_carries_bytes_and_files_after_the_boot_count() {
          \"bytes\":8257536,\"files\":2}\n"
     );
 }
+
+#[test]
+fn a_clock_record_carries_its_signed_size() {
+    let record = Record {
+        step: Some("clock"),
+        result: Some("step"),
+        clock_ms: Some(-61_000),
+        ..Record::new(MachineState::Up)
+    };
+    assert!(line(&header(0), &record).ends_with(
+        "\"machine\":\"up\",\"step\":\"clock\",\"result\":\"step\",\"clock_ms\":-61000}\n"
+    ));
+}

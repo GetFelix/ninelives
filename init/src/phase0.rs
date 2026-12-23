@@ -77,7 +77,12 @@ pub(crate) fn heard(event: Event) -> Option<Result<(), Ended>> {
         },
         Event::SetupFailed { step, errno } => failure(step.as_str(), errno).into(),
         Event::LauncherLost => failure("phase 0 launcher lost", 0).into(),
-        Event::Ready | Event::Emptied { .. } | Event::Stop | Event::Kill | Event::Tick => {
+        Event::Ready
+        | Event::Emptied { .. }
+        | Event::Stop
+        | Event::Kill
+        | Event::Retire
+        | Event::Tick => {
             return None;
         }
     }))

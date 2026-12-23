@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How long each advisory bump took from the fix to the merged image (#57, S9).
 
-  advisory_times.py PULLS.jsonl [--now ISO]
+  advisory_times.py PULLS.jsonl --repo OWNER/NAME [--now ISO]
 
 PULLS.jsonl is the pull requests one after another, as the GitHub API lists them
 (`gh api --paginate .../pulls?state=all --jq '.[]'`). The bumps are the ones
@@ -10,7 +10,8 @@ PULLS.jsonl is the pull requests one after another, as the GitHub API lists them
 -->` line its body ends with. Prints a Markdown report for the job summary:
 each merged bump with the hours it took and whether it met its S9 deadline,
 then each open bump with the hours left, and exits 1 when an open bump is past
-its deadline, so the scheduled run shows red.
+its deadline, so the scheduled run shows red. A bump whose line does not read
+has no clock, so it is named rather than left out.
 
 A pull request's text is anyone's to write, so nothing from it but the two
 times is printed, and those only in the marker's exact form.
@@ -23,7 +24,9 @@ import re
 import sys
 
 PREFIXES = ("bump/kernel-", "bump/debian-")
-MARKER = re.compile(r"^<!-- s9 start=(\d{4}-\d\d-\d\dT\d\d:\d\dZ) due=(\d{4}-\d\d-\d\dT\d\d:\d\dZ) -->$", re.M)
+# A text edited on GitHub's site comes back with CRLF line ends.
+MARKER = re.compile(r"^<!-- s9 start=(\d{4}-\d\d-\d\dT\d\d:\d\dZ) due=(\d{4}-\d\d-\d\dT\d\d:\d\dZ) -->\r?$",
+                    re.M)
 BRANCH = re.compile(r"^bump/(kernel|debian)-[0-9A-Za-z.]{1,40}$")
 
 
@@ -54,9 +57,23 @@ def read_stream(text: str) -> list:
         out.append(value)
 
 
-def bumps(pulls: list, repo: str) -> list[dict]:
-    """The advisory bumps among `pulls`, each with its clock."""
-    out = []
+def _clock(body) -> tuple[datetime.datetime, datetime.datetime] | None:
+    """The two times of the one marker in `body`, or None."""
+    found = MARKER.findall(body) if isinstance(body, str) else []
+    if len(found) != 1:
+        return None
+    try:
+        start, due = (_time(t) for t in found[0])
+    except ValueError:
+        # The pattern lets through a month 13 or a 31st of June.
+        return None
+    return (start, due) if start < due else None
+
+
+def bumps(pulls: list, repo: str) -> tuple[list[dict], list[int]]:
+    """The advisory bumps among `pulls`, each with its clock, and the numbers
+    of the open or merged ones whose clock does not read."""
+    out, unread = [], []
     for p in pulls:
         if not isinstance(p, dict):
             continue
@@ -66,36 +83,33 @@ def bumps(pulls: list, repo: str) -> list[dict]:
             continue
         if (head.get("repo") or {}).get("full_name") != repo:
             continue
-        found = MARKER.findall(p.get("body") or "")
-        if len(found) != 1:
-            continue
-        try:
-            start, due = (_time(t) for t in found[0])
-        except ValueError:
-            # The pattern lets through a month 13 or a 31st of June.
-            continue
-        if not start < due:
-            continue
         number = p.get("number")
         if not isinstance(number, int):
             continue
+        merged, is_open = _api_time(p.get("merged_at")), p.get("state") == "open"
+        clock = _clock(p.get("body"))
+        if clock is None:
+            if merged or is_open:
+                unread.append(number)
+            continue
+        start, due = clock
         out.append({
             "number": number,
             "kind": ref.split("-", 1)[0].removeprefix("bump/"),
             "start": start,
             "due": due,
-            "merged": _api_time(p.get("merged_at")),
-            "open": p.get("state") == "open",
+            "merged": merged,
+            "open": is_open,
         })
     out.sort(key=lambda b: b["start"])
-    return out
+    return out, sorted(unread)
 
 
 def _hours(d: datetime.timedelta) -> str:
     return f"{d.total_seconds() / 3600:.1f}"
 
 
-def report(found: list[dict], now: datetime.datetime) -> tuple[str, bool]:
+def report(found: list[dict], unread: list[int], now: datetime.datetime) -> tuple[str, bool]:
     """The Markdown report, and whether an open bump is past its deadline."""
     merged = [b for b in found if b["merged"]]
     waiting = [b for b in found if b["open"] and not b["merged"]]
@@ -119,6 +133,8 @@ def report(found: list[dict], now: datetime.datetime) -> tuple[str, bool]:
             shown = _hours(left) if left.total_seconds() >= 0 else f"past by {_hours(-left)}"
             lines.append(f"| #{b['number']} | {b['kind']} | {b['start']:%Y-%m-%d %H:%M} | "
                          f"{b['due']:%Y-%m-%d %H:%M} | {shown} |")
+    if unread:
+        lines += ["", "No S9 times to read in: " + ", ".join(f"#{n}" for n in unread) + "."]
     lines.append("")
     return "\n".join(lines), late
 
@@ -134,7 +150,7 @@ def main() -> int:
     if now is None:
         print("--now is not an ISO time", file=sys.stderr)
         return 2
-    text, late = report(bumps(pulls, args.repo), now)
+    text, late = report(*bumps(pulls, args.repo), now)
     print(text, end="")
     return 1 if late else 0
 

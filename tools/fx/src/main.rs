@@ -44,7 +44,15 @@ fn main() -> ExitCode {
             ),
             ExitCode::SUCCESS,
         ),
-        Command::Issuer { ask, json, conn } => {
+        Command::Issuer {
+            ask,
+            json,
+            yes,
+            conn,
+        } => {
+            if ask.writes() && !yes {
+                return out(&issuer::preview(&ask, &conn), ExitCode::SUCCESS);
+            }
             let mut link = match issuer::Tls::new(&conn) {
                 Ok(link) => link,
                 Err(error) => return fail(&error),

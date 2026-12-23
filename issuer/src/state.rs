@@ -46,8 +46,8 @@ pub struct Token {
     pub held: Option<Vec<HeldKey>>,
     /// A second key set reached the held redemption.
     pub blocked: bool,
-    /// The fingerprint an operator approved.
-    pub approved: Option<Hash>,
+    /// The fingerprint an operator approved, as the console shows it.
+    pub approved: Option<Id>,
     /// Redeemed: its Joined is written.
     pub joined: bool,
     /// For an attested core join, the EK's pin (attested-join.md).
@@ -298,6 +298,14 @@ pub fn held_fingerprint(keys: &[HeldKey]) -> Hash {
     h.finalize().into()
 }
 
+/// The part of a fingerprint the machine's console shows and an operator
+/// approves: its first 16 bytes. Matching 128 bits of SHA-256 with another
+/// key set is a second-preimage search, out of reach.
+#[must_use]
+pub fn shown_fingerprint(fingerprint: &Hash) -> Id {
+    *fingerprint.first_chunk::<16>().unwrap_or(&[0; 16])
+}
+
 impl State {
     /// The Start entry, once applied.
     #[must_use]
@@ -452,7 +460,7 @@ impl State {
                 if t.approved.is_some() {
                     return Err(Refusal::NotHeld);
                 }
-                if held_fingerprint(held) != *fingerprint {
+                if shown_fingerprint(&held_fingerprint(held)) != *fingerprint {
                     return Err(Refusal::Fingerprint);
                 }
                 t.approved = Some(*fingerprint);

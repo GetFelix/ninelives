@@ -6,7 +6,11 @@ a new set of roots only when the offline issuer root signed it and only if
 it is newer than the set it has. Tracked in
 [#107](https://github.com/GetFelix/ninelives/issues/107).
 
-Status: designed here, not built. Decided in the join design: the trust
+Status: designed here, partly built. The set's format and checks are
+`join/src/trustset.rs`, and the install into `trust/g<generation>/` with
+`current` switched in one rename, and the inboxes, are
+`join/src/trustdir.rs`. `nl-trust` as a service, the join writing the
+first set into this layout, and delivery are not built yet. Decided in the join design: the trust
 update path is a signed single-purpose updater, built in M4
 ([join.md, Trust](join.md#certificates-per-role)).
 
@@ -227,7 +231,9 @@ machine is cut off its peers:
 
 1. This design.
 2. The set format, checks and fuzz target, as a library.
-3. `nl-trust` and the join's new layout.
+3. `nl-trust` and the join's new layout. The install and the inboxes are
+   built as a library; the service under the init and the join's switch to
+   this layout come with the init's next changes.
 4. Delivery through the issuer and `nl-renew`.
 5. The rotation rehearsal on a test cluster.
 

@@ -3,9 +3,9 @@
 //! (docs/components/trust-updater.md, "The signed set" and "Checks before
 //! an install").
 //!
-//! The join writes generation 1, unsigned, from the roots it was given;
-//! every later generation is signed by the issuer root the installed set
-//! names. `nl-trust` reads a candidate, runs [`check`] against the
+//! The join writes the issuer's current set, or, where the cluster has none,
+//! an unsigned generation 1 from the roots it was given; every later
+//! generation is signed by the issuer root the installed set names. `nl-trust` reads a candidate, runs [`check`] against the
 //! installed set, and installs only on [`Outcome::Install`].
 //!
 //! Every byte of a candidate is untrusted until its signature verifies,
@@ -410,21 +410,21 @@ pub fn with_signature(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testcert::{self, NOW, Signer, Spec};
     use ring::rand::SystemRandom;
     use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
     /// An offline issuer root: its certificate and a key that signs sets.
-    struct Root {
-        cert: Vec<u8>,
-        spki: [u8; SPKI_LEN],
+    pub(crate) struct Root {
+        pub(crate) cert: Vec<u8>,
+        pub(crate) spki: [u8; SPKI_LEN],
         pair: EcdsaKeyPair,
     }
 
     impl Root {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let rng = SystemRandom::new();
             let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
             let pair =
@@ -443,7 +443,7 @@ mod tests {
             }
         }
 
-        fn sign(&self, unsigned: Vec<u8>) -> Vec<u8> {
+        pub(crate) fn sign(&self, unsigned: Vec<u8>) -> Vec<u8> {
             let mut message = DOMAIN.to_vec();
             message.extend_from_slice(&unsigned);
             let sig = self.pair.sign(&SystemRandom::new(), &message).unwrap();
@@ -451,20 +451,20 @@ mod tests {
         }
     }
 
-    fn ca(name: &str) -> Vec<u8> {
+    pub(crate) fn ca(name: &str) -> Vec<u8> {
         let s = Signer::new(name);
         testcert::sign(&Spec::ca(name, s.spki()), &s)
     }
 
-    struct Cluster {
-        issuer: Root,
-        cluster: Vec<u8>,
-        internal: Vec<u8>,
-        raft: Vec<u8>,
-        first: Vec<u8>,
+    pub(crate) struct Cluster {
+        pub(crate) issuer: Root,
+        pub(crate) cluster: Vec<u8>,
+        pub(crate) internal: Vec<u8>,
+        pub(crate) raft: Vec<u8>,
+        pub(crate) first: Vec<u8>,
     }
 
-    fn cluster() -> Cluster {
+    pub(crate) fn cluster() -> Cluster {
         let issuer = Root::new("issuer-root");
         let (cluster, internal, raft) = (ca("cluster"), ca("internal"), ca("raft"));
         let first = encode(&Unsigned {
@@ -488,7 +488,7 @@ mod tests {
         }
     }
 
-    fn now() -> Duration {
+    pub(crate) fn now() -> Duration {
         Duration::from_secs(NOW)
     }
 

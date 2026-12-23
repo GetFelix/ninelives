@@ -1,6 +1,6 @@
 # Plugins: everything beyond running workloads, chosen per deployment
 
-Decision: [0015](decisions/0015-plugins.md) (proposed). This document is the
+Decision: [0015](decisions/0015-plugins.md) (accepted). This document is the
 design behind it: what a plugin holds, how a deployment picks its plugins,
 how a plugin is trusted, installed and upgraded, how anyone adds a kind the
 core has never heard of, and how `fx` and mission control show what is
@@ -162,13 +162,13 @@ which are examples like any other:
 
 | Interface | Kinds | Properties a provider states |
 |---|---|---|
-| `ninelives:volume/provider@1` | Driver: `volume` (create, resize up, delete, snapshot, roll back). Its observed entry carries what QEMU needs to open the volume | `shared` (attachable from another machine), `snapshots`, `thin`, `encrypted`, the fence it uses |
+| `ninelives:volume/provider@1` | Driver: `volume` (create, resize up, delete, snapshot, roll back). Its observed entry carries what QEMU needs to open the volume, and `hosts`, the machines it may be attached on | `shared` (`none`: only on its own machine; `copies`: on the machines that have a current copy; `any`), `snapshots`, `thin`, `encrypted`, the fence it uses |
 | `ninelives:net/port@1` | Driver: `port` (create on a network, set VLAN and rules, delete). Its observed entry names the tap, created owned by the VM's user | `vlan`, `firewall`, `ipam` |
 | `ninelives:vm/driver@1` | Driver: `vm`. Effect: `guest-query` (read-only: the guest agent's addresses and state) | `live-migrate`, `uefi`, `tpm` |
 
 A plugin that needs an interface names a version range and, where it
-matters, a property: the HA controller in `vm-qemu` needs `shared = true` to
-restart a VM elsewhere with its disk, and falls back to "restart from the
+matters, a property: the HA controller in `vm-qemu` needs `shared` to be
+`copies` or `any` to restart a VM elsewhere with its disk, and falls back to "restart from the
 last backup" (#336) when the provider is local. Admission checks needs
 against enabled providers when a plugin is enabled. Mission control uses
 the same properties: it leaves out the actions a provider cannot do, rather
@@ -222,7 +222,7 @@ build for profiles that carry it:
 | Image list | The plugin's fragment | Checked by |
 |---|---|---|
 | `components.toml` | Its own binaries, by hash and signature | S4, 0004 |
-| `packages.toml` | Debian packages (QEMU, OVMF, `thin-provisioning-tools`) from the pinned snapshot | S4, 0006 |
+| `packages.toml` | Debian packages (QEMU, OVMF) from the pinned snapshot | S4, 0006 |
 | `executables.toml` | Every executable those bring | S1 |
 | `users.toml` | One user per service, and a reserved uid range for QEMU's child pool ([0017](decisions/0017-jailed-child-pools.md)) | S6, S24 |
 | `init.toml` | Its services, their profiles, start order and the plugin they belong to | S6 |
@@ -538,8 +538,8 @@ plugin's one port, mTLS only, which checks the person's `vm.console` grant.
 **Control part.** `vm-placement` folds VM requests, node facts (vCPU,
 memory, the volume provider's pool space, labels) and observed events, and
 writes desired state. `vm-ha` folds observed events and lease losses, and
-restarts a VM elsewhere when its storage is `shared`, or from its last
-backup when it is not (#333).
+restarts a VM on another machine in its volumes' `hosts`, or from its last
+backup when there is none (#333).
 
 **Creating a VM, end to end:**
 
@@ -549,7 +549,7 @@ backup when it is not (#333).
    hold it, and accepts the request on `sys.intake`.
 3. `vm-placement` picks `pve-2`, and writes desired state: a volume for
    `storage-local`, a port for `net-bridge`, then the VM.
-4. `nl-storage-local` on `pve-2` creates the thin volume under its fenced
+4. `nl-storage-local` on `pve-2` creates the volume's file under its fenced
    lease; `nl-net-bridge` creates the port and VLAN.
 5. `nl-vm-driver` sees all its inputs observed, takes the VM's lease, and
    starts QEMU with the idempotency key in the domain's metadata.
@@ -562,18 +562,31 @@ refused at the target (S26).
 
 ## Worked example: storage
 
-All three implement `ninelives:volume/provider@1`, so `vm-qemu` uses
+All of these implement `ninelives:volume/provider@1`, so `vm-qemu` uses
 whichever is enabled without knowing which.
 
-**Local (`ninelives:storage-local`).** One LVM thin pool per machine on a
-partition or disk the join config names, using in-tree dm-thin
-(`DM_THIN_PROVISIONING`), so no out-of-tree module. Volumes are
-thin, snapshot-able, and not shared. The fence is the driver's own
-per-volume epoch, checked with the step. Pool size and use go in node facts
+**Local (`ninelives:storage-local`).** Sparse raw files on the machine's
+data partition, made by a service with no capabilities and handed to QEMU
+as open descriptors ([0021](decisions/0021-vm-disks-are-files.md)). No
+device-mapper, so no `CAP_SYS_ADMIN`. Volumes are thin (unwritten blocks
+cost nothing, nothing is overcommitted) and not shared; snapshots start as
+copies of a stopped volume. The fence is the driver's own per-volume epoch,
+checked with the step. Room and use go in node facts
 (`facts.plg.storage-local.pool`), which `vm-placement` and Capacity read.
-Once S16 lands (M4), the pool sits on a dm-crypt device whose key is sealed
-like the data partition's; until then it is plaintext, as the data partition
-is, and the threat model says so. This is #327 with LVM-thin decided.
+Once S16 lands (M4) the files sit inside the data partition's dm-crypt
+device; until then they are plaintext, as the data partition is, and the
+threat model says so. This is #327's first step.
+
+**On two machines (`ninelives:storage-replicated`, later).** The same raw
+files, each on two machines, written by a service of our own that QEMU reaches
+over NBD on a Unix socket. A write is answered once both machines
+have it, and a controller records which copies are current, so a VM restarts
+with its disk on the other machine and a copy that is behind is never started.
+`shared = "copies"`. The fence is an epoch kept with each copy, and a volume
+is opened only for the newest start of its VM. It comes after local volumes
+and backups, and is not offered until it has been measured on real disks and a
+real network. Decided in [0022](decisions/0022-vm-disks-on-two-machines.md),
+designed in [storage-replicated](components/storage-replicated.md).
 
 **ZFS.** Not first-party. ZFS is an out-of-tree module under the CDDL;
 0001 and 0007 rule out out-of-tree modules and loadable modules, and a
@@ -585,8 +598,8 @@ interface means `vm-qemu` would work with it unchanged.
 **Ceph (`ninelives:storage-ceph`, later).** A client plugin against an
 existing Ceph cluster first: QEMU opens RBD through librbd, so the host part
 needs no kernel RBD and only outbound access to the Ceph monitors and OSDs.
-`shared = true`, which turns on HA restart with the disk and live migration
-(#337). The fence is RBD's exclusive lock with the token in the lock cookie,
+`shared = "any"`, which turns on HA restart with the disk and live migration
+(#337) on every machine that reaches the cluster. The fence is RBD's exclusive lock with the token in the lock cookie,
 and blocklisting the old client, as felixd's driver design describes.
 Running Ceph's own daemons on NineLives storage machines is a separate,
 larger plugin with its own profile.
@@ -660,17 +673,17 @@ with no change to mission control.
 | #264 VM driver | Built as `ninelives:vm-qemu` on the SDK's driver runtime; the runtime is extracted as it is written |
 | #325 mission control manages VMs and nodes | VM operations come from `vm-qemu`'s declarations; `fx vm` is generated from them; adds the plugins page and `fx plugin` |
 | #326 bare-metal join | Joins a `compute` image; Make token takes the plugin set |
-| #327 local volumes | Becomes `ninelives:storage-local` implementing `volume/provider@1`; LVM-thin, not ZFS |
+| #327 local volumes | Becomes `ninelives:storage-local` implementing `volume/provider@1`; files on the data partition ([0021](decisions/0021-vm-disks-are-files.md)), not LVM-thin or ZFS |
 | #328 image library | Part of `vm-qemu`; images stored as volumes from the provider |
 | #329 cloud-init seeds | Part of `vm-qemu` |
 | #330 guest bridge and VLANs | Becomes `ninelives:net-bridge` implementing `net/port@1` |
-| #331 guest IP leases | A controller in `net-bridge` |
+| #331 guest IP leases | A controller in `net-bridge`; guests get them by DHCP from `nl-guest-dhcp`, whose acknowledgements pin each port's address ([guest-network.md](components/guest-network.md)) |
 | #332 console proxy | `vm-qemu`'s `nl-vm-console`, its port declared in the manifest |
-| #333 restart elsewhere | `vm-ha` in `vm-qemu`; uses the provider's `shared` property, backup restore otherwise |
+| #333 restart elsewhere | `vm-ha` in `vm-qemu`; chooses from its volumes' `hosts`, backup restore otherwise |
 | #334 resource tree, VM page, wizard | Rendered from declarations; the widget set is built here |
 | #335 node page | Plugin sections only for machines whose facts carry the plugin |
 | #336 snapshots and backups | Snapshots in `volume/provider@1`; backups a separate plugin with a backup-target interface |
-| #337 live migration | `vm-qemu`, offered only with a `shared` provider or with disk copy |
+| #337 live migration | `vm-qemu`, offered between machines in its volumes' `hosts`, or with disk copy |
 | #338 OIDC, #339 metrics | Core, not plugins; plugins declare the metric series their charts use |
 | #340 per-VM firewall | `net/port@1`'s `firewall` property, in `net-bridge` |
 | #341 import from Proxmox and ESXi | A control-only plugin using `vm/driver@1` and `volume/provider@1` |

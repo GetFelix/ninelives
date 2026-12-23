@@ -1,0 +1,286 @@
+# Name service
+
+Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Nothing here is built.
+
+## What it does
+
+The name service keeps the cluster's namespace: a tree of paths, such as
+`/svc/orders` or `/u/alice/today`, each naming one stream, one cache entry
+or one workload. It is a system program on the log, a felixd workload
+called `names` that runs in each namespace beside admission. Its only input
+is a stream of bind and unbind requests, its state is the tree, and each
+change it accepts is a keyed output that felixd folds into a cache.
+fx and mission control resolve a path with a cache read or two, so a name can move to another
+stream without anyone changing how they write it. Every name has a view: the
+root view, which every principal sees, and one view per principal, which
+that principal can add to and shadow, as a Plan 9 process can bind over its
+namespace. Because every bind is a request on the log, `fx why` on a name
+shows who bound it, when and under which decision, and replaying the
+program gives the tree at any past offset.
+
+## What it does not do
+
+- **It grants nothing.** A name points at a stream. Whether a principal can
+  read or write that stream is still Felix's grants, checked on every call.
+  Resolving a name to a stream someone cannot read gets them nothing more
+  than the stream's name.
+- **It does not rename Felix streams.** Felix and felixd keep their flat
+  stream names (`wl.<id>.out`, `sys.specs`). Names live only in the tree,
+  and only clients resolve them. Nothing in Felix or felixd reads the tree.
+- **It does not move the built-in paths.** `/proc/<id>`, `/stream/<name>` and
+  `/sys/<name>` keep the meaning fx gives them today
+  ([fx paths](fx.md#paths)). They are computed, not stored, and no bind can
+  shadow them, in the root view or any other. So a path that works with fx
+  now works the same once the name service runs.
+- **It is not a file system.** No file contents, no 9P, no mount of a remote
+  server. A name's target is a Felix stream, a cache entry or a workload.
+- **No per-process views.** A view belongs to a principal, as Felix
+  authenticates it. A workload sees the names its token's principal sees.
+- **No union directories.** A path names one target. A directory is the set
+  of paths under it. Plan 9's `bind -a` and `-b`, which merge directories,
+  are left out until someone needs them.
+- **It does not resolve inside workloads.** A workload's spec names its
+  input streams by their Felix names, as admission checks them. A name in a
+  spec would make a workload's inputs depend on the tree's state, which
+  replay would then need too.
+
+## Interfaces
+
+### Paths
+
+A path is `/` followed by 1 to 16 segments joined by `/`. A segment is 1 to
+64 bytes of `a-z`, `0-9`, `-`, `_` and `.`, and is not `.` or `..`. A whole
+path is at most 255 bytes. A trailing `/` names the directory itself.
+
+The top-level segments `proc`, `stream` and `sys` are the built-ins. `u` is
+for principals' own subtrees: `/u/<principal>/...` can be bound only in that
+principal's view and by that principal. Every other top-level segment, such
+as `svc` or `net`, is open to the root view, by an operator.
+
+A Felix principal is a string with no rule on its characters: `p:alice`, or
+the hex of `sha256(iss + "|" + sub)` (0009). In a path and in a key it is
+written as one segment: each byte of `a-z`, `0-9`, `-` and `.` as itself, and
+every other byte, `_` included, as `_` and two lowercase hex digits. So
+`p:alice` is `p_3aalice`, and the 64-character hex id is itself. The encoding
+is one-to-one and is read back the same way; a segment that does not decode
+(a `_` not followed by two lowercase hex digits) is `bad_path`. A principal
+whose encoding is longer than 64 bytes has no `/u/` subtree: a request for
+one is `bad_path`, and its own view holds no names.
+
+### Targets
+
+| Target | Means | JSON |
+|---|---|---|
+| Stream | A stream in the workload namespace, by its Felix name | `{"stream": "orders"}` |
+| Workload | A workload by id; where a stream is meant, its output stream | `{"workload": "stats"}` |
+| Cache entry | One key of one cache in the workload namespace | `{"cache": "prices", "key": "eur"}` |
+
+A target is checked for its form (felixd's id and stream name rules), not for
+existing: a name can be bound before its stream is created, and a stream can
+be deleted under a name. A client that resolves a name to a missing stream
+says so.
+
+### Requests
+
+On `sys.names.in`, in the system namespace, as JSON:
+
+```json
+{"format": 1, "op": "bind", "view": "own", "path": "/svc/orders", "target": {"stream": "orders"}}
+{"format": 1, "op": "unbind", "view": "root", "path": "/svc/orders"}
+```
+
+`view` is `own` (the requester's view) or `root`. The requester is the
+principal the broker recorded as the record's publisher, never a field of
+the request, as admission does with intake. A bind to a path already bound in
+that view replaces it; an unbind of a path not bound is rejected as
+`not_bound`.
+
+### Decisions
+
+Every request gets one output on `wl.names.out` named `decision`, keyed by
+its `sys.names.in` offset in decimal, in the shape of admission's decisions:
+
+```json
+{"format": 1, "request": 41, "requester": "alice", "outcome": "accepted"}
+{"format": 1, "request": 42, "requester": "bob", "outcome": "rejected", "reason": "not_operator", "detail": "the root view takes binds from operators only"}
+```
+
+Reasons: `unreadable`, `no_requester`, `bad_path`, `bad_target`, `built_in`
+(a path under `/proc`, `/stream` or `/sys`), `not_yours` (`/u/<p>` from
+anyone but `p`), `not_operator` (the root view from anyone but an operator),
+`not_bound`, `over_limit`.
+
+### The tree, as outputs and a cache
+
+An accepted request writes a second output, `entry`, with the change: the
+new entry or, for an unbind, a tombstone. A rejected request writes the
+`decision` alone.
+
+| Output | Written for | Key | Payload |
+|---|---|---|---|
+| `decision` | Every request | Its `sys.names.in` offset, such as `41` | The decision above |
+| `entry` | An accepted request | `<view>:<path>` | `{"target": ..., "bound_by": "alice", "request": 41}`, or for an unbind an empty payload |
+
+`<view>` is `root` or `u:<segment>`, the principal written as a segment as
+[Paths](#paths) says. Neither a segment nor a path holds `:`, so a key splits
+one way only: `root:` and the path, or `u:`, the segment up to the next `:`,
+and the path. An unbind's `entry` has an empty payload, which is how felixd's
+views mark a key deleted; the request offset that unbound it is in its
+`decision`.
+
+The spec sets `view = "entry"` (felixd's `felixd run --view`, [felixd
+PR 422](https://github.com/GetFelix/felixd/pull/422), in review, the
+materialized view [#274](https://github.com/GetFelix/ninelives/issues/274)
+asked for). The workload's holder then folds its `entry` outputs, after they
+land, into felixd's cache `views` in the workload namespace: key
+`names/entry/<view>:<path>`, the latest output winning, an empty payload marking
+the key deleted. A client reads that key and decodes the value with
+felixd-core's `views::Entry`: a payload, deleted, or a payload too large for
+a cache value, read from the output record at the entry's offset, which an
+entry of at most 1 KiB never is. The entry names the output record it came
+from, so a client that must be sure checks it on `wl.names.out`, which only
+the holder writes, for as long as the stream keeps the record. A `view` spec needs record level 8, so every node must
+run a felixd that has it, and `felixd init` must be run again on a namespace
+made before it, which creates `views` and gives nodes write on it.
+
+Until NineLives ships that felixd, the spec sets `render` (record level 3), so each snapshot of `names`
+carries the tree as text (its `inspect` is the tree as JSON), and a client
+resolves from the latest snapshot's rendering plus the `entry` outputs after
+it, as `fx at` reads a workload's state. felixd leaves a rendering over 4 MiB
+out of a snapshot with only a warning, so the tree is bounded to fit (N8):
+at most 3,072 names in all views together, each entry at most 1 KiB, which
+renders well under 4 MiB. A client that still finds a snapshot with no
+rendering folds the `entry` outputs from the start of `wl.names.out`, which
+the program keeps untrimmed for that reason. That costs a read of the snapshot
+stream and of the outputs since it, bounded by the snapshot cadence, instead
+of one cache read.
+
+### Resolution
+
+A client resolving path `P` for principal `U`:
+
+1. `P` under `/proc`, `/stream` or `/sys`: the built-in rule, with no read.
+2. Otherwise read `u:<U>:P`, with `U` written as a segment, then `root:P`. The first found is the target.
+3. Neither: the name is not bound. The client says so and stops.
+
+With the cache, that is at most two reads. A directory lists the names in
+both views under it, the principal's shadowing the root's, with the
+built-ins at `/`; a cache has no prefix read, so a directory listing comes
+from the rendering, or from a `<view>:<dir>/` listing entry the program
+writes as an `entry` output too, at most 1,024 names, once the cache exists.
+
+### Programs and grants
+
+| Who | Grants |
+|---|---|
+| `names` (the workload) | Read `sys.names.in`; write `wl.names.out` (felixd's node grants, as for any workload) |
+| `names`'s holder, folding its view | Write felixd's `views` cache (felixd's node grants, as `felixd init` sets them) |
+| A principal who binds | Publish on `sys.names.in` |
+| A client that resolves | `cache.read` on the `names/entry/` prefix of `views`, which reads this view and no other |
+| An operator | As a principal; the program's policy lists operators by principal, as admission's does |
+
+`names` runs as a system program, in the system tenant on control machines
+once [#273](https://github.com/GetFelix/ninelives/issues/273) lands, and
+as a system workload of the namespace, like admission, until then.
+
+### Slices
+
+1. The program (`system/names/`), its decisions and `entry` outputs, with
+   replay tests; deployed beside admission in the test image's smoke cluster,
+   with `render`.
+2. fx resolves any path, read only, from the rendering and the outputs after
+   it, and `fx ls <dir>` lists a directory. fx's paths keep working with no
+   name service running.
+3. `fx bind` and `fx unbind`, which publish requests the way `fx run` does,
+   through the same writer, extended by one call (I13 is widened, in that
+   slice's design change).
+4. Mission control shows the tree in its resource tree.
+5. Once NineLives ships a felixd with views (felixd PR 422), the spec sets
+   `view = "entry"` and clients read `views` instead.
+
+## Invariants
+
+- **N1.** No path under `/proc`, `/stream` or `/sys` is ever in the
+  `names` view, and a request for one is rejected as `built_in`.
+- **N2.** The root view changes only on requests from a principal the policy
+  lists as an operator.
+- **N3.** `/u/<p>/...` changes only on requests published by `p`, where
+  `<p>` is `p` written as a segment; decoding the segment gives `p` back,
+  and no two principals write as the same segment.
+- **N4.** The tree is a function of `sys.names.in` up to an offset: replaying
+  the program over the same requests gives the same tree, the same decisions
+  and the same cache writes.
+- **N5.** Every request gets exactly one decision, accepted or rejected with
+  a reason from the list above.
+- **N6.** The tree as of request `n` is the `entry` outputs up to `n`'s
+  decision folded by key, and equals the snapshot rendering after `n`.
+- **N7.** A name's target is never read, written or checked by the program;
+  with the cache, resolution reads at most two keys.
+- **N8.** No view holds more than 1,024 names, the tree no more than 3,072,
+  no entry is over 1 KiB, and no request above 4 KiB is read.
+
+## Failure modes
+
+| Failure | What happens | Why that is acceptable |
+|---|---|---|
+| `names` is not running, or behind | Clients resolve the built-ins as now and say that other names are unavailable, or answer from the cache as it stands | The built-ins are the paths people use today; a stale name is a cache read behind the log, as any felixd cache |
+| The `names` view in `views` is lost or behind | The holder folds `wl.names.out` into it again from its cursor; a new holder folding again from an older cursor ends with the same entries; until then clients resolve from the rendering | The tree is on the log; the cache is a view of it |
+| A bind to a stream that does not exist, or is deleted later | Accepted; resolution says the target is missing | Binding ahead of creating is useful, and checking existence would make the tree depend on state outside its inputs (N4) |
+| A principal floods requests | Each is decided; past its view's limit or the tree's, `over_limit` | Publishing at all needs the grant. A view's limit keeps one principal to a third of the tree; three full views fill it, and the operators then see `over_limit` on their own binds, which the root view's names already bound keep working through |
+| A malformed or oversized request | Rejected as `unreadable`, without being parsed past 4 KiB | The request stream takes any publisher's bytes |
+| The program panics on a request | felixd's handling of a failed step applies: the workload stops at that input and an operator skips it | The same as every workload; the tree up to that request stands |
+| A hostile name points at a stream someone should not read | They get the stream's name and nothing else; Felix still refuses the read | Names grant nothing |
+
+## Security
+
+**Runs as** a felixd workload: deterministic Wasm, no imports, under the
+limits its spec sets. It reaches only what its token's grants allow: its
+input and its output.
+
+**Trusts** the broker's record of who published each request, as admission
+does. It trusts nothing in a request's body about who sent it.
+
+**Answers**: a name is not a capability, so spoofing a name (binding
+`/svc/billing` to an attacker's stream in one's own view) changes only what
+that principal sees. Binding in the root view, which everyone sees, needs an
+operator. A client should show where a resolved name came from (`own` or
+`root`, and who bound it), so a person can tell a name someone else chose for
+them.
+
+**Reveals**: whoever can read the `names/entry/` keys of `views`, or `wl.names.out`, can read every view's names,
+including other principals' `/u/` subtrees. Names are not secrets, but they
+can say what someone works on. That is the open question below.
+
+**Requirements and threats**: it adds no listener and no credential. It
+answers the confusion of a client reading the wrong stream under a familiar
+name (the built-ins cannot be shadowed, N1). The system-tenant placement
+is [#273](https://github.com/GetFelix/ninelives/issues/273)'s.
+
+## Test plan
+
+| What | Proves | Where |
+|---|---|---|
+| Built-in paths, the root view from a non-operator, another's `/u/` | N1 to N3, each reason | Unit, on the program's decision function |
+| Principals with `:`, `_`, upper case and non-ASCII bytes, written as a segment and read back; one too long; a segment that does not decode; keys split back into view and path | N3, the key rule | Unit and a fuzz target on the encoding |
+| The same requests replayed from 0 and from a snapshot; the fold of `entry` outputs against the rendering | N4, N6 | Unit, under felixd-runtime |
+| One decision per request, including unreadable and oversized ones; a full tree's rendering under 4 MiB | N5, N8 | Unit and a fuzz target on request parsing |
+| Resolution order, shadowing, missing targets | N7 and the failure rows | Unit, in fx against an in-memory log |
+| The program beside admission in the smoke cluster, a bind, a failover, a resolve | Failover of the program and the cache | qemu, the smoke job |
+
+## Open questions
+
+Decided on 2026-12-23:
+
+- **Views are readable by the tenant.** Anyone who can read `wl.names.out`
+  or the `names/entry/` keys of `views` sees every principal's names, since names grant
+  nothing. Revisited with mission control's sign-in (decision 0016).
+- **No directory binds.** Binding `/svc/` to a prefix of stream names does
+  not map every name under it, until a real use needs it.
+- **`names` runs as a system workload of each namespace**, like admission,
+  until the `system` namespace of
+  [0019](../decisions/0019-system-programs-namespace.md) is built, and then
+  there.
+
+| Question | Who decides | By when |
+|---|---|---|
+| A felixd release with views (felixd PR 422) for the image to pin. Until then clients resolve from renderings, at the cost of a snapshot read per resolution | felixd, then the image's pin | Before slice 5 |

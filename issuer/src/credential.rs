@@ -156,6 +156,24 @@ fn sized(out: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
     Some(())
 }
 
+/// The `TPMS_ID_OBJECT` that protects `secret` for the object named
+/// `ak_name` with the seed both sides share: the HMAC, then the encrypted
+/// `TPM2B_DIGEST`.
+fn protect(seed: &[u8], ak_name: &[u8], secret: &[u8]) -> Result<Vec<u8>, Unmade> {
+    let sym = kdfa(seed, b"STORAGE", ak_name, &[], 128);
+    let mut plain = Vec::with_capacity(secret.len().saturating_add(2));
+    sized(&mut plain, secret).ok_or(Unmade::Secret)?;
+    let encrypted = cfb_encrypt(&sym, &[0; 16], &plain).ok_or(Unmade::Crypto)?;
+    let integrity = hmac::Key::new(hmac::HMAC_SHA256, &kdfa(seed, b"INTEGRITY", &[], &[], 256));
+    let mut ctx = hmac::Context::with_key(&integrity);
+    ctx.update(&encrypted);
+    ctx.update(ak_name);
+    let mut blob = Vec::new();
+    sized(&mut blob, ctx.sign().as_ref()).ok_or(Unmade::Crypto)?;
+    blob.extend_from_slice(&encrypted);
+    Ok(blob)
+}
+
 /// Makes a credential carrying `secret` for the AK named `ak_name`, which
 /// only the TPM holding `ek` can open.
 ///
@@ -185,17 +203,7 @@ pub fn make(
     })
     .map_err(|_| Unmade::Crypto)?;
 
-    let sym = kdfa(&seed, b"STORAGE", ak_name, &[], 128);
-    let mut plain = Vec::with_capacity(secret.len().saturating_add(2));
-    sized(&mut plain, secret).ok_or(Unmade::Secret)?;
-    let encrypted = cfb_encrypt(&sym, &[0; 16], &plain).ok_or(Unmade::Crypto)?;
-    let integrity = hmac::Key::new(hmac::HMAC_SHA256, &kdfa(&seed, b"INTEGRITY", &[], &[], 256));
-    let mut ctx = hmac::Context::with_key(&integrity);
-    ctx.update(&encrypted);
-    ctx.update(ak_name);
-    let mut blob = Vec::new();
-    sized(&mut blob, ctx.sign().as_ref()).ok_or(Unmade::Crypto)?;
-    blob.extend_from_slice(&encrypted);
+    let blob = protect(&seed, ak_name, secret)?;
 
     let mut point_out = Vec::with_capacity(68);
     sized(&mut point_out, eu_x).ok_or(Unmade::Crypto)?;

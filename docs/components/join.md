@@ -621,8 +621,10 @@ is the cluster (threat model), so the token alone is not enough. The flow:
 1. The join's first valid Proof for a core token creates a held redemption
    at the issuer, holding the proven key set. Nothing is committed and
    nothing is signed. The issuer answers AwaitingApproval with the
-   fingerprint: SHA-256 over the kinds and public keys in order, shown as
-   eight groups of four hex digits.
+   fingerprint: SHA-256 over the kinds and public keys in order. The
+   console shows its first 16 bytes as eight groups of four hex digits, and
+   those 16 bytes are what the operator approves; matching 128 bits with
+   another key set is a second-preimage search on SHA-256.
 2. The join computes the same fingerprint itself from its saved keys and
    prints its own value on the console, never the issuer's. If the issuer's
    value differs, the join stops with a permanent failure. It then exits 75

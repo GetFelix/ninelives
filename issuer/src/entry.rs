@@ -291,8 +291,10 @@ pub enum Entry {
     Approved {
         /// The token.
         token: Id,
-        /// The fingerprint the operator typed.
-        fingerprint: Hash,
+        /// The fingerprint the operator typed: the first 16 bytes of the
+        /// held keys' [`crate::state::held_fingerprint`], as the console
+        /// shows it.
+        fingerprint: Id,
         /// Who approved.
         operator: String,
         /// When.

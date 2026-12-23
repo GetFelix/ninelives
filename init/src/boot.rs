@@ -18,6 +18,7 @@ use rustix::system::{RebootCommand, reboot, sethostname};
 use crate::banner;
 use crate::boot_plan::{self, BootOps};
 use crate::cgroups;
+use crate::config::pool::Pool;
 use crate::config::{self, Config, Machine, Service};
 use crate::config_partition;
 use crate::console::{self, Console};
@@ -75,6 +76,10 @@ pub(crate) struct Launcher {
     pub(crate) socket: OwnedFd,
     /// The read end of its service's output pipe, non-blocking.
     pub(crate) output: OwnedFd,
+    /// Each of its pool's slots' `run/cgroup.kill` (0017), opened while
+    /// root, since they are its service's to write after the drop: PID 1
+    /// kills its children once it is stopped or has failed for good.
+    pub(crate) children: Vec<OwnedFd>,
 }
 
 pub(crate) fn run() -> Booted {
@@ -590,11 +595,24 @@ fn fork_launcher(
         step: "launcher: pipe",
         errno: e.raw_os_error(),
     })?;
+    // A pool's slot launchers first (0017), each up before the service's
+    // launcher, which holds their sockets; their output is the service's.
+    let slots = match &service.children {
+        Some(pool) => fork_slots(service, pool, data, &output_theirs)?,
+        None => Vec::new(),
+    };
+    let (slot_pids, slot_sockets): (Vec<Pid>, Vec<OwnedFd>) = slots.into_iter().unzip();
+    let kill_slots = |pids: &[Pid]| {
+        for &pid in pids {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+    };
     let pid = match sys::fork() {
         Ok(Forked::Child) => launcher::linux::run(
             theirs,
             output_theirs,
             config.map(AsFd::as_fd),
+            slot_sockets,
             service,
             data,
             #[cfg(feature = "test-image")]
@@ -602,12 +620,16 @@ fn fork_launcher(
         ),
         Ok(Forked::Parent(pid)) => pid,
         Err(e) => {
+            kill_slots(&slot_pids);
             return Err(Failure {
                 step: "launcher: fork",
                 errno: e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()),
             });
         }
     };
+    // The service's launcher holds the slots' sockets now; PID 1 never
+    // talks to a slot.
+    drop(slot_sockets);
     // Only the launcher holds its end, so its exit is an end of file here.
     // The pipe's write end likewise: the launcher and its instances hold
     // it, so the pipe closes once all of them are gone.
@@ -626,6 +648,7 @@ fn fork_launcher(
             pid,
             socket: ours,
             output,
+            children: children_kills(service),
         }),
         (result, pid) => {
             // It has exited or must: a launcher PID 1 does not hold must
@@ -633,12 +656,128 @@ fn fork_launcher(
             if let Some(pid) = pid {
                 let _ = kill_process(pid, Signal::KILL);
             }
+            kill_slots(&slot_pids);
             Err(result.err().unwrap_or(Failure {
                 step: "launcher: fork",
                 errno: Errno::SRCH.raw_os_error(),
             }))
         }
     }
+}
+
+/// Each slot's `run/cgroup.kill` for a service with a pool; one that will
+/// not open is left out, and the shutdown's kill of every group still
+/// reaches it.
+fn children_kills(service: &Service) -> Vec<OwnedFd> {
+    let Some(pool) = &service.children else {
+        return Vec::new();
+    };
+    (0..pool.count)
+        .filter_map(|slot| {
+            rustix::fs::open(
+                format!(
+                    "{}/{}/run/cgroup.kill",
+                    cgroups::MOUNT,
+                    cgroups::slot(&service.name, slot)
+                ),
+                OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )
+            .ok()
+        })
+        .collect()
+}
+
+/// Forks one launcher per slot of `pool` (0017), each at its slot's uid
+/// once it drops, and waits for each to say `up`. A slot that fails fails
+/// the service's launcher, which is then not forked: the slots forked so
+/// far are killed and the loop reaps them. Their pids, and PID 1's end of
+/// each socket, which goes to the service's launcher.
+fn fork_slots(
+    service: &'static Service,
+    pool: &'static Pool,
+    data: &'static str,
+    output: &OwnedFd,
+) -> Result<Vec<(Pid, OwnedFd)>, Failure> {
+    let mut slots: Vec<(Pid, OwnedFd)> = Vec::new();
+    let give_up = |slots: &[(Pid, OwnedFd)], failure: Failure| {
+        for (pid, _) in slots {
+            let _ = kill_process(*pid, Signal::KILL);
+        }
+        Err(failure)
+    };
+    for slot in 0..pool.count {
+        let pair = socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        );
+        let (ours, theirs) = match pair {
+            Ok(pair) => pair,
+            Err(e) => {
+                return give_up(
+                    &slots,
+                    Failure {
+                        step: "launcher: socketpair",
+                        errno: e.raw_os_error(),
+                    },
+                );
+            }
+        };
+        let output = match output.try_clone() {
+            Ok(o) => o,
+            Err(e) => {
+                return give_up(
+                    &slots,
+                    Failure {
+                        step: "launcher: pipe",
+                        errno: e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()),
+                    },
+                );
+            }
+        };
+        let pid = match sys::fork() {
+            Ok(Forked::Child) => {
+                launcher::linux::run_slot(theirs, output, service, pool, slot, data)
+            }
+            Ok(Forked::Parent(pid)) => pid,
+            Err(e) => {
+                return give_up(
+                    &slots,
+                    Failure {
+                        step: "launcher: fork",
+                        errno: e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()),
+                    },
+                );
+            }
+        };
+        drop(theirs);
+        drop(output);
+        let Some(pid) = Pid::from_raw(pid) else {
+            return give_up(
+                &slots,
+                Failure {
+                    step: "launcher: fork",
+                    errno: Errno::SRCH.raw_os_error(),
+                },
+            );
+        };
+        #[cfg(feature = "test-image")]
+        let mut report = None;
+        match first_message(
+            &ours,
+            #[cfg(feature = "test-image")]
+            &mut report,
+        ) {
+            Ok(()) => slots.push((pid, ours)),
+            Err(failure) => {
+                let _ = kill_process(pid, Signal::KILL);
+                return give_up(&slots, failure);
+            }
+        }
+    }
+    Ok(slots)
 }
 
 /// How long PID 1 waits for a launcher's first message. Its drop is a few

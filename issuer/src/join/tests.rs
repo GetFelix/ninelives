@@ -360,7 +360,7 @@ fn a_core_join_waits_for_approval_of_exactly_its_keys() {
     lab.reg
         .commit(&Entry::Approved {
             token: token_id(1),
-            fingerprint: k.fingerprint(),
+            fingerprint: crate::state::shown_fingerprint(&k.fingerprint()),
             operator: "ana".into(),
             time: NOW,
         })

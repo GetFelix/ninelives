@@ -1,6 +1,6 @@
 # 0014: Mission control manages machines through recorded requests
 
-**Status:** Proposed. Widens the writes [0012](0012-mission-control-is-a-dioxus-client.md)
+**Status:** Accepted, 2026-12-23. Widens the writes [0012](0012-mission-control-is-a-dioxus-client.md)
 allows mission control. The node pages in mission control depend on it.
 
 ## Context

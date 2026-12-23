@@ -1,6 +1,6 @@
 # Plugins: everything beyond running workloads, chosen per deployment
 
-Decision: [0015](decisions/0015-plugins.md) (proposed). This document is the
+Decision: [0015](decisions/0015-plugins.md) (accepted). This document is the
 design behind it: what a plugin holds, how a deployment picks its plugins,
 how a plugin is trusted, installed and upgraded, how anyone adds a kind the
 core has never heard of, and how `fx` and mission control show what is

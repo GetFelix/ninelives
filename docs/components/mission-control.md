@@ -163,6 +163,18 @@ shape the pages need and is the only source in this build.
 one workload. Each shows the exact request before it is sent, and admission
 decides.
 
+**Alerts (designed, previewed, not sent).** An alert rule is a record on
+`sys.alerts` (`ninelives:alert/rule@1`: subject, metric, threshold, how many
+reports running, target), set through a request like any other write.
+Whether it fires is decided by a workload that folds the collector's reports
+and the rules, so a firing traces back with `fx why` and replay checks it.
+The notification is an effect (`ninelives:notify/mail@1` or
+`ninelives:notify/webhook@1`, 0013), sent at most once per firing under that
+workload's lease; a webhook's secret is a credential its executor resolves
+and never on the log. Stats shows the sample's rules, whether each would be
+firing over the sample's reports, and the record each was written as
+([#339](https://github.com/GetFelix/ninelives/issues/339)).
+
 **Sign-in (planned, not built).** OIDC authorization code with PKCE as a
 public client, against an issuer the tenant trusts; the IdP's token is
 exchanged at the control plane's `/token/exchange` for a Felix token narrowed

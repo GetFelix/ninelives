@@ -8,6 +8,7 @@ mod machines;
 mod overview;
 mod run;
 mod stats;
+mod usage;
 mod why;
 mod workloads;
 

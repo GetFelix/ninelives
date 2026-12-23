@@ -55,6 +55,8 @@ pub(crate) enum Command {
         yes: bool,
         conn: Box<crate::issuer::IssuerConn>,
     },
+    /// `fx node replace`, which previews only and needs no settings.
+    Replace(Box<crate::replace::Ask>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -103,6 +105,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx issuer revoke-token <token> [--yes] [issuer settings]
        fx issuer make-token core|storage|worker <node> --out <path>
              [--lifetime-mins <n>] [--from <prefix>] [--yes] [issuer settings]
+       fx node replace <id> --role <core|storage|worker> --reason <text>
+             [--keep-evidence] [--retire] [--json]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -140,6 +144,13 @@ registry: without --yes each prints what it would send and sends nothing.
 make-token writes the new token's config, padded to a config partition, to
 --out, a new file only you can read; it holds the token's secret. The issuer
 logs every command with your name.
+node replace lists, in order, every step that replaces a machine believed
+compromised: cutting it off, revoking it at the issuer and the control plane,
+rotating what it could reach, the wipe and the rejoin under a new id, with the
+extra steps its role needs, the request each makes, who carries it out and the
+grant it needs. This build previews only: it sends nothing and needs no
+settings. --keep-evidence adds a disk snapshot before the wipe; --retire leaves
+out the rejoin.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 
@@ -196,6 +207,13 @@ pub(crate) fn parse(
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("node") => {
+            let rest: Vec<String> = args.cloned().collect();
+            if rest.iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::replace::parse(&rest).map(|ask| Command::Replace(Box::new(ask)));
+        }
         Some(other) => {
             return Err(format!(
                 "unknown command {:?}",

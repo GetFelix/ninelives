@@ -55,6 +55,12 @@ def newer(releases: dict, pinned: str) -> tuple[str, str] | None:
 DUE = datetime.timedelta(hours=72)
 
 
+def s9_marker(start: datetime.datetime, due: datetime.datetime) -> str:
+    """The line `scripts/advisory_times.py` reads S9's clock from: when the
+    fix was out and when the fixed image is due, in UTC, to the minute."""
+    return f"<!-- s9 start={start:%Y-%m-%dT%H:%MZ} due={due:%Y-%m-%dT%H:%MZ} -->\n"
+
+
 def body(version: str, released: str) -> str:
     """The pull request's text for a bump to `version`, released on
     `released` (YYYY-MM-DD, or empty when kernel.org gave none)."""
@@ -65,10 +71,13 @@ def body(version: str, released: str) -> str:
     if day is None:
         clock = ("kernel.org gave no release date, so S9's 72 hours run from when this pull request "
                  "was opened.")
+        marker = ""
     else:
         due = datetime.datetime.combine(day, datetime.time(), datetime.UTC) + DUE
         clock = (f"kernel.org released it on {day.isoformat()}. S9 treats an unrated kernel release as "
                  f"high, so the fixed image is due within 72 hours: by {due:%Y-%m-%d %H:%M} UTC.")
+        start = datetime.datetime.combine(day, datetime.time(), datetime.UTC)
+        marker = "\n" + s9_marker(start, due)
     return f"""Pins Linux {version}, the newest release of the pinned series on kernel.org.
 
 {clock}
@@ -80,7 +89,7 @@ config, CI's check 1 fails and uploads the new one as `kernel-config-qemu-<arch>
 line and commit it to `kernel/resolved/` (`kernel/README.md`, "Bumping the version").
 
 Opened by `.github/workflows/advisories.yml` (#57).
-"""
+{marker}"""
 
 
 def main() -> int:

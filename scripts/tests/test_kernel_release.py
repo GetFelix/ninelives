@@ -45,9 +45,11 @@ class Body(unittest.TestCase):
         self.assertIn("released it on 2026-12-19", text)
         self.assertIn("by 2026-12-22 00:00 UTC", text)
         self.assertIn("linux-6.18.66.tar.xz", text)
+        self.assertIn("<!-- s9 start=2026-12-19T00:00Z due=2026-12-22T00:00Z -->", text)
 
     def test_without_a_date_the_clock_runs_from_the_pull_request(self):
         self.assertIn("no release date", kr.body("6.18.66", ""))
+        self.assertNotIn("<!-- s9", kr.body("6.18.66", ""))
         self.assertIn("no release date", kr.body("6.18.66", "soon"))
 
 

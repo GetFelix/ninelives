@@ -65,7 +65,16 @@ fn refused_fields() {
         f(&mut c);
         c.check(&n)
     };
-    for user in ["", "root", "Ops", "1ops", "o ps", "ops\"", &"a".repeat(33)] {
+    for user in [
+        "",
+        "root",
+        "default",
+        "Ops",
+        "1ops",
+        "o ps",
+        "ops\"",
+        &"a".repeat(33),
+    ] {
         assert_eq!(
             with(&|c| c.user = user.to_owned()),
             Err(SeedError::User),
@@ -94,6 +103,9 @@ fn refused_fields() {
         "ssh-ed25519",
         "ssh-ed25519 not*base64*at*all*here",
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk2 a\"quote",
+        // A private key's data, and another type's.
+        "ssh-ed25519 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAA",
+        "ssh-rsa AAAAC3NzaC1lZDI1NTE5AAAAIHk2Y3Vq1M0y0yQ7rQjYb1s",
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk2 new\nline",
     ] {
         assert!(
@@ -107,6 +119,12 @@ fn refused_fields() {
     assert!(matches!(
         with(&|c| c.ssh_keys = vec![KEY.to_owned(); MAX_KEYS + 1]),
         Err(SeedError::Key(..))
+    ));
+    let long = format!("ssh-rsa AAAAB3NzaC1yc2E{}", "A".repeat(7000));
+    assert_eq!(with(&|c| c.ssh_keys = vec![long.clone(); 4]), Ok(()));
+    assert!(matches!(
+        with(&|c| c.ssh_keys = vec![long.clone(); 5]),
+        Err(SeedError::Key(4, _))
     ));
     assert_eq!(
         with(&|c| c.networks.pop().map(drop).unwrap_or(())),
@@ -128,12 +146,51 @@ fn refused_fields() {
             24,
             Some(Ipv4Addr::new(10, 0, 0, 1)),
         ),
+        // A gateway outside the subnet, the subnet's own address and its
+        // broadcast.
+        bad_static(
+            Ipv4Addr::new(10, 0, 0, 5),
+            24,
+            Some(Ipv4Addr::new(10, 0, 1, 1)),
+        ),
+        bad_static(
+            Ipv4Addr::new(10, 0, 0, 5),
+            32,
+            Some(Ipv4Addr::new(10, 0, 0, 1)),
+        ),
+        bad_static(Ipv4Addr::new(10, 0, 0, 0), 24, None),
+        bad_static(Ipv4Addr::new(10, 0, 0, 255), 24, None),
     ] {
         assert_eq!(
             with(&|c| c.networks[1] = net.clone()),
             Err(SeedError::Address(1))
         );
     }
+}
+
+#[test]
+fn small_subnets() {
+    for (last, prefix, gateway) in [(5, 32, None), (0, 31, Some(1)), (1, 30, Some(2))] {
+        let mut c = good();
+        c.networks[1] = Addressing::Static {
+            address: Ipv4Addr::new(10, 0, 0, last),
+            prefix,
+            gateway: gateway.map(|g| Ipv4Addr::new(10, 0, 0, g)),
+            dns: Vec::new(),
+        };
+        assert_eq!(c.check(&nics(2)), Ok(()), "/{prefix}");
+    }
+}
+
+#[test]
+fn key_data_starts_with_its_type() {
+    // As ssh-keygen writes them.
+    assert_eq!(blob_start("ssh-ed25519"), "AAAAC3NzaC1lZDI1NTE5");
+    assert!("AAAAB3NzaC1yc2EAAAADAQAB".starts_with(&blob_start("ssh-rsa")));
+    assert!(
+        "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY"
+            .starts_with(&blob_start("ecdsa-sha2-nistp256"))
+    );
 }
 
 /// Reads a file back out of the image as a reader would: the primary

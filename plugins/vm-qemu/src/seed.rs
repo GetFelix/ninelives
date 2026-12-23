@@ -20,6 +20,9 @@ use crate::spec::{Nic, VmId};
 pub const MAX_KEYS: usize = 16;
 /// Longest SSH public key line: a 16384-bit RSA key is about 2.8 KiB.
 pub const MAX_KEY_LEN: usize = 8192;
+/// Longest all keys together, so a VM's spec stays under the 64 KiB a
+/// backup's manifest carries of it (vm-backup).
+pub const MAX_KEYS_LEN: usize = 32 * 1024;
 /// Most DNS servers per NIC.
 pub const MAX_DNS: usize = 4;
 
@@ -51,7 +54,7 @@ impl fmt::Display for SeedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::User => f.write_str(
-                "user is not 1 to 32 of a-z, 0-9, '_' and '-', starting with a letter or '_', or is root",
+                "user is not 1 to 32 of a-z, 0-9, '_' and '-', starting with a letter or '_', or is root or default",
             ),
             Self::HostName => f.write_str("host name is not a lower-case DNS name"),
             Self::Key(i, why) => write!(f, "SSH key {i}: {why}"),
@@ -89,12 +92,14 @@ pub struct CloudInit {
     pub networks: Vec<Addressing>,
 }
 
+/// `root` can't log in, and cloud-init takes `default` for the image's own
+/// default user, whatever that is called.
 fn user_ok(s: &str) -> bool {
     let mut b = s.bytes();
     let first = b.next();
     !s.is_empty()
         && s.len() <= 32
-        && s != "root"
+        && !matches!(s, "root" | "default")
         && first.is_some_and(|c| c.is_ascii_lowercase() || c == b'_')
         && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
 }
@@ -109,6 +114,31 @@ fn host_ok(s: &str) -> bool {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
     };
     !s.is_empty() && s.len() <= 253 && s.split('.').all(label_ok)
+}
+
+/// How key data of type `kind` starts: a public key's own bytes are its
+/// type's length and name, then the key. A private key's, or another type's,
+/// start otherwise. Only whole groups of three bytes, which stand alone in
+/// base64.
+fn blob_start(kind: &str) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = u32::try_from(kind.len())
+        .unwrap_or(0)
+        .to_be_bytes()
+        .to_vec();
+    bytes.extend_from_slice(kind.as_bytes());
+    let mut out = String::new();
+    for &[a, b, c] in bytes.as_chunks::<3>().0 {
+        for six in [
+            a >> 2,
+            (a & 3) << 4 | b >> 4,
+            (b & 15) << 2 | c >> 6,
+            c & 63,
+        ] {
+            out.extend(DIGITS.get(usize::from(six)).copied().map(char::from));
+        }
+    }
+    out
 }
 
 fn key_problem(line: &str) -> Option<&'static str> {
@@ -126,6 +156,9 @@ fn key_problem(line: &str) -> Option<&'static str> {
     let b64 = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=');
     if blob.len() < 16 || !blob.bytes().all(b64) {
         return Some("key data is not base64");
+    }
+    if !blob.starts_with(&blob_start(kind)) {
+        return Some("key data is not a public key of its type");
     }
     if let Some(comment) = parts.next()
         && !comment
@@ -149,9 +182,14 @@ impl CloudInit {
         if self.ssh_keys.len() > MAX_KEYS {
             return Err(SeedError::Key(MAX_KEYS, "too many keys"));
         }
+        let mut total = 0usize;
         for (i, k) in self.ssh_keys.iter().enumerate() {
             if let Some(why) = key_problem(k) {
                 return Err(SeedError::Key(i, why));
+            }
+            total = total.saturating_add(k.len());
+            if total > MAX_KEYS_LEN {
+                return Err(SeedError::Key(i, "too long with the keys before it"));
             }
         }
         if self.networks.len() != nics.len() {
@@ -171,9 +209,20 @@ impl CloudInit {
                         && !a.is_multicast()
                         && !a.is_loopback()
                 };
+                let host_bits = u32::MAX.checked_shr(u32::from(*prefix)).unwrap_or(0);
+                let host = address.to_bits() & host_bits;
+                // The subnet's own address and its broadcast, but for /31
+                // and /32, which have neither.
+                let reserved = *prefix < 31 && (host == 0 || host == host_bits);
+                // A gateway elsewhere would leave the guest with no route
+                // and no way in to see why.
+                let near = |g: &Ipv4Addr| (g.to_bits() ^ address.to_bits()) & !host_bits == 0;
                 let ok = (1..=32).contains(prefix)
                     && usable(address)
-                    && gateway.as_ref().is_none_or(|g| usable(g) && g != address)
+                    && !reserved
+                    && gateway
+                        .as_ref()
+                        .is_none_or(|g| usable(g) && g != address && near(g))
                     && dns.len() <= MAX_DNS
                     && dns.iter().all(usable);
                 if !ok {

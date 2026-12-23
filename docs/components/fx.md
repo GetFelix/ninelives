@@ -278,9 +278,12 @@ separate writing adapter:
    content's hashes, so an upload changes nothing a reader trusts: a wrong
    value under a hash is refused on read.
 6. Publish one request (felixd-core's `admission::Request`, replication
-   factor 3) on `sys.intake` with a conditional publish at the tail read
-   just before, as felixd does; a refused write reads the new tail and tries
-   again. A write whose answer is lost is not retried, and fx says the
+   factor 3) on `sys.intake` with a conditional publish at its tail, as
+   felixd does; a refused write carries the new tail and is tried again
+   there. A submitter may publish to `sys.intake` but not read it, so its
+   tail comes from a conditional publish at an offset no stream reaches,
+   which Felix refuses with the tail and writes nothing for (Felix
+   0.8.0-preview.4 and later, which fx's client needs anyway). A write whose answer is lost is not retried, and fx says the
    request may have been published.
 7. Wait up to `--wait-secs` (60 by default) for the decision naming the
    request's offset. On acceptance, check that the accepted spec is the one
@@ -439,7 +442,8 @@ Anything else is refused, never guessed.
   request.
 - **I13.** `fx run` writes only two things: the module's values in `modules`,
   under keys named by its own hash, and one request on `sys.intake`. The
-  adapter it writes through has no other write method, and a test fails if
+  adapter it writes through has two write methods, a cache put on `modules`
+  and a conditional publish on `sys.intake`, and no other, and a test fails if
   its source calls one. It writes nothing before the module compiles in
   felixd-runtime with no imports, and never writes a spec, a lease, a
   workload's streams or any other cache. The read-only commands cannot reach

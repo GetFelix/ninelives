@@ -12,10 +12,11 @@
 )]
 
 use std::io::{Read as _, Write as _};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use nl_vm_backup::http::Response;
 use nl_vm_backup::https::{Tls, TransportError, send};
@@ -134,6 +135,16 @@ fn serve_many(
     count: usize,
     mut answer: impl FnMut(&[u8]) -> Vec<u8> + Send + 'static,
 ) -> u16 {
+    accept(pki, count, move |s| exchange(s, &mut answer))
+}
+
+/// Accepts `count` connections in turn and hands each, with TLS on it, to
+/// `with`.
+fn accept(
+    pki: &Pki,
+    count: usize,
+    mut with: impl FnMut(StreamOwned<ServerConnection, TcpStream>) + Send + 'static,
+) -> u16 {
     let chain: Vec<CertificateDer<'static>> =
         CertificateDer::pem_file_iter(pki.dir.join("server.pem"))
             .unwrap()
@@ -154,19 +165,17 @@ fn serve_many(
     std::thread::spawn(move || {
         for _ in 0..count {
             let (tcp, _) = listener.accept().unwrap();
-            one(&config, tcp, &mut answer);
+            let conn = ServerConnection::new(Arc::clone(&config)).unwrap();
+            with(StreamOwned::new(conn, tcp));
         }
     });
     port
 }
 
-fn one(
-    config: &Arc<ServerConfig>,
-    tcp: std::net::TcpStream,
+fn exchange(
+    mut s: StreamOwned<ServerConnection, TcpStream>,
     answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
 ) {
-    let conn = ServerConnection::new(Arc::clone(config)).unwrap();
-    let mut s = StreamOwned::new(conn, tcp);
     let mut got = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -192,6 +201,10 @@ fn one(
     let _ = s.flush();
     s.conn.send_close_notify();
     let _ = s.flush();
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(30)
 }
 
 fn endpoint(host: &str, port: u16) -> Endpoint {
@@ -229,6 +242,7 @@ fn put_then_chunked_get() {
         &signed(Request::put(&e, "nl/chunks/ab/ab", &body), &e),
         &body,
         0,
+        soon(),
     )
     .unwrap();
     assert_eq!(r.status, 200);
@@ -251,6 +265,7 @@ fn put_then_chunked_get() {
         &signed(Request::get(&e, "nl/config"), &e),
         &[],
         10,
+        soon(),
     )
     .unwrap();
     assert_eq!(r.body, b"abcde");
@@ -269,6 +284,7 @@ fn head_reads_no_body() {
         &signed(Request::head(&e, "nl/x"), &e),
         &[],
         0,
+        soon(),
     )
     .unwrap();
     assert_eq!((r.status, r.body.len()), (200, 0));
@@ -287,6 +303,7 @@ fn another_ca_is_refused() {
         &signed(Request::get(&e, "k"), &e),
         &[],
         0,
+        soon(),
     ) {
         Err(TransportError::Io(_)) => {}
         other => panic!("{other:?}"),
@@ -306,6 +323,7 @@ fn a_cut_answer_is_not_a_shorter_one() {
         &signed(Request::get(&e, "k"), &e),
         &[],
         100,
+        soon(),
     ) {
         Err(TransportError::Cut) => {}
         other => panic!("{other:?}"),
@@ -325,6 +343,7 @@ fn a_body_over_the_limit_is_refused() {
         &signed(Request::get(&e, "k"), &e),
         &[],
         5,
+        soon(),
     ) {
         Err(TransportError::Http(_)) => {}
         other => panic!("{other:?}"),
@@ -337,6 +356,59 @@ fn a_pem_without_certificates_is_refused() {
         Tls::from_pem(b"nothing here"),
         Err(TransportError::Roots)
     ));
+}
+
+#[test]
+fn a_slow_answer_ends_at_the_deadline() {
+    let pki = pki("slow");
+    let port = accept(&pki, 1, |mut s| {
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf);
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
+        // A byte at a time, each well inside the timeout of one read.
+        while s.write_all(b"x").and_then(|()| s.flush()).is_ok() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let e = endpoint("localhost", port);
+    let started = Instant::now();
+    match send(
+        &tls(&pki, "ca.pem"),
+        &e,
+        &signed(Request::get(&e, "k"), &e),
+        &[],
+        100_000,
+        started + Duration::from_secs(1),
+    ) {
+        Err(TransportError::Io(_)) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn padded_chunks_are_cut_off() {
+    let pki = pki("padded");
+    let port = accept(&pki, 1, |mut s| {
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf);
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+        // One byte of body in every 900: 10000 bytes would take 9 MB.
+        let chunk = format!("1;{}\r\nx\r\n", "p".repeat(900)).repeat(16);
+        while s.write_all(chunk.as_bytes()).is_ok() {}
+    });
+    let e = endpoint("localhost", port);
+    match send(
+        &tls(&pki, "ca.pem"),
+        &e,
+        &signed(Request::get(&e, "k"), &e),
+        &[],
+        10_000,
+        soon(),
+    ) {
+        Err(TransportError::Http(_)) => {}
+        other => panic!("{other:?}"),
+    }
 }
 
 fn reply(status: &str, body: &str) -> Vec<u8> {

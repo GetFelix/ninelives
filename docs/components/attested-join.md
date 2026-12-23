@@ -5,7 +5,14 @@ the machine is the one the operator meant, that it booted a NineLives image
 the cluster allows, and that its cluster key cannot leave it. Tracked in
 [#268](https://github.com/GetFelix/ninelives/issues/268).
 
-Status: designed here, not built. It pulls part of M4's measured boot
+Status: designed here, partly built. The TPM structures and the issuer's
+quote and certify checks are `join/src/tpm.rs`; the join's TPM commands
+(EK, AK, cluster key, PCR read, quote, certify, ActivateCredential) are
+`join/src/tpm/command.rs`; MakeCredential for an ECC EK is
+`issuer/src/credential.rs`; the event log's replay to PCR 4 is
+`join/src/tpm/eventlog.rs`; the kernel's TPM drivers are built in
+(`kernel/fragments/common.config`). The version 2 exchange, the EK pin, the
+allowed images and swtpm in CI's boots are not built. It pulls part of M4's measured boot
 ([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
 forward for the core role, and adds the steps below to the
 [join](join.md#the-exchange-with-the-issuer) and the
@@ -32,8 +39,9 @@ the next renewal.
   quotes PCR 4, 11, 12 and 13 under a fresh nonce and sends the firmware's
   event log. PCR 4 is extended by the firmware, before the UKI runs, with
   the Authenticode hash of every EFI application it starts. The issuer
-  replays the log to the quoted PCR 4 and requires the one application to
-  be an allowed UKI. PCR 11 is what the systemd stub measures inside that
+  replays the log to the quoted PCR 4 and requires the applications to be
+  exactly an allowed image's: its UKI, then the kernel inside it, which the
+  stub loads through the firmware. PCR 11 is what the systemd stub measures inside that
   UKI: the kernel and its command line with the root hash. PCR 12 and 13
   must be at their initial value: no override or extension was loaded
   ([image.md, The ESP](image.md#the-esp-is-input-to-the-stub)). PCR 11
@@ -65,6 +73,12 @@ the next renewal.
   and a measured UKI are in every release (M4).
 - **It does not trust any TPM.** A genuine TPM from any vendor is not enough:
   the EK the operator pinned is.
+- **It does not stop someone on the TPM's bus.** Whoever holds the opened
+  machine (X7) and sits between the CPU and a discrete TPM can keep back
+  what the firmware measures and extend PCRs with an allowed image's values
+  instead, and the TPM quotes them. The keys still cannot leave the TPM. The
+  kernel's own HMAC sessions (`TCG_TPM2_HMAC`) would not help: they cover
+  neither the firmware's commands nor those sent through `/dev/tpmrm0`.
 
 ## The exchange, with attestation
 
@@ -104,8 +118,11 @@ exchange as it is.
       signature by the AK, and the qualifying data;
    3. the quote's selection: exactly PCRs 4, 11, 12 and 13, SHA-256 bank,
       and its digest against the PCR values sent;
-   4. the event log replays to PCR 4, and its one EFI application is an
-      allowed UKI;
+   4. the event log replays to PCR 4; every event for PCR 4 is an EFI
+      application or one of the fixed values firmware measures there (the
+      quote covers digests and not event types, so a loader could be called
+      something else); and the applications, in order, are exactly an
+      allowed image's;
    5. PCR 12 and 13 at their initial values, PCR 11 in the allowed set for
       that UKI;
    6. the cluster key's attributes in the certify (`fixedTPM`,
@@ -139,8 +156,12 @@ allowed image it matched.
 
 ## Allowed images
 
-The issuer keeps a list of allowed images, each the UKI's Authenticode hash
-and its expected PCR 11. Until images are signed (M4), the build computes
+The issuer keeps a list of allowed images, each the Authenticode hashes of the
+EFI applications its boot starts and its expected PCR 11. The applications are
+the UKI and, if the stub loads it with the firmware's `LoadImage`, the kernel
+in its `.linux` section, which the firmware then measures as well. systemd
+255's stub does (tried with OVMF and swtpm); the pinned one is checked in the
+qemu boot test of slice 3. Until images are signed (M4), the build computes
 both and publishes them beside the `.efi` output. PCR 11 is computed for
 the stub's own measurements only, with no boot phase strings, since our
 init never runs `systemd-pcrphase` and nothing extends PCR 11 after the
@@ -177,14 +198,47 @@ gets the same policy: `PolicyAuthorize` with the PCR policy key over PCR 4
 and 11, and the NV counter for the minimum version, so only an allowed,
 current image on this machine can use it.
 
+## How the join reaches the TPM
+
+Two things on a booted machine belong to root and nothing else, and the
+join runs at its own uid after the privilege drop:
+
+- **`/dev/tpmrm0`**, which devtmpfs makes `root:root 0600`. The init, in
+  boot step 5 beside the request FIFO, opens it with `O_PATH | O_NOFOLLOW`,
+  checks that it is a character device whose number matches
+  `/sys/class/tpmrm/tpmrm0/dev`, and sets its group to `tss` (gid 903, fixed
+  in `images/users.toml` and the init, like `nl-stop` and `nl-inspect`) and
+  its mode to 0660, through the fd: `fchownat` and `fchmodat2` with
+  `AT_EMPTY_PATH`, since `fchown` and `fchmod` refuse an `O_PATH` fd. Only the join and `nl-tpm` are in `tss`,
+  and `init check` refuses gid 903 for any other service. `/dev/tpm0`, the
+  raw device without the resource manager, stays `root:root 0600`: nothing
+  uses it. A machine with no TPM has no `/dev/tpmrm0`, and the join sends
+  version 1 (above).
+- **The firmware's event log**, `/sys/kernel/security/tpm0/binary_bios_measurements`,
+  which securityfs makes `root:root 0440`. On a first boot only (no
+  `$DATA/join/role`), and only when the config runs a join, the init in
+  boot step 5 mounts securityfs read-only, reads the log (at most 256 KiB,
+  the join's own bound), writes it to `$DATA/join/eventlog` (`nl-join`,
+  0440, synced) and unmounts securityfs again, all before any service runs.
+  The join reads that file. A log over 256 KiB, or none, leaves no file, and
+  an attested join stops with the reason on the console.
+
+Copying the log, not mounting securityfs for the join, keeps securityfs
+unmounted after boot, as it is today: it holds lockdown and the LSMs'
+files, which no service needs. The copy is the bytes the firmware logged,
+and the issuer replays it against the PCR 4 the TPM quoted, so a changed
+copy fails check 4 rather than passing. Turned down: setting the
+securityfs file's owner, which leaves securityfs mounted, and giving the
+join `CAP_DAC_READ_SEARCH`, which reaches every file on the machine.
+
 ## Changes this needs elsewhere
 
 | Where | Change | Owner |
 |---|---|---|
 | Kernel | `CONFIG_TCG_TPM`, `CONFIG_TCG_CRB` and `CONFIG_TCG_TIS` (x86_64), `CONFIG_TCG_TIS` over the platform's interface (aarch64), built in, no modules (S2) | kernel policy and fragments |
-| Image | The UKI's Authenticode hash and expected PCR 11 as outputs; the join's and `nl-tpm`'s uids in the `tss` group for `/dev/tpmrm0`, and no others | image build, `users.toml` |
-| Init | `/dev/tpmrm0` in the join's and `nl-tpm`'s Landlock rules only; `nl-tpm` as a core service | init config |
-| Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending` | join |
+| Image | The UKI's Authenticode hash and expected PCR 11 as outputs; the `tss` group, gid 903, with the join's and `nl-tpm`'s uids in it and no others | image build, `users.toml` |
+| Init | In boot step 5, `/dev/tpmrm0` to group `tss`, 0660, and on a first boot the event log copied to `$DATA/join/eventlog` ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)); `init check` keeps gid 903 to the join and `nl-tpm`; `/dev/tpmrm0` in their Landlock rules only; `nl-tpm` as a core service | init, init config |
+| Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending`; the event log read from `$DATA/join/eventlog` | join |
 | `nl-tpm` | Signs a renewal nonce with the cluster key for the renewal helpers, nothing else | new, small |
 | Issuer | The checks above, the EK pin on Make token, the allowed-images list and its Admin commands, the registry columns | issuer |
 | CI | swtpm beside qemu for the core boot test, with a CI-only EK CA | ci.yml, `tools/boot.sh` |
@@ -214,8 +268,9 @@ manager (`/dev/tpmrm0`) does what the join needs.
 - **A2.** The issuer signs a core certificate only after a quote by the
   activated AK, whose qualifying data names this TLS session, this nonce and
   this token.
-- **A3.** In that quote, PCR 4 replays from an event log whose one EFI
-  application is an allowed UKI, PCR 11 is that UKI's allowed value, and
+- **A3.** In that quote, PCR 4 replays from an event log whose EFI
+  applications are exactly an allowed image's and which holds no event it
+  cannot name, PCR 11 is that image's allowed value, and
   PCR 12 and 13 are at their initial values. Before Secure Boot this holds
   only as far as the firmware measures honestly.
 - **A6.** The AK is a restricted signing key made in the TPM, and every
@@ -248,7 +303,7 @@ manager (`/dev/tpmrm0`) does what the join needs.
 | An image built with one extra command-line word | A3 | qemu, negative |
 | A quote captured from one run, replayed in another | A2 | issuer unit test |
 | A cluster key created without `fixedTPM` | A4 | issuer unit test on Certify |
-| A loader that extends PCR 11 itself with an allowed image's values | A3 | qemu with swtpm, negative |
+| A loader that extends PCR 11 itself with an allowed image's values, with its event in the log as it is and with another type | A3 | qemu with swtpm, negative |
 | An AK without `restricted`, without `fixedTPM`, or with `decrypt`; a quote that is not `TPM_GENERATED`, of the wrong type, the wrong bank or the wrong PCR selection | A6 | issuer unit tests |
 | A core join that waits for approval and retries three times | Same AK and cluster key each time; the token is not blocked | qemu with swtpm |
 | An EK that differs from the pin | The token is not spent | issuer unit test |

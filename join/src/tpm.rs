@@ -700,5 +700,8 @@ pub fn check_certify(
     Ok(parsed)
 }
 
+pub mod command;
+pub mod eventlog;
+
 #[cfg(test)]
 mod tests;

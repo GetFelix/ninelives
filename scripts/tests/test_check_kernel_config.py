@@ -352,3 +352,115 @@ class Hardening(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Profiles(unittest.TestCase):
+    """A deployment profile's fragments and its changes to the policy (0015, #347)."""
+
+    BASE = ('[common]\nunset = ["CONFIG_KVM", "CONFIG_IO_URING"]\n'
+            '[common.set]\nCONFIG_SECURITY = "y"\n'
+            '[x86_64.not_applicable]\nCONFIG_MITIGATION_VMSCAPE = "no KVM"\n')
+
+    def policy(self, profile: str, fragment_unsets: set[str] = frozenset()) -> ckc.Policy:
+        p = ckc.Policy(tomllib.loads(self.BASE), "x86_64")
+        p.apply_profile(tomllib.loads(profile), "compute", set(fragment_unsets))
+        return p
+
+    def test_a_lift_turns_an_unset_option_into_a_set_one(self):
+        p = self.policy('[common.lift]\nCONFIG_KVM = "VMs"\n[common.set]\nCONFIG_KVM = "y"\n')
+        self.assertEqual(p.errors, [])
+        self.assertNotIn("CONFIG_KVM", p.unset)
+        self.assertEqual(p.set["CONFIG_KVM"], "y")
+        self.assertIn("CONFIG_IO_URING", p.unset)
+
+    def test_a_lift_of_what_nothing_turns_off_fails(self):
+        p = self.policy('[common.lift]\nCONFIG_KVMM = "typo"\n')
+        self.assertIn("profile compute: lift CONFIG_KVMM, which neither policy.toml's unset list nor a "
+                      "base fragment turns off", p.errors)
+
+    def test_a_lift_of_a_base_fragments_unset_line_passes(self):
+        p = self.policy('[common.lift]\nCONFIG_VIRTUALIZATION = "menu"\n', {"CONFIG_VIRTUALIZATION"})
+        self.assertEqual(p.errors, [])
+
+    def test_a_lift_needs_a_reason(self):
+        p = self.policy('[common.lift]\nCONFIG_KVM = " "\n[common.set]\nCONFIG_KVM = "y"\n')
+        self.assertIn("profile compute: lift CONFIG_KVM has no reason", p.errors)
+
+    def test_setting_what_the_base_unsets_needs_a_lift(self):
+        p = self.policy('[common.set]\nCONFIG_IO_URING = "y"\n')
+        self.assertIn("profile compute: CONFIG_IO_URING is set but policy.toml unsets it and no lift says why",
+                      p.errors)
+
+    def test_a_profile_cannot_change_a_base_value(self):
+        p = self.policy('[common.set]\nCONFIG_SECURITY = "n"\n')
+        self.assertIn("profile compute: CONFIG_SECURITY set to 'n', policy.toml has 'y'", p.errors)
+
+    def test_applicable_must_be_in_not_applicable(self):
+        p = self.policy('[x86_64]\napplicable = ["CONFIG_MITIGATION_VMSCAPE", "CONFIG_OTHER"]\n'
+                        '[x86_64.set]\nCONFIG_MITIGATION_VMSCAPE = "y"\n')
+        self.assertEqual(p.errors, ["profile compute: CONFIG_OTHER is applicable but not in policy.toml's not_applicable"])
+        self.assertNotIn("CONFIG_MITIGATION_VMSCAPE", p.not_applicable)
+
+    def test_a_profile_adds_command_line_words(self):
+        p = self.policy('[x86_64.cmdline]\nrequired = ["kvm.nx_huge_pages=force"]\n')
+        self.assertEqual(ckc.check_cmdline("", p), ["cmdline: missing required word 'kvm.nx_huge_pages=force'"])
+
+    def test_a_profile_cannot_add_sysctls(self):
+        p = self.policy('[common.sysctl]\n"vm.x" = "1"\n')
+        self.assertIn("profile compute: sysctls, upstream_not_applied and all_listed are the base policy's",
+                      p.errors)
+
+    def test_a_profile_fragment_overrides_a_lifted_base_line(self):
+        p = self.policy('[common.lift]\nCONFIG_KVM = "VMs"\n[common.set]\nCONFIG_KVM = "y"\n')
+        frags = {"common.config": {"CONFIG_KVM": ckc.UNSET}, "profile-compute.config": {"CONFIG_KVM": "y"}}
+        resolved = ckc.parse_config("CONFIG_SECURITY=y\nCONFIG_KVM=y\n", "r")
+        self.assertEqual(ckc.check_config(resolved, frags, {}, p), [])
+
+    def test_a_profile_fragment_overriding_an_unlifted_line_fails(self):
+        p = self.policy("")
+        frags = {"common.config": {"CONFIG_TUN": ckc.UNSET}, "profile-compute.config": {"CONFIG_TUN": "y"}}
+        resolved = ckc.parse_config("CONFIG_SECURITY=y\nCONFIG_TUN=y\n", "r")
+        self.assertIn("profile-compute.config: CONFIG_TUN is also in common.config",
+                      ckc.check_config(resolved, frags, {}, p))
+
+    def test_a_lift_no_profile_fragment_sets_fails(self):
+        p = self.policy('[common.lift]\nCONFIG_VIRTUALIZATION = "menu"\n', {"CONFIG_VIRTUALIZATION"})
+        frags = {"common.config": {"CONFIG_VIRTUALIZATION": ckc.UNSET}}
+        resolved = ckc.parse_config("CONFIG_SECURITY=y\n", "r")
+        self.assertIn("profile: CONFIG_VIRTUALIZATION is lifted but no profile fragment sets it",
+                      ckc.check_config(resolved, frags, {}, p))
+
+    def test_profile_fragments_come_after_the_targets(self):
+        names = [p.name for p in ckc.fragment_paths(ckc.KERNEL / "fragments", "x86_64", "qemu", "compute")]
+        self.assertEqual(names, ["common.config", "x86_64.config", "qemu.config", "qemu-x86_64.config",
+                                 "profile-compute.config", "profile-compute-x86_64.config"])
+        self.assertNotIn("profile-compute.config",
+                         [p.name for p in ckc.fragment_paths(ckc.KERNEL / "fragments", "x86_64", "qemu")])
+
+    def test_hardening_exceptions_can_be_limited_to_profiles(self):
+        report = [{"type": "kconfig", "option_name": "CONFIG_SCHED_CORE", "check_result": "FAIL: is not set",
+                   "check_result_bool": False}]
+        exc = [{"option": "CONFIG_SCHED_CORE", "arch": ["x86_64"], "profiles": ["base"], "reason": "r"}]
+        self.assertEqual(ckc.check_hardening(report, exc, "x86_64"), [])
+        self.assertEqual(ckc.check_hardening(report, exc, "x86_64", "compute"),
+                         ["kernel-hardening-checker: kconfig CONFIG_SCHED_CORE: FAIL: is not set"])
+
+    def test_repository_compute_configs_land_their_fragments_and_policy(self):
+        # The resolved configs CI compares byte for byte; this needs no tree.
+        for arch in ckc.SRCARCH:
+            policy = ckc.load_policy(ckc.KERNEL / "policy.toml", arch, "compute")
+            self.assertEqual(policy.errors, [], arch)
+            resolved = ckc.parse_config((ckc.KERNEL / "resolved" / f"qemu-compute-{arch}.config").read_text(), arch)
+            frags = {p.name: ckc.parse_config(p.read_text(), p.name)
+                     for p in ckc.fragment_paths(ckc.KERNEL / "fragments", arch, "qemu", "compute")}
+            # Without the tree there is no upstream hardening.config to hold its entries to.
+            errors = [e for e in ckc.check_config(resolved, frags, {}, policy) if "upstream_not_applied lists" not in e]
+            self.assertEqual(errors, [], arch)
+            self.assertEqual(resolved["CONFIG_KVM"], "y")
+            self.assertIs(resolved.get("CONFIG_VHOST_NET", ckc.UNSET), ckc.UNSET)
+
+    def test_the_base_policy_still_turns_kvm_off(self):
+        for arch in ckc.SRCARCH:
+            policy = ckc.load_policy(ckc.KERNEL / "policy.toml", arch)
+            self.assertIn("CONFIG_KVM", policy.unset)
+            self.assertNotIn("kvm.nx_huge_pages=force", policy.required)

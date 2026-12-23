@@ -235,6 +235,41 @@ impl Data for DataDir {
         Ok(names)
     }
 
+    fn point(&self, path: &str, target: &str) -> io::Result<()> {
+        let (parent, name) = split(path)?;
+        if target.contains('/') {
+            return Err(invalid("a link's target is a name in its own directory"));
+        }
+        state::check_path(target).map_err(|_| invalid("not a name the join writes"))?;
+        let dir = self.dir(parent)?;
+        let temp = format!(".{name}.tmp");
+        match rustix::fs::unlinkat(&dir, temp.as_str(), AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        rustix::fs::symlinkat(target, &dir, temp.as_str())?;
+        rustix::fs::renameat(&dir, temp.as_str(), &dir, name)?;
+        rustix::fs::fsync(&dir)?;
+        Ok(())
+    }
+
+    fn pointed(&self, path: &str) -> io::Result<Option<String>> {
+        let (parent, name) = split(path)?;
+        let dir = match self.dir(parent) {
+            Ok(d) => d,
+            Err(e) if absent(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        match rustix::fs::readlinkat(&dir, name, Vec::new()) {
+            Ok(target) => String::from_utf8(target.into_bytes())
+                .map(Some)
+                .map_err(|_| invalid("a link whose target is not UTF-8")),
+            Err(rustix::io::Errno::NOENT) => Ok(None),
+            Err(rustix::io::Errno::INVAL) => Err(invalid("not a link")),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn sync(&self) -> io::Result<()> {
         Ok(rustix::fs::syncfs(&self.0)?)
     }

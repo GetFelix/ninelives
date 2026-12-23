@@ -33,7 +33,7 @@ fn every_entry() -> Vec<Entry> {
         },
         Entry::Approved {
             token: id(2),
-            fingerprint: [5; 32],
+            fingerprint: [5; 16],
             operator: "ana".into(),
             time: NOW,
         },

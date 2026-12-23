@@ -80,6 +80,15 @@ pub(crate) fn settings(
     }
     let need =
         |flag: &str| get(flag).ok_or_else(|| format!("{flag} is required with --control-plane"));
+    // It goes into the request's path as it is.
+    let tenant = need("--tenant")?;
+    if tenant.starts_with('.')
+        || !tenant
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return Err("--tenant may hold only letters, digits, '-', '_' and '.'".to_owned());
+    }
     let identity = match (get("--cert-file"), get("--key-file")) {
         (Some(c), Some(k)) => Some((c.into(), k.into())),
         (None, None) => None,
@@ -87,7 +96,7 @@ pub(crate) fn settings(
     };
     Ok(Some(CpConn {
         address,
-        tenant: need("--tenant")?,
+        tenant,
         token_file: need("--token-file")?.into(),
         ca_file: need("--ca-file")?.into(),
         identity,

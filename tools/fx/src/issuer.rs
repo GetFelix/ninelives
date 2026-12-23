@@ -55,6 +55,12 @@ pub(crate) enum Ask {
     },
     RevokeNode(String),
     RevokeToken([u8; 16]),
+    /// Approve a held core join: the token, and the 16 bytes of its
+    /// fingerprint the machine's console shows.
+    Approve {
+        token: [u8; 16],
+        fingerprint: [u8; 16],
+    },
     MakeToken {
         role: Role,
         node: String,
@@ -71,7 +77,7 @@ impl Ask {
     pub(crate) fn writes(&self) -> bool {
         matches!(
             self,
-            Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::MakeToken { .. }
+            Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::Approve { .. } | Ask::MakeToken { .. }
         )
     }
 
@@ -80,6 +86,10 @@ impl Ask {
         Some(match self {
             Ask::RevokeNode(node) => Command::RevokeNode { node: node.clone() },
             Ask::RevokeToken(token) => Command::RevokeToken { token: *token },
+            Ask::Approve { token, fingerprint } => Command::Approve {
+                token: *token,
+                fingerprint: *fingerprint,
+            },
             Ask::MakeToken {
                 role,
                 node,
@@ -104,6 +114,13 @@ impl Ask {
                 escape(node.as_bytes())
             ),
             Ask::RevokeToken(token) => format!("revoke token {}", hex(token)),
+            Ask::Approve { token, fingerprint } => format!(
+                "approve the held core join of token {} whose machine's console shows {}: \
+                 its join then finishes on its next retry. Send this only if you read that \
+                 fingerprint on the machine's own console",
+                hex(token),
+                groups(fingerprint)
+            ),
             Ask::MakeToken {
                 role,
                 node,
@@ -258,7 +275,7 @@ pub(crate) struct Got {
 /// fails after sending is not retried, since the issuer may have done it.
 pub(crate) fn run(link: &mut dyn Link, ask: &Ask) -> Result<Got, Fail> {
     match ask {
-        Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::MakeToken { .. } => {
+        Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::Approve { .. } | Ask::MakeToken { .. } => {
             let command = ask.command().ok_or_else(protocol)?;
             write(link, ask, &command)
         }
@@ -331,15 +348,22 @@ fn write(link: &mut dyn Link, ask: &Ask, command: &Command) -> Result<Got, Fail>
                 let _ = std::fs::remove_file(out);
                 return Err(protocol());
             };
-            let token = match save_config(&mut f, &config) {
-                Ok(token) => token,
+            let (token, padded) = match read_config(&config) {
+                Ok(read) => read,
                 Err(error) => {
                     let _ = std::fs::remove_file(out);
                     return Err(Fail::Error(format!(
-                        "{error}; the token was made, so revoke it if it is not used"
+                        "{error}; the token was made, so revoke it: fx issuer list tokens shows it"
                     )));
                 }
             };
+            if let Err(error) = save_config(&mut f, &padded) {
+                let _ = std::fs::remove_file(out);
+                return Err(Fail::Error(format!(
+                    "{error}; token {} was made and its config is gone, so revoke it",
+                    hex(&token)
+                )));
+            }
             format!(
                 "made {} token {} for node {}; its config is in {}, which holds the token's secret: \
                  write it to the machine's config partition and delete the file",
@@ -351,6 +375,10 @@ fn write(link: &mut dyn Link, ask: &Ask, command: &Command) -> Result<Got, Fail>
         }
         (Ask::RevokeNode(node), _) => format!("revoked node {}", escape(node.as_bytes())),
         (Ask::RevokeToken(token), _) => format!("revoked token {}", hex(token)),
+        (Ask::Approve { token, .. }, _) => format!(
+            "approved token {}; the machine's join finishes on its next retry",
+            hex(token)
+        ),
         _ => return Err(protocol()),
     };
     Ok(Got {
@@ -370,11 +398,10 @@ fn create_private(path: &std::path::Path) -> Result<std::fs::File, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Pads the config to the partition's size, checks it reads as the join
-/// will read it, writes it and syncs it. Returns the token id.
-fn save_config(file: &mut std::fs::File, config: &TokenConfig) -> Result<[u8; 16], String> {
+/// Pads the config to the partition's size and checks it reads as the join
+/// will read it. Returns the token id and the padded config.
+fn read_config(config: &TokenConfig) -> Result<([u8; 16], zeroize::Zeroizing<Vec<u8>>), String> {
     use ninelives_join::config::{PARTITION_SIZE, Source as Partition, parse};
-    use std::io::Write;
     let mut padded = zeroize::Zeroizing::new(config.expose().to_vec());
     if padded.len() > PARTITION_SIZE {
         return Err("the issuer's config is larger than a config partition".to_owned());
@@ -384,10 +411,15 @@ fn save_config(file: &mut std::fs::File, config: &TokenConfig) -> Result<[u8; 16
         Ok(Partition::Config(c)) => *c.token_id(),
         _ => return Err("the issuer's config does not read as a join config".to_owned()),
     };
-    file.write_all(&padded)
+    Ok((token, padded))
+}
+
+/// Writes the config and syncs it.
+fn save_config(file: &mut std::fs::File, padded: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    file.write_all(padded)
         .and_then(|()| file.sync_all())
-        .map_err(|e| format!("writing the config: {e}"))?;
-    Ok(token)
+        .map_err(|e| format!("writing the config: {e}"))
 }
 
 fn protocol() -> Fail {
@@ -440,6 +472,11 @@ fn row_of(row: &Row, table: Table) -> bool {
             | (Row::Node { .. }, Table::Nodes)
             | (Row::Intermediate { .. }, Table::Intermediates)
     )
+}
+
+/// A console fingerprint as the console prints it: eight groups of four.
+fn groups(fingerprint: &[u8; 16]) -> String {
+    fingerprint.chunks(2).map(hex).collect::<Vec<_>>().join(" ")
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -741,6 +778,14 @@ pub(crate) fn answered(ask: &Ask, outcome: Outcome) -> String {
         }
         (Ask::RevokeToken(_), Outcome::Refused) => {
             "the issuer refused: the token has been used or is blocked".to_owned()
+        }
+        (Ask::Approve { token, .. }, Outcome::NotFound) => {
+            format!("the issuer has no token {}", hex(token))
+        }
+        (Ask::Approve { .. }, Outcome::Refused) => {
+            "the issuer refused: no join is held for that token with that fingerprint, or the \
+             token is blocked or already approved. Check the fingerprint on the machine's console"
+                .to_owned()
         }
         (_, Outcome::NotFound) => "the issuer answered not found".to_owned(),
         (_, Outcome::Refused) => "the issuer refused the command".to_owned(),

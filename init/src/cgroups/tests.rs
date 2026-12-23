@@ -222,3 +222,142 @@ fn the_init_moves_itself_last() {
     let steps = steps(&valid());
     assert_eq!(steps.last(), Some(&write(INIT, "cgroup.procs", "0")));
 }
+
+fn with_pool() -> Config {
+    use crate::config::pool::tests::{POOL, with_pool};
+    config::load(with_pool(POOL).as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"))
+}
+
+#[test]
+fn a_pool_gets_a_root_owned_ceiling_and_one_group_per_slot() {
+    let c = with_pool();
+    let steps = steps(&c);
+    let g = "ninelives/felixd";
+    let children = "ninelives/felixd/children";
+    assert_eq!(children, super::children("felixd"));
+    // The service's group: its own limits plus the ceiling, every
+    // controller passed down.
+    assert_eq!(
+        written(&steps, g, "memory.max"),
+        Some(((2u64 << 30) + (1 << 30)).to_string())
+    );
+    assert_eq!(written(&steps, g, "pids.max").as_deref(), Some("1088"));
+    assert_eq!(
+        written(&steps, g, "cgroup.subtree_control").as_deref(),
+        Some(POOL)
+    );
+    // The service's own limits now sit on run/.
+    let run = "ninelives/felixd/run";
+    assert_eq!(
+        written(&steps, run, "memory.max"),
+        Some((2u64 << 30).to_string())
+    );
+    assert_eq!(written(&steps, run, "pids.max").as_deref(), Some("1024"));
+    for (file, value) in [
+        ("cpu.weight", "100"),
+        ("memory.max", "1073741824"),
+        ("pids.max", "64"),
+        ("cgroup.subtree_control", POOL),
+    ] {
+        assert_eq!(
+            written(&steps, children, file).as_deref(),
+            Some(value),
+            "{file}"
+        );
+    }
+    for i in 0..4 {
+        let slot = format!("{children}/{i}");
+        assert_eq!(slot, super::slot("felixd", i));
+        for g in [&slot, &format!("{slot}/launcher"), &format!("{slot}/run")] {
+            assert!(steps.contains(&mkdir(g)), "{g}");
+        }
+        assert_eq!(
+            written(&steps, &format!("{slot}/run"), "memory.oom.group").as_deref(),
+            Some("1")
+        );
+        // No limit is written on a slot: the service sets them.
+        for file in SLOT_LIMITS {
+            assert_eq!(written(&steps, &slot, file), None, "{file}");
+        }
+    }
+    assert!(!steps.contains(&mkdir(&format!("{children}/4"))));
+}
+
+#[test]
+fn a_slot_s_limits_are_the_service_s_and_its_placement_the_slot_s() {
+    let c = with_pool();
+    let steps = steps(&c);
+    let felixd = c.services.iter().find(|s| s.name == "felixd").unwrap();
+    let init = c.machine.init_uid;
+    for i in 0..4u32 {
+        let slot = super::slot("felixd", i);
+        let uid = 200_000 + i;
+        for file in SLOT_LIMITS {
+            assert!(
+                steps.contains(&own(&slot, file, felixd.uid)),
+                "{slot} {file}"
+            );
+        }
+        for want in [
+            own(&slot, "cgroup.procs", uid),
+            own(&format!("{slot}/run"), "cgroup.procs", uid),
+            own(&format!("{slot}/launcher"), "cgroup.procs", init),
+            own(&format!("{slot}/run"), "cgroup.kill", felixd.uid),
+        ] {
+            assert!(steps.contains(&want), "{want:?}");
+        }
+    }
+    // Nothing under children/ itself, or above it, is given away beyond
+    // what a service without a pool gives.
+    let children = super::children("felixd");
+    for step in &steps {
+        if let Step::Own { group, .. } = step {
+            assert_ne!(group, &children, "{step:?}");
+        }
+    }
+    let owned = steps
+        .iter()
+        .filter(|s| matches!(s, Step::Own { .. }))
+        .count();
+    assert_eq!(owned, 5 * c.services.len() + 4 * (SLOT_LIMITS.len() + 4));
+}
+
+#[test]
+fn a_pool_s_controllers_are_enabled_before_its_slots_use_them() {
+    let steps = steps(&with_pool());
+    let service = position(
+        &steps,
+        &write("ninelives/felixd", "cgroup.subtree_control", POOL),
+    );
+    let children = super::children("felixd");
+    let mk = position(&steps, &mkdir(&children));
+    let pool = position(&steps, &write(&children, "cgroup.subtree_control", POOL));
+    let slot = super::slot("felixd", 0);
+    let first = position(&steps, &mkdir(&slot));
+    let slot_ctl = position(&steps, &write(&slot, "cgroup.subtree_control", SLOT));
+    let oom = position(
+        &steps,
+        &write(&format!("{slot}/run"), "memory.oom.group", "1"),
+    );
+    assert!(service < mk && mk < pool && pool < first && first < slot_ctl && slot_ctl < oom);
+    assert_eq!(steps.last(), Some(&write(INIT, "cgroup.procs", "0")));
+}
+
+#[test]
+fn an_unbounded_service_makes_its_pool_group_unbounded_too() {
+    let mut c = with_pool();
+    for s in &mut c.services {
+        if s.name == "felixd" {
+            s.cgroup.memory_max = Memory::Max;
+        }
+    }
+    let steps = steps(&c);
+    assert_eq!(
+        written(&steps, "ninelives/felixd", "memory.max").as_deref(),
+        Some("max")
+    );
+    assert_eq!(
+        written(&steps, &super::children("felixd"), "memory.max").as_deref(),
+        Some("1073741824")
+    );
+}

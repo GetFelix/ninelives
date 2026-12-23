@@ -34,6 +34,8 @@ pub(crate) struct Spec {
     pub(crate) join_env: bool,
     /// A lost launcher reboots the machine, within I23's limit.
     pub(crate) reboot_on_loss: bool,
+    /// It has a pool of children (0017).
+    pub(crate) children: bool,
     /// It holds a certificate the join writes: it renews one, or another
     /// service renews its (T69's clock policy).
     pub(crate) holds_certificate: bool,
@@ -211,6 +213,11 @@ impl Phases {
     /// launcher is lost (I23).
     pub(crate) fn reboots_on_loss(&self, index: usize) -> bool {
         self.specs.get(index).is_some_and(|s| s.reboot_on_loss)
+    }
+
+    /// Whether the service at `index` has a pool of children.
+    pub(crate) fn has_children(&self, index: usize) -> bool {
+        self.specs.get(index).is_some_and(|s| s.children)
     }
 
     /// Whether the service at `index` holds a certificate.

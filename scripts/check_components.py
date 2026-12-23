@@ -149,6 +149,10 @@ def check_against_base(path: pathlib.Path, base: pathlib.Path) -> list[str]:
         data = tomllib.loads(p.read_text(encoding="utf-8"))
         return {c.get("name"): c.get("signature", {}).get("kind") for c in data.get("component", [])}
 
+    def pinned_sources(p):
+        data = tomllib.loads(p.read_text(encoding="utf-8"))
+        return {c.get("name") for c in data.get("component", []) if "source_archive" in c}
+
     # A signed component may not lose its signature, be renamed or be removed
     # without the check noticing; removing one needs this script changed too.
     old, new = kinds(base), kinds(path)
@@ -160,6 +164,11 @@ def check_against_base(path: pathlib.Path, base: pathlib.Path) -> list[str]:
             errors.append(f"component {n!r}: signed component removed or renamed")
         elif new[n] != "sigstore":
             errors.append(f"component {n!r}: signature dropped from sigstore to {new[n]!r}")
+    # A pinned source archive is S12's for that component: it moves with
+    # each bump and is never dropped.
+    for n in sorted(pinned_sources(base) - pinned_sources(path)):
+        if n in new:
+            errors.append(f"component {n!r}: source_archive dropped")
     return errors
 
 

@@ -13,6 +13,11 @@ license = "MIT"
 source = "https://github.com/GetFelix/felixd"
 contract = "docs/felixd-contract.md"
 
+[component.source_archive]
+url = "https://github.com/GetFelix/felixd/archive/refs/tags/v0.2.0-preview.2.tar.gz"
+sha256 = "85eeb3ef8a75ac1daaf5996daeb9cb272033c08d7ce1b74cb3a7a05bdf28be13"
+commit = "36a27c37c0fed0eba13912f28d85994a1f736955"
+
 [component.signature]
 kind = "sigstore"
 checksums = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.2/SHA256SUMS"
@@ -33,6 +38,11 @@ name = "felix"
 version = "0.8.0-preview.4"
 license = "AGPL-3.0-only"
 source = "https://github.com/GetFelix/felix"
+
+[component.source_archive]
+url = "https://github.com/GetFelix/felix/archive/refs/tags/v0.8.0-preview.4.tar.gz"
+sha256 = "b0f62fc8ed6fbfa5b66ed602457a3da4a0670c2edd1e33c67aeda948b1546c12"
+commit = "854de3c27bea73d0939ac7393c514e282c7624fd"
 
 # Felix publishes its server for Linux x86_64 only (felix#2797), so an
 # aarch64 machine cannot take a core or storage role.

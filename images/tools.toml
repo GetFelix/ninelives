@@ -36,7 +36,7 @@ packages = ["ca-certificates", "gpgv", "python3", "xz-utils"]
 # run on arm64 runners, in the same container image (the digest below is the
 # multi-architecture index), so the tools are arm64 packages.
 [debian]
-snapshot = "20261118T000000Z"
+snapshot = "20261223T190000Z"
 
 [root]
 release = "trixie"

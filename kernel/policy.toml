@@ -148,6 +148,12 @@ unset = [
   "CONFIG_OPENVSWITCH",
   # T16: protocol families no service uses.
   "CONFIG_IP_SCTP",
+  # S18, #272: protocols whose sockets go round Landlock's TCP bind and
+  # connect rights: MPTCP sockets bind and connect with both handled and no
+  # rule (tried on 6.18), and SMC carries TCP connections in a family of its
+  # own. Both are off by default; listed so a config change cannot bring them.
+  "CONFIG_MPTCP",
+  "CONFIG_SMC",
   "CONFIG_TIPC",
   "CONFIG_RDS",
   "CONFIG_L2TP",

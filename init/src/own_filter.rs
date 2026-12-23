@@ -3,7 +3,9 @@
 //! worker thread call once boot is over. Everything else, the `setuid`
 //! family, `mount`, `ptrace`, `bpf`, `kexec_load`, module loading,
 //! `quotactl`, `clone` and `clone3`, `execve`, sockets and every `ioctl`,
-//! fails with `EKEYREJECTED` (#85). Pure: `linux` loads it.
+//! fails with `EKEYREJECTED` (#85). Pure: the image build compiles it
+//! (`init filters`, `filters.rs`), and `linux` reads that file back, checks
+//! it and loads it.
 //!
 //! The list comes from an audit of every call after `host::LinuxOs::new`,
 //! in the code and in Rust's std and glibc beneath it, on both machines.
@@ -81,6 +83,14 @@ pub(crate) fn calls() -> Vec<(libc::c_long, Check)> {
         (libc::SYS_ppoll, Any),
         (libc::SYS_nanosleep, Any),
         (libc::SYS_clock_gettime, Any),
+        // The clock watch (T69): re-arming its timerfd, and the kernel's
+        // sync state. `adjtimex` and `clock_adjtime` can set the clock only
+        // with `CAP_SYS_TIME`, which PID 1 never holds, so only the read
+        // goes through; glibc's `adjtimex` is `clock_adjtime` on some
+        // machines.
+        (libc::SYS_timerfd_settime, Any),
+        (libc::SYS_adjtimex, Any),
+        (libc::SYS_clock_adjtime, Any),
         (libc::SYS_restart_syscall, Any),
         // Children: reaping, and the two signals a stop sends.
         (libc::SYS_wait4, Any),

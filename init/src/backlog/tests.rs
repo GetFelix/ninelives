@@ -135,3 +135,135 @@ fn a_record_held_for_the_console_is_not_counted_as_dropped() {
     assert_eq!(text.lines().count(), 3, "{text}");
     assert!(!text.contains("dropped"), "{text}");
 }
+
+#[test]
+fn a_spent_round_writes_nothing_and_the_rest_waits() {
+    let pace = Pace::until(Duration::from_millis(10), true);
+    let mut called = false;
+    let took = pace.write(Duration::from_millis(10), b"late\n", |_| {
+        called = true;
+        Some(5)
+    });
+    assert_eq!(took, Some(0));
+    assert!(!called);
+    let mut b = Backlog::default();
+    let mut f = Fake::new(100);
+    let late = Duration::from_millis(11);
+    assert_eq!(
+        b.send(b"late\n", |x| pace.write(late, x, |y| f.write(y))),
+        (Some(5), 0)
+    );
+    assert!(f.out.is_empty());
+    assert_eq!(b.bytes, b"late\n");
+}
+
+#[test]
+fn a_terminal_takes_chunks_and_kmsg_whole_writes() {
+    let record = vec![b'x'; 3 * CHUNK + 10];
+    let mut sizes = Vec::new();
+    let mut b = Backlog::default();
+    let pace = Pace::unbounded(true);
+    let took = b.send(&record, |x| {
+        pace.write(Duration::ZERO, x, |y| {
+            sizes.push(y.len());
+            Some(y.len())
+        })
+    });
+    assert_eq!(took, (Some(record.len()), 0));
+    assert_eq!(sizes, [CHUNK, CHUNK, CHUNK, 10]);
+    assert!(b.is_empty());
+    sizes.clear();
+    let pace = Pace::unbounded(false);
+    b.send(&record, |x| {
+        pace.write(Duration::ZERO, x, |y| {
+            sizes.push(y.len());
+            Some(y.len())
+        })
+    });
+    assert_eq!(sizes, [record.len()]);
+}
+
+/// A console as slow as the boot test's under qemu: each byte written
+/// costs the writer 20 µs, before the write returns.
+const PER_BYTE: Duration = Duration::from_micros(20);
+
+#[test]
+fn a_slow_console_keeps_a_round_to_its_bound_and_loses_nothing() {
+    // 40 records of 200 bytes in one round, as when every test service
+    // starts and exits at once: written as they come, they cost the round
+    // 160 ms, in which PID 1 reaps nothing.
+    let records: Vec<Vec<u8>> = (0..40u8)
+        .map(|i| {
+            let mut r = vec![b'a' + i % 26; 199];
+            r.push(b'\n');
+            r
+        })
+        .collect();
+    let mut now = Duration::from_secs(5);
+    let mut b = Backlog::default();
+    let mut f = Fake::new(usize::MAX / 2);
+    let start = now;
+    let pace = Pace::until(start + ROUND_WRITES, true);
+    for r in &records {
+        let mut write = |x: &[u8]| {
+            pace.write(now, x, |y| {
+                now += PER_BYTE * u32::try_from(y.len()).unwrap();
+                f.write(y)
+            })
+        };
+        assert_eq!(b.send(r, &mut write), (Some(r.len()), 0));
+    }
+    // The round ends its writes within the bound and one chunk's cost; the
+    // rest waits, so the loop goes back to its wait and reaps.
+    let spent = now - start;
+    assert!(
+        spent <= ROUND_WRITES + PER_BYTE * u32::try_from(CHUNK).unwrap(),
+        "{spent:?}"
+    );
+    assert!(!b.is_empty());
+    // Later rounds send the rest, in order, each within its bound.
+    let mut rounds = 1;
+    while !b.is_empty() {
+        let begin = now;
+        let pace = Pace::until(begin + ROUND_WRITES, true);
+        let flushed = b.flush(&mut |x: &[u8]| {
+            pace.write(now, x, |y| {
+                now += PER_BYTE * u32::try_from(y.len()).unwrap();
+                f.write(y)
+            })
+        });
+        assert_eq!(flushed, Ok(()));
+        assert!(now - begin <= ROUND_WRITES + PER_BYTE * u32::try_from(CHUNK).unwrap());
+        rounds += 1;
+        assert!(rounds < 20, "the backlog does not drain");
+    }
+    assert_eq!(f.out, records.concat());
+    assert!(rounds >= 8, "{rounds} rounds for 160 ms of writes");
+}
+
+#[test]
+fn kmsg_has_no_bound_so_no_two_records_are_joined_in_one_message() {
+    // `/dev/kmsg` refuses a write over 1 KiB and never polls as writable,
+    // so nothing may wait for it, however long the round has run.
+    let start = Duration::from_secs(5);
+    let late = start + 10 * ROUND_WRITES;
+    let mut b = Backlog::default();
+    let mut messages = Vec::new();
+    for i in 0..10u8 {
+        let mut record = vec![b'0' + i; 199];
+        record.push(b'\n');
+        let took = b.send(&record, |x| {
+            Pace::round(start, false).write(late, x, |y| {
+                messages.push(y.to_vec());
+                (y.len() <= 1024).then_some(y.len())
+            })
+        });
+        assert_eq!(took, (Some(200), 0));
+        assert!(b.is_empty());
+    }
+    assert_eq!(messages.len(), 10);
+    assert!(messages.iter().all(|m| m.len() == 200));
+    // A terminal's round is over by then.
+    let took = Pace::round(start, true).write(late, b"x\n", |y| Some(y.len()));
+    assert_eq!(took, Some(0));
+}

@@ -182,6 +182,72 @@ class Checks(unittest.TestCase):
                     sp.compile_profile("bad", "x86_64", pathlib.Path(d))
 
 
+class Pools(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.profiles = pathlib.Path(self.dir.name)
+        (self.profiles / "syscalls.toml").write_bytes(sp.TABLES.read_bytes())
+        (self.profiles / "worker.toml").write_text('program = "w"\n[[allow]]\nwhy = "w"\ncalls = ["read"]\n')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def config(self, service_profile: str = "") -> dict:
+        service = {"name": "svc", "children": {"seccomp": f"{sp.INSTALL_DIR}/worker.bpf"}}
+        if service_profile:
+            service["seccomp"] = f"{sp.INSTALL_DIR}/{service_profile}.bpf"
+        return {"service": [service]}
+
+    def test_a_profile_only_a_pool_names_is_compiled(self):
+        files = sp.programs_for(self.config(), "x86_64", self.profiles)
+        self.assertEqual(files, {f"{sp.INSTALL_DIR}/worker.bpf": sp.compile_profile("worker", "x86_64", self.profiles)})
+
+    def test_a_pools_profile_may_not_allow_a_namespace_or_a_mount(self):
+        for call in ("unshare", "setns", "mount", "fsmount"):
+            (self.profiles / "worker.toml").write_text(
+                f'program = "w"\n[[allow]]\nwhy = "w"\ncalls = ["read", "{call}"]\n')
+            with self.assertRaisesRegex(ValueError, f"allows {call}"):
+                sp.programs_for(self.config(), "x86_64", self.profiles)
+        # The same profile as a service's own is not a pool's.
+        (self.profiles / "svc.toml").write_text('program = "s"\n[[allow]]\nwhy = "w"\ncalls = ["unshare"]\n')
+        (self.profiles / "worker.toml").write_text('program = "w"\n[[allow]]\nwhy = "w"\ncalls = ["read"]\n')
+        self.assertIn(f"{sp.INSTALL_DIR}/svc.bpf", sp.programs_for(self.config("svc"), "x86_64", self.profiles))
+
+
+class Listeners(unittest.TestCase):
+    """A profile that allows `listen` is only for a service with a TCP port
+    to listen on (#272): an unbound `listen` takes a port Landlock's bind
+    right does not cover."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.profiles = pathlib.Path(self.dir.name)
+        (self.profiles / "syscalls.toml").write_bytes(sp.TABLES.read_bytes())
+        (self.profiles / "server.toml").write_text(
+            'program = "s"\n[[allow]]\nwhy = "s"\ncalls = ["socket", "bind", "listen", "accept4"]\n')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def config(self, **ports) -> dict:
+        return {"service": [{"name": "svc", "seccomp": f"{sp.INSTALL_DIR}/server.bpf", **ports}]}
+
+    def test_listen_needs_a_tcp_port(self):
+        for ports in ({}, {"listen": ["udp/53"]}, {"listen_local": ["udp/9000"]}):
+            with self.assertRaisesRegex(ValueError, "allows listen, but the service lists no TCP port"):
+                sp.programs_for(self.config(**ports), "x86_64", self.profiles)
+        for ports in ({"listen": ["tcp/7000"]}, {"listen_local": ["tcp/9100"]}):
+            self.assertIn(f"{sp.INSTALL_DIR}/server.bpf", sp.programs_for(self.config(**ports), "x86_64", self.profiles))
+
+    def test_the_images_services_pass(self):
+        for variant in ic.VARIANTS:
+            config = ic.tomllib.loads(ic.variant_init_config(variant).decode())
+            for service in config.get("service", []):
+                stem = service.get("seccomp", "").removeprefix(sp.INSTALL_DIR + "/").removesuffix(".bpf")
+                if stem in sp.profile_names():
+                    self.assertEqual(sp.listen_problems(service, sp.load_profile(stem), stem), [], service["name"])
+
+
 class Image(unittest.TestCase):
     def test_the_test_variant_installs_the_profiles_its_smoke_services_name(self):
         config = ic.tomllib.loads(ic.variant_init_config("test").decode())

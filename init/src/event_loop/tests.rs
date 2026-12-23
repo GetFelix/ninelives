@@ -128,6 +128,10 @@ impl Os for FakeOs {
         Ok(())
     }
 
+    fn clock(&mut self) -> Option<crate::clock_watch::Sample> {
+        None
+    }
+
     fn iteration_done(&mut self, took: Duration) {
         self.iterations.push(took);
     }

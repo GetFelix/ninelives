@@ -977,7 +977,7 @@ fn a_write_rule_above_proc_is_refused() {
 
 #[test]
 fn state_dirs_of_the_init_and_join_are_reserved() {
-    for dir in ["init", "join", "credentials", "trust"] {
+    for dir in ["init", "join", "credentials", "trust", "children"] {
         refused(
             &with("state_dir = \"time\"", &format!("state_dir = \"{dir}\"")),
             "belongs to the init or the join",

@@ -70,7 +70,7 @@ cannot start an issuer on a core machine.
 
 | Path | Mode | Holds |
 |---|---|---|
-| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys) |
+| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one) |
 | `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
@@ -441,7 +441,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 
 | Entry | Type | Fields |
 |---|---|---|
-| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the four roots' fingerprints. Written once, at provisioning |
+| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the four roots' fingerprints; the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
 | TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time |
 | TokenRevoked | 3 | Token id; operator; time |
 | Held | 4 | Token id; the proven kinds and public keys; time |
@@ -460,6 +460,9 @@ The first entry chains from 32 zero bytes. Every write is appended,
 
 Every public key the registry has ever seen is in a Held, Joined or Renewed
 entry, so join check 6 and the renew check need no separate list.
+
+The registry is mirrored, signed and with secrets removed, to the log as
+the cluster's security history ([security-log.md](security-log.md)).
 
 **At startup** the issuer reads the whole log, checks every length, record
 and hash, and folds it into memory. A final entry that is short is a write
@@ -500,11 +503,13 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Break glass | 12 | The root-signed authorization | done; refused if it does not verify or has expired |
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
 | Remove operator | 14 | An operator's name | done; not found if the name is not on the list or was removed already; refused for the sending operator's own name |
+| Log | 15 | The index of the last entry read, optional; the most entries wanted, `1..=100` | The entries after it as signed mirror records, oldest first, at most 100 and 48 KiB, and the signed head ([security-log.md](security-log.md#records)); not found past the last entry; refused when Start names no log key |
 
 Decided, for the Admin wire:
 
-- Arguments take tags 3 to 6 in the table's order, and only Make token
-  has optional ones: tag 5, the lifetime, 1 byte; tag 6, the source range
+- Arguments take tags 3 to 6 in the table's order. The cursors of List,
+  Alerts and Log are optional, and so are two of Make token's: tag 5, the
+  lifetime, 1 byte, and tag 6, the source range
   as the registry's TokenMade keeps it (the family, `4` or `6`, the address,
   then the prefix length). Without tag 5 the issuer's default applies.
 - A node id is checked as the join checks one, and an operator name on the
@@ -554,6 +559,11 @@ Decided, for the Admin wire:
   written first and the issuer switches keys only once it is on disk, so
   a disk that fails answers `retry` and leaves the key as it was.
 - KeyActive is entry type 13: the key's id, the operator and the time.
+- Log's cursor is tag 3, the 8-byte index of the last entry read; without
+  it the page starts at Start. Tag 4 is the most entries wanted, 2 bytes.
+  Its result is AdminAnswer tag 6, the signed head, and tag 7, the mirror
+  records, each a record of tag 1; tag 7 is absent when the cursor is the
+  last entry. Log reads the registry and writes nothing.
 
 **Replacing an intermediate** runs 0008's prepare, activate, taint and
 revoke as the Intermediate command's steps, one CA at a time. Decided, for
@@ -936,8 +946,8 @@ The issuer image ships a looser sandbox for now, each point to tighten as
 its piece lands: Landlock reads `$DATA` itself, because `nl-issuer` opens
 `$DATA` to work beneath it and opening a directory is Landlock's
 `READ_DIR` (the other directories there are each their owner's, 0700);
-the seccomp program is allow-all until the filters are compiled at build
-time ([#272](https://github.com/GetFelix/ninelives/issues/272)); and no
+the seccomp program is allow-all until `nl-issuer` has a profile of its
+own ([#272](https://github.com/GetFelix/ninelives/issues/272)); and no
 image loads a packet filter yet, so TCP 7443 and the empty outbound list
 are in the config (`listen`, no `connect`) but enforced only once the
 firewall service ships.

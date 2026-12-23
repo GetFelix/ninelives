@@ -1966,9 +1966,9 @@ image's pool, which `boot_image.py --services` runs. Decided in [0017](../decisi
 ([#344](https://github.com/GetFelix/ninelives/issues/344)). The parts that
 start children land only after [#272](https://github.com/GetFelix/ninelives/issues/272)'s
 first two items (Felix, felixd and the join under their own profiles;
-filters compiled at build time); the config and its checks need neither.
-The second is built
-([Filters compiled at build time](#filters-compiled-at-build-time)).
+filters compiled at build time), which are both built
+([Filters compiled at build time](#filters-compiled-at-build-time)); the
+config and its checks need neither.
 
 The tree, made as root in boot step 6 with every other group
 (`init/src/cgroups.rs`), for a service with a pool:

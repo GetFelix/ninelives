@@ -461,6 +461,9 @@ The first entry chains from 32 zero bytes. Every write is appended,
 Every public key the registry has ever seen is in a Held, Joined or Renewed
 entry, so join check 6 and the renew check need no separate list.
 
+The registry is mirrored, signed and with secrets removed, to the log as
+the cluster's security history ([security-log.md](security-log.md)).
+
 **At startup** the issuer reads the whole log, checks every length, record
 and hash, and folds it into memory. A final entry that is short is a write
 that power cut off before its `fdatasync` returned. Nothing acted on it, so

@@ -2167,7 +2167,7 @@ PID 1 exiting panics the kernel, which reboots after 10 s. The rows marked
 | Hostile words on the kernel command line | Ignored | The init reads neither `argv` nor its environment as PID 1 | yes |
 | A disk attached later, or a second disk, with a partition named `ninelives-data` | Only the root's disk is searched, only before the drop | Never mounted | yes |
 | Malformed input events | Fixed-size reads, type and code check | Ignored | yes |
-| The clock is changed outside the policy: a step over 60 s before the first sync once a service holding a certificate runs, over 1 s after it, or a slew over 1000 ppm across an hour | `timerfd` cancel-on-set, hourly clock comparison | Recorded as `clock`, then as a lost Felix launcher: ordered shutdown and reboot, rate limited; at the limit, time service `failed`, machine `degraded` | no, rebooted on purpose; yes once the limit is reached |
+| The clock is changed outside the policy: a step over 60 s before the first sync once a service holding a certificate runs, steps adding up to over 1 s in an hour after it, or a rate over 1000 ppm off the raw clock across an hour | `timerfd` cancel-on-set, hourly clock comparison | Recorded as `clock`, then as a lost Felix launcher: ordered shutdown and reboot, rate limited; at the limit, time service `failed`, machine `degraded` | no, rebooted on purpose; yes once the limit is reached |
 | A lease asks for anything outside one interface's address, default route, on-link static routes, MTU and DNS | The applier's lease check | Refused and recorded; the previous lease stays | yes |
 | No power button found at boot, or opening `/dev/input` fails | Boot record `power button`: `none found` or the errno | Boot goes on; a platform stop is then a hard power cut, as without the button | yes |
 | The power button device errors or hangs up | `poll` or `read` error | Leaves the poll set, recorded once as `device lost`; the rest as with no button | yes |
@@ -2284,6 +2284,25 @@ The build refuses a program with any other return, a jump out of the
 program or more than 3584 instructions. The launcher's fixed rules go in
 front of it as before.
 
+Because those programs are assembled by hand, jump offsets included, a
+script test holds each one against libseccomp's program for the same
+profile ([#271](https://github.com/GetFelix/ninelives/issues/271),
+`scripts/tests/test_seccomp_libseccomp.py`). It builds libseccomp's with
+one masked-equal rule per combination of allowed values, through the
+system's `libseccomp.so.2` and ctypes, and runs both through one classic
+BPF interpreter for every number in the architecture's table and a few
+past it, and for each conditional call with each allowed value, its
+neighbours, another high word and the bits outside the mask set. Every
+verdict must match, on both architectures, and libseccomp's number for each
+call by name must equal `syscalls.toml`'s. Each conditional call, and one unlisted
+number, also runs with every call's allowed arguments and every call's
+breaking values laid over them, since a jump that leaves one call's checks
+lands in the next call's. Tests break a program on purpose (the first
+call's test, the last test before the default deny, a false jump inside a
+call's checks, a changed value) and each must be caught. CI's python job requires libseccomp to load. The launcher's fixed
+rules and PID 1's own filter are the init's to compare once they are
+compiled at build time (#366).
+
 How they were made: Felix v0.8.0-preview.4 and felixd v0.2.0-preview.2 ran
 on Debian 13's glibc as three machines in one network namespace, through
 `smoke_cluster.py`'s own run (form the Raft group, finalize, submit the
@@ -2398,9 +2417,13 @@ change outside the policy as a compromised time client.
   armed far ahead with `TFD_TIMER_CANCEL_ON_SET`, so any step, by
   `clock_settime`, `settimeofday` or `clock_adjtime` with `ADJ_SETOFFSET`,
   wakes the event loop at once with `ECANCELED`. It measures the step as the
-  change in `CLOCK_REALTIME` minus `CLOCK_BOOTTIME`. It also compares the
-  two clocks' advance at each hourly uptime record, which catches a slew.
-  Reading clocks and `adjtimex` without modes needs no capability.
+  change in `CLOCK_REALTIME` minus `CLOCK_BOOTTIME`, which only a step
+  moves. A slew (frequency, tick or an `adjtime` offset) changes the rate
+  of `CLOCK_REALTIME`, `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` alike, so
+  that difference never shows it; at each hourly uptime record PID 1
+  compares `CLOCK_MONOTONIC`'s advance with `CLOCK_MONOTONIC_RAW`'s, which
+  no adjustment touches. Reading clocks and `adjtimex` without modes needs
+  no capability.
 - **The policy.** Until the kernel first reports the clock synchronized
   (`STA_UNSYNC` clear, read with `adjtimex`), a step is the first sync from
   the hypervisor clock or NTS. While no service that holds a certificate
@@ -2409,14 +2432,30 @@ change outside the policy as a compromised time client.
   before the sync, one step of at most 60 s is allowed before the sync, the
   same bound as the join's cross-check with the issuer: enough to correct
   an RTC read at boot, and a client that never reports a sync cannot step
-  at will while the control plane mints. After the first sync, a step of
-  more than 1 s, or a rate over one hour that differs from
-  `CLOCK_BOOTTIME`'s by more than 1000 ppm (3.6 s), is outside the policy.
+  at will while the control plane mints. After the first sync, steps that
+  add up to more than 1 s between two hourly records, counting each
+  whichever way it went, are outside the policy, so a client cannot step a
+  second over and over. The bound has 50 ms more for the reads: a step is
+  measured from two clock reads, and a preemption between them makes an
+  exact 1 s step read a little over or under, about a third of the time
+  past 1 s. So is a rate over one hour that differs from the
+  raw clock's by more than 1000 ppm (3.6 s), measured from the first sync,
+  or from the first reading after a certificate holder starts if that
+  comes first, so a client that never reports a sync cannot slew freely
+  either. A span under a minute is not judged, and its mark is kept: over
+  so little, one preemption between the monotonic and raw reads is more
+  than 1000 ppm. The raw clock is the hardware's, uncorrected, so an honest
+  client's correction of the crystal shows as rate too: the kernel holds a
+  frequency correction to 500 ppm and chrony slews at most `maxslewrate`
+  500 ppm on top, so the worst an honest client can do is the bound, and
+  in practice a crystal is off by tens of ppm and an hour's slew after the
+  sync is well under a second.
   A bare metal machine whose RTC is off by more than 60 s reboots once per
   boot until the limit; M5's bare metal design revisits the bound. The image's chrony
-  config keeps an honest client well inside it: `makestep 1 3` (steps only
+  config keeps an honest client inside it: `makestep 1 3` (steps only
   in its first three updates), and `maxslewrate 500`, which the image config
-  check requires next to `rtcsync`. A leap second is a 1 s step and passes.
+  check requires next to `rtcsync`. A leap second is a 1 s step and passes,
+  once an hour.
 - **The action.** A change outside the policy is recorded (`"step":"clock"`
   with the size and the state) and handled as a lost Felix launcher: an
   ordered shutdown and a reboot, under the same rate limit and the same
@@ -2432,7 +2471,26 @@ change outside the policy as a compromised time client.
   broker rejects a token whose `iat` is ahead of its own clock by more than
   the allowed skew; that is a requirement on Felix, tracked with the
   threat model. A slew under 1000 ppm is not caught: at most 3.6 s an hour,
-  which the hourly check bounds to that much before it trips.
+  which the hourly check bounds to that much before it trips, and steps of
+  up to 1.05 s an hour after the sync, so a turned client gains or loses at
+  most about 4.65 s an hour unseen.
+- **Built** ([#270](https://github.com/GetFelix/ninelives/issues/270)):
+  the policy is `clock_watch.rs`, pure, and the machine applies it. The
+  timer is made before the drop; PID 1's own filter allows
+  `timerfd_settime` to arm it again after each wakeup, and `adjtimex` and
+  `clock_adjtime`, which only read without `CAP_SYS_TIME`. The loop reads
+  the clocks and `STA_UNSYNC` on its first wakeup, on every wakeup until
+  the kernel first reports a sync, at each set clock and at each hourly
+  `uptime` record. A step is judged by the sync state PID 1 had seen before
+  it, since a client steps and then reports the sync, and both can land
+  between two wakeups. A service holds a certificate if it renews one
+  (`renews`) or another service renews its, and the 60 s bound applies
+  once such a service has started this boot. A breach is recorded as
+  `"step":"clock"` with `result` `step`, `step before sync` or `slew` and
+  its size in `clock_ms`, then goes through the launcher-loss limit as the
+  `time` service's. At the limit the time service is retired: its instance
+  killed, `failed` with `result` `retired`, never started again this boot.
+  A timer that cannot be armed is recorded as `clock watch`, `not armed`.
 
 **The network (T70).** The DHCP applier keeps `CAP_NET_ADMIN` with netlink
 limited to `NETLINK_ROUTE`. What that reaches is narrower than the threat
@@ -2604,7 +2662,7 @@ lands at a random point of the shutdown.
 | felixd connects with its client certificate. Gated on [felixd#275](https://github.com/GetFelix/felixd/issues/275); until then the test checks the files are in place | qemu | mTLS handoff |
 | A test program under the felixd renewal helper's profile replaces a file in felixd's credential directory; under felixd's profile the same write is refused, and neither can write `$DATA/trust` | qemu (test image) | renewal, Landlock |
 | Unit traces: a launcher lost while its service runs gives `degraded` and no other action; the next start gives a record, its `fsync`, ordered shutdown and `reboot`; with record histories holding 2 such reboots in the last 24 h of summed uptime, spread over several boots, `failed` and no reboot; with 2 reboots just over 24 h of summed uptime back, a reboot; a wall clock set forward or back changes nothing; a torn record, a gap in the boot counter, or records reaching neither 24 h back nor the first boot give no reboot; a failed record write gives no reboot; launchers exiting after a stop request give `stopped` | unit | I23 |
-| Unit traces for the clock policy ([#69](https://github.com/GetFelix/ninelives/issues/69)): before the first sync and with no certificate holder running, any step passes; with one running, one step of 60 s passes and a second step, or one of 61 s, gives `clock` and a lost-launcher reboot; after the sync a 1 s step passes and a 1.1 s step does not; an hour with 1000 ppm of slew passes and one with 1001 does not; at the reboot limit, time service `failed` and no reboot | unit | T69 |
+| Unit traces for the clock policy ([#69](https://github.com/GetFelix/ninelives/issues/69)): before the first sync and with no certificate holder running, any step passes; with one running, one step of 60 s passes and a second step, or one of 61 s, gives `clock` and a lost-launcher reboot; after the sync a 1 s step passes and a 1.1 s step does not, nor do small steps that add up past 1 s in an hour; an hour 1000 ppm fast against the raw clock passes and one 1001 ppm fast does not, nor one far slow; before the sync the rate is checked from a holder's start; at the reboot limit, time service `failed` and no reboot | unit. *Built* ([#270](https://github.com/GetFelix/ninelives/issues/270)): `clock_watch/tests.rs` for the policy, and the machine's `t69_` traces for the record, the reboot, the retired time service at the limit, the holder, and the hourly reading. Not yet: a qemu test that steps the clock, which needs a test-image service with `CAP_SYS_TIME` | T69 |
 | qemu: a test-image probe with `CAP_SYS_TIME` steps the clock 10 s after the first sync; PID 1 records `clock`, shuts down in order and reboots. A lease with a route through an off-link gateway or an extra interface is refused and the previous lease stays | qemu, test image | T69, T70 |
 | A fault hook makes the broker's launcher exit: the broker keeps running and the machine reports `degraded`; then the broker exits: ordered shutdown and reboot. The same again reboots once more; a third time within the day: no reboot, `failed`, the reason reported. For the time service: `failed`, `degraded`, no reboot | qemu (test image) | I23, launcher rows |
 | A normal power-off: no `launcher lost` record | qemu. *Built:* `boot_image.py` fails any record that names a lost launcher, as its step or its result, on every boot it powers off: the button (`--powerdown`), the test image's services and the development image's shell. A loss while up already showed as `degraded`; one during the stop passed as a plain stopping record | I23 |

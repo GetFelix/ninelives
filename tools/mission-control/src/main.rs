@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 
 mod access;
+mod alerts;
 mod audit;
 mod chart;
 mod data;

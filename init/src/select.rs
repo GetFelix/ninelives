@@ -74,7 +74,7 @@ pub(crate) fn services(config: &'static Config, file: RoleFile) -> (Vec<Spec>, p
             .services
             .iter()
             .filter(|s| s.phase > 0 && !s.first_boot && s.roles.contains(&fixed))
-            .map(spec)
+            .map(|s| spec(config, s))
             .collect();
         return (specs, phases::Role::Settled);
     }
@@ -102,7 +102,7 @@ pub(crate) fn services(config: &'static Config, file: RoleFile) -> (Vec<Spec>, p
                     _ => false,
                 }
         })
-        .map(spec)
+        .map(|s| spec(config, s))
         .collect();
     (specs, role)
 }
@@ -120,7 +120,7 @@ pub(crate) fn without_data(config: &'static Config) -> Vec<Spec> {
                 .iter()
                 .any(|(name, ..)| *name == s.name)
         })
-        .map(spec)
+        .map(|s| spec(config, s))
         .collect()
 }
 
@@ -220,7 +220,7 @@ pub(crate) fn parse_env(
     Ok(env)
 }
 
-fn spec(s: &'static Service) -> Spec {
+fn spec(config: &'static Config, s: &'static Service) -> Spec {
     Spec {
         name: s.name.as_str(),
         phase: s.phase,
@@ -230,6 +230,11 @@ fn spec(s: &'static Service) -> Spec {
         roles: &s.roles,
         join_env: !s.join_env.is_empty(),
         reboot_on_loss: s.reboot_on_loss,
+        holds_certificate: s.renews.is_some()
+            || config
+                .services
+                .iter()
+                .any(|t| t.renews.as_deref() == Some(s.name.as_str())),
         first_boot: s.first_boot,
         provisions: s.config_partition.as_ref().and(s.state_dir.as_deref()),
     }

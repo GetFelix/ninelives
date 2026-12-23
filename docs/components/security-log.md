@@ -23,7 +23,7 @@ security history where they read.
 ## What it does
 
 - **Mirrors the registry, signed.** Each registry entry is published as a
-  record on the stream `sys.security` in the operator tenant, with the
+  record on the stream `sys.security` in the cluster tenant, with the
   entry's chain hash and a signature by the issuer's log key. A reader
   checks both, so the relay that publishes the records cannot forge or
   reorder them, and a missing entry shows as a break in the chain.
@@ -103,9 +103,20 @@ config. Rotating it is a registry entry signed by the old key.
 
 The relay holds no issuer key and cannot sign; it can only withhold or
 delay, which a reader sees as the chain stopping short of the issuer's
-latest entry. Log is an operator-certificate command like the others, and
-the relay uses an operator certificate restricted to Log, on the signed
-operator list, so it can read and do nothing else.
+latest entry. Log is an operator-certificate command like the others. The
+relay's entry on the signed operator list carries a new field naming the
+only commands it may send, Log alone, which the issuer checks before any
+other, so the relay can read and do nothing else.
+
+## Changes this design needs elsewhere
+
+| Where | Change |
+|---|---|
+| Issuer | The log key, made at provisioning, its public key in the Start entry; the redaction; the Log Admin command; a per-operator list of allowed commands on the operator list |
+| Init | A privilege report the boot reporter can read: the uids, PID 1's kept capabilities, the securebits and the hashes of the filters it loaded, all of which it already holds after the drop |
+| Image and join | The relay as a service on core machines, the boot reporter on every machine, each with its own subject and grant |
+| Mission control | The Audit page reads both streams and checks the chain |
+| Threat model | Rows for a withheld or forged history and a false boot record, pointing here |
 
 ## Invariants
 

@@ -22,10 +22,12 @@ Each guest VLAN on a compute machine is a bridge with no host address, whose
 ports are the machine's 802.1Q uplink, one tap for NineLives' guest DHCP
 responder, and one tap per VM. Rules loaded at boot with the host's packet
 filter let a VM's tap send only ARP and IPv4 from the MAC and address its
-lease gave it, and drop anything a guest sends to the host, to link-local
-or metadata addresses, or as a DHCP server. The pins are learned in the
-kernel's datapath from the responder's DHCPACKs, so nothing writes the
-packet filter after boot.
+lease gave it, and drop anything a guest sends to the host, to the
+deployment's machines, to link-local or metadata addresses, or as a DHCP
+server. The MAC is fixed on the port by the bridge when the helper makes
+the port; the address is learned in the kernel's datapath from the
+responder's DHCPACK to that MAC. Nothing writes the packet filter after
+boot.
 
 ## What it does not do
 
@@ -53,6 +55,13 @@ Pinning each port to its lease looks like it needs a writer that adds a
 VM's MAC and address to a set when it starts. This design learns the pins
 instead, from the one DHCP server a guest port can hear.
 
+An ACK alone does not say which VM asked. The client's MAC in a request is
+whatever the guest wrote there, and a bridge that learns sends the reply to
+the port that last used that MAC, so a guest could ask with another guest's
+MAC, be sent its ACK and get its pin. The bridge therefore has to hold each
+port to one MAC first. That needs `NETLINK_ROUTE` only, which the helper
+has.
+
 ## Interfaces
 
 ### Devices
@@ -62,13 +71,29 @@ Made by the net-bridge helper over rtnetlink, per guest VLAN:
 | Device | Name | What it is |
 |---|---|---|
 | Bridge | `nlb<vlan>` | The VLAN's bridge. Never given an address: the helper has no request type that adds one |
-| Uplink | `<nic>.<vlan>` | The 802.1Q interface on the machine's NIC, a port of the bridge |
+| Uplink | `nlu<vlan>` | The 802.1Q interface on the machine's NIC, a port of the bridge. Not `<nic>.<vlan>`: the rules are compiled before the NIC's name is known, and a long one would not fit in 15 characters |
 | Responder port | `nld<vlan>` | A tap handed to `nl-guest-dhcp` as a descriptor, a port of the bridge |
 | Guest port | `nlt<12 hex digits>` | A VM's tap, handed to its QEMU as a descriptor ([#345](https://github.com/GetFelix/ninelives/issues/345)) |
 
-A guest port's name comes from a counter the helper keeps for the boot and
-never reuses, so a pin left by a deleted VM names a port that will not
-exist again. That lets pins expire by timeout instead of being removed.
+A guest port's name is the time since boot, in microseconds, at which the
+helper made it. It is never used twice in a boot, also when the helper
+restarts, which a counter it kept in memory would not survive. A pin left by
+a deleted VM so names a port that will not exist again, and pins can expire
+by timeout instead of being removed.
+
+Before a guest port is up, the helper sets on it, over rtnetlink:
+
+- a static, sticky forwarding entry for the VM's MAC, which the request to
+  the helper names; it refuses a MAC that already has an entry on that
+  bridge. Sticky, because the uplink still learns, and a frame from the
+  network with that MAC would otherwise move the entry there;
+- `locked` on and `learning` off, so the bridge drops every frame from the
+  port whose source MAC is not that one;
+- `flood` and `mcast_flood` off, so a unicast frame for a MAC the bridge
+  does not know is not copied to guests.
+
+It also turns IPv6 off on the bridge and its ports before they are up. The
+kernel is built with IPv6, and would give each of them a link-local address.
 
 ### The guest DHCP responder
 
@@ -76,46 +101,79 @@ exist again. That lets pins expire by timeout instead of being removed.
 VMs' leases from Felix, gets its taps from the helper as descriptors, and
 reads and writes whole Ethernet frames on them. It answers DISCOVER and
 REQUEST only for a client MAC that a lease names, only with that lease's
-address, and with a lease time fixed by the compute profile. Option 53
-(message type) is the first option of every reply, right after the magic
-cookie, so a rule can tell an ACK without parsing options. That layout is
-part of the filter's contract.
+address, and with a lease time fixed by the compute profile. It answers ARP
+for its own address, which clients renew to. The filter relies on three
+things in its replies:
+
+- It drops a request whose Ethernet source is not its `chaddr`. The bridge
+  vouches for the first and nothing vouches for the second.
+- Every reply's Ethernet destination is that MAC, also when the client set
+  the broadcast flag. A broadcast frame goes to every port, so a broadcast
+  ACK never adds a pin.
+- Option 53 (message type) is the first option of every reply, right after
+  the magic cookie, so a rule can tell an ACK without parsing options.
 
 ### The rules
 
 The compute profile's batch adds a table `bridge nl-guests`, compiled at
 image build with the rest ([firewall.md](firewall.md)) and loaded with it.
-Its forward chain, in order, with names matched as prefixes:
+The loader's check, which takes only `inet ninelives` today, takes this
+table as well on a compute image, and no other. Its forward chain has policy
+drop. In order, with names matched as prefixes:
 
 | From | Frames | Verdict |
 |---|---|---|
 | A guest port | UDP 68 to 67, source 0.0.0.0 or pinned, to a responder port | accept |
 | A guest port | UDP source port 67 | drop |
 | A guest port | ARP whose sender MAC and sender address are pinned for the port | accept |
-| A guest port | IPv4 to 169.254.0.0/16 | drop |
+| A guest port | IPv4 to 169.254.0.0/16, or to one of the deployment's machine networks | drop |
 | A guest port | IPv4 whose source MAC and source address are pinned for the port | accept |
 | A guest port | Anything else | drop |
-| A responder port | UDP 67 to 68, option 53 = 5 (ACK), to a guest port | add a pin, accept |
-| A responder port | Anything else to a guest port | accept |
-| A responder port | Anything to the uplink | drop |
+| A responder port | UDP 67 to 68, option 53 = 5 (ACK), unicast, to a guest port | add a pin, accept |
+| A responder port | UDP 67 to 68, or ARP, to a guest port | accept |
 | The uplink | UDP source port 67 | drop |
+| The uplink | Anything else, to a guest port | accept |
+
+So the responder sends nothing to the uplink and hears nothing from it: two
+machines with guests on one VLAN each answer their own.
+
+ARP and IPv4 are matched by the EtherType in the frame, not by the kernel's
+idea of the packet's protocol, so a frame a guest tagged with a VLAN of its
+own is neither and is dropped.
 
 The pin set is `ifname . ether_addr . ipv4_addr`, dynamic, with timeouts.
 The rule that adds a pin takes the port from `oifname`, the MAC from the
-BOOTP header's `chaddr` (transport header bit 288, 48 bits) and the address
-from `yiaddr` (bit 192, 32 bits), with the profile's lease time as its
-timeout. A renewal's ACK refreshes the pin; a lease that lapses takes its
-pin with it.
+frame's destination, which is what the bridge chose the port by, and the
+address from `yiaddr` (transport header bit 192, 32 bits), with the
+profile's lease time as its timeout. A renewal's ACK refreshes the pin; a
+lease that lapses takes its pin with it.
+
+A second chain, on the bridge family's input hook, drops everything that
+arrives on a guest, responder or uplink port and would go up to the host.
+The `inet` table cannot do this alone: it never sees ARP, and Linux answers
+ARP for any of the host's addresses on any interface.
+
+The host's `inet ninelives` table gains two rules at the top of its input
+chain: drop anything arriving on a guest bridge or port, and drop sources
+in the deployment's guest subnets on any interface. The guest subnets and
+the machine networks (where Felix, management ports and the machines'
+own addresses are) are listed in the compute profile's `init.toml`
+(`guest.subnets` and `guest.machines`) and compiled like `machine.metadata`;
+adding one is a new image, as for any other profile change.
 
 ### Guests that set their own address
 
 A guest with no DHCP client never sends a DISCOVER, so the responder also
 sends each guest an unsolicited DHCPACK for its lease when the guest's port
-appears, and again at half the lease time while the VM runs. The ACK goes
-to the guest's MAC with a transaction id no client asked for; a DHCP client
-drops it, and a guest without one has nothing listening on port 68. The
-bridge rule learns the pin from it all the same. So a guest whose address
-was set inside it is pinned as long as that address is its lease.
+has carrier, and again every third of the lease time while the VM runs, so
+one lost announcement does not let the pin lapse. (A port with no carrier
+is not forwarding, so an ACK sent before QEMU opens the tap is lost.) The
+ACK goes to the guest's MAC with a transaction id no client asked for; a
+DHCP client drops it, and a guest without one has nothing listening on port
+68. The port's static forwarding entry is what sends it to that port alone,
+before the guest has sent anything. The bridge rule learns the pin from it
+all the same. So a guest whose address was set inside it is pinned as long
+as that address is its lease.
 
 - **Imported VMs** ([#341](https://github.com/GetFelix/ninelives/issues/341)),
   which often come from Proxmox or ESXi with addresses set by hand: the
@@ -134,13 +192,6 @@ was set inside it is pinned as long as that address is its lease.
 - **A live migration**, later: the target's responder announces the lease
   on the target port at switch-over, before the guest's first frame there.
 
-The host's `inet ninelives` table gains two rules at the top of its input
-chain: drop anything arriving on a guest bridge or port, and drop sources
-in the deployment's guest subnets on any interface. The subnets are listed
-in the compute profile's `init.toml` (`guest.subnets`) and compiled like
-`machine.metadata`; adding one is a new image, as for any other profile
-change.
-
 ## Invariants
 
 - **G1.** After phase 0 no process on a compute machine can open
@@ -150,23 +201,25 @@ change.
   responder port, or ARP or IPv4 whose source MAC and address are pinned
   for that port.
 - **G3.** A pin exists only after a responder's ACK to that port, asked
-  for or announced, named that MAC and address, and for no longer than the
-  lease time after the last such ACK.
-- **G4.** No guest bridge or guest port has an address, and the host's input
-  chain drops anything arriving on one.
+  for or announced, named that address, only for the MAC the helper fixed on
+  that port, and for no longer than the lease time after the last such ACK.
+- **G4.** No guest bridge or port has an address, IPv6 link-local included,
+  and nothing arriving on one reaches the host, ARP included.
 - **G5.** A guest port's name is never used twice in one boot.
 - **G6.** No DHCP server frame reaches a guest port except from a responder
   port.
+- **G7.** A guest port sends from one MAC for as long as it exists, and no
+  other port of its bridge sends from that MAC except the uplink.
 
 ## Failure modes
 
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
 | The responder is down | No new pins; running guests keep theirs until their leases lapse, then send nothing but DHCP | Fails closed; the responder restarts as any service does, and lease time bounds the gap |
-| The responder is compromised | It can pin any address to any port on its VLANs | It holds no capability and reads only leases; it cannot reach the host's filter, and #340's rules do not depend on it |
-| The helper is compromised | It can make and remove bridges, VLANs and taps, and add host addresses and routes (T70) | It cannot change the packet filter (G1), so guests stay off the host's input chain and pins stay the responder's |
-| A guest floods DISCOVERs from random MACs | Each is forwarded to the responder only; the bridge learns the MACs | The responder answers only leased MACs; the bridge's FDB limit, set by the helper, bounds the table |
-| A lease is revoked while the VM runs | The responder stops renewing; the pin lapses at the lease time | Revocation takes up to one lease time, which the profile sets short |
+| The responder is compromised | It can pin any address to any port on its VLANs, and answer guests' ARP as their gateway | It holds no capability and reads only leases; it cannot reach the host's filter or give a port another MAC, and #340's rules do not depend on it |
+| The helper is compromised | It can make and remove bridges, VLANs and taps, and add host addresses and routes (T70) | It cannot change the packet filter (G1). It can name a tap something the guest rules do not match, or unlock a port, so its guests could then reach what the host's own `listen` rules give any machine on the network, and no more; T90 is the gap |
+| A guest floods DISCOVERs from random MACs | The locked port drops them; the bridge learns nothing from a guest port | The network can still fill the table from the uplink, so the helper sets the bridge's limit on learned entries |
+| A lease is revoked while the VM runs | The responder stops renewing; the pin lapses at the lease time | Revocation takes up to one lease time, which the profile sets short. The IPAM controller holds a revoked address that long before it leases it again, or two ports would be pinned to it |
 | A VM is deleted | Its tap goes; its pin names a port that never returns (G5) and expires | No cleanup step to forget |
 | Power cut | Pins are kernel state and go; guests renew or rediscover on boot | Nothing to repair |
 
@@ -184,8 +237,10 @@ was chosen for:
   host's whole filter, lifting S7 and S18 for every service, not only for
   guests. nftables offers nothing narrower: an owner-flagged table goes with
   its owner's socket, and a persistent one can be taken over.
-- **Bridge locked ports with static FDB entries** pin the MAC with rtnetlink
-  alone, but not the address. Kept as a possible second layer.
+- **Bridge locked ports with static FDB entries alone** pin the MAC with
+  rtnetlink, but not the address. They are the first half of this design.
+- **Learning from ACKs alone**, on a bridge that learns MACs, pins whatever
+  a guest asks for: one request with another guest's MAC is enough.
 - **Learning from a guest's own first frame** needs no responder, but a
   guest that boots first could claim another guest's address.
 - **Static rules per child-pool slot** cannot work: addresses come from
@@ -203,7 +258,9 @@ addresses), T90 (the helper's reach, bounded by G1).
 | What the kernel holds after loading equals what `init firewall print` prints | qemu, as for `inet ninelives` | The batch is what loads |
 | The helper's attempt to open `NETLINK_NETFILTER` is refused | qemu, as for the DHCP client | G1 |
 | Two guests on two tenants' VLANs: neither reaches the other, the host, Felix's ports or 169.254.169.254; one that sends with the other's MAC or address, a static address, or as a DHCP server gets nothing through | qemu, three machines (#346's done criterion) | G2, G4, G6 |
-| A pin appears on ACK, refreshes on renewal and lapses without one; a deleted VM's port name never returns | qemu | G3, G5 |
+| A guest that asks for a lease with another guest's MAC, as the frame's source, as `chaddr` only, and with the broadcast flag set, gets no pin; a frame with a guest's MAC from the uplink does not move its entry | qemu, two guests on one VLAN | G3, G7 |
+| A guest's ARP for each of the host's addresses gets no answer; the bridge and its ports have no address, IPv6 included | qemu | G4 |
+| A pin appears on ACK, refreshes on renewal and lapses without one; a deleted VM's port name never returns, also after the helper restarts | qemu | G3, G5 |
 | A guest with no DHCP client and its lease's address set by hand is pinned by the announcement and reachable; with any other address it gets nothing through | qemu | G2, G3 |
 | A VM stopped on one machine and started on another keeps its address and is reachable there | qemu, two machines | G3 |
 | The responder stopped: guests keep sending until lapse, then only DHCP | fault | Failure modes |

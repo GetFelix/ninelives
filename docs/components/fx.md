@@ -208,7 +208,9 @@ steps:
    record.
 2. Find the first input compared, `--from` (0 by default), and where to
    stop: `--to`, or the last input with a recorded decision, since the
-   workload may not have reached later ones.
+   workload may not have reached later ones. A `--to` past that input is
+   shortened to it, and the output says so. A range with no input that has
+   a recorded decision is an error, not an empty comparison.
 3. Restore the nearest snapshot of an input below the first one into a fresh
    instance of `<module>`, with its outstanding effect requests, when the
    module declares it can read the recorded module's snapshot layout
@@ -405,6 +407,8 @@ Anything else is refused, never guessed.
 | `fx what-if`'s module cannot read the workload's snapshots | It starts from the initial state and says why, as felixd does | A state the module cannot read would make every comparison wrong |
 | `fx what-if`'s module fails an input | Exit 1: "input n fails the module" with the guest's reason, escaped | The comparison has no decision there to show; the reason is the finding |
 | The output stream's head is trimmed and no trim record says where its decisions start | Exit 1, naming the stream | Comparing against decisions that are gone would count them as removed |
+| `fx what-if` has no input with a recorded decision to compare: `--from` past the stream or past the last decision, `--to` before `--from`, or a workload that has decided nothing | Exit 1, saying which | A report that every decision matches, over no decisions, reads as a pass |
+| `fx what-if`'s `--to` is past the last recorded decision | It compares to that decision and the output names both inputs (`to_asked` in JSON) | Outputs the new module adds after that point are not compared, and the reader should know |
 | A what-if changes many inputs | The summary counts all; the first 1,000 are listed | A history of a million inputs must not flood a terminal |
 | fx itself panics | The process ends; it wrote nothing, so nothing needs repair | It runs on a person's computer and holds no state |
 

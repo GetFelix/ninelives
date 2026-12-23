@@ -545,6 +545,14 @@ pub(crate) fn whatif_text(c: &Compared, given: &str) -> String {
         c.steps,
         name(&c.feed)
     );
+    if let Some(asked) = c.asked_end {
+        let _ = writeln!(
+            out,
+            "stopped at input {}, the last with a recorded decision; --to asked for input {}",
+            report.end.saturating_sub(1),
+            asked.saturating_sub(1)
+        );
+    }
     let span = format!("inputs {} below {}", report.from, report.end);
     if report.changed.is_empty() {
         let _ = writeln!(
@@ -656,6 +664,10 @@ pub(crate) fn whatif_json(c: &Compared, given: &str) -> String {
         ),
         ("feed", json!(c.feed)),
         ("inputs_run", json!(c.steps)),
+        (
+            "to_asked",
+            json!(c.asked_end.map(|end| end.saturating_sub(1))),
+        ),
         ("not_listed", Value::Object(cut)),
         ("complete", json!(true)),
     ] {

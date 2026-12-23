@@ -183,7 +183,7 @@ fn an_fd_passes_only_as_a_kind_the_pool_lists() {
     };
     let only_unix = pool(r#""unix""#);
     assert_eq!(fd_kind(&only_unix, unix), Some(FdKind::Unix));
-    for other in [inet, kvm, tap, FdInfo::Block, FdInfo::Other] {
+    for other in [inet, kvm, tap, FdInfo::Block, FdInfo::File, FdInfo::Other] {
         assert_eq!(fd_kind(&only_unix, other), None, "{other:?}");
     }
     let vm = pool(r#""block", "char 10:232", "tun""#);
@@ -208,6 +208,20 @@ fn an_fd_passes_only_as_a_kind_the_pool_lists() {
         })
     );
     assert_eq!(check_fds(&vm, &[FdInfo::Block, kvm, tap]), Ok(()));
+    // A regular file passes only where the pool lists `file` (0021); a
+    // directory, pipe or `O_PATH` fd never does.
+    assert_eq!(fd_kind(&vm, FdInfo::File), None);
+    let files = pool(r#""unix", "file", "tun""#);
+    assert_eq!(fd_kind(&files, FdInfo::File), Some(FdKind::File));
+    assert_eq!(fd_kind(&files, FdInfo::Other), None);
+    assert_eq!(
+        check_fds(&files, &[unix, FdInfo::File, FdInfo::File, tap]),
+        Ok(())
+    );
+    assert_eq!(
+        check_fds(&files, &[unix, FdInfo::Other]),
+        Err(Reason::FdKind)
+    );
     assert_eq!(check_fds(&vm, &[FdInfo::Block, unix]), Err(Reason::FdKind));
     assert_eq!(
         check_fds(&vm, &[FdInfo::Block; 17]),

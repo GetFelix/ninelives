@@ -8,10 +8,19 @@ const HOUR: i128 = 3600 * S;
 /// A boot's wall clock at its start, an RTC read.
 const START: i128 = 1_766_000_000 * S;
 
+/// A reading at `boot` with the clock's place at `place` and no slew.
 fn at(boot: i128, place: i128, synced: bool) -> Sample {
+    slewed(boot, place, 0, synced)
+}
+
+/// A reading at `boot` (the raw clock too) with the clock's place at
+/// `place` and the adjusted clocks `gained` ahead of the raw one.
+fn slewed(boot: i128, place: i128, gained: i128, synced: bool) -> Sample {
     Sample {
-        boot_ns: boot,
-        real_ns: START + place + boot,
+        boot_ns: boot + gained,
+        real_ns: START + place + boot + gained,
+        mono_ns: boot + gained,
+        raw_ns: boot,
         synced,
     }
 }
@@ -19,7 +28,7 @@ fn at(boot: i128, place: i128, synced: bool) -> Sample {
 /// A watch that has had its first reading, at boot 1 s.
 fn started(synced: bool) -> Watch {
     let mut w = Watch::default();
-    assert_eq!(w.read(at(S, 0, synced), false), None);
+    assert_eq!(w.read(at(S, 0, synced), false, false), None);
     w
 }
 
@@ -75,34 +84,83 @@ fn after_the_sync_a_one_second_step_passes_and_more_does_not() {
 }
 
 #[test]
-fn an_hour_with_a_thousand_ppm_of_slew_passes_and_one_more_does_not() {
+fn an_hour_a_thousand_ppm_fast_passes_and_one_more_does_not() {
     let mut w = started(true);
-    // 1000 ppm of an hour is 3.6 s.
+    // 1000 ppm of an hour is 3.6 s; a slew leaves the place alone.
     let ok = 3_600_000_000;
-    assert_eq!(w.read(at(S + HOUR, ok, true), true), None);
+    assert_eq!(w.read(slewed(S + HOUR, 0, ok, true), true, false), None);
     let over = ok + 3_600_000_000 + 3_600_000;
     assert_eq!(
-        w.read(at(S + 2 * HOUR, over, true), true),
+        w.read(slewed(S + 2 * HOUR, 0, over, true), true, false),
         Some(Breach::Slew(3603))
     );
 }
 
 #[test]
-fn a_step_inside_the_hour_is_not_counted_as_slew() {
+fn a_clock_run_slow_is_caught_too() {
     let mut w = started(true);
-    assert_eq!(w.stepped(at(S + HOUR / 2, S, true), false), None);
-    // The second it stepped, and 1 ms of slew.
-    assert_eq!(w.read(at(S + HOUR, S + 1_000_000, true), true), None);
+    assert_eq!(
+        w.read(slewed(S + HOUR, 0, -360 * S, true), true, false),
+        Some(Breach::Slew(-360_000))
+    );
 }
 
 #[test]
-fn slew_is_not_checked_before_the_sync() {
-    let mut w = started(false);
-    assert_eq!(w.read(at(S + HOUR, 10 * S, false), true), None);
-    // The first sync sets the mark; the hour after it is checked.
-    assert_eq!(w.read(at(S + HOUR + 1, 10 * S, true), false), None);
+fn a_step_moves_the_place_and_not_the_rate() {
+    let mut w = started(true);
+    assert_eq!(w.stepped(at(S + HOUR / 2, S, true), false), None);
     assert_eq!(
-        w.read(at(S + 2 * HOUR + 1, 20 * S, true), true),
+        w.read(slewed(S + HOUR, S, 1_000_000, true), true, false),
+        None
+    );
+}
+
+#[test]
+fn small_steps_after_the_sync_add_up_to_one_second_an_hour() {
+    let mut w = started(true);
+    // Half a second forward, then back: a second in all, which passes.
+    assert_eq!(w.stepped(at(2 * S, S / 2, true), false), None);
+    assert_eq!(w.stepped(at(3 * S, 0, true), false), None);
+    // One more millisecond takes the hour past it.
+    assert_eq!(
+        w.stepped(at(4 * S, 1_000_000, true), false),
+        Some(Breach::Step(1))
+    );
+    // The next hour starts its count again.
+    let mut w = started(true);
+    assert_eq!(w.stepped(at(2 * S, S, true), false), None);
+    assert_eq!(w.read(at(S + HOUR, S, true), true, false), None);
+    assert_eq!(w.stepped(at(S + HOUR + S, 0, true), false), None);
+}
+
+#[test]
+fn before_the_sync_the_rate_is_checked_once_a_holder_has_started() {
+    // With no holder, nothing marks it.
+    let mut w = started(false);
+    assert_eq!(
+        w.read(slewed(S + HOUR, 0, 10 * S, false), true, false),
+        None
+    );
+    // A holder's first reading sets the mark; the hour after it is checked.
+    assert_eq!(
+        w.read(slewed(S + HOUR + 1, 0, 10 * S, false), false, true),
+        None
+    );
+    assert_eq!(
+        w.read(slewed(S + 2 * HOUR + 1, 0, 20 * S, false), true, true),
+        Some(Breach::Slew(10_000))
+    );
+}
+
+#[test]
+fn with_no_holder_the_first_sync_sets_the_mark() {
+    let mut w = started(false);
+    assert_eq!(
+        w.read(slewed(S + HOUR, 0, 10 * S, true), false, false),
+        None
+    );
+    assert_eq!(
+        w.read(slewed(S + 2 * HOUR, 0, 20 * S, true), true, false),
         Some(Breach::Slew(10_000))
     );
 }

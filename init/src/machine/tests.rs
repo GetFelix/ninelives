@@ -1365,6 +1365,8 @@ mod with_services {
         clock_watch::Sample {
             boot_ns: boot,
             real_ns: 1_766_000_000_000_000_000 + boot + i128::from(place_ms) * 1_000_000,
+            mono_ns: boot,
+            raw_ns: boot,
             synced,
         }
     }

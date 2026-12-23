@@ -8,15 +8,24 @@
 //! one outside the policy as a compromised time client: the machine then
 //! records it and reboots, under the launcher-loss limit (I23).
 //!
-//! The clock's place is `CLOCK_REALTIME` minus `CLOCK_BOOTTIME`, which only
-//! a step or a slew moves. The policy:
+//! Two measures, since the kernel moves the clocks two ways. A step (by
+//! `clock_settime`, `settimeofday` or `ADJ_SETOFFSET`) moves only
+//! `CLOCK_REALTIME`, so the clock's place is `CLOCK_REALTIME` minus
+//! `CLOCK_BOOTTIME`. A slew (frequency, tick or `adjtime` offset) changes
+//! the rate of `CLOCK_REALTIME` and `CLOCK_MONOTONIC` alike and leaves that
+//! place where it was, so the rate is `CLOCK_MONOTONIC` against
+//! `CLOCK_MONOTONIC_RAW`, which no adjustment touches. Neither counts time
+//! suspended. The policy:
 //!
 //! - Before the kernel first reports the clock synchronized, a step is the
 //!   first sync. While no service holding a certificate has started, any
 //!   step passes. Once one has, one step of at most [`BEFORE_SYNC`] passes,
 //!   and any other is a breach.
-//! - After it, a step of more than [`AFTER_SYNC`] is a breach, and so is a
-//!   slew of more than [`MAX_PPM`] between two hourly readings.
+//! - After it, steps adding up to more than [`AFTER_SYNC`] between two
+//!   hourly readings are a breach: one leap second passes.
+//! - A rate more than [`MAX_PPM`] off the raw clock between two hourly
+//!   readings is a breach, measured from the first sync, or from the first
+//!   reading after a certificate holder started if that comes sooner.
 //!
 //! A step is judged by the sync state PID 1 had seen before it: the client
 //! steps, then reports the sync, and both can land between two readings.
@@ -37,41 +46,55 @@ pub(crate) const STEP: &str = "clock";
 /// correct an RTC read at boot.
 pub(crate) const BEFORE_SYNC: Duration = Duration::from_secs(60);
 
-/// The largest step after the first sync: a leap second passes.
+/// The most the steps after the first sync may add up to between two
+/// hourly readings: a leap second passes.
 pub(crate) const AFTER_SYNC: Duration = Duration::from_secs(1);
 
-/// The largest slew between two hourly readings, in parts per million of
-/// the time between them (3.6 s an hour).
+/// The most the clock's rate may differ from the raw clock's between two
+/// hourly readings, in parts per million (3.6 s an hour). The kernel holds
+/// a frequency correction to 500 ppm and the image's chrony slews at most
+/// 500 ppm, so an honest client stays inside it.
 pub(crate) const MAX_PPM: u64 = 1000;
 
-/// One reading of the clocks.
+/// One reading of the clocks, in nanoseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sample {
-    /// `CLOCK_BOOTTIME`, in nanoseconds.
+    /// `CLOCK_BOOTTIME`.
     pub(crate) boot_ns: i128,
-    /// `CLOCK_REALTIME`, in nanoseconds; before 1970 is negative.
+    /// `CLOCK_REALTIME`; before 1970 is negative.
     pub(crate) real_ns: i128,
+    /// `CLOCK_MONOTONIC`, which a slew moves with `CLOCK_REALTIME`.
+    pub(crate) mono_ns: i128,
+    /// `CLOCK_MONOTONIC_RAW`, which nothing adjusts.
+    pub(crate) raw_ns: i128,
     /// The kernel reports the clock synchronized: `adjtimex` without modes
     /// shows `STA_UNSYNC` clear.
     pub(crate) synced: bool,
 }
 
 impl Sample {
+    /// The clock's place, which only a step moves.
     fn offset(self) -> i128 {
         self.real_ns.saturating_sub(self.boot_ns)
+    }
+
+    /// The adjusted clock's lead on the raw one, which only a slew moves.
+    fn lead(self) -> i128 {
+        self.mono_ns.saturating_sub(self.raw_ns)
     }
 }
 
 /// A change outside the policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Breach {
-    /// A step after the first sync, of this many milliseconds.
+    /// A step after the first sync, of this many milliseconds, that took
+    /// the hour's steps past [`AFTER_SYNC`].
     Step(i64),
     /// A second step before it, or one past [`BEFORE_SYNC`], with a
     /// certificate holder started.
     StepBeforeSync(i64),
-    /// This many milliseconds of slew between two hourly readings, past
-    /// [`MAX_PPM`].
+    /// This many milliseconds gained on the raw clock between two hourly
+    /// readings, past [`MAX_PPM`].
     Slew(i64),
 }
 
@@ -103,11 +126,13 @@ pub(crate) struct Watch {
     /// The one step allowed before the sync, with a holder started, is
     /// used.
     early_step: bool,
-    /// Where the slew is measured from: the boot time and place of the
-    /// reading at the first sync or the last hourly one.
+    /// Where the rate is measured from: the raw clock and the lead at the
+    /// first sync, the first reading with a holder started, or the last
+    /// hourly reading.
     mark: Option<(i128, i128)>,
-    /// The steps since the mark, which the slew leaves out.
-    stepped: i128,
+    /// The size of the steps since the sync or the last hourly reading,
+    /// added up whichever way each went.
+    stepped: u128,
 }
 
 impl Watch {
@@ -116,13 +141,14 @@ impl Watch {
     pub(crate) fn stepped(&mut self, now: Sample, holder: bool) -> Option<Breach> {
         let offset = now.offset();
         let Some(before) = self.offset.replace(offset) else {
-            self.saw_sync(now, offset);
+            self.saw(now, holder);
             return None;
         };
         let step = offset.saturating_sub(before);
         let size = step.unsigned_abs();
         let breach = if self.synced {
-            (size > AFTER_SYNC.as_nanos()).then_some(Breach::Step(ms(step)))
+            self.stepped = self.stepped.saturating_add(size);
+            (self.stepped > AFTER_SYNC.as_nanos()).then_some(Breach::Step(ms(step)))
         } else if !holder {
             None
         } else if !self.early_step && size <= BEFORE_SYNC.as_nanos() {
@@ -131,31 +157,29 @@ impl Watch {
         } else {
             Some(Breach::StepBeforeSync(ms(step)))
         };
-        self.stepped = self.stepped.saturating_add(step);
-        self.saw_sync(now, offset);
+        self.saw(now, holder);
         breach
     }
 
     /// A reading with no step: on a wakeup until the first sync, and at
-    /// each hourly uptime record, where the slew since the last is checked.
-    pub(crate) fn read(&mut self, now: Sample, hourly: bool) -> Option<Breach> {
-        let offset = now.offset();
-        self.offset = Some(offset);
+    /// each hourly uptime record, where the rate since the mark is checked.
+    pub(crate) fn read(&mut self, now: Sample, hourly: bool, holder: bool) -> Option<Breach> {
+        self.offset = Some(now.offset());
         let mut breach = None;
-        if hourly && let Some((boot, place)) = self.mark {
-            let elapsed = now.boot_ns.saturating_sub(boot);
-            let slew = offset.saturating_sub(place).saturating_sub(self.stepped);
-            // ppm > MAX_PPM, without dividing: slew * 1e6 > MAX_PPM * elapsed.
+        if hourly && let Some((raw, lead)) = self.mark {
+            let elapsed = now.raw_ns.saturating_sub(raw);
+            let gained = now.lead().saturating_sub(lead);
+            // ppm > MAX_PPM, without dividing: gained * 1e6 > MAX_PPM * elapsed.
             if elapsed > 0
-                && slew.unsigned_abs().saturating_mul(1_000_000)
+                && gained.unsigned_abs().saturating_mul(1_000_000)
                     > u128::from(MAX_PPM).saturating_mul(elapsed.unsigned_abs())
             {
-                breach = Some(Breach::Slew(ms(slew)));
+                breach = Some(Breach::Slew(ms(gained)));
             }
-            self.mark = Some((now.boot_ns, offset));
+            self.mark = Some((now.raw_ns, now.lead()));
             self.stepped = 0;
         }
-        self.saw_sync(now, offset);
+        self.saw(now, holder);
         breach
     }
 
@@ -165,11 +189,16 @@ impl Watch {
         self.synced
     }
 
-    fn saw_sync(&mut self, now: Sample, offset: i128) {
+    /// The first sync starts the count of steps, and the rate's mark if a
+    /// holder has not started it already.
+    fn saw(&mut self, now: Sample, holder: bool) {
         if now.synced && !self.synced {
             self.synced = true;
-            self.mark = Some((now.boot_ns, offset));
             self.stepped = 0;
+            self.mark.get_or_insert((now.raw_ns, now.lead()));
+        }
+        if holder {
+            self.mark.get_or_insert((now.raw_ns, now.lead()));
         }
     }
 }

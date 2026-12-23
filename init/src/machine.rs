@@ -433,7 +433,7 @@ impl Machine {
                 self.on_clock(breach, now, &mut actions);
             }
             Event::ClockRead { sample, hourly } => {
-                let breach = self.clock.read(sample, hourly);
+                let breach = self.clock.read(sample, hourly, self.holder_started);
                 self.on_clock(breach, now, &mut actions);
             }
             Event::RecordsSynced(synced) => self.on_records_synced(synced, now, &mut actions),

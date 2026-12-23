@@ -78,10 +78,14 @@ pub(crate) fn sample() -> Option<crate::clock_watch::Sample> {
     };
     let boot = ns(clock_gettime(ClockId::Boottime));
     let real = ns(clock_gettime(ClockId::Realtime));
+    let mono = ns(clock_gettime(ClockId::Monotonic));
+    let raw = ns(clock_gettime(ClockId::MonotonicRaw));
     let synced = crate::sys::clock_synced().ok()?;
     Some(crate::clock_watch::Sample {
         boot_ns: boot,
         real_ns: real,
+        mono_ns: mono,
+        raw_ns: raw,
         synced,
     })
 }

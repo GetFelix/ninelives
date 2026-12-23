@@ -5,12 +5,16 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-use crate::id::Key;
+use crate::id::{Key, VolumeId};
 
 /// How many step keys a record keeps. A step whose key has dropped out is
 /// checked against the record's state instead, and every action is
 /// idempotent against that state, so the window only saves work.
 pub const MAX_KEYS: usize = 64;
+
+/// How many snapshots one volume may keep. Each is a whole copy (0021), so
+/// the capacity bounds them long before this does.
+pub const MAX_SNAPSHOTS: usize = 16;
 
 /// One volume's record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +25,9 @@ pub struct Record {
     pub length: u64,
     /// Deleted volumes keep their record, so a late step on the id is refused.
     pub deleted: bool,
+    /// The volume's snapshots, oldest first: each name and the length the
+    /// volume had when it was taken. None once deleted.
+    pub snapshots: Vec<(VolumeId, u64)>,
     /// Recent step keys, oldest first.
     pub keys: VecDeque<Key>,
 }
@@ -57,6 +64,9 @@ impl Record {
             self.length,
             if self.deleted { "yes" } else { "no" }
         );
+        for (name, length) in &self.snapshots {
+            s.push_str(&format!("snapshot {name} {length}\n"));
+        }
         for k in &self.keys {
             s.push_str("key ");
             s.push_str(&k.hex());
@@ -88,8 +98,26 @@ impl Record {
             "no" => false,
             _ => return Err(bad("deleted is not yes or no")),
         };
+        let mut snapshots: Vec<(VolumeId, u64)> = Vec::new();
         let mut keys = VecDeque::new();
         for line in lines {
+            if let Some(rest) = line.strip_prefix("snapshot ") {
+                if !keys.is_empty() {
+                    return Err(bad("a snapshot after the keys"));
+                }
+                let (name, length) = rest
+                    .split_once(' ')
+                    .ok_or_else(|| bad("expected snapshot name and length"))?;
+                let name = VolumeId::new(name).map_err(|e| bad(&format!("snapshot: {e}")))?;
+                let length = length
+                    .parse()
+                    .map_err(|_| bad("snapshot length is not a number"))?;
+                if snapshots.iter().any(|(n, _)| *n == name) {
+                    return Err(bad("a snapshot listed twice"));
+                }
+                snapshots.push((name, length));
+                continue;
+            }
             let hex = line
                 .strip_prefix("key ")
                 .ok_or_else(|| bad("expected key"))?;
@@ -101,6 +129,12 @@ impl Record {
         if deleted && length != 0 {
             return Err(bad("a deleted volume with a length"));
         }
+        if snapshots.len() > MAX_SNAPSHOTS {
+            return Err(bad("too many snapshots"));
+        }
+        if deleted && !snapshots.is_empty() {
+            return Err(bad("a deleted volume with snapshots"));
+        }
         if !text.is_empty() && !text.ends_with('\n') {
             return Err(bad("no final newline"));
         }
@@ -108,6 +142,7 @@ impl Record {
             epoch,
             length,
             deleted,
+            snapshots,
             keys,
         };
         // One text for one record: no `+5`, `05` or carriage returns.

@@ -134,7 +134,7 @@ fn a_new_holder_fences_even_when_its_step_is_replayed_or_refused() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 16 * MIB).unwrap();
     let create = Action::Create { length: 4 * MIB };
-    store.step(&step("d0", 3, 1, create)).unwrap();
+    store.step(&step("d0", 3, 1, create.clone())).unwrap();
     // The new holder repeats the last step, not knowing how it ended.
     assert_eq!(
         store.step(&step("d0", 4, 1, create)).unwrap(),
@@ -161,7 +161,7 @@ fn a_file_that_is_not_its_records_length() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
     let create = Action::Create { length: 4 * MIB };
-    store.step(&step("d0", 1, 1, create)).unwrap();
+    store.step(&step("d0", 1, 1, create.clone())).unwrap();
     let set_len = |n: u64| {
         fs::OpenOptions::new()
             .write(true)
@@ -386,4 +386,171 @@ fn opened_for_a_guest() {
         Err(StepError::Io(e)) => assert_eq!(e.raw_os_error(), Some(22)),
         Err(e) => panic!("{e}"),
     }
+}
+
+fn snap(dir: &TempDir, volume: &str, name: &str) -> PathBuf {
+    dir.0.join("snapshots").join(format!("{volume}@{name}.raw"))
+}
+
+fn write_at(path: &PathBuf, at: u64, bytes: &[u8]) {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    let mut f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.write_all(bytes).unwrap();
+    f.sync_all().unwrap();
+}
+
+fn read_at(path: &PathBuf, at: u64, len: usize) -> Vec<u8> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut f = fs::File::open(path).unwrap();
+    f.seek(SeekFrom::Start(at)).unwrap();
+    let mut buf = vec![0; len];
+    f.read_exact(&mut buf).unwrap();
+    buf
+}
+
+fn name(s: &str) -> VolumeId {
+    id(s)
+}
+
+#[test]
+fn snapshot_and_roll_back() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    store
+        .step(&step("d0", 1, 1, Action::Create { length: 16 * MIB }))
+        .unwrap();
+    write_at(&file(&dir, "d0"), MIB, b"before");
+    write_at(&file(&dir, "d0"), 15 * MIB, b"end");
+    store
+        .step(&step("d0", 1, 2, Action::Snapshot { name: name("s1") }))
+        .unwrap();
+    // The copy keeps the holes: two written blocks, not 16 MiB.
+    let blocks =
+        std::os::unix::fs::MetadataExt::blocks(&fs::metadata(snap(&dir, "d0", "s1")).unwrap());
+    assert!(blocks * 512 < MIB, "{blocks} blocks");
+    assert_eq!(read_at(&snap(&dir, "d0", "s1"), MIB, 6), b"before");
+    assert_eq!(read_at(&snap(&dir, "d0", "s1"), 15 * MIB, 3), b"end");
+    let facts = store.facts().unwrap();
+    assert_eq!(
+        (facts.allocated, facts.volumes, facts.snapshots),
+        (32 * MIB, 1, 1)
+    );
+
+    // Taken again under its name: nothing new.
+    store
+        .step(&step("d0", 1, 3, Action::Snapshot { name: name("s1") }))
+        .unwrap();
+    assert_eq!(record(&dir, "d0").snapshots.len(), 1);
+
+    write_at(&file(&dir, "d0"), MIB, b"after!");
+    store
+        .step(&step("d0", 1, 4, Action::Grow { length: 24 * MIB }))
+        .unwrap();
+    store
+        .step(&step("d0", 1, 5, Action::RollBack { name: name("s1") }))
+        .unwrap();
+    assert_eq!(read_at(&file(&dir, "d0"), MIB, 6), b"before");
+    assert_eq!(fs::metadata(file(&dir, "d0")).unwrap().len(), 16 * MIB);
+    assert_eq!(record(&dir, "d0").length, 16 * MIB);
+    assert!(store.open_volume(&id("d0"), false).is_ok());
+    assert!(matches!(
+        store.step(&step("d0", 1, 6, Action::RollBack { name: name("s9") })),
+        Err(StepError::NoSnapshot)
+    ));
+
+    store
+        .step(&step(
+            "d0",
+            1,
+            7,
+            Action::DeleteSnapshot { name: name("s1") },
+        ))
+        .unwrap();
+    assert!(!snap(&dir, "d0", "s1").exists());
+    assert!(record(&dir, "d0").snapshots.is_empty());
+    // Deleting it again is not an error.
+    store
+        .step(&step(
+            "d0",
+            1,
+            8,
+            Action::DeleteSnapshot { name: name("s1") },
+        ))
+        .unwrap();
+}
+
+#[test]
+fn snapshots_take_room_and_go_with_their_volume() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 40 * MIB).unwrap();
+    store
+        .step(&step("d0", 1, 1, Action::Create { length: 16 * MIB }))
+        .unwrap();
+    store
+        .step(&step("d0", 1, 2, Action::Snapshot { name: name("a") }))
+        .unwrap();
+    match store.step(&step("d0", 1, 3, Action::Snapshot { name: name("b") })) {
+        Err(StepError::NoRoom { need, free }) => assert_eq!((need, free), (16 * MIB, 8 * MIB)),
+        other => panic!("{other:?}"),
+    }
+    assert!(!snap(&dir, "d0", "b").exists());
+    assert_eq!(fs::read_dir(dir.0.join("snapshots")).unwrap().count(), 1);
+    store.step(&step("d0", 1, 4, Action::Delete)).unwrap();
+    assert!(!snap(&dir, "d0", "a").exists());
+    assert!(record(&dir, "d0").snapshots.is_empty());
+    assert_eq!(store.facts().unwrap().allocated, 0);
+}
+
+#[test]
+fn at_most_so_many_snapshots() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 1 << 30).unwrap();
+    store
+        .step(&step("d0", 1, 0, Action::Create { length: MIB }))
+        .unwrap();
+    for i in 0..nl_storage_local::MAX_SNAPSHOTS {
+        let s = Step {
+            volume: id("d0"),
+            epoch: 1,
+            key: Key::new(&[1, i as u8]).unwrap(),
+            action: Action::Snapshot {
+                name: name(&format!("s{i}")),
+            },
+        };
+        store.step(&s).unwrap();
+    }
+    assert!(matches!(
+        store.step(&step(
+            "d0",
+            1,
+            9,
+            Action::Snapshot {
+                name: name("one-more")
+            }
+        )),
+        Err(StepError::TooManySnapshots)
+    ));
+}
+
+#[test]
+fn a_sweep_removes_snapshots_no_record_keeps() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    store
+        .step(&step("d0", 1, 1, Action::Create { length: MIB }))
+        .unwrap();
+    store
+        .step(&step("d0", 1, 2, Action::Snapshot { name: name("kept") }))
+        .unwrap();
+    // A copy that died before its rename, one that died before its record,
+    // and a roll back's copy that died before its rename.
+    fs::write(dir.0.join("snapshots").join(".d0@half.tmp"), b"x").unwrap();
+    fs::write(snap(&dir, "d0", "unrecorded"), b"x").unwrap();
+    fs::write(dir.0.join("volumes").join(".d0.tmp"), b"x").unwrap();
+    assert_eq!(store.sweep().unwrap(), 3);
+    assert!(snap(&dir, "d0", "kept").exists());
+    assert!(!snap(&dir, "d0", "unrecorded").exists());
+    assert_eq!(fs::read_dir(dir.0.join("snapshots")).unwrap().count(), 1);
+    assert!(file(&dir, "d0").exists());
 }

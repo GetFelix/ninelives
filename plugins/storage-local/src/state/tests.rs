@@ -10,6 +10,7 @@ fn round_trip() {
         epoch: 7,
         length: 1 << 30,
         deleted: false,
+        snapshots: Vec::new(),
         keys: VecDeque::new(),
     };
     r.remember(key(1));
@@ -28,6 +29,7 @@ fn keeps_the_newest_keys() {
         epoch: 1,
         length: 4096,
         deleted: false,
+        snapshots: Vec::new(),
         keys: VecDeque::new(),
     };
     for i in 0..=MAX_KEYS {
@@ -75,4 +77,39 @@ fn ids_and_keys() {
     for bad in ["", "0", "0g", "FF"] {
         assert!(Key::from_hex(bad).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn snapshots_round_trip_and_are_checked() {
+    let mut r = Record {
+        epoch: 2,
+        length: 8192,
+        deleted: false,
+        snapshots: vec![
+            (crate::VolumeId::new("s1").unwrap(), 4096),
+            (crate::VolumeId::new("s2").unwrap(), 8192),
+        ],
+        keys: VecDeque::new(),
+    };
+    r.remember(key(3));
+    let text = r.encode();
+    assert_eq!(
+        text,
+        "epoch 2\nlength 8192\ndeleted no\nsnapshot s1 4096\nsnapshot s2 8192\nkey 03a5\n"
+    );
+    assert_eq!(Record::decode(&text).unwrap(), r);
+    for bad in [
+        "epoch 1\nlength 4096\ndeleted no\nsnapshot s1\n",
+        "epoch 1\nlength 4096\ndeleted no\nsnapshot S1 4096\n",
+        "epoch 1\nlength 4096\ndeleted no\nsnapshot s1 x\n",
+        "epoch 1\nlength 4096\ndeleted no\nsnapshot s1 1\nsnapshot s1 1\n",
+        "epoch 1\nlength 4096\ndeleted no\nkey 01\nsnapshot s1 1\n",
+        "epoch 1\nlength 0\ndeleted yes\nsnapshot s1 1\n",
+    ] {
+        assert!(Record::decode(bad).is_err(), "{bad:?}");
+    }
+    let many: String = (0..=MAX_SNAPSHOTS)
+        .map(|i| format!("snapshot s{i} 1\n"))
+        .collect();
+    assert!(Record::decode(&format!("epoch 1\nlength 4096\ndeleted no\n{many}")).is_err());
 }

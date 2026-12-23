@@ -8,13 +8,13 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
 use rustix::fs::{
-    AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, flock, fstat, fsync, ftruncate, mkdirat,
-    openat, renameat, unlinkat,
+    AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, SeekFrom, copy_file_range, flock, fstat,
+    fsync, ftruncate, mkdirat, openat, renameat, seek, unlinkat,
 };
 use rustix::io::Errno;
 
 use crate::id::{Key, VolumeId};
-use crate::state::{Record, RecordError};
+use crate::state::{MAX_SNAPSHOTS, Record, RecordError};
 
 /// A volume's length must be a whole number of these, so QEMU can read and
 /// write it with `O_DIRECT` on any disk the data partition sits on.
@@ -25,7 +25,7 @@ pub const ALIGN: u64 = 4096;
 const MAX_RECORD: u64 = 16 * 1024;
 
 /// What a step does to its volume.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Make the volume with this length. Repeating it with the same length
     /// is not an error; another length is.
@@ -36,8 +36,21 @@ pub enum Action {
     /// Delete the volume. Its record stays, so a late create on the id is
     /// refused rather than bringing it back. The driver stops the VM first:
     /// a file that is still open keeps its blocks until it is closed, while
-    /// its room is promised again at once.
+    /// its room is promised again at once. Its snapshots go with it.
     Delete,
+    /// Copy the volume, as it is now, to a snapshot with this name (#336).
+    /// A whole copy, holes kept as holes, so it costs the volume's length in
+    /// room and its written bytes on disk (0021). The driver takes it with
+    /// the VM stopped or its writes flushed and paused, so the copy is of
+    /// one moment. Repeating it for a name already taken is not an error.
+    Snapshot { name: VolumeId },
+    /// Make the volume what the snapshot holds, and its length the length
+    /// it had then. The driver stops the VM first: QEMU keeps writing the
+    /// old file through its fd, which the roll back replaces. It needs room
+    /// for one more copy while it runs, and fails cleanly without it.
+    RollBack { name: VolumeId },
+    /// Remove a snapshot. Removing one that is not there is not an error.
+    DeleteSnapshot { name: VolumeId },
 }
 
 /// One driver step (0013): the volume, the fence epoch the driver's lease
@@ -78,6 +91,10 @@ pub enum StepError {
     Missing,
     /// A create or grow on a volume that was deleted.
     Deleted,
+    /// A roll back to a snapshot the volume does not have.
+    NoSnapshot,
+    /// A snapshot past [`MAX_SNAPSHOTS`].
+    TooManySnapshots,
     /// The volume's file is not what its record says: a pending grow, a
     /// missing file, or something other than a regular file.
     Mismatch(String),
@@ -100,6 +117,8 @@ impl fmt::Display for StepError {
             Self::Shrink { length } => write!(f, "would shrink the volume from {length}"),
             Self::Missing => f.write_str("no such volume"),
             Self::Deleted => f.write_str("the volume was deleted"),
+            Self::NoSnapshot => f.write_str("no such snapshot"),
+            Self::TooManySnapshots => write!(f, "the volume has {MAX_SNAPSHOTS} snapshots"),
             Self::Mismatch(what) => write!(f, "volume file: {what}"),
             Self::Record(e) => e.fmt(f),
             Self::Io(e) => e.fmt(f),
@@ -132,13 +151,16 @@ impl From<RecordError> for StepError {
 pub struct Facts {
     /// Bytes the store may promise to volumes.
     pub capacity: u64,
-    /// Bytes promised: the sum of live volumes' lengths.
+    /// Bytes promised: the sum of live volumes' and their snapshots'
+    /// lengths.
     pub allocated: u64,
     /// Bytes the volumes' files take on disk, which thin volumes keep below
     /// `allocated`.
     pub written: u64,
     /// Live volumes.
     pub volumes: u64,
+    /// Their snapshots.
+    pub snapshots: u64,
 }
 
 /// One volume as the probe finds it, for the driver to compare with
@@ -159,6 +181,7 @@ pub struct Store {
     /// life, so a second process cannot run steps beside this one.
     _lock: OwnedFd,
     volumes: OwnedFd,
+    snapshots: OwnedFd,
     state: OwnedFd,
     capacity: u64,
 }
@@ -176,6 +199,46 @@ fn file_name(id: &VolumeId) -> String {
 
 fn temp_name(id: &VolumeId) -> String {
     format!(".{id}.tmp")
+}
+
+/// `<volume>@<snapshot>.raw`: `@` is in no id, so the name splits one way.
+fn snapshot_file(id: &VolumeId, name: &VolumeId) -> String {
+    format!("{id}@{name}.raw")
+}
+
+fn snapshot_temp(id: &VolumeId, name: &VolumeId) -> String {
+    format!(".{id}@{name}.tmp")
+}
+
+/// Copies `length` bytes from `src` to `dst`, which it truncates first, and
+/// leaves every hole in `src` a hole in `dst`: only the extents
+/// `SEEK_DATA` finds are copied, in the kernel.
+fn copy_sparse(src: impl AsFd, dst: impl AsFd, length: u64) -> Result<(), StepError> {
+    ftruncate(&dst, 0)?;
+    ftruncate(&dst, length)?;
+    let mut at = 0u64;
+    while at < length {
+        let data = match seek(&src, SeekFrom::Data(at)) {
+            Ok(data) => data,
+            Err(Errno::NXIO) => break,
+            Err(e) => return Err(e.into()),
+        };
+        if data >= length {
+            break;
+        }
+        let hole = seek(&src, SeekFrom::Hole(data))?.min(length);
+        let (mut from, mut to) = (data, data);
+        while from < hole {
+            let chunk = usize::try_from(hole.saturating_sub(from))
+                .unwrap_or(usize::MAX)
+                .min(1 << 30);
+            if copy_file_range(&src, Some(&mut from), &dst, Some(&mut to), chunk)? == 0 {
+                return Err(StepError::Mismatch("source shorter than its length".into()));
+            }
+        }
+        at = hole;
+    }
+    Ok(())
 }
 
 fn open_dir(parent: impl AsFd, name: &str) -> io::Result<OwnedFd> {
@@ -211,11 +274,13 @@ impl Store {
             Err(e) => return Err(e.into()),
         }
         let volumes = open_dir(&root, "volumes")?;
+        let snapshots = open_dir(&root, "snapshots")?;
         let state = open_dir(&root, "state")?;
         fsync(&root)?;
         Ok(Self {
             _lock: root,
             volumes,
+            snapshots,
             state,
             capacity,
         })
@@ -237,18 +302,22 @@ impl Store {
                 self.write_record(id, r)?;
             }
             if r.keys.contains(&step.key) {
-                // A delete that was recorded and then interrupted before the
-                // file went: finish it.
+                // A delete that was recorded and then interrupted before its
+                // files went: finish it.
                 if r.deleted {
                     self.remove_file(id)?;
                 }
+                self.remove_unlisted_snapshots(id, r)?;
                 return Ok(Outcome::Replayed);
             }
         }
-        match step.action {
-            Action::Create { length } => self.create(step, record, length),
-            Action::Grow { length } => self.grow(step, record, length),
+        match &step.action {
+            Action::Create { length } => self.create(step, record, *length),
+            Action::Grow { length } => self.grow(step, record, *length),
             Action::Delete => self.delete(step, record),
+            Action::Snapshot { name } => self.snapshot(step, record, name),
+            Action::RollBack { name } => self.roll_back(step, record, name),
+            Action::DeleteSnapshot { name } => self.delete_snapshot(step, record, name),
         }
     }
 
@@ -352,10 +421,185 @@ impl Store {
 
     fn delete(&mut self, step: &Step, record: Option<Record>) -> Result<Outcome, StepError> {
         // Record first, then remove: a crash in between leaves a deleted
-        // record and a file, which a replay of the step or a sweep removes.
+        // record and files, which a replay of the step or a sweep removes.
+        let snapshots: Vec<VolumeId> = record
+            .as_ref()
+            .map(|r| r.snapshots.iter().map(|(n, _)| n.clone()).collect())
+            .unwrap_or_default();
         let outcome = self.commit(step, record, 0, true)?;
         self.remove_file(&step.volume)?;
+        for name in &snapshots {
+            self.remove_snapshot_file(&step.volume, name)?;
+        }
         Ok(outcome)
+    }
+
+    fn live(record: Option<Record>) -> Result<Record, StepError> {
+        let r = record.ok_or(StepError::Missing)?;
+        if r.deleted {
+            return Err(StepError::Deleted);
+        }
+        Ok(r)
+    }
+
+    fn open_volume_file(&self, id: &VolumeId, length: u64) -> Result<OwnedFd, StepError> {
+        let fd = match openat(
+            &self.volumes,
+            file_name(id),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Err(StepError::Mismatch(format!("{id}: no file"))),
+            Err(e) => return Err(e.into()),
+        };
+        let have = regular_length(&fd).map_err(|e| StepError::Mismatch(format!("{id}: {e}")))?;
+        if have != length {
+            return Err(StepError::Mismatch(format!(
+                "{id}: file is {have} bytes, record {length}"
+            )));
+        }
+        Ok(fd)
+    }
+
+    /// Copies `src` into a new file `temp` in `dir` and renames it to
+    /// `name`, removing the temporary file if anything fails, so a failed
+    /// copy leaves nothing behind and a finished one appears whole.
+    fn copy_into(
+        dir: &OwnedFd,
+        src: &OwnedFd,
+        length: u64,
+        temp: &str,
+        name: &str,
+    ) -> Result<(), StepError> {
+        let copied = (|| -> Result<(), StepError> {
+            let fd = openat(
+                dir,
+                temp,
+                OFlags::RDWR | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                PRIVATE,
+            )?;
+            regular_length(&fd).map_err(|e| StepError::Mismatch(e.to_string()))?;
+            copy_sparse(src, &fd, length)?;
+            fsync(&fd)?;
+            renameat(dir, temp, dir, name)?;
+            fsync(dir)?;
+            Ok(())
+        })();
+        if copied.is_err() {
+            let _ = unlinkat(dir, temp, AtFlags::empty());
+        }
+        copied
+    }
+
+    fn snapshot(
+        &mut self,
+        step: &Step,
+        record: Option<Record>,
+        name: &VolumeId,
+    ) -> Result<Outcome, StepError> {
+        let mut r = Self::live(record)?;
+        if r.snapshots.iter().any(|(n, _)| n == name) {
+            let length = r.length;
+            return self.commit(step, Some(r), length, false);
+        }
+        if r.snapshots.len() >= MAX_SNAPSHOTS {
+            return Err(StepError::TooManySnapshots);
+        }
+        self.check_room(r.length)?;
+        let id = &step.volume;
+        let src = self.open_volume_file(id, r.length)?;
+        Self::copy_into(
+            &self.snapshots,
+            &src,
+            r.length,
+            &snapshot_temp(id, name),
+            &snapshot_file(id, name),
+        )?;
+        r.snapshots.push((name.clone(), r.length));
+        let length = r.length;
+        self.commit(step, Some(r), length, false)
+    }
+
+    fn roll_back(
+        &mut self,
+        step: &Step,
+        record: Option<Record>,
+        name: &VolumeId,
+    ) -> Result<Outcome, StepError> {
+        let r = Self::live(record)?;
+        let Some(&(_, length)) = r.snapshots.iter().find(|(n, _)| n == name) else {
+            return Err(StepError::NoSnapshot);
+        };
+        self.check_room(length.saturating_sub(r.length))?;
+        let id = &step.volume;
+        let src = match openat(
+            &self.snapshots,
+            snapshot_file(id, name),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => {
+                return Err(StepError::Mismatch(format!("{id}@{name}: no file")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let have =
+            regular_length(&src).map_err(|e| StepError::Mismatch(format!("{id}@{name}: {e}")))?;
+        if have != length {
+            return Err(StepError::Mismatch(format!(
+                "{id}@{name}: file is {have} bytes, record {length}"
+            )));
+        }
+        Self::copy_into(&self.volumes, &src, length, &temp_name(id), &file_name(id))?;
+        self.commit(step, Some(r), length, false)
+    }
+
+    fn delete_snapshot(
+        &mut self,
+        step: &Step,
+        record: Option<Record>,
+        name: &VolumeId,
+    ) -> Result<Outcome, StepError> {
+        let mut r = Self::live(record)?;
+        r.snapshots.retain(|(n, _)| n != name);
+        let length = r.length;
+        let outcome = self.commit(step, Some(r), length, false)?;
+        self.remove_snapshot_file(&step.volume, name)?;
+        Ok(outcome)
+    }
+
+    fn remove_snapshot_file(&self, id: &VolumeId, name: &VolumeId) -> Result<(), StepError> {
+        match unlinkat(&self.snapshots, snapshot_file(id, name), AtFlags::empty()) {
+            Ok(()) => fsync(&self.snapshots)?,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
+    /// The snapshot files on disk, as (volume, snapshot) pairs.
+    fn snapshot_files(&self) -> Result<Vec<(VolumeId, VolumeId)>, StepError> {
+        let mut out = Vec::new();
+        for file in Self::names(&self.snapshots)? {
+            let Some((id, name)) = file.strip_suffix(".raw").and_then(|s| s.split_once('@')) else {
+                continue;
+            };
+            if let (Ok(id), Ok(name)) = (VolumeId::new(id), VolumeId::new(name)) {
+                out.push((id, name));
+            }
+        }
+        Ok(out)
+    }
+
+    fn remove_unlisted_snapshots(&self, id: &VolumeId, r: &Record) -> Result<(), StepError> {
+        for (vol, name) in self.snapshot_files()? {
+            if vol == *id && !r.snapshots.iter().any(|(n, _)| *n == name) {
+                self.remove_snapshot_file(id, &name)?;
+            }
+        }
+        Ok(())
     }
 
     fn commit(
@@ -369,10 +613,14 @@ impl Store {
             epoch: step.epoch,
             length,
             deleted,
+            snapshots: Vec::new(),
             keys: Default::default(),
         });
         r.length = length;
         r.deleted = deleted;
+        if deleted {
+            r.snapshots.clear();
+        }
         r.remember(step.key.clone());
         self.write_record(&step.volume, &r)?;
         Ok(Outcome::Applied)
@@ -522,6 +770,7 @@ impl Store {
             allocated: 0,
             written: 0,
             volumes: 0,
+            snapshots: 0,
         };
         for name in Self::names(&self.state)? {
             let Ok(id) = VolumeId::new(&name) else {
@@ -537,6 +786,19 @@ impl Store {
             facts.volumes = facts.volumes.saturating_add(1);
             if let Some((_, blocks)) = self.file_length(&id)? {
                 facts.written = facts.written.saturating_add(blocks);
+            }
+            for (name, length) in &r.snapshots {
+                facts.allocated = facts.allocated.saturating_add(*length);
+                facts.snapshots = facts.snapshots.saturating_add(1);
+                if let Ok(fd) = openat(
+                    &self.snapshots,
+                    snapshot_file(&id, name),
+                    OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                ) {
+                    let blocks = u64::try_from(fstat(&fd)?.st_blocks).unwrap_or(0);
+                    facts.written = facts.written.saturating_add(blocks.saturating_mul(512));
+                }
             }
         }
         Ok(facts)
@@ -555,16 +817,27 @@ impl Store {
                 removed = removed.saturating_add(1);
             }
         }
-        for name in Self::names(&self.state)? {
-            if name.starts_with('.') && name.ends_with(".tmp") {
-                match unlinkat(&self.state, name.as_str(), AtFlags::empty()) {
-                    Ok(()) => removed = removed.saturating_add(1),
-                    Err(Errno::NOENT) => {}
-                    Err(e) => return Err(e.into()),
-                }
+        for (id, name) in self.snapshot_files()? {
+            let listed = self
+                .read_record(&id)?
+                .is_some_and(|r| !r.deleted && r.snapshots.iter().any(|(n, _)| *n == name));
+            if !listed {
+                self.remove_snapshot_file(&id, &name)?;
+                removed = removed.saturating_add(1);
             }
         }
-        fsync(&self.state)?;
+        for dir in [&self.state, &self.volumes, &self.snapshots] {
+            for name in Self::names(dir)? {
+                if name.starts_with('.') && name.ends_with(".tmp") {
+                    match unlinkat(dir, name.as_str(), AtFlags::empty()) {
+                        Ok(()) => removed = removed.saturating_add(1),
+                        Err(Errno::NOENT) => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
+            fsync(dir)?;
+        }
         Ok(removed)
     }
 }

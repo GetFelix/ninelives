@@ -65,7 +65,7 @@ class Tables(unittest.TestCase):
 class Profiles(unittest.TestCase):
     def test_every_profile_compiles_for_both_architectures_and_checks(self):
         names = sp.profile_names()
-        self.assertEqual(names, ["felix-broker", "felix-controlplane", "felixd", "join"])
+        self.assertEqual(names, ["felix-broker", "felix-controlplane", "felixd", "join", "vm-escape"])
         for name in names:
             for arch in sp.ARCHES:
                 data = sp.compile_profile(name, arch)
@@ -212,6 +212,47 @@ class Pools(unittest.TestCase):
         (self.profiles / "svc.toml").write_text('program = "s"\n[[allow]]\nwhy = "w"\ncalls = ["unshare"]\n')
         (self.profiles / "worker.toml").write_text('program = "w"\n[[allow]]\nwhy = "w"\ncalls = ["read"]\n')
         self.assertIn(f"{sp.INSTALL_DIR}/svc.bpf", sp.programs_for(self.config("svc"), "x86_64", self.profiles))
+
+
+class Listeners(unittest.TestCase):
+    """A profile that allows `listen` is only for a service with a TCP port
+    to listen on (#272): an unbound `listen` takes a port Landlock's bind
+    right does not cover."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.profiles = pathlib.Path(self.dir.name)
+        (self.profiles / "syscalls.toml").write_bytes(sp.TABLES.read_bytes())
+        (self.profiles / "server.toml").write_text(
+            'program = "s"\n[[allow]]\nwhy = "s"\ncalls = ["socket", "bind", "listen", "accept4"]\n')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def config(self, **ports) -> dict:
+        return {"service": [{"name": "svc", "seccomp": f"{sp.INSTALL_DIR}/server.bpf", **ports}]}
+
+    def test_listen_needs_a_tcp_port(self):
+        for ports in ({}, {"listen": ["udp/53"]}, {"listen_local": ["udp/9000"]}):
+            with self.assertRaisesRegex(ValueError, "allows listen, but the service lists no TCP port"):
+                sp.programs_for(self.config(**ports), "x86_64", self.profiles)
+        for ports in ({"listen": ["tcp/7000"]}, {"listen_local": ["tcp/9100"]}):
+            self.assertIn(f"{sp.INSTALL_DIR}/server.bpf", sp.programs_for(self.config(**ports), "x86_64", self.profiles))
+
+    def test_a_child_pool_never_listens(self):
+        # Whatever its service lists: a pool's children have no port.
+        config = {"service": [{"name": "svc", "seccomp": "/usr/lib/other.bpf", "listen": ["tcp/7000"],
+                               "children": {"seccomp": f"{sp.INSTALL_DIR}/server.bpf"}}]}
+        with self.assertRaisesRegex(ValueError, "svc's child pool.*allows listen"):
+            sp.programs_for(config, "x86_64", self.profiles)
+
+    def test_the_images_services_pass(self):
+        for variant in ic.VARIANTS:
+            config = ic.tomllib.loads(ic.variant_init_config(variant).decode())
+            for service in config.get("service", []):
+                stem = service.get("seccomp", "").removeprefix(sp.INSTALL_DIR + "/").removesuffix(".bpf")
+                if stem in sp.profile_names():
+                    self.assertEqual(sp.listen_problems(service, sp.load_profile(stem), stem), [], service["name"])
 
 
 class Image(unittest.TestCase):

@@ -38,8 +38,9 @@ the next renewal.
   quotes PCR 4, 11, 12 and 13 under a fresh nonce and sends the firmware's
   event log. PCR 4 is extended by the firmware, before the UKI runs, with
   the Authenticode hash of every EFI application it starts. The issuer
-  replays the log to the quoted PCR 4 and requires the one application to
-  be an allowed UKI. PCR 11 is what the systemd stub measures inside that
+  replays the log to the quoted PCR 4 and requires the applications to be
+  exactly an allowed image's: its UKI, then the kernel inside it, which the
+  stub loads through the firmware. PCR 11 is what the systemd stub measures inside that
   UKI: the kernel and its command line with the root hash. PCR 12 and 13
   must be at their initial value: no override or extension was loaded
   ([image.md, The ESP](image.md#the-esp-is-input-to-the-stub)). PCR 11
@@ -110,8 +111,11 @@ exchange as it is.
       signature by the AK, and the qualifying data;
    3. the quote's selection: exactly PCRs 4, 11, 12 and 13, SHA-256 bank,
       and its digest against the PCR values sent;
-   4. the event log replays to PCR 4, and its one EFI application is an
-      allowed UKI;
+   4. the event log replays to PCR 4; every event for PCR 4 is an EFI
+      application or one of the fixed values firmware measures there (the
+      quote covers digests and not event types, so a loader could be called
+      something else); and the applications, in order, are exactly an
+      allowed image's;
    5. PCR 12 and 13 at their initial values, PCR 11 in the allowed set for
       that UKI;
    6. the cluster key's attributes in the certify (`fixedTPM`,
@@ -186,8 +190,12 @@ allowed image it matched.
 
 ## Allowed images
 
-The issuer keeps a list of allowed images, each the UKI's Authenticode hash
-and its expected PCR 11. Until images are signed (M4), the build computes
+The issuer keeps a list of allowed images, each the Authenticode hashes of the
+EFI applications its boot starts and its expected PCR 11. The applications are
+the UKI and, if the stub loads it with the firmware's `LoadImage`, the kernel
+in its `.linux` section, which the firmware then measures as well. systemd
+255's stub does (tried with OVMF and swtpm); the pinned one is checked in the
+qemu boot test of slice 3. Until images are signed (M4), the build computes
 both and publishes them beside the `.efi` output. PCR 11 is computed for
 the stub's own measurements only, with no boot phase strings, since our
 init never runs `systemd-pcrphase` and nothing extends PCR 11 after the
@@ -261,8 +269,9 @@ manager (`/dev/tpmrm0`) does what the join needs.
 - **A2.** The issuer signs a core certificate only after a quote by the
   activated AK, whose qualifying data names this TLS session, this nonce and
   this token.
-- **A3.** In that quote, PCR 4 replays from an event log whose one EFI
-  application is an allowed UKI, PCR 11 is that UKI's allowed value, and
+- **A3.** In that quote, PCR 4 replays from an event log whose EFI
+  applications are exactly an allowed image's and which holds no event it
+  cannot name, PCR 11 is that image's allowed value, and
   PCR 12 and 13 are at their initial values. Before Secure Boot this holds
   only as far as the firmware measures honestly.
 - **A6.** The AK is a restricted signing key made in the TPM, and every
@@ -295,7 +304,7 @@ manager (`/dev/tpmrm0`) does what the join needs.
 | An image built with one extra command-line word | A3 | qemu, negative |
 | A quote captured from one run, replayed in another | A2 | issuer unit test |
 | A cluster key created without `fixedTPM` | A4 | issuer unit test on Certify |
-| A loader that extends PCR 11 itself with an allowed image's values | A3 | qemu with swtpm, negative |
+| A loader that extends PCR 11 itself with an allowed image's values, with its event in the log as it is and with another type | A3 | qemu with swtpm, negative |
 | An AK without `restricted`, without `fixedTPM`, or with `decrypt`; a quote that is not `TPM_GENERATED`, of the wrong type, the wrong bank or the wrong PCR selection | A6 | issuer unit tests |
 | A core join that waits for approval and retries three times | Same AK and cluster key each time; the token is not blocked | qemu with swtpm |
 | An EK that differs from the pin | The token is not spent | issuer unit test |

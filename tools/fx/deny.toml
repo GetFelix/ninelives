@@ -43,6 +43,16 @@ skip = [
     # wasmtime 50 reads components with 0.261; felixd-core reads custom
     # sections with 0.262.
     { crate = "wasmparser@0.261.0", reason = "wasmtime 50's own wasmparser" },
+    # RustCrypto's 0.10 generation under felixd-core, beside the 0.11
+    # generation the join's config digest uses, which fx issuer links.
+    { crate = "sha2@0.10.9", reason = "sha2 0.10 under felixd-core" },
+    { crate = "digest@0.10.7", reason = "sha2 0.10 under felixd-core" },
+    { crate = "block-buffer@0.10.4", reason = "sha2 0.10 under felixd-core" },
+    { crate = "crypto-common@0.1.7", reason = "sha2 0.10 under felixd-core" },
+    # The join takes getrandom 0.2 directly, the version ring 0.17 uses, so
+    # its keys come only from getrandom(2); felix-client's ahash and quinn's
+    # rand use 0.4.
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 and the join, beside ahash's and rand's 0.4" },
 ]
 
 [sources]

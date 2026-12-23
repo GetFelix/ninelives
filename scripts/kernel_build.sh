@@ -4,6 +4,10 @@
 #
 #   kernel_build.sh resolve <x86_64|aarch64> <workdir> [--source DIR] [--offline]
 #                                                        verify the tarball, unpack, resolve .config
+#   kernel_build.sh resolve <x86_64|aarch64> <workdir> --profile NAME
+#                                                        resolve a deployment profile's .config
+#                                                        (0015) into <workdir>/out-NAME, from
+#                                                        the tree a plain resolve unpacked there
 #   kernel_build.sh build   <x86_64|aarch64> <workdir>   build the kernel image from that .config
 #
 # The tree lands in <workdir>/src, the build output in <workdir>/out. The
@@ -19,8 +23,11 @@ arch=${2:?arch}
 work=$(realpath -m "${3:?workdir}")
 shift 3
 fetch_args=()
+profile=
 while (($#)); do
   case $1 in
+    --profile) [[ $cmd == resolve && -n ${2:-} ]] || { echo "--profile NAME is for resolve" >&2; exit 2; }
+      profile=$2; shift 2 ;;
     --source) [[ $cmd == resolve && -n ${2:-} ]] || { echo "--source DIR is for resolve" >&2; exit 2; }
       fetch_args+=(--source "$(realpath -e "$2")"); shift 2 ;;
     --offline) [[ $cmd == resolve ]] || { echo "--offline is for resolve" >&2; exit 2; }
@@ -81,6 +88,20 @@ out=$work/out
 
 case $cmd in
   resolve)
+    if [[ -n $profile ]]; then
+      # The tree a plain resolve verified and unpacked in this workdir; a
+      # profile's config never fetches or unpacks on its own.
+      [[ ${#fetch_args[@]} -eq 0 ]] || { echo "--profile takes no --source or --offline" >&2; exit 2; }
+      [[ -d $src ]] || { echo "no tree at $src: run resolve without --profile first" >&2; exit 1; }
+      mapfile -t fragments < <(python3 -I "$repo/scripts/check_kernel_config.py" fragments --arch "$arch" --target "$target" --profile "$profile")
+      pout=$work/out-$profile
+      rm -rf "$pout"
+      mkdir -p "$pout"
+      (cd "$src" && ./scripts/kconfig/merge_config.sh -n -O "$pout" \
+        kernel/configs/hardening.config "arch/$karch/configs/hardening.config" "${fragments[@]}")
+      make -s -C "$src" O="$pout" olddefconfig
+      exit 0
+    fi
     # fetch_kernel.py checks the hash, then the signature, before anything is unpacked.
     tarball=$(python3 -I "$repo/scripts/fetch_kernel.py" --out "$work/download" "${fetch_args[@]}")
     rm -rf "$work/src" "$out"

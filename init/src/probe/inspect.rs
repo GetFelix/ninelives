@@ -11,8 +11,8 @@ use super::owners::{Entry, owner_problems};
 use super::process::{Kind, Service, expected, oom_problem, process_problems};
 use super::{
     INSPECT_KERNEL, INSPECT_LAUNCHER_OOM, INSPECT_NO_LAUNCHERS, INSPECT_PROC_SYS, INSPECT_PROCESS,
-    INSPECT_UNREADABLE, INSPECT_WRITABLE, INSPECT_ZOMBIE, in_run_leaf, kernel, lingering, mounts,
-    root_writable, stat_state_ppid,
+    INSPECT_UNREADABLE, INSPECT_WRITABLE, INSPECT_ZOMBIE, in_run_leaf, kernel,
+    launcher_oom_problem, lingering, mounts, root_writable, stat_state_ppid,
 };
 use crate::cgroups::Step;
 
@@ -20,6 +20,10 @@ use crate::cgroups::Step;
 /// [`super::ZOMBIE_MS`], at a tenth of it.
 const WATCH: Duration = Duration::from_secs(2);
 const EVERY: Duration = Duration::from_millis(10);
+/// How often a launcher's `oom_score_adj` is read, [`EVERY`] apart, before it
+/// counts as wrong: a second, far over what a `clone3` takes even under
+/// emulation.
+const OOM_READS: usize = 100;
 /// The most paths the walk looks at, so a full data partition cannot keep
 /// it going. Reaching it counts as unreadable: the walk was not finished.
 const MAX_ENTRIES: usize = 200_000;
@@ -381,7 +385,8 @@ fn processes() -> i32 {
 }
 
 /// Watches PID 1's children: none stays a zombie, and every live one
-/// outside a service's `run/` leaf, a launcher, has `oom_score_adj` -1000.
+/// outside a service's `run/` leaf, a launcher, has `oom_score_adj` -1000
+/// between starts.
 #[allow(clippy::print_stdout)]
 fn children() -> i32 {
     let mut code = 0;
@@ -419,14 +424,14 @@ fn children() -> i32 {
         code |= INSPECT_NO_LAUNCHERS;
     }
     for pid in &launchers {
-        match std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")) {
-            Ok(v) if v.trim() == "-1000" => {}
-            // It has exited since: launchers of `once` services do.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            other => {
-                println!("init probe inspect: launcher {pid} oom_score_adj {other:?}");
-                code |= INSPECT_LAUNCHER_OOM;
-            }
+        let problem = launcher_oom_problem(
+            OOM_READS,
+            || std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")),
+            || std::thread::sleep(EVERY),
+        );
+        if let Some(problem) = problem {
+            println!("init probe inspect: launcher {pid} oom_score_adj {problem}");
+            code |= INSPECT_LAUNCHER_OOM;
         }
     }
     println!(

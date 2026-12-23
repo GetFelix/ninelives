@@ -290,6 +290,9 @@ fn every_seed_is_accepted_and_holds() {
     for (name, body) in seeds("frame") {
         assert!(frame::check(&body), "{name}");
     }
+    for (name, body) in seeds("trustset") {
+        assert!(trustset::check(&body), "{name}");
+    }
     for (name, der) in seeds("cert") {
         let all = cert::Accepted {
             join: true,
@@ -408,4 +411,21 @@ fn peak_counts_what_was_held_at_once() {
         grown.len()
     });
     assert!((3000..4000).contains(&held), "{held}");
+}
+
+#[test]
+fn a_trust_set_that_is_not_canonical_is_refused() {
+    let (_, body) = seeds("trustset").into_iter().next().unwrap();
+    // A trailing byte, a truncated record, and a third root for one CA.
+    let mut longer = body.clone();
+    longer.push(0);
+    assert!(!trustset::check(&longer));
+    assert!(!trustset::check(&body[..body.len() - 1]));
+    let mut extra = body.clone();
+    let at = extra.len() - 4 - SPKI_LEN;
+    let third = [0, 7, 0, 5, 0x30, 3, 2, 1, 9];
+    extra.splice(at..at, third.iter().copied());
+    let more = [0, 7, 0, 5, 0x30, 3, 2, 1, 8];
+    extra.splice(at..at, more.iter().copied());
+    assert!(!trustset::check(&extra));
 }

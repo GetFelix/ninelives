@@ -174,12 +174,14 @@ pub enum Command {
         token: [u8; 16],
     },
     /// Code 3: approve a held core join. Tag 3 the token id; tag 4 the
-    /// fingerprint the operator read on the machine's console.
+    /// fingerprint the operator read on the machine's console: the first
+    /// 16 bytes of the key set's SHA-256, all the console shows
+    /// ([`crate::keys::show_fingerprint`]).
     Approve {
         /// The token id.
         token: [u8; 16],
         /// The fingerprint, as the console showed it.
-        fingerprint: [u8; 32],
+        fingerprint: [u8; 16],
     },
     /// Code 4: revoke a node. Tag 3 the node id.
     RevokeNode {
@@ -1176,7 +1178,7 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
         },
         APPROVE => Command::Approve {
             token: exact::<16>(3, get(3)?)?,
-            fingerprint: exact::<32>(4, get(4)?)?,
+            fingerprint: exact::<16>(4, get(4)?)?,
         },
         REVOKE_NODE => Command::RevokeNode { node: node(3)? },
         REFUSE_SERIAL => Command::RefuseSerial {

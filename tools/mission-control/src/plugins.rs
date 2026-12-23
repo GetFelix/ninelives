@@ -522,6 +522,20 @@ mod tests {
     }
 
     #[test]
+    fn no_cluster_kind_enabled_means_nothing_of_cluster_scope() {
+        let plugins: Vec<Plugin> = sample()
+            .into_iter()
+            .map(|mut p| {
+                if p.kinds.iter().any(|k| k.tree == Tree::Cluster) {
+                    p.enabled = false;
+                }
+                p
+            })
+            .collect();
+        assert!(cluster(&plugins, &objects()).is_empty());
+    }
+
+    #[test]
     fn a_plugin_that_is_not_enabled_shows_nothing() {
         let plugins = sample();
         assert!(by_noun(&plugins, "record").is_none());

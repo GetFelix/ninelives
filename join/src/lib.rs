@@ -29,6 +29,7 @@ pub mod records;
 pub mod run;
 pub mod state;
 pub mod tls;
+pub mod tpm;
 pub mod trustdir;
 pub mod trustset;
 pub mod wire;

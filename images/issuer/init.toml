@@ -23,8 +23,10 @@
 # exits 75 ("clock: not synchronized yet") before it reads the partition,
 # so this image waits there; chrony comes with its own pins pull request.
 #
-# The seccomp program is allow-all, as every service's is until the filters
-# are compiled at build time (#272). Landlock reads $DATA itself because
+# The seccomp program, issuer.bpf, is allow-all until nl-issuer has a
+# profile of its own in images/seccomp/ (#272), as image_common.py says;
+# the launcher's fixed prefix and service prefix still stand in front of
+# it. Landlock reads $DATA itself because
 # `nl-issuer` opens it to work beneath it (ninelives_join::data::DataDir),
 # and opening a directory is Landlock's READ_DIR; its other directories
 # are each their owner's, 0700, so ownership keeps them closed.

@@ -58,14 +58,13 @@ rotation more than once, while probe-flood writes 48 MiB to its output,
 three times that output's bound. The button is pressed once the flood's
 done record is on the console and probe-flood has exited 0, and the
 machine must power off after the ordered shutdown. The second boot, with
-no switch, must read `forced` with `boot_count` 1: the flood rotated the
-first boot's own `previous shutdown` record, which held its count, out of
-both records files, so by the ledger's rule (init.md, "Reading the count")
-the count starts again. Its usage records,
-written as step 5 finds $DATA/init, must show the records and
-probe-flood's output each in exactly two files, the current one and the
-one rotated out, each within its bound: the bound held, and the rotation
-is what held it.
+no switch, must read `forced` with `boot_count` 2: the flood rotated the
+first boot's own `previous shutdown` record out of both records files, and
+the count goes on from its shutdown's own steps, which carry it too
+(init.md, "Where the count is"; #255). Its usage records, written as step
+5 finds $DATA/init, must show the records and probe-flood's output each in
+exactly two files, the current one and the one rotated out, each within
+its bound: the bound held, and the rotation is what held it.
 
 panic (init.md, "Failure modes", the init panics): the first boot has the
 switch saying `init-panic`. Once the machine is up, the test init syncs
@@ -137,10 +136,9 @@ STOP_WAIT = 30  # seconds for the stop record to follow the button
 # What the second boot's `previous shutdown` record must say.
 PREVIOUS = {"power-cut": "unknown", "power-off": "forced", "disk-full": "forced", "flood": "forced",
             "panic": "unknown", "hang": "unknown", "skip-sync": "forced", "drop-fail": "clean"}
-# The second boot's `boot_count`: 2, the count going on, except after the
-# flood, which rotates the first boot's count out of the records, so the
-# count starts again at 1.
-COUNT = {"power-cut": 2, "power-off": 2, "disk-full": 2, "flood": 1, "panic": 2, "hang": 2, "skip-sync": 2,
+# The second boot's `boot_count`: 2, the count going on, after the flood
+# too, whose first boot's later records carry its count (#255).
+COUNT = {"power-cut": 2, "power-off": 2, "disk-full": 2, "flood": 2, "panic": 2, "hang": 2, "skip-sync": 2,
          "drop-fail": 2}
 # The faults that let the ordered shutdown run to its power-off.
 POWERED_OFF = ("power-off", "disk-full", "flood", "skip-sync")

@@ -1176,7 +1176,7 @@ Before that job, [`rebuild.yml`](../../.github/workflows/rebuild.yml) rebuilds t
 
 `scripts/check_components.py` lists every component as rebuilt or not, and fails on one that is not in exactly one list. felixd is rebuilt. Felix is not: NineLives has no rebuild for it, and releases from before [felix#2799](https://github.com/GetFelix/felix/issues/2799) was fixed cannot be reproduced at all.
 
-*Built:* the kernel and snapshot bump jobs, `.github/workflows/advisories.yml` every six hours ([#57](https://github.com/GetFelix/ninelives/issues/57)). *Not built yet:* CI's diff comments, and tracking the time from a fix to a merged image. Today those bumps are a hand-edited pin file and `scripts/image_lock.py generate` for the lock, and `scripts/check_pins.py` holds them to the rule below ([#101](https://github.com/GetFelix/ninelives/issues/101)).
+*Built:* the kernel and snapshot bump jobs, `.github/workflows/advisories.yml` every six hours ([#57](https://github.com/GetFelix/ninelives/issues/57)). *Not built yet:* CI's diff comments, and tracking the time from a fix to a merged image. A bump opened by hand is the same change: the pin file edited, `scripts/image_lock.py generate` for the lock, and `scripts/check_pins.py` holds either kind to the rule below ([#101](https://github.com/GetFelix/ninelives/issues/101)).
 
 Every pin moves the same way: a pull request that changes only pin files
 (`images/components.toml`, `images/debian.lock`, `images/debian-aarch64.lock`,

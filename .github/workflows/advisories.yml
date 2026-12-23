@@ -79,6 +79,8 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+      # To list open pull requests; this job writes nothing.
+      pull-requests: read
     outputs:
       snapshot: ${{ steps.bump.outputs.snapshot }}
       tools-sha256: ${{ steps.bump.outputs.tools-sha256 }}
@@ -97,10 +99,14 @@ jobs:
       - name: Move the snapshot and regenerate the locks
         id: bump
         if: steps.check.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # One snapshot bump at a time: an open one is reviewed, and a later
-          # run moves past it once it merges.
-          open=$(git ls-remote --heads origin 'bump/debian-*')
+          # run moves past it once it merges. Open pull requests, not
+          # branches: a merged bump's branch is kept.
+          open=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.head.repo.full_name == env.GITHUB_REPOSITORY and (.head.ref | startswith("bump/debian-"))) | "#\(.number) \(.head.ref)"')
           if [[ -n $open ]]; then
             echo "a snapshot bump is open already; leaving it as it is:"
             echo "$open"

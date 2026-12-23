@@ -1,0 +1,400 @@
+//! `fx what-if`: which decisions another module would have made over a
+//! workload's recorded inputs, as `felixd replay --what-if` finds them, by
+//! reading only (I1, I11, I12).
+//!
+//! The steps are felixd-agent's `what_if`, ported to read through [`Log`] as
+//! `fx at` ports its replay: the spec the output stream was written under and
+//! the limits each input ran under, the nearest snapshot the module can read,
+//! then every input from there with responses admitted only where the module
+//! asked the same request. The comparison, the record-only answering of
+//! effect requests and the report are felixd-core's ([`felixd_core::whatif`]),
+//! so fx and felixd find the same changes.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result, anyhow, bail};
+use felixd_core::check::{self, Produced};
+use felixd_core::module::{self, ModuleInfo};
+use felixd_core::names;
+use felixd_core::output;
+use felixd_core::replay::{self, Initial, Start};
+use felixd_core::spec::{RunsUnder, WorkloadSpec};
+use felixd_core::whatif::{Decisions, Tracker, WhatIf};
+use felixd_runtime::{Emit, Runtime, Stepped, Workload};
+
+use crate::at::{self, Fed, Feed, Target, Trimmed};
+use crate::path::StreamRef;
+use crate::walk::{Log, Rec};
+
+/// The module a what-if runs: its hash and its bytes.
+pub(crate) struct Candidate {
+    pub(crate) hash: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// How a what-if runs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Options {
+    /// The first input compared.
+    pub(crate) from: Target,
+    /// Where comparing stops; the last input with a recorded decision when
+    /// `None`.
+    pub(crate) to: Option<Target>,
+    /// Inputs a what-if may run, at most (I11).
+    pub(crate) max_inputs: u64,
+}
+
+/// What a what-if found and how it got there.
+#[derive(Debug)]
+pub(crate) struct Compared {
+    pub(crate) id: String,
+    /// The hash of the module that ran.
+    pub(crate) module: String,
+    /// The stream whose offsets number the inputs: the one input, or the
+    /// merge log.
+    pub(crate) feed: String,
+    /// Where the module's state began.
+    pub(crate) start: Start,
+    /// Inputs run, from the start to the end of the comparison.
+    pub(crate) steps: u64,
+    pub(crate) report: WhatIf,
+}
+
+/// Runs `candidate` over workload `id`'s recorded inputs as `options` say
+/// and compares each decision with the one recorded.
+pub(crate) async fn what_if<L: Log>(
+    log: &L,
+    id: &str,
+    candidate: Candidate,
+    options: Options,
+) -> Result<Compared> {
+    let spec = at::open(log, id).await?;
+    let mut feed = Feed::new(id, &spec);
+    let from = first_of(log, &feed.stream, options.from).await?;
+    // The output stream first, so every input a recorded decision came from
+    // is on the input stream when its tail is read.
+    let out = StreamRef::named(&spec.output);
+    let output_tail = at::tail(log, &out).await?;
+    let held = held(log, &out, output_tail).await?;
+    let from = match held.trimmed {
+        Some(oldest) => {
+            let kept = held
+                .records
+                .iter()
+                .rev()
+                .find_map(|r| output::decode(&r.payload).ok()?.trim());
+            let kept = kept.ok_or_else(|| {
+                anyhow!(
+                    "{} no longer holds records below offset {oldest}, and no trim record says \
+                     which inputs its decisions start at",
+                    out.name
+                )
+            })?;
+            from.max(kept.step.saturating_add(1))
+        }
+        None => from,
+    };
+    let input_tail = at::tail(log, &feed.stream).await?;
+    let end = match options.to {
+        None => input_tail,
+        Some(to) => at::end_of(log, &feed.stream, to, input_tail).await?,
+    };
+    let payloads: Vec<&[u8]> = held.records.iter().map(|r| r.payload.as_slice()).collect();
+    let (judged, limits) = judged(log, id, &spec, &payloads, held.trimmed.is_some()).await?;
+    let runtime = Runtime::new().map_err(|e| anyhow!("start the Wasm host: {e}"))?;
+    let (mut workload, start) = start(log, &runtime, id, &judged, &candidate, from).await?;
+    let first = replay::first_input(start.snapshot());
+    // Every decision from the restored state on: requests asked before
+    // `from` decide which responses after it the module steps.
+    let recorded = Decisions::read(
+        held.records
+            .iter()
+            .map(|r| (r.offset, r.payload.as_slice())),
+        first..end,
+    )
+    .map_err(|e| anyhow!("{} holds a record that does not decode: {e}", out.name))?;
+    let end = end.min(recorded.end());
+    at::check_cap(end.saturating_sub(first), &start, options.max_inputs)?;
+    let mut tracker = Tracker::new(&recorded, from, first);
+    let steps = run(
+        log,
+        &mut feed,
+        &mut workload,
+        &judged,
+        &limits,
+        first..end,
+        &mut tracker,
+    )
+    .await
+    .map_err(|e| explained(e, &start))?;
+    Ok(Compared {
+        id: id.to_owned(),
+        module: candidate.hash,
+        feed: feed.stream.name.clone(),
+        start,
+        steps,
+        report: tracker.finish(end.max(from)),
+    })
+}
+
+/// The first step a comparison from `from` takes on `feed`: an offset as
+/// given, or the first step appended at or after a time. As felixd's
+/// `first_of`.
+async fn first_of<L: Log>(log: &L, feed: &StreamRef, from: Target) -> Result<u64> {
+    match from {
+        Target::Offset(offset) => Ok(offset),
+        Target::Time(micros) => {
+            let tail = at::tail(log, feed).await?;
+            let first = at::served(feed, || log.offset_for_time(feed, micros)).await?;
+            Ok(replay::end_for_time(first, tail))
+        }
+    }
+}
+
+/// The records of a stream Felix holds.
+struct Held {
+    records: Vec<Rec>,
+    /// The offset Felix holds the stream from, when it has trimmed its head.
+    trimmed: Option<u64>,
+}
+
+/// Every record of `stream` below `tail` that Felix holds.
+async fn held<L: Log>(log: &L, stream: &StreamRef, tail: u64) -> Result<Held> {
+    match at::read_range(log, stream, 0, tail).await {
+        Ok(records) => Ok(Held {
+            records,
+            trimmed: None,
+        }),
+        Err(error) => match error.downcast_ref::<Trimmed>().map(|t| t.oldest) {
+            Some(oldest) if oldest > 0 => {
+                let records = if oldest >= tail {
+                    Vec::new()
+                } else {
+                    at::read_range(log, stream, oldest, tail).await?
+                };
+                Ok(Held {
+                    records,
+                    trimmed: Some(oldest),
+                })
+            }
+            _ => Err(error),
+        },
+    }
+}
+
+/// The spec workload `id`'s output stream was written under and the limits
+/// each input ran under, from the spec records its claims name, as felixd's
+/// `judged`. `cut` says `records` start after a head Felix deleted.
+async fn judged<L: Log>(
+    log: &L,
+    id: &str,
+    spec: &WorkloadSpec,
+    records: &[&[u8]],
+    cut: bool,
+) -> Result<(WorkloadSpec, Vec<(u64, RunsUnder)>)> {
+    let lineage = check::lineage_of(records.iter().copied(), cut);
+    let mut named = check::specs_claimed(records.iter().copied());
+    named.extend(lineage.filter(|spec| !named.contains(spec)));
+    let mut claimed = HashMap::new();
+    for offset in named {
+        claimed.insert(offset, at::read_spec(log, id, offset).await?);
+    }
+    Ok(check::judged_from(
+        spec,
+        &claimed,
+        lineage,
+        records.iter().copied(),
+    ))
+}
+
+/// A fresh instance of `candidate` under the spec's limits and effects, with
+/// the nearest snapshot of an input below `before` restored when the
+/// candidate declares it can read it ([`module::can_restore`]), or the
+/// initial state. As felixd's `start` with another module: the spec's
+/// upgrades do not apply, since the candidate runs every input.
+async fn start<L: Log>(
+    log: &L,
+    runtime: &Runtime,
+    id: &str,
+    spec: &WorkloadSpec,
+    candidate: &Candidate,
+    before: u64,
+) -> Result<(Workload, Start)> {
+    let load = || -> Result<Workload> {
+        let mut workload = runtime
+            .load(&candidate.bytes, spec.limits)
+            .map_err(|e| anyhow!("load module {}: {e}", candidate.hash))?;
+        workload.set_effects(spec.effects.clone());
+        Ok(workload)
+    };
+    let stream = StreamRef::named(&names::snapshot_stream(id));
+    let tail = at::tail(log, &stream).await?;
+    let records = held(log, &stream, tail).await?.records;
+    let found = at::restorable(&stream, &records)?;
+    let Some(chosen) = replay::nearest_snapshot(found.iter().map(|s| s.taken().header), before)
+        .and_then(|index| found.get(index))
+    else {
+        return Ok((load()?, Start::Initial(Initial::NoSnapshot)));
+    };
+    let header = chosen.taken().header;
+    let taken = header.input_offset;
+    let recorded = spec.module_at(taken);
+    if recorded != candidate.hash
+        && let Some(why) = unreadable(log, recorded, &candidate.bytes).await?
+    {
+        return Ok((load()?, Start::Initial(Initial::Unreadable(why))));
+    }
+    let mut workload = load()?;
+    let state = at::chunks(log, &stream, chosen).await?;
+    let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
+    workload.restore(&state).map_err(|e| {
+        anyhow!("snapshot not readable by the new module: restoring the snapshot of input {taken} failed: {e}")
+    })?;
+    workload.set_outstanding(header.outstanding);
+    Ok((workload, Start::Snapshot(header)))
+}
+
+/// Why `candidate` cannot restore what module `recorded` snapshotted, or
+/// `None` when it can.
+async fn unreadable<L: Log>(
+    log: &L,
+    recorded: &str,
+    candidate: &[u8],
+) -> Result<Option<module::Unreadable>> {
+    let bytes = at::module_bytes(log, recorded).await?;
+    let recorded =
+        ModuleInfo::of(&bytes).map_err(|e| anyhow!("the workload's module {recorded}: {e}"))?;
+    let candidate = ModuleInfo::of(candidate).map_err(|e| anyhow!("the module: {e}"))?;
+    Ok(module::can_restore(&recorded, &candidate).err())
+}
+
+/// Runs the feed's steps at `steps` through `workload`, as felixd's
+/// `run_admitted` does: a skipped input is left unread, each input runs
+/// under the limits its spec set, and a response is stepped only when the
+/// tracker admits it. Each step's decisions go to the tracker. Returns the
+/// inputs run.
+async fn run<L: Log>(
+    log: &L,
+    feed: &mut Feed,
+    workload: &mut Workload,
+    spec: &WorkloadSpec,
+    limits: &[(u64, RunsUnder)],
+    steps: std::ops::Range<u64>,
+    tracker: &mut Tracker<'_>,
+) -> Result<u64> {
+    let mut limits = limits.iter().peekable();
+    let mut ran = 0u64;
+    let mut next = steps.start;
+    while next < steps.end {
+        let page_end = steps.end.min(next.saturating_add(at::PAGE));
+        let records = at::read_range(log, &feed.stream, next, page_end).await?;
+        for record in &records {
+            let at = record.offset;
+            // As a node does: unread (#98).
+            if spec.skips(at) {
+                continue;
+            }
+            while let Some((_, applied)) = limits.next_if(|(from, _)| *from <= at) {
+                workload.run_under(applied);
+            }
+            let Fed::Input(input) = feed.input(log, record).await? else {
+                continue;
+            };
+            if let Some(response) = &input.response
+                && !tracker.admit(at, response)
+            {
+                continue;
+            }
+            let stepped = workload
+                .step(input.as_input())
+                .map_err(|e| anyhow!("input {at} fails the module: {e}"))?;
+            tracker.stepped(at, &produced(stepped));
+            ran = ran.saturating_add(1);
+        }
+        next = page_end;
+    }
+    Ok(ran)
+}
+
+/// A step's decisions, as the output stream records them.
+fn produced(stepped: Stepped) -> Vec<Produced> {
+    match stepped {
+        Stepped::Outputs(outputs) => outputs
+            .into_iter()
+            .map(|emit| match emit {
+                Emit::Record(o) => Produced::Output {
+                    name: o.name,
+                    key: o.key,
+                    payload: o.payload,
+                },
+                Emit::Request(r) => Produced::Request {
+                    kind: r.kind,
+                    credential: r.credential,
+                    body: r.body,
+                    held: r.held,
+                },
+            })
+            .collect(),
+        Stepped::Rejected { code, detail } => vec![Produced::Rejection {
+            code,
+            detail: detail.into_bytes(),
+        }],
+    }
+}
+
+/// `error` from running inputs, explained when history was trimmed.
+fn explained(error: anyhow::Error, start: &Start) -> anyhow::Error {
+    let Some(trimmed) = error.downcast_ref::<Trimmed>() else {
+        return error;
+    };
+    match start {
+        Start::Initial(_) => anyhow!(
+            "{trimmed}, and {start} needs every input before it; pass --from at or after the \
+             oldest snapshot's input, or a module that can read the workload's snapshots"
+        ),
+        Start::Snapshot(_) => error,
+    }
+}
+
+/// The module named by `which`: the sha256 of one in the `modules` cache, or
+/// the path of a component file, which changes nothing on Felix.
+pub(crate) async fn candidate<L: Log>(log: &L, which: &str) -> Result<Candidate> {
+    if is_hash(which) {
+        let bytes = at::module_bytes(log, which).await?;
+        return Ok(Candidate {
+            hash: which.to_owned(),
+            bytes,
+        });
+    }
+    read_file(which)
+}
+
+/// The component file at `path`, read whole, at most [`module::MAX_MODULE_BYTES`].
+pub(crate) fn read_file(path: &str) -> Result<Candidate> {
+    let len = std::fs::metadata(path)
+        .with_context(|| format!("read {path}; give the sha256 of a module in the modules cache or the path of a component"))?
+        .len();
+    if len > module::MAX_MODULE_BYTES {
+        bail!(
+            "{path} is {len} bytes, more than the {} a module may be",
+            module::MAX_MODULE_BYTES
+        );
+    }
+    let bytes = std::fs::read(path).with_context(|| format!("read {path}"))?;
+    Ok(Candidate {
+        hash: module::hash(&bytes),
+        bytes,
+    })
+}
+
+/// Whether `which` is a module's sha256 rather than a path.
+pub(crate) fn is_hash(which: &str) -> bool {
+    which.len() == 64
+        && which
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
+mod tests;

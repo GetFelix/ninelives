@@ -20,18 +20,18 @@ use super::*;
 use crate::render;
 use crate::walk::tests::{MemLog, run};
 
-const COUNTER: &[u8] = include_bytes!("../../tests/fixtures/components/counter.wasm");
-const COUNTER_CHANGED: &[u8] =
+pub(crate) const COUNTER: &[u8] = include_bytes!("../../tests/fixtures/components/counter.wasm");
+pub(crate) const COUNTER_CHANGED: &[u8] =
     include_bytes!("../../tests/fixtures/components/counter-changed.wasm");
-const WINDOW: &[u8] = include_bytes!("../../tests/fixtures/components/window.wasm");
-const FAULTY: &[u8] = include_bytes!("../../tests/fixtures/components/faulty.wasm");
+pub(crate) const WINDOW: &[u8] = include_bytes!("../../tests/fixtures/components/window.wasm");
+pub(crate) const FAULTY: &[u8] = include_bytes!("../../tests/fixtures/components/faulty.wasm");
 /// Its state is everything each step was given (tests/fixtures/witness).
 const WITNESS: &[u8] = include_bytes!("../../tests/fixtures/components/witness.wasm");
 
-const ID: &str = "w";
-const BASE: u64 = 1_700_000_000_000_000;
+pub(crate) const ID: &str = "w";
+pub(crate) const BASE: u64 = 1_700_000_000_000_000;
 
-fn spec(module: &[u8], inputs: &[&str]) -> WorkloadSpec {
+pub(crate) fn spec(module: &[u8], inputs: &[&str]) -> WorkloadSpec {
     WorkloadSpec {
         module: module::hash(module),
         inputs: inputs.iter().map(|s| (*s).to_owned()).collect(),
@@ -58,7 +58,7 @@ fn spec(module: &[u8], inputs: &[&str]) -> WorkloadSpec {
     }
 }
 
-fn upgrade(at: u64, module: &[u8]) -> Upgrade {
+pub(crate) fn upgrade(at: u64, module: &[u8]) -> Upgrade {
     Upgrade {
         at,
         module: module::hash(module),
@@ -69,7 +69,7 @@ fn upgrade(at: u64, module: &[u8]) -> Upgrade {
 }
 
 /// A log with `spec` cached for workload `ID` and `modules` in the cache.
-fn log_with(spec: &WorkloadSpec, modules: &[&[u8]]) -> MemLog {
+pub(crate) fn log_with(spec: &WorkloadSpec, modules: &[&[u8]]) -> MemLog {
     let mut log = MemLog::default();
     log.cache.insert(ID.to_owned(), spec.encode());
     // felixd creates these with the workload.
@@ -82,7 +82,7 @@ fn log_with(spec: &WorkloadSpec, modules: &[&[u8]]) -> MemLog {
     log
 }
 
-fn put_module(log: &mut MemLog, bytes: &[u8]) {
+pub(crate) fn put_module(log: &mut MemLog, bytes: &[u8]) {
     let key = module::hash(bytes);
     let parts = module::split(bytes);
     for (chunk_key, chunk) in &parts.chunks {
@@ -96,26 +96,31 @@ fn put_module(log: &mut MemLog, bytes: &[u8]) {
 }
 
 /// A window input: append time `ms` and `value`.
-fn window_input(ms: u64, value: i64) -> Vec<u8> {
+pub(crate) fn window_input(ms: u64, value: i64) -> Vec<u8> {
     let mut out = ms.to_le_bytes().to_vec();
     out.extend(value.to_le_bytes());
     out
 }
 
 /// Window inputs that open and close several windows.
-fn window_inputs(n: u64) -> Vec<Vec<u8>> {
+pub(crate) fn window_inputs(n: u64) -> Vec<Vec<u8>> {
     (0..n)
         .map(|i| window_input(1_000 + i * 3_700, i as i64 * 7 - 20))
         .collect()
 }
 
-fn put_inputs(log: &mut MemLog, stream: &str, inputs: &[Vec<u8>]) {
+pub(crate) fn put_inputs(log: &mut MemLog, stream: &str, inputs: &[Vec<u8>]) {
     for (offset, payload) in inputs.iter().enumerate() {
         log.put(stream, offset as u64, payload.clone());
     }
 }
 
-fn input_of<'a>(stream: &'a str, offset: u64, payload: &'a [u8], publisher: &'a str) -> Input<'a> {
+pub(crate) fn input_of<'a>(
+    stream: &'a str,
+    offset: u64,
+    payload: &'a [u8],
+    publisher: &'a str,
+) -> Input<'a> {
     Input {
         stream,
         incarnation: 0,
@@ -130,7 +135,7 @@ fn input_of<'a>(stream: &'a str, offset: u64, payload: &'a [u8], publisher: &'a 
 
 /// The instance after stepping `inputs[..end]` of `stream` from the initial
 /// state: the ground truth.
-fn stepped(module: &[u8], stream: &str, inputs: &[Vec<u8>], end: usize) -> Workload {
+pub(crate) fn stepped(module: &[u8], stream: &str, inputs: &[Vec<u8>], end: usize) -> Workload {
     let runtime = Runtime::new().unwrap();
     let mut workload = runtime.load(module, Limits::default()).unwrap();
     let publisher = format!("{stream}-writer");
@@ -147,7 +152,7 @@ fn truth(module: &[u8], stream: &str, inputs: &[Vec<u8>], end: usize) -> String 
 }
 
 /// Appends a whole snapshot of `workload` taken after input `input`.
-fn put_whole(log: &mut MemLog, offset: u64, input: u64, workload: &mut Workload) {
+pub(crate) fn put_whole(log: &mut MemLog, offset: u64, input: u64, workload: &mut Workload) {
     let chunks = workload.snapshot().unwrap();
     assert_eq!(chunks.len(), 1);
     let header = SnapshotHeader {
@@ -526,7 +531,7 @@ fn a_workload_not_in_the_cache_is_named() {
 /// A workload that binds effects: its merge log numbers its input and its
 /// response stream, which holds an executor's claim and start before the
 /// answer.
-fn effects_log() -> MemLog {
+pub(crate) fn effects_log() -> MemLog {
     let mut bound = spec(FAULTY, &["in"]);
     bound.effects = Effects {
         kinds: BTreeSet::from(["felixd:http/fetch@0.1.0".to_owned()]),

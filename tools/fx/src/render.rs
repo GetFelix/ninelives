@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 use crate::at::Replayed;
 use crate::walk::{Bytes, Claim, End, Hop, Meta, SpecFrom, Step, StepResult, Via, Walk, What};
+use crate::whatif::Compared;
+use felixd_core::whatif::{ChangeKind, Tally, show};
 
 /// Payload bytes shown in text. JSON shows all the walk kept.
 pub(crate) const TEXT_BYTES: usize = 64;
@@ -505,8 +507,165 @@ pub(crate) fn at_json(r: &Replayed) -> String {
     .to_string()
 }
 
-/// Why `fx at` stopped, as one JSON object.
-pub(crate) fn at_stopped_json(why: &str) -> String {
+/// Changed inputs a what-if lists, at most; the rest are counted. The
+/// summary and the counts by output name cover every input.
+pub(crate) const LISTED: usize = 1000;
+
+fn counts(tally: &Tally) -> String {
+    [
+        (tally.changed, ChangeKind::Changed),
+        (tally.added, ChangeKind::Added),
+        (tally.removed, ChangeKind::Removed),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, kind)| format!("{n} {}", kind.as_str()))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+/// A what-if as text, as `felixd replay --what-if` prints it: a summary, a
+/// line for each output name, then each changed input with its decisions
+/// both ways, and the unanswered requests and withheld responses. Every
+/// byte from the log or the module is escaped (I2).
+pub(crate) fn whatif_text(c: &Compared, given: &str) -> String {
+    let report = &c.report;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "workload {}, module {} ({})",
+        name(&c.id),
+        name(&c.module),
+        escape(given.as_bytes())
+    );
+    let _ = writeln!(
+        out,
+        "from {}, {} inputs run; feed {}",
+        name(&c.start.to_string()),
+        c.steps,
+        name(&c.feed)
+    );
+    let span = format!("inputs {} below {}", report.from, report.end);
+    if report.changed.is_empty() {
+        let _ = writeln!(
+            out,
+            "{span}: {} inputs, every decision as recorded",
+            report.inputs
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{span}: {} inputs, {} with a changed decision; {}",
+            report.inputs,
+            report.changed.len(),
+            counts(&report.total())
+        );
+        for (label, tally) in &report.tally {
+            let _ = writeln!(out, "  {}: {}", name(label), counts(tally));
+        }
+    }
+    if !report.unanswered.is_empty() || !report.withheld.is_empty() {
+        let _ = writeln!(
+            out,
+            "{} requests unanswered, {} recorded responses withheld; changed decisions after the \
+             first are marked",
+            report.unanswered.len(),
+            report.withheld.len()
+        );
+    }
+    for input in report.changed.iter().take(LISTED) {
+        for change in &input.changes {
+            let mut notes = vec![change.kind().as_str()];
+            if change.unanswered {
+                notes.push("unanswered");
+            }
+            if input.after_unanswered {
+                notes.push("after an unanswered request");
+            }
+            let _ = writeln!(
+                out,
+                "input {} output {}: {}",
+                input.input_offset,
+                change.index,
+                notes.join(", ")
+            );
+            if let Some(recorded) = &change.recorded {
+                let _ = writeln!(out, "  recorded:  {}", name(&show(recorded)));
+            }
+            if let Some(candidate) = &change.candidate {
+                let _ = writeln!(out, "  candidate: {}", name(&show(candidate)));
+            }
+        }
+    }
+    if let Some(more) = report.changed.len().checked_sub(LISTED).filter(|n| *n > 0) {
+        let _ = writeln!(out, "and {more} more changed inputs, not listed");
+    }
+    for withheld in report.withheld.iter().take(LISTED) {
+        let _ = writeln!(
+            out,
+            "withheld the response at {} to the request of input {} output {}",
+            withheld.merge_offset, withheld.request.input_offset, withheld.request.index
+        );
+    }
+    if let Some(more) = report.withheld.len().checked_sub(LISTED).filter(|n| *n > 0) {
+        let _ = writeln!(out, "and {more} more withheld responses, not listed");
+    }
+    out
+}
+
+/// Every string in `value` escaped as [`escape`] does, so JSON output holds
+/// only printable ASCII however a decoder shows a decision (I2).
+fn escaped(value: Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(escape(s.as_bytes())),
+        Value::Array(items) => Value::Array(items.into_iter().map(escaped).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (escape(k.as_bytes()), escaped(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// A what-if as one JSON object: felixd-core's report, with the workload,
+/// the module, where it started and how many inputs ran. Changed inputs and
+/// withheld responses past [`LISTED`] are left out and counted.
+pub(crate) fn whatif_json(c: &Compared, given: &str) -> String {
+    let mut map = match c.report.to_json() {
+        Value::Object(map) => map,
+        other => serde_json::Map::from_iter([("report".to_owned(), other)]),
+    };
+    let mut cut = serde_json::Map::new();
+    for key in ["changes", "withheld", "unanswered"] {
+        if let Some(items) = map.get_mut(key).and_then(Value::as_array_mut)
+            && let Some(more) = items.len().checked_sub(LISTED).filter(|n| *n > 0)
+        {
+            cut.insert(key.to_owned(), json!(more));
+            items.truncate(LISTED);
+        }
+    }
+    for (key, value) in [
+        ("workload", json!(c.id)),
+        ("module", json!(c.module)),
+        ("module_given", json!(given)),
+        ("started_from", json!(c.start.to_string())),
+        (
+            "snapshot_of",
+            json!(c.start.snapshot().map(|h| h.input_offset)),
+        ),
+        ("feed", json!(c.feed)),
+        ("inputs_run", json!(c.steps)),
+        ("not_listed", Value::Object(cut)),
+        ("complete", json!(true)),
+    ] {
+        map.insert(key.to_owned(), value);
+    }
+    escaped(Value::Object(map)).to_string()
+}
+
+/// Why a command stopped, as one JSON object.
+pub(crate) fn stopped_json(why: &str) -> String {
     json!({ "stopped": escape(why.as_bytes()), "complete": false }).to_string()
 }
 
@@ -639,7 +798,7 @@ mod tests {
         assert_eq!(json["state"]["cut"], true);
         assert_eq!(json["state"]["shown"].as_str().unwrap().len(), STATE_BYTES);
 
-        let stopped: Value = serde_json::from_str(&at_stopped_json("no \u{1b}[31m")).unwrap();
+        let stopped: Value = serde_json::from_str(&stopped_json("no \u{1b}[31m")).unwrap();
         assert_eq!(stopped["complete"], false);
         assert!(stopped["stopped"].as_str().unwrap().is_ascii());
     }

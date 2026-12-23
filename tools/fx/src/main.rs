@@ -50,22 +50,61 @@ fn main() -> ExitCode {
             json,
             yes,
             conn,
+            control_plane,
         } => {
+            // A storage or core token's node grant, written before the
+            // token: a grant with no token is no use to anyone, a token with
+            // no grant joins a machine whose broker cannot manage its node.
+            let rule = match &ask {
+                issuer::Ask::MakeToken { role, node, .. } if config::needs_grant(*role) => {
+                    Some(controlplane::Policy::node(&conn.name, node))
+                }
+                _ => None,
+            };
             if ask.writes() && !yes {
-                return out(&issuer::preview(&ask, &conn), ExitCode::SUCCESS);
+                let mut text = issuer::preview(&ask, &conn);
+                if let Some(rule) = &rule {
+                    text.push_str(&controlplane::preview_grant(rule, control_plane.as_deref()));
+                }
+                return out(&text, ExitCode::SUCCESS);
             }
             let mut link = match issuer::Tls::new(&conn) {
                 Ok(link) => link,
                 Err(error) => return fail(&error),
             };
+            let mut granted = None;
+            if let Some(rule) = &rule {
+                let Some(cp) = control_plane.as_deref() else {
+                    return fail(
+                        "a storage or core token needs its node's grant at the control plane: give \
+                         --control-plane and its settings; no token was made",
+                    );
+                };
+                let mut grants = match controlplane::Https::new(cp) {
+                    Ok(grants) => grants,
+                    Err(error) => return fail(&error),
+                };
+                match controlplane::grant(&mut grants, rule) {
+                    Ok(done) => granted = Some(done),
+                    Err(error) => return fail(&format!("{error}; no token was made")),
+                }
+            }
             match issuer::run(&mut link, &ask) {
                 Ok(got) => {
                     let text = if json {
                         let mut j = issuer::json_of(&ask, &got);
+                        if let Some(done) = granted {
+                            j = controlplane::with_grant_json(&j, done);
+                        }
                         j.push('\n');
                         j
                     } else {
-                        issuer::text(&ask, &got)
+                        let mut t = String::new();
+                        if let (Some(rule), Some(done)) = (&rule, granted) {
+                            t.push_str(&controlplane::grant_text(rule, done));
+                        }
+                        t.push_str(&issuer::text(&ask, &got));
+                        t
                     };
                     out(&text, ExitCode::SUCCESS)
                 }

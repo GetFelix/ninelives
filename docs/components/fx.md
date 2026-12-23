@@ -406,6 +406,19 @@ Decided:
   command fails after the file was made, the file is removed; if the answer
   was lost, a token may exist with its config gone, and it runs out within
   its lifetime.
+- **A storage or core token's grant.** Such a machine's broker manages its
+  own node, through `node.manage` over `node:<id>` granted to
+  `group:<iss>#node-<id>`, which the operator's tool writes and the issuer
+  does not (issuer.md, Make token). `fx issuer make-token core|storage`
+  writes it at the control plane before it asks for the token, with
+  `--control-plane host:port` and the tenant, token file and CA it already
+  takes for Felix: it reads the tenant's policies first and adds the rule
+  only if it is missing, since Felix keeps every rule it is given. A grant
+  that fails stops the command with no token made: a grant without a token
+  is of use to no one, and a token without its grant joins a machine whose
+  broker cannot manage its node. Without the control plane settings, the
+  preview names the grant and a run refuses. The operator needs `rbac.view`
+  and `rbac.policy.manage` over the node.
 - **Not yet.** Approve: the console shows eight groups of four hex digits,
   the first 16 bytes of the fingerprint, and Approve takes all 32, so fx
   has nothing the operator read to send (Open questions). Then Log (#269)

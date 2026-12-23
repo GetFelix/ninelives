@@ -1,6 +1,10 @@
 //! The Felix control plane's HTTP API, as the person running fx: only the
-//! call `fx node replace` makes, `refresh-tokens/revoke` (join.md,
-//! revocation step 3; Felix docs/auth.md, "Revoking a principal").
+//! calls fx makes. `fx node replace` revokes principals
+//! (`refresh-tokens/revoke`; join.md, revocation step 3; Felix docs/auth.md,
+//! "Revoking a principal"), and `fx issuer make-token` grants a storage or
+//! core machine's node group `node.manage` over its node (join.md, "Grants
+//! come from groups"; issuer.md, Make token), reading the tenant's policies
+//! first so that a second run adds nothing.
 //!
 //! One HTTPS/1.1 request per connection, TLS 1.3, the server checked
 //! against `--ca-file`, the person's Felix token as the bearer, and their
@@ -17,8 +21,8 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
 use crate::render::escape;
 
-/// The most of an answer fx reads.
-const MAX_ANSWER: usize = 64 * 1024;
+/// The most of an answer fx reads: a tenant's whole policy list, unpaged.
+const MAX_ANSWER: usize = 1024 * 1024;
 
 /// How to reach the control plane, and as whom.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +34,65 @@ pub(crate) struct CpConn {
     pub(crate) ca_file: PathBuf,
     pub(crate) identity: Option<(PathBuf, PathBuf)>,
     pub(crate) timeout: Duration,
+}
+
+/// The control plane's settings: its address, then fx's own Felix
+/// settings, which the control plane takes too.
+pub(crate) const SETTINGS: [(&str, &str); 6] = [
+    ("--control-plane", "FX_CONTROL_PLANE"),
+    ("--tenant", "FX_TENANT"),
+    ("--token-file", "FX_TOKEN_FILE"),
+    ("--ca-file", "FX_CA_FILE"),
+    ("--cert-file", "FX_CERT_FILE"),
+    ("--key-file", "FX_KEY_FILE"),
+];
+
+/// The control plane, when `--control-plane` or its variable is set.
+pub(crate) fn settings(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<CpConn>, String> {
+    let get = |flag: &str| -> Option<String> {
+        let var = SETTINGS
+            .iter()
+            .find(|(f, _)| *f == flag)
+            .map_or("", |(_, v)| *v);
+        given
+            .iter()
+            .find(|(f, _)| *f == flag)
+            .map(|(_, v)| v.clone())
+            .or_else(|| env(var))
+            .filter(|v| !v.is_empty())
+    };
+    let Some(address) = get("--control-plane") else {
+        return Ok(None);
+    };
+    match address.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty()
+                && host.parse::<std::net::IpAddr>().is_err()
+                && port.parse::<u16>().is_ok() => {}
+        _ => {
+            return Err(
+                "--control-plane is host:port, the host the name on its certificate".to_owned(),
+            );
+        }
+    }
+    let need =
+        |flag: &str| get(flag).ok_or_else(|| format!("{flag} is required with --control-plane"));
+    let identity = match (get("--cert-file"), get("--key-file")) {
+        (Some(c), Some(k)) => Some((c.into(), k.into())),
+        (None, None) => None,
+        _ => return Err("--cert-file and --key-file go together".to_owned()),
+    };
+    Ok(Some(CpConn {
+        address,
+        tenant: need("--tenant")?,
+        token_file: need("--token-file")?.into(),
+        ca_file: need("--ca-file")?.into(),
+        identity,
+        timeout: std::time::Duration::from_secs(30),
+    }))
 }
 
 /// How a revocation went.
@@ -96,7 +159,7 @@ impl Https {
         })
     }
 
-    fn post(&self, path: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
+    fn request(&self, method: &str, path: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
         let token = crate::config::read_token(&self.conn.token_file)?;
         let name = ServerName::try_from(self.host.clone())
             .map_err(|_| "the control plane's host is not a DNS name".to_owned())?;
@@ -116,7 +179,7 @@ impl Https {
             .map_err(|e| e.to_string())?;
         let mut tls = rustls::StreamOwned::new(client, tcp);
         let request = format!(
-            "POST {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             self.conn.address,
             body.len()
@@ -213,9 +276,168 @@ impl ControlPlane for Https {
     fn revoke(&mut self, principal: &str) -> Result<Revoked, String> {
         let path = format!("/v1/tenants/{}/refresh-tokens/revoke", self.conn.tenant);
         let body = serde_json::json!({ "principal_id": principal }).to_string();
-        let (status, answer) = self.post(&path, &body)?;
+        let (status, answer) = self.request("POST", &path, &body)?;
         revoked(status, &answer)
     }
+}
+
+/// One RBAC rule, as Felix's policy API takes and lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Policy {
+    pub(crate) subject: String,
+    pub(crate) object: String,
+    pub(crate) action: String,
+}
+
+impl Policy {
+    /// The grant a storage or core machine's broker needs: `node.manage`
+    /// over its own node, for the issuer's group of that node, which only
+    /// the issuer can assert (join.md, "Grants come from groups").
+    pub(crate) fn node(iss: &str, node: &str) -> Policy {
+        Policy {
+            subject: format!("group:{iss}#node-{node}"),
+            object: format!("node:{node}"),
+            action: "node.manage".to_owned(),
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "subject": self.subject,
+            "object": self.object,
+            "action": self.action,
+        })
+    }
+}
+
+/// The policy calls fx makes. Tests use a fake.
+pub(crate) trait Grants {
+    /// Whether the tenant holds `rule` already.
+    fn has(&mut self, rule: &Policy) -> Result<bool, String>;
+    /// Adds `rule` to the tenant.
+    fn add(&mut self, rule: &Policy) -> Result<(), String>;
+}
+
+/// Whether a policy listing holds `rule`. The listing is a bare array when
+/// asked for without paging.
+pub(crate) fn listed(status: u16, body: &[u8], rule: &Policy) -> Result<bool, String> {
+    match status {
+        200 => {}
+        401 | 403 => {
+            return Err(format!(
+                "the control plane refused fx's token ({status}): reading the tenant's policies needs rbac.view"
+            ));
+        }
+        404 => return Err("the control plane has no such tenant".to_owned()),
+        _ => {
+            return Err(format!(
+                "the control plane answered {status} to the policy list"
+            ));
+        }
+    }
+    let Ok(serde_json::Value::Array(rules)) = serde_json::from_slice(body) else {
+        return Err("the control plane's policy list is not an array".to_owned());
+    };
+    Ok(rules.iter().any(|r| *r == rule.json()))
+}
+
+/// What adding a policy answered.
+pub(crate) fn added(status: u16, body: &[u8]) -> Result<(), String> {
+    match status {
+        204 => Ok(()),
+        401 | 403 => Err(format!(
+            "the control plane refused the grant ({status}): it needs rbac.policy.manage over the node"
+        )),
+        404 => Err("the control plane has no such tenant".to_owned()),
+        _ => {
+            let shown = body.get(..body.len().min(200)).unwrap_or_default();
+            Err(format!(
+                "the control plane answered {status}: {}",
+                escape(shown)
+            ))
+        }
+    }
+}
+
+impl Grants for Https {
+    fn has(&mut self, rule: &Policy) -> Result<bool, String> {
+        let path = format!("/v1/tenants/{}/rbac/policies", self.conn.tenant);
+        let (status, answer) = self.request("GET", &path, "")?;
+        listed(status, &answer, rule)
+    }
+
+    fn add(&mut self, rule: &Policy) -> Result<(), String> {
+        let path = format!("/v1/tenants/{}/rbac/policies", self.conn.tenant);
+        let (status, answer) = self.request("POST", &path, &rule.json().to_string())?;
+        added(status, &answer)
+    }
+}
+
+/// What a make-token preview adds for the node grant.
+pub(crate) fn preview_grant(rule: &Policy, conn: Option<&CpConn>) -> String {
+    let what = format!(
+        "grant {} over {} to {}",
+        rule.action,
+        escape(rule.object.as_bytes()),
+        escape(rule.subject.as_bytes())
+    );
+    match conn {
+        Some(c) => format!(
+            "First, at the control plane {} in tenant {}: {what}, unless the tenant holds it already.\n",
+            escape(c.address.as_bytes()),
+            escape(c.tenant.as_bytes())
+        ),
+        None => format!(
+            "This token also needs, at the control plane: {what}. A run with --yes needs \
+             --control-plane and its settings to write it, and makes no token without them.\n"
+        ),
+    }
+}
+
+/// How granting a node went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Granted {
+    /// Added by this run.
+    Added,
+    /// The tenant held it already.
+    Held,
+}
+
+/// The line a run prints for the grant.
+pub(crate) fn grant_text(rule: &Policy, done: Granted) -> String {
+    let how = match done {
+        Granted::Added => "granted",
+        Granted::Held => "already granted",
+    };
+    format!(
+        "{how} {} over {} to {} at the control plane\n",
+        rule.action,
+        escape(rule.object.as_bytes()),
+        escape(rule.subject.as_bytes())
+    )
+}
+
+/// `json` with `"grant": "added"` or `"held"` added to its object.
+pub(crate) fn with_grant_json(json: &str, done: Granted) -> String {
+    let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(json) else {
+        return json.to_owned();
+    };
+    let how = match done {
+        Granted::Added => "added",
+        Granted::Held => "held",
+    };
+    map.insert("grant".to_owned(), serde_json::Value::from(how));
+    serde_json::Value::Object(map).to_string()
+}
+
+/// Grants `rule` unless the tenant holds it, so a second run adds no
+/// duplicate (Felix keeps every rule it is given).
+pub(crate) fn grant(grants: &mut dyn Grants, rule: &Policy) -> Result<Granted, String> {
+    if grants.has(rule)? {
+        return Ok(Granted::Held);
+    }
+    grants.add(rule)?;
+    Ok(Granted::Added)
 }
 
 /// Felix's principal id: lowercase hex SHA-256 of `iss|sub` (join.md,

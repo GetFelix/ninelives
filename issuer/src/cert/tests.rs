@@ -248,6 +248,7 @@ impl World {
                 raft: raft.root_key.fingerprint(),
             },
             time: NOW * 1000,
+            log_key: None,
         };
         let cas = Cas::new(cluster.ca_key(), internal.ca_key(), raft.ca_key());
         Self {

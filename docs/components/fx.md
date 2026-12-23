@@ -75,6 +75,7 @@ refused. A path names exactly one stream.
 | `fx at <offset\|time> /proc/<id> inspect` | The workload's spec, its first claim, the nearest snapshot, the modules and the inputs after the snapshot, as `felixd replay --to` does | Nothing | 2 |
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
+| `fx node replace <id> --role <role> --reason <text>` | Nothing yet: it previews the steps of [replacing a compromised machine](replace-compromised.md) for that role | Nothing | replace-compromised.md slice 2 |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 

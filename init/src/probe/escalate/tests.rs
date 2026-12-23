@@ -78,6 +78,7 @@ fn every_failure_has_its_own_bit() {
         ESCALATE_CGROUP,
         ESCALATE_NO_TARGET,
         ESCALATE_UNREADABLE,
+        ESCALATE_NET,
     ];
     let all = bits.iter().fold(0, |a, b| a | b);
     assert_eq!(all.count_ones() as usize, bits.len());

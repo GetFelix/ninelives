@@ -73,7 +73,8 @@ record encoding:
 | 4 | The list of field tags removed, empty for most entries |
 | 5 | The entry's chain hash, as the registry computes it over the whole entry |
 | 6 | The previous entry's chain hash |
-| 7 | The log key's id and its ECDSA P-256 signature over tags 1 to 6 |
+| 7 | The log key's id: SHA-256 of its SubjectPublicKeyInfo |
+| 8 | Its ECDSA P-256 signature over `ninelives security-log v1\0` and tags 1 to 7 |
 
 The log key is the issuer's own, made at provisioning beside the assertion
 keys, with its public key in the Start entry and in the operator tool's
@@ -123,7 +124,8 @@ other, so the relay can read and do nothing else.
 - **L1.** Every registry entry appears on `sys.security` exactly once, in
   order, with the registry's chain hash.
 - **L2.** No record on `sys.security` holds a token secret, its hash, or a
-  Raft token ciphertext.
+  Raft token ciphertext. A reader checks it too: the removed tags must be
+  exactly the entry type's secret fields.
 - **L3.** A reader that checks signatures and the chain from index 0 finds
   any removed, reordered or changed record.
 - **L4.** A boot record's signature verifies against a node certificate

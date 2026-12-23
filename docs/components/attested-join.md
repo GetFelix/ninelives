@@ -192,7 +192,8 @@ join runs at its own uid after the privilege drop:
   checks that it is a character device whose number matches
   `/sys/class/tpmrm/tpmrm0/dev`, and sets its group to `tss` (gid 903, fixed
   in `images/users.toml` and the init, like `nl-stop` and `nl-inspect`) and
-  its mode to 0660, through the fd. Only the join and `nl-tpm` are in `tss`,
+  its mode to 0660, through the fd: `fchownat` and `fchmodat2` with
+  `AT_EMPTY_PATH`, since `fchown` and `fchmod` refuse an `O_PATH` fd. Only the join and `nl-tpm` are in `tss`,
   and `init check` refuses gid 903 for any other service. `/dev/tpm0`, the
   raw device without the resource manager, stays `root:root 0600`: nothing
   uses it. A machine with no TPM has no `/dev/tpmrm0`, and the join sends

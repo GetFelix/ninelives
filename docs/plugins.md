@@ -671,7 +671,7 @@ with no change to mission control.
 | #333 restart elsewhere | `vm-ha` in `vm-qemu`; uses the provider's `shared` property, backup restore otherwise |
 | #334 resource tree, VM page, wizard | Rendered from declarations; the widget set is built here |
 | #335 node page | Plugin sections only for machines whose facts carry the plugin |
-| #336 snapshots and backups | Snapshots in `volume/provider@1`; backups a separate plugin with a backup-target interface |
+| #336 snapshots and backups | Snapshots in `volume/provider@1`; backups a separate plugin with a backup-target interface, S3-compatible storage first ([vm-backup.md](components/vm-backup.md)) |
 | #337 live migration | `vm-qemu`, offered only with a `shared` provider or with disk copy |
 | #338 OIDC, #339 metrics | Core, not plugins; plugins declare the metric series their charts use |
 | #340 per-VM firewall | `net/port@1`'s `firewall` property, in `net-bridge` |

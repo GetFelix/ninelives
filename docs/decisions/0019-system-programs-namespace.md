@@ -69,13 +69,24 @@ decisions where their work needs them and write none of them.**
     its role holds for that request's kind (`vm.create` on `vm:<name>`);
     `system`'s admission decides each one, and a program folds only the
     accepted ones from admission's decisions, never the raw stream.
-  - *Machine facts* (a worker's vCPUs, memory, pool space, image) go to
-    `facts.<node>`, one stream per machine. Only that machine's reporter, a
-    service with its own subject, holds publish on its own stream, so the
-    grant, not the record, says whose facts they are.
-  - *Observed events* from drivers (a VM started, exited, its disk filled)
-    go to `observed.<plugin>.<node>`, one stream per driver and machine,
-    with publish granted the same way.
+  - *Machine facts* (a worker's vCPUs, memory, pool space, image) and
+    *observed events* from drivers (a VM started, exited, its disk filled)
+    are first written by each machine to streams of its own, outside
+    `system`: `reports.<node>.facts` and `reports.<node>.<plugin>`. Only
+    that machine's reporter or driver, each a service with its own subject,
+    holds publish on its own streams, so the grant, not the record, says
+    whose they are.
+  - A program cannot read those streams directly. A felixd workload takes at
+    most 64 inputs (`MAX_INPUTS`, crates/core/src/merge.rs), and a spec whose
+    inputs change is refused once its streams hold output
+    (`conflicts_with_history`, crates/core/src/spec.rs), so a program could
+    not take in a machine that joins later. Instead a core service,
+    `nl-gather`, with its own subject and only these grants, subscribes to
+    every machine's report streams and copies each record into one stream
+    in `system`, `inputs.facts` or `inputs.<plugin>`, stamped with the node
+    id taken from the stream it read, never from the record. Programs read
+    those streams, so their inputs never change as machines come and go.
+    `nl-gather` adds no judgement of its own: it only names the writer.
   A hostile worker can therefore lie about its own machine: claim free room
   to attract placements, or report its VMs healthy when they are not. It
   cannot write another machine's facts, a request admission did not accept,
@@ -101,8 +112,9 @@ decisions where their work needs them and write none of them.**
 |---|---|
 | Core machine's `system` agent, its own subject (`group:<iss>#felixd-core`) | felixd's node role: read everything, write `leases`, `epochs`, `nodes`, lease tokens for the programs' streams |
 | Any machine's tenant felixd agent, core machines' included | Nothing |
-| A machine's facts reporter | `stream.publish` on `facts.<node>` for its own node only |
-| A driver or executor service on any machine | `stream.subscribe` on the outputs its manifest's `[acts_on]` names; `stream.publish` on `observed.<plugin>.<node>` for its own node only |
+| A machine's facts reporter | `stream.publish` on `reports.<node>.facts` for its own node only, outside `system` |
+| A driver or executor service on any machine | `stream.subscribe` on the outputs its manifest's `[acts_on]` names; `stream.publish` on `reports.<node>.<plugin>` for its own node only, outside `system` |
+| `nl-gather`, on core machines | `stream.subscribe` on every `reports.*` stream; `stream.publish` on `system`'s `inputs.*` streams; nothing else |
 | Operator | felixd's submitter role on `system`'s intake; `felixd init` once |
 | A person or workload making a request | `stream.publish` on `requests` with the request kind's grant (`vm.create` on `vm:<name>`) |
 | Tenants and their workloads otherwise | Nothing; a client resolves names with read on the name service's outputs only |
@@ -145,6 +157,9 @@ later with no change to the namespaces.
   operator list) now guards the system programs too.
 - A compromised worker still steers placement by lying about its own
   machine, as Inputs says; it cannot write a decision.
+- `nl-gather` is one more core service that can write programs' inputs. A
+  core machine already holds more than that (T24); on a worker it does not
+  run.
 - Core machines run a second felixd agent. With few system programs it is
   small; its fuel and memory limits come from the same config.
 - The issuer gains a role group, `felixd-core`, in its assertions, and the

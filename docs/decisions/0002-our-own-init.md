@@ -1,13 +1,13 @@
 # 0002: PID 1 is our own init, written in Rust
 
-**Status:** Accepted, 2026-11-18. Holds through M2, reviewed again at M4
+**Status:** Accepted, 2026-11-18. Holds through M2, reviewed again at M5
 ([#15](https://github.com/GetFelix/ninelives/issues/15)).
 
 ## Context
 
 M0 boots with whichever init the image contains. M1 is where the choice
 matters: the first-boot join, starting each role's services and keeping
-them apart all hang off PID 1. M4 moves supervision decisions onto the log.
+them apart all hang off PID 1. M5 moves supervision decisions onto the log.
 
 The init is the piece of the operating system closest to what NineLives is
 about. Starting services, restarting them and reporting their state is the
@@ -87,7 +87,7 @@ The design review changed the list in seven places:
 
 | Option | Why not |
 |---|---|
-| systemd | It does far more than a NineLives machine needs, and much of that (supervision, ordering, restart policy) is what NineLives means to move onto the log. Its M3 tools (sysext, repart, boot counting) are real losses; boot counting is a file rename we can do ourselves, and Felix upgrades ride with the image instead of sysext. It also only runs on Linux, which would make every later kernel experiment carry it. |
+| systemd | It does far more than a NineLives machine needs, and much of that (supervision, ordering, restart policy) is what NineLives means to move onto the log. Its M4 tools (sysext, repart, boot counting) are real losses; boot counting is a file rename we can do ourselves, and Felix upgrades ride with the image instead of sysext. It also only runs on Linux, which would make every later kernel experiment carry it. |
 | s6, runit or dinit | Small and proven, but we would still write the role logic, join and reporting around them, and we would be adapting our model to theirs instead of the other way round. |
 | felixd as PID 1 | felixd depends on Felix, and Felix has to be running first. It inverts the bootstrap. |
 
@@ -106,12 +106,12 @@ The design review changed the list in seven places:
   client the init starts later. Which client is part of the init's design.
 - M1 takes a few weeks longer than it would on systemd.
 - Service state can be reported as records from the start, which is where
-  M4 wants it.
+  M5 wants it.
 
 ## Reopen when
 
 - The init's design review finds that the scope above cannot be met safely
   without growing it into a general service manager.
-- M4, when supervision decisions move onto the log and the init's job
+- M5, when supervision decisions move onto the log and the init's job
   shrinks or changes.
 - A milestone needs a systemd feature with no small equivalent.

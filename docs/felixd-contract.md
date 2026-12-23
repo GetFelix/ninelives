@@ -83,7 +83,7 @@ machine's leases are not deleted and other machines wait for them to expire.
 |---|---|
 | `felixd agent` | The service the init runs |
 | `felixd ps` | The status view in M1 and the M2 demo |
-| `felixd drain`, `felixd undrain` | Planned shutdown and upgrades (M3) |
+| `felixd drain`, `felixd undrain` | Planned shutdown and upgrades (M4) |
 | `felixd check --complete` | The M2 pass condition: replays each workload and reports gaps, duplicates and divergence |
 | `felixd init` | Run once when a cluster first forms, to set up intake, admission and grants |
 

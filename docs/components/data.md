@@ -7,7 +7,7 @@ who makes its filesystem, which filesystem, with which features, and how
 it is mounted. The [init design](init.md#boot-as-root) owns finding and
 mounting it and the directories on it; the [image design](image.md#partition-layout)
 owns the partition table; [#60](https://github.com/GetFelix/ninelives/issues/60)
-owns encryption (S16, M3).
+owns encryption (S16, M4).
 
 ## What it does
 
@@ -29,7 +29,7 @@ checked by the same rebuild comparison as every other byte of the image.
 What it gives up is listed under [Security](#security) and
 [Open questions](#open-questions): every machine of a release shares the
 filesystem UUID and directory hash seed, the filesystem cannot grow with
-the disk before M5, and encryption at M3 brings formatting onto the
+the disk before M6, and encryption at M4 brings formatting onto the
 machine anyway.
 
 ## What it does not do
@@ -42,10 +42,10 @@ machine anyway.
   kernel will not mount leaves the machine `degraded`
   ([init design](init.md#failure-modes)), and the machine is replaced
   (S25), not fixed.
-- **No growth before M5.** The filesystem is exactly the target's
+- **No growth before M6.** The filesystem is exactly the target's
   `data_mib`. A disk larger than the image leaves the rest unused. Growing
   is in [Open questions](#open-questions).
-- **No encryption before M3.** The partition is plaintext until S16, as the
+- **No encryption before M4.** The partition is plaintext until S16, as the
   [threat model](../threat-model.md) says (T52).
 - **No other filesystem.** ext4 is already in the kernel
   ([kernel design](kernel.md)), has the project quotas the init's
@@ -78,7 +78,7 @@ below.
 
 | Property | Value | Why |
 |---|---|---|
-| Features | `has_journal`, `ext_attr`, `resize_inode`, `dir_index`, `filetype`, `extent`, `64bit`, `flex_bg`, `sparse_super`, `large_file`, `huge_file`, `dir_nlink`, `extra_isize`, `metadata_csum`, `quota`, `project`, and no others | ext4's usual set plus project quotas. Every feature is kernel parser code an offline writer can reach (T68), so none is added without a reason: no `inline_data`, `encrypt`, `casefold`, `ea_inode`, `large_dir`, `mmp`, `verity`, `bigalloc`, `meta_bg` or `orphan_file`. `resize_inode` keeps M5's online growth cheap. |
+| Features | `has_journal`, `ext_attr`, `resize_inode`, `dir_index`, `filetype`, `extent`, `64bit`, `flex_bg`, `sparse_super`, `large_file`, `huge_file`, `dir_nlink`, `extra_isize`, `metadata_csum`, `quota`, `project`, and no others | ext4's usual set plus project quotas. Every feature is kernel parser code an offline writer can reach (T68), so none is added without a reason: no `inline_data`, `encrypt`, `casefold`, `ea_inode`, `large_dir`, `mmp`, `verity`, `bigalloc`, `meta_bg` or `orphan_file`. `resize_inode` keeps M6's online growth cheap. |
 | Quota | Project quota tracked from the start (`quotatype=prjquota`); user and group quota off | The init gives every service directory a project id and a limit ([init design](init.md#boot-as-root), step 5) |
 | Block and inode size | 4096 and 256 bytes; one inode per 16 KiB | A 256-byte inode holds the project id |
 | Reserved blocks | 2% | A backstop: the init mounts with `resuid` set to its own uid, so it can still write records once services fill the disk. Its own project quota is the real bound. |
@@ -130,7 +130,7 @@ parse a disk an attacker may have written (T68).
 **What the kernel parses.** On first boot, only metadata the build wrote.
 On later boots, whatever earlier boots wrote, and offline tampering (X7)
 can reach the kernel's ext4 parser before the drop. That gap is unchanged
-by this page: S16 closes it at M3 (T52, T68). The exact feature list keeps
+by this page: S16 closes it at M4 (T52, T68). The exact feature list keeps
 the parser's reach to what the init needs. `metadata_csum` catches
 accidental corruption, not tampering, since a writer can recompute the
 checksums.
@@ -164,6 +164,6 @@ S11 (where credentials and records live), S16 later. **Threats.** T68
 
 | Question | Proposal | Decides | Needed by |
 |---|---|---|---|
-| Encryption at rest needs a key that exists only on the machine, so the filesystem inside it cannot come from the build | At M3 a short-lived program formats the opened mapping on first boot. It runs under its own uid with no capabilities and writes only the one device node PID 1 hands it; the build-time filesystem is then dropped. | [#60](https://github.com/GetFelix/ninelives/issues/60) | M3 |
-| Growing the partition and filesystem to the disk on clouds | Before the drop, extend the last GPT entry to the disk's end and grow ext4 online with `EXT4_IOC_RESIZE_FS`, from a helper that holds only `CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE`; or build cloud images at the disk's size | Cloud images ([#13](https://github.com/GetFelix/ninelives/issues/13)) | M5 |
+| Encryption at rest needs a key that exists only on the machine, so the filesystem inside it cannot come from the build | At M4 a short-lived program formats the opened mapping on first boot. It runs under its own uid with no capabilities and writes only the one device node PID 1 hands it; the build-time filesystem is then dropped. | [#60](https://github.com/GetFelix/ninelives/issues/60) | M4 |
+| Growing the partition and filesystem to the disk on clouds | Before the drop, extend the last GPT entry to the disk's end and grow ext4 online with `EXT4_IOC_RESIZE_FS`, from a helper that holds only `CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE`; or build cloud images at the disk's size | Cloud images ([#13](https://github.com/GetFelix/ninelives/issues/13)) | M6 |
 | Is 128 MiB enough for the M1 join test's Felix in qemu? | Measure in the first M1 cluster test and raise `data_mib` in the qemu targets if not | First-boot join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | M1 |

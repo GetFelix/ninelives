@@ -522,6 +522,7 @@ mod tests {
     }
 
     #[test]
+<<<<<<< HEAD
     fn no_cluster_kind_enabled_means_nothing_of_cluster_scope() {
         let plugins: Vec<Plugin> = sample()
             .into_iter()
@@ -536,6 +537,8 @@ mod tests {
     }
 
     #[test]
+=======
+>>>>>>> e2d3db276bf5a246121011cca5f67b9c988901ca
     fn a_plugin_that_is_not_enabled_shows_nothing() {
         let plugins = sample();
         assert!(by_noun(&plugins, "record").is_none());

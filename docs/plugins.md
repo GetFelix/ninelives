@@ -367,7 +367,7 @@ only it provides.
   previous minor version of its desired-state schema, so a cluster
   upgrades in two steps without a flag day.
 - **Order: host parts first, then control parts.** Host parts move with
-  image upgrades (M3), staged so the cluster never loses more machines
+  image upgrades (M4), staged so the cluster never loses more machines
   than it can (S22). Admission refuses to enable a control part that needs
   a kind version some machine carrying the plugin does not serve, and
   names the machines.
@@ -571,7 +571,7 @@ partition or disk the join config names, using in-tree dm-thin
 thin, snapshot-able, and not shared. The fence is the driver's own
 per-volume epoch, checked with the step. Pool size and use go in node facts
 (`facts.plg.storage-local.pool`), which `vm-placement` and Capacity read.
-Once S16 lands (M3), the pool sits on a dm-crypt device whose key is sealed
+Once S16 lands (M4), the pool sits on a dm-crypt device whose key is sealed
 like the data partition's; until then it is plaintext, as the data partition
 is, and the threat model says so. This is #327 with LVM-thin decided.
 

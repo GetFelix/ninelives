@@ -567,7 +567,7 @@ VM = "probe-vm"
 VM_BITS = [(1, "its pool socket failed, broke the layout or went quiet, or the first message was not slots"),
            (2, "it could not write slot 0's pids.max"),
            (4, "the escape probe's start was refused, or it exited with anything but 0: it opened a path "
-               "outside /usr, wrote a file, made a socket, entered a namespace or mounted, forked past its "
+               "outside /usr, wrote a file, made a socket, was not stopped by its filter, forked past its "
                "pids.max, or its stdin was not its socket")]
 NOSYS, TRACE, FILL, FLOOD = "probe-nosys", "probe-trace", "probe-fill", "probe-flood"
 # Under felixd's real profile, what it leaves out fails with EKEYREJECTED (#370).

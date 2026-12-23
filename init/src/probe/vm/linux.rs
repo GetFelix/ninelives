@@ -9,7 +9,7 @@ use rustix::process::{Pid, WaitOptions, waitpid};
 
 use super::{
     ESCAPE_FD, ESCAPE_NS, ESCAPE_PATH, ESCAPE_PIDS, ESCAPE_SOCKET, ESCAPE_WRITE, PIDS_MAX, SERVICE,
-    VM_CHILD, VM_IO, VM_LIMIT, pids_held, refused, refused_paths,
+    VM_CHILD, VM_IO, VM_LIMIT, filtered, pids_held, refused, refused_paths,
 };
 use crate::cgroups;
 use crate::probe::pool::linux::{answer, config, start};
@@ -185,8 +185,8 @@ pub(crate) fn run_escape() -> i32 {
         ("netlink", AddressFamily::NETLINK, SocketType::RAW),
     ] {
         let got = socket(family, kind, None).map(drop).map_err(errno);
-        if !refused(got) {
-            child_line(&format!("WRONG: a {name} socket was made"));
+        if !filtered(got) {
+            child_line(&format!("WRONG: a {name} socket got {got:?}"));
             code |= ESCAPE_SOCKET;
         }
     }
@@ -198,13 +198,14 @@ pub(crate) fn run_escape() -> i32 {
     )
     .map(drop)
     .map_err(errno);
-    if !refused(pair) {
-        child_line("WRONG: a socket pair was made");
+    if !filtered(pair) {
+        child_line(&format!("WRONG: a socket pair got {pair:?}"));
         code |= ESCAPE_SOCKET;
     }
 
-    // No namespace and no mount.
-    let calls: [(&str, libc::c_long, [libc::c_long; 6]); 2] = [
+    // No namespace, no mount and no ptrace. The last asks to be traced by
+    // its parent, which nothing but a filter refuses.
+    let calls: [(&str, libc::c_long, [libc::c_long; 6]); 3] = [
         (
             "unshare",
             libc::SYS_unshare,
@@ -218,14 +219,18 @@ pub(crate) fn run_escape() -> i32 {
             ],
         ),
         ("mount", libc::SYS_mount, [0, 0, 0, 0, 0, 0]),
+        (
+            "ptrace",
+            libc::SYS_ptrace,
+            [libc::c_long::from(libc::PTRACE_TRACEME), 0, 0, 0, 0, 0],
+        ),
     ];
     for (name, nr, args) in calls {
-        if !refused(
-            sys::raw_syscall(nr, args)
-                .map(drop)
-                .map_err(|e| e.raw_os_error().unwrap_or(0)),
-        ) {
-            child_line(&format!("WRONG: {name} went through"));
+        let got = sys::raw_syscall(nr, args)
+            .map(drop)
+            .map_err(|e| e.raw_os_error().unwrap_or(0));
+        if !filtered(got) {
+            child_line(&format!("WRONG: {name} got {got:?}"));
             code |= ESCAPE_NS;
         }
     }

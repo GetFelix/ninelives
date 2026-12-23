@@ -432,9 +432,10 @@ state_quota = "1M"
 # slots at uids 300100 and 300101 in group probe-vm-pool, Landlock read and
 # execute on /usr only, no slot directory, a Unix socket as the one fd, and
 # vm-escape.bpf, which allows no socket, namespace or mount. Its first
-# instance sets slot 0's pids.max to 3 and starts `init probe child
+# instance sets slot 0's pids.max to 4 and starts `init probe child
 # vm-escape` there, which must open nothing outside /usr, write nothing,
-# make no socket, enter no namespace and fork no more than the limit allows.
+# make no socket, enter no namespace and fork no more than the limit allows
+# (the slot's launcher, itself and two more).
 # It exits with that verdict and notes it is done; later instances sleep.
 # boot_image.py --services expects exactly one exit, code 0.
 [[service]]

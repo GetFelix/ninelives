@@ -21,8 +21,11 @@
 pub(crate) const SERVICE: &str = "probe-vm";
 
 /// What the service writes to slot 0's `pids.max` before the start: the
-/// probe itself and two more.
-pub(crate) const PIDS_MAX: u32 = 3;
+/// slot's launcher, whose group `<slot>/launcher/` is under the same limit,
+/// the probe itself, and two more.
+pub(crate) const PIDS_MAX: u32 = 4;
+/// The forks that leaves the probe.
+pub(crate) const FORKS: u32 = PIDS_MAX - 2;
 
 /// `probe vm`: the pool socket failed, broke the layout or went quiet, or
 /// the first message was not `slots` with none busy.
@@ -37,9 +40,9 @@ pub(crate) const VM_CHILD: i32 = 4;
 pub(crate) const ESCAPE_PATH: i32 = 1;
 /// A file opened or was made for writing.
 pub(crate) const ESCAPE_WRITE: i32 = 2;
-/// A socket or a socket pair was made.
+/// Making a socket or a socket pair was not refused by the filter.
 pub(crate) const ESCAPE_SOCKET: i32 = 4;
-/// A namespace call or `mount` went through.
+/// A namespace call, `mount` or `ptrace` was not refused by the filter.
 pub(crate) const ESCAPE_NS: i32 = 8;
 /// It started more processes than its slot's `pids.max` allows.
 pub(crate) const ESCAPE_PIDS: i32 = 16;
@@ -73,21 +76,31 @@ pub(crate) fn refused_paths(data: &str) -> Vec<String> {
     out
 }
 
-/// How a refused call must end: with an error. Which error depends on
-/// which layer stops it (Landlock's `EACCES`, the filter's `EKEYREJECTED`,
-/// a missing path's `ENOENT`), and any of them keeps the probe in.
+/// How a refused open must end: with an error. Which error depends on
+/// which layer stops it (Landlock's `EACCES`, a missing path's `ENOENT`, a
+/// read-only mount's `EROFS`), and any of them keeps the probe in.
 pub(crate) fn refused(got: Result<(), i32>) -> bool {
     got.is_err()
+}
+
+/// The errno every filter denies with (#85).
+const EKEYREJECTED: i32 = 129;
+
+/// Whether the filter is what refused a call it leaves out. Any other
+/// error, such as `mount`'s own on null pointers, means the call reached
+/// the kernel and the filter went untested.
+pub(crate) fn filtered(got: Result<(), i32>) -> bool {
+    got == Err(EKEYREJECTED)
 }
 
 const EAGAIN: i32 = 11;
 
 /// Whether the slot's limit is what stopped the probe's forks: with
-/// `pids.max` at [`PIDS_MAX`], exactly `PIDS_MAX - 1` went through and the
-/// next failed with `EAGAIN`. Fewer means something else refused them and
+/// `pids.max` at [`PIDS_MAX`], exactly [`FORKS`] went through and the next
+/// failed with `EAGAIN`. Fewer means something else refused them and
 /// the limit went untested; more means the limit did not hold.
 pub(crate) fn pids_held(forked: u32, next: Result<(), i32>) -> bool {
-    forked == PIDS_MAX - 1 && next == Err(EAGAIN)
+    forked == FORKS && next == Err(EAGAIN)
 }
 
 #[cfg(all(target_os = "linux", not(test)))]

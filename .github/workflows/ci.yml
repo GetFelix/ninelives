@@ -733,6 +733,7 @@ jobs:
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
       issuer: ${{ steps.issuer.outputs.artifact-id }}
+      join: ${{ steps.join.outputs.artifact-id }}
     # The same Debian 13 container as the image job, by digest. gcc comes from
     # the lock and the Rust toolchain from the pins in images/tools.toml,
     # checked by SHA-256 (scripts/init-build.sh); nothing from the runner.
@@ -757,6 +758,11 @@ jobs:
       # prepare fetched with the init's: nl-issuer, for the issuer image.
       - name: Build nl-issuer
         run: scripts/init-build.sh build --work /__w/_temp/init --issuer
+      # nl-join from join/Cargo.lock, which prepare fetched too: no image
+      # installs it yet (#5); built here so both builds are held to the same
+      # pins and compared.
+      - name: Build nl-join
+        run: scripts/init-build.sh build --work /__w/_temp/init --join
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -773,6 +779,12 @@ jobs:
         with:
           name: issuer-x86_64
           path: /__w/_temp/init/out/nl-issuer
+          if-no-files-found: error
+      - id: join
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: join-x86_64
+          path: /__w/_temp/init/out/nl-join
           if-no-files-found: error
 
   # Build B of the kernel (image.md, "Reproducibility"): the x86_64 kernel again
@@ -865,6 +877,7 @@ jobs:
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
       issuer: ${{ steps.issuer.outputs.artifact-id }}
+      join: ${{ steps.join.outputs.artifact-id }}
     container:
       image: debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 # trixie-20261104-slim
     env:
@@ -907,6 +920,13 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --issuer
+      - name: Build nl-join, one job, cargo 400 days ahead
+        timeout-minutes: 20
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --join
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -918,6 +938,12 @@ jobs:
         with:
           name: issuer-x86_64-rebuild
           path: /__w/_temp/init-other/out/nl-issuer
+          if-no-files-found: error
+      - id: join
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: join-x86_64-rebuild
+          path: /__w/_temp/init-other/out/nl-join
           if-no-files-found: error
 
   # Builds the x86_64 qemu production image from this commit: fetch and
@@ -1145,11 +1171,13 @@ jobs:
           INIT_B: ${{ needs.init-rebuild.outputs.artifact }}
           ISSUER_A: ${{ needs.init-binary.outputs.issuer }}
           ISSUER_B: ${{ needs.init-rebuild.outputs.issuer }}
+          JOIN_A: ${{ needs.init-binary.outputs.join }}
+          JOIN_B: ${{ needs.init-rebuild.outputs.join }}
         run: |
-          for v in IMAGE_A IMAGE_B INIT_A INIT_B ISSUER_A ISSUER_B; do
+          for v in IMAGE_A IMAGE_B INIT_A INIT_B ISSUER_A ISSUER_B JOIN_A JOIN_B; do
             [[ ${!v} =~ ^[0-9]+$ ]] || { echo "$v: no artifact id" >&2; exit 1; }
           done
-          [[ $IMAGE_A != "$IMAGE_B" && $INIT_A != "$INIT_B" && $ISSUER_A != "$ISSUER_B" ]] || { echo "a build would be compared with itself" >&2; exit 1; }
+          [[ $IMAGE_A != "$IMAGE_B" && $INIT_A != "$INIT_B" && $ISSUER_A != "$ISSUER_B" && $JOIN_A != "$JOIN_B" ]] || { echo "a build would be compared with itself" >&2; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -1191,6 +1219,22 @@ jobs:
           artifact-ids: ${{ needs.init-rebuild.outputs.issuer }}
           merge-multiple: true
           path: /__w/_temp/compare/issuer-b
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.init-binary.outputs.join }}
+          merge-multiple: true
+          path: /__w/_temp/compare/join-a
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.init-rebuild.outputs.join }}
+          merge-multiple: true
+          path: /__w/_temp/compare/join-b
+      # nl-join is in no image yet (#5), so it is held to the same check
+      # here, byte for byte.
+      - name: nl-join is the same both times
+        run: |
+          sha256sum /__w/_temp/compare/join-a/nl-join /__w/_temp/compare/join-b/nl-join
+          cmp /__w/_temp/compare/join-a/nl-join /__w/_temp/compare/join-b/nl-join
       - name: Compare the two builds
         run: |
           scripts/image-compare.sh --a /__w/_temp/compare/a --b /__w/_temp/compare/b \
@@ -1869,6 +1913,7 @@ jobs:
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
       issuer: ${{ steps.issuer.outputs.artifact-id }}
+      join: ${{ steps.join.outputs.artifact-id }}
     # The same Debian 13 container as the image job, by digest. gcc comes from
     # the lock and the Rust toolchain from the pins in images/tools.toml,
     # checked by SHA-256 (scripts/init-build.sh); nothing from the runner.
@@ -1894,6 +1939,11 @@ jobs:
       # As on x86_64: nl-issuer, for image-issuer-aarch64.
       - name: Build nl-issuer
         run: scripts/init-build.sh build --work /__w/_temp/init --issuer
+      # nl-join from join/Cargo.lock, which prepare fetched too: no image
+      # installs it yet (#5); built here so both builds are held to the same
+      # pins and compared.
+      - name: Build nl-join
+        run: scripts/init-build.sh build --work /__w/_temp/init --join
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1910,6 +1960,12 @@ jobs:
         with:
           name: issuer-aarch64
           path: /__w/_temp/init/out/nl-issuer
+          if-no-files-found: error
+      - id: join
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: join-aarch64
+          path: /__w/_temp/init/out/nl-join
           if-no-files-found: error
 
   kernel-rebuild-aarch64:
@@ -1991,6 +2047,7 @@ jobs:
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
       issuer: ${{ steps.issuer.outputs.artifact-id }}
+      join: ${{ steps.join.outputs.artifact-id }}
     container:
       image: debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 # trixie-20261104-slim
     env:
@@ -2034,6 +2091,13 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --issuer
+      - name: Build nl-join, one job, cargo 400 days ahead
+        timeout-minutes: 20
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --join
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2045,6 +2109,12 @@ jobs:
         with:
           name: issuer-aarch64-rebuild
           path: /__w/_temp/init-other/out/nl-issuer
+          if-no-files-found: error
+      - id: join
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: join-aarch64-rebuild
+          path: /__w/_temp/init-other/out/nl-join
           if-no-files-found: error
 
   image-aarch64:
@@ -2260,11 +2330,13 @@ jobs:
           INIT_B: ${{ needs.init-rebuild-aarch64.outputs.artifact }}
           ISSUER_A: ${{ needs.init-binary-aarch64.outputs.issuer }}
           ISSUER_B: ${{ needs.init-rebuild-aarch64.outputs.issuer }}
+          JOIN_A: ${{ needs.init-binary-aarch64.outputs.join }}
+          JOIN_B: ${{ needs.init-rebuild-aarch64.outputs.join }}
         run: |
-          for v in IMAGE_A IMAGE_B INIT_A INIT_B ISSUER_A ISSUER_B; do
+          for v in IMAGE_A IMAGE_B INIT_A INIT_B ISSUER_A ISSUER_B JOIN_A JOIN_B; do
             [[ ${!v} =~ ^[0-9]+$ ]] || { echo "$v: no artifact id" >&2; exit 1; }
           done
-          [[ $IMAGE_A != "$IMAGE_B" && $INIT_A != "$INIT_B" && $ISSUER_A != "$ISSUER_B" ]] || { echo "a build would be compared with itself" >&2; exit 1; }
+          [[ $IMAGE_A != "$IMAGE_B" && $INIT_A != "$INIT_B" && $ISSUER_A != "$ISSUER_B" && $JOIN_A != "$JOIN_B" ]] || { echo "a build would be compared with itself" >&2; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -2306,6 +2378,22 @@ jobs:
           artifact-ids: ${{ needs.init-rebuild-aarch64.outputs.issuer }}
           merge-multiple: true
           path: /__w/_temp/compare/issuer-b
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.init-binary-aarch64.outputs.join }}
+          merge-multiple: true
+          path: /__w/_temp/compare/join-a
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.init-rebuild-aarch64.outputs.join }}
+          merge-multiple: true
+          path: /__w/_temp/compare/join-b
+      # nl-join is in no image yet (#5), so it is held to the same check
+      # here, byte for byte.
+      - name: nl-join is the same both times
+        run: |
+          sha256sum /__w/_temp/compare/join-a/nl-join /__w/_temp/compare/join-b/nl-join
+          cmp /__w/_temp/compare/join-a/nl-join /__w/_temp/compare/join-b/nl-join
       - name: Compare the two builds
         run: |
           scripts/image-compare.sh --a /__w/_temp/compare/a --b /__w/_temp/compare/b \

@@ -112,7 +112,9 @@ reading the streams the --in paths name, and waits up to 60 seconds (or
 --wait-secs) for admission to decide and record it. Admission decides under
 the cluster's policy, as you: a workload is changed only by its owner. It
 writes the module to the modules cache and one request to sys.intake, and
-nothing else. Everything but the module and its inputs is felixd's default.
+nothing else. Everything but the module and its inputs is felixd's default,
+so it refuses a workload whose spec sets more, or that has output from
+another module or inputs.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 

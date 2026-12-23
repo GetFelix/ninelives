@@ -194,6 +194,9 @@ async fn ask_for<L: Log, I: Intake>(
              it), so nothing would decide the request; nothing was written"
         )));
     }
+    unchanged_otherwise(log, &ask.id, &spec)
+        .await
+        .map_err(Stopped::Unasked)?;
     // Read before the request is published, so its decision and record are
     // after both.
     let decisions_from = log
@@ -223,6 +226,85 @@ async fn ask_for<L: Log, I: Intake>(
         },
         specs_from,
     ))
+}
+
+/// Refuses, before anything is written, a request that would change what
+/// `fx run` cannot see or say. Admission does not compare a request with the
+/// workload's history, so for a workload that has run, another module or
+/// inputs would be accepted and then parked by its node as a spec conflict,
+/// as `felixd run` refuses up front. And `fx run` sends felixd's defaults for
+/// everything but the module and inputs, so a workload whose spec sets
+/// anything else (limits, upgrades, skips, effects, a group) would lose it
+/// without a word.
+async fn unchanged_otherwise<L: Log>(log: &L, id: &str, sent: &WorkloadSpec) -> Result<()> {
+    let Some(value) = log
+        .cache_get(names::WORKLOADS, id)
+        .await
+        .map_err(read)
+        .with_context(|| format!("read workload {id}'s entry in the workloads cache"))?
+    else {
+        return Ok(());
+    };
+    let current = WorkloadSpec::decode(&value).map_err(|e| {
+        anyhow::anyhow!("workload {id}'s entry in the workloads cache does not read: {e:?}")
+    })?;
+    if has_run(log, id).await?
+        && let Some(conflict) = current.conflicts_with_history(sent)
+    {
+        bail!(
+            "workload {id} already has output, and {conflict}; run it under a new id. Nothing was \
+             written"
+        );
+    }
+    let set = set_otherwise(&current, sent);
+    if !set.is_empty() {
+        bail!(
+            "workload {id}'s spec sets {}, which fx run would send as felixd's defaults; change it \
+             with felixd run. Nothing was written",
+            set.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Whether workload `id` has written output or a snapshot.
+async fn has_run<L: Log>(log: &L, id: &str) -> Result<bool> {
+    for stream in [names::output_stream(id), names::snapshot_stream(id)] {
+        let stream = StreamRef::named(&stream);
+        match log.tail(&stream).await {
+            Ok(tail) if tail > 0 => return Ok(true),
+            Ok(_) | Err(ReadError::NoStream) => {}
+            Err(e) => {
+                return Err(read(e)).with_context(|| format!("read where {} ends", stream.name));
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The fields of `current`, other than the module and inputs and what
+/// admission and the nodes fill in, that differ from `sent`.
+fn set_otherwise(current: &WorkloadSpec, sent: &WorkloadSpec) -> Vec<String> {
+    let mut current = current.clone();
+    current.module.clone_from(&sent.module);
+    current.inputs.clone_from(&sent.inputs);
+    current.owner = None;
+    current.state = WorkloadState::Running;
+    current.failure = None;
+    current.record = None;
+    current.say_reads();
+    let (Ok(serde_json::Value::Object(a)), Ok(serde_json::Value::Object(b))) =
+        (serde_json::to_value(&current), serde_json::to_value(sent))
+    else {
+        return vec!["fields fx cannot compare".to_owned()];
+    };
+    let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter(|k| a.get(*k) != b.get(*k))
+        .map(|k| k.replace('_', " "))
+        .collect()
 }
 
 fn decisions_stream() -> StreamRef {

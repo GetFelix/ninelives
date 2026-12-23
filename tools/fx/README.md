@@ -71,7 +71,11 @@ to 60 seconds (`--wait-secs`) for admission's decision and the spec record
 for it. Admission decides under the cluster's policy, and the requester is
 you as the broker authenticated you, so only a workload's owner (or an
 operator) can change it. Everything but the module and its inputs is
-felixd's default; other settings stay with `felixd run`.
+felixd's default; other settings stay with `felixd run`. On a workload that
+exists, it refuses before writing anything if the workload has output and the
+module or inputs differ (admission would accept it and the node would park it
+as a spec conflict), or if its spec sets anything fx run would send as the
+default.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no

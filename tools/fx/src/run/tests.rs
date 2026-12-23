@@ -481,3 +481,81 @@ fn fx_runs_spec_needs_no_record_level() {
     assert_eq!(spec.reads_needed(), None);
     assert_eq!(spec.reads, 0);
 }
+
+/// Workload `ID` as it stands: its spec in the workloads cache, and output
+/// written when `ran`.
+fn existing(cluster: &Cluster, spec: &WorkloadSpec, ran: bool) {
+    let mut log = cluster.log.borrow_mut();
+    log.cache.insert(ID.to_owned(), spec.encode());
+    if ran {
+        log.put(&names::output_stream(ID), 0, vec![4, 1]);
+    }
+}
+
+#[test]
+fn another_module_for_a_workload_with_output_is_refused_before_writing() {
+    let cluster = Cluster::new(Admission::Decides);
+    existing(
+        &cluster,
+        &spec_of(ID, &"d".repeat(64), vec!["orders".into()]),
+        true,
+    );
+    let Err(Stopped::Unasked(why)) = submit(&cluster, &ask(&["orders"]), &counter()) else {
+        panic!()
+    };
+    assert!(format!("{why:#}").contains("already has output, and it runs module dddd"));
+    assert!(cluster.puts.borrow().is_empty());
+    assert!(cluster.publishes.borrow().is_empty());
+    // Other inputs too.
+    existing(
+        &cluster,
+        &spec_of(ID, &module::hash(COUNTER), vec!["prices".into()]),
+        true,
+    );
+    let Err(Stopped::Unasked(why)) = submit(&cluster, &ask(&["orders"]), &counter()) else {
+        panic!()
+    };
+    assert!(format!("{why:#}").contains("it reads prices"));
+}
+
+#[test]
+fn the_same_module_and_inputs_again_go_through() {
+    let cluster = Cluster::new(Admission::Decides);
+    existing(
+        &cluster,
+        &spec_of(ID, &module::hash(COUNTER), vec!["orders".into()]),
+        true,
+    );
+    let submitted = submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
+}
+
+#[test]
+fn a_workload_that_never_ran_takes_another_module() {
+    let cluster = Cluster::new(Admission::Decides);
+    existing(
+        &cluster,
+        &spec_of(ID, &"d".repeat(64), vec!["prices".into()]),
+        false,
+    );
+    let submitted = submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
+}
+
+#[test]
+fn settings_fx_run_cannot_send_are_not_reset_without_a_word() {
+    let cluster = Cluster::new(Admission::Decides);
+    let mut spec = spec_of(ID, &module::hash(COUNTER), vec!["orders".into()]);
+    spec.snapshot_every = 7;
+    spec.limits.fuel_per_call = spec.limits.fuel_per_call.saturating_add(1);
+    // What admission and the nodes fill in is not a setting.
+    spec.owner = Some("bob".to_owned());
+    existing(&cluster, &spec, true);
+    let Err(Stopped::Unasked(why)) = submit(&cluster, &ask(&["orders"]), &counter()) else {
+        panic!()
+    };
+    let why = format!("{why:#}");
+    assert!(why.contains("sets limits, snapshot every"), "{why}");
+    assert!(!why.contains("owner"), "{why}");
+    assert!(cluster.publishes.borrow().is_empty());
+}

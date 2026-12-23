@@ -49,6 +49,10 @@ skip = [
     { crate = "digest@0.10.7", reason = "sha2 0.10 under felixd-core" },
     { crate = "block-buffer@0.10.4", reason = "sha2 0.10 under felixd-core" },
     { crate = "crypto-common@0.1.7", reason = "sha2 0.10 under felixd-core" },
+    # The join takes getrandom 0.2 directly, the version ring 0.17 uses, so
+    # its keys come only from getrandom(2); felix-client's ahash and quinn's
+    # rand use 0.4.
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 and the join, beside ahash's and rand's 0.4" },
 ]
 
 [sources]

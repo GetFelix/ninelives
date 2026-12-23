@@ -67,6 +67,9 @@ const WRITE: u64 = READ
     | MAKE_SOCK
     | MAKE_FIFO
     | REFER;
+/// What a `write` rule grants, for a rule the init adds itself: a slot's
+/// own directory (0017).
+pub(crate) const WRITE_DIR: u64 = WRITE;
 /// `devices`: read, write and ioctl the listed device files, nothing else.
 const DEVICE: u64 = READ_FILE | WRITE_FILE | IOCTL_DEV;
 
@@ -257,7 +260,59 @@ fn start_calls() -> [libc::c_long; 22] {
 /// answer wins, so the launcher can do what a start takes, and the
 /// service, which runs under both filters, ends with exactly its own.
 pub(crate) fn launcher_prefix() -> Option<Vec<Insn>> {
-    let calls = start_calls();
+    prefix_for(&start_calls())
+}
+
+/// What a pool's service's launcher takes beyond [`start_calls`] (0017):
+/// waiting on its service's pool socket and its slots' sockets, a new
+/// pool socket for each start, and `fstat` and `SO_DOMAIN` to check the
+/// kind of each fd a start passes.
+fn pool_calls() -> Vec<libc::c_long> {
+    let mut calls = vec![
+        libc::SYS_ppoll,
+        libc::SYS_socketpair,
+        libc::SYS_getsockopt,
+        libc::SYS_fstat,
+        libc::SYS_newfstatat,
+        libc::SYS_statx,
+        libc::SYS_fcntl,
+    ];
+    #[cfg(target_arch = "x86_64")]
+    calls.push(libc::SYS_poll);
+    calls
+}
+
+/// What a slot's launcher takes beyond [`pool_calls`]: reaping its child
+/// through the pidfd, and emptying its slot's directory on `reset`.
+fn slot_calls() -> Vec<libc::c_long> {
+    let mut calls = pool_calls();
+    calls.extend([
+        libc::SYS_waitid,
+        libc::SYS_getdents64,
+        libc::SYS_openat,
+        libc::SYS_unlinkat,
+        libc::SYS_lseek,
+    ]);
+    calls
+}
+
+/// The prefix of a pool service's launcher's own filter: a launcher's,
+/// with [`pool_calls`].
+pub(crate) fn pool_launcher_prefix() -> Option<Vec<Insn>> {
+    let mut calls = start_calls().to_vec();
+    calls.extend(pool_calls());
+    prefix_for(&calls)
+}
+
+/// The prefix of a slot's launcher's own filter, in front of the pool's
+/// program: a launcher's, with [`slot_calls`].
+pub(crate) fn slot_launcher_prefix() -> Option<Vec<Insn>> {
+    let mut calls = start_calls().to_vec();
+    calls.extend(slot_calls());
+    prefix_for(&calls)
+}
+
+fn prefix_for(calls: &[libc::c_long]) -> Option<Vec<Insn>> {
     // ld arch, jeq arch, ld nr, one jeq per call, then the prlimit64 check
     // (jeq nr, ld low, jeq 0, ld high, jeq 0), then ret allow.
     let allow = calls.len().checked_add(8)?;
@@ -292,7 +347,7 @@ pub(crate) fn launcher_prefix() -> Option<Vec<Insn>> {
     out.push(ld(ARCH));
     out.push(jeq(out.len(), AUDIT_ARCH, false)?);
     out.push(ld(NR));
-    for call in calls {
+    for &call in calls {
         out.push(jeq(out.len(), nr(call)?, true)?);
     }
     out.push(jeq(out.len(), nr(libc::SYS_prlimit64)?, false)?);

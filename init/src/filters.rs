@@ -26,6 +26,12 @@ pub(crate) const OWN: &str = "own.bpf";
 pub(crate) const LAUNCHER: &str = "launcher.bpf";
 /// The prefix of every service's filter: the rules each service keeps.
 pub(crate) const SERVICE: &str = "service.bpf";
+/// The prefix of the launcher of a service with a child pool (0017), written
+/// only for a config that has one.
+pub(crate) const POOL_LAUNCHER: &str = "pool-launcher.bpf";
+/// The prefix of a slot's launcher's own filter, in front of its pool's
+/// program; written only for a config with a pool.
+pub(crate) const SLOT_LAUNCHER: &str = "slot-launcher.bpf";
 
 /// The packet filter's file for `scope`: one nfnetlink batch.
 pub(crate) fn firewall_file(scope: Scope) -> String {
@@ -97,8 +103,9 @@ pub(crate) fn scopes(config: &Config) -> Vec<Scope> {
 }
 
 /// Every file `init filters` writes for `config`, by name, in this order:
-/// PID 1's filter, the launcher's prefix, the service prefix, then the
-/// packet filter for each of [`scopes`]. `None` only if a compiler
+/// PID 1's filter, the launcher's prefix, the service prefix, the two pool
+/// prefixes if a service has a pool, then the packet filter for each of
+/// [`scopes`]. `None` only if a compiler
 /// failed, which the tests rule out.
 pub(crate) fn compile(config: &Config) -> Option<Vec<(String, Vec<u8>)>> {
     let mut out = vec![
@@ -112,6 +119,16 @@ pub(crate) fn compile(config: &Config) -> Option<Vec<(String, Vec<u8>)>> {
             sandbox::bytes(&service_filter::prefix()?),
         ),
     ];
+    if config.services.iter().any(|s| s.children.is_some()) {
+        out.push((
+            POOL_LAUNCHER.to_owned(),
+            sandbox::bytes(&sandbox::pool_launcher_prefix()?),
+        ));
+        out.push((
+            SLOT_LAUNCHER.to_owned(),
+            sandbox::bytes(&sandbox::slot_launcher_prefix()?),
+        ));
+    }
     for scope in scopes(config) {
         let batch = firewall::encode(&firewall::compile(config, scope), 1).ok()?;
         out.push((firewall_file(scope), batch.bytes));

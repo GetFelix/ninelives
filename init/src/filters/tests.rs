@@ -150,3 +150,32 @@ fn stacking_the_files_makes_the_launchers_filters() {
         service_filter::service_program(&service)
     );
 }
+
+#[test]
+fn a_config_with_a_pool_gets_the_two_pool_prefixes() {
+    use crate::config::pool::tests::{POOL, with_pool};
+    let c = load(&with_pool(POOL));
+    let files = compile(&c).unwrap();
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names[..5],
+        [
+            "own.bpf",
+            "launcher.bpf",
+            "service.bpf",
+            "pool-launcher.bpf",
+            "slot-launcher.bpf"
+        ]
+    );
+    let program = |name: &str| {
+        let (_, bytes) = files.iter().find(|(n, _)| n == name).unwrap();
+        instructions(bytes).unwrap()
+    };
+    let pool = program(POOL_LAUNCHER);
+    assert_eq!(pool, sandbox::pool_launcher_prefix().unwrap());
+    assert!(check(&pool, Shape::Prefix));
+    assert!(!check(&pool, Shape::Whole));
+    let slot = program(SLOT_LAUNCHER);
+    assert_eq!(slot, sandbox::slot_launcher_prefix().unwrap());
+    assert!(check(&slot, Shape::Prefix));
+}

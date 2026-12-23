@@ -343,7 +343,7 @@ fn pid1_refuses_a_bad_up() {
     assert_eq!(decode_up(&long), Err(Bad::Length));
     assert_eq!(decode_up(&header(UP_FAILED, 0)), Err(Bad::Length));
     assert_eq!(decode_up(&failed(u8::MAX, 1)), Err(Bad::UnknownStep));
-    assert_eq!(decode_up(&failed(29, 1)), Err(Bad::UnknownStep));
+    assert_eq!(decode_up(&failed(30, 1)), Err(Bad::UnknownStep));
     assert_eq!(decode_up(&failed(0, -1)), Err(Bad::Errno));
     assert_eq!(decode_up(&failed(0, 4096)), Err(Bad::Errno));
     // A step without a code is sent as one PID 1 refuses.

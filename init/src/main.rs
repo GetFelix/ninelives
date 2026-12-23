@@ -49,6 +49,7 @@ mod select;
 mod service;
 mod service_filter;
 mod signals;
+mod slot;
 mod start;
 mod state;
 mod watchdog;

@@ -1,0 +1,9 @@
+QEMU 8.2.2, 4 vCPU sandbox, page cache
+                                               4k write p50, p99 | 4k write, 32 deep | 4k read p50, p99 | 4k read, 32 deep | 1 MiB writes
+  QEMU, one file                                   70 us    153 |   49.5k iops |     55 us    142 |   44.1k iops |   2516 MB/s
+  QEMU mirror, write-blocking                     175 us    399 |   15.9k iops |     53 us    157 |   45.9k iops |    747 MB/s
+  QEMU quorum over file and NBD                   121 us    255 |   16.4k iops |    103 us    232 |   31.3k iops |    964 MB/s
+  prototype, one copy left                         77 us    171 |  104.3k iops |     55 us    125 |  164.2k iops |   2763 MB/s
+  prototype, both copies, peer 0 us away          134 us    334 |   35.8k iops |     60 us    151 |  163.7k iops |   1367 MB/s
+  prototype, both copies, peer 100 us away        272 us    586 |   32.8k iops |     59 us    138 |  164.6k iops |   1335 MB/s
+  prototype, both copies, peer 500 us away        848 us   1466 |   26.7k iops |     59 us    161 |  164.5k iops |   1290 MB/s

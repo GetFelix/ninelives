@@ -51,6 +51,8 @@ pub(crate) enum Command {
     Issuer {
         ask: crate::issuer::Ask,
         json: bool,
+        /// Send a command that changes the registry, not just preview it.
+        yes: bool,
         conn: Box<crate::issuer::IssuerConn>,
     },
     /// `fx node replace`, which previews only and needs no settings.
@@ -99,6 +101,10 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx issuer list tokens|nodes|intermediates [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
+       fx issuer revoke-node <id> [--yes] [issuer settings]
+       fx issuer revoke-token <token> [--yes] [issuer settings]
+       fx issuer make-token core|storage|worker <node> --out <path>
+             [--lifetime-mins <n>] [--from <prefix>] [--yes] [issuer settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
 
@@ -133,8 +139,12 @@ another module or inputs.
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
 printed), and keys the assertion keys, or with --jwks the JWK set for
-Felix's inline jwks. Each is read-only, and the issuer logs it with your
-name.
+Felix's inline jwks. revoke-node, revoke-token and make-token change the
+registry: without --yes each prints what it would send and sends nothing.
+make-token writes the new token's config, padded to a config partition, to
+--out, a new file only you can read; it holds the token's secret. The issuer
+logs every command with your name.
+
 node replace lists, in order, every step that replaces a machine believed
 compromised: cutting it off, revoking it at the issuer and the control plane,
 rotating what it could reach, the wipe and the rejoin under a new id, with the
@@ -418,13 +428,45 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     let mut words: Vec<String> = Vec::new();
     let mut json = false;
     let mut jwks = false;
+    let mut yes = false;
     let mut after = None;
+    let mut out = None;
+    let mut lifetime = None;
+    let mut source = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
             json = true;
         } else if arg == "--jwks" {
             jwks = true;
+        } else if arg == "--yes" {
+            yes = true;
+        } else if arg == "--out" {
+            let value = args.next().ok_or("--out needs a path")?;
+            if out.replace(PathBuf::from(value)).is_some() {
+                return Err("--out given twice".to_owned());
+            }
+        } else if arg == "--lifetime-mins" {
+            let value = args.next().ok_or("--lifetime-mins needs a value")?;
+            let minutes = value
+                .parse::<u8>()
+                .ok()
+                .filter(|m| (1..=60).contains(m))
+                .ok_or("--lifetime-mins is 1 to 60")?;
+            if lifetime.replace(minutes).is_some() {
+                return Err("--lifetime-mins given twice".to_owned());
+            }
+        } else if arg == "--from" {
+            let value = args.next().ok_or("--from needs a prefix")?;
+            let prefix = source_prefix(value).ok_or_else(|| {
+                format!(
+                    "--from {:?} is not an address prefix with no host bits, such as 10.0.4.0/24",
+                    crate::render::escape(value.as_bytes())
+                )
+            })?;
+            if source.replace(prefix).is_some() {
+                return Err("--from given twice".to_owned());
+            }
         } else if arg == "--after" {
             let value = args.next().ok_or("--after needs a hash")?;
             if after.is_some() {
@@ -455,13 +497,34 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         ["list", "intermediates"] => Ask::List(Table::Intermediates),
         ["alerts"] => Ask::Alerts { after },
         ["keys"] => Ask::Keys { jwks },
+        ["revoke-node", node] => Ask::RevokeNode(node_id(node)?),
+        ["revoke-token", token] => Ask::RevokeToken(
+            hex16(token).ok_or("a token id is the 32 hex digits fx issuer list tokens prints")?,
+        ),
+        ["make-token", role, node] => Ask::MakeToken {
+            role: ninelives_join::state::Role::from_name(role)
+                .ok_or("the role is core, storage or worker")?,
+            node: node_id(node)?,
+            lifetime: lifetime.take(),
+            source: source.take(),
+            out: out
+                .take()
+                .ok_or("give the file for the config with --out <path>")?,
+        },
         _ => {
             return Err(
-                "give fx issuer list tokens|nodes|intermediates, fx issuer alerts or fx issuer keys"
+                "give fx issuer list tokens|nodes|intermediates, alerts, keys, revoke-node <id>, \
+                 revoke-token <token> or make-token <role> <node> --out <path>"
                     .to_owned(),
             );
         }
     };
+    if lifetime.is_some() || source.is_some() || out.is_some() {
+        return Err("--out, --lifetime-mins and --from are for fx issuer make-token".to_owned());
+    }
+    if yes && !ask.writes() {
+        return Err("--yes is for the commands that change the registry".to_owned());
+    }
     if after.is_some() && !matches!(ask, Ask::Alerts { .. }) {
         return Err("--after is for fx issuer alerts".to_owned());
     }
@@ -503,20 +566,58 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         cert_file: need("--operator-cert")?.into(),
         key_file: need("--operator-key")?.into(),
     });
-    Ok(Command::Issuer { ask, json, conn })
+    Ok(Command::Issuer {
+        ask,
+        json,
+        yes,
+        conn,
+    })
 }
 
-/// 64 hex digits, either case, as 32 bytes.
-fn hex32(text: &str) -> Option<[u8; 32]> {
-    if text.len() != 64 || !text.is_ascii() {
+/// A node id, as the join checks one.
+fn node_id(text: &str) -> Result<String, String> {
+    if ninelives_join::wire::valid_node_id(text) {
+        Ok(text.to_owned())
+    } else {
+        Err(format!(
+            "{:?} is not a node id: one lowercase label of a-z, 0-9 and -",
+            crate::render::escape(text.as_bytes())
+        ))
+    }
+}
+
+/// An address prefix with no host bits, such as `10.0.4.0/24`.
+fn source_prefix(text: &str) -> Option<ninelives_join::wire::admin::Source> {
+    use ninelives_join::wire::admin::Source;
+    let (addr, len) = text.split_once('/')?;
+    let len: u8 = len.parse().ok()?;
+    let source = match addr.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(a) => Source::V4(a.octets(), len),
+        std::net::IpAddr::V6(a) => Source::V6(a.octets(), len),
+    };
+    source.valid().then_some(source)
+}
+
+/// 32 hex digits as 16 bytes.
+fn hex16(text: &str) -> Option<[u8; 16]> {
+    hex_bytes(text)
+}
+
+/// `2 * N` hex digits, either case, as `N` bytes.
+fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N.checked_mul(2)? || !text.is_ascii() {
         return None;
     }
-    let mut out = [0u8; 32];
+    let mut out = [0u8; N];
     for (byte, pair) in out.iter_mut().zip(text.as_bytes().chunks(2)) {
         let pair = std::str::from_utf8(pair).ok()?;
         *byte = u8::from_str_radix(pair, 16).ok()?;
     }
     Some(out)
+}
+
+fn hex32(text: &str) -> Option<[u8; 32]> {
+    hex_bytes(text)
 }
 
 /// The words a command was given.
@@ -639,8 +740,9 @@ mod tests {
     fn fx_issuer_reads_its_own_settings() {
         use crate::issuer::Ask;
         use ninelives_join::wire::admin::Table;
-        let Command::Issuer { ask, json, conn } =
-            parse(&issuer_args(&["list", "nodes", "--json"]), &none).unwrap()
+        let Command::Issuer {
+            ask, json, conn, ..
+        } = parse(&issuer_args(&["list", "nodes", "--json"]), &none).unwrap()
         else {
             panic!()
         };
@@ -674,6 +776,99 @@ mod tests {
             panic!()
         };
         assert_eq!(conn.name, "from.env");
+    }
+
+    #[test]
+    fn fx_issuer_reads_the_writes_and_their_options() {
+        use crate::issuer::Ask;
+        use ninelives_join::state::Role;
+        use ninelives_join::wire::admin::Source;
+        let Command::Issuer { ask, yes, .. } =
+            parse(&issuer_args(&["revoke-node", "node-7", "--yes"]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::RevokeNode("node-7".to_owned()));
+        assert!(yes);
+        let token = "0a".repeat(16);
+        let Command::Issuer { ask, yes, .. } =
+            parse(&issuer_args(&["revoke-token", &token]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::RevokeToken([0x0a; 16]));
+        assert!(!yes);
+        let Command::Issuer { ask, .. } = parse(
+            &issuer_args(&[
+                "make-token",
+                "core",
+                "core-1",
+                "--out",
+                "/tmp/c.cfg",
+                "--lifetime-mins",
+                "45",
+                "--from",
+                "2001:db8::/32",
+            ]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let mut v6 = [0u8; 16];
+        v6[..4].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8]);
+        assert_eq!(
+            ask,
+            Ask::MakeToken {
+                role: Role::Core,
+                node: "core-1".to_owned(),
+                lifetime: Some(45),
+                source: Some(Source::V6(v6, 32)),
+                out: PathBuf::from("/tmp/c.cfg"),
+            }
+        );
+    }
+
+    #[test]
+    fn fx_issuer_refuses_writes_it_cannot_send() {
+        for (words, needle) in [
+            (&["revoke-node", "Node_7"][..], "not a node id"),
+            (&["revoke-token", "abc"], "32 hex digits"),
+            (&["make-token", "core", "core-1"], "--out"),
+            (
+                &["make-token", "admin", "core-1", "--out", "x"],
+                "core, storage or worker",
+            ),
+            (
+                &[
+                    "make-token",
+                    "worker",
+                    "w-1",
+                    "--out",
+                    "x",
+                    "--from",
+                    "10.0.4.1/24",
+                ],
+                "no host bits",
+            ),
+            (
+                &[
+                    "make-token",
+                    "worker",
+                    "w-1",
+                    "--out",
+                    "x",
+                    "--lifetime-mins",
+                    "61",
+                ],
+                "1 to 60",
+            ),
+            (&["list", "nodes", "--yes"], "--yes is for"),
+            (&["keys", "--out", "x"], "for fx issuer make-token"),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
     }
 
     #[test]

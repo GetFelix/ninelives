@@ -408,3 +408,33 @@ fn slot_state_has_a_quota_of_at_least_1m() {
         "unknown key `state`",
     );
 }
+
+#[test]
+fn a_pool_s_service_may_write_its_own_children_group_and_nothing_else_there() {
+    let rule = "landlock.write = [\"/sys/fs/cgroup/ninelives/felixd/children\"]";
+    let text = with_pool(POOL).replacen(
+        "landlock.devices = [\"/dev/null\", \"/dev/urandom\"]",
+        &format!("landlock.devices = [\"/dev/null\", \"/dev/urandom\"]\n{rule}"),
+        1,
+    );
+    pool_of(&text);
+    // Without a pool, or anywhere else in the tree, it is refused.
+    let no_pool = VALID.replacen(
+        "landlock.devices = [\"/dev/null\", \"/dev/urandom\"]",
+        &format!("landlock.devices = [\"/dev/null\", \"/dev/urandom\"]\n{rule}"),
+        1,
+    );
+    refused(&no_pool, "is at, under or above /sys/fs/cgroup");
+    for other in [
+        "/sys/fs/cgroup/ninelives/felixd",
+        "/sys/fs/cgroup/ninelives/felixd/children/0",
+        "/sys/fs/cgroup/ninelives/felix/broker/children",
+    ] {
+        let text = with_pool(POOL).replacen(
+            "landlock.devices = [\"/dev/null\", \"/dev/urandom\"]",
+            &format!("landlock.devices = [\"/dev/null\", \"/dev/urandom\"]\nlandlock.write = [\"{other}\"]"),
+            1,
+        );
+        refused(&text, "is at, under or above /sys/fs/cgroup");
+    }
+}

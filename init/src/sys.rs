@@ -868,6 +868,23 @@ pub(crate) fn fd_stat(fd: RawFd) -> io::Result<(u32, u64, u64, u64)> {
     Ok((st.st_mode, st.st_dev, st.st_ino, st.st_rdev))
 }
 
+/// Takes the fd numbered `fd` that this process was given at `execve`,
+/// such as a pool service's pool socket on fd 3 (0017), once it has checked
+/// that the number is open. For the test image's pool probe, the one
+/// program in this crate given such an fd.
+#[cfg(feature = "test-image")]
+pub(crate) fn take_inherited(fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: F_GETFD takes no pointer and changes nothing; EBADF if `fd`
+    // is not open.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is open, and its only owner from here on is the
+    // returned value: the caller takes each inherited number once, at
+    // start, and nothing else in the process opened or holds it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 /// `CLOSE_RANGE_CLOEXEC`.
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
 

@@ -57,6 +57,8 @@ read, runs each input under the limits its spec set, and is record-only for
 effects: a recorded response reaches the module only when it asked the same
 request, and nothing is ever performed. `--from` and `--to` take offsets or
 RFC 3339 times; by default it compares every input with a recorded decision.
+A `--to` past the last recorded decision stops there and says so, and a range
+with no recorded decision to compare exits 1.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no

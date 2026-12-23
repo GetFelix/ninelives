@@ -87,7 +87,8 @@ modules cache, over a workload's recorded inputs and lists every decision
 record-only: a recorded response reaches the module only when it asked the
 same request, and nothing is ever performed. It compares from --from (the
 first input by default) to --to or the last input with a recorded decision,
-starting from the nearest snapshot the module can read. It reads only, and
+whichever is first, starting from the nearest snapshot the module can read. It
+exits 1 when no input in that range has a recorded decision. It reads only, and
 runs at most 1000000 inputs unless --max-inputs says more.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.

@@ -457,3 +457,46 @@ fn inodes_follow_the_quota_and_no_limit_is_zero() {
     }
     assert!(dirs(&c).iter().all(|d| d.quota >= MIN_QUOTA));
 }
+
+#[test]
+fn a_pool_with_slot_state_gets_one_project_per_slot() {
+    use crate::config::pool::tests::{POOL, with_pool};
+    let text = with_pool(&POOL.replace("args_max = 8", "args_max = 8\nstate_quota = \"64M\""));
+    let c = config::load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let all = dirs(&c);
+    let pool: Vec<&Dir> = all
+        .iter()
+        .filter(|d| d.path == CHILDREN || d.path.starts_with("children/"))
+        .collect();
+    let got: Vec<Owner> = pool
+        .iter()
+        .map(|d| (d.path.clone(), d.uid, d.gid, d.mode))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            d("children", 0, 0, 0o755),
+            d("children/felixd", 0, 0, 0o755),
+            d("children/felixd/0", 200_000, 2100, 0o700),
+            d("children/felixd/1", 200_001, 2100, 0o700),
+            d("children/felixd/2", 200_002, 2100, 0o700),
+            d("children/felixd/3", 200_003, 2100, 0o700),
+        ]
+    );
+    for slot in pool.iter().skip(2) {
+        assert_eq!(slot.quota, 64 << 20, "{}", slot.path);
+        assert_eq!(slot.project, project_id(&slot.path));
+    }
+    // Every project id is its own, as `init check` requires.
+    let mut ids: Vec<u32> = all.iter().map(|d| d.project).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all.len());
+}
+
+#[test]
+fn a_pool_without_slot_state_adds_no_directory() {
+    use crate::config::pool::tests::{POOL, with_pool};
+    let c = config::load(with_pool(POOL).as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(dirs(&c), dirs(&valid()));
+}

@@ -191,6 +191,18 @@ name = "probe-nosys"
 gid = 1916
 
 [[user]]
+name = "probe-refused"
+uid = 1950
+gid = 1950
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-refused service (a real profile refuses what it leaves out, #370)"
+
+[[group]]
+name = "probe-refused"
+gid = 1950
+
+[[user]]
 name = "probe-trace"
 uid = 1917
 gid = 1917
@@ -285,3 +297,26 @@ requirement = "test image: the smoke test's felixd agent, started only on machin
 [[group]]
 name = "smoke-felixd"
 gid = 1933
+
+[[user]]
+name = "probe-pool"
+uid = 1940
+gid = 1940
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the child pool's service (0017, #344)"
+
+[[group]]
+name = "probe-pool"
+gid = 1940
+
+[[group]]
+name = "probe-pool-pool"
+gid = 1941
+
+[[uid_range]]
+first = 300000
+count = 4
+gid = 1941
+service = "probe-pool"
+requirement = "test image: the child pool's four slots (0017, #344)"

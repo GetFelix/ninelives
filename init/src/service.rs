@@ -85,6 +85,9 @@ pub(crate) enum Why {
     Setup { step: Step, errno: i32 },
     /// Its launcher died, and only a reboot brings a new one.
     LauncherLost,
+    /// PID 1 took it out for the rest of the boot: the time service, after
+    /// a clock change outside the policy at the reboot limit (T69).
+    Retired,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +111,9 @@ pub(crate) enum Event {
     Stop,
     /// A phase's latest start passed while this service still ran.
     Kill,
+    /// Take it out for the rest of the boot: kill what runs, then `failed`,
+    /// with no restart.
+    Retire,
     /// The loop woke up; deadlines are checked against the time.
     Tick,
 }
@@ -126,6 +132,10 @@ pub(crate) enum Action {
     /// exits and closes the config partition with it (init.md, "The join's
     /// config partition fd"). Only `phases` sends it.
     Release,
+    /// Write `1` to each of its pool's slots' `run/cgroup.kill` (0017): its
+    /// children go with it once it is stopped or has failed for good. Only
+    /// the machine sends it, and only for a service with a pool.
+    KillChildren,
 }
 
 /// A service state change, for the records (init.md, "State reports").
@@ -275,6 +285,7 @@ impl Service {
             Event::LauncherLost => self.on_launcher_lost(now, &mut actions),
             Event::Stop => self.on_stop(now, &mut actions),
             Event::Kill => self.on_kill(now, &mut actions),
+            Event::Retire => self.on_retire(now, &mut actions),
             Event::Tick => self.on_tick(now, &mut actions),
         }
         actions
@@ -572,6 +583,37 @@ impl Service {
                 self.state = draining(now, Then::Stop, owed);
             }
             _ => self.on_stop(now, actions),
+        }
+    }
+
+    fn on_retire(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        // A shutdown stops it anyway, and an ended one stays as it is.
+        if self.stopping {
+            return;
+        }
+        match self.state {
+            State::Starting { .. } | State::Running { .. } | State::Stopping { .. } => {
+                let owed = !matches!(self.state, State::Starting { .. });
+                actions.push(Action::Kill);
+                self.state = draining(now, Then::Fail(Why::Retired), owed);
+            }
+            State::Draining {
+                since,
+                stuck,
+                owed,
+                emptied,
+                ..
+            } => {
+                self.state = State::Draining {
+                    since,
+                    then: Then::Fail(Why::Retired),
+                    stuck,
+                    owed,
+                    emptied,
+                };
+            }
+            State::Idle | State::Backoff { .. } => self.fail(Why::Retired, actions),
+            _ => {}
         }
     }
 

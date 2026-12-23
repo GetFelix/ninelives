@@ -32,7 +32,9 @@ mod links;
 mod net;
 mod nosys;
 mod planted;
+mod pool;
 mod process;
+mod refused;
 mod secret;
 mod trace;
 pub(crate) mod writer;
@@ -61,6 +63,10 @@ pub(crate) enum Probe {
     /// Exits 0 when all hold, otherwise with a bit for each part that does
     /// not ([`CREDS_IDS`] to [`CREDS_OOM`]).
     Creds { uid: u32, gid: u32 },
+    /// The test image's child pool's service (0017): see [`pool`].
+    Pool,
+    /// A child in one of its slots: see [`pool`].
+    Child(pool::Child),
     /// The inspector, run as the one service in `nl-inspect`, which sees
     /// every process: no root-owned file is writable on a writable mount
     /// outside `/proc`, `/sys` and `/dev` (I19); no exited child of PID 1
@@ -172,6 +178,11 @@ pub(crate) enum Probe {
     /// otherwise with a bit for each part that does not
     /// ([`nosys::NOSYS_CALL`] to [`nosys::NOSYS_UNREADABLE`]).
     Nosys,
+    /// Under a real profile (the test image runs it under `felixd.bpf`),
+    /// calls the profile leaves out must fail with `EKEYREJECTED` and one it
+    /// allows must go through (#370). Exits 0 when all hold, otherwise with
+    /// [`refused::REFUSED_PASSED`] or [`refused::REFUSED_ALLOWED`].
+    Refused,
     /// Try to look into a sibling of the same uid and into PID 1, and to
     /// write its own code through `/proc/self/mem` (kernel.md, K7): every
     /// `ptrace` attach, `process_vm_readv`, `/proc/<pid>/mem` open and the
@@ -301,7 +312,7 @@ pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe net | init probe planted <file> <NAME,...> <program> [arg ...] | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
-     init probe dump | init probe nosys | init probe trace | init probe fill <1-1024> | init probe flood <1-1024> | init probe writer";
+     init probe dump | init probe nosys | init probe refused | init probe trace | init probe fill <1-1024> | init probe flood <1-1024> | init probe writer";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -338,6 +349,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what] if what == "daemon" => Some(Probe::Daemon),
         [what] if what == "dump" => Some(Probe::Dump),
         [what] if what == "nosys" => Some(Probe::Nosys),
+        [what] if what == "refused" => Some(Probe::Refused),
         [what] if what == "trace" => Some(Probe::Trace),
         [what, mib] if what == "fill" => {
             let mib = mib.to_str()?;
@@ -361,6 +373,8 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         }
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, rest @ ..] if what == "planted" => planted::parse(rest).map(Probe::Planted),
+        [what] if what == "pool" => Some(Probe::Pool),
+        [what, rest @ ..] if what == "child" => pool::parse_child(rest).map(Probe::Child),
         [what, other] if what == "escalate" => other
             .to_str()
             .filter(|n| crate::config::valid_name(n))
@@ -588,10 +602,13 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Daemon => daemon::run(),
         Probe::Dump => dump::run(),
         Probe::Nosys => nosys::run(),
+        Probe::Refused => refused::run(),
         Probe::Trace => trace::run(),
         Probe::Fill(mib) => fill::run(mib),
         Probe::Flood(mib) => flood::run(mib),
         Probe::Writer => writer::run(),
+        Probe::Pool => pool::linux::run_pool(),
+        Probe::Child(what) => pool::linux::run_child(&what),
     }
 }
 

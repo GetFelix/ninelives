@@ -558,6 +558,7 @@ pub fn plan(ca: Ca, step: &IntermediateStep, operator: &str, t: &Tools<'_>) -> P
                     rows: vec![Row::NextKey { ca, spki }],
                     next: None,
                 }),
+                log: None,
             })
         }
         IntermediateStep::Prepare { certificate } => {

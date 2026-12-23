@@ -1,6 +1,6 @@
 # Plugins: everything beyond running workloads, chosen per deployment
 
-Decision: [0015](decisions/0015-plugins.md) (proposed). This document is the
+Decision: [0015](decisions/0015-plugins.md) (accepted). This document is the
 design behind it: what a plugin holds, how a deployment picks its plugins,
 how a plugin is trusted, installed and upgraded, how anyone adds a kind the
 core has never heard of, and how `fx` and mission control show what is
@@ -222,7 +222,7 @@ build for profiles that carry it:
 | Image list | The plugin's fragment | Checked by |
 |---|---|---|
 | `components.toml` | Its own binaries, by hash and signature | S4, 0004 |
-| `packages.toml` | Debian packages (QEMU, OVMF, `thin-provisioning-tools`) from the pinned snapshot | S4, 0006 |
+| `packages.toml` | Debian packages (QEMU, OVMF) from the pinned snapshot | S4, 0006 |
 | `executables.toml` | Every executable those bring | S1 |
 | `users.toml` | One user per service, and a reserved uid range for QEMU's child pool ([0017](decisions/0017-jailed-child-pools.md)) | S6, S24 |
 | `init.toml` | Its services, their profiles, start order and the plugin they belong to | S6 |
@@ -367,7 +367,7 @@ only it provides.
   previous minor version of its desired-state schema, so a cluster
   upgrades in two steps without a flag day.
 - **Order: host parts first, then control parts.** Host parts move with
-  image upgrades (M3), staged so the cluster never loses more machines
+  image upgrades (M4), staged so the cluster never loses more machines
   than it can (S22). Admission refuses to enable a control part that needs
   a kind version some machine carrying the plugin does not serve, and
   names the machines.
@@ -501,8 +501,10 @@ can use it after.
 - **A machine whose kind version is older than the controller needs:** the
   node page says so and names the image upgrade that fixes it.
 - **An action** shows the exact request and admission's verdict before
-  sending, as Run does, and is offered only if the person's grants allow
-  it. Every declared action exists as `fx <noun> <verb>` first, built from
+  sending, as Run does. It is offered whenever it applies to the resource's
+  state; if the person's grants do not allow it, the plan says so and names
+  the grant and object admission would check, so they know what to ask
+  for, and Send stays off. Every declared action exists as `fx <noun> <verb>` first, built from
   the same declaration, so mission control never has a power `fx` lacks.
 - **Plugins page:** one page lists installed plugins, their publisher,
   version, state, which machines serve each, the capability change of a
@@ -547,7 +549,7 @@ backup when it is not (#333).
    hold it, and accepts the request on `sys.intake`.
 3. `vm-placement` picks `pve-2`, and writes desired state: a volume for
    `storage-local`, a port for `net-bridge`, then the VM.
-4. `nl-storage-local` on `pve-2` creates the thin volume under its fenced
+4. `nl-storage-local` on `pve-2` creates the volume's file under its fenced
    lease; `nl-net-bridge` creates the port and VLAN.
 5. `nl-vm-driver` sees all its inputs observed, takes the VM's lease, and
    starts QEMU with the idempotency key in the domain's metadata.
@@ -563,15 +565,17 @@ refused at the target (S26).
 All three implement `ninelives:volume/provider@1`, so `vm-qemu` uses
 whichever is enabled without knowing which.
 
-**Local (`ninelives:storage-local`).** One LVM thin pool per machine on a
-partition or disk the join config names, using in-tree dm-thin
-(`DM_THIN_PROVISIONING`), so no out-of-tree module. Volumes are
-thin, snapshot-able, and not shared. The fence is the driver's own
-per-volume epoch, checked with the step. Pool size and use go in node facts
+**Local (`ninelives:storage-local`).** Sparse raw files on the machine's
+data partition, made by a service with no capabilities and handed to QEMU
+as open descriptors ([0021](decisions/0021-vm-disks-are-files.md)). No
+device-mapper, so no `CAP_SYS_ADMIN`. Volumes are thin (unwritten blocks
+cost nothing, nothing is overcommitted) and not shared; snapshots start as
+copies of a stopped volume. The fence is the driver's own per-volume epoch,
+checked with the step. Room and use go in node facts
 (`facts.plg.storage-local.pool`), which `vm-placement` and Capacity read.
-Once S16 lands (M3), the pool sits on a dm-crypt device whose key is sealed
-like the data partition's; until then it is plaintext, as the data partition
-is, and the threat model says so. This is #327 with LVM-thin decided.
+Once S16 lands (M4) the files sit inside the data partition's dm-crypt
+device; until then they are plaintext, as the data partition is, and the
+threat model says so. This is #327's first step.
 
 **ZFS.** Not first-party. ZFS is an out-of-tree module under the CDDL;
 0001 and 0007 rule out out-of-tree modules and loadable modules, and a
@@ -658,7 +662,7 @@ with no change to mission control.
 | #264 VM driver | Built as `ninelives:vm-qemu` on the SDK's driver runtime; the runtime is extracted as it is written |
 | #325 mission control manages VMs and nodes | VM operations come from `vm-qemu`'s declarations; `fx vm` is generated from them; adds the plugins page and `fx plugin` |
 | #326 bare-metal join | Joins a `compute` image; Make token takes the plugin set |
-| #327 local volumes | Becomes `ninelives:storage-local` implementing `volume/provider@1`; LVM-thin, not ZFS |
+| #327 local volumes | Becomes `ninelives:storage-local` implementing `volume/provider@1`; files on the data partition ([0021](decisions/0021-vm-disks-are-files.md)), not LVM-thin or ZFS |
 | #328 image library | Part of `vm-qemu`; images stored as volumes from the provider |
 | #329 cloud-init seeds | Part of `vm-qemu` |
 | #330 guest bridge and VLANs | Becomes `ninelives:net-bridge` implementing `net/port@1` |

@@ -15,8 +15,8 @@ agent holds the workload's lease, and passes when another agent takes it
 over, the output keeps growing, and `felixd check --complete` finds no gap,
 duplicate or divergence. It is felixd's own failover check
 (scripts/compose-failover.sh there) with each node a NineLives machine: the
-pairing of felixd 0.1.0 with Felix 0.8.0-preview.1 that the image ships has
-no other test (#116).
+pairing of felixd and Felix that images/components.toml pins has no other
+test (#116).
 
 What differs between the machines, and what a cluster needs before it can
 start, is made on the host and written onto each copy's data partition

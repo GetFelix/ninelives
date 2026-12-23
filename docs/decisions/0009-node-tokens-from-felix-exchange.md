@@ -129,5 +129,5 @@ Felix changes on main after v0.7.2 resolve the two M1 blockers.
 - Felix moves signing keys off core machines
   ([felix#2801](https://github.com/GetFelix/felix/issues/2801)) in a way that
   changes where minting should live.
-- Cloud instance identity (M5) or TPM attestation (M3) needs tokens before a
+- Cloud instance identity (M6) or TPM attestation (M4) needs tokens before a
   certificate exists.

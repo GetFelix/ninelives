@@ -497,7 +497,9 @@ its signed `InRelease` files and indexes, the bootstrap step's `.deb`s, mkosi,
 kernel-hardening-checker and the components with their signatures. The image
 jobs upload it as `image-store-qemu-ARCH` on pushes to main, the builds that
 are released; a pull request's store is not kept, since nothing is released
-from it. `tools/image.sh --store DIR` seeds a build's work directory with a
+from it. A push whose run a newer push replaced while it waited (ci.yml's
+concurrency) keeps none either, so a release tags a main commit whose run
+finished. `tools/image.sh --store DIR` seeds a build's work directory with a
 kept store, and the fetch phase then reads what the store holds instead of
 downloading it: `fetch_image.py`, the bootstrap step and the lock's
 regeneration (`image_lock.py generate --mirror`) each check every file against
@@ -594,7 +596,10 @@ against their tags. A component's source archive is pinned in
 archive of the `v<version>` tag, its SHA-256, and the full commit the tag
 named when it was compared. `check_components.py` requires the URL to be that
 tag's archive in the component's own repository, so a version bump that
-leaves the old archive fails review until it is pinned again. Debian's packages are out of reach this way; for them
+leaves the old archive fails, and refuses a change that drops the table.
+`bump_component.py` makes the comparison and writes the pin, on each bump of a
+component that has one and with `--pin-source` for the version already pinned.
+Debian's packages are out of reach this way; for them
 NineLives relies on Debian's own reproducible builds and keeps the exposure
 small: every network-facing binary (Felix, felixd, the time and DHCP
 clients) has its `DT_NEEDED` libraries listed in `images/executables.toml`,
@@ -943,7 +948,7 @@ Each check fails the build on any violation. Each allowlist lives in
 | No root-owned writable files | Every inode is owned by 0:0 and has no write bit for anyone. Nothing on a read-only root needs one, and a write bit would matter the day something remounted it. Mount points (`/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `data_mount`) are 0555; their run-time mode comes from the mount. | S3, S24 |
 | No world-writable files | Implied by the previous rule, checked on its own so the failure names it. | S3 |
 | No special files or stray links | No device nodes, FIFOs or sockets (devtmpfs provides `/dev`). A symlink may point outside the root only if it is listed, with the reason (`/etc/resolv.conf` to `/run/resolv/resolv.conf`); a link from the root into writable storage lets a writer redirect a path the root vouches for. | S3 |
-| Only allowed users and groups | `/etc/passwd` and `/etc/group` hold exactly the entries in `images/users.toml`, with fixed numbers that match every `uid` and `gid` in the init's config: `init check` compares the config with the sealed root's two files, and refuses a service without its user and an account no service runs as ([init design](init.md#the-config)). uid 0 has one entry, `root`, which exists only to name the owner of the files. `init` (900) is the user PID 1 drops to; the init's constants must match it, and a test checks that. The group `nl-stop` (901) owns the init's request FIFO and has no members but the development image's console shell; the init's `STOP_GID` must match it, and a test checks that too, and `init check` refuses gid 901 for any service but the `console` one. The group `nl-inspect` (902) is the one `/proc` lets see every process; it has no members in production, the init's `INSPECT_GID` must match it, and a test checks that as well. No entry has a password, a shell other than `/usr/sbin/nologin`, or a home directory that exists. `/etc/shadow` and `/etc/gshadow` hold only locked entries. | S6, S24 |
+| Only allowed users and groups | `/etc/passwd` and `/etc/group` hold exactly the entries in `images/users.toml`, with fixed numbers that match every `uid` and `gid` in the init's config: `init check` compares the config with the sealed root's two files, and refuses a service without its user and an account no service runs as ([init design](init.md#the-config)). uid 0 has one entry, `root`, which exists only to name the owner of the files. `init` (900) is the user PID 1 drops to; the init's constants must match it, and a test checks that. The group `nl-stop` (901) owns the init's request FIFO and has no members but the development image's console shell; the init's `STOP_GID` must match it, and a test checks that too, and `init check` refuses gid 901 for any service but the `console` one. The group `nl-inspect` (902) is the one `/proc` lets see every process; it has no members in production, the init's `INSPECT_GID` must match it, and a test checks that as well. No entry has a password, a shell other than `/usr/sbin/nologin`, or a home directory that exists. `/etc/shadow` and `/etc/gshadow` hold only locked entries. A child pool's uids ([0017](../decisions/0017-jailed-child-pools.md)) have no lines in `/etc/passwd`: `users.toml` reserves them as a `[[uid_range]]` with the pool's numbers, its group `<service>-pool` and the requirement it serves, and the check refuses a range with no pool or a pool with no range, ranges that overlap, and a named user inside one. | S6, S24 |
 | No shells or interpreters | Every regular file with an execute bit, every ELF file and every shared library is in `images/executables.toml`, with its package or component. A file starting with `#!` is never allowed. The production list holds no shell or interpreter: no `sh`, `bash`, `dash`, `busybox`, `perl`, `python`, `awk`, `lua`, `tclsh` or the like, and a second check refuses those names whatever list they are added to. The development variant's list adds one shell, named, for the serial console. The dynamic loader is listed: it cannot load code from the `noexec` data partition, because the kernel refuses executable mappings of files there. | S1 |
 | No kernel modules | No file under `/lib/modules` or `/usr/lib/modules`, and no file named `*.ko`, `*.ko.xz`, `*.ko.zst` or `*.ko.gz`, anywhere. The kernel has no module support (0007) and every driver is built in, so a module is never needed, not even one of the pinned kernel's own. Checked by name because a compressed module is neither ELF nor executable, so the executables check would not see it. ([#49](https://github.com/GetFelix/ninelives/issues/49)) | S2, 0001 |
 | ELF hygiene | No ELF has an executable stack or a segment that is both writable and executable. | S2 |
@@ -960,6 +965,7 @@ Each check fails the build on any violation. Each allowlist lives in
 | Verity | `veritysetup verify` passes for the root against its hash tree and the root hash in the UKI. | S13 |
 | Kernel config | kernel-hardening-checker passes with the listed exceptions, and `CONFIG_MODULES` is off (0007). The image job fetches the tarball pinned in `images/tools.toml` with the build inputs and runs it on the `.config` of the kernel artifact the image was built from, with the kernel job's policy and exceptions (`scripts/image_hardening.py`). The artifact's `bzImage` is what the UKI holds, and its `.config` hash is in the inventory. | S2 |
 | Init config | `init check` passes on the image's `init.toml`. The image's own init, `/usr/lib/ninelives/init` read from the sealed root, runs `init check` on the sealed root's `/usr/lib/ninelives/init.toml`, `/etc/passwd` and `/etc/group`, so the config that boots is checked by the binary that reads it ([#97](https://github.com/GetFelix/ninelives/issues/97)). Run as anything but PID 1 the binary only parses the file. The init job's tests also run it on `images/init.toml`, and "Every file has an origin" holds the image's copy to that file's hash. | init design |
+| Compiled filters | The files in `/usr/lib/ninelives/filters/` are exactly what the image's own init writes with `init filters` from the sealed root's `init.toml`, byte for byte, and no others ([#370](https://github.com/GetFelix/ninelives/issues/370)). The init's boot check reads each program's shape and what its compiler always writes; this holds the rest of each file to the config that boots. | init design, S2 |
 | Actions hygiene | The workflow checks in [Actions hygiene](#actions-hygiene). | S21 |
 | Size budget | Each output is within `images/budget.toml`: the root partition, the UKI, the ESP's contents and the raw image. The budget is set from the first M0 build with a margin, the build warns at 90%, and raising it is a reviewed change that says why. Every pull request reports the size change: each image job records the size of every output it names in `SHA256SUMS`, and the `sizes` job writes a table to the job summary comparing them with the newest build of the target branch that has a record (`scripts/image_sizes.py`, [#103](https://github.com/GetFelix/ninelives/issues/103)). The report never fails a pull request; the budget does. | S1 |
 
@@ -1177,7 +1183,7 @@ Before that job, [`rebuild.yml`](../../.github/workflows/rebuild.yml) rebuilds t
 
 `scripts/check_components.py` lists every component as rebuilt or not, and fails on one that is not in exactly one list. felixd is rebuilt. Felix is not: NineLives has no rebuild for it, and releases from before [felix#2799](https://github.com/GetFelix/felix/issues/2799) was fixed cannot be reproduced at all.
 
-*Not built yet:* the snapshot and kernel bump jobs and CI's diff comments ([#57](https://github.com/GetFelix/ninelives/issues/57)). Today those bumps are a hand-edited pin file and `scripts/image_lock.py generate` for the lock, and `scripts/check_pins.py` holds them to the rule below ([#101](https://github.com/GetFelix/ninelives/issues/101)).
+*Built:* the kernel and snapshot bump jobs, `.github/workflows/advisories.yml` every six hours ([#57](https://github.com/GetFelix/ninelives/issues/57)). The same workflow's `times` job reports each bump's hours from the fix to the merge against its S9 deadline, from the `<!-- s9 ... -->` line each bump's text ends with, and fails while an open bump is past its deadline (`scripts/advisory_times.py`). *Not built yet:* CI's diff comments. A bump opened by hand is the same change: the pin file edited, `scripts/image_lock.py generate` for the lock, and `scripts/check_pins.py` holds either kind to the rule below ([#101](https://github.com/GetFelix/ninelives/issues/101)).
 
 Every pin moves the same way: a pull request that changes only pin files
 (`images/components.toml`, `images/debian.lock`, `images/debian-aarch64.lock`,
@@ -1210,10 +1216,14 @@ in a large diff. What the check counts:
    lock differs, so a hand-edited lock cannot add a package resolution would
    not.
 2. **CI shows what changes.** On top of the normal build, checks and boot, CI
-   comments the diff of the inventory (packages and versions added, removed
-   or changed), the diff of `.files.json` with new executables, users and
-   symlinks called out, the size change, and for the kernel the
-   `.config` diff.
+   reports the diff of the inventory (packages, components, the kernel, the
+   init and the toolchain added, removed or changed), the diff of
+   `.files.json` with executables, files not owned by root and symlinks
+   called out, and the size change, in the `sizes` job's summary against the
+   target branch's latest build (`scripts/image_diff.py`,
+   `scripts/image_sizes.py`). It is a summary, not a comment, so the pull
+   request's token stays read-only (S21). For the kernel, a changed resolved
+   config fails check 1 with the new config as an artifact.
 3. **A reviewer checks it.** That the diff matches the upstream's release
    notes and advisories; that no package or executable appears without a
    reason; that a component's contract still holds; and, for Felix while it

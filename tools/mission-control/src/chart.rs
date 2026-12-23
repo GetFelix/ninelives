@@ -20,6 +20,18 @@ pub(crate) fn spark(values: &[f64]) -> String {
         .join(" ")
 }
 
+/// The width a series of `len` readings takes on an axis of `slots`
+/// readings that is `w` wide: all of it when the series fills the axis, the
+/// share up to its last reading when it stops short.
+pub(crate) fn span(len: usize, slots: Option<usize>, w: f64) -> f64 {
+    match slots {
+        Some(n) if n > len && n > 1 => {
+            len.saturating_sub(1) as f64 * w / n.saturating_sub(1) as f64
+        }
+        _ => w,
+    }
+}
+
 /// Points for a line in a `w` × `h` box on a fixed scale `lo..=hi`,
 /// leaving 10 units at the top and bottom.
 fn coords(values: &[f64], w: f64, h: f64, lo: f64, hi: f64) -> Vec<(f64, f64)> {
@@ -178,6 +190,14 @@ impl Lcg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_series_takes_only_its_share_of_the_axis() {
+        assert!((span(48, Some(48), 600.0) - 600.0).abs() < 1e-9);
+        assert!((span(48, None, 600.0) - 600.0).abs() < 1e-9);
+        // 37 readings of 48: up to the 37th slot, 36 / 47 of the width.
+        assert!((span(37, Some(48), 600.0) - 36.0 * 600.0 / 47.0).abs() < 1e-9);
+    }
 
     #[test]
     fn spark_spans_the_box() {

@@ -12,7 +12,7 @@
 use std::ffi::{CStr, CString, c_char};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 
 use crate::sandbox::Insn;
@@ -782,6 +782,48 @@ pub(crate) fn clone_into(cgroup: impl AsFd) -> io::Result<Cloned> {
     }
 }
 
+/// `clone3(CLONE_PIDFD)`, and `CLONE_INTO_CGROUP` into the group open on
+/// `cgroup` if one is given, with `SIGCHLD` as the exit signal: unlike
+/// [`clone_into`], the new process is the caller's own child, so the caller
+/// can reap it through the pidfd. A slot's launcher starts its children
+/// this way (0017), since it reports their exits itself. As with [`fork`],
+/// only while the process has one thread, or with a child that only makes
+/// system calls.
+pub(crate) fn clone_child(cgroup: Option<BorrowedFd<'_>>) -> io::Result<Cloned> {
+    let mut pidfd: libc::c_int = -1;
+    let (flags, group) = match cgroup {
+        Some(fd) => (
+            CLONE_INTO_CGROUP | CLONE_PIDFD,
+            u64::try_from(fd.as_raw_fd()).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?,
+        ),
+        None => (CLONE_PIDFD, 0),
+    };
+    let args = CloneArgs {
+        flags,
+        pidfd: (&raw mut pidfd) as u64,
+        exit_signal: u64::try_from(libc::SIGCHLD).unwrap_or(17),
+        cgroup: group,
+        ..CloneArgs::default()
+    };
+    // SAFETY: as in `clone_into`: the kernel reads `args` and writes one
+    // int to `pidfd`, both alive across the call; no stack and no
+    // `CLONE_VM`, so the child runs on its own copy of this stack.
+    let rc = unsafe { libc::syscall(libc::SYS_clone3, &raw const args, size_of::<CloneArgs>()) };
+    match rc {
+        -1 => Err(io::Error::last_os_error()),
+        0 => Ok(Cloned::Child),
+        _ => {
+            let fd = RawFd::try_from(pidfd)
+                .ok()
+                .filter(|fd| *fd >= 0)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))?;
+            // SAFETY: the kernel wrote a new descriptor that nothing else
+            // owns.
+            Ok(Cloned::Parent(unsafe { OwnedFd::from_raw_fd(fd) }))
+        }
+    }
+}
+
 /// The kernel's `struct sigaction` on x86_64 and aarch64: the handler, the
 /// flags, the restorer, then a 64-bit mask.
 #[repr(C)]
@@ -866,6 +908,25 @@ pub(crate) fn fd_stat(fd: RawFd) -> io::Result<(u32, u64, u64, u64)> {
     // SAFETY: fstat returned 0, so it filled the whole struct.
     let st = unsafe { st.assume_init() };
     Ok((st.st_mode, st.st_dev, st.st_ino, st.st_rdev))
+}
+
+/// `STA_UNSYNC` in `adjtimex`'s status: the clock is not synchronized.
+const STA_UNSYNC: libc::c_int = 0x0040;
+
+/// Whether the kernel reports the clock synchronized: `adjtimex` with no
+/// modes, which needs no capability and changes nothing, and `STA_UNSYNC`
+/// clear (T69).
+pub(crate) fn clock_synced() -> io::Result<bool> {
+    let mut tx = MaybeUninit::<libc::timex>::zeroed();
+    // SAFETY: `tx` is a zeroed `timex`, so `modes` is 0 and the kernel only
+    // fills it in; the pointer is valid for the whole call.
+    if unsafe { libc::adjtimex(tx.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: zeroed is a valid `timex` (every field is a plain integer),
+    // and the call above succeeded.
+    let tx = unsafe { tx.assume_init() };
+    Ok(tx.status & STA_UNSYNC == 0)
 }
 
 /// `CLOSE_RANGE_CLOEXEC`.

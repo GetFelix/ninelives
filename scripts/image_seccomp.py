@@ -249,16 +249,43 @@ def profile_names(profiles: pathlib.Path = PROFILES) -> list[str]:
     return sorted(p.stem for p in profiles.glob("*.toml") if p.name != "syscalls.toml")
 
 
+# What a child pool's program may never allow (decision 0017, "What stays
+# forbidden"): joining or making a namespace, and mounting. `clone` and
+# `clone3` stay allowed, since threads need them: a CLONE_NEW* flag needs
+# CAP_SYS_ADMIN, which no child holds, and user namespaces are off.
+POOL_FORBIDDEN = frozenset({"unshare", "setns", "mount", "umount2", "pivot_root", "open_tree",
+                            "move_mount", "fsopen", "fsconfig", "fsmount", "fspick", "mount_setattr"})
+
+
+def pool_problems(profile: dict, name: str) -> list[str]:
+    """Why a profile cannot be a child pool's program; empty if it can."""
+    allowed = {call for rule in profile.get("allow", []) for call in rule.get("calls", [])}
+    return [f"{name}.toml is a child pool's program and allows {call}, which 0017 forbids a child"
+            for call in sorted(allowed & POOL_FORBIDDEN)]
+
+
 def programs_for(config: dict, arch: str, profiles: pathlib.Path = PROFILES) -> dict[str, bytes]:
     """The compiled program, by install path, for every service in an init
-    config whose `seccomp` names one of images/seccomp/'s profiles."""
+    config whose `seccomp`, or whose child pool's `seccomp`, names one of
+    images/seccomp/'s profiles. A pool's profile must also pass
+    `pool_problems`."""
     names = set(profile_names(profiles))
     out = {}
     for service in config.get("service", []):
-        path = service.get("seccomp", "")
-        stem = path.removeprefix(INSTALL_DIR + "/").removesuffix(".bpf")
-        if path == f"{INSTALL_DIR}/{stem}.bpf" and stem in names and path not in out:
-            out[path] = compile_profile(stem, arch, profiles)
+        pool = service.get("children")
+        named = [(service.get("seccomp", ""), False)]
+        if isinstance(pool, dict):
+            named.append((pool.get("seccomp", ""), True))
+        for path, for_pool in named:
+            stem = path.removeprefix(INSTALL_DIR + "/").removesuffix(".bpf")
+            if path != f"{INSTALL_DIR}/{stem}.bpf" or stem not in names:
+                continue
+            if for_pool:
+                problems = pool_problems(load_profile(stem, profiles), stem)
+                if problems:
+                    raise ValueError("; ".join(problems))
+            if path not in out:
+                out[path] = compile_profile(stem, arch, profiles)
     return out
 
 

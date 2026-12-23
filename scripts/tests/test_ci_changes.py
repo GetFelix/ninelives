@@ -1,0 +1,128 @@
+"""Which CI jobs a change runs (#276)."""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import unittest
+
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import ci_changes as cc  # noqa: E402
+
+CRATES = ["init", "fx", "mission_control", "join", "fuzz", "issuer"]
+# Crate jobs that run on an arm runner, with their crate's own output.
+CRATE_ARM = ["init-aarch64"]
+
+
+def ran(event: str, *files: str) -> set[str]:
+    out = cc.outputs(event, list(files))
+    return {k for k, v in out.items() if v == "true"}
+
+
+def arches(event: str, *files: str) -> list[str]:
+    return [k["arch"] for k in json.loads(cc.outputs(event, list(files))["kernels"])]
+
+
+class Outputs(unittest.TestCase):
+    def test_anything_but_a_pull_request_runs_everything(self):
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.assertEqual(ran(event), {"run", "full", *CRATES}, event)
+            self.assertEqual(arches(event), ["x86_64", "aarch64"])
+
+    def test_docs_and_the_site_run_no_image_and_no_crate_job(self):
+        self.assertEqual(ran("pull_request", "docs/design.md", "site/data/milestones.toml", "README.md"), set())
+        self.assertEqual(arches("pull_request", "docs/design.md"), ["x86_64"])
+
+    def test_each_crate_runs_its_own_job_and_those_that_build_from_it(self):
+        self.assertEqual(ran("pull_request", "tools/fx/src/run.rs"), {"fx"})
+        self.assertEqual(ran("pull_request", "tools/mission-control/src/main.rs"), {"mission_control"})
+        self.assertEqual(ran("pull_request", "issuer/src/lib.rs"), {"issuer"})
+        # The issuer and the fuzz targets build from the join.
+        self.assertEqual(ran("pull_request", "join/src/lib.rs"), {"join", "fuzz", "issuer", "fx"})
+
+    def test_files_a_crates_tests_read_run_it(self):
+        self.assertIn("init", ran("pull_request", "docs/components/init.md"))
+        self.assertIn("init", ran("pull_request", "images/test/init.toml"))
+        self.assertIn("fx", ran("pull_request", "images/components.toml"))
+
+    def test_the_workflow_and_the_unsafe_check_run_every_crate_job(self):
+        for f in (".github/workflows/ci.yml", "scripts/check_unsafe.py"):
+            self.assertTrue(set(CRATES) <= ran("pull_request", f), f)
+
+    def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
+        for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
+                  "tools/boot.sh", "rootfs/x"):
+            self.assertIn("run", ran("pull_request", f), f)
+            self.assertNotIn("full", ran("pull_request", f), f)
+            self.assertEqual(arches("pull_request", f), ["x86_64"], f)
+
+    def test_a_pin_or_anything_aarch64_runs_the_whole_set(self):
+        for f in ("images/components.toml", "images/debian.lock", "images/debian-aarch64.lock", "images/tools.toml",
+                  "images/packages.toml", "kernel/VERSION", "kernel/fragments/arm64.config", "init/rust-toolchain.toml",
+                  "images/qemu-aarch64/mkosi.conf", "scripts/arch.sh", ".github/workflows/ci.yml"):
+            self.assertTrue({"run", "full"} <= ran("pull_request", f), f)
+            self.assertEqual(arches("pull_request", f), ["x86_64", "aarch64"], f)
+
+    def test_a_pin_outside_the_image_does_not_run_the_image(self):
+        # The full set adds to the image jobs; it never runs them alone.
+        self.assertNotIn("full", ran("pull_request", "tools/fx/rust-toolchain.toml"))
+
+    def test_the_image_paths_are_the_ones_the_workflow_had(self):
+        # The regex the kernel-changes job ran inline before #276, kept whole.
+        before = (r"^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
+                  r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
+                  r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"
+                  r"sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)")
+        self.assertEqual(cc.IMAGE.pattern, re.compile(before).pattern)
+
+    def test_the_command_writes_github_output_lines(self):
+        out = subprocess.run([sys.executable, "-I", str(SCRIPTS / "ci_changes.py"), "--event", "pull_request"],
+                             input="tools/fx/src/run.rs\n\n", capture_output=True, text=True, check=True).stdout
+        lines = dict(l.split("=", 1) for l in out.splitlines())
+        self.assertEqual(lines["fx"], "true")
+        self.assertEqual(lines["run"], "false")
+        self.assertEqual(json.loads(lines["kernels"]), cc.KERNELS[:1])
+
+
+class Workflow(unittest.TestCase):
+    """The workflow uses every output, and each job reads the right one."""
+
+    def setUp(self):
+        self.ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text()
+
+    def job(self, name: str) -> str:
+        m = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", self.ci, re.M | re.S)
+        self.assertIsNotNone(m, name)
+        return m.group(1)
+
+    def test_crate_jobs_wait_for_their_own_output(self):
+        for crate in CRATES:
+            job = self.job(crate.replace("_", "-"))
+            self.assertIn("needs: kernel-changes", job, crate)
+            self.assertIn(f"if: needs.kernel-changes.outputs.{crate} == 'true'", job, crate)
+
+    def test_aarch64_and_the_second_build_wait_for_full(self):
+        jobs = re.findall(r"^  ([a-z0-9-]+):\n", self.ci, re.M)
+        # init-aarch64 is a crate job, the init's unit tests on an arm
+        # runner, and runs with the init job instead.
+        second = [j for j in jobs if (j.endswith("-aarch64") and j not in CRATE_ARM) or j in
+                  ("kernel-rebuild", "init-rebuild", "image-rebuild", "image-compare")]
+        self.assertGreaterEqual(len(second), 17)
+        for j in second:
+            self.assertIn("needs.kernel-changes.outputs.full == 'true'", self.job(j), j)
+
+    def test_the_init_runs_on_arm_with_the_init_job(self):
+        for job in CRATE_ARM:
+            self.assertIn("needs: kernel-changes", self.job(job), job)
+            self.assertIn("if: needs.kernel-changes.outputs.init == 'true'", self.job(job), job)
+
+    def test_the_kernel_matrix_comes_from_the_output(self):
+        self.assertIn("include: ${{ fromJSON(needs.kernel-changes.outputs.kernels) }}", self.job("kernel"))
+
+    def test_the_job_runs_this_script(self):
+        self.assertIn("scripts/ci_changes.py", self.job("kernel-changes"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -197,15 +197,21 @@ pub(crate) fn AreaChart(
     id: &'static str,
     #[props(default = "var(--series-1)")] color: &'static str,
     #[props(default)] peak_unit: Option<&'static str>,
+    /// How many readings the time axis holds, when `values` may stop short
+    /// of its end (a machine that stopped reporting). The line then ends
+    /// where the readings do, and the axis keeps its whole span.
+    #[props(default)]
+    slots: Option<usize>,
 ) -> Element {
     const W: f64 = 600.0;
     const H: f64 = 160.0;
     // Room above the plot for the Max label.
     const TOP: f64 = 38.0;
-    let line = chart::smooth(&values, W, H, lo, hi);
-    let fill = chart::smooth_area(&values, W, H, lo, hi);
+    let w = chart::span(values.len(), slots, W);
+    let line = chart::smooth(&values, w, H, lo, hi);
+    let fill = chart::smooth_area(&values, w, H, lo, hi);
     let peak = peak_unit.and_then(|unit| {
-        chart::peak(&values, W, H, lo, hi).map(|(x, y, v)| {
+        chart::peak(&values, w, H, lo, hi).map(|(x, y, v)| {
             // Keep the label inside the chart at either end.
             let lx = x.clamp(44.0, W - 44.0);
             (x, y, lx, format!("Max {v:.1} {unit}"))

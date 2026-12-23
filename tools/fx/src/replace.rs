@@ -87,15 +87,16 @@ pub(crate) struct Step {
     pub(crate) waits_for_person: bool,
 }
 
-/// The node id rules the issuer applies (join.md): a DNS label.
+/// The node id rule the join and the issuer apply (`valid_node_id` in
+/// join/src/wire.rs): one lowercase DNS label, which may start with a digit.
+/// A stricter rule here would leave a joined machine no way to be replaced.
 fn valid_node(id: &str) -> bool {
     let b = id.as_bytes();
     (1..=63).contains(&b.len())
-        && b.first().is_some_and(u8::is_ascii_lowercase)
-        && b.last()
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b.first() != Some(&b'-')
+        && b.last() != Some(&b'-')
 }
 
 /// Parses the words after `fx node`.
@@ -157,7 +158,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
     }
     let node = node.ok_or("give the node id, such as fx node replace worker-2")?;
     if !valid_node(&node) {
-        return Err("a node id is 1 to 63 of a-z, 0-9 and -, starting with a letter".to_owned());
+        return Err(
+            "a node id is 1 to 63 of a-z, 0-9 and -, not starting or ending with -".to_owned(),
+        );
     }
     Ok(Ask {
         node,
@@ -467,6 +470,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["6"]
         );
+    }
+
+    #[test]
+    fn every_node_id_the_join_takes_is_taken_here() {
+        for id in ["a", "7", "7-rack", "r1-u20", &"a".repeat(63)] {
+            assert!(valid_node(id), "{id}");
+        }
+        for id in ["", "-a", "a-", "A", "a_b", "a.b", &"a".repeat(64)] {
+            assert!(!valid_node(id), "{id}");
+        }
     }
 
     #[test]

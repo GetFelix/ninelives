@@ -47,7 +47,24 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    /// `fx node replace`, which previews only and needs no settings.
+    Replace(Box<crate::replace::Ask>),
+    Run {
+        /// The component file's path, as given.
+        module: String,
+        /// The workload to run it as, `/proc/<id>`.
+        path: String,
+        /// The paths of the streams it reads, in the order given.
+        inputs: Vec<String>,
+        /// How long to wait for admission's decision and its spec record.
+        wait: Duration,
+        json: bool,
+        conn: Box<Conn>,
+    },
 }
+
+/// How long `fx run` waits for admission unless `--wait-secs` says otherwise.
+pub(crate) const WAIT_SECS: u64 = 60;
 
 /// Inputs `fx at` and `fx what-if` run at most unless `--max-inputs` says otherwise (I11).
 pub(crate) const MAX_INPUTS: u64 = 1_000_000;
@@ -71,6 +88,10 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--max-inputs <n>] [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
+       fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
+             [--json] [settings]
+       fx node replace <id> --role <core|storage|worker> --reason <text>
+             [--keep-evidence] [--retire] [--json]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -87,8 +108,26 @@ modules cache, over a workload's recorded inputs and lists every decision
 record-only: a recorded response reaches the module only when it asked the
 same request, and nothing is ever performed. It compares from --from (the
 first input by default) to --to or the last input with a recorded decision,
-starting from the nearest snapshot the module can read. It reads only, and
+whichever is first, starting from the nearest snapshot the module can read. It
+exits 1 when no input in that range has a recorded decision. It reads only, and
 runs at most 1000000 inputs unless --max-inputs says more.
+
+run asks the cluster to run <module>, a component file, as workload <id>,
+reading the streams the --in paths name, and waits up to 60 seconds (or
+--wait-secs) for admission to decide and record it. Admission decides under
+the cluster's policy, as you: a workload is changed only by its owner. It
+writes the module to the modules cache and one request to sys.intake, and
+nothing else. Everything but the module and its inputs is felixd's default,
+so it refuses a workload whose spec sets more, or that has output from
+another module or inputs.
+
+node replace lists, in order, every step that replaces a machine believed
+compromised: cutting it off, revoking it at the issuer and the control plane,
+rotating what it could reach, the wipe and the rejoin under a new id, with the
+extra steps its role needs, the request each makes, who carries it out and the
+grant it needs. This build previews only: it sends nothing and needs no
+settings. --keep-evidence adds a disk snapshot before the wipe; --retire leaves
+out the rejoin.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 
@@ -103,9 +142,12 @@ Settings, each a flag or the environment variable beside it:
   --key-file <path>          FX_KEY_FILE      its key, private to you
   --timeout-secs <n>         FX_TIMEOUT_SECS  default 30
 
-Exit status: 0 when the walk reached its end, the state was rebuilt or the
-comparison ran, whatever it found; 1 when any stopped early; 2 for a usage,
-settings or connection error.
+Exit status: 0 when the walk reached its end, the state was rebuilt, the
+comparison ran, whatever it found, or the workload was accepted and
+recorded; 1 when any stopped early, or the request was rejected, not
+settled in time or may have been published with its answer lost, or
+admission does not run; 2 for a usage, settings or connection error, a
+module refused before anything was written, or a write Felix refused.
 ";
 
 const SETTINGS: [(&str, &str); 9] = [
@@ -132,6 +174,14 @@ pub(crate) fn parse(
         Some("why") => "why",
         Some("at") => "at",
         Some("what-if") => "what-if",
+        Some("run") => "run",
+        Some("node") => {
+            let rest: Vec<String> = args.cloned().collect();
+            if rest.iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::replace::parse(&rest).map(|ask| Command::Replace(Box::new(ask)));
+        }
         Some(other) => {
             return Err(format!(
                 "unknown command {:?}",
@@ -145,6 +195,9 @@ pub(crate) fn parse(
     let mut max_inputs = None;
     let mut from = None;
     let mut to = None;
+    let mut inputs: Vec<String> = Vec::new();
+    let mut run_as = None;
+    let mut wait_secs = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
@@ -158,6 +211,27 @@ pub(crate) fn parse(
                 return Err(format!("{arg} given twice"));
             }
             *slot = Some(value.clone());
+        } else if command == "run" && arg == "--in" {
+            let value = args.next().ok_or("--in needs a path")?;
+            inputs.push(value.clone());
+        } else if command == "run" && arg == "--as" {
+            let value = args.next().ok_or("--as needs a path")?;
+            if run_as.is_some() {
+                return Err("--as given twice".to_owned());
+            }
+            run_as = Some(value.clone());
+        } else if command == "run" && arg == "--wait-secs" {
+            let value = args.next().ok_or("--wait-secs needs a value")?;
+            if wait_secs.is_some() {
+                return Err("--wait-secs given twice".to_owned());
+            }
+            wait_secs = Some(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|t| (1..=3600).contains(t))
+                    .ok_or("--wait-secs is 1 to 3600")?,
+            );
         } else if (command == "at" || command == "what-if") && arg == "--max-inputs" {
             let value = args.next().ok_or("--max-inputs needs a value")?;
             if max_inputs.is_some() {
@@ -195,6 +269,20 @@ pub(crate) fn parse(
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
+        ("run", [module]) => match run_as.take() {
+            Some(path) if !inputs.is_empty() => Shape::Run(module.clone(), path),
+            Some(_) => {
+                return Err("give each stream the workload reads with --in <path>".to_owned());
+            }
+            None => return Err("give the workload with --as /proc/<id>".to_owned()),
+        },
+        ("run", _) => {
+            return Err(
+                "give fx run <module> --in <path>... --as /proc/<id>, such as \
+                 fx run stats.wasm --in /stream/orders --as /proc/stats"
+                    .to_owned(),
+            );
+        }
         ("what-if", _) => {
             return Err(
                 "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm /proc/scheduler"
@@ -280,6 +368,14 @@ pub(crate) fn parse(
             json,
             conn,
         },
+        Shape::Run(module, path) => Command::Run {
+            module,
+            path,
+            inputs,
+            wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
+            json,
+            conn,
+        },
     })
 }
 
@@ -288,6 +384,7 @@ enum Shape {
     Why(String),
     At(String, String),
     WhatIf(String, String),
+    Run(String, String),
 }
 
 fn broker(text: &str) -> Result<Broker, String> {
@@ -639,6 +736,102 @@ mod tests {
         // --from and --to are what-if's alone.
         let mut a = full();
         a.extend(args(&["--from", "1"]));
+        assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
+    fn reads_fx_run() {
+        let run = |extra: &[&str]| {
+            let mut a = args(&["run"]);
+            a.extend(args(extra));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        let Command::Run {
+            module,
+            path,
+            inputs,
+            wait,
+            json,
+            ..
+        } = run(&[
+            "stats.wasm",
+            "--in",
+            "/stream/orders",
+            "--as",
+            "/proc/stats",
+        ])
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (module.as_str(), path.as_str()),
+            ("stats.wasm", "/proc/stats")
+        );
+        assert_eq!(inputs, ["/stream/orders"]);
+        assert_eq!(wait, Duration::from_secs(WAIT_SECS));
+        assert!(!json);
+        let Command::Run {
+            inputs, wait, json, ..
+        } = run(&[
+            "--in",
+            "/stream/orders",
+            "--as",
+            "/proc/stats",
+            "stats.wasm",
+            "--in",
+            "/proc/prices",
+            "--wait-secs",
+            "5",
+            "--json",
+        ])
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(inputs, ["/stream/orders", "/proc/prices"]);
+        assert_eq!(wait, Duration::from_secs(5));
+        assert!(json);
+        for bad in [
+            &["stats.wasm", "--as", "/proc/stats"][..],
+            &["stats.wasm", "--in", "/stream/orders"],
+            &["--in", "/stream/orders", "--as", "/proc/stats"],
+            &["a.wasm", "b.wasm", "--in", "/stream/o", "--as", "/proc/s"],
+            &[
+                "a.wasm",
+                "--in",
+                "/stream/o",
+                "--as",
+                "/proc/s",
+                "--as",
+                "/proc/t",
+            ],
+            &[
+                "a.wasm",
+                "--in",
+                "/stream/o",
+                "--as",
+                "/proc/s",
+                "--wait-secs",
+                "0",
+            ],
+            &[
+                "a.wasm",
+                "--in",
+                "/stream/o",
+                "--as",
+                "/proc/s",
+                "--max-inputs",
+                "5",
+            ],
+            &["a.wasm", "--in"],
+        ] {
+            assert!(run(bad).is_err(), "{bad:?}");
+        }
+        // --in and --as are run's alone.
+        let mut a = full();
+        a.extend(args(&["--in", "/stream/orders"]));
         assert!(parse(&a, &none).is_err());
     }
 }

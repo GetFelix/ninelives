@@ -139,14 +139,9 @@ fn route_of(which: Icon) -> Route {
     }
 }
 
-/// The Machines page showing one machine.
+/// One machine's node page.
 fn machine_link(id: &str) -> Route {
-    Route::Machines {
-        view: View {
-            filter: id.to_string(),
-            ..View::default()
-        },
-    }
+    Route::Node { id: id.to_string() }
 }
 
 /// How the resource tree groups what it shows.
@@ -293,6 +288,8 @@ pub(crate) fn Shell() -> Element {
         .filter(|e| e.outcome == Outcome::Refused)
         .count();
 
+    let plugins = crate::plugins::sample();
+    let resources = crate::plugins::objects();
     rsx! {
         div {
             class: "console",
@@ -578,6 +575,25 @@ pub(crate) fn Shell() -> Element {
                                             depth: 2,
                                         }
                                     }
+                                    for o in crate::plugins::on_machine(&plugins, &resources, m.id) {
+                                        ResourceRow {
+                                            key: "{m.id}-{o.name}",
+                                            noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
+                                            name: o.name.to_string(),
+                                            state: o.state.to_string(),
+                                        }
+                                    }
+                                }
+                            }
+                            if !crate::plugins::cluster(&plugins, &resources).is_empty() {
+                                li { class: "t-h", "Cluster" }
+                            }
+                            for o in crate::plugins::cluster(&plugins, &resources) {
+                                ResourceRow {
+                                    key: "cluster-{o.name}",
+                                    noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
+                                    name: o.name.to_string(),
+                                    state: o.state.to_string(),
                                 }
                             }
                         },
@@ -657,6 +673,21 @@ pub(crate) fn Shell() -> Element {
                                 onclick: move |_| tree_open.set(false),
                                 {icon(which)}
                                 {label}
+                            }
+                        }
+                    }
+                }
+                for (group , kinds) in crate::plugins::nav_groups(&plugins) {
+                    div { key: "res-{group}", class: "nav-h", {group} }
+                    nav { class: "nav", "aria-label": group,
+                        for k in kinds {
+                            Link {
+                                key: "{k.noun}",
+                                to: Route::Resources { noun: k.noun.to_string() },
+                                active_class: "on",
+                                onclick: move |_| tree_open.set(false),
+                                {icon(Icon::Machines)}
+                                {capitalize(k.plural)}
                             }
                         }
                     }
@@ -777,4 +808,36 @@ fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> 
             }
         }
     }
+}
+
+/// A plugin's resource in the tree, under the machine that hosts it.
+#[component]
+fn ResourceRow(noun: String, name: String, state: String) -> Element {
+    let TreeOpen(mut tree_open) = use_context::<TreeOpen>();
+    let cls = match state.as_str() {
+        "running" | "ready" => "ok",
+        "stopped" => "dim",
+        _ => "bad",
+    };
+    rsx! {
+        li { class: "t2", role: "treeitem",
+            Link {
+                class: "t-row",
+                to: Route::Resource { noun: noun.clone(), name: name.clone() },
+                onclick: move |_| tree_open.set(false),
+                span { class: "t-dot {cls}" }
+                span { class: "t-name", "{name}" }
+                span { class: "t-word {cls}", "{noun}" }
+            }
+        }
+    }
+}
+
+/// `volumes` as `Volumes`, for a side bar label.
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }

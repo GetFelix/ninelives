@@ -17,12 +17,14 @@ mod banner;
 mod boot_plan;
 mod cgroups;
 mod cli;
+mod clock_watch;
 mod config;
 mod config_partition;
 mod data;
 mod event_loop;
 #[cfg(feature = "test-image")]
 mod fault;
+mod filters;
 mod firewall;
 mod iocost;
 mod launch;

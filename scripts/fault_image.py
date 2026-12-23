@@ -58,14 +58,13 @@ rotation more than once, while probe-flood writes 48 MiB to its output,
 three times that output's bound. The button is pressed once the flood's
 done record is on the console and probe-flood has exited 0, and the
 machine must power off after the ordered shutdown. The second boot, with
-no switch, must read `forced` with `boot_count` 1: the flood rotated the
-first boot's own `previous shutdown` record, which held its count, out of
-both records files, so by the ledger's rule (init.md, "Reading the count")
-the count starts again. Its usage records,
-written as step 5 finds $DATA/init, must show the records and
-probe-flood's output each in exactly two files, the current one and the
-one rotated out, each within its bound: the bound held, and the rotation
-is what held it.
+no switch, must read `forced` with `boot_count` 2: the flood rotated the
+first boot's own `previous shutdown` record out of both records files, and
+the count goes on from its shutdown's own steps, which carry it too
+(init.md, "Where the count is"; #255). Its usage records, written as step
+5 finds $DATA/init, must show the records and probe-flood's output each in
+exactly two files, the current one and the one rotated out, each within
+its bound: the bound held, and the rotation is what held it.
 
 panic (init.md, "Failure modes", the init panics): the first boot has the
 switch saying `init-panic`. Once the machine is up, the test init syncs
@@ -93,6 +92,14 @@ shutdown, with no failure on the console. The second boot must read
 `clean`, nothing having been killed, with `boot_count` 2, and must find no
 probe-writer block, the writer never having run.
 
+A fault that fails is run once more when its first boot's console shows the
+host stalled the machine (the kernel's clocksource watchdog line) and an init
+record cut off: the stall can outlast PID 1's one-second wait for the console
+before reboot(2) (I14), losing records the machine did write (#364). The
+second try's result says so under `retried`, with the first try's errors, and
+the first try's consoles are kept as DIR/serial-FAULT-N.stalled.log. A second
+failure fails.
+
 One `fault-result:` line per fault goes to stdout, and each boot's console
 goes to DIR/serial-FAULT-N.log. Exit status 0 means every fault held.
 
@@ -106,6 +113,7 @@ import json
 import os
 import pathlib
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -128,10 +136,9 @@ STOP_WAIT = 30  # seconds for the stop record to follow the button
 # What the second boot's `previous shutdown` record must say.
 PREVIOUS = {"power-cut": "unknown", "power-off": "forced", "disk-full": "forced", "flood": "forced",
             "panic": "unknown", "hang": "unknown", "skip-sync": "forced", "drop-fail": "clean"}
-# The second boot's `boot_count`: 2, the count going on, except after the
-# flood, which rotates the first boot's count out of the records, so the
-# count starts again at 1.
-COUNT = {"power-cut": 2, "power-off": 2, "disk-full": 2, "flood": 1, "panic": 2, "hang": 2, "skip-sync": 2,
+# The second boot's `boot_count`: 2, the count going on, after the flood
+# too, whose first boot's later records carry its count (#255).
+COUNT = {"power-cut": 2, "power-off": 2, "disk-full": 2, "flood": 2, "panic": 2, "hang": 2, "skip-sync": 2,
          "drop-fail": 2}
 # The faults that let the ordered shutdown run to its power-off.
 POWERED_OFF = ("power-off", "disk-full", "flood", "skip-sync")
@@ -615,6 +622,46 @@ def run_fault(args: argparse.Namespace, fault: str, accel: str, timeout: float) 
     return {**result, "seconds": round(time.monotonic() - start, 1), "ok": not errors, "errors": errors}
 
 
+# What the kernel prints when the host stopped the machine for a while: the
+# clocksource watchdog found two reads too far apart. A stall like that can
+# outlast PID 1's one-second wait for the console before reboot(2) (I14), so
+# records it still held are lost although the machine did what it should
+# (#364). I14's bound is right for a real machine; the test allows for the
+# runner instead.
+STALL = re.compile(r"clocksource: (?:Long readout interval|timekeeping watchdog .*skew)")
+
+
+def stalled(log: str) -> str | None:
+    """The stall line when a boot's console shows the host stalled the
+    machine and an init record cut off on it, so missing records may be the
+    runner's doing; None otherwise."""
+    lines = bi.lines(log)
+    stall = next((l for l in lines if STALL.search(l)), None)
+    cut = any(l.startswith(bi.RECORD_START) and not bi.parses(l) for l in lines)
+    return stall if stall is not None and cut else None
+
+
+def run_once_more(args: argparse.Namespace, fault: str, accel: str, timeout: float, result: dict) -> dict:
+    """After a failed fault whose first boot shows a stall of the host and
+    a record cut off, the fault run again, once, with the first try's
+    errors and the stall in its result; a failure that is not the runner's
+    fails the second try too. The first try's consoles are kept beside it."""
+    if result["ok"]:
+        return result
+    first = args.out / f"serial-{fault}-1.log"
+    stall = stalled(bi.read_log(first)) if first.exists() else None
+    if stall is None:
+        return result
+    for n in (1, 2):
+        log = args.out / f"serial-{fault}-{n}.log"
+        if log.exists():
+            log.rename(args.out / f"serial-{fault}-{n}.stalled.log")
+    print(f"{fault}: the first boot's console shows the host stalled ({stall.strip()}) and a record cut off; "
+          "running the fault once more", flush=True)
+    again = run_fault(args, fault, accel, timeout)
+    return {**again, "retried": {"stall": stall.strip(), "errors": result["errors"]}}
+
+
 def ok_to_go_on(why: str, fault: str) -> bool:
     """Whether the first boot got as far as its fault, so a second boot can read its outcome."""
     if fault in FIRED:
@@ -649,7 +696,7 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     ok = True
     for fault in args.fault or FAULTS:
-        result = run_fault(args, fault, accel, timeout)
+        result = run_once_more(args, fault, accel, timeout, run_fault(args, fault, accel, timeout))
         print("fault-result: " + json.dumps(result), flush=True)
         if not result["ok"]:
             ok = False

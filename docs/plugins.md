@@ -367,7 +367,7 @@ only it provides.
   previous minor version of its desired-state schema, so a cluster
   upgrades in two steps without a flag day.
 - **Order: host parts first, then control parts.** Host parts move with
-  image upgrades (M3), staged so the cluster never loses more machines
+  image upgrades (M4), staged so the cluster never loses more machines
   than it can (S22). Admission refuses to enable a control part that needs
   a kind version some machine carrying the plugin does not serve, and
   names the machines.
@@ -501,8 +501,10 @@ can use it after.
 - **A machine whose kind version is older than the controller needs:** the
   node page says so and names the image upgrade that fixes it.
 - **An action** shows the exact request and admission's verdict before
-  sending, as Run does, and is offered only if the person's grants allow
-  it. Every declared action exists as `fx <noun> <verb>` first, built from
+  sending, as Run does. It is offered whenever it applies to the resource's
+  state; if the person's grants do not allow it, the plan says so and names
+  the grant and object admission would check, so they know what to ask
+  for, and Send stays off. Every declared action exists as `fx <noun> <verb>` first, built from
   the same declaration, so mission control never has a power `fx` lacks.
 - **Plugins page:** one page lists installed plugins, their publisher,
   version, state, which machines serve each, the capability change of a
@@ -569,7 +571,7 @@ partition or disk the join config names, using in-tree dm-thin
 thin, snapshot-able, and not shared. The fence is the driver's own
 per-volume epoch, checked with the step. Pool size and use go in node facts
 (`facts.plg.storage-local.pool`), which `vm-placement` and Capacity read.
-Once S16 lands (M3), the pool sits on a dm-crypt device whose key is sealed
+Once S16 lands (M4), the pool sits on a dm-crypt device whose key is sealed
 like the data partition's; until then it is plaintext, as the data partition
 is, and the threat model says so. This is #327 with LVM-thin decided.
 

@@ -55,6 +55,9 @@ fn refuses_anything_else() {
         "epoch 1\nlength 4096\ndeleted yes\n",
         "epoch 1\nlength 1\ndeleted no",
         "epoch  1\nlength 1\ndeleted no\n",
+        "epoch +1\nlength 1\ndeleted no\n",
+        "epoch 01\nlength 1\ndeleted no\n",
+        "epoch 1\r\nlength 1\r\ndeleted no\r\n",
     ] {
         assert!(Record::decode(text).is_err(), "{text:?}");
     }

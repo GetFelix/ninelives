@@ -104,12 +104,17 @@ impl Record {
         if !text.is_empty() && !text.ends_with('\n') {
             return Err(bad("no final newline"));
         }
-        Ok(Self {
+        let record = Self {
             epoch,
             length,
             deleted,
             keys,
-        })
+        };
+        // One text for one record: no `+5`, `05` or carriage returns.
+        if record.encode() != text {
+            return Err(bad("not as the store writes it"));
+        }
+        Ok(record)
     }
 }
 

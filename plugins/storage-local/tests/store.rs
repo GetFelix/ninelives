@@ -130,6 +130,71 @@ fn a_late_holder_is_fenced() {
 }
 
 #[test]
+fn a_new_holder_fences_even_when_its_step_is_replayed_or_refused() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 16 * MIB).unwrap();
+    let create = Action::Create { length: 4 * MIB };
+    store.step(&step("d0", 3, 1, create)).unwrap();
+    // The new holder repeats the last step, not knowing how it ended.
+    assert_eq!(
+        store.step(&step("d0", 4, 1, create)).unwrap(),
+        Outcome::Replayed
+    );
+    assert!(matches!(
+        store.step(&step("d0", 3, 2, Action::Delete)),
+        Err(StepError::Fenced { held: 4 })
+    ));
+    // The next one's step is refused for its length.
+    assert!(matches!(
+        store.step(&step("d0", 5, 3, Action::Grow { length: 2 * MIB })),
+        Err(StepError::Shrink { .. })
+    ));
+    assert!(matches!(
+        store.step(&step("d0", 4, 4, Action::Delete)),
+        Err(StepError::Fenced { held: 5 })
+    ));
+    assert!(file(&dir, "d0").exists());
+}
+
+#[test]
+fn a_file_that_is_not_its_records_length() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    let create = Action::Create { length: 4 * MIB };
+    store.step(&step("d0", 1, 1, create)).unwrap();
+    let set_len = |n: u64| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(file(&dir, "d0"))
+            .unwrap()
+            .set_len(n)
+            .unwrap();
+    };
+    // A grow that never got its record, and is no longer wanted.
+    set_len(8 * MIB);
+    assert!(store.open_volume(&id("d0"), false).is_err());
+    let same = Action::Grow { length: 4 * MIB };
+    store.step(&step("d0", 1, 2, same)).unwrap();
+    assert_eq!(fs::metadata(file(&dir, "d0")).unwrap().len(), 4 * MIB);
+    assert!(store.open_volume(&id("d0"), false).is_ok());
+    // A file that lost its end is not grown over.
+    set_len(MIB);
+    assert!(matches!(
+        store.step(&step("d0", 1, 3, Action::Grow { length: 8 * MIB })),
+        Err(StepError::Mismatch(_))
+    ));
+    assert_eq!(fs::metadata(file(&dir, "d0")).unwrap().len(), MIB);
+    // Nor is a volume whose file is gone as a create asks.
+    fs::remove_file(file(&dir, "d0")).unwrap();
+    for (key, action) in [(4, create), (5, Action::Grow { length: 8 * MIB })] {
+        assert!(matches!(
+            store.step(&step("d0", 1, key, action)),
+            Err(StepError::Mismatch(_))
+        ));
+    }
+}
+
+#[test]
 fn a_repeated_key_is_replayed() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();

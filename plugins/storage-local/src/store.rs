@@ -34,7 +34,9 @@ pub enum Action {
     /// error; shrinking is, since the guest's filesystem may use the end.
     Grow { length: u64 },
     /// Delete the volume. Its record stays, so a late create on the id is
-    /// refused rather than bringing it back.
+    /// refused rather than bringing it back. The driver stops the VM first:
+    /// a file that is still open keeps its blocks until it is closed, while
+    /// its room is promised again at once.
     Delete,
 }
 
@@ -210,6 +212,7 @@ impl Store {
         }
         let volumes = open_dir(&root, "volumes")?;
         let state = open_dir(&root, "state")?;
+        fsync(&root)?;
         Ok(Self {
             _lock: root,
             volumes,
@@ -218,13 +221,20 @@ impl Store {
         })
     }
 
-    /// Runs one step: checks the fence, acts and records the step.
+    /// Runs one step: checks the fence, raises it, acts and records the step.
+    /// A higher epoch is kept even when the step is then replayed or refused
+    /// (0013, "The fencing token"), so a holder that was replaced cannot act
+    /// after the new one was answered.
     pub fn step(&mut self, step: &Step) -> Result<Outcome, StepError> {
         let id = &step.volume;
-        let record = self.read_record(id)?;
-        if let Some(r) = &record {
+        let mut record = self.read_record(id)?;
+        if let Some(r) = &mut record {
             if step.epoch < r.epoch {
                 return Err(StepError::Fenced { held: r.epoch });
+            }
+            if step.epoch > r.epoch {
+                r.epoch = step.epoch;
+                self.write_record(id, r)?;
             }
             if r.keys.contains(&step.key) {
                 // A delete that was recorded and then interrupted before the
@@ -271,7 +281,10 @@ impl Store {
             if r.length != length {
                 return Err(StepError::Exists { length: r.length });
             }
-            // Already as asked: record the step and its epoch.
+            // Already as asked, if its file is still there: record the step.
+            if self.file_length(&step.volume)?.is_none() {
+                return Err(StepError::Mismatch(format!("{}: no file", step.volume)));
+            }
             return self.commit(step, Some(r), length, false);
         }
         self.check_room(length)?;
@@ -306,15 +319,31 @@ impl Store {
         if length < r.length {
             return Err(StepError::Shrink { length: r.length });
         }
-        if length > r.length {
-            self.check_room(length.saturating_sub(r.length))?;
-            let fd = openat(
-                &self.volumes,
-                file_name(&step.volume),
-                OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?;
-            regular_length(&fd).map_err(|e| StepError::Mismatch(e.to_string()))?;
+        self.check_room(length.saturating_sub(r.length))?;
+        let fd = match openat(
+            &self.volumes,
+            file_name(&step.volume),
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => {
+                return Err(StepError::Mismatch(format!("{}: no file", step.volume)));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let have = regular_length(&fd).map_err(|e| StepError::Mismatch(e.to_string()))?;
+        // A short file has lost data, which growing it would hide.
+        if have < r.length {
+            return Err(StepError::Mismatch(format!(
+                "{}: file is {have} bytes, record {}",
+                step.volume, r.length
+            )));
+        }
+        // A longer one is from a grow that stopped before its record, or was
+        // written past its end. No guest was promised that part, so the file
+        // is cut to the length asked for, the record's own included.
+        if have != length {
             ftruncate(&fd, length)?;
             fsync(&fd)?;
         }
@@ -342,7 +371,6 @@ impl Store {
             deleted,
             keys: Default::default(),
         });
-        r.epoch = r.epoch.max(step.epoch);
         r.length = length;
         r.deleted = deleted;
         r.remember(step.key.clone());
@@ -395,9 +423,10 @@ impl Store {
     /// Opens a live volume for its VM's QEMU, which gets the file
     /// descriptor and opens no path itself. `direct` asks for `O_DIRECT`,
     /// which QEMU's `cache=none` uses; a filesystem without it refuses.
-    /// The file's length must be the record's: a grow that was interrupted
-    /// before its record must be repeated first, so a guest never sees a
-    /// disk larger than was promised.
+    /// The file's length must be the record's: after a grow that was
+    /// interrupted before its record, a grow to the length wanted, the
+    /// record's own included, comes first, so a guest never sees a disk larger
+    /// than was promised.
     pub fn open_volume(&self, id: &VolumeId, direct: bool) -> Result<OwnedFd, StepError> {
         let r = self.read_record(id)?.ok_or(StepError::Missing)?;
         if r.deleted {

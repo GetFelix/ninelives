@@ -55,14 +55,18 @@ is not stored: the manifest leaves its offset out and a restore leaves a
 hole there. A chunk's **id** is HMAC-SHA256 of its bytes under a key
 derived from the repository key, in hex, so equal chunks share one object
 and the bucket's owner learns nothing from the ids. Each chunk object is
-the chunk sealed with XChaCha20-Poly1305 under the repository key, with a
-random nonce and its id as associated data, so one chunk cannot stand in for
-another.
+the chunk sealed with ChaCha20-Poly1305 under a second key derived from the
+repository key, with its id as associated data, so one chunk cannot stand
+in for another. The nonce is the first 12 bytes of the id: the same chunk
+always seals to the same object, so an upload repeated after a crash writes
+the same bytes, and two different chunks share a nonce only if their ids
+collide in 96 bits. The cryptography is ring's, the library the join and
+the issuer already carry, as rustls will be for the S3 connection.
 
 A **manifest** names the VM, the backup's id and time (the log's), the VM's
 spec as it was, and for each disk its serial, length and the (offset, chunk
 id) pairs of its stored chunks. It is sealed the same way, with its own
-object key as associated data. It is uploaded last, so a backup that stops
+object key as associated data and a random nonce. It is uploaded last, so a backup that stops
 part way leaves chunks and no manifest.
 
 ### Keys and credentials

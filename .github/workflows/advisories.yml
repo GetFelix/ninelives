@@ -1,0 +1,116 @@
+name: Advisories
+
+# Opens a draft pull request when an upstream fix for something the image
+# pins is out (#57, S9). So far: a kernel.org release of the pinned kernel
+# series. scripts/kernel_release.py reads kernel.org's release list, and
+# scripts/fetch_kernel.py --bump verifies the release's signature against
+# kernel/keys/ before it writes kernel/VERSION; the list is never trusted.
+# CI on the pull request builds, checks and boots it, and a changed resolved
+# config fails check 1 with the new config as an artifact
+# (kernel/README.md, "Bumping the version").
+#
+# Debian security advisories for the image's packages are the next slice.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: advisories
+  cancel-in-progress: false
+
+jobs:
+  kernel:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      version-sha256: ${{ steps.bump.outputs.version-sha256 }}
+      body-sha256: ${{ steps.bump.outputs.body-sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Look for a newer release of the pinned series
+        id: release
+        run: python3 -I scripts/kernel_release.py | tee -a "$GITHUB_OUTPUT"
+      - name: Pin it
+        id: bump
+        if: steps.release.outputs.version != ''
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          RELEASED: ${{ steps.release.outputs.released }}
+        run: |
+          found=0
+          git ls-remote --exit-code --heads origin "bump/kernel-$VERSION" >/dev/null || found=$?
+          case $found in
+            0) echo "bump/kernel-$VERSION already exists; leaving it as it is"; exit 0 ;;
+            2) ;;
+            *) exit "$found" ;;
+          esac
+          python3 -I scripts/fetch_kernel.py --out "$RUNNER_TEMP/kernel" --bump "$VERSION"
+          python3 -I scripts/fetch_kernel.py --check
+          mkdir "$RUNNER_TEMP/out"
+          cp kernel/VERSION "$RUNNER_TEMP/out/VERSION"
+          python3 -I scripts/kernel_release.py --body "$VERSION" "$RELEASED" > "$RUNNER_TEMP/out/body.md"
+          # open checks these, so it takes only what this job wrote.
+          {
+            echo "version=$VERSION"
+            echo "version-sha256=$(sha256sum "$RUNNER_TEMP/out/VERSION" | cut -d' ' -f1)"
+            echo "body-sha256=$(sha256sum "$RUNNER_TEMP/out/body.md" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.bump.outputs.version != ''
+        with:
+          name: kernel-bump
+          path: ${{ runner.temp }}/out
+
+  # The only job with a write token, and it builds and runs nothing fetched.
+  open:
+    needs: kernel
+    if: needs.kernel.outputs.version != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ needs.kernel.outputs.version }}
+      # As in bump.yml: a pull request opened with the workflow's own token
+      # does not start CI; NL_BUMP_TOKEN does.
+      GH_TOKEN: ${{ secrets.NL_BUMP_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kernel-bump
+          path: ${{ runner.temp }}/bump
+      - name: Check the files are the ones the kernel job wrote
+        env:
+          VERSION_SHA256: ${{ needs.kernel.outputs.version-sha256 }}
+          BODY_SHA256: ${{ needs.kernel.outputs.body-sha256 }}
+        run: |
+          echo "$VERSION_SHA256  $RUNNER_TEMP/bump/VERSION" | sha256sum -c -
+          echo "$BODY_SHA256  $RUNNER_TEMP/bump/body.md" | sha256sum -c -
+      - name: Open the pull request
+        run: |
+          branch="bump/kernel-$VERSION"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if git -c "http.extraheader=$auth" ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists; leaving it as it is"
+            exit 0
+          fi
+          git switch -c "$branch"
+          cp "$RUNNER_TEMP/bump/VERSION" kernel/VERSION
+          git add kernel/VERSION
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Bump the kernel to $VERSION" -m "Opened by .github/workflows/advisories.yml (#57)."
+          git -c "http.extraheader=$auth" push -q origin "$branch"
+          gh pr create --draft --base main --head "$branch" \
+            --title "Bump the kernel to $VERSION" --body-file "$RUNNER_TEMP/bump/body.md"

@@ -23,13 +23,22 @@ on:
 
 permissions: {}
 
-# A pull request keeps one run, the newest. Anything else (a push to main,
-# the daily run, a run by hand) gets a group of its own commit: GitHub keeps
-# only one waiting run per group and cancels the rest, so with a shared group
-# a burst of merges left every commit but the first and the last cancelled,
-# which shows on main as a red cross with no failed job.
+# A pull request keeps one run, the newest, and cancels its older ones.
+#
+# Pushes to main share one group and cancel nothing that has started: a run
+# under way finishes, and a newer push replaces the run still waiting behind
+# it, since GitHub keeps one waiting run per group. So a burst of merges
+# runs the first commit and the last, and the ones between show a cancelled
+# run with no failed job. Each push to main runs every job on the whole
+# tree, so the last run covers them all; what is lost is a result per
+# commit. With a group per commit, every merge queued a full run that
+# nothing cancelled, and they held every pull request's jobs for hours.
+#
+# The daily run and a run by hand keep a group of their own commit, so
+# neither replaces nor is replaced by a push. Nothing in this workflow
+# publishes or signs; a release takes a commit whose run finished.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || (github.event_name == 'push' && 'push-main' || github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -2586,6 +2595,8 @@ jobs:
   rebuild:
     permissions:
       contents: read
+      # To find the last main commit whose run passed (rebuild.yml, plan).
+      actions: read
     uses: ./.github/workflows/rebuild.yml
 
   ci-ok:

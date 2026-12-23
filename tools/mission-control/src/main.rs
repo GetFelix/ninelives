@@ -10,14 +10,19 @@ mod chart;
 mod data;
 mod pages;
 mod plan;
+mod plugins;
 mod shell;
 mod teams;
 mod ui;
 mod view;
+mod wizard;
 
 use dioxus::prelude::*;
 
-use pages::{Access, Audit, Capacity, Cluster, Machines, Overview, Run, Stats, Why, Workloads};
+use pages::{
+    Access, Audit, Capacity, Cluster, Create, Machines, Overview, Resource, Resources, Run, Stats,
+    Why, Workloads,
+};
 use shell::Shell;
 use view::View;
 
@@ -46,12 +51,20 @@ pub(crate) enum Route {
         Why {},
         #[route("/run")]
         Run {},
+        // A plugin's create wizard, on Run (#334).
+        #[route("/run/:noun")]
+        Create { noun: String },
         #[route("/stats")]
         Stats {},
         // The view is the table's filter, sort, columns and grouping, so a
         // view is a link (I11).
         #[route("/machines?:view")]
         Machines { view: View },
+        // A plugin's resources, by the noun it declares (#334).
+        #[route("/r/:noun")]
+        Resources { noun: String },
+        #[route("/r/:noun/:name")]
+        Resource { noun: String, name: String },
         #[route("/access")]
         Access {},
         #[route("/audit")]

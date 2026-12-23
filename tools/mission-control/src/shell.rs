@@ -293,6 +293,8 @@ pub(crate) fn Shell() -> Element {
         .filter(|e| e.outcome == Outcome::Refused)
         .count();
 
+    let plugins = crate::plugins::sample();
+    let resources = crate::plugins::objects();
     rsx! {
         div {
             class: "console",
@@ -578,6 +580,14 @@ pub(crate) fn Shell() -> Element {
                                             depth: 2,
                                         }
                                     }
+                                    for o in crate::plugins::on_machine(&plugins, &resources, m.id) {
+                                        ResourceRow {
+                                            key: "{m.id}-{o.name}",
+                                            noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
+                                            name: o.name.to_string(),
+                                            state: o.state.to_string(),
+                                        }
+                                    }
                                 }
                             }
                         },
@@ -774,6 +784,29 @@ fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> 
                 if !word.is_empty() {
                     span { class: "t-word {cls}", "{word}" }
                 }
+            }
+        }
+    }
+}
+
+/// A plugin's resource in the tree, under the machine that hosts it.
+#[component]
+fn ResourceRow(noun: String, name: String, state: String) -> Element {
+    let TreeOpen(mut tree_open) = use_context::<TreeOpen>();
+    let cls = match state.as_str() {
+        "running" | "ready" => "ok",
+        "stopped" => "dim",
+        _ => "bad",
+    };
+    rsx! {
+        li { class: "t2", role: "treeitem",
+            Link {
+                class: "t-row",
+                to: Route::Resource { noun: noun.clone(), name: name.clone() },
+                onclick: move |_| tree_open.set(false),
+                span { class: "t-dot {cls}" }
+                span { class: "t-name", "{name}" }
+                span { class: "t-word {cls}", "{noun}" }
             }
         }
     }

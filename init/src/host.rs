@@ -53,6 +53,12 @@ const BUTTON_RECORDS: usize = 16;
 /// The longest `reboot(2)` waits for records held for the console: about
 /// 11 KiB at 115200 baud, more than a shutdown's last records.
 const CONSOLE_DRAIN: Duration = Duration::from_secs(1);
+/// How long a fault's fire waits for the console backlog: all of it,
+/// [`crate::backlog::BACKLOG_MAX`] at 115200 baud (ten bits a byte), so
+/// its own record and the ready line before it are out before the panic.
+#[cfg(feature = "test-image")]
+const FIRE_DRAIN: Duration =
+    Duration::from_millis((crate::backlog::BACKLOG_MAX as u64 * 10 * 1000).div_ceil(115_200));
 /// How long the shutdown waits for the worker's read of the previous boot
 /// before its sync. The read is the worker's first job, handed over before
 /// the loop starts, so this only bounds a worker that never answers.
@@ -379,7 +385,12 @@ impl LinuxOs {
         let fire = self.fire.unwrap_or(crate::fault::Fire::Hang);
         self.console
             .write(&crate::fault::fire_record(self.machine, fire, synced));
-        self.console.drain(CONSOLE_DRAIN);
+        // The machine comes up while the console is still seconds behind
+        // the boot's burst of records, and the fire follows at once: with
+        // only the shutdown's 1 s here, the panic could take the ready line
+        // and the fire record down with the backlog. Nothing else runs now,
+        // so wait for all of it; the hang's watchdog has 60 s.
+        self.console.drain(FIRE_DRAIN);
         match fire {
             crate::fault::Fire::Panic => {
                 // The serial port may still be sending the records from

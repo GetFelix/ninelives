@@ -57,8 +57,8 @@ gid = 1931
 state_dir = "smoke-controlplane"
 quota = "16M"
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/smoke-controlplane/planted/ca.pem", FELIX_RAFT_DATA_DIR = "/var/lib/ninelives/smoke-controlplane/raft", FELIX_RAFT_PEERS = "1=10.77.0.11:9444,2=10.77.0.12:9444,3=10.77.0.13:9444", FELIX_RAFT_CLUSTER_ID = "smoke", FELIX_CONTROLPLANE_BIND = "0.0.0.0:8443", FELIX_CONTROLPLANE_METRICS_BIND = "127.0.0.1:8080", FELIX_EXCHANGE_TOKEN_TTL_SECONDS = "86400" }
-seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
-landlock = { read = ["/usr", "/etc", "/proc", "/sys", "/var/lib/ninelives/smoke-controlplane"], write = ["/var/lib/ninelives/smoke-controlplane"], execute = ["/usr"], devices = ["/dev/null", "/dev/urandom"] }
+seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc"], write = ["/var/lib/ninelives/smoke-controlplane"], execute = ["/usr/lib"] }
 listen = ["tcp/8443", "tcp/9444"]
 connect = ["tcp/9444"]
 stop_timeout_s = 10
@@ -76,8 +76,8 @@ gid = 1932
 state_dir = "smoke-broker"
 quota = "48M"
 env = { RUST_LOG = "info", NL_PLANTED_WAIT_TCP = "10.77.0.11:9444,10.77.0.12:9444,10.77.0.13:9444", SSL_CERT_FILE = "/var/lib/ninelives/smoke-broker/planted/ca.pem", FELIX_CONTROLPLANE_URL = "http://127.0.0.1:8443", FELIX_CONTROLPLANE_SYNC_INTERVAL_MS = "1000", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_QUIC_LISTENERS = "1", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/smoke-broker/planted/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/smoke-broker/planted/internal-key.pem", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/smoke-broker/planted/ca.pem", FELIX_TLS_CERT = "/var/lib/ninelives/smoke-broker/planted/client-facing.pem", FELIX_TLS_KEY = "/var/lib/ninelives/smoke-broker/planted/client-facing-key.pem", FELIX_TLS_REQUIRE_CERT = "true", FELIX_BROKER_METRICS_BIND = "127.0.0.1:8081", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/smoke-broker/planted/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/smoke-broker/planted/node-refresh.jwt", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/smoke-broker/durable", FELIX_DURABLE_PREALLOCATE = "false", FELIX_DURABLE_SEGMENT_BYTES = "8388608" }
-seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
-landlock = { read = ["/usr", "/etc", "/proc", "/sys", "/var/lib/ninelives/smoke-broker"], write = ["/var/lib/ninelives/smoke-broker"], execute = ["/usr"], devices = ["/dev/null", "/dev/urandom"] }
+seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc"], write = ["/var/lib/ninelives/smoke-broker"], execute = ["/usr/lib"] }
 listen = ["udp/5000", "udp/5001"]
 connect = ["tcp/8443", "tcp/9444", "udp/5001"]
 stop_timeout_s = 10
@@ -95,8 +95,8 @@ gid = 1933
 state_dir = "smoke-felixd"
 quota = "16M"
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/smoke-felixd/planted/ca.pem", NO_COLOR = "1", FELIX_BROKERS = "10.77.0.11:5000,10.77.0.12:5000,10.77.0.13:5000", FELIX_SERVER_NAME = "felix-broker", FELIX_AUTH_TENANT = "dev", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/smoke-felixd/planted/client.jwt", FELIX_CA_FILE = "/var/lib/ninelives/smoke-felixd/planted/ca.pem", FELIX_CONTROLPLANE_URL = "http://127.0.0.1:8443", FELIX_CONTROLPLANE_TOKEN_FILE = "/var/lib/ninelives/smoke-felixd/planted/controlplane.jwt" }
-seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
-landlock = { read = ["/usr", "/etc", "/proc", "/sys", "/var/lib/ninelives/smoke-felixd"], write = ["/var/lib/ninelives/smoke-felixd"], execute = ["/usr"], devices = ["/dev/null", "/dev/urandom"] }
+seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/smoke-felixd"], execute = ["/usr/lib"] }
 connect = ["udp/5000", "tcp/8443"]
 stop_timeout_s = 10
 rlimits = { nofile = 65536 }

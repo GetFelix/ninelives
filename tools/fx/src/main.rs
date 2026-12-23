@@ -1,6 +1,10 @@
 //! `fx`: asks a NineLives cluster's log why a record exists, what a
+<<<<<<< HEAD
 //! workload held after an input, and what another module would have decided,
 //! and asks its admission to run a module.
+=======
+//! workload held after an input, and what another module would have decided.
+>>>>>>> origin/main
 //!
 //! A client run by a person on their own computer, with their own
 //! credentials (decision 0011). The design is docs/components/fx.md.
@@ -201,6 +205,7 @@ fn main() -> ExitCode {
                         out(&text, ExitCode::SUCCESS)
                     }
                     Err(error) => stopped("what-if", &format!("{error:#}"), json),
+<<<<<<< HEAD
                 }
             })
         }
@@ -277,6 +282,8 @@ fn main() -> ExitCode {
                         &format!("the request at sys.intake:{request}: {why:#}"),
                         json,
                     ),
+=======
+>>>>>>> origin/main
                 }
             })
         }

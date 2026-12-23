@@ -2,14 +2,22 @@
 
 The `fx` command: asks a NineLives cluster's log why a record exists, what a
 workload's state was after an input, and what a changed module would have
+<<<<<<< HEAD
 decided over its history, and asks the cluster's admission to run a module.
 It is a
+=======
+decided over its history. It is a
+>>>>>>> origin/main
 client a person runs on their own computer, with their own Felix credentials
 ([decision 0011](../../docs/decisions/0011-fx-is-a-client.md)); it is never
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
+<<<<<<< HEAD
 `fx why`, `fx at`, `fx what-if` and `fx run` are built.
+=======
+`fx why`, `fx at` and `fx what-if` are built. `fx run` is not.
+>>>>>>> origin/main
 
 ## What it does
 
@@ -59,6 +67,7 @@ effects: a recorded response reaches the module only when it asked the same
 request, and nothing is ever performed. `--from` and `--to` take offsets or
 RFC 3339 times; by default it compares every input with a recorded decision.
 
+<<<<<<< HEAD
 ```sh
 fx run stats.wasm --in /stream/orders --in /proc/prices --as /proc/stats
 ```
@@ -73,6 +82,8 @@ you as the broker authenticated you, so only a workload's owner (or an
 operator) can change it. Everything but the module and its inputs is
 felixd's default; other settings stay with `felixd run`.
 
+=======
+>>>>>>> origin/main
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
 defaults that reach a network: the brokers, server name, tenant, token file
@@ -108,6 +119,7 @@ and CA file are required.
   imports, and run no more inputs than `--max-inputs` (I11).
 - `fx what-if` finds the changes `felixd replay --what-if` finds, with
   felixd-core's own comparison, and performs no effect (I12).
+<<<<<<< HEAD
 - `fx run` sends the request `felixd run` sends for the same module and
   inputs, tested against felixd-core's own admission decision.
 
@@ -118,6 +130,14 @@ comparison ran, whatever it found, or the workload was accepted and recorded;
 rejected or not settled in time; 2 for a usage, settings or connection error,
 a module file that cannot be read or that felixd would refuse, or a write
 Felix refused or did not answer.
+=======
+
+Exit status: 0 when the walk reached a source record, a record felixd wrote
+itself or the answer to an effect request, the state was rebuilt, or the
+comparison ran, whatever it found; 1 when any stopped early (the reason is
+printed); 2 for a usage, settings or connection error, or a module file that
+cannot be read.
+>>>>>>> origin/main
 
 ## Building and testing
 

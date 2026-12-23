@@ -1,0 +1,66 @@
+# nl-join's seccomp profile (docs/components/join.md, "Privileges, sandbox
+# and egress"; docs/components/init.md, "Service profiles").
+# scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/join.bpf for each architecture; a call not
+# listed here is refused with EKEYREJECTED.
+#
+# Recorded from nl-join on Debian 13's glibc as far as a run gets without an
+# issuer: fd 3, `$DATA`, the clock, the TCP connection and a TLS handshake
+# the server's certificate fails. The steps after the exchange (the key and
+# credential writes and the partition's wipe) are from join/src/data.rs and
+# sys.rs, which make every file call through rustix. Each rule says where its
+# calls come from. Calls only aarch64 has are listed beside their x86_64
+# forms; scripts/image_seccomp.py leaves out what an architecture lacks.
+
+program = "/usr/lib/ninelives/nl-join"
+
+[[allow]]
+why = "$DATA: every file call is confined by Landlock and RESOLVE_BENEATH, not here (join/src/data.rs)"
+calls = ["open", "openat", "openat2", "close", "read", "write", "fstat", "newfstatat", "fchmod", "fsync",
+         "syncfs", "renameat", "renameat2", "unlinkat", "mkdirat", "getdents64", "fcntl"]
+
+[[allow]]
+why = "The config partition is read with pread, which the dynamic loader also uses on its libraries, so pread64 takes any fd"
+calls = ["pread64"]
+
+[[allow]]
+why = "The config partition is zeroed and synced through fd 3 alone (join/src/partition.rs)"
+calls = ["pwrite64", "fdatasync"]
+args = [{ arg = 0, in = [3] }]
+
+[[allow]]
+why = "The clock rules: adjtimex reads the sync state (sys.rs), clock_gettime when the clock source has no vDSO"
+calls = ["adjtimex", "clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep"]
+
+[[allow]]
+why = "One TCP connection to the issuer, IPv4 or IPv6"
+calls = ["socket"]
+args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [1] }]   # AF_INET or AF_INET6, SOCK_STREAM
+
+[[allow]]
+why = "std's connect_timeout (nonblocking connect, poll, SO_ERROR) and the stream's timeouts and TCP_NODELAY; rustls writes with writev"
+calls = ["connect", "poll", "ppoll", "getsockopt", "setsockopt", "recvfrom", "sendto", "writev"]
+
+[[allow]]
+why = "std's connect_timeout sets the socket nonblocking and back with FIONBIO; no other ioctl"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421] }]   # FIONBIO
+
+[[allow]]
+why = "The machine's keys come from getrandom(2) only (join.md, Machine keys)"
+calls = ["getrandom"]
+
+[[allow]]
+why = "Memory: glibc's allocator"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "ring reads the CPU's features from the auxiliary vector"
+calls = ["prctl"]
+args = [{ arg = 0, in = [0x41555856] }]   # PR_GET_AUXV
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup (stack guard, SIGPIPE), the launcher's execve"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "rt_sigaction",
+         "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "access", "faccessat", "faccessat2", "getpid", "gettid",
+         "tgkill", "restart_syscall", "exit", "exit_group"]

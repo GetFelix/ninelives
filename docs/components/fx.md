@@ -251,7 +251,18 @@ policy, and the requester admission records is the principal the broker
 authenticated, never a name in the request. The requester of a workload's
 first accepted request owns it, and admission rejects a change or stop from
 anyone else unless its policy lists them as an operator (felixd #380), so
-`fx run` on an existing workload's id is a change only its owner can make.
+`fx run` on an existing workload's id is a request only its owner can make.
+
+Admission does not compare a request with the workload's history, so `fx run`
+does, before writing anything, the way `felixd run` does. On a workload that
+has output or a snapshot, another module or other inputs would be accepted
+and then parked by the node as a spec conflict, so `fx run` refuses them
+(felixd-core's `conflicts_with_history`) and says to run the change under a
+new id. And it refuses a workload whose spec sets anything it would send as
+felixd's default, such as limits, upgrades, skips or effects, naming them,
+rather than reset them without a word. What `fx run` can do to an existing
+workload is ask for it again as it is, which restarts it, or give a workload
+that has never run another module or inputs.
 
 Each `--in` path names one stream (`/proc/<id>` names that workload's output
 stream). Several are merged through a merge log, as felixd does. The spec is
@@ -267,7 +278,8 @@ separate writing adapter:
    felixd-runtime: a module that imports anything, or is not a component of
    a contract felixd runs, is refused before anything is written.
 2. Check that admission runs: `workloads` holds its entry. Without it a
-   request would wait forever.
+   request would wait forever. If `workloads` holds an entry for `<id>`,
+   check the request against it as above.
 3. Read where `wl.admission.out` and `sys.specs` end, past their tails, so
    the decision and the record are after them.
 4. felixd checks that admission's module reads the record level a spec
@@ -477,6 +489,7 @@ Anything else is refused, never guessed.
 | A what-if changes many inputs | The summary counts all; the first 1,000 are listed | A history of a million inputs must not flood a terminal |
 | `fx run`'s module imports something or is not a component | Exit 2 before connecting | Nothing was written, and felixd would refuse it on every node |
 | Admission does not run (`workloads` has no entry for it) | Exit 1 before writing anything | Nothing would decide the request |
+| The workload has output and the request changes its module or inputs, or its spec sets what `fx run` would send as the default | Exit 2 before writing anything, naming what differs | Admission would accept it and the node would park it, or the settings would be reset without a word |
 | Admission does not decide within `--wait-secs` | Exit 1, naming the request's intake offset; the request may be decided later | Admission is a workload; fx reports what it saw and leaves the request on the log |
 | The answer to `fx run`'s publish is lost | Exit 1, saying the request may have been published and naming the intake offset it was asked at | Retrying could ask twice; admission decides whatever is on the log |
 | Admission accepts another spec than was sent (module included) | Exit 1, saying admission's module is older and the workload runs without the missing settings | felixd says the same; the user decides |

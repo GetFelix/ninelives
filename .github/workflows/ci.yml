@@ -528,6 +528,33 @@ jobs:
           name: kernel-hardening-qemu-${{ matrix.arch }}
           path: /__w/_temp/kernel/hardening.json
           if-no-files-found: ignore
+      # The compute profile's kernel (0015, #347): resolved from the same
+      # tree and held to the same checks, with its fragments and
+      # kernel/profiles/compute.toml. It is not built until the image build
+      # makes a compute image; the resolved config is what review reads.
+      - name: "Compute profile: resolve, checks 1 to 4"
+        id: compute
+        if: always() && steps.resolve.outcome == 'success'
+        run: |
+          scripts/kernel_build.sh resolve "${{ matrix.arch }}" "$WORK" --profile compute
+          cp "$WORK/out-compute/.config" "$WORK/qemu-compute-${{ matrix.arch }}.config"
+          diff -u "kernel/resolved/qemu-compute-${{ matrix.arch }}.config" "$WORK/out-compute/.config"
+          python3 -I scripts/check_kernel_config.py config --arch "${{ matrix.arch }}" --target qemu \
+            --profile compute --config "$WORK/out-compute/.config" --source "$(echo "$WORK"/src/linux-*)"
+          python3 -I scripts/check_kernel_config.py emit --arch "${{ matrix.arch }}" --profile compute cmdline > "$WORK/cmdline-compute"
+          python3 -I scripts/check_kernel_config.py emit --arch "${{ matrix.arch }}" --profile compute sysctl > "$WORK/sysctl-compute"
+          # The checker the base image's check 4 fetched at KHC_COMMIT.
+          (cd "$WORK/khc" && python3 -I bin/kernel-hardening-checker -m json \
+            -c "$WORK/out-compute/.config" -l "$WORK/cmdline-compute" -s "$WORK/sysctl-compute") > "$WORK/hardening-compute.json"
+          python3 -I scripts/check_kernel_config.py hardening --arch "${{ matrix.arch }}" --profile compute \
+            --report "$WORK/hardening-compute.json"
+      - name: Upload the compute profile's config
+        if: always() && steps.resolve.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kernel-config-qemu-compute-${{ matrix.arch }}
+          path: /__w/_temp/kernel/qemu-compute-${{ matrix.arch }}.config
+          if-no-files-found: ignore
       - name: Build
         run: scripts/kernel_build.sh build "${{ matrix.arch }}" "$WORK"
       - name: Collect the kernel

@@ -46,10 +46,13 @@ test reads the effective state back from the running kernel.
   syscall trace CI records uses `strace` in a separate test image (see
   [How the config is produced](#how-the-config-is-produced)), which is never
   signed for production.
-- **No per-image or per-machine variation beyond the target.** Every image
-  for one target and architecture boots the same bytes and the same command
-  line. A development image differs in what the root contains, not in the
-  kernel.
+- **No per-image or per-machine variation beyond the target and the
+  deployment profile.** Every image for one target, profile and
+  architecture boots the same bytes and the same command line. A
+  development image differs in what the root contains, not in the kernel.
+  The base profile's kernel is the one this page describes; a profile with
+  host parts ([0015](../decisions/0015-plugins.md)) may add kernel options
+  as [Deployment profiles](#deployment-profiles) says.
 - **Not the verified boot design.** The root boots through dm-verity from M0
   ([image design](image.md#boot-without-an-initrd)); signing the kernel, the
   command line and the root hash is M3
@@ -141,9 +144,13 @@ kernel/
     aarch64.config
     qemu.config               M0 to M2 targets' drivers
     <cloud>.config            one per M5 target
+    profile-compute.config    a deployment profile's options, then its
+    profile-compute-<arch>.config  architecture's
   resolved/
     qemu-x86_64.config        the full resolved .config, committed
     qemu-aarch64.config
+    qemu-compute-<arch>.config  the compute profile's, committed
+  profiles/compute.toml       what the compute profile changes in policy.toml
   policy.toml                 options that must be set or unset, expected
                               sysctls, required command line words and the
                               image parameters allowed beside them; a common
@@ -228,6 +235,67 @@ injects build-time randomness. That is why `CONFIG_RANDSTRUCT` is off: its
 seed would have to be fixed and published for the build to reproduce, and
 a published seed gives an attacker the layout. It is listed as a
 hardening-checker exception.
+
+### Deployment profiles
+
+A profile with host parts ([0015](../decisions/0015-plugins.md)) can need
+kernel options the base image turns off. Its fragments,
+`profile-<name>.config` and `profile-<name>-<arch>.config`, go after the
+target's, and `kernel/profiles/<name>.toml` changes the policy for that
+profile alone. `policy.toml` stays the base image's, byte for byte, and the
+base kernel does not change when a profile is added.
+
+The profile's file can only do what review can see:
+
+- `lift` names each option `policy.toml`'s unset list or a base fragment
+  turns off that the profile turns on, with the reason. Only a profile
+  fragment may override a base fragment's line, and only for a lifted
+  option; a lift of an option nothing turns off is an error, so a typo
+  cannot hide one.
+- `set` and `unset` add to the base policy's. A profile cannot set what the
+  base unsets without a lift, or change a value the base sets.
+- `applicable` moves an option out of the base `not_applicable` table,
+  where a mitigation the base cannot build is listed; it must then be set.
+- `cmdline.required` adds command line words, checked like the base's.
+  Sysctls, the hardening lines that do not apply and the all-listed
+  prefixes stay the base's.
+
+A hardening-checker exception may name the profiles it holds for
+(`profiles`); one the profile fixes is limited to `base`.
+
+**The compute profile** ([#347](https://github.com/GetFelix/ninelives/issues/347))
+is for machines that run VMs ([#264](https://github.com/GetFelix/ninelives/issues/264),
+[#345](https://github.com/GetFelix/ninelives/issues/345)). Each option it
+turns on is surface a guest or a VM's QEMU can reach, and a bug there is
+host root (T16), so it turns on as little as a q35 or `virt` guest with
+virtio devices needs:
+
+| On | Why |
+|---|---|
+| `VIRTUALIZATION`, `KVM`, `KVM_INTEL`, `KVM_AMD` (x86_64) | The one way NineLives runs a VM |
+| `TUN` | Each VM's NIC is a tap that the net-bridge helper makes and hands to QEMU as an fd ([#349](https://github.com/GetFelix/ninelives/issues/349)) |
+| `BRIDGE`, `VLAN_8021Q` | A bridge per guest VLAN, over an 802.1Q interface on the machine's NIC, the taps its ports ([#330](https://github.com/GetFelix/ninelives/issues/330)). A guest's own tagged frames get the bridge's tag on top, so they stay in its VLAN |
+| `NF_TABLES_BRIDGE` | nftables' bridge family, for the per-port rules that pin each tap to its lease's MAC and IP and keep guests off the host, Felix and the metadata address ([#346](https://github.com/GetFelix/ninelives/issues/346)). They load with the packet filter and need no bridge meta keys, reject or connection tracking |
+| `SCHED_CORE` (and `SCHED_SMT` on aarch64) | The VM driver gives each VM's vCPU threads a core scheduling cookie (`prctl(PR_SCHED_CORE)`), so two tenants never share a core's SMT threads at once. Turning SMT off on machines with more than one tenant was the other answer; it costs every machine its second thread whether or not it shares |
+| `MITIGATION_VMSCAPE` (x86_64), `ARM64_ERRATUM_834220` (aarch64) | The VMSCAPE mitigation and the Cortex-A57 KVM erratum, which only a KVM host builds |
+
+| Off | Why |
+|---|---|
+| `VHOST_NET` (and all of vhost) | A VM's virtio queues are served by its QEMU, in its jail, not by host kernel threads reading guest memory. vhost-net comes on only once a measured throughput need is weighed against its surface |
+| `KVM_IOAPIC`, `KVM_SMM`, `KVM_HYPERV`, `KVM_XEN` (x86_64) | No in-kernel I/O APIC, PIC or PIT: a VM runs with `kernel-irqchip=split`, the local APICs in KVM and the rest in QEMU's jail. No SMM, so guest firmware is built without it. No Hyper-V or Xen guest interfaces |
+| `BRIDGE_VLAN_FILTERING`, `BRIDGE_NETFILTER`, `NF_CONNTRACK_BRIDGE`, `BRIDGE_IGMP_SNOOPING`, `BRIDGE_MRP`, `BRIDGE_CFM`, `VLAN_8021Q_GVRP`, `VLAN_8021Q_MVRP` | Per-VLAN bridges need no VLAN filtering; br_netfilter would pass bridged frames through the IP family's hooks too, and the bridge family's rules need no connection tracking; each of the rest is a protocol a guest could send frames to |
+| KVM's test and debugging options, SGX, TDX and SEV | Not needed by a q35 or `virt` guest; each is its own surface |
+
+The compute command line adds `kvm.nx_huge_pages=force` (executable huge
+pages split on every CPU, not only those the kernel knows have the iTLB
+multihit erratum) and `kvm_intel.nested=0` and `kvm_amd.nested=0` (no
+nested virtualization) on x86_64. aarch64 adds none: nested virtualization
+is off by default and pKVM is not asked for, and the allowlist keeps an
+image parameter from changing either.
+
+CI resolves the compute profile in the kernel job from the same tree and
+holds it to checks 1 to 4. It is not built until the image build makes a
+compute image (0015, "The image build gains profiles").
 
 ### What CI checks
 

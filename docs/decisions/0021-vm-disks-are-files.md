@@ -4,7 +4,9 @@
 [#349](https://github.com/GetFelix/ninelives/issues/349) and settles the
 first step of local volumes
 ([#327](https://github.com/GetFelix/ninelives/issues/327)) under
-[0015](0015-plugins.md). Not built: it is `ninelives:storage-local`'s first
+[0015](0015-plugins.md). [0022](0022-vm-disks-on-two-machines.md) adds a second
+storage plugin that keeps a disk on two machines, and replaces what is said
+here about HA restart with the disk staying with Ceph. Not built: it is `ninelives:storage-local`'s first
 version, after the VM jail ([#345](https://github.com/GetFelix/ninelives/issues/345)).
 The net-bridge helper in #349 is not decided here.
 

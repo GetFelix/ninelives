@@ -20,7 +20,8 @@ that machine reads each snapshot, cuts it into 4 MiB chunks, encrypts and
 uploads the chunks the repository does not already hold, then uploads an
 encrypted manifest that lists them, and the backup is recorded on the log.
 Unchanged chunks are not uploaded again, so every backup after the first
-costs only what changed. Retention prunes manifests by the policy, and a
+sends only what changed, though it still reads and hashes all the data the
+disk holds. Retention prunes manifests by the policy, and a
 collection pass deletes chunks no manifest names. A restore creates new
 volumes, writes each chunk into them after checking it, and starts the VM
 on any compute machine, which is the path back when a machine is lost.
@@ -32,6 +33,11 @@ on any compute machine, which is the path back when a machine is lost.
 - Consistent backups of a running guest's filesystems. The first version
   backs up a stopped VM, or one whose disk writes QEMU has paused while the
   snapshot is taken; freezing filesystems through a guest agent comes later.
+- Take a snapshot at once. A `storage-local` snapshot is a whole copy (0021),
+  so the VM's writes wait for the data the disk holds to be copied: about
+  100 seconds for 100 GB at 1 GB/s. The policy page says so next to the
+  schedule. A shorter pause needs QEMU to copy blocks before they are
+  overwritten ("Open questions").
 - Replicate disks or keep a VM running through a machine's loss: that is the
   two-machine disk design (0022).
 - Other targets. The interface below lets NFS or another NineLives machine
@@ -95,10 +101,36 @@ key, bytes uploaded) is what retention plans over and what `fx why` shows.
 
 The controller plans which backups to keep with the policy's `last`,
 `daily`, `weekly` and `monthly` counts and asks `nl-backup` to delete the
-pruned manifests. A collection, at most one at a time under one lease,
-lists every manifest, reads the chunk ids they name, and deletes chunks no
-manifest names and that are older than 48 hours, so a backup still
-uploading its chunks, whose manifest is not there yet, never loses them.
+pruned manifests. A collection lists every manifest, reads the chunk ids
+they name, and deletes chunks no manifest names and that are older than 48
+hours by the bucket's own clock, so a backup tried again after a failure
+finds the chunks it already sent.
+
+**A collection never runs beside a backup.** The age alone does not protect
+one: a backup skips a chunk the bucket already holds, and that chunk may be
+months old and named by nothing since its last backup was pruned. A
+collection that had listed the manifests before the new one arrived would
+delete it, and the new backup would be recorded with a chunk missing. S3
+has no lock and not every store a conditional delete, so the controller
+keeps the two apart for the whole repository:
+
+- Backups run beside each other. A due collection goes first: no new backup
+  starts, and the collection waits for the running ones to end.
+- `nl-backup` reports that it is starting a step, and makes its first
+  request to the bucket only once the log holds that report. A report that
+  comes after the controller gave the step up is refused, so a step
+  delivered late does nothing.
+- Every backup and every collection has a deadline (24 hours and 1 hour).
+  `nl-backup` measures it on its own monotonic clock from before it sent
+  that report, starts no request after it, and gives each request a time
+  limit of 5 minutes. A backup past its deadline uploads no
+  manifest; a collection past it deletes nothing more, and the next one
+  goes on from there.
+- When the outcome is `unknown`, because the machine went away, the
+  controller waits until the deadline and 10 minutes have passed since the
+  report on the log before it starts the other kind. A lease alone would
+  not do: the bucket does not check a fence, so a holder that lost its
+  lease could still delete.
 
 ### Restore
 
@@ -121,6 +153,9 @@ are deleted.
 - **B5.** A policy that keeps nothing is refused (retention's own check).
 - **B6.** `nl-backup` opens no volume or snapshot by path; it gets
   descriptors from `storage-local`.
+- **B7.** No collection's delete overlaps a backup, from the backup's first
+  look at the bucket to its manifest, whatever became of the machine that
+  ran either.
 
 ## Failure modes
 
@@ -132,14 +167,20 @@ are deleted.
 | A chunk is missing or altered in the bucket | Restore stops and names it (B3); other backups that do not name it still restore | Content ids find it; nothing guesses |
 | Wrong repository key | `config`'s fingerprint does not match; nothing is decrypted or written | Reported before any work |
 | The repository key is lost | No backup can be read | Stated where the key is set; mission control shows its fingerprint |
-| Two collections at once | The lease allows one | No double deletes racing a manifest |
+| A collection's machine is cut off and keeps deleting | It stops at its deadline; no backup starts until that and 10 minutes have passed (B7) | Backups wait up to 70 minutes |
+| A backup's machine is cut off and keeps uploading | It uploads no manifest after its deadline; no collection starts before | Collection waits up to a day; the bucket grows meanwhile |
+| The pool has no room for the snapshot | The step fails before the VM's writes are paused, and says how much room is missing. A snapshot takes room for the disk's whole length (0021), so a pool more than half promised may not back up its largest disk | Shown on the VM and its policy; nothing is overcommitted to make a backup |
 
 ## Security
 
 `nl-backup` runs as its own user with no capability, reaches the S3
 endpoint and Felix only, and holds the repository key and S3 credentials.
 It reads volumes only through descriptors it is given, so it cannot read a
-volume nobody asked it to back up. The bucket's owner sees object sizes,
+volume nobody asked it to back up. The bucket is another matter: every
+compute machine's `nl-backup` holds the same key and credentials, so one
+that is taken over can read, and delete, the backups of every VM in the
+cluster. A key per tenant, and credentials that can write but not delete on
+the machines that only back up, are for the secret source's design. The bucket's owner sees object sizes,
 counts and times, and nothing of their content or which chunks are equal
 across clusters. A bucket owner who deletes or rolls back objects can deny
 a restore but not change what it writes (B3). Object lock, so that a
@@ -148,7 +189,7 @@ target.
 
 Requirements and threats: S18 (outbound to the endpoint only), T90 (the
 plugin reaches only volumes it is handed), and #333's restart elsewhere,
-which restores from here when the provider is not `shared`.
+which restores from here when a volume's `hosts` leave it nowhere to start.
 
 ## Test plan
 
@@ -159,6 +200,7 @@ which restores from here when the provider is not `shared`.
 | Backup then restore through an S3 server in the test (MinIO's binary, pinned): byte-identical volumes, holes kept | Integration |
 | A second backup of a lightly changed disk uploads only the changed chunks | Integration |
 | A backup killed before its manifest, then a collection: chunks kept inside 48 hours, removed after | Integration with a fake clock |
+| A chunk whose last manifest was pruned more than 48 hours ago, used again by a new backup while a collection is due: the backup restores | Model of the controller and `nl-backup`, with a machine cut off at each step |
 | A restore with a missing chunk fails, names it, and leaves no volume | Integration |
 | A VM backed up on one machine, its machine removed, restored and booted on another | qemu, two machines (#336's done criterion) |
 
@@ -169,4 +211,7 @@ which restores from here when the provider is not `shared`.
   test cluster.
 - Freezing guest filesystems for consistent backups of a running VM,
   through QEMU's guest agent.
+- A shorter pause for a running VM: QEMU copying blocks before they are
+  overwritten into the snapshot's file, and its dirty bitmaps to read only
+  what changed.
 - Object lock and a second target (NFS or another NineLives machine).

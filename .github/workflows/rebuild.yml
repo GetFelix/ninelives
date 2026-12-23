@@ -19,6 +19,8 @@ jobs:
   plan:
     permissions:
       contents: read
+      # A push to main plans from the last main commit whose CI run passed.
+      actions: read
     runs-on: ubuntu-26.04
     outputs:
       x86_64: ${{ steps.plan.outputs.x86_64 }}
@@ -38,13 +40,32 @@ jobs:
         env:
           ARTIFACT: ${{ inputs.manifest-artifact }}
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ -n $ARTIFACT ]]; then
             args=(--manifest "$RUNNER_TEMP/manifest/components.toml" --base images/components.toml)
           elif [[ $EVENT == workflow_dispatch ]]; then
             args=(--all)
+          elif [[ $EVENT == push ]]; then
+            # The last main commit whose CI run passed, not just the one
+            # before: a newer push replaces a run still waiting (ci.yml's
+            # concurrency), so the commits between had no rebuild of their
+            # own. Comparing with a commit that passed covers every pin moved
+            # since. Without one, the previous commit, as before.
+            since=HEAD^1
+            last=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f branch=main -f event=push -f status=success -F per_page=1 \
+              --jq '.workflow_runs[0].head_sha // empty') || last=
+            if [[ $last =~ ^[0-9a-f]{40}$ ]] && git fetch -q --depth=1 origin "$last"; then
+              since=$last
+            else
+              echo "::warning::no passed main run found; rebuilding pins moved since the previous commit only"
+            fi
+            echo "Pins moved since $since"
+            args=(--since "$since")
           else
-            # The target branch on a pull request, the previous commit on main.
+            # The target branch on a pull request; the previous commit on a
+            # daily run.
             args=(--since HEAD^1)
           fi
           python3 -I scripts/rebuild_component.py plan "${args[@]}"

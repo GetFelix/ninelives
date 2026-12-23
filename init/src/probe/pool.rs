@@ -20,6 +20,8 @@
 //! its stdin with no fd past stderr, and that it can write its slot's
 //! directory.
 
+use crate::relay::Reply;
+
 /// `probe pool`: the first message was not `slots`, or listed what it
 /// should not.
 pub(crate) const POOL_FIRST: i32 = 1;
@@ -111,6 +113,26 @@ pub(crate) fn parse_child(args: &[std::ffi::OsString]) -> Option<Child> {
 /// A slot's directory, under the data partition's mount.
 pub(crate) fn slot_dir(data: &str, service: &str, slot: u16) -> String {
     format!("{data}/{}/{service}/{slot}", crate::data::CHILDREN)
+}
+
+/// The answer to start `id` in `slot`, read from `next`: the child's
+/// pidfd, or what came instead. A child started before it may exit first,
+/// and its `exited` is kept in `early`.
+pub(crate) fn started<F>(
+    id: u64,
+    slot: u16,
+    early: &mut Vec<Reply>,
+    mut next: impl FnMut() -> Option<(Reply, Option<F>)>,
+) -> Result<F, Option<Reply>> {
+    loop {
+        match next() {
+            Some((Reply::Started { id: got, slot: s }, Some(pidfd))) if got == id && s == slot => {
+                return Ok(pidfd);
+            }
+            Some((exited @ Reply::Exited { .. }, None)) => early.push(exited),
+            other => return Err(other.map(|o| o.0)),
+        }
+    }
 }
 
 /// The pid `/proc/self/fdinfo/<pidfd>` names.

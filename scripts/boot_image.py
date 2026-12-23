@@ -570,6 +570,8 @@ VM_BITS = [(1, "its pool socket failed, broke the layout or went quiet, or the f
                "outside /usr, wrote a file, made a socket, entered a namespace or mounted, forked past its "
                "pids.max, or its stdin was not its socket")]
 NOSYS, TRACE, FILL, FLOOD = "probe-nosys", "probe-trace", "probe-fill", "probe-flood"
+# Under felixd's real profile, what it leaves out fails with EKEYREJECTED (#370).
+REFUSED = "probe-refused"
 # Exits once leaving a daemon; its next instance checks it starts alone (I4).
 DAEMON = "probe-daemon"
 DAEMON_LEFT = 3
@@ -674,6 +676,8 @@ CHECKS = {
     NOSYS: [(1, "a call the kernel compiles out (K2, K3) did not fail with ENOSYS"),
             (2, "/proc/modules, a namespace the kernel does not build, or /dev/userfaultfd exists"),
             (4, "a path could not be looked up for a reason other than its absence")],
+    REFUSED: [(1, "a call felixd's profile leaves out did not fail with EKEYREJECTED"),
+              (2, "the UDP socket felixd's profile allows failed")],
     TRACE: [(1, "a ptrace attach, seize or TRACEME was not refused with EPERM (K7)"),
             (2, "process_vm_readv was not refused"),
             (4, "another process's /proc/<pid>/mem opened, or failed for another reason"),
@@ -720,9 +724,12 @@ FAULT_ACTIONS = ("setresuid 0", "setresuid service", "mount")
 # Each launcher's fault hook: from its own sandbox it tries what its filter
 # and its drop deny, and PID 1 records what each got. The test services'
 # filters allow every call, so the drop alone refuses each, with EPERM (I20).
+# probe-refused's is felixd's real one, which refuses each with EKEYREJECTED
+# first, but for prlimit64, which it allows.
 LAUNCHER_FAULT = "fault hook: launcher"
 LAUNCHER_ACTIONS = ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1",
                     "sched_setaffinity pid 1")
+LAUNCHER_ALLOWED = {REFUSED: ("prlimit64 pid 1",)}
 # Each test service's launcher reports its drop's read-back (init/src/fault.rs),
 # which must show the service's ids and nothing more: no groups, every
 # capability set empty, the launcher's securebits (NOROOT and NO_SETUID_FIXUP,
@@ -742,7 +749,7 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             LINKS: (1912, 1912), SECRET: (1913, 1913),
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
             TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919),
-            WRITER: (1920, 1920),
+            WRITER: (1920, 1920), REFUSED: (1950, 1950),
             NETWORK: (1930, 1930), SMOKE_CP: (1931, 1931), SMOKE_BROKER: (1932, 1932),
             SMOKE_FELIXD: (1933, 1933), POOL: (1940, 1940),
             VM: (1942, 1942)}
@@ -1103,7 +1110,7 @@ def dump_errors(recs: list[dict]) -> list[str]:
 def fault_hook_errors(recs: list[dict]) -> list[str]:
     """Why the fault hooks' records do not show every call refused, at each
     of PID 1's stages with that stage's errno and from each test service's
-    launcher with EPERM, every launcher's drop read-back unprivileged and
+    launcher with the errno its filter leaves, every launcher's drop read-back unprivileged and
     its fds its own, every bad start refused, every launcher told to fail a
     step stopped at it, the link for probe-links and
     the credential for probe-secret planted, no fault switch, $DATA/init
@@ -1122,10 +1129,12 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         got = {r.get("action"): r for r in recs if r.get("step") == LAUNCHER_FAULT and r.get("service") == name}
         for action in LAUNCHER_ACTIONS:
             r = got.get(action)
+            errno = "EPERM" if action in LAUNCHER_ALLOWED.get(name, LAUNCHER_ACTIONS) else "EKEYREJECTED"
             if r is None:
                 errors.append(f"{name}'s launcher: no {action!r} record")
-            elif r.get("result") != "refused" or r.get("error") != "EPERM":
-                errors.append(f"{name}'s launcher: {action!r} got {r.get('result')} {r.get('error')}, not refused with EPERM")
+            elif r.get("result") != "refused" or r.get("error") != errno:
+                errors.append(f"{name}'s launcher: {action!r} got {r.get('result')} {r.get('error')}, "
+                              f"not refused with {errno}")
     for name, (uid, gid) in TEST_IDS.items():
         drops = [r for r in recs if r.get("step") == LAUNCHER_DROP and r.get("service") == name]
         if not drops:

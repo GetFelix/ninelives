@@ -265,6 +265,36 @@ class Checks(unittest.TestCase):
         self.assertEqual(seen, [(b"the image's init", "check", b"[machine]\n", PASSWD.encode(), GROUP.encode()),
                                 ("probe", "exit", "0")])
 
+    def test_the_filters_are_what_the_images_init_compiles(self):
+        compiled = {"own.bpf": b"own", "launcher.bpf": b"launcher", "firewall-core.batch": b"batch"}
+
+        def run(argv, **kw):
+            self.assertEqual(argv[1], "filters")
+            for name, data in compiled.items():
+                (pathlib.Path(argv[3]) / name).write_bytes(data)
+            return Ran(0, "", "")
+
+        def image(files):
+            return with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"init"),
+                         ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"[machine]\n"),
+                         *(ci.Entry(f"{ci.FILTERS_DIR}/{n}", "file", 0o444, content=d) for n, d in files.items()))
+
+        def check(files):
+            with tempfile.TemporaryDirectory() as d:
+                return ci.check_filters(image(files), pathlib.Path(d), run)
+        self.assertEqual(check(compiled), [])
+        # A program cut short, one missing, one extra.
+        out = check({**compiled, "own.bpf": b"ow"})
+        self.assertEqual(out, [f"filters: {ci.FILTERS_DIR}/own.bpf is not what the image's init compiles from its init.toml"])
+        out = check({n: d for n, d in compiled.items() if n != "launcher.bpf"})
+        self.assertEqual(out, [f"filters: {ci.FILTERS_DIR}/launcher.bpf is not in the image"])
+        out = check({**compiled, "service.bpf": b"x"})
+        self.assertEqual(len(out), 1)
+        self.assertIn("does not write it", out[0])
+        # The launcher's prefix in the service prefix's place.
+        swapped = {**compiled, "own.bpf": compiled["launcher.bpf"]}
+        self.assertEqual(len(check(swapped)), 1)
+
     def test_only_the_test_images_init_has_the_probe(self):
         image = with_(clean(), ci.Entry(ci.INIT, "file", 0o555, content=b"x"),
                       ci.Entry(ci.INIT_CONFIG, "file", 0o444, content=b"x"))

@@ -665,11 +665,6 @@ fn fork_launcher(
     }
 }
 
-/// Forks one launcher per slot of `pool` (0017), each at its slot's uid
-/// once it drops, and waits for each to say `up`. A slot that fails fails
-/// the service's launcher, which is then not forked: the slots forked so
-/// far are killed and the loop reaps them. Their pids, and PID 1's end of
-/// each socket, which goes to the service's launcher.
 /// Each slot's `run/cgroup.kill` for a service with a pool; one that will
 /// not open is left out, and the shutdown's kill of every group still
 /// reaches it.
@@ -693,6 +688,11 @@ fn children_kills(service: &Service) -> Vec<OwnedFd> {
         .collect()
 }
 
+/// Forks one launcher per slot of `pool` (0017), each at its slot's uid
+/// once it drops, and waits for each to say `up`. A slot that fails fails
+/// the service's launcher, which is then not forked: the slots forked so
+/// far are killed and the loop reaps them. Their pids, and PID 1's end of
+/// each socket, which goes to the service's launcher.
 fn fork_slots(
     service: &'static Service,
     pool: &'static Pool,

@@ -500,6 +500,7 @@ mod with_services {
             join_env: false,
             reboot_on_loss: false,
             children: false,
+            holds_certificate: false,
             first_boot: false,
             provisions: None,
         }
@@ -555,6 +556,7 @@ mod with_services {
                 join_env: false,
                 reboot_on_loss: false,
                 children: false,
+                holds_certificate: false,
                 first_boot: true,
                 provisions: None,
             },
@@ -568,6 +570,7 @@ mod with_services {
                 join_env,
                 reboot_on_loss: false,
                 children: false,
+                holds_certificate: false,
                 first_boot: false,
                 provisions: None,
             },
@@ -604,6 +607,7 @@ mod with_services {
                     join_env: false,
                     reboot_on_loss: false,
                     children: false,
+                    holds_certificate: false,
                     first_boot: true,
                     provisions: None,
                 }],
@@ -850,6 +854,7 @@ mod with_services {
             join_env: false,
             reboot_on_loss: false,
             children: false,
+            holds_certificate: false,
             first_boot: true,
             provisions: None,
         }];
@@ -1358,6 +1363,147 @@ mod with_services {
         assert!(records(&actions).is_empty());
     }
 
+    // The clock watch (T69, #270). "time" is service 0.
+
+    fn sample(boot_s: i64, place_ms: i64, synced: bool) -> clock_watch::Sample {
+        let boot = i128::from(boot_s) * 1_000_000_000;
+        clock_watch::Sample {
+            boot_ns: boot,
+            real_ns: 1_766_000_000_000_000_000 + boot + i128::from(place_ms) * 1_000_000,
+            mono_ns: boot,
+            raw_ns: boot,
+            synced,
+        }
+    }
+
+    fn clock_records(actions: &[Action]) -> Vec<Record> {
+        records(actions)
+            .into_iter()
+            .filter(|r| r.step == Some(clock_watch::STEP))
+            .collect()
+    }
+
+    /// Running, its ledger read, and the clock synced and read once.
+    fn watching(recent: [Option<Duration>; 2]) -> Machine {
+        let mut m = running();
+        assert!(
+            m.handle(T0, Event::Ledger(ledger(recent, Duration::ZERO, true)))
+                .is_empty()
+        );
+        let read = Event::ClockRead {
+            sample: sample(1, 0, true),
+            hourly: false,
+        };
+        assert!(m.handle(T0, read).is_empty());
+        m
+    }
+
+    #[test]
+    fn t69_a_step_past_a_second_after_the_sync_reboots_as_a_lost_time_launcher() {
+        let mut m = watching([None; 2]);
+        // A leap second passes.
+        assert!(
+            m.handle(secs(10), Event::ClockSet(sample(2, 1000, true)))
+                .is_empty()
+        );
+        let actions = m.handle(secs(11), Event::ClockSet(sample(3, 2101, true)));
+        assert_eq!(
+            clock_records(&actions),
+            [Record {
+                step: Some(clock_watch::STEP),
+                result: Some("step"),
+                clock_ms: Some(1101),
+                ..Record::new(MachineState::Up)
+            }]
+        );
+        assert_eq!(
+            loss_records(&actions),
+            [Record {
+                service: Some("time"),
+                action: Some("reboot"),
+                step: Some(ledger::STEP),
+                ..Record::new(MachineState::Up)
+            }]
+        );
+        assert!(actions.contains(&Action::SyncRecords));
+        let actions = m.handle(secs(12), Event::RecordsSynced(Ok(())));
+        assert_eq!(records(&actions)[0].action, Some("reboot"));
+        assert_eq!(m.state(), MachineState::Stopping);
+    }
+
+    #[test]
+    fn t69_at_the_reboot_limit_the_time_service_is_retired_and_the_machine_degraded() {
+        let hour = Duration::from_secs(3600);
+        let mut m = watching([Some(hour), Some(2 * hour)]);
+        let actions = m.handle(secs(10), Event::ClockSet(sample(2, -5000, true)));
+        assert_eq!(clock_records(&actions)[0].clock_ms, Some(-5000));
+        assert_eq!(loss_records(&actions)[0].result, Some("limit reached"));
+        assert!(!actions.contains(&Action::SyncRecords));
+        // Its instance is killed, and it fails once its group is empty.
+        assert!(actions.contains(&Action::Service(0, service::Action::Kill)));
+        assert_eq!(m.state(), MachineState::Degraded);
+        let mut actions = m.handle(
+            secs(11),
+            Event::Service(0, service::Event::Exited(Exit::Signal(9))),
+        );
+        actions.extend(m.handle(
+            secs(11),
+            Event::Service(0, service::Event::Emptied { random: 0 }),
+        ));
+        let failed: Vec<Record> = records(&actions)
+            .into_iter()
+            .filter(|r| r.service == Some("time") && r.state == Some("failed"))
+            .collect();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].result, Some("retired"));
+        // Never started again.
+        let later = m.handle(secs(120), Event::Tick);
+        assert!(!later.contains(&Action::Service(0, service::Action::Start)));
+        assert!(reboots(&later).is_empty());
+    }
+
+    #[test]
+    fn t69_before_the_sync_only_a_started_certificate_holder_bounds_the_step() {
+        // No holder: an hour's step passes.
+        let mut m = running();
+        m.handle(T0, Event::Ledger(ledger([None; 2], Duration::ZERO, true)));
+        m.handle(
+            T0,
+            Event::ClockRead {
+                sample: sample(1, 0, false),
+                hourly: false,
+            },
+        );
+        assert!(
+            m.handle(secs(10), Event::ClockSet(sample(2, 3_600_000, false)))
+                .is_empty()
+        );
+
+        // felixd holds a certificate and has started: one 60 s step passes,
+        // a second does not.
+        let felixd = Spec {
+            holds_certificate: true,
+            ..spec(1, 30)
+        };
+        let phases = Phases::new(vec![spec(0, 5), felixd], 0);
+        let (mut m, _) = Machine::with_services(BootOutcome::Up, phases, T0);
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        m.handle(T0, Event::Ledger(ledger([None; 2], Duration::ZERO, true)));
+        m.handle(
+            T0,
+            Event::ClockRead {
+                sample: sample(1, 0, false),
+                hourly: false,
+            },
+        );
+        assert!(
+            m.handle(secs(10), Event::ClockSet(sample(2, 60_000, false)))
+                .is_empty()
+        );
+        let actions = m.handle(secs(11), Event::ClockSet(sample(3, 61_000, false)));
+        assert_eq!(clock_records(&actions)[0].result, Some("step before sync"));
+    }
+
     #[test]
     fn a_pools_children_go_once_their_service_is_stopped_or_failed() {
         let felixd = Spec {
@@ -1379,6 +1525,17 @@ mod with_services {
         let actions = m.handle(secs(3), Event::Service(0, service::Event::LauncherLost));
         assert!(!actions.contains(&Action::Service(0, service::Action::KillChildren)));
     }
+
+    #[test]
+    fn t69_the_hourly_uptime_record_asks_for_a_clock_reading() {
+        let mut m = running();
+        let actions = m.handle(T0 + UPTIME_EVERY, Event::Tick);
+        let uptime = actions
+            .iter()
+            .position(|a| matches!(a, Action::Record(r) if r.step == Some("uptime")));
+        let sample = actions.iter().position(|a| *a == Action::SampleClock);
+        assert!(uptime.is_some() && uptime < sample);
+    }
 }
 
 #[test]
@@ -1389,12 +1546,16 @@ fn an_uptime_record_goes_out_every_hour() {
             .is_empty()
     );
     let actions = m.handle(T0 + UPTIME_EVERY, Event::Tick);
+    // Then the clock reading for the hourly slew check (T69).
     assert_eq!(
         actions,
-        [Action::Record(Record {
-            step: Some("uptime"),
-            ..Record::new(MachineState::Up)
-        })]
+        [
+            Action::Record(Record {
+                step: Some("uptime"),
+                ..Record::new(MachineState::Up)
+            }),
+            Action::SampleClock
+        ]
     );
     assert_eq!(m.next_deadline(), Some(T0 + 2 * UPTIME_EVERY));
 }

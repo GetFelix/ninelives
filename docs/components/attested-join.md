@@ -10,8 +10,11 @@ quote and certify checks are `join/src/tpm.rs`; the join's TPM commands
 (EK, AK, cluster key, PCR read, quote, certify, ActivateCredential) are
 `join/src/tpm/command.rs`; MakeCredential for an ECC EK is
 `issuer/src/credential.rs`; the event log's replay to PCR 4 is
-`join/src/tpm/eventlog.rs`. The version 2 exchange, the EK pin, the allowed
-images and swtpm in CI's boots are not built. It pulls part of M4's measured boot
+`join/src/tpm/eventlog.rs`. The version 2 messages are `join/src/wire.rs`,
+and the join's steps (Endorse, Activate, the Proof's evidence, the AK and
+cluster key kept for retries) are `join/src/attest.rs` and the exchange.
+The join sends version 1 until the issuer serves version 2, which with the
+EK pin, the allowed images and swtpm in CI's boots is not built. It pulls part of M4's measured boot
 ([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
 forward for the core role, and adds the steps below to the
 [join](join.md#the-exchange-with-the-issuer) and the
@@ -177,7 +180,8 @@ cluster key are created once, on the first run, and their public and
 private areas (wrapped by the TPM, useless off it) are kept under
 `$DATA/join/pending` beside the service keys. A retry loads them and
 runs the whole exchange again: the same AK, a fresh secret to activate, and
-a new quote over the new nonce. The fingerprint the operator compares at approval
+a new quote over the new nonce. Once the join succeeds the AK's file goes;
+the cluster key's stays for renewals (slice 6). The fingerprint the operator compares at approval
 covers the cluster key as well as the service keys.
 
 The core role's operator approval ([join.md](join.md#the-exchange-with-the-issuer))

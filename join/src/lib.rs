@@ -15,6 +15,7 @@
 #![deny(unsafe_code)]
 
 pub mod answer;
+pub mod attest;
 pub mod clock;
 pub mod config;
 pub mod der;

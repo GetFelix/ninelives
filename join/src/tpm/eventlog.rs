@@ -123,12 +123,18 @@ pub struct Replayed {
 /// The Spec ID event's signature for a crypto-agile log.
 const SPEC_ID: &[u8; 16] = b"Spec ID Event03\0";
 
-/// Reads the log and replays PCR 4's SHA-256 bank.
-///
-/// # Errors
-///
-/// See [`Invalid`]; this checks the log's shape, not the quote.
-pub fn replay(log: &[u8]) -> Result<Replayed, Invalid> {
+/// One event of the log after the Spec ID event.
+struct Event<'a> {
+    pcr: u32,
+    kind: u32,
+    sha256: [u8; 32],
+    /// The whole event as it stands in the log.
+    bytes: &'a [u8],
+}
+
+/// Reads the log's shape: the Spec ID event (returned as the bytes it takes
+/// at the log's start) and each event after it, in order.
+fn walk(log: &[u8]) -> Result<(&[u8], Vec<Event<'_>>), Invalid> {
     if log.len() > MAX_LOG {
         return Err(Invalid::TooLong);
     }
@@ -171,15 +177,16 @@ pub fn replay(log: &[u8]) -> Result<Replayed, Invalid> {
     {
         return Err(Invalid::NoSha256);
     }
+    let header = log
+        .get(..log.len().saturating_sub(r.rest.len()))
+        .ok_or(Invalid::Short)?;
 
-    let mut pcr4 = [0u8; 32];
-    let mut applications = Vec::new();
-    let mut events = 0usize;
+    let mut events = Vec::new();
     while !r.rest.is_empty() {
-        events = events.checked_add(1).ok_or(Invalid::TooLong)?;
-        if events > MAX_EVENTS {
+        if events.len() >= MAX_EVENTS {
             return Err(Invalid::TooLong);
         }
+        let before = r.rest;
         let (pcr, kind) = (r.u32()?, r.u32()?);
         // Each event carries a digest for every bank, in the listed order.
         if r.u32()? != count {
@@ -196,19 +203,63 @@ pub fn replay(log: &[u8]) -> Result<Replayed, Invalid> {
             }
         }
         r.sized()?;
-        let digest = sha256.ok_or(Invalid::Banks)?;
-        if pcr != PCR_BOOT || kind == EV_NO_ACTION {
+        let bytes = before
+            .get(..before.len().saturating_sub(r.rest.len()))
+            .ok_or(Invalid::Short)?;
+        events.push(Event {
+            pcr,
+            kind,
+            sha256: sha256.ok_or(Invalid::Banks)?,
+            bytes,
+        });
+    }
+    Ok((header, events))
+}
+
+/// Reads the log and replays PCR 4's SHA-256 bank.
+///
+/// # Errors
+///
+/// See [`Invalid`]; this checks the log's shape, not the quote.
+pub fn replay(log: &[u8]) -> Result<Replayed, Invalid> {
+    let (_, events) = walk(log)?;
+    let mut pcr4 = [0u8; 32];
+    let mut applications = Vec::new();
+    for event in events {
+        if event.pcr != PCR_BOOT || event.kind == EV_NO_ACTION {
             continue;
         }
         let mut h = Sha256::new();
         h.update(pcr4);
-        h.update(digest);
+        h.update(event.sha256);
         pcr4 = h.finalize().into();
-        if kind == EV_EFI_BOOT_SERVICES_APPLICATION {
-            applications.push(digest);
+        if event.kind == EV_EFI_BOOT_SERVICES_APPLICATION {
+            applications.push(event.sha256);
         }
     }
     Ok(Replayed { pcr4, applications })
+}
+
+/// The log as a Proof carries it (attested-join.md, "Version 2 layouts"):
+/// the Spec ID event and PCR 4's events, every other PCR's dropped, since
+/// nothing checks them. It replays to PCR 4 exactly as the whole log does.
+///
+/// # Errors
+///
+/// See [`Invalid`]; [`Invalid::TooLong`] when what is kept is over `max`.
+pub fn trim(log: &[u8], max: usize) -> Result<Vec<u8>, Invalid> {
+    let (header, events) = walk(log)?;
+    let mut out = header.to_vec();
+    for event in events.iter().filter(|e| e.pcr == PCR_BOOT) {
+        out.extend_from_slice(event.bytes);
+        if out.len() > max {
+            return Err(Invalid::TooLong);
+        }
+    }
+    if out.len() > max {
+        return Err(Invalid::TooLong);
+    }
+    Ok(out)
 }
 
 /// Checks the log against the quoted PCR 4 and returns the one EFI

@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 
 use crate::at::Replayed;
+use crate::run::{Settled, Submitted};
 use crate::walk::{Bytes, Claim, End, Hop, Meta, SpecFrom, Step, StepResult, Via, Walk, What};
 use crate::whatif::Compared;
 use felixd_core::whatif::{ChangeKind, Tally, show};
@@ -664,6 +665,69 @@ pub(crate) fn whatif_json(c: &Compared, given: &str) -> String {
     escaped(Value::Object(map)).to_string()
 }
 
+/// What `fx run` asked and how admission settled it, for people. The reason
+/// and detail are admission's, and escaped (I2).
+pub(crate) fn run_text(s: &Submitted) -> String {
+    let mut out = String::new();
+    let id = escape(s.id.as_bytes());
+    let _ = writeln!(out, "workload {id}");
+    let _ = writeln!(out, "module {} ({} bytes)", s.module, s.bytes);
+    let _ = writeln!(out, "request sys.intake:{}", s.request);
+    match &s.settled {
+        Settled::Accepted { decision, record } => {
+            let _ = writeln!(
+                out,
+                "accepted by wl.admission.out:{decision}, recorded at sys.specs:{record}"
+            );
+        }
+        Settled::Rejected {
+            decision,
+            reason,
+            detail,
+        } => {
+            let _ = writeln!(
+                out,
+                "rejected by wl.admission.out:{decision}: {}: {}",
+                escape(reason.as_bytes()),
+                escape(detail.as_bytes())
+            );
+        }
+    }
+    out
+}
+
+/// [`run_text`] as one JSON object.
+pub(crate) fn run_json(s: &Submitted) -> String {
+    let settled = match &s.settled {
+        Settled::Accepted { decision, record } => json!({
+            "outcome": "accepted",
+            "decision": decision,
+            "record": record,
+        }),
+        Settled::Rejected {
+            decision,
+            reason,
+            detail,
+        } => json!({
+            "outcome": "rejected",
+            "decision": decision,
+            "reason": reason,
+            "detail": detail,
+        }),
+    };
+    let mut value = json!({
+        "workload": s.id,
+        "module": s.module,
+        "bytes": s.bytes,
+        "request": s.request,
+        "complete": true,
+    });
+    if let (Value::Object(map), Value::Object(more)) = (&mut value, settled) {
+        map.extend(more);
+    }
+    escaped(value).to_string()
+}
+
 /// Why a command stopped, as one JSON object.
 pub(crate) fn stopped_json(why: &str) -> String {
     json!({ "stopped": escape(why.as_bytes()), "complete": false }).to_string()
@@ -675,6 +739,46 @@ mod tests {
     use crate::path::parse_at;
     use crate::walk::tests::{pipeline, run};
     use crate::walk::{Limits, why};
+
+    #[test]
+    fn fx_run_prints_admissions_words_escaped() {
+        let mut submitted = Submitted {
+            id: "stats".to_owned(),
+            module: "a".repeat(64),
+            bytes: 9,
+            request: 4,
+            settled: Settled::Accepted {
+                decision: 7,
+                record: 12,
+            },
+        };
+        assert_eq!(
+            run_text(&submitted),
+            format!(
+                "workload stats\nmodule {} (9 bytes)\nrequest sys.intake:4\n\
+                 accepted by wl.admission.out:7, recorded at sys.specs:12\n",
+                "a".repeat(64)
+            )
+        );
+        let j: Value = serde_json::from_str(&run_json(&submitted)).unwrap();
+        assert_eq!(j["outcome"], "accepted");
+        assert_eq!(
+            (j["request"].as_u64(), j["record"].as_u64()),
+            (Some(4), Some(12))
+        );
+        submitted.settled = Settled::Rejected {
+            decision: 7,
+            reason: "not_owner".to_owned(),
+            detail: "owned by bob\x1b[2J".to_owned(),
+        };
+        let text = run_text(&submitted);
+        assert!(
+            text.ends_with("rejected by wl.admission.out:7: not_owner: owned by bob\\x1b[2J\n")
+        );
+        assert!(!text.contains('\x1b'));
+        let j: Value = serde_json::from_str(&run_json(&submitted)).unwrap();
+        assert_eq!(j["detail"], "owned by bob\\x1b[2J");
+    }
 
     #[test]
     fn i2_every_byte_value_escapes_to_printable_ascii() {

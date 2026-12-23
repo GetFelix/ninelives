@@ -227,10 +227,11 @@ kept in `src/tpm/vectors/`.
 
 `tpm::command` sends the join's TPM commands through `/dev/tpmrm0`: it
 makes the EK from the TCG's template L-2, makes and loads the AK under it
-through a PolicySecret session (the EK's policy), reads PCRs 4, 11, 12 and
+through a PolicySecret session (the EK's policy), makes the cluster key and
+certifies it with the AK, reads PCRs 4, 11, 12 and
 13 and quotes them, and resends a command the TPM asks to retry. Its tests
 replay a transcript recorded from swtpm byte for byte, and run live against
-swtpm when `NINELIVES_SWTPM` names its port. Certify, ActivateCredential
+swtpm when `NINELIVES_SWTPM` names its port. ActivateCredential
 and `MakeCredential` come with the exchange's steps.
 
 ## Fuzzing

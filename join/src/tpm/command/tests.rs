@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use super::*;
-use crate::tpm::{check_ak, check_quote};
+use crate::tpm::{check_ak, check_certify, check_quote};
 
 const TRANSCRIPT: &[u8] = include_bytes!("../vectors/transcript.bin");
 const QUALIFYING: [u8; 32] = [0x5a; 32];
@@ -90,8 +90,20 @@ fn flow<T: Transport>(tpm: &mut T) {
         &pcrs,
     )
     .unwrap();
-    flush(tpm, ak.handle).unwrap();
-    flush(tpm, ek.handle).unwrap();
+    let made = create_cluster_key(tpm, ek.handle, &[3; 16]).unwrap();
+    let key = load_under_ek(tpm, ek.handle, &made, &[4; 16]).unwrap();
+    let certified = certify(tpm, key.handle, ak.handle, &QUALIFYING).unwrap();
+    check_certify(
+        &ak.public,
+        &certified.attest,
+        &certified.signature,
+        &QUALIFYING,
+        &key.public,
+    )
+    .unwrap();
+    for handle in [key.handle, ak.handle, ek.handle] {
+        flush(tpm, handle).unwrap();
+    }
 }
 
 #[test]
@@ -136,6 +148,8 @@ fn the_templates_are_the_keys_the_design_names() {
     }
     let ak = Public::parse(&ak_template()).unwrap();
     assert_eq!(ak.attributes, 0x0005_0072);
+    let key = Public::parse(&cluster_key_template()).unwrap();
+    assert_eq!(key.attributes, 0x0004_0072);
 }
 
 /// A TPM that answers every command with one response.

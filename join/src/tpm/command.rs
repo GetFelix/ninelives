@@ -5,10 +5,10 @@
 //! TPM structure.
 //!
 //! This part makes the EK from the TCG's template L-2 (ECC P-256), the AK
-//! under it, reads the PCRs and quotes them. The EK's policy is
-//! PolicySecret on the endorsement hierarchy, so every use of it as a
-//! parent runs through a fresh policy session. Certify and
-//! ActivateCredential come with the exchange's steps.
+//! and the cluster key under it, reads the PCRs, quotes them and certifies
+//! the cluster key. The EK's policy is PolicySecret on the endorsement
+//! hierarchy, so every use of it as a parent runs through a fresh policy
+//! session. ActivateCredential comes with the exchange's steps.
 //!
 //! Every command uses the empty password of its hierarchy or key, as a
 //! machine's TPM has it on first boot; the join sets no authorization
@@ -38,6 +38,7 @@ const ALG_AES: u16 = 0x0006;
 /// `TPM_ALG_CFB`.
 const ALG_CFB: u16 = 0x0043;
 
+const CC_CERTIFY: u32 = 0x0148;
 const CC_CREATE_PRIMARY: u32 = 0x0131;
 const CC_POLICY_SECRET: u32 = 0x0151;
 const CC_CREATE: u32 = 0x0153;
@@ -157,29 +158,41 @@ fn sized(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Error> {
 /// Encodes a command: header, handles, the authorization area if `auth`,
 /// and the parameters.
 fn encode(code: u32, handles: &[u32], auth: Option<Auth>, params: &[u8]) -> Result<Vec<u8>, Error> {
+    encode_auths(code, handles, auth.as_slice(), params)
+}
+
+/// [`encode`] with one session for each authorized handle, in order.
+fn encode_auths(
+    code: u32,
+    handles: &[u32],
+    auths: &[Auth],
+    params: &[u8],
+) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
     for h in handles {
         body.extend_from_slice(&h.to_be_bytes());
     }
-    if let Some(auth) = auth {
-        // One TPMS_AUTH_COMMAND: handle, empty nonce, attributes, empty
+    if !auths.is_empty() {
+        // Each TPMS_AUTH_COMMAND: handle, empty nonce, attributes, empty
         // password or HMAC. A policy session ends with the command
         // (continueSession clear), so none is left open on the TPM.
         let mut area = Vec::new();
-        let handle = match auth {
-            Auth::Password => RS_PW,
-            Auth::Policy(h) => h,
-        };
-        area.extend_from_slice(&handle.to_be_bytes());
-        sized(&mut area, &[])?;
-        area.push(0);
-        sized(&mut area, &[])?;
+        for auth in auths {
+            let handle = match auth {
+                Auth::Password => RS_PW,
+                Auth::Policy(h) => *h,
+            };
+            area.extend_from_slice(&handle.to_be_bytes());
+            sized(&mut area, &[])?;
+            area.push(0);
+            sized(&mut area, &[])?;
+        }
         let len = u32::try_from(area.len()).map_err(|_| Error::TooLong)?;
         body.extend_from_slice(&len.to_be_bytes());
         body.extend_from_slice(&area);
     }
     body.extend_from_slice(params);
-    let tag = if auth.is_some() {
+    let tag = if !auths.is_empty() {
         ST_SESSIONS
     } else {
         ST_NO_SESSIONS
@@ -228,6 +241,16 @@ fn call<T: Transport>(
     handles: usize,
     sessions: bool,
 ) -> Result<Response, Error> {
+    call_n(tpm, command, handles, usize::from(sessions))
+}
+
+/// [`call`] for a command sent with `sessions` sessions.
+fn call_n<T: Transport>(
+    tpm: &mut T,
+    command: &[u8],
+    handles: usize,
+    sessions: usize,
+) -> Result<Response, Error> {
     let mut bytes = tpm.exchange(command).map_err(Error::Io)?;
     // TPM_RC_RETRY, TPM_RC_YIELDED and TPM_RC_TESTING ask for the same
     // command again; a few tries, then the code is the answer.
@@ -255,7 +278,7 @@ fn call<T: Transport>(
         return Err(Error::Tpm(rc));
     }
     if tag
-        != if sessions {
+        != if sessions > 0 {
             ST_SESSIONS
         } else {
             ST_NO_SESSIONS
@@ -271,7 +294,7 @@ fn call<T: Transport>(
         .len()
         .checked_sub(r.rest.len())
         .ok_or(Malformed::Short)?;
-    if !sessions {
+    if sessions == 0 {
         return Ok(Response {
             params: (start, bytes.len()),
             handles: got,
@@ -281,12 +304,14 @@ fn call<T: Transport>(
     let len = usize::try_from(r.u32()?).map_err(|_| Malformed::TooLong)?;
     let from = start.checked_add(4).ok_or(Malformed::TooLong)?;
     let to = from.checked_add(len).ok_or(Malformed::TooLong)?;
-    // The acknowledgement after the parameters, for the one session sent:
-    // a nonce, the attributes and an HMAC.
+    // The acknowledgements after the parameters, one for each session
+    // sent: a nonce, the attributes and an HMAC.
     let mut ack = Reader::new(bytes.get(to..).ok_or(Malformed::Short)?);
-    ack.sized(MAX_TPM2B)?;
-    ack.u8()?;
-    ack.sized(MAX_TPM2B)?;
+    for _ in 0..sessions {
+        ack.sized(MAX_TPM2B)?;
+        ack.u8()?;
+        ack.sized(MAX_TPM2B)?;
+    }
     ack.end()?;
     Ok(Response {
         params: (from, to),
@@ -335,6 +360,28 @@ pub fn ak_template() -> Vec<u8> {
         | attr::SENSITIVE_DATA_ORIGIN
         | (1 << 6) // userWithAuth
         | attr::RESTRICTED
+        | attr::SIGN;
+    t.extend_from_slice(&attributes.to_be_bytes());
+    t.extend_from_slice(&0u16.to_be_bytes());
+    for v in [ALG_NULL, ALG_ECDSA, ALG_SHA256, ECC_NIST_P256, ALG_NULL] {
+        t.extend_from_slice(&v.to_be_bytes());
+    }
+    t.extend_from_slice(&[0, 0, 0, 0]);
+    t
+}
+
+/// The cluster key's template: an ECDSA P-256 signing key with SHA-256,
+/// fixed to the TPM and made by it, that cannot decrypt and is not
+/// restricted, so it signs a renewal's nonce (attested-join.md, step 5).
+#[must_use]
+pub fn cluster_key_template() -> Vec<u8> {
+    let mut t = Vec::new();
+    t.extend_from_slice(&ALG_ECC.to_be_bytes());
+    t.extend_from_slice(&ALG_SHA256.to_be_bytes());
+    let attributes = attr::FIXED_TPM
+        | attr::FIXED_PARENT
+        | attr::SENSITIVE_DATA_ORIGIN
+        | (1 << 6) // userWithAuth
         | attr::SIGN;
     t.extend_from_slice(&attributes.to_be_bytes());
     t.extend_from_slice(&0u16.to_be_bytes());
@@ -476,9 +523,31 @@ fn ek_session<T: Transport>(tpm: &mut T, nonce: &[u8; 16]) -> Result<u32, Error>
 ///
 /// See [`Error`].
 pub fn create_ak<T: Transport>(tpm: &mut T, ek: u32, nonce: &[u8; 16]) -> Result<Created, Error> {
+    create_under_ek(tpm, ek, &ak_template(), nonce)
+}
+
+/// Makes the cluster key under `ek` from [`cluster_key_template`].
+///
+/// # Errors
+///
+/// See [`Error`].
+pub fn create_cluster_key<T: Transport>(
+    tpm: &mut T,
+    ek: u32,
+    nonce: &[u8; 16],
+) -> Result<Created, Error> {
+    create_under_ek(tpm, ek, &cluster_key_template(), nonce)
+}
+
+fn create_under_ek<T: Transport>(
+    tpm: &mut T,
+    ek: u32,
+    template: &[u8],
+    nonce: &[u8; 16],
+) -> Result<Created, Error> {
     let session = ek_session(tpm, nonce)?;
     let mut params = EMPTY_SENSITIVE.to_vec();
-    sized(&mut params, &ak_template())?;
+    sized(&mut params, template)?;
     sized(&mut params, &[])?;
     params.extend_from_slice(&0u32.to_be_bytes());
     let command = encode(CC_CREATE, &[ek], Some(Auth::Policy(session)), &params)?;
@@ -551,7 +620,8 @@ pub fn read_quoted_pcrs<T: Transport>(tpm: &mut T) -> Result<[[u8; 32]; 4], Erro
     Ok(out)
 }
 
-/// A quote's signed structure and signature, as the TPM gave them.
+/// A quote's or certify's signed structure and signature, as the TPM gave
+/// them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quoted {
     /// The `TPMS_ATTEST` bytes.
@@ -572,6 +642,36 @@ pub fn quote<T: Transport>(tpm: &mut T, ak: u32, qualifying: &[u8]) -> Result<Qu
     params.extend_from_slice(&quoted_selection());
     let command = encode(CC_QUOTE, &[ak], Some(Auth::Password), &params)?;
     let response = call(tpm, &command, 0, true)?;
+    let mut r = response.params();
+    let attest = r.sized(MAX_STRUCTURE)?.to_vec();
+    let signature = r.rest.to_vec();
+    super::Signature::parse(&signature)?;
+    Ok(Quoted { attest, signature })
+}
+
+/// Certifies the object at `object` with the AK at `ak`, over
+/// `qualifying`: the TPM says the object is in it, with the attributes
+/// its public area has.
+///
+/// # Errors
+///
+/// See [`Error`].
+pub fn certify<T: Transport>(
+    tpm: &mut T,
+    object: u32,
+    ak: u32,
+    qualifying: &[u8],
+) -> Result<Quoted, Error> {
+    let mut params = Vec::new();
+    sized(&mut params, qualifying)?;
+    params.extend_from_slice(&ALG_NULL.to_be_bytes());
+    let command = encode_auths(
+        CC_CERTIFY,
+        &[object, ak],
+        &[Auth::Password, Auth::Password],
+        &params,
+    )?;
+    let response = call_n(tpm, &command, 0, 2)?;
     let mut r = response.params();
     let attest = r.sized(MAX_STRUCTURE)?.to_vec();
     let signature = r.rest.to_vec();

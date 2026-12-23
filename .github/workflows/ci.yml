@@ -338,6 +338,125 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  ops:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.ops == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: ops
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py ops
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        # The journal and FIFO tests use a temporary directory on the
+        # runner's own filesystem.
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  vm-backup:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.vm_backup == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: plugins/vm-backup
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py plugins/vm-backup
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  vm-qemu:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.vm_qemu == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: plugins/vm-qemu
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py plugins/vm-qemu
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
   security-relay:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.security_relay == 'true'
@@ -543,6 +662,9 @@ jobs:
       fx: ${{ steps.diff.outputs.fx }}
       mission_control: ${{ steps.diff.outputs.mission_control }}
       storage_local: ${{ steps.diff.outputs.storage_local }}
+      ops: ${{ steps.diff.outputs.ops }}
+      vm_backup: ${{ steps.diff.outputs.vm_backup }}
+      vm_qemu: ${{ steps.diff.outputs.vm_qemu }}
       security_relay: ${{ steps.diff.outputs.security_relay }}
       join: ${{ steps.diff.outputs.join }}
       fuzz: ${{ steps.diff.outputs.fuzz }}
@@ -2741,7 +2863,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, storage-local, security-relay, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, storage-local, ops, vm-backup, vm-qemu, security-relay, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

@@ -272,3 +272,37 @@ class IssuerBinary(unittest.TestCase):
     def test_no_other_variant_takes_it(self):
         for variant in ("production", "test", "development"):
             self.assertIn("issuer variant", self.run_main("--variant", variant, "--issuer", "/bin/true"))
+
+
+class Filters(unittest.TestCase):
+    """The filters the image loads are what the installed init's `init
+    filters` writes for the image's config, each at the path the init reads
+    it from."""
+
+    def fake_init(self, d: pathlib.Path, body: str) -> pathlib.Path:
+        init = d / "init"
+        init.write_text("#!/bin/sh\nset -eu\n" + body)
+        init.chmod(0o755)
+        return init
+
+    def test_every_file_it_writes_goes_under_the_filters_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = pathlib.Path(tmp)
+            (d / "init.toml").write_text("[machine]\n")
+            init = self.fake_init(d, '[ "$1" = filters ] && grep -q machine "$2"\n'
+                                     'printf own > "$3/own.bpf"; printf fw > "$3/firewall-core.batch"\n')
+            self.assertEqual(st.compile_filters(init, d / "init.toml"), {
+                "/usr/lib/ninelives/filters/firewall-core.batch": b"fw",
+                "/usr/lib/ninelives/filters/own.bpf": b"own",
+            })
+
+    def test_a_config_it_refuses_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = pathlib.Path(tmp)
+            init = self.fake_init(d, "exit 1\n")
+            with self.assertRaises(st.subprocess.CalledProcessError):
+                st.compile_filters(init, d / "init.toml")
+
+    def test_the_filters_dir_is_the_one_the_init_reads(self):
+        rs = (SCRIPTS.parent / "init" / "src" / "filters.rs").read_text(encoding="utf-8")
+        self.assertIn(f'pub(crate) const DIR: &str = "{st.FILTERS_DIR}";', rs)

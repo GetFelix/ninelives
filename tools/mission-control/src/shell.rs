@@ -139,14 +139,9 @@ fn route_of(which: Icon) -> Route {
     }
 }
 
-/// The Machines page showing one machine.
+/// One machine's node page.
 fn machine_link(id: &str) -> Route {
-    Route::Machines {
-        view: View {
-            filter: id.to_string(),
-            ..View::default()
-        },
-    }
+    Route::Node { id: id.to_string() }
 }
 
 /// How the resource tree groups what it shows.

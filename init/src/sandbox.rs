@@ -184,6 +184,19 @@ pub(crate) fn instructions(bytes: &[u8]) -> Option<Vec<Insn>> {
     )
 }
 
+/// A program as the bytes the image build writes: [`instructions`]
+/// reversed.
+pub(crate) fn bytes(program: &[Insn]) -> Vec<u8> {
+    program
+        .iter()
+        .flat_map(|i| {
+            let [c0, c1] = i.code.to_ne_bytes();
+            let [k0, k1, k2, k3] = i.k.to_ne_bytes();
+            [c0, c1, i.jt, i.jf, k0, k1, k2, k3]
+        })
+        .collect()
+}
+
 #[cfg(target_endian = "big")]
 compile_error!("the launcher's filter reads the low half of an argument at its own offset");
 
@@ -236,22 +249,18 @@ fn start_calls() -> [libc::c_long; 22] {
     ]
 }
 
-/// The launcher's own filter: a fixed prefix that allows [`start_calls`]
-/// and `prlimit64` on pid 0, then the service's program unchanged for
-/// every other call or another architecture. Filters stack and the most
-/// restrictive answer wins, so the launcher can do what a start takes, and
-/// the service, which runs under both filters, ends with exactly its own.
-/// `None` if the service's program leaves too little room under
-/// [`MAX_INSNS`].
-pub(crate) fn launcher_program(service: &[Insn]) -> Option<Vec<Insn>> {
+/// The instructions in front of the launcher's own filter: allow
+/// [`start_calls`] and `prlimit64` on pid 0, and send every other call, or
+/// another architecture, on to whatever follows. The image build writes it
+/// (`init filters`, `filters.rs`) and the launcher puts the service's
+/// program after it ([`stack`]). Filters stack and the most restrictive
+/// answer wins, so the launcher can do what a start takes, and the
+/// service, which runs under both filters, ends with exactly its own.
+pub(crate) fn launcher_prefix() -> Option<Vec<Insn>> {
     let calls = start_calls();
     // ld arch, jeq arch, ld nr, one jeq per call, then the prlimit64 check
     // (jeq nr, ld low, jeq 0, ld high, jeq 0), then ret allow.
     let allow = calls.len().checked_add(8)?;
-    let total = allow.checked_add(1)?.checked_add(service.len())?;
-    if service.is_empty() || total > MAX_INSNS {
-        return None;
-    }
     let ld = |k| Insn {
         code: LD_ABS,
         jt: 0,
@@ -259,7 +268,7 @@ pub(crate) fn launcher_program(service: &[Insn]) -> Option<Vec<Insn>> {
         k,
     };
     // A jeq at `at` that goes on to the next instruction when equal, or
-    // to the allow when `to_allow`, and to the service's program otherwise.
+    // to the allow when `to_allow`, and past the prefix otherwise.
     let jeq = |at: usize, k: u32, to_allow: bool| -> Option<Insn> {
         let jt = if to_allow {
             u8::try_from(allow.checked_sub(at)?.checked_sub(1)?).ok()?
@@ -279,7 +288,7 @@ pub(crate) fn launcher_program(service: &[Insn]) -> Option<Vec<Insn>> {
         })
     };
     let nr = |call: libc::c_long| u32::try_from(call).ok();
-    let mut out = Vec::with_capacity(total);
+    let mut out = Vec::with_capacity(allow.checked_add(1)?);
     out.push(ld(ARCH));
     out.push(jeq(out.len(), AUDIT_ARCH, false)?);
     out.push(ld(NR));
@@ -297,8 +306,28 @@ pub(crate) fn launcher_program(service: &[Insn]) -> Option<Vec<Insn>> {
         jf: 0,
         k: RET_ALLOW,
     });
+    Some(out)
+}
+
+/// A prefix the image build wrote, then a service's program unchanged:
+/// how the launcher makes its own filter and its child's. `None` if the
+/// program is empty or the two are longer than [`MAX_INSNS`], so the
+/// service's program must leave room for the longer prefix.
+pub(crate) fn stack(prefix: &[Insn], service: &[Insn]) -> Option<Vec<Insn>> {
+    if service.is_empty() || prefix.len().checked_add(service.len())? > MAX_INSNS {
+        return None;
+    }
+    let mut out = Vec::with_capacity(prefix.len().saturating_add(service.len()));
+    out.extend_from_slice(prefix);
     out.extend_from_slice(service);
     Some(out)
+}
+
+/// The launcher's own filter for `service`, as a launcher stacks it from
+/// the file the image build wrote.
+#[cfg(test)]
+pub(crate) fn launcher_program(service: &[Insn]) -> Option<Vec<Insn>> {
+    stack(&launcher_prefix()?, service)
 }
 
 #[cfg(all(target_os = "linux", not(test)))]

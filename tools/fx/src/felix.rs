@@ -34,58 +34,69 @@ impl TokenProvider for TokenFile {
 
 /// A read-only connection to one tenant's namespace and its system namespace.
 pub(crate) struct Felix {
-    client: Client,
+    client: Arc<Client>,
     tenant: String,
     namespace: String,
     system: String,
     timeout: Duration,
 }
 
+/// A connection to the brokers as the user. [`Felix`] reads through it, and
+/// `fx run` alone also writes through it ([`crate::intake`], I13).
+pub(crate) async fn connect(conn: &Conn) -> Result<Arc<Client>> {
+    // The CA file is the only trust root: fx never passes `None`, which
+    // would mean the platform's roots.
+    let roots = Arc::new(root_store_from_pem_file(&conn.ca_file)?);
+    let quinn = match &conn.identity {
+        Some((cert, key)) => quic_client_config_with_identity(
+            Some(roots),
+            ClientIdentity::from_pem_files(cert, key)?,
+            true,
+        )?,
+        None => quic_client_config(Some(roots), true)?,
+    };
+    let config = ClientConfig {
+        auth_tenant_id: Some(conn.tenant.clone()),
+        token_provider: Some(Arc::new(TokenFile(conn.token_file.clone()))),
+        timestamps: true,
+        publishers: true,
+        ..ClientConfig::optimized_defaults(quinn)
+    };
+    let seeds: Vec<Seed> = conn
+        .brokers
+        .iter()
+        .map(|b| match b {
+            Broker::Addr(addr) => Seed::Addr(*addr),
+            Broker::Name(name) => Seed::Name(name.clone()),
+        })
+        .collect();
+    let connect = Client::connect_seeds(
+        &seeds,
+        &conn.server_name,
+        config,
+        ReconnectPolicy::default(),
+    );
+    let client = tokio::time::timeout(conn.timeout, connect)
+        .await
+        .context("connecting to Felix took too long")?
+        .context("connect to Felix")?;
+    Ok(Arc::new(client))
+}
+
 impl Felix {
     pub(crate) async fn connect(conn: &Conn) -> Result<Felix> {
-        // The CA file is the only trust root: fx never passes `None`, which
-        // would mean the platform's roots.
-        let roots = Arc::new(root_store_from_pem_file(&conn.ca_file)?);
-        let quinn = match &conn.identity {
-            Some((cert, key)) => quic_client_config_with_identity(
-                Some(roots),
-                ClientIdentity::from_pem_files(cert, key)?,
-                true,
-            )?,
-            None => quic_client_config(Some(roots), true)?,
-        };
-        let config = ClientConfig {
-            auth_tenant_id: Some(conn.tenant.clone()),
-            token_provider: Some(Arc::new(TokenFile(conn.token_file.clone()))),
-            timestamps: true,
-            publishers: true,
-            ..ClientConfig::optimized_defaults(quinn)
-        };
-        let seeds: Vec<Seed> = conn
-            .brokers
-            .iter()
-            .map(|b| match b {
-                Broker::Addr(addr) => Seed::Addr(*addr),
-                Broker::Name(name) => Seed::Name(name.clone()),
-            })
-            .collect();
-        let connect = Client::connect_seeds(
-            &seeds,
-            &conn.server_name,
-            config,
-            ReconnectPolicy::default(),
-        );
-        let client = tokio::time::timeout(conn.timeout, connect)
-            .await
-            .context("connecting to Felix took too long")?
-            .context("connect to Felix")?;
-        Ok(Felix {
+        Ok(Felix::over(connect(conn).await?, conn))
+    }
+
+    /// Reads through `client`, a connection [`connect`] made.
+    pub(crate) fn over(client: Arc<Client>, conn: &Conn) -> Felix {
+        Felix {
             client,
             tenant: conn.tenant.clone(),
             namespace: conn.namespace.clone(),
             system: format!("{}.sys", conn.namespace),
             timeout: conn.timeout,
-        })
+        }
     }
 
     async fn bounded<T>(&self, call: impl Future<Output = Result<T>>) -> Result<T, ReadError> {
@@ -100,7 +111,7 @@ impl Felix {
     }
 }
 
-fn read_error(error: &anyhow::Error) -> ReadError {
+pub(crate) fn read_error(error: &anyhow::Error) -> ReadError {
     if let Some(cursor) = error.downcast_ref::<SubscribeCursorError>() {
         return match cursor.reason {
             CursorErrorReason::TooOld => ReadError::Trimmed {

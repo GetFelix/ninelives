@@ -1,6 +1,8 @@
 //! The system calls behind a sandbox: building the Landlock ruleset, each
 //! rule's path opened without following a link, and the seccomp program
-//! read from the read-only image into memory; then applying them.
+//! read from the read-only image into memory, behind the prefixes the
+//! image build compiled; then applying them. PID 1's own filter is read
+//! from the image the same way (`own_filter::linux`).
 
 use std::os::fd::OwnedFd;
 
@@ -8,17 +10,18 @@ use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, open, openat2};
 use rustix::io::{Errno, read};
 
 use super::{
-    HANDLED_FS, INSN_BYTES, Insn, MIN_ABI, SCOPED, instructions, launcher_program, program_insns,
-    relative, rules,
+    HANDLED_FS, INSN_BYTES, Insn, MIN_ABI, SCOPED, instructions, program_insns, relative, rules,
+    stack,
 };
 use crate::config::Service;
-use crate::service_filter;
+use crate::filters::{self, Shape};
 use crate::sys;
 
 /// What a launcher keeps for its starts: the service's ruleset, to apply
 /// to itself and again in each child, its seccomp program behind the rules
-/// every service's filter keeps (`service_filter`), to load last in each
-/// child, and its own filter, made from the program alone.
+/// every service's filter keeps (`filters::SERVICE`), to load last in each
+/// child, and its own filter, the program behind the launcher's prefix
+/// (`filters::LAUNCHER`).
 pub(crate) struct Built {
     pub(crate) ruleset: OwnedFd,
     pub(crate) program: Vec<Insn>,
@@ -28,8 +31,8 @@ pub(crate) struct Built {
 /// Builds the service's sandbox, opening every path it needs now, so no
 /// start opens one. Any path that is missing, is reached through a symlink,
 /// or has the wrong type fails it, and so does a kernel without
-/// [`MIN_ABI`] or a program too long to leave room for the launcher's own
-/// calls (`E2BIG`).
+/// [`MIN_ABI`], a prefix that fails `filters::check` (`EINVAL`), or a
+/// program too long to leave room for the longer prefix (`E2BIG`).
 pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
     let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
     let abi = sys::landlock_abi().map_err(io)?;
@@ -37,11 +40,7 @@ pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
         return Err(Errno::OPNOTSUPP);
     }
     let ruleset = sys::landlock_ruleset(HANDLED_FS, SCOPED).map_err(io)?;
-    let root = open(
-        "/",
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    let root = open_root()?;
     for rule in rules(&service.landlock) {
         let path = beneath_root(&root, rule.path, OFlags::PATH)?;
         let is_dir = FileType::from_raw_mode(fstat(&path)?.st_mode) == FileType::Directory;
@@ -52,8 +51,10 @@ pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
     }
     let program = read_program(&root, &service.seccomp)?;
     let program = instructions(&program).ok_or(Errno::INVAL)?;
-    let launcher = launcher_program(&program).ok_or(Errno::TOOBIG)?;
-    let program = service_filter::service_program(&program).ok_or(Errno::TOOBIG)?;
+    let launcher = read_filter(&root, filters::LAUNCHER, Shape::Prefix)?;
+    let launcher = stack(&launcher, &program).ok_or(Errno::TOOBIG)?;
+    let prefix = read_filter(&root, filters::SERVICE, Shape::Prefix)?;
+    let program = stack(&prefix, &program).ok_or(Errno::TOOBIG)?;
     Ok(Built {
         ruleset,
         program,
@@ -67,6 +68,33 @@ pub(crate) fn apply_own(built: &Built) -> Result<(), Errno> {
     let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
     sys::landlock_restrict_self(&built.ruleset).map_err(io)?;
     sys::seccomp_filter(&built.launcher).map_err(io)
+}
+
+/// PID 1's own filter, as the image build compiled it, read and checked
+/// as [`read_filter`] does.
+pub(crate) fn read_own() -> Result<Vec<Insn>, Errno> {
+    read_filter(&open_root()?, filters::OWN, Shape::Whole)
+}
+
+/// `/`, to open every path beneath it.
+fn open_root() -> Result<OwnedFd, Errno> {
+    open(
+        "/",
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+/// One of the image build's compiled filters (`filters::DIR`), read as a
+/// service's program is, then checked: `EINVAL` unless it is a program of
+/// `shape` the init's compilers could have written.
+fn read_filter(root: &OwnedFd, name: &str, shape: Shape) -> Result<Vec<Insn>, Errno> {
+    let path = format!("{}/{name}", filters::DIR);
+    let program = instructions(&read_program(root, &path)?).ok_or(Errno::INVAL)?;
+    if !filters::check(&program, shape) {
+        return Err(Errno::INVAL);
+    }
+    Ok(program)
 }
 
 /// Opens `path` from `/` refusing any symlink on the way, so a link planted

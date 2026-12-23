@@ -153,9 +153,11 @@ What this does not cover yet:
 
 - **Native programs.** Only Wasm workloads fail over with exactly-once output
   ([felixd#75](https://github.com/GetFelix/felixd/issues/75)).
-- **Effects.** In the pinned felixd a workload cannot reach the network,
-  files or clocks ([felixd#71](https://github.com/GetFelix/felixd/issues/71)).
-  felixd main serves one kind, the time. Anything that acts on hardware waits
+- **Effects.** The pinned felixd runs effects a workload's spec binds, with
+  each request and its answer on the log
+  ([felixd#71](https://github.com/GetFelix/felixd/issues/71)), but its agent
+  serves one kind, the time (`felixd:time/now`): a workload still cannot
+  reach the network or files. Anything that acts on hardware waits
   for the actuation contract
   ([0013](decisions/0013-actuation-contract.md)): a fencing token every
   target checks, so a frozen lease holder cannot act after the next one took
@@ -267,7 +269,7 @@ costs and when it is reviewed again.
 | Decision | Holds through | Record |
 |---|---|---|
 | The kernel is stock Linux, pinned, no patches or out-of-tree modules | M2, then reviewed | [0001](decisions/0001-linux-kernel.md) |
-| PID 1 is our own init, in Rust, with a deliberately small scope | M2, reviewed again at M4 | [0002](decisions/0002-our-own-init.md) |
+| PID 1 is our own init, in Rust, with a deliberately small scope | M2, reviewed again at M5 | [0002](decisions/0002-our-own-init.md) |
 | Images are built with mkosi, in CI, reproducibly | M2 | [0003](decisions/0003-mkosi-image-build.md) |
 | Felix and felixd ship from pinned releases, checked by hash and by signature where signed | Open-ended | [0004](decisions/0004-components-from-pinned-releases.md) |
 | System code is Rust, with `unsafe` confined to one module per crate | Open-ended | [0005](decisions/0005-rust-and-unsafe.md) |
@@ -324,14 +326,14 @@ felixd's answer is per-lease tokens and identities issued by the cluster
 ([felixd#74](https://github.com/GetFelix/felixd/issues/74)).
 
 **Needed by:** M1. M2 needs only what M1 ships. Hardware-backed identity
-matters for M3 (signed images and secure boot) and M5 (real hardware and
+matters for M4 (signed images and secure boot) and M6 (real hardware and
 clouds).
 
 **Proposal:** M1 ships a one-time join token on a config partition (in qemu, a
 small second disk), exchanged at the core machines for node credentials kept on
 the data partition. The development clusters for M1 and M2 mint those
 credentials with an operator script and say so, as felixd's compose files do.
-TPM and cloud identity come with M3 and M5. Secrets never go on the log.
+TPM and cloud identity come with M4 and M6. Secrets never go on the log.
 
 ### Other open questions
 
@@ -348,9 +350,17 @@ TPM and cloud identity come with M3 and M5. Secrets never go on the log.
 | M0 | An image boots in qemu (x86_64 and aarch64) and CI boots it on every PR |
 | M1 | Felix and felixd start on the image; a machine joins a cluster on first boot |
 | M2 | Five VMs (3 core + 2 storage) form a cluster, run a workload, lose one VM, and the workload continues. CI runs this. |
-| M3 | Atomic A/B upgrades with rollback, and signed images |
-| M4 | The scheduler, name service and `fx` shell run as programs on the log |
-| M5 | Cloud images and Raspberry Pi |
+| M3 | Resources on the log: one real action on real infrastructure, end to end, that survives a frozen lease holder (the actuation contract, one controller and one hypervisor, `fx why` through effects, and what-if replay) |
+| M4 | Atomic A/B upgrades with rollback, and signed images |
+| M5 | The scheduler and name service run as programs on the log, with `fx` as the client people ask them through |
+| M6 | Cloud images and Raspberry Pi |
+
+Two milestones run beside these without a number:
+[Production hardening](https://github.com/GetFelix/ninelives/milestone/8)
+and [VMs on three machines](https://github.com/GetFelix/ninelives/milestone/9).
+The milestones were renumbered in December 2026, when resources on the log
+became M3: a page that says M3 for upgrades, M4 for system programs or M5
+for hardware means M4, M5 and M6.
 
 M0 to M2 were planned against felixd 0.1.0 and Felix 0.7.2.
 [`images/components.toml`](../images/components.toml) now pins felixd
@@ -431,9 +441,16 @@ Issues: [#7](https://github.com/GetFelix/ninelives/issues/7) five-VM demo,
 experiment, [#53](https://github.com/GetFelix/ninelives/issues/53) reviewing
 the M0 to M2 decisions.
 
-`task cluster` boots three core VMs, submits a workload with a producer
-feeding its input, kills the VM holding it, and checks that the workload
-continues on another VM with no output lost or repeated. CI runs the same test.
+The demo boots five VMs, three core and two storage
+([topology](topology.md)), submits a workload with a producer feeding its
+input, kills the VM holding it, and checks that the workload continues on
+another VM with no output lost or repeated. CI runs the same test. Its
+forerunner runs now: `scripts/smoke_cluster.py`
+([#265](https://github.com/GetFelix/ninelives/issues/265)) boots three test
+images, each with a Felix control plane, a broker and a felixd agent, kills
+the machine holding the workload's lease, and checks the failover with
+`felixd check --complete`. A core-only cluster serves no clients
+([topology](topology.md)), so it is a test of failover, not the demo.
 
 **From felixd 0.1:**
 
@@ -468,7 +485,7 @@ In order:
 
 1. **One failure domain per machine, and drain with return**
    ([felixd#82](https://github.com/GetFelix/felixd/issues/82)). M2 is easier
-   to read with it, and M3's upgrades rely on it.
+   to read with it, and M4's upgrades rely on it.
 2. **Per-lease tokens and identities issued by the cluster**
    ([felixd#74](https://github.com/GetFelix/felixd/issues/74)), so a
    compromised machine cannot write other workloads' output.

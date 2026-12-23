@@ -23,6 +23,7 @@ mod data;
 mod event_loop;
 #[cfg(feature = "test-image")]
 mod fault;
+mod filters;
 mod firewall;
 mod iocost;
 mod launch;

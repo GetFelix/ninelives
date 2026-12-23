@@ -77,14 +77,14 @@ gets them later by presenting its certificate (see
 - **No network configuration.** Addresses, routes and DNS are the network
   design's. The join needs a route to the issuer and nothing else; it uses no
   DNS.
-- **No TPM in M1.** The kernel has no TPM driver until M3
+- **No TPM in M1.** The kernel has no TPM driver until M4
   ([kernel design](kernel.md)), and Felix reads its keys from files. See
   [Machine keys](#machine-keys).
 - **No issuer machines.** Issuer machines are set up at the ceremony, not
   joined. A development image that runs the issuer on its core machine
   starts the issuer before the join; the issuer's design says how.
-- **No cloud metadata before M5.** The format and the rules for it are fixed
-  here so the M5 work has nothing to decide, but M1 reads the config
+- **No cloud metadata before M6.** The format and the rules for it are fixed
+  here so the M6 work has nothing to decide, but M1 reads the config
   partition only.
 
 ## Interfaces
@@ -189,7 +189,7 @@ default and 60 at most (0008), so the config is written shortly before the
 machine first boots. The image ships the partition as zeros, and the image
 build checks that it does ([image design](image.md#checks)).
 
-**Cloud metadata (M5).** On a cloud the partition stays zero and the same
+**Cloud metadata (M6).** On a cloud the partition stays zero and the same
 blob is delivered as instance user data, base64 without line breaks. The
 join fetches it from the provider's metadata service with that provider's
 protocol (on AWS, IMDSv2 with a session token), caps the response at 8 KiB,
@@ -275,7 +275,7 @@ machine. A token redeemed by a thief is caught when the real machine's
 redemption is refused (0008). Two further factors:
 operator approval for core joins, decided and described
 [below](#the-exchange-with-the-issuer), and an optional source address range fixed
-at token creation (below). M3 adds hardware binding: the
+at token creation (below). M4 adds hardware binding: the
 issuer also checks a TPM attestation that the keys' machine booted a
 NineLives image (0008, "Later proofs of identity").
 
@@ -290,21 +290,21 @@ before.
 
 **No TPM in M1, stated plainly.** Every key in M1 is a software key in a file
 on the data partition, readable by its service and its renewal helper, and,
-until M3, stored in plaintext (T52, accepted before M3). That is so even on
+until M4, stored in plaintext (T52, accepted before M4). That is so even on
 hardware that has a TPM, for two reasons. The M1 kernel has no TPM driver;
-they come with M3's measured boot ([kernel design](kernel.md)). And Felix and
+they come with M4's measured boot ([kernel design](kernel.md)). And Felix and
 felixd load their TLS keys from PEM files (`FELIX_TLS_KEY` and the rest), so a
 key that cannot leave a TPM could not be used by the service that needs it.
 What protects the keys in M1 is file ownership and Landlock (S8, S6), the
 24-hour lifetime (S19), and the current-serial check on renewal, which turns
 a stolen key into a detected one at the next renewal (0008).
 
-**From M3.** The data partition is encrypted under a TPM-sealed key (S16), so
+**From M4.** The data partition is encrypted under a TPM-sealed key (S16), so
 keys at rest are protected. The machine also gets a TPM-resident attestation
 key that never leaves the TPM (the "machine's cluster key" in the
 [image design](image.md#rollback)); the issuer then requires it for the join
 and for every renewal, so a service key copied off the machine cannot renew
-without that machine's TPM. That design is M3's
+without that machine's TPM. That design is M4's
 ([#9](https://github.com/GetFelix/ninelives/issues/9)); nothing here has to
 change for it except an extra proof in each message.
 
@@ -364,7 +364,7 @@ not touch `$DATA/trust/`, since bundles hold only roots (0008), so this cost
 arises only after an issuer compromise or at the roots' 10-year expiry. The [init design](init.md#secrets)
 had proposed per-service bundles the renewal helper rewrites; this design
 returns to 0008's layout and the init design is updated to match. Decided:
-the trust update path is a signed single-purpose updater, built in M3
+the trust update path is a signed single-purpose updater, built in M4
 ([#107](https://github.com/GetFelix/ninelives/issues/107)). Until then M1
 accepts a rebuild after an issuer compromise.
 
@@ -931,7 +931,7 @@ Decided, for the binary:
   partition is missing or cannot be read").
 - On a non-cloud image an empty partition is permanent ("the config
   partition is empty"): nothing was written to it, and no image reads cloud
-  metadata before M5. A partition that does not parse is permanent (J9).
+  metadata before M6. A partition that does not parse is permanent (J9).
 - A Refused(`retry`) waits out its delay, or until 270 s into the run if
   that is sooner, then exits 75: the join's `run_timeout_s` is 300, so the
   run ends with its own status rather than a kill.
@@ -1200,9 +1200,9 @@ passed, and no role service starts without a role.
 | **Stolen token, not yet used** | Not detected | Worthless after expiry | 15 minutes, 60 at most |
 | **Stolen config partition before first boot (X7)** | Not detected | As a stolen token, within its expiry | Fingerprints are not secret |
 | **Stolen config partition after the join (X7)** | | It is zero | J10 |
-| **Rewritten config partition (X7, before first boot)** | Not detected | The machine trusts the attacker's issuer and joins the attacker's cluster. It holds none of ours, and our issuer never hears from it. | An attacker with the disk before M3 can replace the image too (T46). From M3, attestation ties joins to a signed image. |
+| **Rewritten config partition (X7, before first boot)** | Not detected | The machine trusts the attacker's issuer and joins the attacker's cluster. It holds none of ours, and our issuer never hears from it. | An attacker with the disk before M4 can replace the image too (T46). From M4, attestation ties joins to a signed image. |
 | **Stolen current certificate and key** (X4 copies them off a running machine) | The real machine's next renewal presents a superseded serial (0008) | Until then the thief can renew, and can get assertions and start refresh chains for that principal. Those chains outlive the certificate, but their tokens need a certificate bound to the principal on every client port, on the control-plane API and on refresh (S10), and on Felix main after v0.7.2 on the forward path too, except that a compromised broker can replay a chain and token it was shown (T73). Revocation (issuer first, a 150 s wait, then Felix) ends all of it | 0008's detected-not-prevented residual; the assertion rate limit and alert make a burst visible |
-| **Stolen data partition after the join (X7)** | Not detected | Plaintext keys until M3 (T52): the certificates work until they expire, and a renewal by the thief is detected when the real machine's next renewal presents a superseded serial (0008) | Accepted before M3; S16 closes it |
+| **Stolen data partition after the join (X7)** | Not detected | Plaintext keys until M4 (T52): the certificates work until they expire, and a renewal by the thief is detected when the real machine's next renewal presents a superseded serial (0008) | Accepted before M4; S16 closes it |
 | **Rogue control plane** | Felix services verify it against the cluster root | The join never talks to it; services refuse it | The join's trust is the issuer root only |
 | **Fake issuer: MITM on first contact, a compromised worker or core machine** | J1 | Connection closed before any token byte; exit 75, retried | The issuer root is pinned and only issuers hold leaves under it |
 | **A compromised real issuer** | Not by the join | Can issue anything | 0008: the issuer is trusted; recovery is a ceremony |
@@ -1272,7 +1272,7 @@ read without root), S25 (rejoin under a new identity).
 | T30, a stolen machine credential used elsewhere | Client certificates bound to per-service principals; Felix tokens derived from them |
 | T31, keep working after revocation | Per-service principals and the four-step revocation; certificates die within 24 h |
 | T32, take another machine's node id | Names come from the issuer's registry; a revoked node id is never reused |
-| T52, read credentials from a stolen disk | Partial: the config is zeroed and the token never stored; keys are plaintext until S16 (accepted before M3) |
+| T52, read credentials from a stolen disk | Partial: the config is zeroed and the token never stored; keys are plaintext until S16 (accepted before M4) |
 | T65, flood the join | Failed attempts rate limited per source address, and in-flight joins capped; no per-token limit and no lockout, a declared [refinement of 0008](#refinements-of-0008) |
 | T71, a compromised join | Runs once; no capability; installs only roots matching the config's fingerprints; no Raft peer token |
 | T72, attack a core broker with client tokens | Closed once the pinned Felix contains [felix#2841](https://github.com/GetFelix/felix/issues/2841): no cluster broker name on core certificates, no core broker in `FELIX_BROKERS` or discovery, no client port in the core S7 list, and `FELIX_NODE_ROLE=internal` on every core broker, so placement gives it no shard and forwarding no longer reaches it (T73). Narrowed until then |
@@ -1378,7 +1378,7 @@ None left. Decided and moved into the design: core machines are
 internal-only ([#77](https://github.com/GetFelix/ninelives/issues/77)), core
 joins wait for an operator, the [refinements of 0008](#refinements-of-0008),
 and the root updater
-([#107](https://github.com/GetFelix/ninelives/issues/107), M3). Also decided:
+([#107](https://github.com/GetFelix/ninelives/issues/107), M4). Also decided:
 
 - the [Raft peer token](#the-exchange-with-the-issuer) reaches a new core
   member encrypted to its Raft public key, until

@@ -124,7 +124,7 @@ broker.
 
 | Principal | Grant |
 |---|---|
-| The relay (`nl-security-relay`, on core machines) | Read the issuer's registry through a new read-only Admin command, Log, with a cursor; publish to `security.registry`. Nothing else |
+| The relay (`nl-security-relay`, on core machines) | Read the issuer's registry through a new read-only Admin command, Log, with a cursor and the signed head; publish to `security.registry` and `security.head`. Nothing else |
 | Each machine's boot reporter | Publish to `security.boots`; its records are keyed by its own node id, which brokers cannot enforce, so readers check the reporter certificate's serial against the issuer's records |
 | Operators, auditors | Read the three streams in `security` |
 | Every felixd node role, every other service | Nothing in `security` |

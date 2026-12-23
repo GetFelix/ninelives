@@ -34,6 +34,7 @@ the token instead.
 | Run | Start new work: plan it against admission, then submit |
 | Stats | How the last hour, day or week went |
 | Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set |
+| Node (`/machines/<id>`) | One machine: summary, workloads, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only |
 | Access | The tenant's roles and who holds them, what you can do and which grant you lack, and how sign-in works |
 | Audit | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read |
 

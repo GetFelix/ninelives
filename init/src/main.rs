@@ -41,6 +41,7 @@ mod privilege;
 mod probe;
 mod provisioning;
 mod record;
+mod relay;
 mod request;
 mod runtime;
 mod sandbox;

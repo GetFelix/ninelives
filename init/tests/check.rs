@@ -514,3 +514,91 @@ fn firewall_refuses_an_invalid_config_and_bad_usage() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
 }
+
+#[test]
+fn init_filters_writes_every_filter_once() {
+    let dir = tempdir("init_filters_writes_every_filter_once");
+    let config = write(&dir, "ok.toml", &format!("{}{JOIN}", example()));
+    let out_dir = dir.join("filters");
+    std::fs::create_dir(&out_dir).unwrap();
+    let run = || {
+        Command::new(INIT)
+            .arg("filters")
+            .args([&config, &out_dir])
+            .output()
+            .unwrap()
+    };
+    let out = run();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "firewall-core.batch",
+            "firewall-first-boot.batch",
+            "firewall-storage.batch",
+            "firewall-worker.batch",
+            "launcher.bpf",
+            "own.bpf",
+            "service.bpf",
+        ]
+    );
+    for name in &names {
+        let len = std::fs::metadata(out_dir.join(name)).unwrap().len();
+        assert!(len > 0 && len.is_multiple_of(4), "{name}: {len} bytes");
+    }
+    // The same run again: nothing is replaced.
+    assert_eq!(run().status.code(), Some(2));
+
+    let bad = write(
+        &dir,
+        "bad.toml",
+        &example().replacen("uid = 1105", "uid = 0", 1),
+    );
+    let empty = dir.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let out = Command::new(INIT)
+        .arg("filters")
+        .args([&bad, &empty])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+}
+
+/// The loader checks the file before it opens a socket, so this needs no
+/// root: a batch it did not write is refused (1), a missing one is an I/O
+/// error (2).
+#[test]
+fn firewall_load_refuses_what_init_filters_did_not_write() {
+    let dir = tempdir("firewall_load_refuses_what_init_filters_did_not_write");
+    let load = |scope: &str| {
+        Command::new(INIT)
+            .args([
+                "firewall".as_ref(),
+                "load".as_ref(),
+                dir.as_os_str(),
+                scope.as_ref(),
+            ])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(load("core").status.code(), Some(2));
+    write(&dir, "firewall-core.batch", "not a batch");
+    let out = load("core");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not a batch `init filters` wrote"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

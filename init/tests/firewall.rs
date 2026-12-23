@@ -1,8 +1,9 @@
 //! `init firewall load` against a real kernel: as root through `sudo`, in a
 //! network namespace of its own, so the host's ruleset is never touched.
-//! Checks that the kernel takes the batch, that it holds what
-//! `init firewall print` shows (where `nft` is installed), and that the
-//! loaded ruleset lets through only what the config lists.
+//! Each run compiles the batches with `init filters`, as the image build
+//! does, then loads one. Checks that the kernel takes the batch, that it
+//! holds what `init firewall print` shows (where `nft` is installed), and
+//! that the loaded ruleset lets through only what the config lists.
 //!
 //! Like `pid1.rs`, the tests skip without `sudo -n` unless
 //! `NL_INIT_ROOT_TESTS` is set, as CI sets it.
@@ -95,8 +96,10 @@ fn the_kernel_holds_what_print_shows() {
         assert!(printed.status.success(), "{}", show(&printed));
         // Loaded twice: the second load must replace the table, not add to it.
         let script = format!(
-            r#""$1" firewall load "$2" {scope} >/dev/null
-"$1" firewall load "$2" {scope}
+            r#"d=$(mktemp -d); "$1" filters "$2" "$d" >/dev/null
+"$1" firewall load "$d" {scope} >/dev/null
+"$1" firewall load "$d" {scope}
+rm -r "$d"
 if PATH="$PATH:/usr/sbin:/sbin" command -v nft >/dev/null; then
   echo ---; PATH="$PATH:/usr/sbin:/sbin" nft list ruleset
 fi"#
@@ -128,7 +131,10 @@ init, config = sys.argv[1], sys.argv[2]
 s = socket.socket()
 flags = struct.unpack("16sH", fcntl.ioctl(s, 0x8913, struct.pack("16sH", b"lo", 0)))[1]
 fcntl.ioctl(s, 0x8914, struct.pack("16sH", b"lo", flags | 1))
-subprocess.run([init, "firewall", "load", config, "core"], check=True, stdout=subprocess.DEVNULL)
+import tempfile
+d = tempfile.mkdtemp()
+subprocess.run([init, "filters", config, d], check=True, stdout=subprocess.DEVNULL)
+subprocess.run([init, "firewall", "load", d, "core"], check=True, stdout=subprocess.DEVNULL)
 listener = socket.socket()
 listener.bind(("127.0.0.1", 8443))
 listener.listen()

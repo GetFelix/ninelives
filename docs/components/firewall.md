@@ -14,8 +14,8 @@ Each of these was open in init.md, kernel.md or #62 and is decided here.
 
 | Question | Decided | Why |
 |---|---|---|
-| Which program loads the ruleset | The init binary: the firewall service runs `/usr/lib/ninelives/init firewall load <init.toml> <scope>` | Debian's `nft` would bring `libnftables`, `libxtables`, `libjansson`, `libgmp` and `libedit` into the image, and a parser for a whole language, to load about twenty rules. The init already parses `init.toml`, has no C dependencies beyond libc, and its encoder is about 300 lines of Rust with no `unsafe`. |
-| Where the ruleset comes from | `init.toml`: each service's `connect` and `listen`, and `machine.metadata` | The ports a service uses are part of what the service is, next to its uid, Landlock rules and seccomp profile. One file, under dm-verity, checked by `init check` in CI. A separate ruleset file could drift from the services it is for. |
+| Which program loads the ruleset | The init binary: the firewall service runs `/usr/lib/ninelives/init firewall load /usr/lib/ninelives/filters <scope>`, which loads the batch the image build compiled for that scope | Debian's `nft` would bring `libnftables`, `libxtables`, `libjansson`, `libgmp` and `libedit` into the image, and a parser for a whole language, to load about twenty rules. The init already parses `init.toml`, has no C dependencies beyond libc, and its encoder is about 300 lines of Rust with no `unsafe`. |
+| Where the ruleset comes from | `init.toml`: each service's `connect` and `listen`, and `machine.metadata`, compiled at image build into one batch per scope ([init.md](init.md#filters-compiled-at-build-time)) | The ports a service uses are part of what the service is, next to its uid, Landlock rules and seccomp profile. One file, under dm-verity, checked by `init check` in CI. A separate ruleset file could drift from the services it is for. |
 | Egress by port or by address | By port, per uid | join.md decided this: the cluster's addresses are learned at join time and change, and reading them from `$DATA` would make the filter depend on writable state. A service reaches its listed ports on any address. |
 | The scope on first boot | Every service in the config | The ruleset is loaded in phase 0, before the join has said which role this is, and nothing can load another until the next boot. See [First boot](#first-boot). |
 | Reject or drop | Drop, in every chain | A locally sent packet that the output chain drops fails at once with `EPERM`, so a service sees a refusal without a reject rule. Incoming packets get nothing back, which tells a scanner less. `NFT_REJECT` stays built ([kernel.md](kernel.md)) for a later rule that needs it. |
@@ -131,7 +131,8 @@ with `EPERM` in the sender.
 PID 1 passes the firewall service the scope as its last argument:
 `first-boot` while `$DATA/join/role` does not exist, otherwise the role it
 read and checked from that file (`core`, `storage` or `worker`). The
-service's own `exec` list ends with the config's path.
+service's own `exec` list ends with the filters' directory,
+`/usr/lib/ninelives/filters`.
 
 On a role's ruleset only that role's services are in, and the join is not:
 its uid never runs again once the role exists (T71).
@@ -155,9 +156,15 @@ machine, so first boot keeps one ruleset.
 
 ## The loader
 
-`init firewall load <init.toml> <scope>` reads and checks the config as
-`init check` does, compiles the scope's ruleset and sends it as one
-nfnetlink batch:
+The image build compiles the ruleset for every scope the config can boot
+into with `init filters`, each as the nfnetlink batch the kernel takes, at
+`/usr/lib/ninelives/filters/firewall-<scope>.batch`
+([init.md](init.md#filters-compiled-at-build-time)). `init firewall load
+<dir> <scope>` reads that scope's batch from `<dir>`, checks it (whole
+messages in sequence, nf_tables messages of family `inet` for table
+`ninelives` alone, each asking for an acknowledgement, between the batch's
+begin and end), and sends it. A file that fails the check is refused with
+exit 1 before a socket is opened. The batch:
 
 1. `NEWTABLE inet ninelives` (create if absent), `DELTABLE`, `NEWTABLE`,
    then the three chains and every rule.
@@ -169,8 +176,10 @@ nfnetlink batch:
    acknowledgement fails the load, and the service exits 1, which makes the
    machine `emergency` ([init.md](init.md#boot-as-root), step 10).
 
-`init firewall print <init.toml> <scope>` prints the same ruleset as text,
-for review. Both are in [`init/src/firewall.rs`](../../init/src/firewall.rs).
+`init firewall print <init.toml> <scope>` prints the same ruleset as text
+from the config, for review, with the compiler `init filters` uses. Both
+are in [`init/src/firewall.rs`](../../init/src/firewall.rs); on a machine
+only the reader and the sender run.
 
 The firewall service runs as its own uid with only `CAP_NET_ADMIN` in its
 ambient set, once, before PID 1's drop ([init.md](init.md#what-each-service-keeps)).
@@ -182,9 +191,13 @@ Once it exits no process holds `CAP_NET_ADMIN` with access to
 - Unit tests (`init/src/firewall/tests.rs`): which services each scope
   covers, the whole first-boot ruleset, the order of metadata and port
   rules, the netlink framing (lengths, padding, sequence numbers, which
-  messages are acknowledged) and the reply reader's failures.
+  messages are acknowledged), the reply reader's failures, and the batch
+  file's check: it reads back as `encode` wrote it, and one cut short, out
+  of sequence, for another table, family or subsystem, or without its
+  acknowledgements is refused.
 - `init/tests/firewall.rs`, in CI's `init` job, as root in a network
-  namespace of its own: loads each scope twice, checks that `nft list
+  namespace of its own: compiles the batches with `init filters`, loads
+  each scope twice, checks that `nft list
   ruleset` shows exactly what `init firewall print` does (where `nft` is
   installed; it is not in the image), and connects as several uids over
   loopback to check that only the listed ones get through. It also holds

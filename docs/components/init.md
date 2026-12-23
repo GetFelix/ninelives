@@ -93,7 +93,7 @@ design. Every one runs under its own non-zero uid from its first instruction
 
 | Service | Program | Roles | Phase | Why this program |
 |---|---|---|---|---|
-| firewall | the init binary, `init firewall load` ([firewall.md](firewall.md)) | all | 0, run once, before the drop | Loads the S7 and S18 ruleset, built from this config, before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. No `nft` or its libraries in the image. |
+| firewall | the init binary, `init firewall load` ([firewall.md](firewall.md)) | all | 0, run once, before the drop | Loads the S7 and S18 ruleset, compiled from this config at image build, before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. No `nft` or its libraries in the image. |
 | time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. |
 | network | a DHCP client split into a parser and an applier, [open](#open-questions) | all, except where the kernel command line configures the network | 1 | The parser handles packets from the network with no capability; the applier holds `CAP_NET_ADMIN` and can reach only routing netlink. No hook script, so no shell is needed (S1). qemu in M0 and M1 has no network but the test image's stand-in, `init probe net`, which gives a NIC whose MAC starts `52:54:00:4e:4c:` the static address 10.77.0.*n*/24, *n* being the MAC's last byte, for the multi-machine smoke test (#265). |
 | renew-felixd, renew-broker, renew-controlplane | `nl-renew` ([0008](https://github.com/GetFelix/ninelives/blob/docs/ca-decision/docs/decisions/0008-ca-keys-and-machine-certificates.md), proposed) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory. The init starts it like any other long-running service; renewal itself is `nl-renew`'s design. It starts after the join, so the first certificate is already there. |
@@ -202,7 +202,8 @@ What each part is for:
   service with a non-empty `ambient` list, so a value from writable state
   never reaches a process that holds a capability.
 - `seccomp` is a compiled BPF program built and reviewed at image build. The
-  init loads it and never compiles a filter. Whatever else a filter allows,
+  init loads it and never compiles a filter
+  ([Filters compiled at build time](#filters-compiled-at-build-time)). Whatever else a filter allows,
   it allows `prlimit64` only with pid 0, `setpriority` only with
   `PRIO_PROCESS` and who 0, `ioprio_set` only with `IOPRIO_WHO_PROCESS` and
   who 0, and `sched_setattr`, `sched_setscheduler`, `sched_setparam` and
@@ -225,12 +226,14 @@ What each part is for:
   traced call the profile does not allow.
 
   Decided: the launcher puts these rules in front of the service's compiled
-  program (`service_filter.rs`), as it puts its start calls in front of its
-  own filter, rather than the image build writing them into each profile
-  and checking that it did. The rules are fixed, not compiled from config,
-  so the init still compiles no filter; no profile can leave them out; and
-  they use the init's own syscall numbers for its architecture, so there
-  is no second table to drift. A call a rule lets through goes on to the
+  program, as it puts its start calls in front of its own filter, rather
+  than the image build writing them into each profile and checking that it
+  did. The rules are fixed, not compiled from config: `init filters`
+  compiles them once into `service.bpf` at image build
+  (`service_filter.rs`), and the launcher reads that file, checks it and
+  stacks the service's program after it, so the init compiles no filter at
+  boot; no profile can leave them out; and they use the init's own syscall
+  numbers for its architecture, so there is no second table to drift. A call a rule lets through goes on to the
   service's program unchanged, which still decides it. The launcher's own
   filter does not carry them: it makes none of these calls on another
   process, and its fault hook checks that the drop alone refuses them.
@@ -655,7 +658,9 @@ Decided in the second slice of step 8 and step 9 ([#48](https://github.com/GetFe
 the launcher makes its own filter from the service's program at boot,
 rather than the image build compiling a second program per service. It is
 a fixed prefix of 31 instructions followed by the service's program,
-unchanged. On the image's own architecture the prefix allows the calls in
+unchanged. The prefix is compiled once at image build, into `launcher.bpf`
+([Filters compiled at build time](#filters-compiled-at-build-time)); the
+launcher reads and checks it and only stacks the two. On the image's own architecture the prefix allows the calls in
 step 9, and `prlimit64` only with pid 0, and sends every other call, or
 another architecture, into the service's program. The service runs under
 both filters and the kernel takes the most restrictive answer, so it ends
@@ -1128,7 +1133,8 @@ PID 1's drop, after the launchers exist:
    PID 1 or read its memory through `/proc`.
 5. `PR_SET_NO_NEW_PRIVS`.
 6. Load PID 1's own seccomp filter, an allow-list of what its event loop and
-   worker use. The `setuid` family, `setgroups`, `mount` and the new mount
+   worker use, compiled at image build into `own.bpf` and read and checked
+   here ([Filters compiled at build time](#filters-compiled-at-build-time)). The `setuid` family, `setgroups`, `mount` and the new mount
    API, `ptrace`, `bpf`, `kexec_load`, `init_module`, `quotactl` and `clone`
    are not on it; the launchers do the cloning. `capset` is on it, because
    PID 1 raises its two capabilities to effective around their calls.
@@ -1170,7 +1176,8 @@ dropped), `tgkill` only sends the abort's `SIGABRT`, and `mmap` and
 watchdog is petted with `write`, and every other `ioctl` is in boot. Another
 architecture, and on x86_64 every x32 number, is denied outright. The load
 writes `"step":"drop: seccomp","result":"loaded"`; a failed load is that
-step with its errno, and the machine powers off.
+step with its errno, and the machine powers off. So is a filter file that
+cannot be read, or that fails the check (`EINVAL`).
 
 Before `reboot(2)` PID 1 raises `CAP_SYS_BOOT` to effective with `capset`,
 and lowers it again if the call returns. If it cannot be lowered, PID 1
@@ -1887,13 +1894,78 @@ block is whole. As with the fingerprint, a hostile service can at worst put
 a wrong block on the console, which the ceremony's check of the
 fingerprint against its own reading refuses.
 
+### Filters compiled at build time
+
+Decided ([#272](https://github.com/GetFelix/ninelives/issues/272), its
+second item): every filter the image loads is compiled when the image is
+built, and PID 1, the launchers and the firewall service only read the
+bytes back, check them and load them. What the image holds is then what
+was reviewed and compared, and no compiler runs on a machine.
+
+`init filters <init.toml> <dir>` compiles, from the image's own config:
+
+| File in `/usr/lib/ninelives/filters/` | What it is | Loaded by |
+|---|---|---|
+| `own.bpf` | PID 1's own filter (`own_filter.rs`) | PID 1, step 6 of the drop |
+| `launcher.bpf` | The prefix of every launcher's own filter: its start calls and `prlimit64` on pid 0 (`sandbox.rs`) | Each launcher, in front of its service's program |
+| `service.bpf` | The prefix of every service's filter: the rules each service keeps (`service_filter.rs`) | Each launcher, in front of its service's program, for the child |
+| `firewall-<scope>.batch` | The packet filter for that scope, one nfnetlink batch (`firewall.rs`, [firewall.md](firewall.md)) | The firewall service, for the scope PID 1 passes it |
+
+A batch is written for every scope PID 1 can pass on a machine with that
+config: the fixed role alone where `machine.role` fixes one, otherwise
+`first-boot`, `core`, `storage` and `worker`. Only the three programs depend
+on the architecture, through the syscall numbers; the batches depend only
+on the config.
+
+The image build runs the init it installs on the config it installs
+(`image_stage.py`), as the image check runs it for `init check`, and writes
+each file 0444 with an origin and its SHA-256, so the inventory lists it,
+the image check holds the root to it, and image-compare holds a rebuild to
+the same bytes. The services' own programs are compiled at image build too,
+by the image build itself; this section is about what the init used to
+compile.
+
+Before it loads one, each reader checks what it read. A program is read as
+a service's is (from `/` with no symlink, a regular file of whole
+instructions within `BPF_MAXINSNS`) and must use only the instructions the
+init's compilers write: word loads inside `struct seccomp_data`, `jeq`,
+`jset` and `ja`, and returns that allow or deny with `EKEYREJECTED`, never a
+kill, a trap or another errno. Its jumps must land inside it; a prefix's may
+also land just past its end, on the first instruction of the program
+stacked after it, and no further. A batch must be whole netlink messages
+with consecutive sequence numbers, the batch's begin and end around nf_tables
+messages of family `inet` that only make, delete, or add chains and rules to
+table `ninelives`, each asking for an acknowledgement. A file that fails is
+the step's failure with `EINVAL` for a program (PID 1 powers off; a
+launcher is `up_failed`), and the firewall service exits 1.
+
+Decided: the compilers stay in the binary, reached only from `init filters`
+and `init firewall print`, which the image build and CI run, and never from
+PID 1's boot or a launcher. Moving them to a second binary would take
+little more off a machine than never calling them does, and would add a
+build artifact to every image job, for about a thousand lines of code. Decided: the
+prefixes stay prefixes, stacked at boot, rather than the image build
+writing a whole launcher and service filter for every service. Stacking
+is a copy of two checked arrays, and one file per prefix keeps the rules
+every service keeps in one place to review. Decided: the checks are
+structural, not a digest compiled into the init. The init would have to
+carry the expected bytes, which is the compiler's output, so the digest
+would only move the compiler; the image's integrity is the sealed root's,
+and the check makes sure a wrong file cannot reach past what it is stacked
+on or end a call in any way but the two the design allows.
+
+`init firewall print <init.toml> <scope>` still prints a scope's ruleset as
+text from the config, for review, with the same compiler `init filters`
+uses.
+
 ### Child pools
 
 Not built. Decided in [0017](../decisions/0017-jailed-child-pools.md)
 ([#344](https://github.com/GetFelix/ninelives/issues/344)), and built only
 after [#272](https://github.com/GetFelix/ninelives/issues/272)'s first two
 items (Felix, felixd and the join under their own profiles; filters
-compiled at build time).
+compiled at build time). The second is built
+([Filters compiled at build time](#filters-compiled-at-build-time)).
 
 A service may declare `[service.children]`: a uid range reserved in
 `users.toml`, the pool's group, one program, the most arguments and fds a
@@ -2516,6 +2588,7 @@ lands at a random point of the shutdown.
 | A test-build fault hook makes each launcher, between starts, call what its filter denies (`ptrace`, `mount`, `setuid`, `socket` outside its service's families, `prlimit64` and `sched_setaffinity` on another pid): each fails; each test service does the same against its own filter | qemu (test image). *Built so far:* each launcher, from its own sandbox before it reports `up` (the state it serves every start from), tries `ptrace(PTRACE_SEIZE)`, `prlimit64` and `sched_setaffinity` on PID 1, a bind `mount`, `setresuid(0, 0, 0)` and an `AF_PACKET` raw socket, and sends what each got in a `faults` message that only the test build's PID 1 reads; `boot_image.py --services` fails unless every test service's launcher had all six refused with `EPERM`. The test services' filters allow every call, so this shows the drop holding on its own; the filters' part waits for services with real filters | I20, I3 |
 | The inspector reads `/proc/<pid>/oom_score_adj`: -1000 for every launcher, the configured value for every service; a test service writing -1000 to its own is refused | qemu (test image). The inspector checks every live child of PID 1 outside a service's `run/` leaf, a launcher, at -1000 while it watches for zombies (services are PID 1's children too, through `CLONE_PARENT`), and every process in a service's `run/` leaf at that service's `oom_score_adj` in its check of every process; `nl-inspect` itself is set to 500 so the check sees a value the launcher had to write. `probe-creds` opens its own `/proc/self/oom_score_adj` for writing and must get `EACCES`. Decided: a launcher is not checked in the walk of every process, because around each `clone3` its score is briefly its service's, and the zombie watch already holds it to -1000 between starts. The `EACCES` shows the write is refused; when a service is not dumpable its `/proc` files are root's and their mode refuses it too, so it does not show that Landlock alone did | I20, OOM score |
 | A test service calls `prlimit64` with its launcher's pid and `RLIMIT_CPU` 0, `setpriority` with `PRIO_USER` and `PRIO_PGRP`, `ioprio_set` with `IOPRIO_WHO_USER`, and each `sched_set*` call on its launcher: all refused, the launcher is still alive and starts the next instance; `sched_setaffinity` with pid 0 from a second thread succeeds, and `pthread_setaffinity_np` is refused | qemu. *Built so far:* `probe-limits` (test image) finds its launcher in its `launcher/`'s `cgroup.procs` and calls `prlimit64`, `setpriority`, `ioprio_set`, `sched_setattr`, `sched_setscheduler`, `sched_setparam` and `sched_setaffinity` on it, and `setpriority` with `PRIO_PGRP` and `PRIO_USER` and `ioprio_set` with `IOPRIO_WHO_USER`: each must fail with the filter's `EKEYREJECTED`, and the same calls on itself must work; a second thread sets its own affinity with pid 0, and setting it from the first thread by its tid, which is the call `pthread_setaffinity_np` makes, must be refused; afterwards its launcher is still in its `launcher/`. `boot_image.py --services` requires it to exit 0. Decided: each call asks for what the launcher already has (an unlimited CPU limit, nice 0, `SCHED_OTHER`, no I/O class, every CPU), because the filter decides on who is asked, not what, and a filter that let one through should be reported without killing the launcher. The test service is `once`, so the next start is not checked | I22 |
+| Every filter the image loads is compiled at image build and only read, checked and loaded on the machine: PID 1's own, the launcher's and the service prefix, and a packet filter per scope | unit, CI, image build. *Built:* `filters/tests.rs` (each file is what its compiler makes, byte for byte, and passes its loader's check; the check refuses every return but allow and the deny, any instruction the compilers do not write, a load outside `struct seccomp_data` and a jump past where its shape allows; a fixed role gets its own scope alone), `firewall/tests.rs` (a batch file reads back as `encode` wrote it, and one cut short, out of sequence, for another table, family or subsystem, or without its acknowledgements is refused), `tests/check.rs` (`init filters` writes the seven files and replaces none; `init firewall load` refuses a file it did not write), `tests/firewall.rs` and `tests/pid1.rs` (as root, the kernel loads the batches and PID 1 and its launchers boot from the files `init filters` wrote), and `image_stage.py` installs what the image's own init compiles from the image's own config, each with an origin. Every qemu boot then runs on those files | #272 |
 | A service that exits right after `execve`, started 1000 times: every exit is attributed to it, none to orphans, and it never stays `starting` | qemu | I21 |
 | A test-image launcher sends a wrong generation, another service's pidfd, a pidfd of an unrelated process, extra fds, a truncated message, or nothing at all: each is ignored or times out, and state follows the kernel | qemu (test image) | I12 (launcher messages), I21 |
 | A fault hook makes PID 1 send `start` with an unlisted name, `LD_PRELOAD` or a binary value: the launcher refuses it | qemu (test image). *Built so far:* during boot PID 1 forks a throwaway launcher for a copy of the first service that lists one `join_env` name, sends it one of the three starts and reaps it, once per start; `boot_image.py --services` fails unless each launcher exits 1 without a reply | launcher re-check |

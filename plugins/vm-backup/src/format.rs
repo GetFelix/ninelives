@@ -12,6 +12,8 @@ use ring::rand::{SecureRandom as _, SystemRandom};
 pub const CHUNK: u64 = 4 << 20;
 /// Most disks a manifest lists, as a VM has (vm-qemu).
 pub const MAX_DISKS: usize = 8;
+/// Longest VM spec a manifest carries.
+pub const MAX_SPEC: usize = 64 * 1024;
 const FORMAT: u32 = 1;
 const SALT: &[u8] = b"ninelives vm-backup repository v1";
 
@@ -94,25 +96,23 @@ impl fmt::Debug for RepoKey {
     }
 }
 
-fn expand_hmac(prk: &Prk, info: &[u8]) -> hmac::Key {
-    // HMAC-SHA256's key length is within HKDF's limit, so expand cannot
-    // fail; a failure would leave an all-zero key no data was sealed under.
+fn expand_hmac(prk: &Prk, info: &[u8]) -> Result<hmac::Key, FormatError> {
     prk.expand(&[info], HMAC_SHA256)
         .map(hmac::Key::from)
-        .unwrap_or_else(|_| hmac::Key::new(HMAC_SHA256, &[]))
+        .map_err(|_| FormatError::Sealed)
 }
 
 impl RepoKey {
     /// Derives the keys from the 32-byte repository key with HKDF-SHA256.
     pub fn new(key: &[u8; 32]) -> Result<Self, FormatError> {
         let prk = Salt::new(HKDF_SHA256, SALT).extract(key);
-        let id = expand_hmac(&prk, b"chunk id");
+        let id = expand_hmac(&prk, b"chunk id")?;
         let seal = prk
             .expand(&[b"seal"], &CHACHA20_POLY1305)
             .map(UnboundKey::from)
             .map(LessSafeKey::new)
             .map_err(|_| FormatError::Sealed)?;
-        let tag = hmac::sign(&expand_hmac(&prk, b"fingerprint"), b"fingerprint");
+        let tag = hmac::sign(&expand_hmac(&prk, b"fingerprint")?, b"fingerprint");
         let mut fingerprint = [0u8; 16];
         fingerprint.copy_from_slice(tag.as_ref().get(..16).unwrap_or(&[0; 16]));
         Ok(Self {
@@ -235,6 +235,10 @@ pub struct Manifest {
     pub backup: String,
     /// Seconds since 1970, from the log.
     pub time: i64,
+    /// The VM's spec as the log held it when the backup was taken, as one
+    /// line of text (compact JSON), so a restore needs only the bucket.
+    /// Nothing here reads it.
+    pub spec: String,
     pub disks: Vec<ManifestDisk>,
 }
 
@@ -245,6 +249,10 @@ fn name_ok(s: &str) -> bool {
 
 fn serial_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn spec_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_SPEC && !s.chars().any(char::is_control)
 }
 
 impl Manifest {
@@ -260,6 +268,9 @@ impl Manifest {
         }
         if !(0..=crate::MAX_TIME).contains(&self.time) {
             return bad("time");
+        }
+        if !spec_ok(&self.spec) {
+            return bad("spec");
         }
         if self.disks.is_empty() || self.disks.len() > MAX_DISKS {
             return bad("number of disks");
@@ -290,8 +301,8 @@ impl Manifest {
 
     pub fn encode(&self) -> String {
         let mut s = format!(
-            "format {FORMAT}\nvm {}\nbackup {}\ntime {}\n",
-            self.vm, self.backup, self.time
+            "format {FORMAT}\nvm {}\nbackup {}\ntime {}\nspec {}\n",
+            self.vm, self.backup, self.time, self.spec
         );
         for d in &self.disks {
             let _ = writeln!(s, "disk {} {}", d.serial, d.length);
@@ -319,6 +330,7 @@ impl Manifest {
         let vm = field("vm")?.to_owned();
         let backup = field("backup")?.to_owned();
         let time = field("time")?.parse().map_err(|_| bad("time"))?;
+        let spec = field("spec")?.to_owned();
         let mut disks: Vec<ManifestDisk> = Vec::new();
         for line in lines {
             if let Some(rest) = line.strip_prefix("disk ") {
@@ -346,6 +358,7 @@ impl Manifest {
             vm,
             backup,
             time,
+            spec,
             disks,
         };
         m.check()?;

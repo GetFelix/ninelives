@@ -19,5 +19,5 @@ pub use retention::{Backup, MAX_TIME, Plan, Policy, PolicyError, Reason, plan};
 pub use chunks::{stored_chunks, write_chunk};
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub use format::{
-    CHUNK, ChunkId, FormatError, MAX_DISKS, Manifest, ManifestDisk, RepoKey, config_text,
+    CHUNK, ChunkId, FormatError, MAX_DISKS, MAX_SPEC, Manifest, ManifestDisk, RepoKey, config_text,
 };

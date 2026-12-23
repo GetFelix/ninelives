@@ -9,6 +9,7 @@ fn manifest(k: &RepoKey) -> Manifest {
         vm: "vm-7f3c".into(),
         backup: "b-0001".into(),
         time: 1_798_048_800,
+        spec: r#"{"name":"büro","vcpus":2}"#.into(),
         disks: vec![
             ManifestDisk {
                 serial: "root".into(),
@@ -56,7 +57,8 @@ fn manifests_round_trip_and_bind_to_their_name() {
     let m = manifest(&k);
     let text = m.encode();
     assert!(text.starts_with(
-        "format 1\nvm vm-7f3c\nbackup b-0001\ntime 1798048800\ndisk root 12587008\nchunk 0 "
+        "format 1\nvm vm-7f3c\nbackup b-0001\ntime 1798048800\n\
+         spec {\"name\":\"büro\",\"vcpus\":2}\ndisk root 12587008\nchunk 0 "
     ));
     assert_eq!(Manifest::decode(&text).unwrap(), m);
     let at = m.object("c1");
@@ -93,7 +95,10 @@ fn bad_manifests() {
         ),
         good.replace("\n", "\r\n"),
         format!("{good}extra\n"),
-        "format 1\nvm a\nbackup b\ntime 0\n".to_owned(),
+        "format 1\nvm a\nbackup b\ntime 0\nspec {}\n".to_owned(),
+        good.replace(r#"spec {"name":"büro","vcpus":2}"#, "spec "),
+        good.replace("\nspec ", "\nspec \u{7}"),
+        good.replace("\"vcpus\":2", &"x".repeat(MAX_SPEC)),
     ] {
         assert!(Manifest::decode(&bad).is_err(), "{bad:?}");
     }

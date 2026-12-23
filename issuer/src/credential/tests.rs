@@ -1,4 +1,5 @@
-//! MakeCredential: the CFB mode against NIST's vector, the EKs it takes,
+//! MakeCredential: the CFB mode against NIST's vector, the key derivation
+//! and protection against a credential of tpm2-tools', the EKs it takes,
 //! and, when `NINELIVES_SWTPM` names a swtpm's command port, a credential
 //! made here and opened by that TPM's ActivateCredential.
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
@@ -31,6 +32,25 @@ fn cfb_matches_nist_sp800_38a() {
     let cipher =
         hex("3b3fd92eb72dad20333449f8e83cfb4ac8a64537a0b3a93fcde3cdad9f1ce58b26751f67a3cbb140");
     assert_eq!(cfb_encrypt(&key, &iv, &plain).unwrap(), cipher);
+}
+
+#[test]
+fn the_protection_is_the_one_tpm2_tools_makes() {
+    // Made by tpm2_makecredential 5.6 (`-T none`) for an EK whose private
+    // key was known, so that the ECDH secret `z` with its ephemeral key
+    // could be worked out: the name 000b then 00 to 1f, the secret 20 to 3f.
+    let ek_x = hex("38f612e140941029c57bf3048136c23b0435bb94085327c1fe9053b9d4b13312");
+    let ephemeral_x = hex("64070b048f322d897b543642ce534a629ed8d5a4c5680845042e259eab34845a");
+    let z = hex("2db2ec75acca4736025a197ff68537442406e70010f744674b14dee3e37de4c1");
+    let blob = hex(concat!(
+        "002073ef1da9f3b4fdfaee90eba3a9cb61510d4429ba17245f3b1a29201065b2",
+        "456b80af722cf2f2399384d3d1cbb4d304cb1bc7cd98fa1248116a374912f5e4",
+        "67bb7739"
+    ));
+    let name: Vec<u8> = [0x00, 0x0b].into_iter().chain(0x00..0x20).collect();
+    let secret: Vec<u8> = (0x20..0x40).collect();
+    let seed = kdfe(&z, b"IDENTITY", &ephemeral_x, &ek_x, 256);
+    assert_eq!(protect(&seed, &name, &secret).unwrap(), blob);
 }
 
 #[test]

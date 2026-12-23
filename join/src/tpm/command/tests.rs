@@ -27,8 +27,8 @@ const RECORDED_CREDENTIAL: &[u8] = include_bytes!("../vectors/credential.bin");
 /// A credential for `ak` under `ek`. Live, tpm2-tools makes it in
 /// software and it is kept in `vectors/credential.bin` when recording;
 /// replayed, the kept one is used, so the command matches the transcript.
-fn credential(ek: &Public, ak: &Public) -> (Vec<u8>, Vec<u8>) {
-    let file = if std::env::var("NINELIVES_SWTPM").is_ok() {
+fn credential(live: bool, ek: &Public, ak: &Public) -> (Vec<u8>, Vec<u8>) {
+    let file = if live {
         let dir = std::env::temp_dir().join(format!("nl-mkcred-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut sized_ek = (ek.encoded.len() as u16).to_be_bytes().to_vec();
@@ -119,7 +119,7 @@ impl Transport for Replay<'_> {
 
 /// What the join will do: make the EK and an AK under it, load the AK,
 /// read and quote the PCRs, and check the quote as the issuer will.
-fn flow<T: Transport>(tpm: &mut T) {
+fn flow<T: Transport>(live: bool, tpm: &mut T) {
     let ek = create_ek(tpm).unwrap();
     assert_eq!(ek.public.auth_policy, EK_POLICY);
     assert!(check_ak(&ek.public).is_err(), "an EK is no AK");
@@ -136,7 +136,7 @@ fn flow<T: Transport>(tpm: &mut T) {
         &pcrs,
     )
     .unwrap();
-    let (blob, secret) = credential(&ek.public, &ak.public);
+    let (blob, secret) = credential(live, &ek.public, &ak.public);
     let opened = activate_credential(tpm, ak.handle, ek.handle, &blob, &secret, &[5; 16]).unwrap();
     assert_eq!(opened, CREDENTIAL);
     let made = create_cluster_key(tpm, ek.handle, &[3; 16]).unwrap();
@@ -158,7 +158,7 @@ fn flow<T: Transport>(tpm: &mut T) {
 #[test]
 fn the_join_s_commands_replay_byte_for_byte() {
     let mut replay = Replay { rest: TRANSCRIPT };
-    flow(&mut replay);
+    flow(false, &mut replay);
     assert!(replay.rest.is_empty(), "commands left in the transcript");
 }
 
@@ -172,7 +172,7 @@ fn the_join_s_commands_run_on_swtpm_when_there_is_one() {
         stream: TcpStream::connect(port).unwrap(),
         record: record.as_ref().map(|_| Vec::new()),
     };
-    flow(&mut tpm);
+    flow(true, &mut tpm);
     if let (Some(path), Some(bytes)) = (record, tpm.record) {
         std::fs::write(path, bytes).unwrap();
     }

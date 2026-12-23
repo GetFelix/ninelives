@@ -17,6 +17,7 @@ mod banner;
 mod boot_plan;
 mod cgroups;
 mod cli;
+mod clock_watch;
 mod config;
 mod config_partition;
 mod data;

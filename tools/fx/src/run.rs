@@ -97,9 +97,14 @@ pub(crate) struct Submitted {
 /// Why `fx run` stopped.
 #[derive(Debug)]
 pub(crate) enum Stopped {
-    /// Before a request was published: nothing was asked. The module may be
-    /// in the `modules` cache.
+    /// Refused before a request was published: the inputs, or a write Felix
+    /// refused. Nothing was asked; the module may be in the `modules` cache.
     Unasked(anyhow::Error),
+    /// Admission does not run in the namespace, so nothing was written.
+    NoAdmission(anyhow::Error),
+    /// The answer to the publish at this `sys.intake` offset was lost, so the
+    /// request may have been published there. Asking again could ask twice.
+    MayHaveAsked { asked_at: u64, why: anyhow::Error },
     /// The request at this `sys.intake` offset was published, and was not
     /// settled as asked.
     Unsettled { request: u64, why: anyhow::Error },
@@ -147,11 +152,9 @@ pub(crate) async fn run<L: Log, I: Intake>(
     if let Err(invalid) = spec::validate_inputs(&ask.id, &spec.inputs) {
         return Err(Stopped::Unasked(anyhow::anyhow!("{invalid}")));
     }
-    let (request, decisions, specs_from) = ask_for(log, intake, ask, module, spec)
-        .await
-        .map_err(Stopped::Unasked)?;
+    let (request, decisions, specs_from) = ask_for(log, intake, ask, module, spec.clone()).await?;
     let unsettled = |why: anyhow::Error| Stopped::Unsettled { request, why };
-    let settled = settle(log, ask, request, decisions, specs_from)
+    let settled = settle(log, ask, &spec, request, decisions, specs_from)
         .await
         .map_err(unsettled)?;
     Ok(Submitted {
@@ -177,18 +180,19 @@ async fn ask_for<L: Log, I: Intake>(
     ask: &Ask,
     module: &Module,
     spec: WorkloadSpec,
-) -> Result<(u64, From, u64)> {
+) -> Result<(u64, From, u64), Stopped> {
     let decisions = decisions_stream();
     let admission = log
         .cache_get(names::WORKLOADS, names::ADMISSION)
         .await
         .map_err(read)
-        .context("read admission's entry in the workloads cache")?;
+        .context("read admission's entry in the workloads cache")
+        .map_err(Stopped::Unasked)?;
     if admission.is_none() {
-        bail!(
+        return Err(Stopped::NoAdmission(anyhow::anyhow!(
             "admission does not run in this namespace (the workloads cache has no entry for \
              it), so nothing would decide the request; nothing was written"
-        );
+        )));
     }
     // Read before the request is published, so its decision and record are
     // after both.
@@ -196,19 +200,21 @@ async fn ask_for<L: Log, I: Intake>(
         .tail(&decisions)
         .await
         .map_err(read)
-        .with_context(|| format!("read where {} ends", decisions.name))?;
+        .with_context(|| format!("read where {} ends", decisions.name))
+        .map_err(Stopped::Unasked)?;
     let specs = StreamRef::named(names::SPECS);
     let specs_from = log
         .tail(&specs)
         .await
         .map_err(read)
-        .with_context(|| format!("read where {} ends", names::SPECS))?;
+        .with_context(|| format!("read where {} ends", names::SPECS))
+        .map_err(Stopped::Unasked)?;
     // felixd checks that admission's module reads the record level the spec
     // needs (felixd #65). fx run's spec sets nothing that needs a level, so
     // every admission module reads it whole; a test holds that.
     let bytes = u64::try_from(module.bytes.len()).unwrap_or(u64::MAX);
     let request = Request::new(&ask.id, spec, bytes, REPLICATION_FACTOR);
-    put_module(intake, module).await?;
+    put_module(intake, module).await.map_err(Stopped::Unasked)?;
     let offset = publish(intake, request.encode()).await?;
     Ok((
         offset,
@@ -256,35 +262,42 @@ async fn put_module<I: Intake>(intake: &I, module: &Module) -> Result<()> {
 /// there but not read it, so the tail comes from a refused write at an
 /// offset no stream reaches. A refused write is tried again at the tail it
 /// carries; one whose answer is lost is not, as it may have landed.
-async fn publish<I: Intake>(intake: &I, payload: Vec<u8>) -> Result<u64> {
+async fn publish<I: Intake>(intake: &I, payload: Vec<u8>) -> Result<u64, Stopped> {
     let mut tail = match intake
         .publish_request(payload.clone(), u64::MAX)
         .await
         .map_err(written)
-        .context("find where sys.intake ends; no request was published")?
+        .context("find where sys.intake ends; no request was published")
+        .map_err(Stopped::Unasked)?
     {
         Published::Refused(tail) => tail,
         Published::Written(offset) => {
-            bail!("a write to sys.intake meant to be refused landed at offset {offset}")
+            return Err(Stopped::MayHaveAsked {
+                asked_at: offset,
+                why: anyhow::anyhow!(
+                    "a write to sys.intake meant to be refused landed at offset {offset}"
+                ),
+            });
         }
     };
     loop {
-        match intake
-            .publish_request(payload.clone(), tail)
-            .await
-            .map_err(|e| match e {
-                WriteError::Unknown(why) => anyhow::anyhow!(
-                    "{why}; the request may have been published, so look for a decision on \
-                     wl.admission.out before asking again"
-                ),
-                WriteError::NotWritten(e) => {
-                    anyhow::anyhow!("{}; no request was published", read(e))
-                }
-            })
-            .context("publish the request on sys.intake")?
-        {
-            Published::Written(offset) => return Ok(offset),
-            Published::Refused(now) => tail = now,
+        match intake.publish_request(payload.clone(), tail).await {
+            Ok(Published::Written(offset)) => return Ok(offset),
+            Ok(Published::Refused(now)) => tail = now,
+            Err(WriteError::Unknown(why)) => {
+                return Err(Stopped::MayHaveAsked {
+                    asked_at: tail,
+                    why: anyhow::anyhow!(
+                        "{why}; the request may have been published at sys.intake:{tail}, so look \
+                         for a decision on wl.admission.out naming that offset before asking again"
+                    ),
+                });
+            }
+            Err(WriteError::NotWritten(e)) => {
+                return Err(Stopped::Unasked(read(e).context(
+                    "publish the request on sys.intake; no request was published",
+                )));
+            }
         }
     }
 }
@@ -293,6 +306,7 @@ async fn publish<I: Intake>(intake: &I, payload: Vec<u8>) -> Result<u64> {
 async fn settle<L: Log>(
     log: &L,
     ask: &Ask,
+    sent: &WorkloadSpec,
     request: u64,
     from: From,
     specs_from: u64,
@@ -334,8 +348,7 @@ async fn settle<L: Log>(
     let mut asked = accepted;
     asked.owner = None;
     asked.say_reads();
-    let wanted = spec_of(&ask.id, &asked.module, ask.inputs.clone());
-    if asked != wanted {
+    if asked != *sent {
         bail!(
             "admission accepted the request as a different spec at {}:{decision_at}; its module \
              is older than felixd {}, and the workload runs without the settings it left out",
@@ -383,17 +396,10 @@ async fn wait_for<L: Log, T>(
     mut find: impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Option<(T, u64)>> {
     loop {
-        let tail = log
-            .tail(stream)
-            .await
-            .map_err(read)
-            .with_context(|| format!("read where {} ends", stream.name))?;
+        // A leader move during the wait is waited out, as fx at does.
+        let tail = crate::at::tail(log, stream).await?;
         if from < tail {
-            for record in walk::read(log, stream, from, tail)
-                .await
-                .map_err(read)
-                .with_context(|| format!("read {}", stream.name))?
-            {
+            for record in crate::at::served(stream, || walk::read(log, stream, from, tail)).await? {
                 if let Some(found) = find(&record.payload) {
                     return Ok(Some((found, record.offset)));
                 }

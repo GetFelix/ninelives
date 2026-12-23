@@ -728,6 +728,12 @@ pub(crate) fn run_json(s: &Submitted) -> String {
     escaped(value).to_string()
 }
 
+/// Why `fx run` stopped, as one JSON object, with the `sys.intake` offset it
+/// asked at when it got that far.
+pub(crate) fn run_stopped_json(why: &str, request: Option<u64>) -> String {
+    json!({ "stopped": escape(why.as_bytes()), "request": request, "complete": false }).to_string()
+}
+
 /// Why a command stopped, as one JSON object.
 pub(crate) fn stopped_json(why: &str) -> String {
     json!({ "stopped": escape(why.as_bytes()), "complete": false }).to_string()
@@ -778,6 +784,14 @@ mod tests {
         assert!(!text.contains('\x1b'));
         let j: Value = serde_json::from_str(&run_json(&submitted)).unwrap();
         assert_eq!(j["detail"], "owned by bob\\x1b[2J");
+        let j: Value = serde_json::from_str(&run_stopped_json("no answer\x1b", Some(2))).unwrap();
+        assert_eq!(
+            (j["request"].as_u64(), j["complete"].as_bool()),
+            (Some(2), Some(false))
+        );
+        assert_eq!(j["stopped"], "no answer\\x1b");
+        let j: Value = serde_json::from_str(&run_stopped_json("no admission", None)).unwrap();
+        assert!(j["request"].is_null());
     }
 
     #[test]

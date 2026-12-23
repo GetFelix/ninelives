@@ -31,6 +31,8 @@ enum Admission {
     /// Accepts it as a spec without a setting, as a module older than the
     /// request's would.
     Older,
+    /// Accepts it naming another module.
+    OtherModule,
     /// Never decides it.
     Idle,
 }
@@ -51,6 +53,9 @@ struct Cluster {
     others: Cell<u32>,
     /// The next publish at the tail lands, and its answer is lost.
     lose: Cell<bool>,
+    /// After fx's request lands, how many reads of admission's output Felix
+    /// refuses, as while its leader moves.
+    moving: Cell<u32>,
 }
 
 impl Cluster {
@@ -74,6 +79,7 @@ impl Cluster {
             owners: RefCell::new(Owners::default()),
             others: Cell::new(0),
             lose: Cell::new(false),
+            moving: Cell::new(0),
         };
         // Two requests before fx's, decided and recorded; the second for the
         // same workload id and request offset fx's would have if the tails
@@ -99,10 +105,12 @@ impl Cluster {
             Some(who),
             &payload,
         );
-        if admission == Admission::Older
-            && let Outcome::Accepted { spec, .. } = &mut decision.outcome
-        {
-            spec.snapshot_every = spec.snapshot_every.saturating_add(1);
+        if let Outcome::Accepted { spec, .. } = &mut decision.outcome {
+            match admission {
+                Admission::Older => spec.snapshot_every = spec.snapshot_every.saturating_add(1),
+                Admission::OtherModule => spec.module = "e".repeat(64),
+                _ => {}
+            }
         }
         let mut log = self.log.borrow_mut();
         let decisions = names::output_stream(names::ADMISSION);
@@ -188,6 +196,13 @@ impl Intake for Cluster {
             return Ok(Published::Refused(tail));
         }
         let offset = self.land(payload, ME, self.admission);
+        if self.moving.get() > 0 {
+            self.log
+                .borrow_mut()
+                .unserved
+                .borrow_mut()
+                .insert(names::output_stream(names::ADMISSION), self.moving.get());
+        }
         if self.lose.get() {
             return Err(WriteError::Unknown(
                 "no answer within 30 seconds".to_owned(),
@@ -293,7 +308,7 @@ fn a_rejection_is_admissions_reason_and_detail() {
 fn without_admission_nothing_is_written() {
     let cluster = Cluster::new(Admission::Decides);
     cluster.log.borrow_mut().cache.remove(names::ADMISSION);
-    let Err(Stopped::Unasked(why)) = submit(&cluster, &ask(&["orders"]), &counter()) else {
+    let Err(Stopped::NoAdmission(why)) = submit(&cluster, &ask(&["orders"]), &counter()) else {
         panic!()
     };
     assert!(format!("{why:#}").contains("admission does not run"));
@@ -354,11 +369,46 @@ fn a_refused_publish_is_tried_again_at_the_tail_it_carries() {
 fn a_lost_answer_is_not_published_again() {
     let cluster = Cluster::new(Admission::Decides);
     cluster.lose.set(true);
-    let Err(Stopped::Unasked(why)) = submit(&cluster, &ask(&["orders"]), &counter()) else {
+    let Err(Stopped::MayHaveAsked { asked_at, why }) =
+        submit(&cluster, &ask(&["orders"]), &counter())
+    else {
         panic!()
     };
-    assert!(format!("{why:#}").contains("may have been published"));
+    // It names where it asked, so a script can look there rather than ask
+    // twice.
+    assert_eq!(asked_at, 2);
+    assert!(format!("{why:#}").contains("may have been published at sys.intake:2"));
     assert_eq!(cluster.requests().iter().filter(|r| r.id == ID).count(), 1);
+    assert_eq!(*cluster.publishes.borrow(), [u64::MAX, 2]);
+}
+
+#[test]
+fn a_spec_accepted_with_another_module_is_not_taken_as_asked() {
+    let cluster = Cluster::new(Admission::OtherModule);
+    let Err(Stopped::Unsettled { request, why }) = submit(&cluster, &ask(&["orders"]), &counter())
+    else {
+        panic!()
+    };
+    assert_eq!(request, 2);
+    assert!(format!("{why:#}").contains("as a different spec"));
+}
+
+#[test]
+fn a_leader_move_during_the_wait_is_waited_out() {
+    let cluster = Cluster::new(Admission::Decides);
+    cluster.moving.set(5);
+    let submitted = submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
+    assert!(matches!(
+        submitted.settled,
+        Settled::Accepted {
+            decision: 2,
+            record: 2
+        }
+    ));
+    // Every refused read happened, and was waited out.
+    let log = cluster.log.borrow();
+    let left = log.unserved.borrow()[&names::output_stream(names::ADMISSION)];
+    assert_eq!(left, 0);
 }
 
 #[test]

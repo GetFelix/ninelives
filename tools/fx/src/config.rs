@@ -129,9 +129,10 @@ Settings, each a flag or the environment variable beside it:
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
 comparison ran, whatever it found, or the workload was accepted and
-recorded; 1 when any stopped early, or the request was rejected or not
-settled in time; 2 for a usage, settings or connection error, a module
-refused before anything was written, or a write Felix refused.
+recorded; 1 when any stopped early, or the request was rejected, not
+settled in time or may have been published with its answer lost, or
+admission does not run; 2 for a usage, settings or connection error, a
+module refused before anything was written, or a write Felix refused.
 ";
 
 const SETTINGS: [(&str, &str); 9] = [

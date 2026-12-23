@@ -272,15 +272,33 @@ fn main() -> ExitCode {
                         out(&text, code)
                     }
                     Err(run::Stopped::Unasked(error)) => fail(&format!("fx run: {error:#}")),
-                    Err(run::Stopped::Unsettled { request, why }) => stopped(
-                        "run",
+                    Err(run::Stopped::NoAdmission(why)) => {
+                        run_stopped(&format!("{why:#}"), None, json)
+                    }
+                    Err(run::Stopped::MayHaveAsked { asked_at, why }) => {
+                        run_stopped(&format!("{why:#}"), Some(asked_at), json)
+                    }
+                    Err(run::Stopped::Unsettled { request, why }) => run_stopped(
                         &format!("the request at sys.intake:{request}: {why:#}"),
+                        Some(request),
                         json,
                     ),
                 }
             })
         }
     }
+}
+
+/// Prints why `fx run` stopped with nothing settled, escaped, with exit
+/// status 1. `request` is the `sys.intake` offset it asked at, if it got that
+/// far, so a script can look for the decision rather than ask twice.
+fn run_stopped(why: &str, request: Option<u64>, json: bool) -> ExitCode {
+    if json {
+        let mut j = render::run_stopped_json(why, request);
+        j.push('\n');
+        return out(&j, ExitCode::from(1));
+    }
+    stopped("run", why, false)
 }
 
 /// Prints why `fx <command>` stopped, escaped, and exits 1.

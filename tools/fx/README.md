@@ -114,10 +114,11 @@ and CA file are required.
 Exit status: 0 when the walk reached a source record, a record felixd wrote
 itself or the answer to an effect request, the state was rebuilt, the
 comparison ran, whatever it found, or the workload was accepted and recorded;
-1 when any stopped early (the reason is printed), or the request was
-rejected or not settled in time; 2 for a usage, settings or connection error,
-a module file that cannot be read or that felixd would refuse, or a write
-Felix refused or did not answer.
+1 when any stopped early (the reason is printed), or `fx run`'s request was
+rejected, not settled in time, or may have been published with its answer
+lost (the intake offset it asked at is printed), or admission does not run;
+2 for a usage, settings or connection error, a module file that cannot be
+read or that felixd would refuse, or a write Felix refused.
 
 ## Building and testing
 

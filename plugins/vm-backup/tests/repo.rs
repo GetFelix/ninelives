@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use nl_vm_backup::repo::{
-    CollectReport, GRACE, Listing, Repo, RepoError, Source, Store, StoreError,
+    CollectReport, GRACE, Listing, MAX_CHUNKS, Repo, RepoError, Source, Store, StoreError,
 };
 use nl_vm_backup::s3::Listed;
 use nl_vm_backup::{CHUNK, RepoKey};
@@ -32,6 +32,11 @@ struct Memory {
     written: RefCell<BTreeMap<String, i64>>,
     clock: Cell<i64>,
     puts: RefCell<u32>,
+    /// Ignores `If-None-Match`, as some stores do, and another machine
+    /// writes this over what `put_new` wrote.
+    last_wins: Option<Vec<u8>>,
+    /// How long `exists` takes.
+    slow: Duration,
 }
 
 impl Store for Memory {
@@ -46,6 +51,10 @@ impl Store for Memory {
         Ok(())
     }
     fn put_new(&self, key: &str, body: &[u8]) -> Result<bool, StoreError> {
+        if let Some(other) = &self.last_wins {
+            self.put(key, body)?;
+            return self.put(key, other).map(|()| true);
+        }
         if self.objects.borrow().contains_key(key) {
             return Ok(false);
         }
@@ -60,6 +69,7 @@ impl Store for Memory {
         Ok(got)
     }
     fn exists(&self, key: &str) -> Result<bool, StoreError> {
+        std::thread::sleep(self.slow);
         Ok(self.objects.borrow().contains_key(key))
     }
     fn delete(&self, key: &str) -> Result<(), StoreError> {
@@ -208,6 +218,19 @@ fn another_key_is_refused_before_anything() {
 }
 
 #[test]
+fn a_config_another_machine_wrote_over_ours_is_noticed() {
+    let store = Memory {
+        last_wins: Some(b"format 1\nchunk 4194304\nkey 00\n".to_vec()),
+        ..Memory::default()
+    };
+    let key = RepoKey::new(&[1; 32]).unwrap();
+    assert!(matches!(
+        Repo::open(&store, "nl", &key),
+        Err(RepoError::Config)
+    ));
+}
+
+#[test]
 fn a_bad_chunk_stops_the_restore_and_names_it() {
     let store = Memory::default();
     let key = RepoKey::new(&[4; 32]).unwrap();
@@ -289,6 +312,64 @@ fn past_the_deadline_no_manifest_is_written() {
         Err(RepoError::Deadline)
     ));
     assert!(repo.backups().unwrap().is_empty());
+}
+
+#[test]
+fn no_request_starts_past_the_deadline() {
+    let store = Memory {
+        slow: Duration::from_millis(300),
+        ..Memory::default()
+    };
+    let key = RepoKey::new(&[8; 32]).unwrap();
+    let repo = Repo::open(&store, "nl", &key).unwrap();
+    let a = temp("slow");
+    let disks = [Source {
+        serial: "boot".to_owned(),
+        fd: disk(&a, CHUNK, &[(0, b"x")]),
+        length: CHUNK,
+    }];
+    let puts = *store.puts.borrow();
+    // The look for the chunk starts in time and ends late.
+    let deadline = Instant::now() + Duration::from_millis(200);
+    assert!(matches!(
+        repo.back_up("vm-5", "b-1", 10, SPEC, &disks, deadline),
+        Err(RepoError::Deadline)
+    ));
+    assert_eq!(*store.puts.borrow(), puts);
+}
+
+#[test]
+fn the_most_chunks_a_backup_names_fit_the_largest_manifest() {
+    // The longest `chunk` line, and the rest at its longest.
+    let line = format!("chunk {} {}\n", u64::MAX, "f".repeat(64)).len() as u64;
+    let rest = 2 * (64 << 10);
+    assert!(MAX_CHUNKS * line + rest <= 64 << 20);
+}
+
+#[test]
+fn a_target_that_does_not_fit_stops_the_restore_before_any_write() {
+    let store = Memory::default();
+    let key = RepoKey::new(&[9; 32]).unwrap();
+    let repo = Repo::open(&store, "nl", &key).unwrap();
+    let (a, b) = (temp("two-a"), temp("two-b"));
+    let source = |t: &Temp, serial: &str| Source {
+        serial: serial.to_owned(),
+        fd: disk(t, CHUNK, &[(0, b"x")]),
+        length: CHUNK,
+    };
+    let disks = [source(&a, "boot"), source(&b, "data")];
+    repo.back_up("vm-6", "b-1", 10, SPEC, &disks, later())
+        .unwrap();
+    let (ra, rb) = (temp("two-ra"), temp("two-rb"));
+    let targets = [
+        ("boot".to_owned(), target(&ra, CHUNK)),
+        ("data".to_owned(), target(&rb, CHUNK - 1)),
+    ];
+    assert!(matches!(
+        repo.restore("vm-6", "b-1", &targets, later()),
+        Err(RepoError::Targets(_))
+    ));
+    assert_eq!(fs::metadata(&ra.0).unwrap().blocks(), 0);
 }
 
 #[test]

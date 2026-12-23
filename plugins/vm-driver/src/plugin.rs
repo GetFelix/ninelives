@@ -8,9 +8,7 @@
 //! launcher, QMP) is a [`Hypervisor`], so the rules and their wiring are
 //! tested without a host.
 
-use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -78,17 +76,11 @@ pub trait Hypervisor: Send + Sync {
 /// The VM plugin over a host.
 pub struct VmPlugin<H> {
     pub host: H,
-    /// The spec `next` last decided to start at each VM's version, so `act`
-    /// starts exactly that, and nothing a later read changed.
-    starting: Mutex<HashMap<String, (u64, VmSpec)>>,
 }
 
 impl<H> VmPlugin<H> {
     pub fn new(host: H) -> Self {
-        Self {
-            host,
-            starting: Mutex::new(HashMap::new()),
-        }
+        Self { host }
     }
 }
 
@@ -105,8 +97,7 @@ fn claim_of(state: &State) -> Claim {
 }
 
 /// The step `nl_vm_qemu::next` gives for `resource`, and what the loop
-/// should be told. Pure: the plugin's `next` is this, plus remembering the
-/// spec a start names.
+/// should be told. Pure: the plugin's `next` is this.
 pub fn decide(
     resource: &str,
     desired: Option<&desired::Desired>,
@@ -174,19 +165,23 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
         acted_on: u64,
         placed: bool,
     ) -> Next {
-        let (step, told) = decide(resource, desired, seen, claim, acted_on, placed);
-        if let Some(Step::Start { version, spec }) = step
-            && let Ok(mut s) = self.starting.lock()
-        {
-            s.insert(resource.to_owned(), (version, spec));
-        }
-        told
+        decide(resource, desired, seen, claim, acted_on, placed).1
+    }
+
+    /// Stopping a VM can't be taken back for its guest, so the loop reads
+    /// the desired entry again before a power-down or a kill and takes it
+    /// only if both reads agree (driver-workloads.md, "When the cache is
+    /// behind"). Draining is not: it follows a newer holder's fence, not
+    /// the desired entry.
+    fn destructive(&self, step: &str) -> bool {
+        matches!(step, "power-down" | "kill")
     }
 
     async fn act(
         &self,
         resource: &str,
         step: &str,
+        desired: Option<&desired::Desired>,
         version: u64,
         epoch: u64,
         key: &ActionKey,
@@ -194,19 +189,14 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
         let id = vm(resource)?;
         match step {
             "open-disks" => self.host.open_disks(&id, version, epoch, key).await,
-            "start" => {
-                let spec = self
-                    .starting
-                    .lock()
-                    .ok()
-                    .and_then(|s| s.get(resource).cloned())
-                    .filter(|(v, _)| *v == version)
-                    .map(|(_, spec)| spec)
-                    .with_context(|| {
-                        format!("no spec decided for {resource} at version {version}")
-                    })?;
-                self.host.start(&spec, version, epoch, key).await
-            }
+            // The spec of the entry `next` saw, at the intent's version.
+            "start" => match desired {
+                Some(desired::Desired::Set { version: v, value }) if *v == version => {
+                    let spec = wire::vm_desired(&id, version, value)?.spec;
+                    self.host.start(&spec, version, epoch, key).await
+                }
+                _ => bail!("{resource}: a start with no desired entry at version {version}"),
+            },
             "power-down" => self.host.power_down(&id, key).await,
             "kill" => self.host.kill(&id, key).await,
             "drain" => self.host.drain(&id, epoch, key).await,

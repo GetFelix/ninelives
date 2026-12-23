@@ -222,16 +222,28 @@ impl Events for Sink {
     }
 }
 
+/// The desired cache in memory, as read again before a destructive step.
+#[derive(Default, Clone)]
+struct Source(Arc<StdMutex<Option<(u64, Vec<u8>)>>>);
+
+impl desired::Source for Source {
+    async fn get(&self, _: &str) -> Result<Option<(u64, Vec<u8>)>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
 async fn resource(
     stream: &Stream,
     cell: &Cell,
+    source: &Source,
     plugin: &Arc<VmPlugin<FakeHost>>,
     state: &watch::Sender<State>,
-) -> Resource<VmPlugin<FakeHost>, Stream, Cell, Sink> {
+) -> Resource<VmPlugin<FakeHost>, Stream, Cell, Sink, Source> {
     let host = FClaim::for_tests("h1.vm-qemu", 1, true);
     let (log, _) = ActionLog::open(stream.clone(), &host, "h1").await.unwrap();
     Resource::new(
         plugin.clone(),
+        source.clone(),
         Arc::new(Mutex::new(log)),
         cell.clone(),
         Arc::new(Reporter {
@@ -251,7 +263,9 @@ async fn a_vm_starts_reports_and_stops_through_the_loop() {
     let cell = Cell::default();
     let plugin = Arc::new(VmPlugin::new(FakeHost::default()));
     let state = watch::channel(State::Held).0;
-    let mut vm = resource(&stream, &cell, &plugin, &state).await;
+    let source = Source::default();
+    *source.0.lock().unwrap() = Some((3, spec_json("on", 2)));
+    let mut vm = resource(&stream, &cell, &source, &plugin, &state).await;
 
     vm.desired = Some(desired::Desired::Set {
         version: 3,
@@ -310,7 +324,7 @@ async fn in_doubt_nothing_is_taken() {
     let plugin = Arc::new(VmPlugin::new(FakeHost::default()));
     *plugin.host.qemu.lock().unwrap() = Some(Qemu::Running { version: 3 });
     let state = watch::channel(State::InDoubt).0;
-    let mut vm = resource(&stream, &cell, &plugin, &state).await;
+    let mut vm = resource(&stream, &cell, &Source::default(), &plugin, &state).await;
     vm.desired = set(4, "off");
     vm.placed = false;
     assert_eq!(vm.round().await.unwrap(), Round::Waited(None));
@@ -318,7 +332,7 @@ async fn in_doubt_nothing_is_taken() {
 }
 
 #[tokio::test]
-async fn a_start_without_a_decided_spec_is_refused() {
+async fn a_start_needs_the_entry_at_its_version() {
     let plugin = VmPlugin::new(FakeHost::default());
     let key = Intent {
         resource: VM.to_owned(),
@@ -327,7 +341,36 @@ async fn a_start_without_a_decided_spec_is_refused() {
         step: "start".to_owned(),
     }
     .key(0);
-    assert!(plugin.act(VM, "start", 9, 1, &key).await.is_err());
-    assert!(plugin.act(VM, "reboot", 9, 1, &key).await.is_err());
+    let at8 = desired::Desired::Set {
+        version: 8,
+        value: spec_json("on", 1),
+    };
+    assert!(plugin.act(VM, "start", None, 9, 1, &key).await.is_err());
+    assert!(
+        plugin
+            .act(VM, "start", Some(&at8), 9, 1, &key)
+            .await
+            .is_err()
+    );
+    assert!(plugin.act(VM, "reboot", None, 9, 1, &key).await.is_err());
+    assert!(plugin.host.calls.lock().unwrap().is_empty());
+    assert!(plugin.destructive("power-down") && plugin.destructive("kill"));
+    assert!(!plugin.destructive("start") && !plugin.destructive("drain"));
+}
+
+#[tokio::test]
+async fn a_deleted_entry_stops_the_vm_only_once_read_again() {
+    let stream = Stream::default();
+    let cell = Cell::default();
+    let plugin = Arc::new(VmPlugin::new(FakeHost::default()));
+    *plugin.host.qemu.lock().unwrap() = Some(Qemu::Running { version: 3 });
+    let state = watch::channel(State::Held).0;
+    // The second read finds the entry still there: a cache behind said it
+    // was gone.
+    let source = Source::default();
+    *source.0.lock().unwrap() = Some((3, spec_json("on", 1)));
+    let mut vm = resource(&stream, &cell, &source, &plugin, &state).await;
+    vm.desired = Some(desired::Desired::Deleted);
+    assert!(matches!(vm.round().await.unwrap(), Round::Waited(_)));
     assert!(plugin.host.calls.lock().unwrap().is_empty());
 }

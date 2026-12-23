@@ -344,7 +344,7 @@ dependencies = [
 [[package]]
 name = "felixd-core"
 version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=4b61ba2655a9e7873484689ab45224bdbdcb6fda#4b61ba2655a9e7873484689ab45224bdbdcb6fda"
+source = "git+https://github.com/GetFelix/felixd?rev=e259c1bf48166330b1d4aceedca3ac838e1717ab#e259c1bf48166330b1d4aceedca3ac838e1717ab"
 dependencies = [
  "serde",
  "serde_json",
@@ -356,7 +356,7 @@ dependencies = [
 [[package]]
 name = "felixd-driver"
 version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=4b61ba2655a9e7873484689ab45224bdbdcb6fda#4b61ba2655a9e7873484689ab45224bdbdcb6fda"
+source = "git+https://github.com/GetFelix/felixd?rev=e259c1bf48166330b1d4aceedca3ac838e1717ab#e259c1bf48166330b1d4aceedca3ac838e1717ab"
 dependencies = [
  "anyhow",
  "bytes",

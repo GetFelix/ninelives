@@ -75,11 +75,15 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     // Nothing QEMU would add by itself: no default devices, no config files
     // read from the host, no display.
     push(&["-nodefaults", "-no-user-config", "-display", "none"]);
+    // The compute kernel has no in-kernel I/O APIC (KVM_IOAPIC, #347), so
+    // the local APICs are KVM's and the rest is QEMU's.
     push(&[
         "-machine",
-        "q35,accel=kvm,smm=off,usb=off,dump-guest-core=off,mem-merge=off,pflash0=fw-code,pflash1=fw-vars",
+        "q35,accel=kvm,kernel-irqchip=split,smm=off,usb=off,dump-guest-core=off,mem-merge=off,pflash0=fw-code,pflash1=fw-vars",
     ]);
     push(&["-cpu", "host"]);
+    // An option ROM QEMU loads to patch 32-bit guests' TPR accesses.
+    push(&["-global", "apic-common.vapic=off"]);
     push(&["-smp", &spec.vcpus.to_string()]);
     push(&["-m", &format!("size={}M", spec.memory_mib)]);
     push(&["-overcommit", "mem-lock=off"]);
@@ -144,7 +148,8 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
         push(&["-netdev", &format!("tap,id=nic{i},fd={}", n(Fd::Nic(i)))]);
         push(&[
             "-device",
-            &format!("virtio-net-pci,netdev=nic{i},mac={}", nic.mac),
+            // No option ROM: the firmware has its own virtio-net driver.
+            &format!("virtio-net-pci,netdev=nic{i},mac={},romfile=", nic.mac),
         ]);
     }
     // Entropy from QEMU's getrandom, not a path under /dev it cannot open.

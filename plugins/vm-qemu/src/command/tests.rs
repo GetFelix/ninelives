@@ -65,9 +65,11 @@ fn the_whole_command_line() {
         "-display",
         "none",
         "-machine",
-        "q35,accel=kvm,smm=off,usb=off,dump-guest-core=off,mem-merge=off,pflash0=fw-code,pflash1=fw-vars",
+        "q35,accel=kvm,kernel-irqchip=split,smm=off,usb=off,dump-guest-core=off,mem-merge=off,pflash0=fw-code,pflash1=fw-vars",
         "-cpu",
         "host",
+        "-global",
+        "apic-common.vapic=off",
         "-smp",
         "4",
         "-m",
@@ -115,7 +117,7 @@ fn the_whole_command_line() {
         "-netdev",
         "tap,id=nic0,fd=7",
         "-device",
-        "virtio-net-pci,netdev=nic0,mac=52:54:00:00:00:01",
+        "virtio-net-pci,netdev=nic0,mac=52:54:00:00:00:01,romfile=",
         "-object",
         "rng-builtin,id=rng",
         "-device",
@@ -128,8 +130,8 @@ fn the_whole_command_line() {
 fn the_largest_vm_fits_the_pool() {
     let s = spec(MAX_DISKS, MAX_NICS);
     let a = args(&s).unwrap();
-    // 42 for the machine, 8 per disk, 4 per NIC.
-    assert_eq!(a.len(), 122);
+    // 44 for the machine, 8 per disk, 4 per NIC.
+    assert_eq!(a.len(), 124);
     assert!(a.len() <= MAX_ARGS);
     assert!(
         a.iter()
@@ -163,6 +165,13 @@ fn nothing_opens_a_path_but_the_firmware() {
     }
     // The firmware's code, its variables and each disk.
     assert_eq!(files, 2 + MAX_DISKS);
+    // A PCI NIC opens an option ROM unless it is told there is none, and so
+    // does the APIC.
+    let nics = after(&a, "-device")
+        .into_iter()
+        .filter(|d| d.starts_with("virtio-net-pci"));
+    assert_eq!(nics.filter(|d| d.ends_with(",romfile=")).count(), MAX_NICS);
+    assert_eq!(after(&a, "-global"), ["apic-common.vapic=off"]);
 }
 
 #[test]

@@ -10,15 +10,16 @@
 
 What the command line holds, and why:
 
-- **Nothing opened by path** but OVMF's code under `/usr` (and `/dev/kvm`, which the pool's Landlock rule allows). Disks and the variable store come in through fd sets (`-add-fd`, `/dev/fdset/N`), the tap as `fd=`, QMP and the console as connected sockets. A read-only disk's fd must be opened read-only, since QEMU takes an fd from a set only if its access mode matches.
+- **Nothing opened by path** but OVMF's code under `/usr` (and `/dev/kvm`, which the pool's Landlock rule allows). Disks and the variable store come in through fd sets (`-add-fd`, `/dev/fdset/N`), the tap as `fd=`, QMP and the console as connected sockets. A read-only disk's fd must be opened read-only, since QEMU takes an fd from a set only if its access mode matches. The option ROMs QEMU would load for a virtio NIC and for the APIC are turned off; the firmware has its own network driver.
 - **`-sandbox on`** with every option denied (obsolete calls, privilege changes, `execve`, resource changes), under the pool's own filter (T86).
 - **No defaults** (`-nodefaults -no-user-config`), no display, no USB, no SMM, guest memory not merged with other guests' (`mem-merge=off`) and left out of core dumps.
 - **Disks** are raw with `O_DIRECT` and native AIO, and pass discards through, so a guest's TRIM punches holes in its sparse file ([0021](../../docs/decisions/0021-vm-disks-are-files.md)).
 - **Entropy** from `rng-builtin` (QEMU's `getrandom`), not a path under `/dev`.
+- **`kernel-irqchip=split`**, because the compute kernel has no in-kernel I/O APIC ([kernel.md](../../docs/components/kernel.md)): KVM keeps the local APICs and QEMU does the rest.
 - **UEFI only, without Secure Boot**, which needs SMM; the compute kernel leaves `KVM_SMM` out (#347).
 - **x86_64 only**, as `ninelives:vm-qemu`'s packages are.
 
-The largest spec, 8 disks and 4 NICs, takes 122 arguments and 15 fds, within the pool's 128 and 16.
+The largest spec, 8 disks and 4 NICs, takes 124 arguments and 15 fds, within the pool's 128 and 16.
 
 ```
 cargo test

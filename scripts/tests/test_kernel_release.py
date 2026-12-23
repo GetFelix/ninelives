@@ -1,4 +1,5 @@
 """Which kernel.org release the advisory job takes (#57)."""
+import datetime
 import json
 import pathlib
 import subprocess
@@ -9,6 +10,8 @@ import unittest
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import kernel_release as kr  # noqa: E402
+
+NOW = datetime.datetime(2026, 12, 20, 6, 17, tzinfo=datetime.UTC)
 
 
 def releases(*entries: tuple[str, str, str]) -> dict:
@@ -40,15 +43,18 @@ class Newer(unittest.TestCase):
 
 class Body(unittest.TestCase):
     def test_it_names_the_release_and_its_s9_deadline(self):
-        text = kr.body("6.18.66", "2026-12-19")
+        text = kr.body("6.18.66", "2026-12-19", NOW)
         self.assertIn("Pins Linux 6.18.66", text)
         self.assertIn("released it on 2026-12-19", text)
         self.assertIn("by 2026-12-22 00:00 UTC", text)
         self.assertIn("linux-6.18.66.tar.xz", text)
+        self.assertIn("<!-- s9 start=2026-12-19T00:00Z due=2026-12-22T00:00Z -->", text)
 
     def test_without_a_date_the_clock_runs_from_the_pull_request(self):
-        self.assertIn("no release date", kr.body("6.18.66", ""))
-        self.assertIn("no release date", kr.body("6.18.66", "soon"))
+        self.assertIn("no release date", kr.body("6.18.66", "", NOW))
+        self.assertTrue(kr.body("6.18.66", "", NOW).endswith(
+            "<!-- s9 start=2026-12-20T06:17Z due=2026-12-23T06:17Z -->\n"))
+        self.assertIn("no release date", kr.body("6.18.66", "soon", NOW))
 
 
 class Command(unittest.TestCase):

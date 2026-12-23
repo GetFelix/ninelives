@@ -200,11 +200,15 @@ fn once<'a>(
     }
 }
 
+/// What a pool's group is named: its service's name and this.
+pub(crate) const POOL_GROUP_SUFFIX: &str = "-pool";
+
 /// The checks: the fixed accounts have the init's numbers; each service
 /// runs as a user named for it (a renewal helper as its service's, a
 /// `state_of` service as its provisioning service's) with the
 /// config's uid and gid, and its gid is a group named for it or one of the
-/// two fixed groups; and nothing else is in either file.
+/// two fixed groups; a service's pool has a group named `<service>-pool`
+/// and no named user among its uids; and nothing else is in either file.
 pub(crate) fn compare(c: &Config, a: &Accounts) -> Problems {
     let mut p = Problems::default();
     let m = &c.machine;
@@ -252,6 +256,29 @@ pub(crate) fn compare(c: &Config, a: &Accounts) -> Problems {
                 format!("gid {} is group {}, not {owner}", s.gid, g.name),
             ),
             Some(_) => {}
+        }
+        // A pool's group (decision 0017) is named for its service, and no
+        // user is in /etc/passwd for its uids: nothing looks a child up by
+        // name.
+        if let Some(pool) = &s.children {
+            let name = format!("{}{POOL_GROUP_SUFFIX}", s.name);
+            gids.insert(pool.gid);
+            match a.group(pool.gid) {
+                None => p.add(&at, format!("group has no gid {} for its pool", pool.gid)),
+                Some(g) if g.name != name => p.add(
+                    &at,
+                    format!("pool gid {} is group {}, not {name}", pool.gid, g.name),
+                ),
+                Some(_) => {}
+            }
+            for u in &a.users {
+                if pool.uids().contains(&u64::from(u.uid)) {
+                    p.add(
+                        &at,
+                        format!("passwd's {} is inside its pool's uids", u.name),
+                    );
+                }
+            }
         }
     }
     for u in &a.users {

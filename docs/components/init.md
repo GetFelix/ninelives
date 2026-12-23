@@ -657,18 +657,21 @@ at boot rather than at the first start.
 Decided in the second slice of step 8 and step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
 the launcher makes its own filter from the service's program at boot,
 rather than the image build compiling a second program per service. It is
-a fixed prefix of 31 instructions followed by the service's program,
+a fixed prefix of 32 instructions followed by the service's program,
 unchanged. The prefix is compiled once at image build, into `launcher.bpf`
 ([Filters compiled at build time](#filters-compiled-at-build-time)); the
 launcher reads and checks it and only stacks the two. On the image's own architecture the prefix allows the calls in
-step 9, and `prlimit64` only with pid 0, and sends every other call, or
-another architecture, into the service's program. The service runs under
+step 9, and `prlimit64` only with pid 0, and sends every other call into
+the service's program. Another architecture is denied in the prefix: the
+service's program starts from the call's number and checks none
+([#370](https://github.com/GetFelix/ninelives/issues/370); until then it
+went on into the service's program). The service runs under
 both filters and the kernel takes the most restrictive answer, so it ends
 with exactly its own profile; the launcher gets its own calls and the
 service's, no more. One program per service keeps one thing for the image
 build to check and trace, and the prefix is tested once, in the init. The
 cost is room: the service's program must leave space for the prefix within
-`BPF_MAXINSNS` (4096), so at most 4065 instructions, or the launcher fails
+`BPF_MAXINSNS` (4096), so at most 4064 instructions, or the launcher fails
 with `E2BIG`. The launcher applies its Landlock domain first, then the
 filter, before it sends `up`, so a kernel that refuses either is
 `launcher: own sandbox` at boot, and `up` itself proves the filter lets the
@@ -1094,6 +1097,20 @@ Decided with I23 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
   `"result":"count unknown"`, and the service stays `failed`. A reboot
   recorded this boot counts at once. A second loss while a reboot's record
   is syncing adds nothing, as that reboot is on its way.
+- **Where the count is.** A boot writes its count on its `previous
+  shutdown` record and again on the later records that are about the
+  machine and not a service: the hourly `uptime` record, `up`, `degraded`
+  and `emergency`, and the steps of an ordered shutdown, such as `power
+  button` and `shutdown`. A boot that writes more than both records files
+  hold rotates its `previous shutdown` record out, and its later records
+  still carry the count
+  ([#255](https://github.com/GetFelix/ninelives/issues/255)). The count is
+  lost only when a boot writes more than both files hold after its last
+  record that carries it, and then ends without another: an ordered
+  shutdown's own steps carry it, so this takes a power cut, a panic or a
+  hang within the hour after such a flood. The next boot then starts again
+  at 1, as below, which refuses launcher-loss reboots until the new count
+  covers 24 hours.
 - **Reading the count.** Lines are grouped by boot id across
   `records.jsonl.1` then `records.jsonl`. A boot's uptime is its last
   record's `mono_ms`. Walking back from the newest boot, the walk stops at a
@@ -1678,6 +1695,23 @@ the console can still be seconds behind the boot. 64 KiB is
 several seconds of the console at that speed, far more than a boot's burst,
 and is a fixed bound like the other holds.
 
+A non-blocking write can still cost its writer time: a serial console
+under qemu with KVM took about 20 µs a byte in CI before the write
+returned, so a record cost PID 1 about 4.4 ms. When every test service
+started and exited at once, 29 records in one round held the loop for
+126 ms, and a child that exited early in that stretch stayed a zombie past
+I2's 100 ms. So a round of the loop writes to the console for at most
+20 ms (`backlog::ROUND_WRITES`), the flush before its next poll included,
+and a terminal is written 256 bytes at a time, so the round overshoots by
+at most one write. What is left waits in the backlog for the next round,
+and since the poll also wakes when the console has room, a busy console
+gives rounds that each reap and then write for 20 ms. `/dev/kmsg` has no
+such bound: it takes each write as one message and refuses one over 1 KiB,
+and it never polls as writable, so nothing may wait for it, and it is used
+only where no console device is there to be slow. Before the loop's first
+round, where nothing waits to be reaped, writes are not bounded, and the
+wait before `reboot(2)` writes for its whole limit.
+
 The init's records and output have their own project quota on `$DATA/init`.
 The filesystem's reserved blocks belong to the init's uid (the `resuid`
 mount option, [data partition design](data.md#the-filesystem)), so records still land when a service has filled
@@ -1932,7 +1966,22 @@ init's compilers write: word loads inside `struct seccomp_data`, `jeq`,
 `jset` and `ja`, and returns that allow or deny with `EKEYREJECTED`, never a
 kill, a trap or another errno. Its jumps must land inside it; a prefix's may
 also land just past its end, on the first instruction of the program
-stacked after it, and no further. A batch must be whole netlink messages
+stacked after it, and no further. Each must also be the program its
+reader expects, as its compiler always writes it
+([#370](https://github.com/GetFelix/ninelives/issues/370)): the
+architecture loaded and tested first, another architecture going to a
+deny inside the file, a whole program ending in that deny, and every call
+its compiler names (PID 1's list, the launcher's start calls and
+`prlimit64`, the service prefix's rules) tested by number. So a file cut
+short, a lone allow, or one program in another's place fails. What each
+allows beyond that is held by the image check, which runs the image's own
+init's `init filters` on the image's own config again and requires the
+files in the root to be exactly what it writes, byte for byte, and no
+others. The test image's `probe-refused` runs under felixd's real profile
+and requires a Unix socket, `mount` and `unshare` to fail with
+`EKEYREJECTED` and a UDP socket to go through (`boot-test`, both
+architectures), and the init's unit tests also run on aarch64
+(`init-aarch64`), where the call numbers are aarch64's. A batch must be whole netlink messages
 with consecutive sequence numbers, the batch's begin and end around nf_tables
 messages of family `inet` that only make, delete, or add chains and rules to
 table `ninelives`, each asking for an acknowledgement. A file that fails is
@@ -1960,12 +2009,45 @@ uses.
 
 ### Child pools
 
-Not built. Decided in [0017](../decisions/0017-jailed-child-pools.md)
-([#344](https://github.com/GetFelix/ninelives/issues/344)), and built only
-after [#272](https://github.com/GetFelix/ninelives/issues/272)'s first two
-items (Felix, felixd and the join under their own profiles; filters
-compiled at build time). The second is built
-([Filters compiled at build time](#filters-compiled-at-build-time)).
+Partly built: the config and its checks. Nothing makes a slot or starts a
+child yet. Decided in [0017](../decisions/0017-jailed-child-pools.md)
+([#344](https://github.com/GetFelix/ninelives/issues/344)). The parts that
+start children land only after [#272](https://github.com/GetFelix/ninelives/issues/272)'s
+first two items (Felix, felixd and the join under their own profiles;
+filters compiled at build time), which are both built
+([Filters compiled at build time](#filters-compiled-at-build-time)); the
+config and its checks need neither.
+
+What `init check` holds a pool to (`init/src/config/pool.rs`):
+
+- **Slots and uids.** `uids = { first, count }`, 1 to 256 slots, all
+  within 65536 to 2^31 - 1: above every named user (whose ids are at most
+  65533), past `nobody` and 65535, and clear of -1 to `setresuid` and of
+  ids that read as negative. No two pools share a uid.
+- **The group.** `gid` is 1 to 65533, the pool's own: not its service's,
+  another service's, the init's or another pool's. `/etc/group` holds it
+  as `<service>-pool`, and `/etc/passwd` holds no user among the pool's
+  uids. `users.toml` has one `[[uid_range]]` per pool (`first`, `count`,
+  `gid`, `service`, `requirement`) with the pool's numbers, no named user
+  inside and no overlap, checked by the image check.
+- **The service.** Only a long-running service with no ambient capability,
+  and not the console's shell.
+- **The child's program and profile.** `exec` and `seccomp` are plain
+  absolute paths; `args_max` is 1 to 512; `env` follows a service's rules
+  and nothing of the service's reaches a child; `fds` lists at most 16
+  kinds, each once, from `block`, `char MAJOR:MINOR`, `unix` and `tun`;
+  `rlimits.core` is 0; `oom_score_adj` is -999 to 1000. No Landlock rule
+  of any kind is at, under or above `/sys/fs/cgroup`, no write rule
+  touches `/proc`, and devices are files under `/dev`. There is no
+  `ambient` key. The image build compiles the pool's own profile with the
+  services' (`image_seccomp.py`) and refuses one that allows `unshare`,
+  `setns`, `mount` or another mount call.
+- **The ceiling.** `memory_max` is a size, never `max`; `cpu_weight` is 1
+  to 10000; `pids_max` is at least twice the number of slots, since each slot's launcher is a task under `children/` too.
+- **Slot state.** `state_quota = "64M"` gives each slot a directory,
+  `$DATA/children/<service>/<slot>/`, owned by the slot's uid, as an ext4
+  project of its own with that quota, at least 1M. Without it a pool's
+  slots have no state. `children` is a reserved state directory name.
 
 A service may declare `[service.children]`: a uid range reserved in
 `users.toml`, the pool's group, one program, the most arguments and fds a
@@ -2643,7 +2725,7 @@ lands at a random point of the shutdown.
 | Every process's `/proc/<pid>/status` (Uid, Gid with all four ids, Groups, CapPrm, CapEff, CapInh, CapAmb, NoNewPrivs, and `Seccomp: 2`, which shows only that a filter is loaded) and `/proc/<pid>/cgroup` match the config and the capability tables, PID 1 and launchers included | qemu. *Built so far:* PID 1's own read-back in its `drop root` record, checked by every boot; the test image's `probe-creds` service reading its own after `execve` (`init probe creds`, `boot-test`); and the inspector (`init probe inspect`, `boot-test`), which reads every process's `status` and `cgroup` once its zombie watch ends. It reads the image's `init.toml` and takes what each process should be from its cgroup: `ninelives/init` is PID 1 (uid and gid 900, `CAP_KILL` and `CAP_SYS_BOOT` permitted and bounding, effective only while it uses one, nothing inheritable or ambient), a service's `launcher/` its launcher (the service's ids and `ambient` permitted, inheritable and bounding, nothing effective or ambient), and its `run/` the service and everything it forked (the service's ids, `ambient` as the bounding set and at most that in the others, since a service may drop what it holds). Every one must have no supplementary groups, `NoNewPrivs: 1` and `Seccomp: 2`, and any process in no group the init made fails the test. Kernel threads, pid 2 and its children, are left out; PID 1 must be among those checked | I3, I17, S6, S24 |
 | `/proc/<pid>/status` has no securebits field, so a test-build fault hook makes PID 1 and every launcher call `prctl(PR_GET_SECUREBITS)` and write the result to the console, and each test service does the same: all show `NOROOT`, `NO_SETUID_FIXUP` and both locks; `kernel.yama.ptrace_scope` reads 3 | qemu (test image). *Built so far:* PID 1's `drop root` record, each launcher's `launcher drop` record in the test image (its read-back after the drop, sent to PID 1 in `faults`; `boot_image.py --services` checks the service's ids, no groups, empty capability sets, the launcher's four securebits, `no_new_privs` and not dumpable), `probe-creds`, which also finds `/proc/1` invisible and `setuid(0)` refused, and the inspector, which reads `ptrace_scope` 3 | I17, S24 |
 | The inspector dumps `/proc/<launcher>/fd` for every launcher: only its socket, its service's pipe write ends, `/dev/null`, its `run/` directory and its `oom_score_adj` | qemu (test image). Each launcher, from its own sandbox before it reports `up`, walks its fd numbers up to its `RLIMIT_NOFILE` with `fstat` and sends in its `faults` message how many are open, how many are past fd 2 and not its socket, `run/` directory, `oom_score_adj` or Landlock ruleset, whether fd 0 is `/dev/null` (a character device 1:3) and whether fds 1 and 2 are one pipe; PID 1 writes these as three `launcher fds` records and `boot_image.py --services` fails unless every test service's launcher has no extra fd, `/dev/null` on fd 0 and one pipe on fds 1 and 2. Decided: the launcher counts its own fds rather than the inspector reading `/proc/<launcher>/fd`, because a launcher is not dumpable, so its `/proc/<pid>/fd` is root's and the inspector, which holds no `CAP_SYS_PTRACE`, cannot read it; giving it that would widen the inspector further than the check is worth. A launcher also holds its Landlock ruleset fd, which this row's list left out, so I20 now names it; an fd that `fstat` fails on with anything but `EBADF` counts as open and extra | I20 |
-| A test-build fault hook makes each launcher, between starts, call what its filter denies (`ptrace`, `mount`, `setuid`, `socket` outside its service's families, `prlimit64` and `sched_setaffinity` on another pid): each fails; each test service does the same against its own filter | qemu (test image). *Built so far:* each launcher, from its own sandbox before it reports `up` (the state it serves every start from), tries `ptrace(PTRACE_SEIZE)`, `prlimit64` and `sched_setaffinity` on PID 1, a bind `mount`, `setresuid(0, 0, 0)` and an `AF_PACKET` raw socket, and sends what each got in a `faults` message that only the test build's PID 1 reads; `boot_image.py --services` fails unless every test service's launcher had all six refused with `EPERM`. The test services' filters allow every call, so this shows the drop holding on its own; the filters' part waits for services with real filters | I20, I3 |
+| A test-build fault hook makes each launcher, between starts, call what its filter denies (`ptrace`, `mount`, `setuid`, `socket` outside its service's families, `prlimit64` and `sched_setaffinity` on another pid): each fails; each test service does the same against its own filter | qemu (test image). *Built so far:* each launcher, from its own sandbox before it reports `up` (the state it serves every start from), tries `ptrace(PTRACE_SEIZE)`, `prlimit64` and `sched_setaffinity` on PID 1, a bind `mount`, `setresuid(0, 0, 0)` and an `AF_PACKET` raw socket, and sends what each got in a `faults` message that only the test build's PID 1 reads; `boot_image.py --services` fails unless every test service's launcher had all six refused with `EPERM`. The test services' filters allow every call, so this shows the drop holding on its own. `probe-refused`'s launcher runs under felixd's real filter, which must refuse five of the six with `EKEYREJECTED`; `prlimit64`, which the profile allows, is still refused with `EPERM` | I20, I3 |
 | The inspector reads `/proc/<pid>/oom_score_adj`: -1000 for every launcher, the configured value for every service; a test service writing -1000 to its own is refused | qemu (test image). The inspector checks every live child of PID 1 outside a service's `run/` leaf, a launcher, at -1000 while it watches for zombies (services are PID 1's children too, through `CLONE_PARENT`), and every process in a service's `run/` leaf at that service's `oom_score_adj` in its check of every process; `nl-inspect` itself is set to 500 so the check sees a value the launcher had to write. `probe-creds` opens its own `/proc/self/oom_score_adj` for writing and must get `EACCES`. Decided: a launcher is not checked in the walk of every process, because around each `clone3` its score is briefly its service's, and the zombie watch already holds it to -1000 between starts. The `EACCES` shows the write is refused; when a service is not dumpable its `/proc` files are root's and their mode refuses it too, so it does not show that Landlock alone did | I20, OOM score |
 | A test service calls `prlimit64` with its launcher's pid and `RLIMIT_CPU` 0, `setpriority` with `PRIO_USER` and `PRIO_PGRP`, `ioprio_set` with `IOPRIO_WHO_USER`, and each `sched_set*` call on its launcher: all refused, the launcher is still alive and starts the next instance; `sched_setaffinity` with pid 0 from a second thread succeeds, and `pthread_setaffinity_np` is refused | qemu. *Built so far:* `probe-limits` (test image) finds its launcher in its `launcher/`'s `cgroup.procs` and calls `prlimit64`, `setpriority`, `ioprio_set`, `sched_setattr`, `sched_setscheduler`, `sched_setparam` and `sched_setaffinity` on it, and `setpriority` with `PRIO_PGRP` and `PRIO_USER` and `ioprio_set` with `IOPRIO_WHO_USER`: each must fail with the filter's `EKEYREJECTED`, and the same calls on itself must work; a second thread sets its own affinity with pid 0, and setting it from the first thread by its tid, which is the call `pthread_setaffinity_np` makes, must be refused; afterwards its launcher is still in its `launcher/`. `boot_image.py --services` requires it to exit 0. Decided: each call asks for what the launcher already has (an unlimited CPU limit, nice 0, `SCHED_OTHER`, no I/O class, every CPU), because the filter decides on who is asked, not what, and a filter that let one through should be reported without killing the launcher. The test service is `once`, so the next start is not checked | I22 |
 | Every filter the image loads is compiled at image build and only read, checked and loaded on the machine: PID 1's own, the launcher's and the service prefix, and a packet filter per scope | unit, CI, image build. *Built:* `filters/tests.rs` (each file is what its compiler makes, byte for byte, and passes its loader's check; the check refuses every return but allow and the deny, any instruction the compilers do not write, a load outside `struct seccomp_data` and a jump past where its shape allows; a fixed role gets its own scope alone), `firewall/tests.rs` (a batch file reads back as `encode` wrote it, and one cut short, out of sequence, for another table, family or subsystem, or without its acknowledgements is refused), `tests/check.rs` (`init filters` writes the seven files and replaces none; `init firewall load` refuses a file it did not write), `tests/firewall.rs` and `tests/pid1.rs` (as root, the kernel loads the batches and PID 1 and its launchers boot from the files `init filters` wrote), and `image_stage.py` installs what the image's own init compiles from the image's own config, each with an origin. Every qemu boot then runs on those files | #272 |
@@ -2695,7 +2777,7 @@ lands at a random point of the shutdown.
 | Known test credentials planted; console, records, output and `/run` searched | qemu (test image). *Built so far:* the test init's fault hook writes a value made for the test into `$DATA/credentials/probe-secret/token` once boot step 5 has made that directory, root's with the service's group and mode 0640, as the join would; one record says it did, without the value. The test image's `probe-secret` (`init probe secret`, `boot-test`), uid 1913, finds the file there as planted and holding that value, finds it can neither open it for writing nor make a file beside it, and finds every other service's credential directory refused to it; it never prints the value. `boot_image.py --services` requires the planting's record to say `ok` and fails if the value is anywhere on the console, which carries every record. Decided: the init plants it, at step 5 and in the test build only, because the boot container cannot write the data disk and the test image has no join; this is the one place a test init opens a file under `$DATA/credentials/`, and production builds have no such code. The probe's Landlock read list is the whole credentials directory, wider than any real service's, so the owner and mode alone keep it out of the others' (T17), and Landlock's own refusal is left to the renewal test. Still to come: a search of the output files and `/run`, which only PID 1 can read, and the `join_env` values once the test image has a join | I13, S8 |
 | A service writes 1 GB to stdout while the console is throttled; `state.json` reports the longest iteration under 100 ms, and sinks returning `EAGAIN` never block the fake loop | qemu, unit | I14 |
 | A service fills its quota and keeps writing; the init's records and Felix's directory still accept writes | fault. *Built so far:* the test image's `probe-fill` (`init probe fill 8`, uid 1918, an 8 MiB quota) writes 64 KiB chunks into its state directory until one is refused, which must be `EDQUOT` within 1 MiB of the quota and never `ENOSPC`, then tries 50 more writes, to the full file and to a new one, each of which must be refused with `EDQUOT`; it leaves the file full. `boot_image.py --services` requires it to exit 0 (`boot-test`, both arches). `fault_image.py`'s `disk-full` (`fault-test`) presses the button once it has exited, so the rest of the boot and the ordered shutdown write the init's records beside the full quota: the first boot must show no failed records write, and the next must read `forced` with `boot_count` 2. Decided: the quota is filled, not the partition, because the quota is what the design says stops a service; the root reserve that keeps the init's own writes going when the partition itself is full is the "Data partition full despite quotas" row's. Still to come: Felix's directory, once the image has Felix | I15, disk full |
-| A service writes 1 GB of output and a fault hook makes the init emit records in a loop: `$DATA/init` never holds more than 8 MiB of records plus 32 MiB of output per service | qemu (test image). *Built so far:* the test image's `probe-flood` (`init probe flood 48`, uid 1919) writes 48 MiB of numbered 128-byte lines to its stdout and exits 0 only if every write went through. A test-build hook records at boot step 5 what `$DATA/init` holds, the bytes and files of the records and of each service's output (`fault hook: init usage`), and `boot_image.py --services` requires each to be at most two files within twice its file bound (`boot-test`, both arches). `fault_image.py`'s `flood` (`fault-test`) boots once with the fault switch, a read-only second disk whose first sector says `records-flood`: the init then writes 80,000 records to the records file alone while `probe-flood` runs. The button is pressed once both are done, and the next boot's usage records must show the records and `probe-flood`'s output each in exactly two files within the bound, so both rotated and rotation held them, and must read `forced` with `boot_count` 1: the flood rotates the first boot's own `previous shutdown` record, and with it its count, out of both records files, so the count starts again as "Reading the count" says, and a launcher-loss reboot waits for 24 hours of the new count. Decided: 48 MiB, not 1 GB, since three times the output's 32 MiB bound proves the same rotation on a 128 MiB test partition in seconds; the switch is a disk because the test kernel has no `fw_cfg` in sysfs and no built-in command line, and the flood skips the console so the serial log stays readable; the usage is read at step 5, before this boot writes, so it is what the earlier boots left | I15 size bound |
+| A service writes 1 GB of output and a fault hook makes the init emit records in a loop: `$DATA/init` never holds more than 8 MiB of records plus 32 MiB of output per service | qemu (test image). *Built so far:* the test image's `probe-flood` (`init probe flood 48`, uid 1919) writes 48 MiB of numbered 128-byte lines to its stdout and exits 0 only if every write went through. A test-build hook records at boot step 5 what `$DATA/init` holds, the bytes and files of the records and of each service's output (`fault hook: init usage`), and `boot_image.py --services` requires each to be at most two files within twice its file bound (`boot-test`, both arches). `fault_image.py`'s `flood` (`fault-test`) boots once with the fault switch, a read-only second disk whose first sector says `records-flood`: the init then writes 80,000 records to the records file alone while `probe-flood` runs. The button is pressed once both are done, and the next boot's usage records must show the records and `probe-flood`'s output each in exactly two files within the bound, so both rotated and rotation held them, and must read `forced` with `boot_count` 2: the flood rotates the first boot's own `previous shutdown` record out of both records files, and its shutdown's own steps carry the count on ("Where the count is"). *Found by the test:* the count was on `previous shutdown` alone, so a flood restarted it at 1 and a launcher-loss reboot from before the flood stopped counting ([#255](https://github.com/GetFelix/ninelives/issues/255)). Decided: 48 MiB, not 1 GB, since three times the output's 32 MiB bound proves the same rotation on a 128 MiB test partition in seconds; the switch is a disk because the test kernel has no `fw_cfg` in sysfs and no built-in command line, and the flood skips the console so the serial log stays readable; the usage is read at step 5, before this boot writes, so it is what the earlier boots left | I15 size bound |
 | Every transition in the unit traces yields a record or a drop count per sink; console order matches | unit, qemu | I16 |
 | A console that takes nothing, then part, then fails: what has no room waits and goes out in order, a held record is not counted as dropped, only what passes 64 KiB is dropped, and a failed write counts the lines it held | unit | I14, I16 |
 | Image build scan for setuid, setgid and `security.capability` files, seeded with one to see it fail | CI | S24 |

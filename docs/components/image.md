@@ -1210,10 +1210,14 @@ in a large diff. What the check counts:
    lock differs, so a hand-edited lock cannot add a package resolution would
    not.
 2. **CI shows what changes.** On top of the normal build, checks and boot, CI
-   comments the diff of the inventory (packages and versions added, removed
-   or changed), the diff of `.files.json` with new executables, users and
-   symlinks called out, the size change, and for the kernel the
-   `.config` diff.
+   reports the diff of the inventory (packages, components, the kernel, the
+   init and the toolchain added, removed or changed), the diff of
+   `.files.json` with executables, files not owned by root and symlinks
+   called out, and the size change, in the `sizes` job's summary against the
+   target branch's latest build (`scripts/image_diff.py`,
+   `scripts/image_sizes.py`). It is a summary, not a comment, so the pull
+   request's token stays read-only (S21). For the kernel, a changed resolved
+   config fails check 1 with the new config as an artifact.
 3. **A reviewer checks it.** That the diff matches the upstream's release
    notes and advisories; that no package or executable appears without a
    reason; that a component's contract still holds; and, for Felix while it

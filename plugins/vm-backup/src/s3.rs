@@ -45,14 +45,25 @@ impl Endpoint {
     }
 
     /// Checks what goes into a request line or a header: a host name of
-    /// letters, digits, `.`, `-` and `:` (an IPv6 address goes in brackets),
-    /// a region and a bucket name as S3 allows them.
+    /// letters, digits, `.` and `-`, or an IPv6 address in brackets (a `:`
+    /// anywhere else would be a second port), a region and a bucket name as
+    /// S3 allows them.
     pub fn check(&self) -> Result<(), S3Error> {
-        let host_ok = !self.host.is_empty()
-            && self.host.len() <= 253
-            && self.host.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
-            });
+        let v6 = self
+            .host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'));
+        let host_ok = match v6 {
+            Some(address) => address.parse::<std::net::Ipv6Addr>().is_ok(),
+            None => {
+                !self.host.is_empty()
+                    && self.host.len() <= 253
+                    && self
+                        .host
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            }
+        };
         let region_ok = !self.region.is_empty()
             && self.region.len() <= 64
             && self
@@ -90,6 +101,21 @@ impl Credentials {
             secret_key: secret_key.to_owned(),
         }
     }
+
+    /// Refuses a key that is empty or holds anything but printable ASCII,
+    /// such as the newline a secret file ends with: in the access key it
+    /// would end the `authorization` header early, and in the secret it
+    /// would only show as a signature the store refuses.
+    pub fn check(&self) -> Result<(), S3Error> {
+        let ok = |k: &str| !k.is_empty() && k.bytes().all(|b| b.is_ascii_graphic());
+        if !ok(&self.access_key) {
+            return Err(S3Error::Config("access key"));
+        }
+        if !ok(&self.secret_key) {
+            return Err(S3Error::Config("secret key"));
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for Credentials {
@@ -103,7 +129,7 @@ impl fmt::Debug for Credentials {
 /// Why a request could not be made or its answer read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum S3Error {
-    /// An endpoint field S3 or HTTP would not take.
+    /// An endpoint field or a key S3 or HTTP would not take.
     Config(&'static str),
     /// A time before 1970 or after 9999.
     Time,
@@ -116,7 +142,7 @@ pub enum S3Error {
 impl fmt::Display for S3Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Config(what) => write!(f, "endpoint {what} not usable"),
+            Self::Config(what) => write!(f, "S3 {what} not usable"),
             Self::Time => f.write_str("time out of range"),
             Self::Status(s, Some(code)) => write!(f, "S3 answered {s} {code}"),
             Self::Status(s, None) => write!(f, "S3 answered {s}"),
@@ -231,7 +257,9 @@ impl Request {
 
     /// PutObject that applies only if nothing is at `key` (`If-None-Match:
     /// *`): for the repository's `config`, which two machines may race to
-    /// write. A store that already has it answers 412.
+    /// write. A store that already has it answers 412. Some S3-compatible
+    /// stores ignore the header and overwrite, so the writer reads `config`
+    /// back before it uses the repository.
     pub fn put_new(endpoint: &Endpoint, key: &str, body: &[u8]) -> Self {
         let mut r = Self::put(endpoint, key, body);
         r.headers.push(("if-none-match".to_owned(), "*".to_owned()));
@@ -296,6 +324,7 @@ impl Request {
         time: i64,
     ) -> Result<(), S3Error> {
         endpoint.check()?;
+        creds.check()?;
         let date = amz_date(time)?;
         self.headers.retain(|(k, _)| {
             !matches!(
@@ -436,6 +465,9 @@ fn elements(xml: &str, name: &str) -> Result<Vec<String>, S3Error> {
 
 /// XML's five named entities and character references.
 fn unescape(text: &str) -> Result<String, S3Error> {
+    if text.contains('<') {
+        return Err(S3Error::Body("markup inside a value"));
+    }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
@@ -463,9 +495,6 @@ fn unescape(text: &str) -> Result<String, S3Error> {
         };
         out.push(c);
         rest = after.get(end.saturating_add(1)..).unwrap_or_default();
-    }
-    if rest.contains('<') {
-        return Err(S3Error::Body("markup inside a value"));
     }
     out.push_str(rest);
     Ok(out)

@@ -284,11 +284,12 @@ pub(super) fn check(s: &Service, pool: &Pool, at: &str, p: &mut Problems) {
     if !(1..=10_000).contains(&c.cpu_weight) {
         p.add(at, "`ceiling.cpu_weight` must be 1 to 10000");
     }
-    // Each running child is at least one task.
-    if c.pids_max < pool.count {
+    // Each slot's launcher is a task under `children/` too, and each
+    // running child at least one more.
+    if c.pids_max < pool.count.saturating_mul(2) {
         p.add(
             at,
-            "`ceiling.pids_max` must be at least the number of slots",
+            "`ceiling.pids_max` must be at least twice the number of slots: each slot's launcher counts too",
         );
     }
 

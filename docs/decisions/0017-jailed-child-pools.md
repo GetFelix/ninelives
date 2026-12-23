@@ -178,8 +178,12 @@ keep.
 ### What stays forbidden
 
 - **No namespaces.** The pool's seccomp program cannot allow `unshare`,
-  `setns`, or `clone`/`clone3` with a `CLONE_NEW*` flag; `init check`
-  refuses one that does. Nothing in a pool needs `CAP_SYS_ADMIN`, and user
+  `setns`, or `clone`/`clone3` with a `CLONE_NEW*` flag; the image build
+  refuses one that does (built: `image_seccomp.py` refuses a pool's profile
+  that allows `unshare`, `setns` or a mount call. `clone` and `clone3`
+  stay, since threads need them, seccomp cannot read `clone3`'s flags, and
+  a `CLONE_NEW*` flag needs `CAP_SYS_ADMIN`, which no child holds, with
+  user namespaces off). Nothing in a pool needs `CAP_SYS_ADMIN`, and user
   namespaces stay off for every process.
 - **No privilege.** A child's bounding, permitted and ambient sets are
   empty, `no_new_privs` is set, the securebits are locked, and the image

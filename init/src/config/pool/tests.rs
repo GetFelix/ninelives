@@ -178,7 +178,7 @@ fn slots_are_one_to_256_in_the_pool_range() {
         "`uids.count` must be 1 to 256",
     );
     pool_of(
-        &pool_with("count = 4 }", "count = 256 }\n").replace("pids_max = 64", "pids_max = 256"),
+        &pool_with("count = 4 }", "count = 256 }\n").replace("pids_max = 64", "pids_max = 512"),
     );
     // Below the pool range: a named user's, or nobody's.
     refused(
@@ -383,8 +383,8 @@ fn limits_are_in_range() {
         "`ceiling.cpu_weight` must be 1 to 10000",
     );
     refused(
-        &pool_with("pids_max = 64", "pids_max = 3"),
-        "`ceiling.pids_max` must be at least the number of slots",
+        &pool_with("pids_max = 64", "pids_max = 7"),
+        "`ceiling.pids_max` must be at least twice the number of slots: each slot's launcher counts too",
     );
 }
 

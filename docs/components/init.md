@@ -1917,9 +1917,10 @@ What `init check` holds a pool to (`init/src/config/pool.rs`):
   `ambient` key.
 - **The ceiling.** `memory_max` is a size, never `max`; `cpu_weight` is 1
   to 10000; `pids_max` is at least the number of slots.
-- **Slot state.** `state = true` gives each slot a directory under
-  `$DATA/children/<service>/`, and needs the service's own `state_dir`,
-  whose quota covers them.
+- **Slot state.** `state_quota = "64M"` gives each slot a directory,
+  `$DATA/children/<service>/<slot>/`, owned by the slot's uid, as an ext4
+  project of its own with that quota, at least 1M. Without it a pool's
+  slots have no state. `children` is a reserved state directory name.
 
 A service may declare `[service.children]`: a uid range reserved in
 `users.toml`, the pool's group, one program, the most arguments and fds a

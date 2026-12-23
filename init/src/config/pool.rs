@@ -11,8 +11,8 @@ use toml::Table;
 
 use super::{
     CGROUP_ROOT, Fields, Kind, Landlock, MAX_ID, MAX_NOFILE, Memory, Problems, Service, UNSAFE_ENV,
-    check_path, overlaps, parse_env, parse_landlock, parse_memory, parse_rlimits, under,
-    valid_env_name,
+    check_path, overlaps, parse_env, parse_landlock, parse_memory, parse_rlimits, parse_size,
+    under, valid_env_name,
 };
 
 /// The most slots a pool may have: the most children its service can run
@@ -42,7 +42,7 @@ const POOL_KEYS: [&str; 12] = [
     "rlimits",
     "oom_score_adj",
     "ceiling",
-    "state",
+    "state_quota",
 ];
 
 /// What a start may pass as an fd, checked with `fstat` against the kind.
@@ -85,8 +85,9 @@ pub(crate) struct Pool {
     pub(crate) rlimits: BTreeMap<String, u64>,
     pub(crate) oom_score_adj: i16,
     pub(crate) ceiling: Ceiling,
-    /// Each slot gets `$DATA/children/<service>/<slot>/`, owned by its uid.
-    pub(crate) state: bool,
+    /// When set, each slot gets `$DATA/children/<service>/<slot>/`, owned by
+    /// its uid, as its own ext4 project with this quota in bytes.
+    pub(crate) state_quota: Option<u64>,
 }
 
 impl Pool {
@@ -124,7 +125,9 @@ pub(super) fn parse(t: &Table, at: &str, p: &mut Problems) -> Option<Pool> {
     let ceiling = f
         .table("ceiling", true, p)
         .and_then(|c| parse_ceiling(c, &f.at("ceiling"), p));
-    let state = f.boolean("state", p).unwrap_or(false);
+    let state_quota = f
+        .string("state_quota", false, p)
+        .and_then(|q| parse_size(&q, &f.at("state_quota"), p));
     Some(Pool {
         first_uid: first_uid?,
         count: count?,
@@ -138,7 +141,7 @@ pub(super) fn parse(t: &Table, at: &str, p: &mut Problems) -> Option<Pool> {
         rlimits,
         oom_score_adj,
         ceiling: ceiling?,
-        state,
+        state_quota,
     })
 }
 
@@ -289,11 +292,8 @@ pub(super) fn check(s: &Service, pool: &Pool, at: &str, p: &mut Problems) {
         );
     }
 
-    if pool.state && s.state_dir.is_none() {
-        p.add(
-            at,
-            "`state` needs the service's own `state_dir`, which holds the slots' quota",
-        );
+    if pool.state_quota.is_some_and(|q| q < crate::data::MIN_QUOTA) {
+        p.add(at, "`state_quota` must be at least 1M");
     }
 }
 

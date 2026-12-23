@@ -71,7 +71,7 @@ fn a_valid_pool_loads_with_every_value() {
             pids_max: 64
         }
     );
-    assert!(!pool.state);
+    assert_eq!(pool.state_quota, None);
     assert!(pool.env.is_empty());
 }
 
@@ -389,10 +389,22 @@ fn limits_are_in_range() {
 }
 
 #[test]
-fn slot_state_needs_the_service_state_dir() {
-    assert!(pool_of(&pool_with("args_max = 8", "args_max = 8\nstate = true")).state);
-    let no_dir = with_pool(&POOL.replace("args_max = 8", "args_max = 8\nstate = true"))
-        .replacen("state_dir = \"felixd\"\n", "", 1)
-        .replacen("quota = \"1G\"\n", "", 1);
-    refused(&no_dir, "`state` needs the service's own `state_dir`");
+fn slot_state_has_a_quota_of_at_least_1m() {
+    let pool = pool_of(&pool_with(
+        "args_max = 8",
+        "args_max = 8\nstate_quota = \"64M\"",
+    ));
+    assert_eq!(pool.state_quota, Some(64 << 20));
+    refused(
+        &pool_with("args_max = 8", "args_max = 8\nstate_quota = \"512K\""),
+        "`state_quota` must be at least 1M",
+    );
+    refused(
+        &pool_with("args_max = 8", "args_max = 8\nstate_quota = \"lots\""),
+        "is not a size",
+    );
+    refused(
+        &pool_with("args_max = 8", "args_max = 8\nstate = true"),
+        "unknown key `state`",
+    );
 }

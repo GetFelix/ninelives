@@ -317,6 +317,153 @@ impl Chain {
     }
 }
 
+/// What a head's signature covers before its bytes, so a head never reads
+/// as an entry's record.
+pub const HEAD_DOMAIN: &[u8] = b"ninelives security-head v1\0";
+/// How old a head may be before a reader flags the history as stale: three
+/// of the relay's 60-second intervals.
+pub const HEAD_MAX_AGE_MS: u64 = 180_000;
+
+const HEAD_TAG_NAME: u16 = 1;
+const HEAD_TAG_INDEX: u16 = 2;
+const HEAD_TAG_CHAIN: u16 = 3;
+const HEAD_TAG_TIME: u16 = 4;
+const HEAD_TAG_KEY: u16 = 5;
+const HEAD_TAG_SIGNATURE: u16 = 6;
+
+/// The issuer's latest entry, as it signs it in every Log answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Head {
+    /// The cluster's issuer name.
+    pub issuer: String,
+    /// The index of the latest entry.
+    pub index: u64,
+    /// Its chain hash.
+    pub chain: Hash,
+    /// When the issuer read them, milliseconds since the Unix epoch.
+    pub time: u64,
+}
+
+impl Head {
+    fn fields(&self, key: &Hash) -> Result<Vec<u8>, RecordError> {
+        let mut out = Vec::new();
+        records::push(&mut out, HEAD_TAG_NAME, self.issuer.as_bytes())?;
+        records::push(&mut out, HEAD_TAG_INDEX, &self.index.to_be_bytes())?;
+        records::push(&mut out, HEAD_TAG_CHAIN, &self.chain)?;
+        records::push(&mut out, HEAD_TAG_TIME, &self.time.to_be_bytes())?;
+        records::push(&mut out, HEAD_TAG_KEY, key)?;
+        Ok(out)
+    }
+
+    /// The signed head.
+    ///
+    /// # Errors
+    ///
+    /// A field is too long, or the key does not sign.
+    pub fn sign(
+        &self,
+        key: &EcdsaKeyPair,
+        rng: &dyn SecureRandom,
+    ) -> Result<Vec<u8>, Unmirrorable> {
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(ring::signature::KeyPair::public_key(key).as_ref());
+        let spki: [u8; SPKI_LEN] = spki.try_into().map_err(|_| Unmirrorable::Sign)?;
+        let mut out = self.fields(&key_id(&spki)).map_err(Unmirrorable::Record)?;
+        let mut message = HEAD_DOMAIN.to_vec();
+        message.extend_from_slice(&out);
+        let sig = key.sign(rng, &message).map_err(|_| Unmirrorable::Sign)?;
+        records::push(&mut out, HEAD_TAG_SIGNATURE, sig.as_ref()).map_err(Unmirrorable::Record)?;
+        Ok(out)
+    }
+
+    /// Checks a signed head against the issuer's log key.
+    ///
+    /// # Errors
+    ///
+    /// The head is malformed, names another key, or does not verify.
+    pub fn verify(bytes: &[u8], log_key: &[u8; SPKI_LEN]) -> Result<Head, Invalid> {
+        let list = records::split(bytes, HEAD_TAG_SIGNATURE, &[]).map_err(|_| Invalid::Shape)?;
+        if list.len() != usize::from(HEAD_TAG_SIGNATURE) {
+            return Err(Invalid::Shape);
+        }
+        let field = |tag: u16| {
+            list.iter()
+                .find(|r| r.tag == tag)
+                .map(|r| r.content)
+                .ok_or(Invalid::Shape)
+        };
+        if field(HEAD_TAG_KEY)? != key_id(log_key) {
+            return Err(Invalid::Key);
+        }
+        let signature = field(HEAD_TAG_SIGNATURE)?;
+        let covered_len = bytes
+            .len()
+            .checked_sub(signature.len())
+            .and_then(|n| n.checked_sub(4))
+            .ok_or(Invalid::Shape)?;
+        let mut message = HEAD_DOMAIN.to_vec();
+        message.extend_from_slice(bytes.get(..covered_len).ok_or(Invalid::Shape)?);
+        let point = log_key.get(SPKI_PREFIX.len()..).ok_or(Invalid::Shape)?;
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
+            .verify(&message, signature)
+            .map_err(|_| Invalid::Signature)?;
+        let u64_of = |tag| -> Result<u64, Invalid> {
+            Ok(u64::from_be_bytes(
+                field(tag)?.try_into().map_err(|_| Invalid::Shape)?,
+            ))
+        };
+        Ok(Head {
+            issuer: String::from_utf8(field(HEAD_TAG_NAME)?.to_vec())
+                .map_err(|_| Invalid::Shape)?,
+            index: u64_of(HEAD_TAG_INDEX)?,
+            chain: field(HEAD_TAG_CHAIN)?
+                .try_into()
+                .map_err(|_| Invalid::Shape)?,
+            time: u64_of(HEAD_TAG_TIME)?,
+        })
+    }
+}
+
+/// How a reader's view compares with the issuer's signed head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Behind {
+    /// The reader has every entry the head names, and the head is fresh.
+    Current,
+    /// The head is older than [`HEAD_MAX_AGE_MS`]: the relay has stopped.
+    StaleHead,
+    /// The head names entries the reader has not seen: they are being
+    /// withheld or have not arrived.
+    Missing(u64),
+    /// The reader holds the head's index with another chain hash: the
+    /// mirror and the issuer disagree.
+    Forked,
+}
+
+impl Chain {
+    /// The last chain hash taken.
+    #[must_use]
+    pub fn last(&self) -> Hash {
+        self.last
+    }
+
+    /// Compares this reader's history with a verified head at `now`.
+    #[must_use]
+    pub fn against(&self, head: &Head, now: u64) -> Behind {
+        if now.saturating_sub(head.time) > HEAD_MAX_AGE_MS {
+            return Behind::StaleHead;
+        }
+        let have = self.next;
+        let want = head.index.saturating_add(1);
+        if want > have {
+            return Behind::Missing(want.saturating_sub(have));
+        }
+        if want == have && head.chain != self.last {
+            return Behind::Forked;
+        }
+        Behind::Current
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +611,59 @@ mod tests {
         let sig = pair.sign(&rng, &message).unwrap();
         records::push(&mut out, TAG_SIGNATURE, sig.as_ref()).unwrap();
         assert_eq!(verify(&out, &spki), Err(Invalid::Redaction));
+    }
+
+    #[test]
+    fn the_signed_head_shows_a_stopped_or_withholding_relay() {
+        let (pair, spki) = key();
+        let entries = [start(), token_made(1, Role::Worker, "w"), raft_token()];
+        let records = mirror(&entries, &pair);
+        let mut previous = GENESIS;
+        let mut chains = Vec::new();
+        for e in &entries {
+            let (_, chain) = log::bytes(&previous, e).unwrap();
+            chains.push(chain);
+            previous = chain;
+        }
+        let rng = SystemRandom::new();
+        let now = 1_800_000_000_000u64;
+        let head = Head {
+            issuer: "issuer.lab.example".into(),
+            index: 2,
+            chain: chains[2],
+            time: now,
+        };
+        let signed = head.sign(&pair, &rng).unwrap();
+        let head = Head::verify(&signed, &spki).unwrap();
+
+        // A reader that has the first two records only: one is withheld.
+        let mut c = Chain::default();
+        c.push(&verify(&records[0], &spki).unwrap()).unwrap();
+        c.push(&verify(&records[1], &spki).unwrap()).unwrap();
+        assert_eq!(c.against(&head, now), Behind::Missing(1));
+        c.push(&verify(&records[2], &spki).unwrap()).unwrap();
+        assert_eq!(c.against(&head, now), Behind::Current);
+        // A head that stopped coming.
+        assert_eq!(
+            c.against(&head, now + HEAD_MAX_AGE_MS + 1),
+            Behind::StaleHead
+        );
+        // A head whose hash is not the one the reader followed.
+        let other = Head {
+            chain: [9; 32],
+            ..head.clone()
+        };
+        assert_eq!(c.against(&other, now), Behind::Forked);
+        // A head signed by another key, or changed, is refused.
+        let (stranger, _) = key();
+        let forged = head.sign(&stranger, &rng).unwrap();
+        assert_eq!(Head::verify(&forged, &spki), Err(Invalid::Key));
+        let mut changed = signed.clone();
+        let mid = changed.len() / 2;
+        changed[mid] ^= 1;
+        assert!(Head::verify(&changed, &spki).is_err());
+        // An entry's record does not read as a head, and a head not as a record.
+        assert!(Head::verify(&records[0], &spki).is_err());
+        assert!(verify(&signed, &spki).is_err());
     }
 }

@@ -394,8 +394,28 @@ pub(crate) enum Slot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Slots {
     slots: Vec<Slot>,
-    /// The id of the start in flight in each slot, if one is.
-    pending: Vec<Option<u64>>,
+    /// The start in flight in each slot, if one is: its id, and the
+    /// instance of the service that made it.
+    pending: Vec<Option<(u64, u64)>>,
+    /// The current instance of the service: each start of the service is
+    /// a new one, with a new pool socket.
+    instance: u64,
+}
+
+/// What to do with a slot's launcher's answer, once [`Slots::heard`] took
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Heard {
+    /// Pass it on to the current instance.
+    Forward,
+    /// Keep it: it answers a start an earlier instance made, whose id
+    /// means nothing to this one. The slot stays busy, as `slots` told
+    /// this instance, until its `exited`.
+    Drop,
+    /// Keep it, and send the current instance `slots` again: an earlier
+    /// instance's start was refused, so a slot `slots` called busy is free
+    /// with no `exited` to say so.
+    Resend,
 }
 
 impl Slots {
@@ -404,7 +424,14 @@ impl Slots {
         Slots {
             slots: vec![Slot::Free; n],
             pending: vec![None; n],
+            instance: 0,
         }
+    }
+
+    /// A new instance of the service connects; starts in flight are the
+    /// earlier instance's from now on.
+    pub(crate) fn connect(&mut self) {
+        self.instance = self.instance.wrapping_add(1);
     }
 
     pub(crate) fn busy(&self) -> Vec<u16> {
@@ -416,7 +443,7 @@ impl Slots {
             .collect()
     }
 
-    /// Takes the slot for a start, or why not.
+    /// Takes the slot for a start of the current instance, or why not.
     pub(crate) fn take(&mut self, slot: u16, id: u64) -> Result<(), Reason> {
         let i = usize::from(slot);
         match self.slots.get(i) {
@@ -426,7 +453,7 @@ impl Slots {
             Some(Slot::Free) => {
                 if let (Some(s), Some(p)) = (self.slots.get_mut(i), self.pending.get_mut(i)) {
                     *s = Slot::Busy;
-                    *p = Some(id);
+                    *p = Some((id, self.instance));
                 }
                 Ok(())
             }
@@ -434,37 +461,50 @@ impl Slots {
     }
 
     /// A slot's launcher's answer, checked against what is in flight
-    /// there: `None` if the slot's launcher said something it could not
-    /// have, which the caller treats as the slot lost.
-    pub(crate) fn heard(&mut self, slot: u16, reply: &Reply) -> Option<()> {
+    /// there: what to do with it, or `None` if the slot's launcher said
+    /// something it could not have, which the caller treats as the slot
+    /// lost.
+    pub(crate) fn heard(&mut self, slot: u16, reply: &Reply) -> Option<Heard> {
         let i = usize::from(slot);
         let pending = *self.pending.get(i)?;
-        match (*self.slots.get(i)?, reply) {
-            (Slot::Busy, Reply::Started { id, slot: s }) if Some(*id) == pending && *s == slot => {
+        let ours = |instance: u64| instance == self.instance;
+        match (*self.slots.get(i)?, reply, pending) {
+            (Slot::Busy, Reply::Started { id, slot: s }, Some((p, from)))
+                if *id == p && *s == slot =>
+            {
                 *self.pending.get_mut(i)? = None;
-                Some(())
+                Some(if ours(from) {
+                    Heard::Forward
+                } else {
+                    Heard::Drop
+                })
             }
-            (Slot::Busy, Reply::Refused { id, .. }) if Some(*id) == pending => {
+            (Slot::Busy, Reply::Refused { id, .. }, Some((p, from))) if *id == p => {
                 *self.pending.get_mut(i)? = None;
                 *self.slots.get_mut(i)? = Slot::Free;
-                Some(())
+                Some(if ours(from) {
+                    Heard::Forward
+                } else {
+                    Heard::Resend
+                })
             }
-            (Slot::Busy, Reply::Exited { slot: s, .. }) if pending.is_none() && *s == slot => {
+            (Slot::Busy, Reply::Exited { slot: s, .. }, None) if *s == slot => {
                 *self.slots.get_mut(i)? = Slot::Free;
-                Some(())
+                Some(Heard::Forward)
             }
             _ => None,
         }
     }
 
     /// The slot's launcher is gone: its slot is out of use, and a start in
-    /// flight there is refused.
+    /// flight there is refused, if the current instance made it.
     pub(crate) fn lose(&mut self, slot: u16) -> Option<u64> {
         let i = usize::from(slot);
         if let Some(s) = self.slots.get_mut(i) {
             *s = Slot::Lost;
         }
-        self.pending.get_mut(i).and_then(Option::take)
+        let (id, from) = self.pending.get_mut(i).and_then(Option::take)?;
+        (from == self.instance).then_some(id)
     }
 }
 

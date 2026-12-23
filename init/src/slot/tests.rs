@@ -64,3 +64,12 @@ fn a_starts_first_fd_is_stdin_and_the_rest_follow_stderr() {
     assert_eq!(at, [0, 3, 4, 5]);
     assert_eq!(start_fd(15), 17);
 }
+
+#[test]
+fn the_close_on_exec_range_starts_just_past_the_last_fd_placed() {
+    assert_eq!(first_unplaced(0), 3);
+    // One fd, on 0: 3 is already free.
+    assert_eq!(first_unplaced(1), 3);
+    assert_eq!(first_unplaced(2), 4);
+    assert_eq!(first_unplaced(16), 18);
+}

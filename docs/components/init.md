@@ -2019,18 +2019,31 @@ How a child is started (`init/src/slot`, `init/src/relay.rs`):
   against its own slot. A slot whose launcher ends, breaks the layout or
   answers out of turn is lost until the next boot, and a start in flight
   there is refused. A service that breaks the layout is cut off until its
-  next start.
+  next start. A start in flight belongs to the instance that made it: a
+  new instance never hears an earlier one's `started` or `refused`, whose
+  ids are not its own. The slot stays busy after such a `started`, as
+  `slots` said, and its `exited` goes to the new instance; after such a
+  `refused` the slot is free with no exit to say so, and the new instance
+  gets `slots` again. A service takes `slots` at any time as the busy set
+  from then on.
 - **The child.** Cloned with `clone3` into `<slot>/run/` at the pool's
-  `oom_score_adj`; signals reset; a new session; stderr a copy of stdout;
+  `oom_score_adj`, as the slot launcher's own child (no `CLONE_PARENT`, so
+  it can reap it through the pidfd); signals reset; a new session; stderr a copy of stdout;
   the start's first fd on its stdin, fd 0, and the rest on 3 upward, in
   order (with none, stdin stays `/dev/null`), everything above
   close-on-exec;
   the pool's rlimits; the pool's Landlock ruleset and its program behind
   the service prefix; then `execve` of the pool's program with the start's
   arguments and only the pool's `env`. A failure before `execve` comes
-  back on a close-on-exec pipe as `refused` with the step's errno; its
-  exit comes back, through its pidfd, as `exited`. `reset` empties the
-  slot's directory, never following a link, and only while no child runs.
+  back on a close-on-exec pipe as `refused` with the step's errno. When
+  it exits, the slot's launcher kills whatever is left in `<slot>/run/`
+  and waits for `populated 0`, killing again each second, through
+  `run/cgroup.kill` and `run/cgroup.events`, which it opened while root;
+  only then does `exited` go out and the slot become free, so nothing one
+  tenant forked shares the uid with the next. `reset` empties the slot's
+  directory, never following a link, and only while no child runs. It
+  walks the tree one directory at a time with one fd, making each `0700`
+  first, so no mode or depth a child leaves can keep the slot out of use.
 - **A child that confines itself.** The service prefix in front of the
   pool's program refuses none of `seccomp`, the `landlock_*` calls and
   `prctl`, so the pool's program decides. One for children that sandbox

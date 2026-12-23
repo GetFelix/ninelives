@@ -52,6 +52,9 @@ pub(crate) const CHILD_LANDLOCK: i32 = 16;
 pub(crate) const CHILD_FD: i32 = 32;
 /// It could not write its slot's directory.
 pub(crate) const CHILD_STATE: i32 = 64;
+/// Another process ran at its uid: something an earlier child in its slot
+/// left behind.
+pub(crate) const CHILD_ALONE: i32 = 128;
 /// `probe child empty`: its slot's directory held something.
 pub(crate) const CHILD_NOT_EMPTY: i32 = 1;
 
@@ -65,6 +68,9 @@ pub(crate) const MARK: &str = "mark";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Child {
     Sleep,
+    /// Leaves a sleeping process behind and exits 0, as a child that
+    /// daemonizes would.
+    Daemon,
     Check {
         slot: u16,
         uid: u32,
@@ -87,6 +93,7 @@ fn number<T: std::str::FromStr>(arg: &std::ffi::OsString) -> Option<T> {
 pub(crate) fn parse_child(args: &[std::ffi::OsString]) -> Option<Child> {
     match args {
         [what] if what == "sleep" => Some(Child::Sleep),
+        [what] if what == "daemon" => Some(Child::Daemon),
         [what, slot, uid, gid, sibling] if what == "check" => Some(Child::Check {
             slot: number(slot).filter(|s| *s < SLOTS)?,
             uid: number(uid)?,

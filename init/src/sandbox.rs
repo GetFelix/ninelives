@@ -292,6 +292,10 @@ fn slot_calls() -> Vec<libc::c_long> {
         libc::SYS_openat,
         libc::SYS_unlinkat,
         libc::SYS_lseek,
+        // Making each directory 0700 before it is emptied, and reading its
+        // slot's `run/cgroup.events`.
+        libc::SYS_fchmodat,
+        libc::SYS_pread64,
     ]);
     calls
 }

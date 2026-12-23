@@ -41,6 +41,19 @@ struct Files {
     run: OwnedFd,
     /// Its own `oom_score_adj`, written around each `clone3`.
     oom: OwnedFd,
+    /// A slot's launcher's own files (0017).
+    slot: Option<SlotFiles>,
+}
+
+/// What a slot's launcher opens while still root, beside [`Files`]: its
+/// slot's `run/cgroup.kill`, which is the service's to write once dropped,
+/// and `run/cgroup.events`, to empty `run/` after each child before the
+/// slot is free again; and its output pipe again, as a description of its
+/// own it can make non-blocking, since the children share fd 1's.
+pub(crate) struct SlotFiles {
+    pub(crate) kill: OwnedFd,
+    pub(crate) events: OwnedFd,
+    pub(crate) out: OwnedFd,
 }
 
 /// What a launcher starts: its service, or the children of one slot of its
@@ -320,12 +333,16 @@ pub(crate) fn run_slot(
     let (Some(files), Some(sandbox)) = (&ops.files, &ops.sandbox) else {
         sys::exit_now(1)
     };
+    let Some(own) = &files.slot else {
+        sys::exit_now(1)
+    };
     crate::slot::linux::serve_slot(&crate::slot::linux::SlotLauncher {
         socket: &socket,
         pool,
         slot,
         run: &files.run,
         oom: &files.oom,
+        files: own,
         sandbox,
         state: state.as_deref(),
     })
@@ -501,6 +518,29 @@ impl Linux<'_> {
             OFlags::WRONLY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        Ok(Files { run, oom })
+        let slot = match self.target {
+            Target::Slot { .. } => {
+                let file = |name: &str, flags: OFlags| {
+                    open(
+                        format!("{}/{}/run/{name}", cgroups::MOUNT, self.group),
+                        flags | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                        Mode::empty(),
+                    )
+                };
+                Some(SlotFiles {
+                    kill: file("cgroup.kill", OFlags::WRONLY)?,
+                    events: file("cgroup.events", OFlags::RDONLY)?,
+                    // A pipe opened through /proc is a new open file
+                    // description, so O_NONBLOCK here is not the children's.
+                    out: open(
+                        "/proc/self/fd/1",
+                        OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                        Mode::empty(),
+                    )?,
+                })
+            }
+            Target::Service(_) => None,
+        };
+        Ok(Files { run, oom, slot })
     }
 }

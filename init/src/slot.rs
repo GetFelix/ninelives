@@ -136,6 +136,8 @@ pub(crate) enum Note {
     Reset,
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod empty;
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
 
@@ -146,6 +148,15 @@ pub(crate) fn start_fd(i: usize) -> i32 {
     match i {
         0 => 0,
         i => 2i32.saturating_add(i32::try_from(i).unwrap_or(i32::MAX)),
+    }
+}
+
+/// The lowest fd a child's start fds leave free: past the last one
+/// [`start_fd`] placed, and never below 3, past stdout and stderr.
+pub(crate) fn first_unplaced(count: usize) -> i32 {
+    match count.checked_sub(1) {
+        Some(last) => start_fd(last).saturating_add(1).max(3),
+        None => 3,
     }
 }
 

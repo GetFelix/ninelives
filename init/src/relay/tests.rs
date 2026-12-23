@@ -216,17 +216,20 @@ fn a_slot_is_busy_from_its_start_to_its_refusal_or_exit() {
         reason: Reason::Setup,
         errno: 13,
     };
-    assert_eq!(s.heard(1, &refused), Some(()));
+    assert_eq!(s.heard(1, &refused), Some(Heard::Forward));
     assert_eq!(s.busy(), Vec::<u16>::new());
     // Started, then exited: busy until the exit.
     assert_eq!(s.take(1, 13), Ok(()));
-    assert_eq!(s.heard(1, &Reply::Started { id: 13, slot: 1 }), Some(()));
+    assert_eq!(
+        s.heard(1, &Reply::Started { id: 13, slot: 1 }),
+        Some(Heard::Forward)
+    );
     assert_eq!(s.busy(), vec![1]);
     let exited = Reply::Exited {
         slot: 1,
         exit: Exit::Code(0),
     };
-    assert_eq!(s.heard(1, &exited), Some(()));
+    assert_eq!(s.heard(1, &exited), Some(Heard::Forward));
     assert_eq!(s.busy(), Vec::<u16>::new());
 }
 
@@ -271,4 +274,56 @@ fn a_lost_slot_refuses_its_start_in_flight_and_every_later_one() {
     assert_eq!(s.take(1, 43), Err(Reason::Lost));
     assert_eq!(s.busy(), Vec::<u16>::new());
     assert_eq!(s.lose(0), None);
+}
+
+#[test]
+fn a_new_instance_never_hears_an_earlier_ones_start() {
+    let mut s = Slots::new(3);
+    // The first instance starts in slots 0 and 1, then is gone.
+    s.connect();
+    s.take(0, 7).unwrap();
+    s.take(1, 8).unwrap();
+    s.connect();
+    // The new instance is told both are busy, counts its own ids from 0,
+    // and so may reuse 7 and 8.
+    assert_eq!(s.busy(), [0, 1]);
+    s.take(2, 7).unwrap();
+    // The old start in slot 0 came up: kept, and the slot stays busy.
+    assert_eq!(
+        s.heard(0, &Reply::Started { id: 7, slot: 0 }),
+        Some(Heard::Drop)
+    );
+    assert_eq!(s.busy(), [0, 1, 2]);
+    // The old start in slot 1 was refused: kept, and `slots` again, since
+    // the new instance would never hear the slot free.
+    let refused = Reply::Refused {
+        id: 8,
+        reason: Reason::Setup,
+        errno: 1,
+    };
+    assert_eq!(s.heard(1, &refused), Some(Heard::Resend));
+    assert_eq!(s.busy(), [0, 2]);
+    // Its own start, with the same id as the old one, goes through.
+    assert_eq!(
+        s.heard(2, &Reply::Started { id: 7, slot: 2 }),
+        Some(Heard::Forward)
+    );
+    // The old child's exit is the new instance's to hear: `slots` named it.
+    let exited = Reply::Exited {
+        slot: 0,
+        exit: Exit::Code(0),
+    };
+    assert_eq!(s.heard(0, &exited), Some(Heard::Forward));
+    assert_eq!(s.busy(), [2]);
+}
+
+#[test]
+fn a_lost_slot_refuses_only_the_current_instances_start() {
+    let mut s = Slots::new(2);
+    s.connect();
+    s.take(0, 1).unwrap();
+    s.connect();
+    s.take(1, 1).unwrap();
+    assert_eq!(s.lose(0), None);
+    assert_eq!(s.lose(1), Some(1));
 }

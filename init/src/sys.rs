@@ -12,7 +12,7 @@
 use std::ffi::{CStr, CString, c_char};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 
 use crate::sandbox::Insn;
@@ -766,6 +766,48 @@ pub(crate) fn clone_into(cgroup: impl AsFd) -> io::Result<Cloned> {
     // is given and `CLONE_VM` is not set, so the child runs on its own copy
     // of this stack, as after `fork`. The one caller, a launcher, is
     // single-threaded and its child only makes system calls.
+    let rc = unsafe { libc::syscall(libc::SYS_clone3, &raw const args, size_of::<CloneArgs>()) };
+    match rc {
+        -1 => Err(io::Error::last_os_error()),
+        0 => Ok(Cloned::Child),
+        _ => {
+            let fd = RawFd::try_from(pidfd)
+                .ok()
+                .filter(|fd| *fd >= 0)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))?;
+            // SAFETY: the kernel wrote a new descriptor that nothing else
+            // owns.
+            Ok(Cloned::Parent(unsafe { OwnedFd::from_raw_fd(fd) }))
+        }
+    }
+}
+
+/// `clone3(CLONE_PIDFD)`, and `CLONE_INTO_CGROUP` into the group open on
+/// `cgroup` if one is given, with `SIGCHLD` as the exit signal: unlike
+/// [`clone_into`], the new process is the caller's own child, so the caller
+/// can reap it through the pidfd. A slot's launcher starts its children
+/// this way (0017), since it reports their exits itself. As with [`fork`],
+/// only while the process has one thread, or with a child that only makes
+/// system calls.
+pub(crate) fn clone_child(cgroup: Option<BorrowedFd<'_>>) -> io::Result<Cloned> {
+    let mut pidfd: libc::c_int = -1;
+    let (flags, group) = match cgroup {
+        Some(fd) => (
+            CLONE_INTO_CGROUP | CLONE_PIDFD,
+            u64::try_from(fd.as_raw_fd()).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?,
+        ),
+        None => (CLONE_PIDFD, 0),
+    };
+    let args = CloneArgs {
+        flags,
+        pidfd: (&raw mut pidfd) as u64,
+        exit_signal: u64::try_from(libc::SIGCHLD).unwrap_or(17),
+        cgroup: group,
+        ..CloneArgs::default()
+    };
+    // SAFETY: as in `clone_into`: the kernel reads `args` and writes one
+    // int to `pidfd`, both alive across the call; no stack and no
+    // `CLONE_VM`, so the child runs on its own copy of this stack.
     let rc = unsafe { libc::syscall(libc::SYS_clone3, &raw const args, size_of::<CloneArgs>()) };
     match rc {
         -1 => Err(io::Error::last_os_error()),

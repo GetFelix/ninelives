@@ -8,7 +8,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 use rustix::event::{PollFd, PollFlags, poll};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawDir, fstat, major, minor, openat, unlinkat};
+use rustix::fs::{FileType, fstat, major, minor};
 use rustix::io::{Errno, fcntl_dupfd_cloexec, read, write};
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
@@ -18,10 +18,13 @@ use rustix::net::{
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{Rlimit, WaitId, WaitIdOptions, getrlimit, setrlimit, setsid, waitid};
 
-use super::{Exec, FAILURE_LEN, Note, Step, encode_failure, exec, heard, note, start_fd};
+use super::{
+    Exec, FAILURE_LEN, Note, Step, encode_failure, exec, first_unplaced, heard, note, start_fd,
+};
 use crate::config::pool::{MAX_FDS, Pool};
+use crate::launcher::linux::SlotFiles;
 use crate::relay::{
-    self, Exit, FdInfo, MAX_MESSAGE, Reason, Reply, Request, Slots, check_fds, check_start,
+    self, Exit, FdInfo, Heard, MAX_MESSAGE, Reason, Reply, Request, Slots, check_fds, check_start,
 };
 use crate::sandbox::linux::Built;
 use crate::start::linux::{Launcher, Pid1, receive, resource};
@@ -160,6 +163,7 @@ pub(crate) fn serve_pool(launcher: &Launcher<'_>, pool: &Pool, slots: Vec<OwnedF
             match pid1.command(launcher, bytes, Some(&theirs)) {
                 Ok(Some(_)) => {
                     // The first thing the new instance reads.
+                    state.connect();
                     let first = Reply::Slots { busy: state.busy() };
                     if send_reply(&ours, &first, None).is_ok() {
                         service = Some(ours);
@@ -212,18 +216,23 @@ pub(crate) fn serve_pool(launcher: &Launcher<'_>, pool: &Pool, slots: Vec<OwnedF
                 Some(Ok((len, mut fds))) if len > 0 => buffer
                     .get(..len)
                     .and_then(|b| relay::decode_reply(b).ok())
-                    .filter(|reply| state.heard(index, reply).is_some())
-                    .map(|reply| (reply, fds.pop(), fds.is_empty())),
+                    .and_then(|reply| state.heard(index, &reply).map(|h| (reply, h)))
+                    .map(|(reply, heard)| (reply, heard, fds.pop(), fds.is_empty())),
                 _ => None,
             };
             match reply {
                 // Only `started` carries an fd, and exactly one.
-                Some((reply, pidfd, true))
+                Some((reply, heard, pidfd, true))
                     if matches!(reply, Reply::Started { .. }) == pidfd.is_some() =>
                 {
-                    if let Some(s) = &service
-                        && send_reply(s, &reply, pidfd.as_ref()).is_err()
-                    {
+                    let sent = match (heard, &service) {
+                        (Heard::Forward, Some(s)) => send_reply(s, &reply, pidfd.as_ref()),
+                        (Heard::Resend, Some(s)) => {
+                            send_reply(s, &Reply::Slots { busy: state.busy() }, None)
+                        }
+                        _ => Ok(()),
+                    };
+                    if sent.is_err() {
                         service = None;
                     }
                 }
@@ -323,6 +332,9 @@ pub(crate) struct SlotLauncher<'a> {
     pub(crate) run: &'a OwnedFd,
     /// Its own `oom_score_adj`, written around each `clone3`.
     pub(crate) oom: &'a OwnedFd,
+    /// Its slot's `run/cgroup.kill` and `cgroup.events`, and its own
+    /// non-blocking description of the output pipe.
+    pub(crate) files: &'a SlotFiles,
     pub(crate) sandbox: &'a Built,
     /// The slot's directory, if the pool gives it one.
     pub(crate) state: Option<&'a str>,
@@ -365,11 +377,17 @@ pub(crate) fn serve_slot(l: &SlotLauncher<'_>) -> ! {
                 }
                 Err(_) => sys::exit_now(1),
             };
+            // Whatever the child left running goes too, before the slot is
+            // free: nothing of one tenant may share the uid with the next.
+            // A group that will not empty keeps the slot out of use.
+            if clear_run(l.files).is_err() {
+                sys::exit_now(1);
+            }
             let line = match exit {
                 Exit::Code(c) => Note::Exited(c),
                 Exit::Signal(s) => Note::Killed(s),
             };
-            say(note(l.slot, line));
+            say(l, note(l.slot, line));
             if send_reply(l.socket, &Reply::Exited { slot, exit }, None).is_err() {
                 sys::exit_now(1);
             }
@@ -410,14 +428,14 @@ pub(crate) fn serve_slot(l: &SlotLauncher<'_>) -> ! {
                     Err(reason) => send_reply(l.socket, &refused(reason, 0), None),
                     Ok(()) => match start(l, &args, &fds) {
                         Ok(pidfd) => {
-                            say(note(l.slot, Note::Started));
+                            say(l, note(l.slot, Note::Started));
                             let sent =
                                 send_reply(l.socket, &Reply::Started { id, slot }, Some(&pidfd));
                             child = Some(pidfd);
                             sent
                         }
                         Err(errno) => {
-                            say(note(l.slot, Note::Refused(errno)));
+                            say(l, note(l.slot, Note::Refused(errno)));
                             send_reply(l.socket, &refused(Reason::Setup, errno), None)
                         }
                     },
@@ -436,10 +454,10 @@ pub(crate) fn serve_slot(l: &SlotLauncher<'_>) -> ! {
                     // A slot that cannot be emptied must not change hands:
                     // the launcher stops, and its service's launcher marks
                     // the slot lost.
-                    if empty(dir).is_err() {
+                    if super::empty::empty(dir).is_err() {
                         sys::exit_now(1);
                     }
-                    say(note(l.slot, Note::Reset));
+                    say(l, note(l.slot, Note::Reset));
                 }
             }
         }
@@ -447,67 +465,40 @@ pub(crate) fn serve_slot(l: &SlotLauncher<'_>) -> ! {
 }
 
 /// One line on the service's output, which PID 1 records as the
-/// service's. Lost if the pipe is full: the reply is what counts.
-fn say(line: String) {
-    let _ = write(std::io::stdout().as_fd(), line.as_bytes());
+/// service's. Lost if the pipe is full: the reply is what counts, and the
+/// launcher's own description of the pipe is non-blocking.
+fn say(l: &SlotLauncher<'_>, line: String) {
+    let _ = write(&l.files.out, line.as_bytes());
 }
 
-/// Everything below `dir`, the slot's directory, removed; `dir` itself
-/// stays. Never follows a link: each entry is unlinked or, if a
-/// directory, opened with `O_NOFOLLOW` and emptied first.
-fn empty(dir: &str) -> Result<(), Errno> {
-    let fd = rustix::fs::open(
-        dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    empty_at(&fd, 0)
-}
-
-/// How deep [`empty`] goes before it gives up: the slot's own quota and
-/// files bound it in practice; this bounds the stack.
-const MAX_DEPTH: u32 = 64;
-
-fn empty_at(dir: &OwnedFd, depth: u32) -> Result<(), Errno> {
-    if depth > MAX_DEPTH {
-        return Err(Errno::LOOP);
-    }
+/// Kills everything in the slot's `run/` group and waits until it is
+/// empty, killing again each second while it is not. An error leaves the
+/// slot out of use.
+fn clear_run(files: &SlotFiles) -> Result<(), Errno> {
     loop {
-        // Read a batch of names, then remove them, until none is left.
-        let mut names = Vec::new();
-        {
-            let mut buf = [MaybeUninit::uninit(); 4096];
-            let mut entries = RawDir::new(dir, &mut buf);
-            while let Some(entry) = entries.next() {
-                let entry = entry?;
-                let name = entry.file_name();
-                if name.to_bytes() == b"." || name.to_bytes() == b".." {
-                    continue;
-                }
-                names.push((name.to_owned(), entry.file_type() == FileType::Directory));
-            }
-        }
-        if names.is_empty() {
+        if !populated(&files.events)? {
             return Ok(());
         }
-        for (name, is_dir) in names {
-            if is_dir {
-                let sub = openat(
-                    dir,
-                    name.as_c_str(),
-                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?;
-                empty_at(&sub, depth.saturating_add(1))?;
-                unlinkat(dir, name.as_c_str(), AtFlags::REMOVEDIR)?;
-            } else {
-                unlinkat(dir, name.as_c_str(), AtFlags::empty())?;
-            }
+        write_all(&files.kill, b"1")?;
+        let mut fds = [PollFd::new(&files.events, PollFlags::PRI)];
+        // A second, then kill again: what forked during the kill goes too.
+        let wait = rustix::time::Timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        };
+        match poll(&mut fds, Some(&wait)) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(e) => return Err(e),
         }
-        // `getdents` again from the start: removing entries moved the
-        // offset of the rest.
-        rustix::fs::seek(dir, rustix::fs::SeekFrom::Start(0))?;
     }
+}
+
+/// Whether `cgroup.events` says `populated 1`.
+fn populated(events: &OwnedFd) -> Result<bool, Errno> {
+    let mut buf = [0u8; 256];
+    let n = rustix::io::pread(events, &mut buf, 0)?;
+    let text = std::str::from_utf8(buf.get(..n).unwrap_or_default()).map_err(|_| Errno::INVAL)?;
+    crate::link::populated(text).ok_or(Errno::INVAL)
 }
 
 /// Starts one child: clones it into the slot's `run/` group at the pool's
@@ -521,7 +512,8 @@ fn start(l: &SlotLauncher<'_>, args: &[&[u8]], fds: &[OwnedFd]) -> Result<OwnedF
     let (errors, errors_child) = pipe_with(PipeFlags::CLOEXEC).map_err(errno)?;
     let score = built.oom_score_adj.to_string();
     write_all(l.oom, score.as_bytes()).map_err(errno)?;
-    let cloned = sys::clone_into(l.run);
+    // Its own child, not PID 1's, so it can reap it through the pidfd.
+    let cloned = sys::clone_child(Some(l.run.as_fd()));
     if write_all(l.oom, b"-1000").is_err() {
         sys::exit_now(1);
     }
@@ -611,8 +603,9 @@ fn child(
     }
     drop(high);
     // The error pipe, the ruleset and every other fd above the start's are
-    // close-on-exec already; this catches any that is not.
-    let first = u32::try_from(above).unwrap_or(u32::MAX);
+    // close-on-exec already; this catches any that is not, from just past
+    // the last fd placed.
+    let first = u32::try_from(first_unplaced(fds.len())).unwrap_or(u32::MAX);
     if let Err(e) = sys::cloexec_from(first) {
         fail(Step::CloseRange, io(e));
     }

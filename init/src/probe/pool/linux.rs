@@ -14,9 +14,9 @@ use rustix::net::{
 use rustix::pipe::{PipeFlags, pipe_with};
 
 use super::{
-    CHILD_CGROUP, CHILD_FD, CHILD_IDS, CHILD_LANDLOCK, CHILD_NOT_EMPTY, CHILD_NS, CHILD_REACH,
-    CHILD_STATE, Child, MARK, POOL_CHILD, POOL_FIRST, POOL_IO, POOL_REFUSE, POOL_RESET,
-    POOL_SECOND, POOL_START, SLEEPER, SLOTS, fdinfo_pid, slot_dir,
+    CHILD_ALONE, CHILD_CGROUP, CHILD_FD, CHILD_IDS, CHILD_LANDLOCK, CHILD_NOT_EMPTY, CHILD_NS,
+    CHILD_REACH, CHILD_STATE, Child, MARK, POOL_CHILD, POOL_FIRST, POOL_IO, POOL_REFUSE,
+    POOL_RESET, POOL_SECOND, POOL_START, SLEEPER, SLOTS, fdinfo_pid, slot_dir,
 };
 use crate::cgroups;
 use crate::relay::{self, Exit, MAX_MESSAGE, Reason, Reply};
@@ -179,6 +179,36 @@ fn first_instance(socket: &OwnedFd, pool: &crate::config::pool::Pool, data: &str
         return POOL_IO;
     };
     let one = [unix.as_fd()];
+
+    // A child that leaves a daemon behind, in slot 0: its `exited` comes
+    // only once the daemon is gone too, and the checking child that
+    // follows there finds nothing else at its uid.
+    if !start(socket, 99, 0, &["probe", "child", "daemon"], &[]) {
+        return POOL_IO;
+    }
+    match answer(socket) {
+        Some((Reply::Started { id: 99, slot: 0 }, Some(_))) => {}
+        other => {
+            line(&format!("the daemon's start got {:?}", other.map(|o| o.0)));
+            return POOL_START;
+        }
+    }
+    match answer(socket) {
+        Some((
+            Reply::Exited {
+                slot: 0,
+                exit: Exit::Code(0),
+            },
+            None,
+        )) => {}
+        other => {
+            line(&format!(
+                "the daemon's child ended with {:?}",
+                other.map(|o| o.0)
+            ));
+            code |= POOL_CHILD;
+        }
+    }
 
     // The sleeper, whose pid the checking children aim at.
     if !start(socket, 100, SLEEPER, &["probe", "child", "sleep"], &one) {
@@ -414,6 +444,19 @@ pub(crate) fn run_child(what: &Child) -> i32 {
         Child::Sleep => loop {
             std::thread::sleep(Duration::from_secs(3600));
         },
+        Child::Daemon => {
+            match std::process::Command::new("/proc/self/exe")
+                .args(["probe", "child", "sleep"])
+                .spawn()
+            {
+                // Not waited for: it outlives this child, as a daemon would.
+                Ok(_) => 0,
+                Err(e) => {
+                    child_line(&format!("cannot leave a daemon: {e}"));
+                    1
+                }
+            }
+        }
         Child::Empty { slot } => {
             let dir = slot_dir(&data_mount(), SERVICE, *slot);
             match std::fs::read_dir(&dir) {
@@ -446,6 +489,36 @@ fn data_mount() -> String {
 
 fn check(slot: u16, uid: u32, gid: u32, sibling: i32) -> i32 {
     let mut code = 0;
+
+    // Alone at its uid but for its slot's launcher, its parent: what the
+    // daemon child left in slot 0 was killed before the slot was free
+    // again.
+    let me = std::process::id().to_string();
+    let launcher = std::os::unix::process::parent_id().to_string();
+    if let Ok(dir) = std::fs::read_dir("/proc") {
+        for entry in dir.flatten() {
+            let name = entry.file_name();
+            let Some(pid) = name
+                .to_str()
+                .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            else {
+                continue;
+            };
+            if pid == me || pid == launcher {
+                continue;
+            }
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+            let real = status
+                .lines()
+                .find_map(|l| l.strip_prefix("Uid:"))
+                .and_then(|v| v.split_whitespace().next())
+                .and_then(|v| v.parse::<u32>().ok());
+            if real == Some(uid) {
+                child_line(&format!("pid {pid} also runs at uid {uid}"));
+                code |= CHILD_ALONE;
+            }
+        }
+    }
 
     // The start's fd on its stdin, a Unix socket, and nothing past stderr.
     // First, before anything here opens a file onto fd 3.

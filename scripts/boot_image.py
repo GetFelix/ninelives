@@ -553,7 +553,8 @@ POOL = "probe-pool"
 POOL_BITS = [(1, "its first message was not slots, or listed what it should not"),
              (2, "a start that should have been made was refused or never answered"),
              (4, "a checking child exited with anything but 0: its ids, sandbox, reach or slot directory "
-                 "were not what the pool says"),
+                 "were not what the pool says, or it found what an earlier child left at its uid; or the "
+                 "daemon child's exit never came or was not 0"),
              (8, "a start its launcher must refuse was not, or for another reason"),
              (16, "slot 0's directory was not empty after reset"),
              (32, "its second instance did not find the sleeper in slots, or could not stop it"),

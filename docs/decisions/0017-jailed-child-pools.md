@@ -257,6 +257,14 @@ Landlock rules on `/sys/fs/cgroup`.
   and felixd, the first pool's service and the first pool's program,
   forbids `unsafe`. It is inetd's convention, so it surprises no one. A
   start with no fds leaves `/dev/null` on fd 0.
+- **A start from an earlier instance.** A service restarted in the
+  middle of a start never hears that start's `started` or `refused`,
+  whose id is not its own. After a `refused` it gets `slots` again, since
+  a slot `slots` called busy is free with no `exited`; a service takes
+  `slots` at any time as the busy set from then on.
+- **A slot is free only once `run/` is empty.** After the child exits,
+  its slot's launcher kills what is left in `<slot>/run/` and waits for
+  the group to empty before `exited`.
 - **A child that confines itself.** Nothing the init adds in front of the
   pool's program refuses `seccomp`, the `landlock_*` calls or `prctl`:
   whether a child may make them is its pool's program's to say. A child

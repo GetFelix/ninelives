@@ -90,6 +90,7 @@ fn fd_info(fd: &OwnedFd) -> Result<FdInfo, Errno> {
     let stat = fstat(fd)?;
     Ok(match FileType::from_raw_mode(stat.st_mode) {
         FileType::BlockDevice => FdInfo::Block,
+        FileType::RegularFile => FdInfo::File,
         FileType::CharacterDevice => FdInfo::Char {
             major: major(stat.st_rdev),
             minor: minor(stat.st_rdev),

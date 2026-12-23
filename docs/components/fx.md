@@ -48,7 +48,8 @@ names point, not how people write them.
   sent anywhere.
 - **It keeps no state.** No cache, no history file, no config it writes.
 - **It is not the name service.** Until #11, paths map to felixd's names by a
-  fixed rule (below). Per-user views of the tree come with #11.
+  fixed rule (below). Per-user views of the tree come with #11, whose
+  [design](names.md) keeps these paths as built-ins that no name shadows.
 - **No `ps`, `kill` or `check`.** felixd's `ps` and `check` cover them; fx
   adds only what felixd does not have.
 

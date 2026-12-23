@@ -39,7 +39,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "tools/mission-control/src/main.rs"), {"mission_control"})
         self.assertEqual(ran("pull_request", "issuer/src/lib.rs"), {"issuer"})
         # The issuer and the fuzz targets build from the join.
-        self.assertEqual(ran("pull_request", "join/src/lib.rs"), {"join", "fuzz", "issuer"})
+        self.assertEqual(ran("pull_request", "join/src/lib.rs"), {"join", "fuzz", "issuer", "fx"})
 
     def test_files_a_crates_tests_read_run_it(self):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))

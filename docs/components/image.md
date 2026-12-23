@@ -1178,7 +1178,7 @@ Before that job, [`rebuild.yml`](../../.github/workflows/rebuild.yml) rebuilds t
 
 `scripts/check_components.py` lists every component as rebuilt or not, and fails on one that is not in exactly one list. felixd is rebuilt. Felix is not: NineLives has no rebuild for it, and releases from before [felix#2799](https://github.com/GetFelix/felix/issues/2799) was fixed cannot be reproduced at all.
 
-*Not built yet:* the snapshot and kernel bump jobs and CI's diff comments ([#57](https://github.com/GetFelix/ninelives/issues/57)). Today those bumps are a hand-edited pin file and `scripts/image_lock.py generate` for the lock, and `scripts/check_pins.py` holds them to the rule below ([#101](https://github.com/GetFelix/ninelives/issues/101)).
+*Built:* the kernel and snapshot bump jobs, `.github/workflows/advisories.yml` every six hours ([#57](https://github.com/GetFelix/ninelives/issues/57)). *Not built yet:* CI's diff comments, and tracking the time from a fix to a merged image. A bump opened by hand is the same change: the pin file edited, `scripts/image_lock.py generate` for the lock, and `scripts/check_pins.py` holds either kind to the rule below ([#101](https://github.com/GetFelix/ninelives/issues/101)).
 
 Every pin moves the same way: a pull request that changes only pin files
 (`images/components.toml`, `images/debian.lock`, `images/debian-aarch64.lock`,
@@ -1211,10 +1211,14 @@ in a large diff. What the check counts:
    lock differs, so a hand-edited lock cannot add a package resolution would
    not.
 2. **CI shows what changes.** On top of the normal build, checks and boot, CI
-   comments the diff of the inventory (packages and versions added, removed
-   or changed), the diff of `.files.json` with new executables, users and
-   symlinks called out, the size change, and for the kernel the
-   `.config` diff.
+   reports the diff of the inventory (packages, components, the kernel, the
+   init and the toolchain added, removed or changed), the diff of
+   `.files.json` with executables, files not owned by root and symlinks
+   called out, and the size change, in the `sizes` job's summary against the
+   target branch's latest build (`scripts/image_diff.py`,
+   `scripts/image_sizes.py`). It is a summary, not a comment, so the pull
+   request's token stays read-only (S21). For the kernel, a changed resolved
+   config fails check 1 with the new config as an artifact.
 3. **A reviewer checks it.** That the diff matches the upstream's release
    notes and advisories; that no package or executable appears without a
    reason; that a component's contract still holds; and, for Felix while it

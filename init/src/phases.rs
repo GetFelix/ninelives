@@ -34,6 +34,9 @@ pub(crate) struct Spec {
     pub(crate) join_env: bool,
     /// A lost launcher reboots the machine, within I23's limit.
     pub(crate) reboot_on_loss: bool,
+    /// It holds a certificate the join writes: it renews one, or another
+    /// service renews its (T69's clock policy).
+    pub(crate) holds_certificate: bool,
     /// It runs on first boot only: the join.
     pub(crate) first_boot: bool,
     /// The `config_partition` service's `state_dir`, where it writes its
@@ -208,6 +211,16 @@ impl Phases {
     /// launcher is lost (I23).
     pub(crate) fn reboots_on_loss(&self, index: usize) -> bool {
         self.specs.get(index).is_some_and(|s| s.reboot_on_loss)
+    }
+
+    /// Whether the service at `index` holds a certificate.
+    pub(crate) fn holds_certificate(&self, index: usize) -> bool {
+        self.specs.get(index).is_some_and(|s| s.holds_certificate)
+    }
+
+    /// The index of the service named `name`, if it runs this boot.
+    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
+        self.specs.iter().position(|s| s.name == name)
     }
 
     /// Whether the service at `index` is the join.

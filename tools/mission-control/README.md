@@ -32,9 +32,11 @@ the token instead.
 | Workloads | Is each workload keeping up: records, lease history, effects, spec, state |
 | Why | What caused a record, step by step (the walk `fx why` does) |
 | Run | Start new work: plan it against admission, then submit |
-| Stats | How the last hour, day or week went |
+| Stats | How the last hour, day or week went; each machine's CPU, memory, disk and network; alert rules, whether each is firing now, and where they notify |
 | Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set |
 | Node (`/machines/<id>`) | One machine: summary, workloads, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only |
+| A plugin's resources (`/r/<noun>`, `/r/<noun>/<name>`) | Drawn from the plugin's declarations ([docs/plugins.md](../../docs/plugins.md#fx-and-mission-control)): the list with its declared columns, and a resource's page with its declared sections, each drawn by a widget (fields, table, history, why, console), and its actions previewed as a request and admission's grant check. The sample has VMs, volumes and networks; VMs also sit under their host in the tree |
+| Create (`/run/<noun>`) | A create wizard on Run: steps from the plugin's create action, fields from its request schema, then the request and admission's answer: the grant, the name, the image and whether a machine serving the plugin has room |
 | Access | The tenant's roles and who holds them, what you can do and which grant you lack, and how sign-in works |
 | Audit | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read |
 

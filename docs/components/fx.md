@@ -7,7 +7,7 @@ inputs produced a record. It is a client on the user's own computer
 [#12](https://github.com/GetFelix/ninelives/issues/12).
 
 Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/),
-and `fx issuer`'s read-only commands.
+and `fx issuer`'s commands but Approve.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)).
 
@@ -48,7 +48,8 @@ names point, not how people write them.
   sent anywhere.
 - **It keeps no state.** No cache, no history file, no config it writes.
 - **It is not the name service.** Until #11, paths map to felixd's names by a
-  fixed rule (below). Per-user views of the tree come with #11.
+  fixed rule (below). Per-user views of the tree come with #11, whose
+  [design](names.md) keeps these paths as built-ins that no name shadows.
 - **No `ps`, `kill` or `check`.** felixd's `ps` and `check` cover them; fx
   adds only what felixd does not have.
 
@@ -77,6 +78,7 @@ refused. A path names exactly one stream.
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
+| `fx issuer revoke-node\|revoke-token\|make-token` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
 | `fx node replace <id> --role <role> --reason <text>` | Nothing yet: it previews the steps of [replacing a compromised machine](replace-compromised.md) for that role | Nothing | replace-compromised.md slice 2 |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
@@ -389,9 +391,26 @@ Decided:
   refused or not found (an Alerts cursor it does not hold is not found); 2
   for a usage, settings or connection error, or an answer that breaks the
   protocol.
-- **Later slices.** Make token, Approve and Revoke node, which change the
-  registry, come next, each previewed and sent only with `--yes`; then Log
-  (#269) once the issuer serves it.
+- **Commands that change the registry.** `fx issuer revoke-node <id>`,
+  `fx issuer revoke-token <token>` and `fx issuer make-token <role> <node>
+  --out <path> [--lifetime-mins <n>] [--from <prefix>]`. Without `--yes`
+  each prints the issuer it would ask, what it would ask and as which
+  operator, sends nothing and exits 0. With `--yes` it sends the command
+  once: a connection that fails after sending is not retried, since the
+  issuer may have acted. Revocations are idempotent at the issuer, so
+  running one again is how to settle that.
+- **Make token's config** goes to `--out`, which is created new with mode
+  0600 before anything is sent, so a path already taken stops the command
+  with no token made. The answer is padded to the partition's 1 MiB and
+  read back with the join's own parser before it is written and synced.
+  It holds the token's secret, so fx prints only the token's id. If the
+  command fails after the file was made, the file is removed; if the answer
+  was lost, a token may exist with its config gone, and it runs out within
+  its lifetime.
+- **Not yet.** Approve: the console shows eight groups of four hex digits,
+  the first 16 bytes of the fingerprint, and Approve takes all 32, so fx
+  has nothing the operator read to send (Open questions). Then Log (#269)
+  once the issuer serves it.
 
 ### Output
 
@@ -634,6 +653,7 @@ answered by I2.
 
 | Question | Who decides | By when |
 |---|---|---|
+| How an operator approves a held core join from what the console shows: Approve takes the 32-byte fingerprint and the console shows its first 16 bytes. Either Approve takes the 16 the console shows, or List's token row carries a held token's full fingerprint for fx to compare | issuer.md, with the join's console form | Before `fx issuer approve` |
 | Who issues users' tokens and client certificates | The operator tooling design (not written, [join.md](join.md)) | Before fx is used against a production cluster |
 | A read-only role in felixd for the grants above | felixd | Slice 2 |
 | Whether `fx why` moves to felixd-core's decoders once fx links it | This page | After `fx at` |

@@ -23,6 +23,6 @@ mod state;
 mod store;
 
 pub use id::{IdError, Key, VolumeId};
-pub use state::{MAX_KEYS, Record, RecordError};
+pub use state::{MAX_KEYS, MAX_SNAPSHOTS, Record, RecordError};
 #[cfg(target_os = "linux")]
 pub use store::{ALIGN, Action, Facts, Observed, Outcome, Step, StepError, Store};

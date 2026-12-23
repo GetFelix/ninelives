@@ -2344,11 +2344,16 @@ change outside the policy as a compromised time client.
   at will while the control plane mints. After the first sync, steps that
   add up to more than 1 s between two hourly records, counting each
   whichever way it went, are outside the policy, so a client cannot step a
-  second over and over. So is a rate over one hour that differs from the
+  second over and over. The bound has 50 ms more for the reads: a step is
+  measured from two clock reads, and a preemption between them makes an
+  exact 1 s step read a little over or under, about a third of the time
+  past 1 s. So is a rate over one hour that differs from the
   raw clock's by more than 1000 ppm (3.6 s), measured from the first sync,
   or from the first reading after a certificate holder starts if that
   comes first, so a client that never reports a sync cannot slew freely
-  either. The raw clock is the hardware's, uncorrected, so an honest
+  either. A span under a minute is not judged, and its mark is kept: over
+  so little, one preemption between the monotonic and raw reads is more
+  than 1000 ppm. The raw clock is the hardware's, uncorrected, so an honest
   client's correction of the crystal shows as rate too: the kernel holds a
   frequency correction to 500 ppm and chrony slews at most `maxslewrate`
   500 ppm on top, so the worst an honest client can do is the bound, and
@@ -2376,8 +2381,8 @@ change outside the policy as a compromised time client.
   the allowed skew; that is a requirement on Felix, tracked with the
   threat model. A slew under 1000 ppm is not caught: at most 3.6 s an hour,
   which the hourly check bounds to that much before it trips, and steps of
-  up to 1 s an hour after the sync, so a turned client gains or loses at
-  most 4.6 s an hour unseen.
+  up to 1.05 s an hour after the sync, so a turned client gains or loses at
+  most about 4.65 s an hour unseen.
 - **Built** ([#270](https://github.com/GetFelix/ninelives/issues/270)):
   the policy is `clock_watch.rs`, pure, and the machine applies it. The
   timer is made before the drop; PID 1's own filter allows

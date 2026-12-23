@@ -21,7 +21,8 @@
 //!   first sync. While no service holding a certificate has started, any
 //!   step passes. Once one has, one step of at most [`BEFORE_SYNC`] passes,
 //!   and any other is a breach.
-//! - After it, steps adding up to more than [`AFTER_SYNC`] between two
+//! - After it, steps adding up to more than [`AFTER_SYNC`] (and
+//!   [`READ_MARGIN`] for the reads) between two
 //!   hourly readings are a breach: one leap second passes.
 //! - A rate more than [`MAX_PPM`] off the raw clock between two hourly
 //!   readings is a breach, measured from the first sync, or from the first
@@ -49,6 +50,17 @@ pub(crate) const BEFORE_SYNC: Duration = Duration::from_secs(60);
 /// The most the steps after the first sync may add up to between two
 /// hourly readings: a leap second passes.
 pub(crate) const AFTER_SYNC: Duration = Duration::from_secs(1);
+
+/// What a reading of the clock's place may be off by: it is two clock
+/// reads, and a preemption between them moves the difference. Without it a
+/// leap second, which the kernel steps by exactly 1 s, would read as more
+/// about a third of the time. Still well under the 1.1 s that must fail.
+pub(crate) const READ_MARGIN: Duration = Duration::from_millis(50);
+
+/// The shortest span the rate is judged over. Over less, one preemption
+/// between the monotonic and raw reads is more than [`MAX_PPM`]; the
+/// check is skipped and the mark kept.
+pub(crate) const MIN_SPAN: Duration = Duration::from_secs(60);
 
 /// The most the clock's rate may differ from the raw clock's between two
 /// hourly readings, in parts per million (3.6 s an hour). The kernel holds
@@ -148,7 +160,8 @@ impl Watch {
         let size = step.unsigned_abs();
         let breach = if self.synced {
             self.stepped = self.stepped.saturating_add(size);
-            (self.stepped > AFTER_SYNC.as_nanos()).then_some(Breach::Step(ms(step)))
+            let bound = AFTER_SYNC.saturating_add(READ_MARGIN).as_nanos();
+            (self.stepped > bound).then_some(Breach::Step(ms(step)))
         } else if !holder {
             None
         } else if !self.early_step && size <= BEFORE_SYNC.as_nanos() {
@@ -166,7 +179,10 @@ impl Watch {
     pub(crate) fn read(&mut self, now: Sample, hourly: bool, holder: bool) -> Option<Breach> {
         self.offset = Some(now.offset());
         let mut breach = None;
-        if hourly && let Some((raw, lead)) = self.mark {
+        if hourly
+            && let Some((raw, lead)) = self.mark
+            && now.raw_ns.saturating_sub(raw) >= MIN_SPAN.as_nanos().try_into().unwrap_or(i128::MAX)
+        {
             let elapsed = now.raw_ns.saturating_sub(raw);
             let gained = now.lead().saturating_sub(lead);
             // ppm > MAX_PPM, without dividing: gained * 1e6 > MAX_PPM * elapsed.

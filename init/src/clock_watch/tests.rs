@@ -121,10 +121,10 @@ fn small_steps_after_the_sync_add_up_to_one_second_an_hour() {
     // Half a second forward, then back: a second in all, which passes.
     assert_eq!(w.stepped(at(2 * S, S / 2, true), false), None);
     assert_eq!(w.stepped(at(3 * S, 0, true), false), None);
-    // One more millisecond takes the hour past it.
+    // 60 ms more takes the hour past it and its 50 ms for the reads.
     assert_eq!(
-        w.stepped(at(4 * S, 1_000_000, true), false),
-        Some(Breach::Step(1))
+        w.stepped(at(4 * S, 60_000_000, true), false),
+        Some(Breach::Step(60))
     );
     // The next hour starts its count again.
     let mut w = started(true);
@@ -178,4 +178,48 @@ fn each_breach_names_its_kind_and_size() {
     assert_eq!(Breach::StepBeforeSync(-3).result(), "step before sync");
     assert_eq!(Breach::Slew(4).result(), "slew");
     assert_eq!(Breach::StepBeforeSync(-3).ms(), -3);
+}
+
+#[test]
+fn a_leap_second_passes_however_the_two_clock_reads_fall() {
+    // The place is two reads; a leap second is exactly 1 s, read a little
+    // over or under.
+    for jitter in [-40_000_000, -3_000, 0, 7_000, 40_000_000] {
+        let mut w = started(true);
+        assert_eq!(
+            w.stepped(at(2 * S, S + jitter, true), false),
+            None,
+            "{jitter}"
+        );
+        let mut w = started(true);
+        assert_eq!(
+            w.stepped(at(2 * S, -S - jitter, true), false),
+            None,
+            "{jitter}"
+        );
+    }
+    // 1.1 s still fails.
+    let mut w = started(true);
+    assert_eq!(
+        w.stepped(at(2 * S, 1_100_000_000, true), false),
+        Some(Breach::Step(1100))
+    );
+}
+
+#[test]
+fn an_hourly_reading_soon_after_the_mark_keeps_it() {
+    let mut w = started(false);
+    // The first sync sets the mark half a second before an hourly reading.
+    assert_eq!(w.read(slewed(HOUR, 0, 0, true), false, false), None);
+    // 1 ms over half a second is 2000 ppm: too short a span to judge, so
+    // skipped, not a breach.
+    assert_eq!(
+        w.read(slewed(HOUR + S / 2, 0, 1_000_000, true), true, false),
+        None
+    );
+    // The mark stayed, so the next hour is measured from the sync.
+    assert_eq!(
+        w.read(slewed(2 * HOUR, 0, 10 * S, true), true, false),
+        Some(Breach::Slew(10_000))
+    );
 }

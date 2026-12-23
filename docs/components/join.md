@@ -1096,6 +1096,11 @@ After the revocation above:
   config onto a running machine's partition does nothing. A machine with a
   half-finished or failed join is wiped too, not repaired.
 
+The whole replacement, per role and with the steps nothing else owns (the
+core machine's key rotations, a storage machine's replicas, the actuation
+credentials a machine could resolve), is ordered in
+[replace-compromised.md](replace-compromised.md).
+
 ### Changes this design needs elsewhere
 
 | Where | Change | Status |

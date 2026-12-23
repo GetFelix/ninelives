@@ -1023,6 +1023,10 @@ impl Os for LinuxOs {
         }
         let ready: Vec<PollFlags> = fds.iter().map(PollFd::revents).collect();
         drop(fds);
+        // This round's console writes start now and end within
+        // `backlog::ROUND_WRITES`, the next poll's flush included, so a slow
+        // console cannot keep this round from reaping (I2).
+        self.console.begin_round();
         let mut ready = ready.into_iter();
         if let Some(fd) = &self.signals
             && ready.next().is_some_and(|r| !r.is_empty())

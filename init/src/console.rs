@@ -11,7 +11,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd, write};
 
-use crate::backlog::Backlog;
+use crate::backlog::{Backlog, Pace, ROUND_WRITES};
 use crate::clock;
 use crate::record::journal::{Batch, Journal};
 use crate::record::{self, FixedBuf, Record, Sink};
@@ -27,15 +27,18 @@ pub(crate) struct Console {
     backlog: Backlog,
     /// Every record also waits here for `$DATA/init/records.jsonl`.
     journal: Journal,
+    /// How long this round of the loop may still write, and in what size.
+    pace: Pace,
 }
 
-/// One non-blocking write: `Some(0)` when the console is full.
-fn write_some(fd: &OwnedFd, bytes: &[u8]) -> Option<usize> {
-    match write(fd, bytes) {
+/// One non-blocking write within the round's pace: `Some(0)` when the
+/// console is full or the round's time for it is spent.
+fn write_some(fd: &OwnedFd, pace: &Pace, bytes: &[u8]) -> Option<usize> {
+    pace.write(clock::monotonic(), bytes, |b| match write(fd, b) {
         Ok(n) => Some(n),
         Err(Errno::AGAIN) => Some(0),
         Err(_) => None,
-    }
+    })
 }
 
 impl Console {
@@ -47,6 +50,7 @@ impl Console {
             sink: Sink::new(),
             backlog: Backlog::default(),
             journal: Journal::new(),
+            pace: Pace::unbounded(false),
         }
     }
 
@@ -78,16 +82,29 @@ impl Console {
         {
             let _ = PANIC_CONSOLE.set(dup);
         }
+        // A terminal is written in chunks; `/dev/kmsg` takes each write as
+        // one message, so a record goes to it whole.
+        let chunked = fd.as_ref().is_some_and(rustix::termios::isatty);
         Console {
             fd,
             sink: Sink::new(),
             backlog: Backlog::default(),
             journal: self.journal,
+            pace: Pace::unbounded(chunked),
         }
     }
 
     pub(crate) fn set_boot_id(&mut self, boot: Option<String>) {
         self.sink.set_boot_id(boot);
+    }
+
+    /// The main loop's round starts: from now it may write for
+    /// [`ROUND_WRITES`], and what is left waits for the next round (I2).
+    pub(crate) fn begin_round(&mut self) {
+        self.pace = Pace::until(
+            clock::monotonic().saturating_add(ROUND_WRITES),
+            self.pace.chunked(),
+        );
     }
 
     /// Whether the console is a terminal. `/dev/kmsg` is not.
@@ -103,7 +120,8 @@ impl Console {
         let Some(fd) = self.fd.as_ref() else {
             return;
         };
-        let (took, lost) = self.backlog.send(bytes, |b| write_some(fd, b));
+        let pace = self.pace;
+        let (took, lost) = self.backlog.send(bytes, |b| write_some(fd, &pace, b));
         self.sink.lost(lost);
         if took.is_some_and(|n| n > 0 && n < bytes.len()) {
             self.sink.mark_torn(colour);
@@ -118,10 +136,11 @@ impl Console {
         let fd = self.fd.as_ref();
         let (mono, wall) = (clock::monotonic(), clock::realtime());
         let backlog = &mut self.backlog;
+        let pace = self.pace;
         let mut lost = 0;
         self.sink.emit(mono, wall, record, |bytes| {
             let fd = fd?;
-            let (took, l) = backlog.send(bytes, |b| write_some(fd, b));
+            let (took, l) = backlog.send(bytes, |b| write_some(fd, &pace, b));
             lost = l;
             took
         });
@@ -150,7 +169,8 @@ impl Console {
         let Some(fd) = self.fd.as_ref() else {
             return;
         };
-        if let Err(lost) = self.backlog.flush(&mut |b| write_some(fd, b)) {
+        let pace = self.pace;
+        if let Err(lost) = self.backlog.flush(&mut |b| write_some(fd, &pace, b)) {
             self.sink.lost(lost);
         }
     }
@@ -169,7 +189,15 @@ impl Console {
     /// console, and only when nothing else will run: the test image also
     /// waits here once in the boot, before any service starts.
     pub(crate) fn drain(&mut self, limit: Duration) {
+        // The whole wait may write; what comes after keeps the pace it had.
+        let before = self.pace;
         let end = clock::monotonic().saturating_add(limit);
+        self.pace = Pace::until(end, before.chunked());
+        self.drain_until(end);
+        self.pace = before;
+    }
+
+    fn drain_until(&mut self, end: Duration) {
         loop {
             self.flush();
             let now = clock::monotonic();

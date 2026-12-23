@@ -42,6 +42,15 @@
   --peek-tip-text: var(--text);
   --peek-tip-line: var(--line-hi);
   --peek-tip-font: var(--sans);
+
+  --film-accent: var(--amber);
+  --film-on-accent: var(--on-amber);
+  --film-focus: var(--amber-text);
+  --film-line: var(--line-hi);
+  --film-radius: var(--radius);
+  --film-shadow: var(--shadow);
+  --film-lift: clamp(20px, 4vw, 48px);
+  --film-gap: clamp(56px, 8vw, 104px);
   /* Illustrations (docs/brand/illustrations.md). Structure in the three brand teals, amber for
      the one thing that matters. */
   --ill-ink: #0e2a3a;

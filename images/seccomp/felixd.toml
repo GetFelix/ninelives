@@ -1,0 +1,80 @@
+# felixd's seccomp profile, for `felixd agent` (docs/components/init.md,
+# "Service profiles"). scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/felixd.bpf for each architecture; a call not
+# listed here is refused with EKEYREJECTED.
+#
+# Recorded from felixd v0.2.0-preview.2 on Debian 13's glibc, three agents
+# running the counter workload through smoke_cluster.py's whole run (claim,
+# a producer, the holder's machine killed, takeover, check, stop), under
+# `strace -f`, then read against the agent's source and dependencies (tokio,
+# quinn, rustls, wasmtime). Each rule says where its calls come from. The
+# order is the order the program tests them in, most frequent first. Calls
+# only aarch64 has are listed beside their x86_64 forms; scripts/image_seccomp.py
+# leaves out what an architecture lacks.
+#
+# Credential-free workers (felixd#379) are in the last rule: what the agent
+# itself calls to start workers from a NineLives child pool (decision 0017).
+# Starting workers itself, the plain-Linux backend, is refused on purpose:
+# it needs wait4 or waitid, dup2 or dup3 and kill, none of which is here,
+# and would run every worker under the agent's own uid.
+
+program = "/usr/lib/felixd/felixd"
+
+[[allow]]
+why = "The hot path: tokio's epoll loop and futex wakeups, QUIC datagrams to the brokers"
+calls = ["futex", "epoll_wait", "epoll_pwait", "recvmmsg", "sendmsg", "recvmsg", "read", "write", "recvfrom",
+         "sendto"]
+
+[[allow]]
+why = "Files: its token and CA files, which it reads again on every use, and /proc and cgroup limits for its size"
+calls = ["openat", "open", "close", "statx", "newfstatat", "fstat", "lseek", "pread64", "access", "faccessat",
+         "faccessat2"]
+
+[[allow]]
+why = "Sockets: QUIC on UDP, and the control plane over HTTP (admission's stream creation, token refresh; from the agent's source, not in the run)"
+calls = ["bind", "connect", "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "writev",
+         "epoll_create1", "epoll_ctl", "eventfd2", "fcntl", "poll", "ppoll"]
+
+[[allow]]
+why = "IPv4 and IPv6 sockets only: no netlink, packet or Unix socket"
+calls = ["socket"]
+args = [{ arg = 0, in = [2, 10] }]   # AF_INET, AF_INET6
+
+[[allow]]
+why = "std's set_nonblocking"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421] }]   # FIONBIO
+
+[[allow]]
+why = "Memory: glibc's allocator, and wasmtime's code and linear memories (memfd images sealed with F_ADD_SEALS)"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk", "memfd_create"]
+
+[[allow]]
+why = "wasmtime publishes compiled code to every core with membarrier on aarch64"
+calls = ["membarrier"]
+
+[[allow]]
+why = "Threads: glibc's pthread_create (clone3 only; seccomp cannot read its flags, see init.md)"
+calls = ["clone3", "set_robust_list", "rseq", "gettid", "sched_getaffinity", "sched_yield", "exit"]
+
+[[allow]]
+why = "Thread names, glibc's named mappings, and PR_SET_DUMPABLE 0, which felixd#379 has the agent set on itself"
+calls = ["prctl"]
+args = [{ arg = 0, in = [4, 15, 0x53564d41] }]   # PR_SET_DUMPABLE, PR_SET_NAME, PR_SET_VMA
+
+[[allow]]
+why = "Signals: the SIGTERM handler, wasmtime's trap handlers on SIGSEGV, SIGILL, SIGFPE and SIGBUS, abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "restart_syscall"]
+
+[[allow]]
+why = "Time and randomness: clock_gettime and gettimeofday only when the clock source has no vDSO"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup, the launcher's execve"
+calls = ["execve", "arch_prctl", "set_tid_address", "prlimit64", "getpid", "uname", "exit_group"]
+
+[[allow]]
+why = "felixd#379 on a child pool: each worker's channel is one end of a Unix socket pair, sent to the agent's launcher with SCM_RIGHTS in a `start` (sendmsg, above); `started` and `exited` come back on that socket (recvmsg, above), and tokio's signal driver uses a pair too"
+calls = ["socketpair"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX

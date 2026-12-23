@@ -1671,7 +1671,10 @@ Only a record that does not fit in the backlog is dropped and counted
 counts its lines as dropped, so a broken console never holds records or
 the loop. The loop still never waits on the console (I14); the one wait is
 just before `reboot(2)`, when nothing else runs, for at most 1 s (about
-11 KiB at 115200 baud) so the last records reach the console. 64 KiB is
+11 KiB at 115200 baud) so the last records reach the console. The test
+image's fault fire waits the same way, but for the whole backlog (about
+5.7 s at that speed), since it follows the machine coming up at once and
+the console can still be seconds behind the boot. 64 KiB is
 several seconds of the console at that speed, far more than a boot's burst,
 and is a fixed bound like the other holds.
 
@@ -2260,6 +2263,123 @@ seccomp, is compiled out of the kernel. The image has no setuid or setgid
 file and no file capabilities, and the image build fails if one appears
 (S24).
 
+### Service profiles
+
+Each program a service runs has its own seccomp profile in
+[`images/seccomp/`](../../images/seccomp/): `felix-controlplane`,
+`felix-broker`, `felixd` and `join` so far
+([#272](https://github.com/GetFelix/ninelives/issues/272)). A profile lists
+the calls the program may make by name, a few with conditions on their
+arguments, and says for each group where the calls come from.
+`scripts/image_seccomp.py` compiles every profile a variant's services name
+into `/usr/lib/ninelives/seccomp/NAME.bpf` for the build's architecture,
+with the numbers in `images/seccomp/syscalls.toml`. That table is generated
+from linux-raw-sys 0.12.1, the version the init's rustix pins, and an init
+unit test checks every number a profile uses against the libc crate on the
+machine's own architecture. The program loads the call's number, tests it
+against each allowed call in the profile's order (the busiest first),
+returns `SECCOMP_RET_ALLOW` for a call allowed outright, jumps to its checks
+for a conditional one, and ends in `SECCOMP_RET_ERRNO` with `EKEYREJECTED`.
+The build refuses a program with any other return, a jump out of the
+program or more than 3584 instructions. The launcher's fixed rules go in
+front of it as before.
+
+How they were made: Felix v0.8.0-preview.4 and felixd v0.2.0-preview.2 ran
+on Debian 13's glibc as three machines in one network namespace, through
+`smoke_cluster.py`'s own run (form the Raft group, finalize, submit the
+counter, a producer, kill the lease holder's machine, takeover, `felixd
+check`, stop), each process under `strace -f` and its smoke uid. The list
+is what they called, plus what reading their dependencies shows a short
+run does not reach (each such rule says so). Then the same run was
+repeated with every process under its compiled program and the Landlock
+ruleset below, applied by a small loader in place of the launcher: it
+passed the same way and no call returned `EKEYREJECTED`. The join's was
+recorded as far as a run gets without an issuer, a TLS handshake the
+server's certificate fails, and the rest is from `join/src/data.rs` and
+`sys.rs`.
+
+| Program | Calls, x86_64 / aarch64 | With conditions |
+|---|---|---|
+| felix-controlplane | 82 / 74 | `socket` IPv4 and IPv6 only; `socketpair` Unix only; `ioctl` `FIONBIO` only; `prctl` `PR_SET_NAME` and `PR_SET_VMA` |
+| felix-broker | 91 / 82 | as the control plane, and `PR_SET_THP_DISABLE` (mimalloc) |
+| felixd | 72 / 67 | as the control plane, and `PR_SET_DUMPABLE` for felixd#379 |
+| join | 62 / 58 | `socket` IPv4 or IPv6 and `SOCK_STREAM` only; `pwrite64` and `fdatasync` on fd 3 only; `ioctl` `FIONBIO` only; `prctl` `PR_GET_AUXV` only |
+
+Decided:
+
+- **One profile per program**, not per service. The test image's smoke
+  services name the programs a production service will, so CI's `smoke`
+  job runs Felix and felixd under their real profiles.
+- **`clone3` is allowed without conditions** in the three long-running
+  programs. glibc's `pthread_create` calls it, and with `EKEYREJECTED`
+  rather than `ENOSYS` glibc does not fall back to `clone`, whose flags a
+  filter could read. So a profile cannot tell a thread from a process.
+  `clone` itself is refused, and so are `wait4`, `waitid`, `dup2`, `dup3`,
+  `kill` and the pidfd calls, which a program needs to start and manage
+  another. The join gets neither.
+- **`execve` is in every profile**, since the launcher's own `execve`
+  passes through the service's program. Landlock's execute rules decide
+  what may run.
+- **Both architectures from one list.** A profile names x86_64's older
+  calls and aarch64's `*at` forms side by side (`open` and `openat`, `poll`
+  and `ppoll`); the build leaves out what an architecture lacks and fails
+  on a name neither has. Felix publishes no aarch64 server, so the aarch64
+  test image runs the Felix services idle under these programs, which
+  covers `init probe planted`'s start, not Felix.
+- **`clock_gettime` and `gettimeofday` are allowed** though the vDSO
+  answers them, because a clock source without vDSO support, as under TCG
+  in CI, makes them real calls.
+- **The join's `pread64` takes any fd.** join.md asked for fd 3 only, but
+  the dynamic loader reads its libraries with `pread64` after the filter
+  is loaded. `pwrite64` and `fdatasync` stay on fd 3. Its `ioctl` is
+  `FIONBIO` only, which std's `connect_timeout` uses to connect with a
+  deadline.
+
+The smoke services' Landlock rulesets are narrowed to match:
+
+| | read | execute | write |
+|---|---|---|---|
+| smoke-controlplane, smoke-broker | `/etc/ld.so.cache`, `/proc` | `/usr/lib` | its state directory |
+| smoke-felixd | `/etc/ld.so.cache`, `/proc`, its state directory | `/usr/lib` | nothing |
+
+No devices. `/usr/lib` and not the program's own path, because one
+`init.toml` serves both architectures and a missing path fails the
+launcher: it holds the program, the init that `init probe planted` runs,
+and the multiarch libraries with the dynamic loader. Dropped from the
+earlier rules: `/usr` beyond `/usr/lib`, `/etc`, `/sys`, `/dev/null`,
+`/dev/urandom`, and felixd's write rule. What the programs then cannot
+read, they do without: felixd's cgroup memory files (it reads
+`/proc/meminfo`), glibc's `/sys/devices/system/cpu/online` (it falls back
+to `/proc/stat`), mimalloc's transparent huge page setting, and the
+broker's run marks in `/dev/shm`, which the earlier rules already refused.
+No profile has Landlock network rights; that is #272's third item.
+
+**felixd's workers ([felixd#379](https://github.com/GetFelix/felixd/blob/main/docs/proposals/379-credential-free-workers.md)).**
+On NineLives a worker is a child of felixd's pool ([0017](../decisions/0017-jailed-child-pools.md)),
+started by the slot's launcher, so the agent starts no process. What the
+agent itself calls for it, and how `felixd.bpf` treats each:
+
+| #379 needs | Call | felixd.bpf |
+|---|---|---|
+| A channel per worker | `socketpair(AF_UNIX, ...)` | allowed, Unix only |
+| `start` with the channel as an fd, to its launcher | `sendmsg` with `SCM_RIGHTS` | allowed (QUIC already uses it) |
+| `slots`, `started` with a pidfd, `exited` | `recvmsg` | allowed |
+| Frames on each channel | `read`, `write`, `sendmsg`, `recvmsg`, epoll | allowed |
+| Not dumpable, so a worker cannot read it | `prctl(PR_SET_DUMPABLE, 0)` | allowed |
+| A slot's limits before each start, `cgroup.kill` to stop one | `openat` and `write` on its slot's files | allowed by seccomp; Landlock has no rule yet, since `init check` refuses a write rule under `/sys/fs/cgroup` until 0017's pool is built |
+| Starting workers itself, plain Linux's backend | `clone`, `wait4` or `waitid`, `dup2` or `dup3`, `kill`, `PR_SET_PDEATHSIG` | refused: it would run every worker under the agent's own uid, which the pool exists to avoid, so `--workers on` without a pool fails with `EKEYREJECTED` rather than running unisolated |
+
+Allowing the pool's calls costs nothing the agent does not already make.
+The worker's own filter is #379's and stacks on the pool's profile, which
+is 0017's; neither is in this directory yet.
+
+Not tested here: the join beyond the TLS handshake, since no issuer was
+run; Felix on aarch64; and the image's own environment (the real launcher,
+`/proc` with `hidepid`, the image's `/sys` and `/dev`), which only CI's
+`boot-test` and `smoke` jobs exercise. The production `init.toml` has no
+Felix, felixd or join service yet; when they are added they name these
+programs.
+
 ### Bounding the clock and the network helpers
 
 Decided ([#69](https://github.com/GetFelix/ninelives/issues/69)): both
@@ -2490,7 +2610,7 @@ lands at a random point of the shutdown.
 | A normal power-off: no `launcher lost` record | qemu. *Built:* `boot_image.py` fails any record that names a lost launcher, as its step or its result, on every boot it powers off: the button (`--powerdown`), the test image's services and the development image's shell. A loss while up already showed as `degraded`; one during the stop passed as a plain stopping record | I23 |
 | A fault hook makes PID 1 call `setresuid(0, 0, 0)`, `setresuid` to a service uid, and `mount` after the drop; each fails and the init keeps running | qemu (test image). *Built so far:* the hook runs after the drop (each refused with `EPERM`) and again after PID 1's filter loads (each refused with `EKEYREJECTED`, the filter's deny); `boot_image.py --services` checks all six records and that the boot goes on | I17 |
 | Fault injected at each child setup step: the service never execs, the step and errno are reported | unit (sys mocked), qemu | I3, permanent and transient errors |
-| Each real service runs under its real Landlock and seccomp profile against a single-node cluster in the image and stays `running` for 5 minutes; felixd appears in `nodes` | qemu | profiles are complete |
+| Each real service runs under its real Landlock and seccomp profile against a single-node cluster in the image and stays `running` for 5 minutes; felixd appears in `nodes` | qemu. *Built so far:* the test image's `smoke-controlplane`, `smoke-broker` and `smoke-felixd` run Felix's control plane and broker and felixd under `felix-controlplane.bpf`, `felix-broker.bpf` and `felixd.bpf` and the narrowed Landlock rulesets in [Service profiles](#service-profiles), and CI's `smoke` job takes three of them through the counter, the lease holder's machine killed and `felixd check --complete`; `boot-test` (both architectures) starts them idle under the same. Still to come: the production config's own services, the join's profile in an image, and the five-minute single-node run | profiles are complete |
 | The cgroup tree's groups, owners and modes are the plan's: every group and file root's but the `cgroup.procs` and `cgroup.kill` files given away, nothing writable by group or others, no group the init did not make | qemu (test image). *Built so far:* the inspector builds the init's own cgroup plan from the config and `lstat`s every group it makes and everything directly in one, and fails on a group or given file that is missing, a group the plan does not make, an owner other than root or the uid the plan gives, a group other than root's, or a mode writable by group or others. Decided: it reports on the inspector's first bit, which now reads as "a file is writable by someone it should not be" for both its walks, because an exit status has eight bits and the inspector uses all eight; the lines it prints say which walk found what. It checks the file owners alone, so it shows the ownership layer holds even though Landlock refuses a service's moves first | cgroup ownership |
 | A service exits leaving a daemon; the daemon is killed and the next instance starts after `populated 0` | qemu (test image). *Built so far:* the test image's `probe-daemon` (`init probe daemon`, `boot-test`), uid 1914, long-running. Its first instance starts a child that blocks every signal, sees it in its own `run/`, notes its pid and the boot id in its state directory and exits 3. Its next instance, first thing, reads its `run/`'s `cgroup.procs`: it must list that instance alone, or it exits with a bit for each part that did not hold, and so does every instance after it. `boot_image.py --services` waits for the next instance to run before it presses the button, and requires exactly one exit before the stop, with code 3. Decided: the daemon is the init binary's own `probe deaf`, so the test image needs nothing new to run it, and blocking every signal means only `cgroup.kill` ends it; the check reads the group, not `/proc`, so a reused pid cannot hide a daemon that is still there | I4 |
 | A test service tries to move itself into `<service>/`, `launcher/` and another service's group | qemu (test image). *Built so far:* the test image's `probe-cgroup` (`init probe cgroup probe-deaf`, `boot-test`), uid 1909, reads its own group from `/proc/self/cgroup`, finds its launcher in its `launcher/`'s `cgroup.procs` (`/proc` hides a launcher from its own service, because the launcher is not dumpable), with a Landlock read rule on `/sys/fs/cgroup` and no write rule, and writes to `cgroup.procs` to move itself into its service group, its `launcher/` and `probe-deaf`'s `run/`, and its launcher into its own `run/`. It fails if any write is accepted, if it or its launcher is not where it started afterwards, or if it finds no launcher. Decided: it does not ask which layer refused. Its Landlock ruleset has no rule on `/sys/fs/cgroup` (and `init check` refuses a write rule there), so Landlock refuses every one of these opens first with `EACCES`, the same error ownership gives; the probe shows the service stays put whatever refuses, and the launcher move is the one only Landlock stops. Checking each file's owner on its own is a separate check | cgroup ownership |
@@ -2525,7 +2645,7 @@ lands at a random point of the shutdown.
 | `/proc/self/mountinfo` shows `/proc/sys` read-only; a test-image probe with `CAP_NET_ADMIN` tries to write every sysctl and is refused, by `EROFS` wherever its capability passes the permission check; the inspector walks every writable mount for root-owned writable files | qemu (test image). *Built so far:* the inspector reads `/proc/sys` read-only in its own mountinfo and walks every writable mount outside `/proc`, `/sys` and `/dev`, without following links or crossing mounts, failing on a root-owned path its group or others can write, a sticky directory such as `/tmp`'s root aside; a directory owned by another service's uid it cannot read is skipped and counted. The test image's `probe-sysctl` (`init probe sysctl`, `boot-test`), uid 1907 with `CAP_NET_ADMIN` alone, opens every file under `/proc/sys` for writing and writes nothing: any open that succeeds fails the test, as does any error but `EROFS` or `EACCES`, and every network sysctl whose owner may write it, which `CAP_NET_ADMIN` opens to it, must fail with `EROFS`; at least one must be found. Its launcher's read-back must show `CAP_NET_ADMIN` permitted, inheritable and bounding, and nothing effective or ambient. Decided: `CAP_NET_ADMIN` alone, not with `CAP_SYS_ADMIN` as first planned. A sysctl's permission check, for a process that is not uid 0, looks at the uid and the file's mode; `CAP_NET_ADMIN` is the one capability a service may hold that widens it (network sysctls), and no service holds `CAP_SYS_ADMIN`, so the test-image exception does not hand it out. Opening, not writing: the kernel asks the mount for write access when the file is opened, before Landlock's check, so `EROFS` at open is the mount's refusal, and a writable `/proc/sys` changes nothing | I19 |
 | Services send every signal to PID 1, their launcher and each other, try `ptrace` on each, and write the request FIFO and cgroup files: all refused | qemu. *Built so far:* the test image's `probe-escalate` (`init probe escalate probe-deaf`, `boot-test`), uid 1911, finds its launcher, `probe-deaf`'s main process and `probe-deaf`'s launcher in their groups' `cgroup.procs` and sends each of them and PID 1 signal 0 and then every signal from 1 to 64, `SIGCONT` and the real-time ones included: each must fail with `EPERM`. Different uids refuse all but `SIGCONT` within one session, and Landlock's signal scope refuses that one too. *Decided:* if signal 0 to a target is allowed, the probe reports it and sends that target nothing more, so a broken rule fails the test instead of stopping PID 1 or another service. It then calls `ptrace(PTRACE_SEIZE)` on each (refused, `EPERM` or `EKEYREJECTED`), and opens for writing, never writes, the request FIFO and 15 cgroup files: its own group's, `run/`'s and `launcher/`'s `cgroup.kill`, its group's limits, `probe-deaf`'s `cgroup.kill` and `memory.max`, and the init's and the top's (each `EACCES` or `EPERM`; `ENOENT` fails, since then nothing was tried). Moves through `cgroup.procs` are `probe-cgroup`'s. `boot_image.py --services` requires it to exit 0 | escalation |
 | A test-image service with `CAP_KILL` sends every signal but the four to PID 1, `SIGABRT` and `SIGSEGV` included; nothing changes | qemu (test image) | signal table |
-| A fault hook panics the init: the message is on the console and the VM reboots within 15 s | fault (test image). *Built so far:* `fault_image.py`'s `panic` (`fault-test`, x86_64) boots once with the fault switch saying `init-panic`. Once the machine is up, the test init syncs its records, writes `fault hook: fire` (`action` `panic`) and panics with `fault hook: init panic`. The console must show that panic line and then the kernel's panic on the death of init with `exitcode=0x00008600`, and no general protection fault, and qemu must exit within 15 s of the fire record, `panic=10` and `-no-reboot` turning the reboot into an exit. The next boot must read `unknown` with `boot_count` 2. Decided: the fire waits for this boot's `previous shutdown` record and then a records sync, so the next boot's count shows what reached the disk, and a fire record that says the sync failed fails the test. Found by the test: when PID 1 dies the console can still hold its records, and the kernel's panic line cuts into one and ends it, so the boot checks now look for kernel failures inside a record that does not parse | panic row |
+| A fault hook panics the init: the message is on the console and the VM reboots within 15 s | fault (test image). *Built so far:* `fault_image.py`'s `panic` (`fault-test`, x86_64) boots once with the fault switch saying `init-panic`. Once the machine is up, the test init syncs its records, writes `fault hook: fire` (`action` `panic`) and panics with `fault hook: init panic`. The console must show that panic line and then the kernel's panic on the death of init with `exitcode=0x00008600`, and no general protection fault, and qemu must exit within 15 s of the fire record, `panic=10` and `-no-reboot` turning the reboot into an exit. The next boot must read `unknown` with `boot_count` 2. Decided: the fire waits for this boot's `previous shutdown` record and then a records sync, so the next boot's count shows what reached the disk, and a fire record that says the sync failed fails the test. Found by the test: when PID 1 dies the console can still hold its records, and the kernel's panic line cuts into one and ends it, so the boot checks now look for kernel failures inside a record that does not parse. Found later: the fire waited only 1 s for the console, and with the boot's records still about 2 s behind, the panic took the ready line down with the backlog and the run saw no ready line; the fire now waits for the whole backlog | panic row |
 | The init loop made to hang (fault hook): the watchdog resets the VM | fault (test image). *Built so far:* `fault_image.py`'s `hang` (`fault-test`, x86_64): the switch says `loop-hang`, and after the same sync and a fire record (`action` `hang`) PID 1's loop stops for good, so nothing pets `/dev/watchdog` again. No panic may follow, and qemu must exit from the reset no sooner than half of `machine.watchdog_s` (60 s) after the fire record, or something else reset it, and no later than 90 s. The next boot must read `unknown` with `boot_count` 2. Decided: the hang is the main thread sleeping for good in `nanosleep` (std's sleep uses `clock_nanosleep`, which PID 1's own filter refuses), not a busy loop, so the reset can only come from the watchdog's timeout and not from a soft lockup; the test machine has no watchdog device of its own, so this is the kernel's `softdog` fallback, the one every qemu boot opens | watchdog row |
 | Kernel command line with extra words and `KEY=VALUE` pairs boots identically | qemu | hostile inputs |
 | A second disk, and a disk hot-attached after boot, with a partition named `ninelives-data`: never mounted | qemu | hostile inputs |
@@ -2548,7 +2668,7 @@ lands at a random point of the shutdown.
 | **Platform stop budgets.** How long each cloud waits after the power button before cutting power | Measure each target and fill the budget table; a target whose budget cannot cover Felix's deadlines is reported, not shipped silently | NineLives maintainers | Each cloud target's first M2 run |
 | **Which DHCP client, and whether it splits.** It must run non-root with no hook script, as a parser with no capability and an applier whose only capability after start is `CAP_NET_ADMIN` and whose seccomp filter allows only `AF_NETLINK` with `NETLINK_ROUTE`. dhcpcd's privilege separation expects to start as root, and whether its pieces map onto this split is unverified. | Try dhcpcd in qemu; if it cannot be split this way, a small DHCP client in Rust as two processes (not PID 1) | Network design | M1 |
 | DNS: something must write `/run/resolv/resolv.conf` without a shell hook | The DHCP client writes it directly. The join needs no DNS and records brokers and the control plane by address ([join design](join.md#the-config-partition)), so only the time client may still need names | Network design | M1 |
-| How the seccomp and Landlock profiles are produced and reviewed | Recorded from qemu runs, minimised by hand, compiled at image build, reviewed on each component bump; the image build fails when a call in the recorded trace is outside its profile | Image design | M1 |
+| How the seccomp and Landlock profiles are produced and reviewed | Recorded from qemu runs, minimised by hand, compiled at image build, reviewed on each component bump; the image build fails when a call in the recorded trace is outside its profile. *So far:* recorded with `strace` from the smoke workload on the host rather than in qemu, checked by running it again under the compiled programs, compiled at image build ([Service profiles](#service-profiles)); a Felix or felixd bump records again. The build's check against a qemu trace is not built | Image design | M1 |
 | **Authenticated time.** Clouds' metadata NTP servers do not offer NTS. Without it an on-path attacker can step the clock: certificates then fail (forward) or expired ones pass (back). chronyd is limited to stepping during its first three updates (`makestep 1 3`) and refuses offsets over 1000 s after that (`maxchange`). Whether Felix and felixd leases depend on wall time is not documented. | NTS where the servers support it; otherwise the limits above, and the threat model decides | Threat model (#56) | M1 |
 | Whether Felix waits for time sync, since certificate checks need a sane clock | No wait for Felix: the join already waits for a synchronized clock before any service that holds a certificate exists ([join design](join.md#time)); later boots have an RTC or the hypervisor clock | Threat model (#56) | M1 |
 | **Data partition integrity.** Anyone who can rewrite the disk offline reaches the kernel's ext4 parser while the init is still root, and can plant or alter Felix's data and credentials. Integrity or encryption sealed to a TPM or vTPM would close that. | Treat it as a likely requirement; #56 decides, with M3's verified boot | Threat model (#56) | M3 at the latest |

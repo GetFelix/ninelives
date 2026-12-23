@@ -1,0 +1,107 @@
+/* The film under the home page hero: our own still with a play button. film.js
+   swaps it for YouTube's player on a click, in the same box, so nothing moves.
+   Shared by getfelix.dev and ninelives.getfelix.dev; keep the two copies of
+   this file and of film.js identical. Each site sets the --film-* values. */
+.film {
+  position: relative;
+  z-index: 1;
+  max-width: 960px;
+  margin: calc(-1 * var(--film-lift)) auto var(--film-gap);
+}
+/* No address yet: no film, and no gap where it would be. */
+.film-link[href=""] {
+  display: none;
+}
+.film:has(> .film-link[href=""]) {
+  display: none;
+}
+.film-link,
+.film-player {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--film-line);
+  border-radius: var(--film-radius);
+  background: #050a12;
+  box-shadow: var(--film-shadow);
+}
+.film-link {
+  position: relative;
+  color: #f3f7fa;
+  text-decoration: none;
+}
+.film-link:hover {
+  text-decoration: none;
+}
+.film-link:focus-visible {
+  outline: 3px solid var(--film-focus);
+  outline-offset: 4px;
+  border-radius: var(--film-radius);
+}
+.film-link img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.film-play {
+  position: absolute;
+  left: 4%;
+  bottom: 7%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 24px 9px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(5, 10, 18, 0.82);
+  font: 600 17px/1.25 var(--sans);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+/* For a still whose empty space is on the right. */
+.film-right .film-play {
+  left: auto;
+  right: 5%;
+  bottom: auto;
+  top: 40%;
+  transform: translateY(-50%);
+}
+.film-link:hover .film-play {
+  border-color: var(--film-accent);
+  background: rgba(5, 10, 18, 0.94);
+}
+.film-play svg {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  padding: 15px;
+  border-radius: 50%;
+  background: var(--film-accent);
+  color: var(--film-on-accent);
+}
+.film-play small {
+  display: block;
+  color: #b7c4d1;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+@media (max-width: 680px) {
+  .film-play {
+    gap: 10px;
+    padding: 6px 15px 6px 6px;
+    font-size: 14px;
+  }
+  .film-right .film-play {
+    right: 3%;
+    top: 44%;
+  }
+  .film-play svg {
+    width: 38px;
+    height: 38px;
+    padding: 11px;
+  }
+  .film-play small {
+    font-size: 12px;
+  }
+}

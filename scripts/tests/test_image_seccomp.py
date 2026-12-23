@@ -239,6 +239,13 @@ class Listeners(unittest.TestCase):
         for ports in ({"listen": ["tcp/7000"]}, {"listen_local": ["tcp/9100"]}):
             self.assertIn(f"{sp.INSTALL_DIR}/server.bpf", sp.programs_for(self.config(**ports), "x86_64", self.profiles))
 
+    def test_a_child_pool_never_listens(self):
+        # Whatever its service lists: a pool's children have no port.
+        config = {"service": [{"name": "svc", "seccomp": "/usr/lib/other.bpf", "listen": ["tcp/7000"],
+                               "children": {"seccomp": f"{sp.INSTALL_DIR}/server.bpf"}}]}
+        with self.assertRaisesRegex(ValueError, "svc's child pool.*allows listen"):
+            sp.programs_for(config, "x86_64", self.profiles)
+
     def test_the_images_services_pass(self):
         for variant in ic.VARIANTS:
             config = ic.tomllib.loads(ic.variant_init_config(variant).decode())

@@ -51,6 +51,8 @@ pub(crate) struct Unit {
     events: Option<OwnedFd>,
     /// `run/cgroup.kill`, which PID 1 owns after the drop.
     kill: Option<OwnedFd>,
+    /// Its pool's slots' `run/cgroup.kill`, opened before the drop (0017).
+    children: Vec<OwnedFd>,
     /// `run/cgroup.procs`, read to check a `ready`'s pid.
     procs: String,
     /// The instance's main process, from the time PID 1 sent `go` until it
@@ -87,9 +89,9 @@ impl Unit {
             )
             .ok()
         };
-        let (pid, socket, output) = match launcher {
-            Some(l) => (Some(l.pid), Some(l.socket), Some(l.output)),
-            None => (None, None, None),
+        let (pid, socket, output, children) = match launcher {
+            Some(l) => (Some(l.pid), Some(l.socket), Some(l.output), l.children),
+            None => (None, None, None, Vec::new()),
         };
         Unit {
             name,
@@ -98,6 +100,7 @@ impl Unit {
             socket,
             events: file("cgroup.events", OFlags::RDONLY),
             kill: file("cgroup.kill", OFlags::WRONLY),
+            children,
             procs: format!("{run}/cgroup.procs"),
             main: None,
             armed: false,
@@ -202,6 +205,12 @@ impl Unit {
             }
             // The machine records these itself.
             Action::Report(_) => Vec::new(),
+            Action::KillChildren => {
+                for fd in &self.children {
+                    let _ = write(fd, b"1");
+                }
+                Vec::new()
+            }
             Action::Release => {
                 // Not `lose`: nothing broke, so no kill and no event. The
                 // launcher's exit is reaped as one PID 1 no longer holds.

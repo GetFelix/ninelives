@@ -32,6 +32,7 @@ mod links;
 mod net;
 mod nosys;
 mod planted;
+mod pool;
 mod process;
 mod refused;
 mod secret;
@@ -62,6 +63,10 @@ pub(crate) enum Probe {
     /// Exits 0 when all hold, otherwise with a bit for each part that does
     /// not ([`CREDS_IDS`] to [`CREDS_OOM`]).
     Creds { uid: u32, gid: u32 },
+    /// The test image's child pool's service (0017): see [`pool`].
+    Pool,
+    /// A child in one of its slots: see [`pool`].
+    Child(pool::Child),
     /// The inspector, run as the one service in `nl-inspect`, which sees
     /// every process: no root-owned file is writable on a writable mount
     /// outside `/proc`, `/sys` and `/dev` (I19); no exited child of PID 1
@@ -368,6 +373,8 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         }
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, rest @ ..] if what == "planted" => planted::parse(rest).map(Probe::Planted),
+        [what] if what == "pool" => Some(Probe::Pool),
+        [what, rest @ ..] if what == "child" => pool::parse_child(rest).map(Probe::Child),
         [what, other] if what == "escalate" => other
             .to_str()
             .filter(|n| crate::config::valid_name(n))
@@ -600,6 +607,8 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Fill(mib) => fill::run(mib),
         Probe::Flood(mib) => flood::run(mib),
         Probe::Writer => writer::run(),
+        Probe::Pool => pool::linux::run_pool(),
+        Probe::Child(what) => pool::linux::run_child(&what),
     }
 }
 

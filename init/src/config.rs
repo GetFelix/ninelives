@@ -1472,7 +1472,16 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
         // `run/cgroup.procs`, so ownership alone would let it move its
         // launcher into `run/`, where a `cgroup.kill` or an OOM kill takes
         // it; only Landlock stops that (init.md, "Cgroups").
-        if overlaps(path, CGROUP_ROOT) {
+        // The one exception: a pool's service writes its slots' limit
+        // files and `run/cgroup.kill` (0017), which it owns, so it gets a
+        // write rule on exactly its own `children/` group. Everything else
+        // there stays root's, the slots' or the init's, so ownership still
+        // refuses it every other file.
+        let pool_group = s
+            .children
+            .as_ref()
+            .map(|_| format!("{CGROUP_ROOT}/{}", crate::cgroups::children(&s.name)));
+        if overlaps(path, CGROUP_ROOT) && pool_group.as_deref() != Some(path.as_str()) {
             p.add(
                 at,
                 format!("Landlock write rule `{path}` is at, under or above {CGROUP_ROOT}"),

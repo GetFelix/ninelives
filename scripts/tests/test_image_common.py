@@ -292,7 +292,7 @@ class Variants(unittest.TestCase):
         names = [s["name"] for s in config["service"]]
         self.assertEqual(names, ["network", "smoke-controlplane", "smoke-broker", "smoke-felixd", "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
-                                 "probe-escalate", "probe-links", "probe-secret",
+                                 "probe-escalate", "probe-links", "probe-secret", "probe-pool",
                                  "probe-daemon", "probe-dump", "probe-nosys", "probe-refused", "probe-trace",
                                  "probe-fill", "probe-flood", "probe-writer"])
         users = ic.variant_users("test")

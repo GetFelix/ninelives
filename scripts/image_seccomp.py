@@ -269,7 +269,8 @@ def listen_problems(service: dict, profile: dict, stem: str) -> list[str]:
     the service lists no TCP port in `listen` or `listen_local`. Landlock's
     bind right covers `bind` but not a `listen` on a socket that was never
     bound, which takes a free port of the kernel's choosing (#272), so a
-    service with no listener is kept from making one by its filter."""
+    service with no listener is kept from making one by its filter. A child
+    pool lists no port at all."""
     allowed = {c for rule in profile.get("allow", []) for c in rule.get("calls", [])}
     tcp = [p for key in ("listen", "listen_local") for p in service.get(key, []) if str(p).startswith("tcp/")]
     if "listen" in allowed and not tcp:
@@ -295,7 +296,9 @@ def programs_for(config: dict, arch: str, profiles: pathlib.Path = PROFILES) -> 
             if path != f"{INSTALL_DIR}/{stem}.bpf" or stem not in names:
                 continue
             if for_pool:
-                problems = pool_problems(load_profile(stem, profiles), stem)
+                profile = load_profile(stem, profiles)
+                problems = pool_problems(profile, stem)
+                problems += listen_problems({"name": f"{service.get('name')}'s child pool"}, profile, stem)
             else:
                 problems = listen_problems(service, load_profile(stem, profiles), stem)
             if problems:

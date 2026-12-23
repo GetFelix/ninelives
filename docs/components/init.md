@@ -2294,9 +2294,12 @@ BPF interpreter for every number in the architecture's table and a few
 past it, and for each conditional call with each allowed value, its
 neighbours, another high word and the bits outside the mask set. Every
 verdict must match, on both architectures, and libseccomp's number for each
-call by name must equal `syscalls.toml`'s. Two tests break a program on
-purpose, a jump one too far and a changed value in a condition, and must be
-caught. CI's python job requires libseccomp to load. The launcher's fixed
+call by name must equal `syscalls.toml`'s. Each conditional call, and one unlisted
+number, also runs with every call's allowed arguments and every call's
+breaking values laid over them, since a jump that leaves one call's checks
+lands in the next call's. Tests break a program on purpose (the first
+call's test, the last test before the default deny, a false jump inside a
+call's checks, a changed value) and each must be caught. CI's python job requires libseccomp to load. The launcher's fixed
 rules and PID 1's own filter are the init's to compare once they are
 compiled at build time (#366).
 

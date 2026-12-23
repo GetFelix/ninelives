@@ -11,7 +11,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd, write};
 
-use crate::backlog::{Backlog, Pace, ROUND_WRITES};
+use crate::backlog::{Backlog, Pace};
 use crate::clock;
 use crate::record::journal::{Batch, Journal};
 use crate::record::{self, FixedBuf, Record, Sink};
@@ -98,13 +98,11 @@ impl Console {
         self.sink.set_boot_id(boot);
     }
 
-    /// The main loop's round starts: from now it may write for
-    /// [`ROUND_WRITES`], and what is left waits for the next round (I2).
+    /// The main loop's round starts: from now it may write to a terminal
+    /// for `backlog::ROUND_WRITES`, and what is left waits for the next
+    /// round (I2).
     pub(crate) fn begin_round(&mut self) {
-        self.pace = Pace::until(
-            clock::monotonic().saturating_add(ROUND_WRITES),
-            self.pace.chunked(),
-        );
+        self.pace = Pace::round(clock::monotonic(), self.pace.chunked());
     }
 
     /// Whether the console is a terminal. `/dev/kmsg` is not.

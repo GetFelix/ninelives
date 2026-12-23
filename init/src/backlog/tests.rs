@@ -240,3 +240,30 @@ fn a_slow_console_keeps_a_round_to_its_bound_and_loses_nothing() {
     assert_eq!(f.out, records.concat());
     assert!(rounds >= 8, "{rounds} rounds for 160 ms of writes");
 }
+
+#[test]
+fn kmsg_has_no_bound_so_no_two_records_are_joined_in_one_message() {
+    // `/dev/kmsg` refuses a write over 1 KiB and never polls as writable,
+    // so nothing may wait for it, however long the round has run.
+    let start = Duration::from_secs(5);
+    let late = start + 10 * ROUND_WRITES;
+    let mut b = Backlog::default();
+    let mut messages = Vec::new();
+    for i in 0..10u8 {
+        let mut record = vec![b'0' + i; 199];
+        record.push(b'\n');
+        let took = b.send(&record, |x| {
+            Pace::round(start, false).write(late, x, |y| {
+                messages.push(y.to_vec());
+                (y.len() <= 1024).then_some(y.len())
+            })
+        });
+        assert_eq!(took, (Some(200), 0));
+        assert!(b.is_empty());
+    }
+    assert_eq!(messages.len(), 10);
+    assert!(messages.iter().all(|m| m.len() == 200));
+    // A terminal's round is over by then.
+    let took = Pace::round(start, true).write(late, b"x\n", |y| Some(y.len()));
+    assert_eq!(took, Some(0));
+}

@@ -55,6 +55,20 @@ impl Pace {
         }
     }
 
+    /// One round of the loop that starts at `start`: a terminal may be
+    /// written for [`ROUND_WRITES`]. `/dev/kmsg` has no bound, since
+    /// nothing may wait for it: what waits goes out in one write, which it
+    /// takes as one message and refuses over 1 KiB, and its poll never
+    /// reports room. It is the console only on a machine with no console
+    /// device, where no slow one is behind it.
+    pub(crate) fn round(start: Duration, chunked: bool) -> Pace {
+        if chunked {
+            Pace::until(start.saturating_add(ROUND_WRITES), chunked)
+        } else {
+            Pace::unbounded(chunked)
+        }
+    }
+
     /// Writes until `end`.
     pub(crate) fn until(end: Duration, chunked: bool) -> Pace {
         Pace { end, chunked }

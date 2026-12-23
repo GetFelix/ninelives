@@ -1688,10 +1688,12 @@ I2's 100 ms. So a round of the loop writes to the console for at most
 and a terminal is written 256 bytes at a time, so the round overshoots by
 at most one write. What is left waits in the backlog for the next round,
 and since the poll also wakes when the console has room, a busy console
-gives rounds that each reap and then write for 20 ms. `/dev/kmsg` takes
-each write as one message, so a record goes to it whole. Before the loop's
-first round, where nothing waits to be reaped, writes are not bounded, and
-the wait before `reboot(2)` writes for its whole limit.
+gives rounds that each reap and then write for 20 ms. `/dev/kmsg` has no
+such bound: it takes each write as one message and refuses one over 1 KiB,
+and it never polls as writable, so nothing may wait for it, and it is used
+only where no console device is there to be slow. Before the loop's first
+round, where nothing waits to be reaped, writes are not bounded, and the
+wait before `reboot(2)` writes for its whole limit.
 
 The init's records and output have their own project quota on `$DATA/init`.
 The filesystem's reserved blocks belong to the init's uid (the `resuid`

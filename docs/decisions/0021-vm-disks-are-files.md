@@ -85,7 +85,18 @@ raw has none. A format is added only with a need for what it brings.
   room and time. Live snapshots wait for a format or for shared storage.
 - Every volume on a machine shares one quota and one partition with the
   machine's other services. The init's quotas already keep a full plugin
-  directory from starving Felix and the init's records.
+  directory from starving Felix and the init's records. Nothing checks that
+  the quotas together fit the partition, so a profile that carries
+  `storage-local` has to size them so that they do, or a guest can still
+  meet a full partition.
+- A file's length holds the guest, not an escaped QEMU, which can write past
+  the end of a file it has open for writing. What stops that is the
+  plugin's quota, at the cost of the other volumes' room. The plugin compares
+  each file's length with its spec and reports one that grew.
+- A child pool ([0017](0017-jailed-child-pools.md)) can pass a block device,
+  a listed character device, a Unix socket or a tap, and no regular file.
+  `storage-local`'s first version adds that kind to the pool's list and to the
+  launcher's `fstat` check.
 - T90's storage part closes without a helper: `nl-storage-local` holds no
   capability and reaches only its own directory. #349 is left with the
   net-bridge helper.

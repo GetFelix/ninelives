@@ -215,6 +215,30 @@ fn keys_print_their_kids_and_a_jwk_set_felix_reads() {
 }
 
 #[test]
+fn a_key_set_that_is_empty_or_holds_a_bad_key_is_a_protocol_error() {
+    // The prefix of a P-256 key, then no uncompressed point.
+    let mut spki = [0u8; SPKI_LEN];
+    spki[..26].copy_from_slice(&SPKI_PREFIX);
+    let bad = Row::Key {
+        key: [1; 16],
+        spki,
+        active: true,
+    };
+    for rows in [vec![], vec![bad], vec![node("node-1")]] {
+        let mut s = Script::new(vec![page(rows, None)]);
+        assert!(matches!(
+            run(&mut s, &Ask::Keys { jwks: true }),
+            Err(Fail::Error(_))
+        ));
+    }
+    let mut s = Script::new(vec![Ok(Answer::bare(Outcome::Done))]);
+    assert!(matches!(
+        run(&mut s, &Ask::Keys { jwks: true }),
+        Err(Fail::Error(_))
+    ));
+}
+
+#[test]
 fn base64url_matches_rfc_4648_s_vectors() {
     for (input, want) in [
         ("", ""),

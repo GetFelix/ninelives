@@ -129,7 +129,7 @@ impl Lab {
 
     fn join(&mut self, n: u8, secret: [u8; 32], now: u64) -> Answer {
         let req = self.req(now);
-        self.joins().join(&token_id(n), &secret, &req).unwrap()
+        self.joins().join(&token_id(n), &secret, &req, 1).unwrap()
     }
 
     fn challenge(&mut self, n: u8, now: u64) -> Challenged {
@@ -141,7 +141,7 @@ impl Lab {
 
     fn submit(&mut self, ch: &Challenged, entries: &[ProofEntry], now: u64) -> (Message, Note) {
         let req = self.req(now);
-        self.joins().proof(ch, entries, &req).unwrap()
+        self.joins().proof(ch, entries, None, &req).unwrap()
     }
 
     fn prove(&mut self, ch: &Challenged, keys: &KeySet, now: u64) -> (Message, Note) {

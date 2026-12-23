@@ -130,6 +130,13 @@ pub trait Machine {
 
     /// Writes one line of the run's output.
     fn say(&mut self, line: &str);
+
+    /// The machine's TPM for an attested join (attested-join.md), or none.
+    /// With one the Join is version 2, and the issuer asks for attestation
+    /// only when the token holds an EK pin.
+    fn tpm(&mut self) -> Option<Box<dyn crate::attest::Attester>> {
+        None
+    }
 }
 
 /// Runs the join once and gives its exit status. A permanent failure
@@ -189,6 +196,7 @@ fn fresh<M: Machine>(
             return Err(stop);
         }
     };
+    let mut tpm = machine.tpm();
     let outcome = {
         let clock: &M = machine;
         let now = || clock.now();
@@ -196,8 +204,12 @@ fn fresh<M: Machine>(
             join_env,
             now: &now,
         };
-        exchange::exchange(&mut channel, data, &config, &local, None)?
+        let attester = tpm
+            .as_mut()
+            .map(|t| -> &mut dyn crate::attest::Attester { t.as_mut() });
+        exchange::exchange(&mut channel, data, &config, &local, attester)?
     };
+    drop(tpm);
     drop(channel);
     match outcome {
         Outcome::Saved => Ok(()),

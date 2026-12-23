@@ -148,3 +148,64 @@ fn an_event_log_over_its_bound_is_not_read() {
     assert_eq!(read_event_log(&path).unwrap(), LOG);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What the issuer's attested-join tests check, recorded from swtpm: a run
+/// whose PCR 4 holds the recorded log's events and PCR 11 one extend of
+/// [`PCR11_EXTEND`], quoted and certified over [`evidence_qualifying`].
+/// With `NINELIVES_SWTPM_RECORD_EVIDENCE` set to a path, the parts are
+/// written there, each as a 4-byte length and its bytes: EK, AK, quote,
+/// its signature, the four PCRs, the trimmed log, the cluster key, the
+/// certify and its signature.
+#[test]
+fn the_issuer_s_evidence_is_recorded_from_swtpm() {
+    let (Ok(port), Ok(path)) = (
+        std::env::var("NINELIVES_SWTPM"),
+        std::env::var("NINELIVES_SWTPM_RECORD_EVIDENCE"),
+    ) else {
+        return;
+    };
+    let mut tpm = Swtpm {
+        stream: TcpStream::connect(port).unwrap(),
+        record: None,
+    };
+    for digest in eventlog::pcr4_extends(LOG) {
+        command::extend_pcr(&mut tpm, 4, &digest).unwrap();
+    }
+    command::extend_pcr(&mut tpm, 11, &PCR11_EXTEND).unwrap();
+    let disk = Disk::default();
+    let mut a = attester(&mut tpm);
+    let e = a.endorse(&disk).unwrap();
+    let q = evidence_qualifying();
+    let ev = a.attest(&q).unwrap();
+    // As the issuer will check it.
+    let ak = Public::parse(&e.ak).unwrap();
+    check_quote(&ak, &ev.quote, &ev.quote_signature, &q, &ev.pcrs).unwrap();
+    eventlog::check(&ev.event_log, &ev.pcrs[0]).unwrap();
+    let mut out = Vec::new();
+    let pcrs = ev.pcrs.concat();
+    for part in [
+        &e.ek,
+        &e.ak,
+        &ev.quote,
+        &ev.quote_signature,
+        &pcrs,
+        &ev.event_log,
+        &ev.cluster_key,
+        &ev.certify,
+        &ev.certify_signature,
+    ] {
+        out.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        out.extend_from_slice(part);
+    }
+    drop(a);
+    std::fs::write(path, out).unwrap();
+}
+
+/// PCR 11's one extend in the recorded evidence.
+const PCR11_EXTEND: [u8; 32] = [0x11; 32];
+
+/// The qualifying data of the recorded evidence: exporter `[5; 32]`, nonce
+/// `[6; 32]`, token id `[3; 16]`, the issuer tests' constants.
+fn evidence_qualifying() -> [u8; 32] {
+    qualifying(&[5; 32], &[6; 32], &[3; 16])
+}

@@ -26,6 +26,7 @@ mod linux {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use ninelives_join::attest::Tpm;
     use ninelives_join::clock::{self, ClockWait};
     use ninelives_join::config::JoinConfig;
     use ninelives_join::data::DataDir;
@@ -33,6 +34,7 @@ mod linux {
     use ninelives_join::state::{Exit, Reason, Stop, classify};
     use ninelives_join::sys::{self, ConfigFd};
     use ninelives_join::tls::{self, Session};
+    use ninelives_join::tpm::command::Device;
 
     /// This machine.
     struct System {
@@ -89,7 +91,18 @@ mod linux {
         fn say(&mut self, line: &str) {
             say(line);
         }
+
+        fn tpm(&mut self) -> Option<Box<dyn ninelives_join::attest::Attester>> {
+            // No TPM, or none this join may open (Landlock, the tss group):
+            // the join is version 1, and a token with an EK pin is refused
+            // with an alert at the issuer.
+            let device = Device::open(std::path::Path::new(TPM)).ok()?;
+            Some(Box::new(Tpm::new(device)))
+        }
     }
+
+    /// The kernel's TPM resource manager (attested-join.md, "The TPM code").
+    const TPM: &str = "/dev/tpmrm0";
 
     fn say(line: &str) {
         // Nothing else to do if the output pipe is gone.

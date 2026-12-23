@@ -714,6 +714,24 @@ pub fn activate_credential<T: Transport>(
     Ok(credential)
 }
 
+/// Extends `pcr` in the SHA-256 bank with `digest`, as firmware and the
+/// stub do. Nothing in a join extends a PCR: this is for tests that set a
+/// software TPM up as a machine's would be.
+///
+/// # Errors
+///
+/// See [`Error`].
+pub fn extend_pcr<T: Transport>(tpm: &mut T, pcr: u32, digest: &[u8; 32]) -> Result<(), Error> {
+    const CC_PCR_EXTEND: u32 = 0x0182;
+    let mut params = 1u32.to_be_bytes().to_vec();
+    params.extend_from_slice(&ALG_SHA256.to_be_bytes());
+    params.extend_from_slice(digest);
+    let command = encode(CC_PCR_EXTEND, &[pcr], Some(Auth::Password), &params)?;
+    let response = call(tpm, &command, 0, true)?;
+    response.params().end()?;
+    Ok(())
+}
+
 /// Flushes a transient object or session.
 ///
 /// # Errors

@@ -216,6 +216,23 @@ fn walk(log: &[u8]) -> Result<(&[u8], Vec<Event<'_>>), Invalid> {
     Ok((header, events))
 }
 
+/// The SHA-256 digests PCR 4's events extend, in order, or none for a log
+/// that does not read: for tests that set a software TPM's PCR 4 as the
+/// firmware that wrote `log` would.
+#[must_use]
+pub fn pcr4_extends(log: &[u8]) -> Vec<[u8; 32]> {
+    walk(log).map_or_else(
+        |_| Vec::new(),
+        |(_, events)| {
+            events
+                .iter()
+                .filter(|e| e.pcr == PCR_BOOT && e.kind != EV_NO_ACTION)
+                .map(|e| e.sha256)
+                .collect()
+        },
+    )
+}
+
 /// Reads the log and replays PCR 4's SHA-256 bank.
 ///
 /// # Errors

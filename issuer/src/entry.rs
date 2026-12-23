@@ -131,6 +131,18 @@ pub struct Joined {
     pub certs: Vec<JoinedCert>,
     /// When.
     pub time: u64,
+    /// For an attested join: tags 8 and 9, after the time.
+    pub attested: Option<AttestedJoin>,
+}
+
+/// What an attested join records beside its certificates
+/// (attested-join.md, "Issuer layouts").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttestedJoin {
+    /// The EK's pin: the SHA-256 of its `TPMT_PUBLIC`.
+    pub ek: Hash,
+    /// The cluster key's `TPMT_PUBLIC`, for renewals signed by it.
+    pub cluster_key: Vec<u8>,
 }
 
 /// One certificate a Renewed replaces.
@@ -182,11 +194,18 @@ pub enum AlertKind {
     RegistryTorn,
     /// A break-glass renewal was made.
     BreakGlass,
+    /// An attested join failed a check after its EK matched; the token is
+    /// spent.
+    Attestation,
+    /// A join for a token with an EK pin came without that EK: another
+    /// EK, no attestation, or an EK a live node holds. The token is not
+    /// spent.
+    EkMismatch,
 }
 
 impl AlertKind {
     /// Every alert, in code order.
-    pub const ALL: [AlertKind; 10] = [
+    pub const ALL: [AlertKind; 12] = [
         AlertKind::TokenReuse,
         AlertKind::WrongSecret,
         AlertKind::TokenBlocked,
@@ -197,6 +216,8 @@ impl AlertKind {
         AlertKind::OperatorsExpiry,
         AlertKind::RegistryTorn,
         AlertKind::BreakGlass,
+        AlertKind::Attestation,
+        AlertKind::EkMismatch,
     ];
 
     /// Its code in the registry.
@@ -213,6 +234,8 @@ impl AlertKind {
             AlertKind::OperatorsExpiry => 8,
             AlertKind::RegistryTorn => 9,
             AlertKind::BreakGlass => 10,
+            AlertKind::Attestation => 11,
+            AlertKind::EkMismatch => 12,
         }
     }
 
@@ -236,6 +259,8 @@ impl AlertKind {
             AlertKind::OperatorsExpiry => "operators-expiry",
             AlertKind::RegistryTorn => "registry-torn",
             AlertKind::BreakGlass => "break-glass",
+            AlertKind::Attestation => "attestation",
+            AlertKind::EkMismatch => "ek-mismatch",
         }
     }
 }
@@ -275,6 +300,9 @@ pub enum Entry {
         keys: Vec<HeldKey>,
         /// When.
         time: u64,
+        /// For an attested join, tag 5: the certified cluster key's
+        /// `TPMT_PUBLIC`, which the approved fingerprint covers.
+        cluster_key: Option<Vec<u8>>,
     },
     /// Type 5: a second key set reached a held token.
     Blocked {
@@ -406,6 +434,29 @@ pub enum Entry {
         /// When.
         time: u64,
     },
+    /// Type 19: an attested join failed a check after its EK matched,
+    /// which closes the token (attested-join.md, "Issuer layouts").
+    AttestationFailed {
+        /// The token.
+        token: Id,
+        /// 0 for the AK at the Endorse, else the check's number in step 6.
+        check: u8,
+        /// When.
+        time: u64,
+    },
+}
+
+/// The most a cluster key's `TPMT_PUBLIC` may be, as the Proof bounds it.
+const MAX_CLUSTER_KEY: usize = ninelives_join::wire::MAX_TPM_PUBLIC;
+
+/// A cluster key's `TPMT_PUBLIC`: one the TPM code reads.
+fn cluster_key(tag: u16, bytes: &[u8]) -> Result<Vec<u8>, EntryError> {
+    if !(1..=MAX_CLUSTER_KEY).contains(&bytes.len())
+        || ninelives_join::tpm::Public::parse(bytes).is_err()
+    {
+        return Err(EntryError::Field(tag));
+    }
+    Ok(bytes.to_vec())
 }
 
 /// Where an Intermediate entry leaves its certificate, in 0008's order.
@@ -501,6 +552,7 @@ impl Entry {
             Entry::Alert { .. } => 16,
             Entry::ImageAllowed { .. } => 17,
             Entry::ImageRemoved { .. } => 18,
+            Entry::AttestationFailed { .. } => 19,
         }
     }
 
@@ -525,7 +577,8 @@ impl Entry {
             | Entry::BreakGlass { time, .. }
             | Entry::Alert { time, .. }
             | Entry::ImageAllowed { time, .. }
-            | Entry::ImageRemoved { time, .. } => *time,
+            | Entry::ImageRemoved { time, .. }
+            | Entry::AttestationFailed { time, .. } => *time,
         }
     }
 
@@ -579,7 +632,12 @@ impl Entry {
                 records::push(&mut out, 3, operator.as_bytes())?;
                 records::push(&mut out, 4, &time.to_be_bytes())?;
             }
-            Entry::Held { token, keys, time } => {
+            Entry::Held {
+                token,
+                keys,
+                time,
+                cluster_key,
+            } => {
                 records::push(&mut out, 2, token)?;
                 for k in keys {
                     let mut c = Vec::with_capacity(HELD_KEY_LEN);
@@ -588,6 +646,9 @@ impl Entry {
                     records::push(&mut out, 3, &c)?;
                 }
                 records::push(&mut out, 4, &time.to_be_bytes())?;
+                if let Some(key) = cluster_key {
+                    records::push(&mut out, 5, key)?;
+                }
             }
             Entry::Blocked { token, time } => {
                 records::push(&mut out, 2, token)?;
@@ -618,6 +679,10 @@ impl Entry {
                     records::push(&mut out, 6, &b)?;
                 }
                 records::push(&mut out, 7, &j.time.to_be_bytes())?;
+                if let Some(a) = &j.attested {
+                    records::push(&mut out, 8, &a.ek)?;
+                    records::push(&mut out, 9, &a.cluster_key)?;
+                }
             }
             Entry::Renewed(r) => {
                 records::push(&mut out, 2, r.node.as_bytes())?;
@@ -737,6 +802,11 @@ impl Entry {
                 records::push(&mut out, 3, operator.as_bytes())?;
                 records::push(&mut out, 4, &time.to_be_bytes())?;
             }
+            Entry::AttestationFailed { token, check, time } => {
+                records::push(&mut out, 2, token)?;
+                records::push(&mut out, 3, &[*check])?;
+                records::push(&mut out, 4, &time.to_be_bytes())?;
+            }
         }
         // Writing is checked by reading, so the two cannot disagree.
         if Entry::decode(&out)? != *self {
@@ -814,7 +884,7 @@ impl Entry {
                 }
             }
             4 => {
-                f.last(4)?;
+                f.last(5)?;
                 let mut keys = Vec::new();
                 for c in f.many(3)? {
                     let (kind, spki) = c.split_first().ok_or(EntryError::Field(3))?;
@@ -832,6 +902,7 @@ impl Entry {
                     token: exact(2, f.one(2)?)?,
                     keys,
                     time: time(4, f.one(4)?)?,
+                    cluster_key: f.opt(5)?.map(|c| cluster_key(5, c)).transpose()?,
                 }
             }
             5 => {
@@ -851,7 +922,7 @@ impl Entry {
                 }
             }
             7 => {
-                f.last(7)?;
+                f.last(9)?;
                 let mut certs = Vec::new();
                 for c in f.many(6)? {
                     let b: [u8; JOINED_CERT_LEN] = exact(6, c)?;
@@ -875,6 +946,16 @@ impl Entry {
                     incarnation: exact(5, f.one(5)?)?,
                     certs,
                     time: time(7, f.one(7)?)?,
+                    // Both or neither.
+                    attested: match (f.opt(8)?, f.opt(9)?) {
+                        (None, None) => None,
+                        (Some(ek), Some(key)) => Some(AttestedJoin {
+                            ek: exact(8, ek)?,
+                            cluster_key: cluster_key(9, key)?,
+                        }),
+                        (None, Some(_)) => return Err(EntryError::Field(8)),
+                        (Some(_), None) => return Err(EntryError::Field(9)),
+                    },
                 })
             }
             8 => {
@@ -1018,6 +1099,18 @@ impl Entry {
                 Entry::ImageRemoved {
                     uki: exact(2, f.one(2)?)?,
                     operator: operator(3, f.one(3)?)?,
+                    time: time(4, f.one(4)?)?,
+                }
+            }
+            19 => {
+                f.last(4)?;
+                let [check] = exact::<1>(3, f.one(3)?)?;
+                if check > 6 {
+                    return Err(EntryError::Field(3));
+                }
+                Entry::AttestationFailed {
+                    token: exact(2, f.one(2)?)?,
+                    check,
                     time: time(4, f.one(4)?)?,
                 }
             }

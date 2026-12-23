@@ -406,3 +406,103 @@ fn an_expired_cluster_certificate_passes_the_handshake_if_it_chained_at_its_end(
     let (_, intermediate, leaf) = chain(365 * day, -day);
     assert!(!verify(&other, &intermediate, &leaf));
 }
+
+/// swtpm's command port: raw commands, each answered whole.
+struct Swtpm(std::net::TcpStream);
+
+impl ninelives_join::tpm::command::Transport for Swtpm {
+    fn exchange(&mut self, command: &[u8]) -> io::Result<Vec<u8>> {
+        use std::io::{Read, Write};
+        self.0.write_all(command)?;
+        let mut header = [0u8; 10];
+        self.0.read_exact(&mut header)?;
+        let size = u32::from_be_bytes([header[2], header[3], header[4], header[5]]);
+        let mut rest = vec![0u8; (size as usize).saturating_sub(10)];
+        self.0.read_exact(&mut rest)?;
+        let mut response = header.to_vec();
+        response.extend_from_slice(&rest);
+        Ok(response)
+    }
+}
+
+/// The join's recorded firmware log: one EFI application, the SHA-256 of
+/// `the UKI image`.
+const LOG: &[u8] = include_bytes!("../../../../join/src/tpm/vectors/eventlog-one-app.bin");
+
+/// A whole attested core join, both sides as they ship: the join's TPM
+/// steps on swtpm and its TLS client, the issuer's Endorse, credential and
+/// step 6's checks over TLS. Run against a fresh swtpm whose command port
+/// `NINELIVES_SWTPM` names; the test sets PCR 4 from the log and PCR 11 as
+/// a machine's would be.
+#[test]
+fn an_attested_core_join_over_tls_on_swtpm() {
+    use ninelives_join::attest::Tpm;
+    use ninelives_join::tpm::{command, eventlog};
+    use ring::rand::{SecureRandom, SystemRandom};
+    let Ok(port) = std::env::var("NINELIVES_SWTPM") else {
+        return;
+    };
+    let connect = || Swtpm(std::net::TcpStream::connect(&port).unwrap());
+    let mut tpm = connect();
+    for digest in eventlog::pcr4_extends(LOG) {
+        command::extend_pcr(&mut tpm, 4, &digest).unwrap();
+    }
+    command::extend_pcr(&mut tpm, 11, &[0x11; 32]).unwrap();
+    let pcr11 = command::read_quoted_pcrs(&mut tpm).unwrap()[1];
+    let ek = command::create_ek(&mut tpm).unwrap();
+    command::flush(&mut tpm, ek.handle).unwrap();
+    drop(tpm);
+
+    let lab = Lab::new();
+    {
+        let mut registry = lab.shared.registry().unwrap();
+        registry
+            .commit(&Entry::TokenMade(crate::entry::TokenMade {
+                token: token_id(1),
+                secret_hash: Sha256::digest(secret(1)).into(),
+                role: Role::Core,
+                node: "core-1".into(),
+                expiry: (NOW_S + 3600) * 1000,
+                source: None,
+                operator: "ana".into(),
+                time: NOW_S * 1000,
+                ek: Some(ek.public.pin()),
+            }))
+            .unwrap();
+        registry
+            .commit(&Entry::ImageAllowed {
+                uki: Sha256::digest(b"the UKI image").into(),
+                pcr11,
+                name: "ninelives-test".into(),
+                operator: "ana".into(),
+                time: NOW_S * 1000,
+            })
+            .unwrap();
+    }
+    let (pin, config) = identity(&lab);
+    let addr = serving(&lab, config);
+    let data = MemData::default();
+    let rng = SystemRandom::new();
+    let mut attester = Tpm::with(
+        connect(),
+        Box::new(move || {
+            let mut n = [0u8; 16];
+            rng.fill(&mut n).map_err(|_| JoinStop::Retry)?;
+            Ok(n)
+        }),
+        Box::new(|| Ok(LOG.to_vec())),
+    );
+    let client = Arc::new(join_tls::client_config(NAME, pin).unwrap());
+    let mut session = join_tls::connect(&[addr], client, NAME).unwrap();
+    let now = || Duration::from_secs(NOW_S);
+    let local = Local {
+        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS"],
+        now: &now,
+    };
+    let config = join_config(&lab, 1, secret(1), pin);
+    let outcome = exchange(&mut session, &data, &config, &local, Some(&mut attester));
+    assert!(matches!(outcome, Ok(Outcome::Saved)), "{outcome:?}");
+    let registry = lab.shared.registry().unwrap();
+    let node = registry.state().node("core-1").unwrap();
+    assert_eq!(node.attested.as_ref().unwrap().ek, ek.public.pin());
+}

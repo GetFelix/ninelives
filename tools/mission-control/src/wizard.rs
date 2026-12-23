@@ -152,8 +152,16 @@ fn good_name(name: &str) -> bool {
     let b = name.as_bytes();
     (1..=63).contains(&b.len())
         && b.first().is_some_and(u8::is_ascii_lowercase)
+        && b.last()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// The object a create names, `<noun>:<name>`, which admission checks the
+/// grant on.
+pub(crate) fn object(noun: &str, values: &Values) -> String {
+    format!("{noun}:{}", value(values, "name"))
 }
 
 fn number(values: &Values, fields: &[Field], name: &str) -> Result<u32, String> {
@@ -170,8 +178,13 @@ fn number(values: &Values, fields: &[Field], name: &str) -> Result<u32, String> 
     }
 }
 
-/// vCPUs and GiB of memory left on `m` once its VMs and its own use are
-/// counted.
+/// What a name or hostname must be.
+const LABEL: &str = "1 to 63 of a-z, 0-9 and -, starting with a letter and not ending with -";
+
+/// vCPUs and GiB of memory left on `m` for a new VM. Every VM placed on the
+/// machine keeps its vCPUs and memory, a stopped one too, so starting it
+/// again never fails for room. The machine's reported memory in use already
+/// holds its running VMs, so a stopped VM's memory is counted on top of it.
 pub(crate) fn room(m: &Machine, objects: &[Object]) -> (u32, u32) {
     let on: Vec<&Object> = objects
         .iter()
@@ -181,11 +194,23 @@ pub(crate) fn room(m: &Machine, objects: &[Object]) -> (u32, u32) {
         .iter()
         .filter_map(|o| o.field("vcpus")?.parse::<u32>().ok())
         .fold(0u32, u32::saturating_add);
+    let stopped_mem = on
+        .iter()
+        .filter(|o| o.state == "stopped")
+        .filter_map(|o| {
+            o.field("memory")?
+                .split_whitespace()
+                .next()?
+                .parse::<u32>()
+                .ok()
+        })
+        .fold(0u32, u32::saturating_add);
     let used_mem = m
         .mem_gib
         .saturating_mul(m.mem_pct.unwrap_or(100))
         .checked_div(100)
-        .unwrap_or(m.mem_gib);
+        .unwrap_or(m.mem_gib)
+        .saturating_add(stopped_mem);
     (
         m.cores.saturating_sub(vcpus),
         m.mem_gib.saturating_sub(used_mem),
@@ -210,13 +235,24 @@ pub(crate) fn plan(
     checks.push(Check {
         what: "Name",
         result: if !good_name(name) {
-            Err("1 to 63 of a-z, 0-9 and -, starting with a letter".to_string())
+            Err(LABEL.to_string())
         } else if objects.iter().any(|o| o.name == name) {
             Err(format!("{name} exists already"))
         } else {
             Ok(name.to_string())
         },
     });
+    if fields.iter().any(|f| f.name == "hostname") {
+        let host = value(values, "hostname");
+        checks.push(Check {
+            what: "Hostname",
+            result: if good_name(host) {
+                Ok(host.to_string())
+            } else {
+                Err(LABEL.to_string())
+            },
+        });
+    }
     let image = value(values, "image");
     checks.push(Check {
         what: "Image",
@@ -360,6 +396,39 @@ mod tests {
         let machines = data::machines();
         let w1 = machines.iter().find(|m| m.id == "worker-1").unwrap();
         // 32 cores less build-runner's 8 and win-test's 4.
-        assert_eq!(room(w1, &plugins::objects()).0, 20);
+        // 128 GiB less the 60 in use and stopped win-test's 8.
+        assert_eq!(room(w1, &plugins::objects()), (20, 60));
+    }
+
+    #[test]
+    fn a_name_is_a_hostname_label() {
+        assert!(good_name("web-1"));
+        assert!(!good_name("web-"));
+        assert!(!good_name("-web"));
+        assert!(!good_name("1web"));
+        assert!(!good_name(""));
+    }
+
+    #[test]
+    fn the_hostname_is_checked_and_the_grant_is_on_the_named_object() {
+        let fields = schema("ninelives:vm/create@1").unwrap();
+        let values: Values = defaults(&fields)
+            .into_iter()
+            .map(|(k, v)| match k {
+                "hostname" => (k, "web-".to_string()),
+                _ => (k, v),
+            })
+            .collect();
+        assert_eq!(object("vm", &values), "vm:web-1");
+        let checks = plan(
+            &plugins::sample()[0],
+            &fields,
+            &values,
+            &data::machines(),
+            &plugins::objects(),
+            Ok(()),
+        );
+        let host = checks.iter().find(|c| c.what == "Hostname").unwrap();
+        assert!(host.result.is_err());
     }
 }

@@ -42,9 +42,11 @@ pub(crate) fn Create(noun: String) -> Element {
     let current = steps.get(at).copied().unwrap_or("");
     let planning = step() > last;
     let s = session.read().clone();
+    // Admission checks the grant on the object the request names, so a role
+    // that holds it on `vm:web-*` may create web-1.
     let may = s.may(&Act::Plugin {
         grant: create.grant.to_string(),
-        object: format!("{}:*", kind.noun),
+        object: wizard::object(kind.noun, &values.read()),
     });
     let checks = wizard::plan(
         &plugin,

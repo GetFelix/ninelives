@@ -131,7 +131,7 @@ fn Served(plugin: Plugin) -> Element {
 #[component]
 pub(crate) fn Resource(noun: String, name: String) -> Element {
     let session = use_context::<Signal<Session>>();
-    let mut picked = use_signal(|| None::<&'static str>);
+    let mut picked = use_signal(|| None::<(String, &'static str)>);
     let all = plugins::sample();
     let Some((plugin, kind)) = plugins::by_noun(&all, &noun) else {
         return unknown(&noun);
@@ -153,7 +153,13 @@ pub(crate) fn Resource(noun: String, name: String) -> Element {
         .cloned()
         .collect();
     let s = session.read().clone();
-    let chosen = picked().and_then(|id| kind.action(id).cloned());
+    // The router reuses this component between resources, so a pick is
+    // kept only for the resource it was made on, and only while the action
+    // is still offered there.
+    let here = format!("{}:{}", kind.noun, o.name);
+    let chosen = picked()
+        .filter(|(on, _)| *on == here)
+        .and_then(|(_, id)| offered.iter().find(|a| a.id == id).cloned());
     let host = o.host.map(|h| h.to_string());
 
     rsx! {
@@ -164,8 +170,11 @@ pub(crate) fn Resource(noun: String, name: String) -> Element {
                 for a in offered.iter().cloned() {
                     button {
                         key: "{a.id}",
-                        class: if picked() == Some(a.id) { "btn on" } else { "btn" },
-                        onclick: move |_| picked.set(Some(a.id)),
+                        class: if chosen.as_ref().is_some_and(|c| c.id == a.id) { "btn on" } else { "btn" },
+                        onclick: {
+                            let here = here.clone();
+                            move |_| picked.set(Some((here.clone(), a.id)))
+                        },
                         "{a.id}"
                         if a.confirm {
                             "…"

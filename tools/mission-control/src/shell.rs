@@ -590,6 +590,15 @@ pub(crate) fn Shell() -> Element {
                                     }
                                 }
                             }
+                            li { class: "t-h", "Cluster" }
+                            for o in crate::plugins::cluster(&plugins, &resources) {
+                                ResourceRow {
+                                    key: "cluster-{o.name}",
+                                    noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
+                                    name: o.name.to_string(),
+                                    state: o.state.to_string(),
+                                }
+                            }
                         },
                         TreeBy::Machine => rsx! {
                             li { class: "t-note",
@@ -667,6 +676,21 @@ pub(crate) fn Shell() -> Element {
                                 onclick: move |_| tree_open.set(false),
                                 {icon(which)}
                                 {label}
+                            }
+                        }
+                    }
+                }
+                for (group , kinds) in crate::plugins::nav_groups(&plugins) {
+                    div { key: "res-{group}", class: "nav-h", {group} }
+                    nav { class: "nav", "aria-label": group,
+                        for k in kinds {
+                            Link {
+                                key: "{k.noun}",
+                                to: Route::Resources { noun: k.noun.to_string() },
+                                active_class: "on",
+                                onclick: move |_| tree_open.set(false),
+                                {icon(Icon::Machines)}
+                                {capitalize(k.plural)}
                             }
                         }
                     }
@@ -810,4 +834,13 @@ fn ResourceRow(noun: String, name: String, state: String) -> Element {
             }
         }
     }
+}
+
+/// `volumes` as `Volumes`, for a side bar label.
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }

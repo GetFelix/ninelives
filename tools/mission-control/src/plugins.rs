@@ -422,6 +422,29 @@ pub(crate) fn on_machine<'a>(
         .collect()
 }
 
+/// The resources of cluster scope: those of an enabled kind whose tree is
+/// [`Tree::Cluster`], such as networks.
+pub(crate) fn cluster<'a>(plugins: &[Plugin], objects: &'a [Object]) -> Vec<&'a Object> {
+    objects
+        .iter()
+        .filter(|o| o.parent.is_none())
+        .filter(|o| by_kind(plugins, o.kind).is_some_and(|(_, k)| k.tree == Tree::Cluster))
+        .collect()
+}
+
+/// The enabled kinds by their `nav` group, in declaration order, so each
+/// kind has a list page linked from the side bar.
+pub(crate) fn nav_groups(plugins: &[Plugin]) -> Vec<(&'static str, Vec<&Kind>)> {
+    let mut out: Vec<(&'static str, Vec<&Kind>)> = Vec::new();
+    for (_, k) in kinds(plugins) {
+        match out.iter_mut().find(|(g, _)| *g == k.nav) {
+            Some((_, list)) => list.push(k),
+            None => out.push((k.nav, vec![k])),
+        }
+    }
+    out
+}
+
 /// The resources an enabled plugin shows under `parent`.
 pub(crate) fn under<'a>(
     plugins: &[Plugin],
@@ -465,6 +488,38 @@ pub(crate) fn offered<'a>(
 mod tests {
     use super::*;
     use crate::data;
+
+    #[test]
+    fn every_enabled_kind_has_a_way_in() {
+        let plugins = sample();
+        let objects = objects();
+        let groups = nav_groups(&plugins);
+        for (_, k) in kinds(&plugins) {
+            assert!(
+                groups
+                    .iter()
+                    .any(|(_, ks)| ks.iter().any(|x| x.kind == k.kind)),
+                "{} has no list in the side bar",
+                k.noun
+            );
+        }
+        // And every resource of an enabled kind is in the tree somewhere.
+        let machines = data::machines();
+        for o in objects
+            .iter()
+            .filter(|o| by_kind(&plugins, o.kind).is_some())
+        {
+            let in_tree = cluster(&plugins, &objects).contains(&o)
+                || machines
+                    .iter()
+                    .any(|m| on_machine(&plugins, &objects, m.id).contains(&o))
+                || objects
+                    .iter()
+                    .any(|p| under(&plugins, &objects, p).contains(&o));
+            assert!(in_tree, "{} is in no tree", o.name);
+        }
+        assert!(cluster(&plugins, &objects).iter().any(|o| o.name == "lab"));
+    }
 
     #[test]
     fn a_plugin_that_is_not_enabled_shows_nothing() {

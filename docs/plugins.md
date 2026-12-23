@@ -501,8 +501,10 @@ can use it after.
 - **A machine whose kind version is older than the controller needs:** the
   node page says so and names the image upgrade that fixes it.
 - **An action** shows the exact request and admission's verdict before
-  sending, as Run does, and is offered only if the person's grants allow
-  it. Every declared action exists as `fx <noun> <verb>` first, built from
+  sending, as Run does. It is offered whenever it applies to the resource's
+  state; if the person's grants do not allow it, the plan says so and names
+  the grant and object admission would check, so they know what to ask
+  for, and Send stays off. Every declared action exists as `fx <noun> <verb>` first, built from
   the same declaration, so mission control never has a power `fx` lacks.
 - **Plugins page:** one page lists installed plugins, their publisher,
   version, state, which machines serve each, the capability change of a

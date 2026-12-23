@@ -27,6 +27,7 @@ fn ready() -> History {
         acted: 0,
         crashes: 0,
         disks_open: true,
+        other_spec: false,
     }
 }
 
@@ -127,6 +128,18 @@ fn a_cache_behind_moves_nothing_backwards() {
         ),
         Step::PowerDown(Why::Off)
     );
+    // A driver that restarted before it wrote what it acted on still sees
+    // the version QEMU was started for.
+    assert_eq!(
+        next(
+            Some(&desired(4, Power::Off)),
+            Qemu::Running { version: 5 },
+            ready(),
+            Claim::Held,
+            NOW
+        ),
+        Step::Nothing
+    );
 }
 
 #[test]
@@ -203,16 +216,19 @@ fn deleted_stops_then_releases() {
 }
 
 #[test]
-fn a_new_spec_restarts() {
+fn a_new_spec_restarts_and_the_same_one_written_again_does_not() {
     let d = desired(4, Power::On);
+    let running = Qemu::Running { version: 3 };
     assert_eq!(
-        next(
-            Some(&d),
-            Qemu::Running { version: 3 },
-            ready(),
-            Claim::Held,
-            NOW
-        ),
+        next(Some(&d), running, ready(), Claim::Held, NOW),
+        Step::Nothing
+    );
+    let changed = History {
+        other_spec: true,
+        ..ready()
+    };
+    assert_eq!(
+        next(Some(&d), running, changed, Claim::Held, NOW),
         Step::PowerDown(Why::NewSpec)
     );
     // Once it is down, it starts at the new version without waiting.
@@ -255,17 +271,13 @@ fn a_start_that_never_answers_is_killed() {
         ),
         Step::Kill(Why::StartTimeout)
     );
-    // Wanted off while starting: power down, not wait.
-    assert_eq!(
-        next(
-            Some(&desired(4, Power::Off)),
-            starting,
-            ready(),
-            Claim::Held,
-            NOW
-        ),
-        Step::PowerDown(Why::Off)
-    );
+    // Wanted off or gone meanwhile: it cannot be asked until it answers,
+    // and is not waited for longer.
+    for d in [None, Some(desired(4, Power::Off))] {
+        let step = |now| next(d.as_ref(), starting, ready(), Claim::Held, now);
+        assert_eq!(step(NOW), Step::WaitUntil(NOW + START_TIMEOUT_MS));
+        assert_eq!(step(NOW + START_TIMEOUT_MS), Step::Kill(Why::StartTimeout));
+    }
 }
 
 #[test]

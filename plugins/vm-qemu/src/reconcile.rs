@@ -11,13 +11,15 @@
 //!    drained, whatever the claim says: a newer holder has it.
 //! 2. **Silence never kills a running VM.** With the claim in doubt or
 //!    lost, the driver takes no step at all.
-//! 3. A desired entry older than the one the driver last acted on is a
-//!    cache behind: no step, so the VM is never moved backwards.
+//! 3. A desired entry older than the one the driver last acted on, or than
+//!    the one QEMU was started for, is a cache behind: no step, so the VM is
+//!    never moved backwards.
 //! 4. Otherwise the driver moves QEMU toward the desired power state:
 //!    starts it once its volumes are open, powers it down through ACPI
 //!    and kills it only when it has not gone in [`STOP_GRACE`], restarts
-//!    it for a newer spec, and restarts it after a crash with a growing
-//!    wait.
+//!    it for another spec, and restarts it after a crash with a growing
+//!    wait. A newer entry with the same spec restarts nothing: a controller
+//!    may write an entry again as it was.
 
 use crate::spec::VmSpec;
 
@@ -66,7 +68,10 @@ pub enum Qemu {
     Running { version: u64 },
     /// Asked to power down at `since`.
     Stopping { since: u64 },
-    /// Exited at `at`: after the driver stopped it (`asked`), or by itself.
+    /// Exited at `at`: after the driver powered it down, a kill at the end
+    /// of that included (`asked`), or by itself. One killed for not
+    /// answering ([`Why::StartTimeout`]) was not asked: it counts as a crash,
+    /// or it would be started again at once, for ever.
     Exited { at: u64, asked: bool },
     /// Its storage or port refused the driver's epoch: another holder has
     /// the VM.
@@ -84,6 +89,10 @@ pub struct History {
     /// Whether storage-local has passed the VM's volumes, open, for the
     /// desired version.
     pub disks_open: bool,
+    /// Whether the QEMU there is was started with another spec than the
+    /// desired entry's. `false` when the driver cannot tell, so a doubt
+    /// restarts nothing.
+    pub other_spec: bool,
 }
 
 /// The next step for one VM.
@@ -118,7 +127,7 @@ pub enum Why {
     /// only after a second read finds the entry still gone
     /// (driver-workloads.md, "When the cache is behind").
     Deleted,
-    /// A newer spec needs a restart.
+    /// Another spec needs a restart.
     NewSpec,
     /// It did not power down in [`STOP_GRACE_MS`].
     StopTimeout,
@@ -164,7 +173,11 @@ pub fn next(
     if claim != Claim::Held {
         return Step::Nothing;
     }
-    if desired.is_some_and(|d| d.version < history.acted) {
+    let seen = match qemu {
+        Qemu::Starting { version, .. } | Qemu::Running { version } => version.max(history.acted),
+        _ => history.acted,
+    };
+    if desired.is_some_and(|d| d.version < seen) {
         return Step::Nothing;
     }
     let off_reason = match desired {
@@ -182,16 +195,10 @@ pub fn next(
                 Step::WaitUntil(deadline)
             }
         }
-        // Wanted off or gone.
-        (Some(why), _, Qemu::Running { .. } | Qemu::Starting { .. }) => Step::PowerDown(why),
-        (Some(Why::Deleted), _, Qemu::Absent | Qemu::Exited { .. }) => Step::Release,
-        (Some(_), _, _) => Step::Nothing,
-        // Wanted on.
-        (None, Some(d), Qemu::Running { version }) if version < d.version => {
-            Step::PowerDown(Why::NewSpec)
-        }
-        (None, Some(_), Qemu::Running { .. }) => Step::Nothing,
-        (None, Some(_), Qemu::Starting { since, .. }) => {
+        // Not answering yet, so it cannot be asked for anything, whatever
+        // is wanted: once it answers it is running, and if it does not, it
+        // is killed.
+        (_, _, Qemu::Starting { since, .. }) => {
             let deadline = since.saturating_add(START_TIMEOUT_MS);
             if now >= deadline {
                 Step::Kill(Why::StartTimeout)
@@ -199,6 +206,15 @@ pub fn next(
                 Step::WaitUntil(deadline)
             }
         }
+        // Wanted off or gone.
+        (Some(why), _, Qemu::Running { .. }) => Step::PowerDown(why),
+        (Some(Why::Deleted), _, Qemu::Absent | Qemu::Exited { .. }) => Step::Release,
+        (Some(_), _, _) => Step::Nothing,
+        // Wanted on.
+        (None, Some(d), Qemu::Running { version }) if version < d.version && history.other_spec => {
+            Step::PowerDown(Why::NewSpec)
+        }
+        (None, Some(_), Qemu::Running { .. }) => Step::Nothing,
         // A crash: the loop counts it in `history.crashes`; one it has not
         // counted yet waits as the first.
         (None, Some(d), Qemu::Exited { at, asked: false }) => {

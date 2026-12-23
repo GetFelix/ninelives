@@ -137,3 +137,35 @@ fn command_lines() {
         "{\"execute\":\"system_powerdown\",\"id\":7}\n"
     );
 }
+
+/// Answers a byte at a time, slowly.
+struct Drip(Fake);
+
+impl Read for Drip {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(Duration::from_millis(1));
+        self.0.read(&mut buf[..1])
+    }
+}
+
+impl Write for Drip {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_reply_a_byte_at_a_time_ends_at_the_limit() {
+    let mut s = Session {
+        stream: Drip(fake(&[&"x".repeat(MAX_LINE)])),
+        buf: Vec::new(),
+        next_id: 1,
+        version: String::new(),
+        events: Vec::new(),
+    };
+    let until = Instant::now() + Duration::from_millis(50);
+    assert!(matches!(s.read_message(Some(until)), Err(QmpError::Slow)));
+}

@@ -461,6 +461,24 @@ landlock = { read = ["/usr", "/proc", "/dev"], execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
 
+# Calls what its real profile leaves out (#370): under felixd.bpf, the
+# image build's program from images/seccomp/felixd.toml, a Unix socket,
+# mount and unshare must fail with EKEYREJECTED, and a UDP socket, which the
+# profile allows, must go through.
+[[service]]
+name = "probe-refused"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "once"
+run_timeout_s = 60
+exec = ["/usr/lib/ninelives/init", "probe", "refused"]
+uid = 1950
+gid = 1950
+seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
+landlock = { read = ["/usr"], execute = ["/usr"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
 # Tries to look into another process (K7). It forks one sibling that asks
 # to be traced and one to look into; both have its uid, its Landlock domain
 # and its allow-all filter, so only Yama's ptrace_scope 3 refuses them. Every

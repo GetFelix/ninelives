@@ -191,6 +191,18 @@ name = "probe-nosys"
 gid = 1916
 
 [[user]]
+name = "probe-refused"
+uid = 1950
+gid = 1950
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "test image: the probe-refused service (a real profile refuses what it leaves out, #370)"
+
+[[group]]
+name = "probe-refused"
+gid = 1950
+
+[[user]]
 name = "probe-trace"
 uid = 1917
 gid = 1917

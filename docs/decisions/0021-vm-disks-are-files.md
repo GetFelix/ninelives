@@ -95,10 +95,9 @@ raw has none. A format is added only with a need for what it brings.
   the end of a file it has open for writing. What stops that is the
   plugin's quota, at the cost of the other volumes' room. The plugin compares
   each file's length with its spec and reports one that grew.
-- A child pool ([0017](0017-jailed-child-pools.md)) can pass a block device,
-  a listed character device, a Unix socket or a tap, and no regular file.
-  `storage-local`'s first version adds that kind to the pool's list and to the
-  launcher's `fstat` check.
+- A child pool ([0017](0017-jailed-child-pools.md)) passes a regular file
+  only if its `fds` lists `file`, added to 0017 for this; the VM driver's
+  pool lists it.
 - T90's storage part closes without a helper: `nl-storage-local` holds no
   capability and reaches only its own directory. #349 is left with the
   net-bridge helper.

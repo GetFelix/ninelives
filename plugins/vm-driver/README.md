@@ -11,7 +11,9 @@ So far:
 
 **Which VMs a host runs.** The placement controller writes one desired entry per host listing the VMs placed there, and the driver follows that one key with felixd-driver's tracker, then claims `vm-qemu.vm.<id>` for each VM it lists. The driver never needs to list the cache.
 
-**Not yet:** the host loop, which follows the host's index, claims each VM, holds its claim and runs felixd-driver's `Resource::run` for it; the `Hypervisor` over storage-local, the pool's launcher and QMP; and the service in the image. felixd-driver is pinned to the commit at the tip of its unmerged stack (felixd PRs 424 to 431, at e259c1b), and moves to felixd's main once that stack merges.
+| `host` | The host loop: claims the host for the plugin (`<host>.vm-qemu`, whose lease token writes the host's action log and events), opens the log, follows `vm-qemu.host.<host>`, and for each VM listed claims `vm-qemu.vm.<id>` (waiting while another host holds it), holds the claim and runs felixd-driver's `Resource::run`. A VM taken off the list is stopped by its own loop, then its claim released. Losing the host claim stops every VM's loop and no VM |
+
+**Not yet:** the `Hypervisor` over storage-local, the pool's launcher and QMP; the service in the image; a test of the host loop against a broker (felixd's broker tests need `FELIX_BROKERS`); and settling open intents of VMs no longer listed on the host, which only a VM's own loop does today. felixd-driver is pinned to the commit at the tip of its unmerged stack (felixd PRs 424 to 431, at e259c1b), and moves to felixd's main once that stack merges.
 
 ```
 cargo test

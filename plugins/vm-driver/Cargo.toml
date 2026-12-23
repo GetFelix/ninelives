@@ -14,16 +14,16 @@ anyhow = "1.0.104"
 # felixd PRs 424, 425, 427, 428, 429 and 431, not merged yet: the commit at
 # the tip of that stack. Moves to felixd's main, then a tag, once they merge.
 felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "e259c1bf48166330b1d4aceedca3ac838e1717ab" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "e259c1bf48166330b1d4aceedca3ac838e1717ab" }
+# The client felixd-driver links, for the host loop's connection.
+felix-client = "0.8.0-preview.4"
 nl-vm-qemu = { path = "../vm-qemu" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
-# ConditionalWrite, for an action log in memory; the version felixd-driver
-# links.
-felix-client = "0.8.0-preview.4"
 felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "e259c1bf48166330b1d4aceedca3ac838e1717ab", features = ["test-util"] }
-tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
 
 [lints]
 workspace = true

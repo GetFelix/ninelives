@@ -270,9 +270,10 @@ separate writing adapter:
    request would wait forever.
 3. Read where `wl.admission.out` and `sys.specs` end, past their tails, so
    the decision and the record are after them.
-4. If the spec needs a record level, check that admission's last decision
-   says its module reads it, so admission cannot accept the spec without what
-   it does not know (felixd #65).
+4. felixd checks that admission's module reads the record level a spec
+   needs (felixd #65). `fx run`'s spec sets nothing that needs a level, so
+   every admission module reads it whole; a test fails if felixd's defaults
+   change that, and a later slice that adds settings adds the check.
 5. Upload the module to `modules` under its sha256, chunked as
    felixd-core's `module::split` cuts it, chunks first. The keys are the
    content's hashes, so an upload changes nothing a reader trusts: a wrong

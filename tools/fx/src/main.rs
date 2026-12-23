@@ -1,6 +1,7 @@
 //! `fx`: asks a NineLives cluster's log why a record exists, what a
 //! workload held after an input, and what another module would have decided,
-//! and asks its admission to run a module.
+//! asks its admission to run a module, and reads the issuer's registry as an
+//! operator.
 //!
 //! A client run by a person on their own computer, with their own
 //! credentials (decision 0011). The design is docs/components/fx.md.
@@ -11,6 +12,7 @@ mod at;
 mod config;
 mod felix;
 mod intake;
+mod issuer;
 mod path;
 mod records;
 mod render;
@@ -41,6 +43,28 @@ fn main() -> ExitCode {
             ),
             ExitCode::SUCCESS,
         ),
+        Command::Issuer { ask, json, conn } => {
+            let mut link = match issuer::Tls::new(&conn) {
+                Ok(link) => link,
+                Err(error) => return fail(&error),
+            };
+            match issuer::run(&mut link, &ask) {
+                Ok(got) => {
+                    let text = if json {
+                        let mut j = issuer::json_of(&ask, &got);
+                        j.push('\n');
+                        j
+                    } else {
+                        issuer::text(&ask, &got)
+                    };
+                    out(&text, ExitCode::SUCCESS)
+                }
+                Err(issuer::Fail::Answered(outcome)) => {
+                    stopped("issuer", &issuer::answered(&ask, outcome), json)
+                }
+                Err(issuer::Fail::Error(error)) => fail(&error),
+            }
+        }
         Command::Why { record, json, conn } => {
             let start = match path::parse_at(&record) {
                 Ok(at) => at,

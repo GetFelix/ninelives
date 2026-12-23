@@ -224,10 +224,13 @@ impl Events for Sink {
 
 /// The desired cache in memory, as read again before a destructive step.
 #[derive(Default, Clone)]
-struct Source(Arc<StdMutex<Option<(u64, Vec<u8>)>>>);
+struct Source(Arc<StdMutex<Option<Versioned>>>);
+
+/// A desired entry's version and value.
+type Versioned = (u64, Vec<u8>);
 
 impl desired::Source for Source {
-    async fn get(&self, _: &str) -> Result<Option<(u64, Vec<u8>)>> {
+    async fn get(&self, _: &str) -> Result<Option<Versioned>> {
         Ok(self.0.lock().unwrap().clone())
     }
 }

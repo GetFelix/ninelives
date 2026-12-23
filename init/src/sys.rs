@@ -868,6 +868,25 @@ pub(crate) fn fd_stat(fd: RawFd) -> io::Result<(u32, u64, u64, u64)> {
     Ok((st.st_mode, st.st_dev, st.st_ino, st.st_rdev))
 }
 
+/// `STA_UNSYNC` in `adjtimex`'s status: the clock is not synchronized.
+const STA_UNSYNC: libc::c_int = 0x0040;
+
+/// Whether the kernel reports the clock synchronized: `adjtimex` with no
+/// modes, which needs no capability and changes nothing, and `STA_UNSYNC`
+/// clear (T69).
+pub(crate) fn clock_synced() -> io::Result<bool> {
+    let mut tx = MaybeUninit::<libc::timex>::zeroed();
+    // SAFETY: `tx` is a zeroed `timex`, so `modes` is 0 and the kernel only
+    // fills it in; the pointer is valid for the whole call.
+    if unsafe { libc::adjtimex(tx.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: zeroed is a valid `timex` (every field is a plain integer),
+    // and the call above succeeded.
+    let tx = unsafe { tx.assume_init() };
+    Ok(tx.status & STA_UNSYNC == 0)
+}
+
 /// `CLOSE_RANGE_CLOEXEC`.
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
 

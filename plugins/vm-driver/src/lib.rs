@@ -6,10 +6,11 @@
 //!
 //! - [`wire`]: the desired entries it reads (a host's VMs, each VM's spec
 //!   and power) and the status it reports.
-//! - [`act`]: one step through the action log, and settling the steps a
-//!   driver that stopped left open.
+//! - [`plugin`]: the VM rules as a plugin of felixd-driver's reconcile
+//!   loop, which holds the claims, settles steps a stopped driver left
+//!   open, reports observed entries and takes the steps.
 
 #![deny(unsafe_code)]
 
-pub mod act;
+pub mod plugin;
 pub mod wire;

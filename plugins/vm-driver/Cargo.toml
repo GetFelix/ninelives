@@ -9,17 +9,21 @@ publish = false
 
 [dependencies]
 anyhow = "1.0.104"
-# felixd's driver runtime: claims, the action log, observed entries and the
-# desired tracker (felixd docs/driver-workloads.md). felixd PRs 424, 425,
-# 427, 428 and 429, not merged yet: the commit at the tip of that stack.
-# Moves to felixd's main, then a tag, once they merge.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "da197da7c32f5909ed3807f8c9c6e69680a2feee" }
+# felixd's driver runtime: claims, the action log, observed entries, the
+# desired tracker and the reconcile loop (felixd docs/driver-workloads.md).
+# felixd PRs 424, 425, 427, 428, 429 and 431, not merged yet: the commit at
+# the tip of that stack. Moves to felixd's main, then a tag, once they merge.
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "4b61ba2655a9e7873484689ab45224bdbdcb6fda" }
 nl-vm-qemu = { path = "../vm-qemu" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["macros", "rt"] }
+# ConditionalWrite, for an action log in memory; the version felixd-driver
+# links.
+felix-client = "0.8.0-preview.4"
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "4b61ba2655a9e7873484689ab45224bdbdcb6fda", features = ["test-util"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
 
 [lints]
 workspace = true

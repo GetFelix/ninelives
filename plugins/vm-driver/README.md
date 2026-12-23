@@ -1,17 +1,17 @@
 # vm-driver
 
-`ninelives:vm-qemu`'s driver ([#264](https://github.com/GetFelix/ninelives/issues/264)): the process on each compute machine that runs the VMs placed there. It reads desired state, decides each VM's next step with `nl_vm_qemu::next` ([vm-qemu](../vm-qemu/)), and takes it through felixd's driver runtime, `felixd-driver` (claims, the action log, observed entries; felixd's [driver-workloads.md](https://github.com/GetFelix/felixd/blob/main/docs/driver-workloads.md)).
+`ninelives:vm-qemu`'s driver ([#264](https://github.com/GetFelix/ninelives/issues/264)): the process on each compute machine that runs the VMs placed there. It is a plugin of felixd's reconcile loop (`felixd_driver::reconcile`; felixd's [driver-workloads.md](https://github.com/GetFelix/felixd/blob/main/docs/driver-workloads.md)). That loop holds each VM's claim, settles the steps a stopped driver left open, reports the VM's observed entry and takes one step a round. This crate says what a VM is, what to report and what to do next, with `nl_vm_qemu::next`'s rules ([vm-qemu](../vm-qemu/)).
 
 So far:
 
 | Module | Does |
 |---|---|
 | `wire` | Reads the two desired entries the driver follows: `vm-qemu.host.<host>`, the VMs placed on the host, and `vm-qemu.vm.<id>`, a VM's power and spec, strictly (unknown fields and other formats refused, the spec checked). Writes a VM's status for its observed entry |
-| `act` | Takes one step: an intent on the action log, the call on the host with the intent's key, the outcome. Settles the intents a stopped driver left open by probing each by its key |
+| `plugin` | `VmPlugin`, felixd-driver's `Plugin` for VMs: sees a VM through a `Hypervisor`, reports its status, decides the next step (a step, a wait, a timed wait for a power-down, a start or a crash backoff, or releasing the claim once the VM is off the host's index and stopped), and takes it on the `Hypervisor` with the step's key and the claim's epoch. A start runs exactly the spec decided at the intent's version |
 
 **Which VMs a host runs.** The placement controller writes one desired entry per host listing the VMs placed there, and the driver follows that one key with felixd-driver's tracker, then claims `vm-qemu.vm.<id>` for each VM it lists. The driver never needs to list the cache.
 
-**Not yet:** the loop that holds the claims, follows the entries and calls `next`; the host's side of each step (storage-local's volumes, the pool's launcher, QMP); and the service in the image. felixd-driver is pinned to the commit at the tip of its unmerged stack (felixd PRs 424 to 429), and moves to felixd's main once that stack merges.
+**Not yet:** the host loop, which follows the host's index, claims each VM, holds its claim and runs felixd-driver's `Resource::run` for it; the `Hypervisor` over storage-local, the pool's launcher and QMP; and the service in the image. felixd-driver is pinned to the commit at the tip of its unmerged stack (felixd PRs 424 to 431), and moves to felixd's main once that stack merges.
 
 ```
 cargo test

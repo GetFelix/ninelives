@@ -344,7 +344,7 @@ dependencies = [
 [[package]]
 name = "felixd-core"
 version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=da197da7c32f5909ed3807f8c9c6e69680a2feee#da197da7c32f5909ed3807f8c9c6e69680a2feee"
+source = "git+https://github.com/GetFelix/felixd?rev=4b61ba2655a9e7873484689ab45224bdbdcb6fda#4b61ba2655a9e7873484689ab45224bdbdcb6fda"
 dependencies = [
  "serde",
  "serde_json",
@@ -356,7 +356,7 @@ dependencies = [
 [[package]]
 name = "felixd-driver"
 version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=da197da7c32f5909ed3807f8c9c6e69680a2feee#da197da7c32f5909ed3807f8c9c6e69680a2feee"
+source = "git+https://github.com/GetFelix/felixd?rev=4b61ba2655a9e7873484689ab45224bdbdcb6fda#4b61ba2655a9e7873484689ab45224bdbdcb6fda"
 dependencies = [
  "anyhow",
  "bytes",
@@ -626,6 +626,7 @@ name = "nl-vm-driver"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "felix-client",
  "felixd-driver",
  "nl-vm-qemu",
  "serde",

@@ -295,11 +295,13 @@ impl<T: Transport> Drop for Tpm<T> {
     }
 }
 
-/// TPM response codes worth a retry: `TPM_RC_RETRY`, `TPM_RC_YIELDED`,
-/// `TPM_RC_TESTING` and their kind, `TPM_RC_MEMORY` and the object and
-/// session memory a busy resource manager runs out of.
+/// TPM response codes worth a retry, the warnings that pass by themselves:
+/// out of object memory, session memory, memory, session handles or object
+/// handles (`0x902` to `0x906`), `TPM_RC_YIELDED`, `TPM_RC_CANCELED`,
+/// `TPM_RC_TESTING`, `TPM_RC_NV_RATE`, `TPM_RC_RETRY` and
+/// `TPM_RC_NV_UNAVAILABLE`.
 fn retryable(rc: u32) -> bool {
-    matches!(rc, 0x922 | 0x908 | 0x90a | 0x904 | 0x902 | 0x903)
+    matches!(rc, 0x902..=0x906 | 0x908..=0x90a | 0x920 | 0x922 | 0x923)
 }
 
 fn stop(e: Error) -> Stop {

@@ -133,13 +133,13 @@ PR 422](https://github.com/GetFelix/felixd/pull/422), in review, the
 materialized view [#274](https://github.com/GetFelix/ninelives/issues/274)
 asked for). The workload's holder then folds its `entry` outputs, after they
 land, into felixd's cache `views` in the workload namespace: key
-`names/<view>:<path>`, the latest output winning, an empty payload marking
+`names/entry/<view>:<path>`, the latest output winning, an empty payload marking
 the key deleted. A client reads that key and decodes the value with
 felixd-core's `views::Entry`: a payload, deleted, or a payload too large for
 a cache value, read from the output record at the entry's offset, which an
 entry of at most 1 KiB never is. The entry names the output record it came
 from, so a client that must be sure checks it on `wl.names.out`, which only
-the holder writes. A `view` spec needs record level 8, so every node must
+the holder writes, for as long as the stream keeps the record. A `view` spec needs record level 8, so every node must
 run a felixd that has it, and `felixd init` must be run again on a namespace
 made before it, which creates `views` and gives nodes write on it.
 
@@ -176,7 +176,7 @@ writes as an `entry` output too, at most 1,024 names, once the cache exists.
 | `names` (the workload) | Read `sys.names.in`; write `wl.names.out` (felixd's node grants, as for any workload) |
 | `names`'s holder, folding its view | Write felixd's `views` cache (felixd's node grants, as `felixd init` sets them) |
 | A principal who binds | Publish on `sys.names.in` |
-| A client that resolves | `cache.read` on the `names/` prefix of `views`, which reads this view and no other |
+| A client that resolves | `cache.read` on the `names/entry/` prefix of `views`, which reads this view and no other |
 | An operator | As a principal; the program's policy lists operators by principal, as admission's does |
 
 `names` runs as a system program, in the system tenant on control machines
@@ -247,7 +247,7 @@ operator. A client should show where a resolved name came from (`own` or
 `root`, and who bound it), so a person can tell a name someone else chose for
 them.
 
-**Reveals**: whoever can read the `names/` keys of `views`, or `wl.names.out`, can read every view's names,
+**Reveals**: whoever can read the `names/entry/` keys of `views`, or `wl.names.out`, can read every view's names,
 including other principals' `/u/` subtrees. Names are not secrets, but they
 can say what someone works on. That is the open question below.
 
@@ -272,7 +272,7 @@ is [#273](https://github.com/GetFelix/ninelives/issues/273)'s.
 Decided on 2026-12-23:
 
 - **Views are readable by the tenant.** Anyone who can read `wl.names.out`
-  or the `names/` keys of `views` sees every principal's names, since names grant
+  or the `names/entry/` keys of `views` sees every principal's names, since names grant
   nothing. Revisited with mission control's sign-in (decision 0016).
 - **No directory binds.** Binding `/svc/` to a prefix of stream names does
   not map every name under it, until a real use needs it.

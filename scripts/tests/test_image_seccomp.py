@@ -182,6 +182,38 @@ class Checks(unittest.TestCase):
                     sp.compile_profile("bad", "x86_64", pathlib.Path(d))
 
 
+class Pools(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.profiles = pathlib.Path(self.dir.name)
+        (self.profiles / "syscalls.toml").write_bytes(sp.TABLES.read_bytes())
+        (self.profiles / "worker.toml").write_text('program = "w"\n[[allow]]\nwhy = "w"\ncalls = ["read"]\n')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def config(self, service_profile: str = "") -> dict:
+        service = {"name": "svc", "children": {"seccomp": f"{sp.INSTALL_DIR}/worker.bpf"}}
+        if service_profile:
+            service["seccomp"] = f"{sp.INSTALL_DIR}/{service_profile}.bpf"
+        return {"service": [service]}
+
+    def test_a_profile_only_a_pool_names_is_compiled(self):
+        files = sp.programs_for(self.config(), "x86_64", self.profiles)
+        self.assertEqual(files, {f"{sp.INSTALL_DIR}/worker.bpf": sp.compile_profile("worker", "x86_64", self.profiles)})
+
+    def test_a_pools_profile_may_not_allow_a_namespace_or_a_mount(self):
+        for call in ("unshare", "setns", "mount", "fsmount"):
+            (self.profiles / "worker.toml").write_text(
+                f'program = "w"\n[[allow]]\nwhy = "w"\ncalls = ["read", "{call}"]\n')
+            with self.assertRaisesRegex(ValueError, f"allows {call}"):
+                sp.programs_for(self.config(), "x86_64", self.profiles)
+        # The same profile as a service's own is not a pool's.
+        (self.profiles / "svc.toml").write_text('program = "s"\n[[allow]]\nwhy = "w"\ncalls = ["unshare"]\n')
+        (self.profiles / "worker.toml").write_text('program = "w"\n[[allow]]\nwhy = "w"\ncalls = ["read"]\n')
+        self.assertIn(f"{sp.INSTALL_DIR}/svc.bpf", sp.programs_for(self.config("svc"), "x86_64", self.profiles))
+
+
 class Image(unittest.TestCase):
     def test_the_test_variant_installs_the_profiles_its_smoke_services_name(self):
         config = ic.tomllib.loads(ic.variant_init_config("test").decode())

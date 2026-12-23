@@ -30,6 +30,7 @@ pub(crate) fn start() -> Entry {
             raft: [4; 32],
         },
         time: NOW,
+        log_key: None,
     })
 }
 

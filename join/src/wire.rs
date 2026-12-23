@@ -786,7 +786,7 @@ impl Message {
             TYPE_ASSERT => &[],
             TYPE_FETCH | TYPE_FETCHED => &[2],
             TYPE_ADMIN => &[2, 3, 4, 5, 6, 7],
-            TYPE_ADMIN_ANSWER => &[2, 3, 4, 5],
+            TYPE_ADMIN_ANSWER => &[2, 3, 4, 5, 6, 7],
             _ => return Err(MessageError::UnknownType(ty)),
         };
         // Only Renewed's tag 2 repeats: `split` let it through for any type.

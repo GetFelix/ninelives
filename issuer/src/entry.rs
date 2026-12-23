@@ -58,6 +58,10 @@ pub struct Start {
     pub roots: Roots,
     /// When.
     pub time: u64,
+    /// Tag 8: the log key's SubjectPublicKeyInfo, which signs the mirror
+    /// records and head (security-log.md). Registries provisioned before
+    /// it have none, and their issuer answers no Log.
+    pub log_key: Option<[u8; SPKI_LEN]>,
 }
 
 /// Where a token may be redeemed from: an IPv4 or IPv6 prefix with no host
@@ -607,6 +611,9 @@ impl Entry {
                 }
                 records::push(&mut out, 6, &roots)?;
                 records::push(&mut out, 7, &s.time.to_be_bytes())?;
+                if let Some(key) = &s.log_key {
+                    records::push(&mut out, 8, key)?;
+                }
             }
             Entry::TokenMade(t) => {
                 records::push(&mut out, 2, &t.token)?;
@@ -828,7 +835,7 @@ impl Entry {
             .map_err(|_| EntryError::Type)?;
         let entry = match ty {
             1 => {
-                f.last(7)?;
+                f.last(8)?;
                 if u16::from_be_bytes(exact(2, f.one(2)?)?) != VERSION {
                     return Err(EntryError::Field(2));
                 }
@@ -850,6 +857,7 @@ impl Entry {
                         raft: exact(6, raft)?,
                     },
                     time: time(7, f.one(7)?)?,
+                    log_key: f.opt(8)?.map(|c| exact(8, c)).transpose()?,
                 })
             }
             2 => {

@@ -320,3 +320,46 @@ issuer-provision:x:1010:
         ["passwd: uid 1010 is both issuer-provision's and issuer-serve's"]
     );
 }
+
+#[test]
+fn a_pool_has_its_own_group_and_no_named_user_in_its_uids() {
+    use crate::config::pool::tests::{POOL, with_pool};
+    let c = config::load(with_pool(POOL).as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let check = |passwd: &str, group: &str| match parse(passwd.as_bytes(), group.as_bytes()) {
+        Ok(a) => compare(&c, &a).0,
+        Err(p) => p.0,
+    };
+    let group = format!("{GROUP}felixd-pool:x:2100:\n");
+    assert_eq!(check(PASSWD, &group), Vec::<String>::new());
+
+    let found = check(PASSWD, GROUP);
+    assert!(
+        found
+            .iter()
+            .any(|f| f.contains("group has no gid 2100 for its pool")),
+        "{found:#?}"
+    );
+    let found = check(PASSWD, &format!("{GROUP}workers:x:2100:\n"));
+    assert!(
+        found
+            .iter()
+            .any(|f| f.contains("pool gid 2100 is group workers, not felixd-pool")),
+        "{found:#?}"
+    );
+    // Without the pool, its group is no one's.
+    let found = problems(PASSWD, &group);
+    assert!(
+        found
+            .iter()
+            .any(|f| f.contains("felixd-pool (2100) is no service's group")),
+        "{found:#?}"
+    );
+    let passwd = format!("{PASSWD}worker:x:200001:2100:worker:/nonexistent:/usr/sbin/nologin\n");
+    let found = check(&passwd, &group);
+    assert!(
+        found
+            .iter()
+            .any(|f| f.contains("passwd's worker is inside its pool's uids")),
+        "{found:#?}"
+    );
+}

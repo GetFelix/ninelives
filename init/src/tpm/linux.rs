@@ -73,22 +73,21 @@ pub(crate) fn copy_event_log(data: &OwnedFd, holder: Holder) -> Result<Log, Errn
     )?;
     let name = |path: &'static str| path.strip_prefix("join/").unwrap_or(path);
     let Some(bytes) = log.bytes() else {
-        match unlinkat(&join, name(EVENT_LOG), AtFlags::empty()) {
-            Ok(()) | Err(Errno::NOENT) => {}
-            Err(e) => return Err(e),
-        }
+        remove(&join, name(EVENT_LOG))?;
         return Ok(log.outcome());
     };
+    // The directory is the join's, and an earlier, unfinished first boot ran
+    // it: whatever it left under this name is removed, never opened. A FIFO
+    // would hold PID 1 in the open, and a hard link would give the join
+    // another file on `$DATA`.
+    remove(&join, name(EVENT_LOG_NEW))?;
     let fd = openat2(
         &join,
         name(EVENT_LOG_NEW),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::from_raw_mode(0o400),
         ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
     )?;
-    if FileType::from_raw_mode(fstat(&fd)?.st_mode) != FileType::RegularFile {
-        return Err(Errno::EXIST);
-    }
     // Owner first: `fchown` clears the setuid and setgid bits.
     fchown(
         &fd,
@@ -112,6 +111,14 @@ pub(crate) fn copy_event_log(data: &OwnedFd, holder: Holder) -> Result<Log, Errn
     renameat(&join, name(EVENT_LOG_NEW), &join, name(EVENT_LOG))?;
     fsync(&join)?;
     Ok(Log::Copied)
+}
+
+/// Removes `name` beneath `dir`, when it is there.
+fn remove(dir: &OwnedFd, name: &str) -> Result<(), Errno> {
+    match unlinkat(dir, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// What the read of the firmware's log found.

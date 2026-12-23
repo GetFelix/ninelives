@@ -135,21 +135,25 @@ pub enum Refused {
     /// No signature, or one that does not verify against the key the
     /// installed set names.
     Signature,
-    /// An older generation than the installed one, or the same generation
-    /// with other bytes.
+    /// Not the generation right after the installed one, or the same
+    /// generation with other signed bytes.
     Generation {
         /// The installed generation.
         installed: u64,
         /// The candidate's.
         candidate: u64,
     },
-    /// A root that is not a self-signed P-256 CA certificate valid now.
+    /// A root that is not a self-signed P-256 CA certificate, or a root new
+    /// to this machine that is not valid now.
     Root(Ca),
     /// A CA whose roots are all new: replacing a root with no overlap would
     /// cut the machine off its peers.
     NoOverlap(Ca),
     /// The next signer is not one of the set's own issuer roots.
     NextSigner,
+    /// The installed set does not read: the trust directory is damaged, and
+    /// nothing new is accepted until it is repaired by a rejoin.
+    Installed,
 }
 
 impl fmt::Display for Refused {
@@ -172,6 +176,7 @@ impl fmt::Display for Refused {
             Self::Root(ca) => write!(f, "a {ca:?} root is not a valid self-signed P-256 CA"),
             Self::NoOverlap(ca) => write!(f, "every {ca:?} root is new; a rotation must overlap"),
             Self::NextSigner => f.write_str("the next signer is not one of the set's issuer roots"),
+            Self::Installed => f.write_str("the installed set does not read"),
         }
     }
 }
@@ -281,11 +286,19 @@ pub fn check(
     candidate: &[u8],
     now: Duration,
 ) -> Result<(Outcome, TrustSet), Refused> {
-    // The installed set was checked when it was installed; a parse failure
-    // here means the directory was damaged, and nothing new is accepted.
-    let current = parse(installed)?;
+    // The installed set was checked when it was installed; if it no longer
+    // reads, the directory was damaged, and that is its own answer.
+    let current = parse(installed).map_err(|_| Refused::Installed)?;
     // 1. Shape.
     let set = parse(candidate)?;
+    // The installed set offered again. The installed bytes are trusted, so
+    // equality needs no signature: generation 1 is unsigned, and a set that
+    // hands the next signature to a new key is not signed by that key. The
+    // signed part is compared, not the whole, since an ECDSA signature has
+    // a second valid form, and a copy with it is the same set.
+    if signed_part(&set, candidate) == signed_part(&current, installed) {
+        return Ok((Outcome::Same, set));
+    }
     // 2. This cluster.
     if set.issuer_name != current.issuer_name {
         return Err(Refused::OtherCluster);
@@ -293,27 +306,23 @@ pub fn check(
     // 3. Signed by the key the installed set names, before anything else
     //    in it is used.
     verify(&set, candidate, &current.next_signer)?;
-    // 4. Only forward, or the same bytes.
-    if set.generation == current.generation {
-        return if candidate == installed {
-            Ok((Outcome::Same, set))
-        } else {
-            Err(Refused::Generation {
-                installed: current.generation,
-                candidate: set.generation,
-            })
-        };
-    }
-    if set.generation < current.generation {
+    // 4. Exactly the next generation. Taking only the next one means every
+    //    set a machine installs was signed by the key the set before named,
+    //    and one set with a huge number cannot lock out the ones after it.
+    if Some(set.generation) != current.generation.checked_add(1) {
         return Err(Refused::Generation {
             installed: current.generation,
             candidate: set.generation,
         });
     }
-    // 5. Every root a self-signed P-256 CA, valid now.
+    // 5. Every root a self-signed P-256 CA; a root new to this machine must
+    //    also be valid now. A root it already trusts is kept even if it has
+    //    expired, so a late rotation can still overlap it.
     for ca in Ca::ALL {
         for root in set.roots(ca) {
-            let ok = der::parse(root).is_ok_and(|c| self_signed_p256_ca(&c) && valid_at(&c, now));
+            let known = current.roots(ca).contains(root);
+            let ok = der::parse(root)
+                .is_ok_and(|c| self_signed_p256_ca(&c) && (known || valid_at(&c, now)));
             if !ok {
                 return Err(Refused::Root(ca));
             }
@@ -336,6 +345,11 @@ pub fn check(
         return Err(Refused::NextSigner);
     }
     Ok((Outcome::Install, set))
+}
+
+/// The bytes a set's signature covers: all of it, for an unsigned set.
+fn signed_part<'a>(set: &TrustSet, bytes: &'a [u8]) -> &'a [u8] {
+    bytes.get(..set.signed_len).unwrap_or(bytes)
 }
 
 fn verify(set: &TrustSet, bytes: &[u8], signer: &[u8]) -> Result<(), Refused> {
@@ -526,9 +540,31 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(check(&step1, &step3, now()).unwrap().0, Outcome::Install);
-        // Straight from 1 to 3 would replace the cluster root with no overlap.
-        assert_eq!(
+        // A machine at 1 cannot skip to 3: it takes 2 first.
+        assert!(matches!(
             check(&c.first, &step3, now()).unwrap_err(),
+            Refused::Generation {
+                installed: 1,
+                candidate: 3
+            }
+        ));
+        // A next set that replaces the cluster root with no overlap.
+        let replace = c.issuer.sign(
+            encode(&Unsigned {
+                issuer_name: b"issuer.lab",
+                generation: 2,
+                roots: [
+                    std::slice::from_ref(&c.issuer.cert),
+                    std::slice::from_ref(&new_cluster),
+                    std::slice::from_ref(&c.internal),
+                    std::slice::from_ref(&c.raft),
+                ],
+                next_signer: &c.issuer.spki,
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            check(&c.first, &replace, now()).unwrap_err(),
             Refused::NoOverlap(Ca::Cluster)
         );
         // The same set again is a no-op; an older one is refused.
@@ -561,6 +597,11 @@ mod tests {
             .unwrap(),
         );
         check(&c.first, &add, now()).unwrap();
+        // Generation 2 offered again once installed is the same set, though
+        // the key it names did not sign it.
+        assert_eq!(check(&add, &add, now()).unwrap().0, Outcome::Same);
+        // And the join's unsigned set offered again is the same set too.
+        assert_eq!(check(&c.first, &c.first, now()).unwrap().0, Outcome::Same);
         let drop_old = |by: &Root| {
             by.sign(
                 encode(&Unsigned {
@@ -643,12 +684,41 @@ mod tests {
             check(&c.first, &bad_root, now()).unwrap_err(),
             Refused::Root(Ca::Raft)
         );
-        // An expired root.
+        // A root the machine already trusts is kept after it expires, so a
+        // late rotation can still overlap it; a new root must be valid now.
         let later = Duration::from_secs(NOW + 400 * 24 * 3600);
         let fine = c.issuer.sign(base(b"issuer.lab", 2, &raft, &c.issuer.spki));
+        assert_eq!(check(&c.first, &fine, later).unwrap().0, Outcome::Install);
+        let old = {
+            let s = Signer::new("raft-old");
+            let mut spec = Spec::ca("raft-old", s.spki());
+            spec.not_before = NOW - 400 * 24 * 3600;
+            spec.not_after = NOW - 24 * 3600;
+            testcert::sign(&spec, &s)
+        };
+        let with_expired = [c.raft.clone(), old];
+        let expired_new = c
+            .issuer
+            .sign(base(b"issuer.lab", 2, &with_expired, &c.issuer.spki));
         assert_eq!(
-            check(&c.first, &fine, later).unwrap_err(),
-            Refused::Root(Ca::Issuer)
+            check(&c.first, &expired_new, now()).unwrap_err(),
+            Refused::Root(Ca::Raft)
+        );
+        // A generation that skips ahead.
+        let skip = c
+            .issuer
+            .sign(base(b"issuer.lab", u64::MAX, &raft, &c.issuer.spki));
+        assert!(matches!(
+            check(&c.first, &skip, now()).unwrap_err(),
+            Refused::Generation {
+                installed: 1,
+                candidate: u64::MAX
+            }
+        ));
+        // A damaged installed set is its own answer.
+        assert_eq!(
+            check(b"damaged", &fine, now()).unwrap_err(),
+            Refused::Installed
         );
         // A next signer that is not one of the set's issuer roots.
         let elsewhere = c.issuer.sign(base(b"issuer.lab", 2, &raft, &stranger.spki));
@@ -656,8 +726,17 @@ mod tests {
             check(&c.first, &elsewhere, now()).unwrap_err(),
             Refused::NextSigner
         );
-        // A same-generation set with other bytes.
-        let same_gen = c.issuer.sign(base(b"issuer.lab", 1, &raft, &c.issuer.spki));
+        // The installed set's own fields, now signed, are the same set; a
+        // same-generation set with other fields is refused.
+        let signed_first = c.issuer.sign(base(b"issuer.lab", 1, &raft, &c.issuer.spki));
+        assert_eq!(
+            check(&c.first, &signed_first, now()).unwrap().0,
+            Outcome::Same
+        );
+        let two_raft = [c.raft.clone(), ca("raft-2")];
+        let same_gen = c
+            .issuer
+            .sign(base(b"issuer.lab", 1, &two_raft, &c.issuer.spki));
         assert!(matches!(
             check(&c.first, &same_gen, now()).unwrap_err(),
             Refused::Generation {
@@ -705,5 +784,45 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(parse(&set).unwrap_err(), Refused::Shape(_)));
+    }
+
+    /// P-256's group order, big-endian.
+    const ORDER: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63,
+        0x25, 0x51,
+    ];
+
+    #[test]
+    fn a_set_whose_signature_is_in_its_other_form_is_the_same_set() {
+        let c = cluster();
+        let two = c.issuer.sign(
+            encode(&Unsigned {
+                issuer_name: b"issuer.lab",
+                generation: 2,
+                roots: [
+                    std::slice::from_ref(&c.issuer.cert),
+                    std::slice::from_ref(&c.cluster),
+                    std::slice::from_ref(&c.internal),
+                    std::slice::from_ref(&c.raft),
+                ],
+                next_signer: &c.issuer.spki,
+            })
+            .unwrap(),
+        );
+        // (r, s) becomes (r, n - s), which verifies too.
+        let mut other = two.clone();
+        let at = other.len() - 32;
+        let mut borrow = 0i16;
+        for i in (0..32).rev() {
+            let d = i16::from(ORDER[i]) - i16::from(two[at + i]) - borrow;
+            borrow = i16::from(d < 0);
+            other[at + i] = d.rem_euclid(256) as u8;
+        }
+        assert_ne!(other, two);
+        assert_eq!(check(&c.first, &other, now()).unwrap().0, Outcome::Install);
+        // Installed in either form, the other form is the same set.
+        assert_eq!(check(&other, &two, now()).unwrap().0, Outcome::Same);
+        assert_eq!(check(&two, &other, now()).unwrap().0, Outcome::Same);
     }
 }

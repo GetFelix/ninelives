@@ -81,6 +81,10 @@ branch's: the version may not go down or leave the 6.18.y series, and
 Every stable release of the pinned line is taken (kernel.md, "Point
 releases").
 
+`.github/workflows/advisories.yml` does steps 1 and 2 every six hours and
+opens the pull request as a draft, with the release date and S9's 72-hour
+deadline in its text (#57). By hand:
+
 1. Find the release: the `longterm` entry for 6.18 in
    <https://www.kernel.org/releases.json>.
 2. Pin it. This downloads the tarball and signature, verifies the signature

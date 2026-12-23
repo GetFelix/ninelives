@@ -77,12 +77,13 @@ history and lists each decision it would change.
 > **Status:** early build, so most of the above is the design, not something
 > you can run on NineLives yet. An image builds and boots in qemu in CI (x86_64
 > and aarch64), with our init as PID 1. The init is written as far as starting
-> services, but the image's config lists none yet, so a booted machine runs no
-> services and has not joined a cluster. What runs today is in
+> services, but the production image's config lists none yet, so a booted
+> machine runs no services and has not joined a cluster. The test image runs
+> Felix and felixd on three VMs in CI and checks a failover. What runs today is in
 > [felixd](https://github.com/GetFelix/felixd) and here: leases, fenced output
 > and failover, `felixd replay` with `--diff` and `--what-if` (felixd
-> 0.2.0-preview.2), and the first slice of `fx why` in
-> [tools/fx](tools/fx/), tested against an in-memory log. VMs need hypervisor
+> 0.2.0-preview.2), and `fx why` and `fx at` in [tools/fx](tools/fx/), tested
+> against an in-memory log and felixd's own replay. VMs need hypervisor
 > effects, which are not built. The choices for the first
 > three milestones are recorded in [docs/decisions](docs/decisions/), the plan
 > and open questions are in [docs/design.md](docs/design.md), and the work is
@@ -142,8 +143,8 @@ look at one machine as a failure domain in
 | `init/` | Our init (PID 1), in Rust: mounts, the data partition, cgroups, the packet filter, one sandboxed launcher per service, restart and ordered shutdown. See [init/README.md](init/README.md) |
 | `rootfs/` | The image definition: read-only root, data partition, A/B partitions (proposed) |
 | `join/` | `nl-join`, the first-boot join, in Rust. So far the join config partition, the clock rules, the run's steps around the exchange with the issuer, the exchange's messages, the machine's keys, the checks on the issuer's answer, the TLS connection to the issuer, the order of the exchange, the credential writes, and the `nl-join` binary that runs them; no image runs it yet. See [join/README.md](join/README.md) |
-| `system/` | Programs that run on the log: scheduler, name service, `fx` shell |
-| `tools/` | Image build and qemu boot wrappers (`image.sh`, `boot.sh`); later the `fx` CLI and flashing |
+| `system/` | Programs that run on the log: scheduler and name service (M5) |
+| `tools/` | Image build and qemu boot wrappers (`image.sh`, `boot.sh`), the `fx` client in `tools/fx/` ([0011](docs/decisions/0011-fx-is-a-client.md)), and later flashing |
 | `images/` | Build targets (qemu x86_64 and aarch64, later clouds and Raspberry Pi) and `components.toml`, the pinned Felix and felixd releases |
 | `docs/` | The design, [decision records](docs/decisions/), [security and networking requirements](docs/requirements.md), [component designs](docs/components/) and the [felixd contract](docs/felixd-contract.md) |
 
@@ -177,10 +178,12 @@ power button and the request FIFO start an ordered shutdown, which is recorded,
 and the next boot reports how the previous one ended. The details are in
 [init/README.md](init/README.md) and [docs/components/init.md](docs/components/init.md).
 
-The image's `init.toml` has no services in it yet, so on the image none of the
-service steps run. Felix and felixd are pinned in `images/components.toml` but
-are not started. The first-boot join, and the third milestone, which boots
-three machines into a cluster that survives losing one, are not built.
+The production image's `init.toml` has no services in it yet, so on that
+image none of the service steps run. The test image starts Felix and felixd
+as services for the three-VM failover check in CI
+([#265](https://github.com/GetFelix/ninelives/issues/265)), and the issuer
+image runs the issuer. The first-boot join, and M2, which boots five machines
+into a cluster that survives losing one, are not built.
 
 On the console the init prints a banner naming the variant, build and kernel
 before its first record. On x86_64 the kernel image also draws the NineLives

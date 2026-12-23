@@ -5,7 +5,7 @@ depends on it, in its own pull request after this one.
 
 ## Context
 
-M4 ends with "the scheduler, the name service and the `fx` shell run as
+M5 ends with "the scheduler, the name service and the `fx` shell run as
 programs on the log". felixd's design sketches the commands
 ([felixd design](https://github.com/GetFelix/felixd/blob/main/docs/design.md)):
 
@@ -40,7 +40,7 @@ never a program in a production image. It talks to Felix's brokers as that
 person, with their own token and client certificate, and never with a
 machine's credentials. Its reads are limited by that person's grants, and its
 only write, `fx run`, goes through felixd's intake, so admission decides every
-change it makes and the request is a record on the log. "On the log" in M4
+change it makes and the request is a record on the log. "On the log" in M5
 means this for fx: everything it shows is read from records, everything it
 changes is a recorded request, and it keeps no state of its own. It decodes
 the records it reads with its own decoders for the felixd release the image

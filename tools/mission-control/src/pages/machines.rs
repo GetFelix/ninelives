@@ -419,7 +419,7 @@ fn MachineRow(m: Machine, cols: Vec<Col>, on: bool) -> Element {
                             span { class: if cls == "bad" { "bad" } else { "" }, " {word}" }
                         },
                         Col::Machine => rsx! {
-                            span { class: "mono strong", "{m.id}" }
+                            Link { class: "mono strong", to: Route::Node { id: m.id.to_string() }, "{m.id}" }
                         },
                         Col::Role => rsx! {
                             span { class: "muted", "{m.role_text}" }

@@ -357,15 +357,17 @@ impl Request {
         Ok(partition)
     }
 
-    /// The Start entry this request makes, at `time`.
+    /// The Start entry this request makes, at `time`, naming the log key
+    /// that signs the registry's mirror records (security-log.md).
     #[must_use]
-    pub fn start(&self, time: u64) -> Start {
+    pub fn start(&self, time: u64, log_key: [u8; SPKI_LEN]) -> Start {
         Start {
             issuer: self.issuer.clone(),
             broker: self.broker.clone(),
             control_plane: self.control_plane.clone(),
             roots: self.roots,
             time,
+            log_key: Some(log_key),
         }
     }
 }
@@ -382,6 +384,10 @@ pub struct Made {
     pub raft: Zeroizing<Vec<u8>>,
     /// The first assertion key.
     pub assertion: Zeroizing<Vec<u8>>,
+    /// The log key, which signs the registry's mirror records and head
+    /// (security-log.md). The ceremony does not certify it: its public key
+    /// is in Start, which an operator reads from the issuer to pin it.
+    pub log: Zeroizing<Vec<u8>>,
 }
 
 impl fmt::Debug for Made {
@@ -420,7 +426,17 @@ impl Made {
             internal: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
             raft: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
             assertion: make(&ECDSA_P256_SHA256_FIXED_SIGNING)?,
+            log: make(&ECDSA_P256_SHA256_FIXED_SIGNING)?,
         })
+    }
+
+    /// The log key's public half.
+    ///
+    /// # Errors
+    ///
+    /// It does not read: [`ProvisionError::Key`].
+    pub fn log_spki(&self) -> Result<[u8; SPKI_LEN], ProvisionError> {
+        spki(&self.log, &ECDSA_P256_SHA256_FIXED_SIGNING).ok_or(ProvisionError::Key)
     }
 
     /// The block the issuer shows for `code`: what the ceremony signs.
@@ -656,7 +672,7 @@ impl Answer {
             )?,
         );
         let list = List::read(&self.operators).map_err(ProvisionError::Operators)?;
-        list.check(&request.start(now.saturating_mul(1000)))
+        list.check(&request.start(now.saturating_mul(1000), made.log_spki()?))
             .map_err(ProvisionError::Operators)?;
         let now_ms = now.saturating_mul(1000);
         if list.contents.expiry <= now_ms

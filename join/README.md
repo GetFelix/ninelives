@@ -252,6 +252,7 @@ targets for the parsers a hostile disk, network or issuer reaches:
 | `frame` | a frame's body, and the raw bytes of a connection | an accepted message, the issuer's or one sent to it, encodes to the same frame; the reader stops at the frame's end; memory is bounded by the body's length, or by the frame limit while reading |
 | `cert` | a certificate in DER | when webpki or x509-cert accepts it too, every field `der` read is the same; memory is bounded by the length |
 | `tpm` | a TPM public area, `TPMS_ATTEST` or signature, or a firmware event log, as the attested join's two sides send them | an accepted public area decodes again from the bytes it kept, which its name and pin hash; memory is bounded by the length |
+| `trustset` | a trust root set, as `nl-trust` reads it from its inbox | an accepted set encodes to the same bytes; memory is bounded by the length |
 
 webpki checks the chains of the same certificates in the join, so a field
 the two read differently would be a check on the wrong certificate. It shows

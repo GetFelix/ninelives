@@ -268,6 +268,7 @@ pub struct Shared<D: Disk> {
     clock: Box<dyn Clock>,
     rng: Box<dyn SecureRandom + Send + Sync>,
     maker: admin::Maker,
+    log: Option<ring::signature::EcdsaKeyPair>,
 }
 
 impl<D: Disk> Shared<D> {
@@ -303,7 +304,16 @@ impl<D: Disk> Shared<D> {
             clock,
             rng,
             maker,
+            log: None,
         })
+    }
+
+    /// Signs Log answers with `key`, the log key Start names
+    /// (security-log.md). Without one, Log is refused.
+    #[must_use]
+    pub fn with_log_key(mut self, key: ring::signature::EcdsaKeyPair) -> Self {
+        self.log = Some(key);
+        self
     }
 
     /// The registry, for a reader such as a test or the admin commands.
@@ -450,6 +460,7 @@ fn certified<D: Disk>(
                         cas: &shared.cas,
                         keys: shared.keys.as_ref(),
                         assertions: &shared.assertions,
+                        log: shared.log.as_ref(),
                     },
                     client,
                     &command,

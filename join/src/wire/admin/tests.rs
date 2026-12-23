@@ -106,6 +106,14 @@ fn commands() -> Vec<Command> {
         Command::RemoveOperator {
             name: "ana@example".to_owned(),
         },
+        Command::Log {
+            after: None,
+            max: 1,
+        },
+        Command::Log {
+            after: Some(u64::MAX),
+            max: MAX_LOG_ENTRIES,
+        },
     ]
 }
 
@@ -129,6 +137,22 @@ fn answers() -> Vec<Answer> {
                 ],
                 next: Some(vec![3; 32]),
             }),
+            log: None,
+        },
+        Answer {
+            log: Some(LogPage {
+                head: vec![1; MAX_LOG_HEAD],
+                records: vec![vec![2; 300], vec![3; 1]],
+            }),
+            ..Answer::bare(Outcome::Done)
+        },
+        // Nothing after the cursor: the head alone.
+        Answer {
+            log: Some(LogPage {
+                head: vec![1; 10],
+                records: Vec::new(),
+            }),
+            ..Answer::bare(Outcome::Done)
         },
         Answer::bare(Outcome::Done),
         Answer::bare(Outcome::Refused),
@@ -137,6 +161,7 @@ fn answers() -> Vec<Answer> {
             outcome: Outcome::Done,
             config: Some(config(MAX_TOKEN_CONFIG)),
             page: None,
+            log: None,
         },
         page(Page::default()),
         page(Page {
@@ -205,6 +230,7 @@ fn page(page: Page) -> Answer {
         outcome: Outcome::Done,
         config: None,
         page: Some(page),
+        log: None,
     }
 }
 
@@ -321,6 +347,7 @@ fn the_largest_answer_and_command_fit_in_a_frame() {
         outcome: Outcome::Done,
         config: Some(config(MAX_TOKEN_CONFIG)),
         page: None,
+        log: None,
     });
     let list = Message::Admin(Command::Operators {
         list: vec![1; MAX_OPERATOR_LIST],
@@ -357,6 +384,7 @@ fn a_token_config_is_not_printed() {
             outcome: Outcome::Done,
             config: Some(config(3)),
             page: None,
+            log: None,
         })
     );
     assert!(text.contains("TokenConfig(3 bytes)"), "{text}");
@@ -367,7 +395,7 @@ fn a_token_config_is_not_printed() {
 
 #[test]
 fn an_unknown_command_or_outcome_is_refused() {
-    for code in [0u8, 15, 255] {
+    for code in [0u8, 18, 255] {
         let body = records(&[(1, &[14]), (2, &[code]), (3, &[0; 16])]);
         assert!(
             matches!(err(&body), MessageError::BadCommand(c) if c == code),
@@ -595,15 +623,16 @@ fn only_a_done_answer_carries_a_config() {
         outcome: Outcome::Refused,
         config: Some(config(4)),
         page: None,
+        log: None,
     })
     .encode();
     assert!(matches!(refused, Err(MessageError::Unencodable)));
-    let body = records(&[(1, &[15]), (2, &[1]), (6, &[1])]);
+    let body = records(&[(1, &[15]), (2, &[1]), (8, &[1])]);
     assert!(matches!(
         err(&body),
         MessageError::UnexpectedTag {
             message: 15,
-            tag: 6
+            tag: 8
         }
     ));
 }
@@ -1060,4 +1089,61 @@ fn an_image_s_name_is_visible_ascii_and_its_pin_and_hashes_are_32_bytes() {
         err(&records(&[(1, &[15]), (2, &[1]), (4, &rows)])),
         MessageError::BadRow
     );
+}
+
+#[test]
+fn a_log_is_bounded_on_both_sides() {
+    // Asking for none, or more than a page.
+    for max in [0, MAX_LOG_ENTRIES + 1] {
+        assert_eq!(
+            Message::Admin(Command::Log { after: None, max }).encode(),
+            Err(MessageError::Unencodable)
+        );
+    }
+    let page = |head: Vec<u8>, records: Vec<Vec<u8>>| Answer {
+        log: Some(LogPage { head, records }),
+        ..Answer::bare(Outcome::Done)
+    };
+    for bad in [
+        page(Vec::new(), vec![vec![1]]),
+        page(vec![1; MAX_LOG_HEAD + 1], vec![vec![1]]),
+        page(vec![1], vec![Vec::new()]),
+        page(vec![1], vec![vec![1]; usize::from(MAX_LOG_ENTRIES) + 1]),
+        page(vec![1], vec![vec![1; 30_000], vec![1; 30_000]]),
+        Answer {
+            log: Some(LogPage {
+                head: vec![1],
+                records: Vec::new(),
+            }),
+            ..Answer::bare(Outcome::Refused)
+        },
+    ] {
+        assert_eq!(
+            Message::AdminAnswer(bad).encode(),
+            Err(MessageError::Unencodable)
+        );
+    }
+    // The fullest page fits in a frame.
+    let full = page(vec![1; MAX_LOG_HEAD], vec![vec![7; MAX_LOG_BYTES - 4]]);
+    assert!(Message::AdminAnswer(full).encode().unwrap().len() <= crate::wire::MAX_FRAME);
+}
+
+#[test]
+fn a_log_answers_records_only_with_its_head() {
+    let mut list = Vec::new();
+    crate::records::push(&mut list, 1, &[8]).unwrap();
+    let body = records(&[(1, &[15]), (2, &[1]), (7, &list)]);
+    assert_eq!(err(&body), MessageError::Missing(6));
+    // No records is tag 7 left out, never an empty one.
+    let body = records(&[(1, &[15]), (2, &[1]), (6, &[1]), (7, &[])]);
+    assert_eq!(err(&body), MessageError::WrongLength { tag: 7, length: 0 });
+    // A Refused answer carries neither.
+    let body = records(&[(1, &[15]), (2, &[2]), (6, &[1])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 15,
+            tag: 6
+        }
+    ));
 }

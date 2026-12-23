@@ -26,6 +26,7 @@ import re
 import shlex
 import stat
 import struct
+import tomllib
 import subprocess
 import sys
 import tempfile
@@ -374,6 +375,44 @@ def check_init_config(entries, work: pathlib.Path, run=subprocess.run, variant: 
     return []
 
 
+FILTERS_DIR = "/usr/lib/ninelives/filters"
+
+
+def check_filters(entries, work: pathlib.Path, run=subprocess.run):
+    """The filters in the sealed root are what the image's own init compiles
+    from the image's own init.toml (init.md, "Filters compiled at build
+    time"; #370): `init filters` again into an empty directory, then the two
+    sets compared file by file and byte by byte. The init's boot check reads
+    a program's shape and what its compiler always writes; this is what
+    holds the rest of each file to the config that boots."""
+    by_path = {e.path: e for e in entries}
+    if any(p not in by_path or by_path[p].kind != "file" for p in (INIT, INIT_CONFIG)):
+        return []  # check_init_config reports it
+    binary, config, out = work / "init-filters", work / "init-filters.toml", work / "filters"
+    binary.write_bytes(by_path[INIT].content())
+    binary.chmod(0o500)
+    config.write_bytes(by_path[INIT_CONFIG].content())
+    out.mkdir()
+    try:
+        r = run([str(binary), "filters", str(config), str(out)], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [f"init filters: the image's init did not run: {e}"]
+    if r.returncode != 0:
+        said = " ".join((r.stdout + r.stderr).split())
+        return [f"init filters: the image's init refuses its own init.toml (exit {r.returncode}): {said}"]
+    want = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+    have = {posixpath.basename(e.path): e for e in entries
+            if posixpath.dirname(e.path) == FILTERS_DIR}
+    errors = [f"filters: {FILTERS_DIR}/{name} is not in the image" for name in sorted(set(want) - set(have))]
+    errors += [f"filters: {FILTERS_DIR}/{name} is in the image, but `init filters` does not write it"
+               for name in sorted(set(have) - set(want))]
+    for name in sorted(set(want) & set(have)):
+        e = have[name]
+        if e.kind != "file" or e.content() != want[name]:
+            errors.append(f"filters: {FILTERS_DIR}/{name} is not what the image's init compiles from its init.toml")
+    return errors
+
+
 def check_secrets(entries):
     out = []
     for e in entries:
@@ -627,6 +666,7 @@ def main() -> int:
     lock = ic.load_toml(ic.lock_path(arch))
     keep = ic.variant_packages(args.variant)
     users = ic.variant_users(args.variant)
+    range_errors = ic.uid_range_problems(users, tomllib.loads(ic.variant_init_config(args.variant).decode("utf-8")))
     removals = ic.variant_removals(args.variant, ic.load_removals(ic.ROOT / "rootfs" / "removals.toml"))
     execs = ic.for_arch(ic.variant_executables(args.variant, target), arch)
     shell_paths, shell_packages = (frozenset(x) for x in ic.variant_shells(args.variant, target))
@@ -634,7 +674,7 @@ def main() -> int:
                                               if (ic.IMAGES / "symlinks.toml").exists() else [])}
     budget = ic.load_toml(ic.IMAGES / "budget.toml")[arch]
 
-    errors: list[str] = []
+    errors: list[str] = list(range_errors)
     parts = read_gpt(args.image)
     sizes_cfg = target["sizes"]
     by_name = {p["name"]: p for p in parts}
@@ -710,6 +750,7 @@ def main() -> int:
         initdir = d / "init"
         initdir.mkdir()
         errors += check_init_config(entries, initdir, variant=args.variant)
+        errors += check_filters(entries, initdir)
         files = [{"path": e.path, "type": e.kind, "mode": e.mode, "uid": e.uid, "gid": e.gid, "size": e.size,
                   **({"sha256": e.sha256()} if e.kind == "file" else {}), **({"link": e.link} if e.link else {})}
                  for e in entries]

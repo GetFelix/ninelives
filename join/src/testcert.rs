@@ -92,6 +92,17 @@ impl Signer {
         }
     }
 
+    /// A signer over an existing PKCS#8 key.
+    pub(crate) fn from_pkcs8(name: &str, pkcs8: &[u8]) -> Self {
+        let rng = SystemRandom::new();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &rng).unwrap();
+        Self {
+            pair,
+            pkcs8: pkcs8.to_vec(),
+            name: name.to_owned(),
+        }
+    }
+
     /// The private key as PKCS#8, for a test TLS server.
     pub(crate) fn pkcs8(&self) -> Vec<u8> {
         self.pkcs8.clone()

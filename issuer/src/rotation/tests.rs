@@ -82,6 +82,7 @@ impl Rig {
             cas: &self.cas,
             keys: &self.keys,
             assertions: &self.assertions,
+            log: None,
         };
         let command = Command::Intermediate { ca, step };
         match admin::admin(&mut self.lab.reg, tools, &self.ana, &command, now).unwrap() {

@@ -554,3 +554,76 @@ fn a_sweep_removes_snapshots_no_record_keeps() {
     assert_eq!(fs::read_dir(dir.0.join("snapshots")).unwrap().count(), 1);
     assert!(file(&dir, "d0").exists());
 }
+
+#[test]
+fn a_roll_back_that_stopped_halfway_is_finished_first() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    store
+        .step(&step("d0", 1, 1, Action::Create { length: 4 * MIB }))
+        .unwrap();
+    write_at(&file(&dir, "d0"), 0, b"old");
+    let s1 = || Action::Snapshot { name: name("s1") };
+    store.step(&step("d0", 1, 2, s1())).unwrap();
+    write_at(&file(&dir, "d0"), 0, b"new");
+    // As a crash leaves it on either side of the rename: the record names
+    // the snapshot, and the file, of the same length, may be either.
+    let state = dir.0.join("state").join("d0");
+    let text = fs::read_to_string(&state).unwrap();
+    let rolling = text.replacen("\nkey ", "\nrolling s1\nkey ", 1);
+    fs::write(&state, &rolling).unwrap();
+
+    let refused = |r: Result<nl_storage_local::Outcome, StepError>| {
+        assert!(
+            matches!(&r, Err(StepError::RollingBack(n)) if n.as_str() == "s1"),
+            "{r:?}"
+        );
+    };
+    assert!(matches!(
+        store.open_volume(&id("d0"), false),
+        Err(StepError::RollingBack(_))
+    ));
+    refused(store.step(&step("d0", 1, 3, Action::Grow { length: 8 * MIB })));
+    refused(store.step(&step("d0", 1, 4, Action::Create { length: 4 * MIB })));
+    refused(store.step(&step("d0", 1, 5, Action::Snapshot { name: name("s2") })));
+    let gone = Action::DeleteSnapshot { name: name("s1") };
+    refused(store.step(&step("d0", 1, 6, gone)));
+    store.sweep().unwrap();
+    assert!(snap(&dir, "d0", "s1").exists());
+
+    store
+        .step(&step("d0", 1, 7, Action::RollBack { name: name("s1") }))
+        .unwrap();
+    assert_eq!(record(&dir, "d0").rolling, None);
+    assert!(store.open_volume(&id("d0"), false).is_ok());
+    assert_eq!(read_at(&file(&dir, "d0"), 0, 3), b"old");
+
+    fs::write(&state, &rolling).unwrap();
+    store.step(&step("d0", 1, 8, Action::Delete)).unwrap();
+    assert!(!file(&dir, "d0").exists());
+}
+
+#[test]
+fn a_roll_back_says_so_before_it_replaces_the_file() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    store
+        .step(&step("d0", 1, 1, Action::Create { length: MIB }))
+        .unwrap();
+    store
+        .step(&step("d0", 1, 2, Action::Snapshot { name: name("s1") }))
+        .unwrap();
+    write_at(&file(&dir, "d0"), 0, b"new");
+    // A directory where the record's temporary file goes: the record can't
+    // be written, so the volume's file must not have been replaced.
+    let blocker = dir.0.join("state").join(".d0.tmp");
+    fs::create_dir(&blocker).unwrap();
+    let back = || Action::RollBack { name: name("s1") };
+    assert!(store.step(&step("d0", 1, 3, back())).is_err());
+    assert_eq!(read_at(&file(&dir, "d0"), 0, 3), b"new");
+    assert!(!dir.0.join("volumes").join(".d0.tmp").exists());
+    fs::remove_dir(&blocker).unwrap();
+    store.step(&step("d0", 1, 3, back())).unwrap();
+    assert_eq!(record(&dir, "d0").rolling, None);
+    assert_eq!(read_at(&file(&dir, "d0"), 0, 3), [0; 3]);
+}

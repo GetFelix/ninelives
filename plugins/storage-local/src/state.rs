@@ -28,6 +28,10 @@ pub struct Record {
     /// The volume's snapshots, oldest first: each name and the length the
     /// volume had when it was taken. None once deleted.
     pub snapshots: Vec<(VolumeId, u64)>,
+    /// The snapshot a roll back is putting in the volume's place. Written
+    /// before the file is replaced and cleared after, so while it is set the
+    /// file may be the old one or the snapshot, and nobody opens it.
+    pub rolling: Option<VolumeId>,
     /// Recent step keys, oldest first.
     pub keys: VecDeque<Key>,
 }
@@ -67,6 +71,9 @@ impl Record {
         for (name, length) in &self.snapshots {
             s.push_str(&format!("snapshot {name} {length}\n"));
         }
+        if let Some(name) = &self.rolling {
+            s.push_str(&format!("rolling {name}\n"));
+        }
         for k in &self.keys {
             s.push_str("key ");
             s.push_str(&k.hex());
@@ -99,11 +106,23 @@ impl Record {
             _ => return Err(bad("deleted is not yes or no")),
         };
         let mut snapshots: Vec<(VolumeId, u64)> = Vec::new();
+        let mut rolling = None;
         let mut keys = VecDeque::new();
         for line in lines {
+            if let Some(name) = line.strip_prefix("rolling ") {
+                if rolling.is_some() || !keys.is_empty() {
+                    return Err(bad("a second or late rolling"));
+                }
+                let name = VolumeId::new(name).map_err(|e| bad(&format!("rolling: {e}")))?;
+                if !snapshots.iter().any(|(n, _)| *n == name) {
+                    return Err(bad("rolling to a snapshot not listed"));
+                }
+                rolling = Some(name);
+                continue;
+            }
             if let Some(rest) = line.strip_prefix("snapshot ") {
-                if !keys.is_empty() {
-                    return Err(bad("a snapshot after the keys"));
+                if rolling.is_some() || !keys.is_empty() {
+                    return Err(bad("a snapshot after rolling or the keys"));
                 }
                 let (name, length) = rest
                     .split_once(' ')
@@ -143,6 +162,7 @@ impl Record {
             length,
             deleted,
             snapshots,
+            rolling,
             keys,
         };
         // One text for one record: no `+5`, `05` or carriage returns.

@@ -47,7 +47,9 @@ pub enum Action {
     /// Make the volume what the snapshot holds, and its length the length
     /// it had then. The driver stops the VM first: QEMU keeps writing the
     /// old file through its fd, which the roll back replaces. It needs room
-    /// for one more copy while it runs, and fails cleanly without it.
+    /// for one more copy while it runs, and fails cleanly without it. One
+    /// interrupted while it replaced the file leaves a volume that takes only
+    /// a roll back or a delete, and is not opened, until one of them is done.
     RollBack { name: VolumeId },
     /// Remove a snapshot. Removing one that is not there is not an error.
     DeleteSnapshot { name: VolumeId },
@@ -95,6 +97,9 @@ pub enum StepError {
     NoSnapshot,
     /// A snapshot past [`MAX_SNAPSHOTS`].
     TooManySnapshots,
+    /// A roll back to this snapshot did not finish, so the volume's file may
+    /// be either one. Repeat it, or delete the volume.
+    RollingBack(VolumeId),
     /// The volume's file is not what its record says: a pending grow, a
     /// missing file, or something other than a regular file.
     Mismatch(String),
@@ -119,6 +124,7 @@ impl fmt::Display for StepError {
             Self::Deleted => f.write_str("the volume was deleted"),
             Self::NoSnapshot => f.write_str("no such snapshot"),
             Self::TooManySnapshots => write!(f, "the volume has {MAX_SNAPSHOTS} snapshots"),
+            Self::RollingBack(name) => write!(f, "a roll back to {name} did not finish"),
             Self::Mismatch(what) => write!(f, "volume file: {what}"),
             Self::Record(e) => e.fmt(f),
             Self::Io(e) => e.fmt(f),
@@ -347,6 +353,7 @@ impl Store {
             if r.deleted {
                 return Err(StepError::Deleted);
             }
+            Self::settled(&r)?;
             if r.length != length {
                 return Err(StepError::Exists { length: r.length });
             }
@@ -385,6 +392,7 @@ impl Store {
         if r.deleted {
             return Err(StepError::Deleted);
         }
+        Self::settled(&r)?;
         if length < r.length {
             return Err(StepError::Shrink { length: r.length });
         }
@@ -442,6 +450,14 @@ impl Store {
         Ok(r)
     }
 
+    /// Refuses a volume whose roll back was interrupted.
+    fn settled(r: &Record) -> Result<(), StepError> {
+        match &r.rolling {
+            Some(name) => Err(StepError::RollingBack(name.clone())),
+            None => Ok(()),
+        }
+    }
+
     fn open_volume_file(&self, id: &VolumeId, length: u64) -> Result<OwnedFd, StepError> {
         let fd = match openat(
             &self.volumes,
@@ -462,15 +478,17 @@ impl Store {
         Ok(fd)
     }
 
-    /// Copies `src` into a new file `temp` in `dir` and renames it to
-    /// `name`, removing the temporary file if anything fails, so a failed
-    /// copy leaves nothing behind and a finished one appears whole.
+    /// Copies `src` into a new file `temp` in `dir`, runs `ready` once the
+    /// copy is on disk, and renames it to `name`. The temporary file is
+    /// removed if anything fails, so a failed copy leaves nothing behind and
+    /// a finished one appears whole.
     fn copy_into(
         dir: &OwnedFd,
         src: &OwnedFd,
         length: u64,
         temp: &str,
         name: &str,
+        ready: impl FnOnce() -> Result<(), StepError>,
     ) -> Result<(), StepError> {
         let copied = (|| -> Result<(), StepError> {
             let fd = openat(
@@ -482,6 +500,7 @@ impl Store {
             regular_length(&fd).map_err(|e| StepError::Mismatch(e.to_string()))?;
             copy_sparse(src, &fd, length)?;
             fsync(&fd)?;
+            ready()?;
             renameat(dir, temp, dir, name)?;
             fsync(dir)?;
             Ok(())
@@ -499,6 +518,7 @@ impl Store {
         name: &VolumeId,
     ) -> Result<Outcome, StepError> {
         let mut r = Self::live(record)?;
+        Self::settled(&r)?;
         if r.snapshots.iter().any(|(n, _)| n == name) {
             let length = r.length;
             return self.commit(step, Some(r), length, false);
@@ -515,6 +535,7 @@ impl Store {
             r.length,
             &snapshot_temp(id, name),
             &snapshot_file(id, name),
+            || Ok(()),
         )?;
         r.snapshots.push((name.clone(), r.length));
         let length = r.length;
@@ -527,7 +548,7 @@ impl Store {
         record: Option<Record>,
         name: &VolumeId,
     ) -> Result<Outcome, StepError> {
-        let r = Self::live(record)?;
+        let mut r = Self::live(record)?;
         let Some(&(_, length)) = r.snapshots.iter().find(|(n, _)| n == name) else {
             return Err(StepError::NoSnapshot);
         };
@@ -552,7 +573,19 @@ impl Store {
                 "{id}@{name}: file is {have} bytes, record {length}"
             )));
         }
-        Self::copy_into(&self.volumes, &src, length, &temp_name(id), &file_name(id))?;
+        // The record says so before the file changes, because the file alone
+        // cannot: one of the same length looks like the old one, and a longer
+        // one like a grow to finish.
+        r.rolling = Some(name.clone());
+        Self::copy_into(
+            &self.volumes,
+            &src,
+            length,
+            &temp_name(id),
+            &file_name(id),
+            || self.write_record(id, &r),
+        )?;
+        r.rolling = None;
         self.commit(step, Some(r), length, false)
     }
 
@@ -563,6 +596,7 @@ impl Store {
         name: &VolumeId,
     ) -> Result<Outcome, StepError> {
         let mut r = Self::live(record)?;
+        Self::settled(&r)?;
         r.snapshots.retain(|(n, _)| n != name);
         let length = r.length;
         let outcome = self.commit(step, Some(r), length, false)?;
@@ -614,12 +648,14 @@ impl Store {
             length,
             deleted,
             snapshots: Vec::new(),
+            rolling: None,
             keys: Default::default(),
         });
         r.length = length;
         r.deleted = deleted;
         if deleted {
             r.snapshots.clear();
+            r.rolling = None;
         }
         r.remember(step.key.clone());
         self.write_record(&step.volume, &r)?;
@@ -680,6 +716,7 @@ impl Store {
         if r.deleted {
             return Err(StepError::Deleted);
         }
+        Self::settled(&r)?;
         let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         if direct {
             flags |= OFlags::DIRECT;

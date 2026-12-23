@@ -35,6 +35,10 @@ pub const ALG_NULL: u16 = 0x0010;
 pub const ALG_ECDSA: u16 = 0x0018;
 /// `TPM_ALG_ECC`.
 pub const ALG_ECC: u16 = 0x0023;
+/// `TPM_ALG_RSAES`.
+const ALG_RSAES: u16 = 0x0015;
+/// `TPM_ALG_ECDAA`.
+const ALG_ECDAA: u16 = 0x001a;
 /// `TPM_ECC_NIST_P256`.
 pub const ECC_NIST_P256: u16 = 0x0003;
 
@@ -355,9 +359,14 @@ fn scheme(r: &mut Reader<'_>) -> Result<Option<Scheme>, Malformed> {
     if scheme == ALG_NULL {
         return Ok(None);
     }
-    // ECDAA carries a count after its hash; no key here uses it.
-    if scheme == 0x001a {
+    // Two schemes are not just a hash: ECDAA carries a count after it, and
+    // RSAES carries nothing. No key here uses either, and read as the
+    // others they would shift every field after them.
+    if scheme == ALG_ECDAA {
         return Err(Malformed::Value("scheme ECDAA"));
+    }
+    if scheme == ALG_RSAES {
+        return Err(Malformed::Value("scheme RSAES"));
     }
     Ok(Some(Scheme {
         scheme,

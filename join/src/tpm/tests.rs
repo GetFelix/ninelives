@@ -250,6 +250,19 @@ impl SoftAk {
         a
     }
 
+    fn certify(&self, name: &[u8], qualifying: &[u8]) -> Vec<u8> {
+        let mut a = Vec::new();
+        a.extend_from_slice(&GENERATED.to_be_bytes());
+        a.extend_from_slice(&ST_ATTEST_CERTIFY.to_be_bytes());
+        tpm2b(&mut a, &self.public.name());
+        tpm2b(&mut a, qualifying);
+        a.extend_from_slice(&[0u8; 17]);
+        a.extend_from_slice(&[0u8; 8]);
+        tpm2b(&mut a, name);
+        tpm2b(&mut a, name);
+        a
+    }
+
     fn sign(&self, attest: &[u8]) -> Vec<u8> {
         let sig = self.pair.sign(&SystemRandom::new(), attest).unwrap();
         let sig = sig.as_ref();
@@ -342,4 +355,80 @@ fn short_signature_halves_are_left_padded() {
     tpm2b(&mut long, &[7; 33]);
     tpm2b(&mut long, &[9; 32]);
     assert_eq!(Signature::parse(&long), Err(Malformed::TooLong));
+}
+
+#[test]
+fn a_certified_key_that_is_not_fixed_to_the_tpm_or_can_decrypt_is_refused() {
+    // The AK certified each key truthfully; the key itself is what is wrong.
+    let ak = SoftAk::new();
+    let check = |key: &[u8]| {
+        let key = Public::parse(key).unwrap();
+        let attest = ak.certify(&key.name(), b"q");
+        check_certify(&ak.public, &attest, &ak.sign(&attest), b"q", &key)
+    };
+    let good = &KEY[2..];
+    assert!(check(good).is_ok());
+    let attributes = u32::from_be_bytes(good[4..8].try_into().unwrap());
+    for (set, clear) in [
+        (0, attr::SIGN),
+        (0, attr::FIXED_TPM),
+        (0, attr::FIXED_PARENT),
+        (0, attr::SENSITIVE_DATA_ORIGIN),
+        (attr::DECRYPT, 0),
+    ] {
+        let mut key = good.to_vec();
+        key[4..8].copy_from_slice(&((attributes | set) & !clear).to_be_bytes());
+        assert!(
+            matches!(check(&key), Err(Refused::ClusterKey(_))),
+            "{set:x} {clear:x}"
+        );
+    }
+    // An RSA key: TPM-made, but not one a renewal can be signed with.
+    let mut rsa = EK_RSA[2..].to_vec();
+    rsa[4..8].copy_from_slice(&attributes.to_be_bytes());
+    assert_eq!(
+        check(&rsa).unwrap_err(),
+        Refused::ClusterKey("not a P-256 key")
+    );
+}
+
+#[test]
+fn a_signed_structure_the_tpm_did_not_generate_is_refused() {
+    // The signature is good, so only the magic refuses it.
+    let ak = SoftAk::new();
+    let values = pcrs();
+    let mut attest = ak.quote(
+        &[(ALG_SHA256, &[0x10, 0x38, 0x00])],
+        &digest_of(&values),
+        b"q",
+    );
+    attest[0] ^= 1;
+    assert_eq!(
+        check_quote(&ak.public, &attest, &ak.sign(&attest), b"q", &values).unwrap_err(),
+        Refused::Malformed("attestation", Malformed::Value("magic: not TPM-generated"))
+    );
+}
+
+#[test]
+fn schemes_that_are_not_just_a_hash_are_refused() {
+    // An RSA public area whose scheme is RSAES, which has no fields.
+    let mut t = Vec::new();
+    t.extend_from_slice(&ALG_RSA.to_be_bytes());
+    t.extend_from_slice(&ALG_SHA256.to_be_bytes());
+    t.extend_from_slice(&attr::DECRYPT.to_be_bytes());
+    tpm2b(&mut t, &[]);
+    t.extend_from_slice(&ALG_NULL.to_be_bytes());
+    let head = t.clone();
+    t.extend_from_slice(&ALG_RSAES.to_be_bytes());
+    t.extend_from_slice(&2048u16.to_be_bytes());
+    t.extend_from_slice(&0u32.to_be_bytes());
+    tpm2b(&mut t, &[1; 256]);
+    assert_eq!(Public::parse(&t), Err(Malformed::Value("scheme RSAES")));
+    // ECDAA, with its count.
+    let mut t = head;
+    t[..2].copy_from_slice(&ALG_ECC.to_be_bytes());
+    t.extend_from_slice(&ALG_ECDAA.to_be_bytes());
+    t.extend_from_slice(&ALG_SHA256.to_be_bytes());
+    t.extend_from_slice(&0u16.to_be_bytes());
+    assert_eq!(Public::parse(&t), Err(Malformed::Value("scheme ECDAA")));
 }

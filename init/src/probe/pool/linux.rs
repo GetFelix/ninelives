@@ -333,6 +333,32 @@ fn first_instance(socket: &OwnedFd, pool: &crate::config::pool::Pool, data: &str
         }
     }
 
+    // A `reset` of the sleeper's slot, which is busy: refused, never
+    // dropped.
+    if !send(socket, &relay::encode_reset(SLEEPER), &[]) {
+        return code | POOL_IO;
+    }
+    loop {
+        match answer(socket) {
+            Some((Reply::Reset { slot, refused }, None)) if slot == SLEEPER => {
+                if !matches!(refused, Some((Reason::Busy, _))) {
+                    line(&format!("the busy slot's reset got {refused:?}"));
+                    code |= POOL_RESET;
+                }
+                break;
+            }
+            Some((exited @ Reply::Exited { .. }, None)) => early_exits.push(exited),
+            other => {
+                line(&format!(
+                    "the busy slot's reset got {:?}",
+                    other.map(|o| o.0)
+                ));
+                code |= POOL_RESET;
+                break;
+            }
+        }
+    }
+
     // Every checking child's exit, each with 0.
     let mut waiting: Vec<u16> = running.iter().map(|(s, _)| *s).collect();
     let mut exits = early_exits;
@@ -360,6 +386,19 @@ fn first_instance(socket: &OwnedFd, pool: &crate::config::pool::Pool, data: &str
     // Slot 0's directory, emptied, then a child that finds it so.
     if !send(socket, &relay::encode_reset(0), &[]) {
         return code | POOL_IO;
+    }
+    match answer(socket) {
+        Some((
+            Reply::Reset {
+                slot: 0,
+                refused: None,
+            },
+            None,
+        )) => {}
+        other => {
+            line(&format!("slot 0's reset got {:?}", other.map(|o| o.0)));
+            return code | POOL_RESET;
+        }
     }
     if !start(socket, 300, 0, &["probe", "child", "empty", "0"], &[]) {
         return code | POOL_IO;

@@ -39,11 +39,16 @@ const STARTED: u8 = 3;
 const REFUSED: u8 = 4;
 const EXITED: u8 = 5;
 const SLOTS: u8 = 6;
+const RESET_DONE: u8 = 7;
 
 const STARTED_LEN: usize = 1 + 8 + 2;
 const REFUSED_LEN: usize = 1 + 8 + 1 + 4;
 const EXITED_LEN: usize = 1 + 2 + 1 + 4;
 const RESET_LEN: usize = 1 + 2;
+const RESET_DONE_LEN: usize = 1 + 2 + 1 + 1 + 4;
+/// The most `reset`s one slot may have unanswered; one more is refused
+/// `busy`.
+pub(crate) const MAX_RESETS: usize = 4;
 const START_HEADER: usize = 1 + 8 + 2 + 2;
 
 /// What the service asks of its launcher.
@@ -113,10 +118,29 @@ pub(crate) enum Exit {
 /// What a launcher tells the side that asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Reply {
-    Started { id: u64, slot: u16 },
-    Refused { id: u64, reason: Reason, errno: i32 },
-    Exited { slot: u16, exit: Exit },
-    Slots { busy: Vec<u16> },
+    Started {
+        id: u64,
+        slot: u16,
+    },
+    Refused {
+        id: u64,
+        reason: Reason,
+        errno: i32,
+    },
+    Exited {
+        slot: u16,
+        exit: Exit,
+    },
+    Slots {
+        busy: Vec<u16>,
+    },
+    /// The answer to every `reset`: `None` once the slot's directory is
+    /// empty (or the pool gives it none), else why not. A slot whose
+    /// directory cannot be emptied is lost after this answer.
+    Reset {
+        slot: u16,
+        refused: Option<(Reason, i32)>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +194,17 @@ pub(crate) fn encode_reply(reply: &Reply) -> Vec<u8> {
             };
             out.push(how);
             out.extend_from_slice(&value.to_le_bytes());
+        }
+        Reply::Reset { slot, refused } => {
+            out.push(RESET_DONE);
+            out.extend_from_slice(&slot.to_le_bytes());
+            let (refused, reason, errno) = match refused {
+                None => (0u8, 0u8, 0i32),
+                Some((reason, errno)) => (1u8, reason.code(), *errno),
+            };
+            out.push(refused);
+            out.push(reason);
+            out.extend_from_slice(&errno.to_le_bytes());
         }
         Reply::Slots { busy } => {
             out.push(SLOTS);
@@ -272,6 +307,17 @@ pub(crate) fn decode_reply(bytes: &[u8]) -> Result<Reply, Malformed> {
                 _ => return Err(layout),
             };
             Reply::Exited { slot, exit }
+        }
+        (Some(RESET_DONE), RESET_DONE_LEN) => {
+            let slot = r.u16().ok_or(layout)?;
+            let refused = match (r.u8(), r.u8(), r.i32()) {
+                (Some(0), Some(0), Some(0)) => None,
+                (Some(1), Some(code), Some(errno)) => {
+                    Some((Reason::from_code(code).ok_or(layout)?, errno))
+                }
+                _ => return Err(layout),
+            };
+            Reply::Reset { slot, refused }
         }
         (Some(SLOTS), _) => {
             let count = r.u16().ok_or(layout)?;
@@ -397,6 +443,9 @@ pub(crate) struct Slots {
     /// The start in flight in each slot, if one is: its id, and the
     /// instance of the service that made it.
     pending: Vec<Option<(u64, u64)>>,
+    /// The `reset`s in flight in each slot, oldest first, each by the
+    /// instance that sent it: the slot's launcher answers them in order.
+    resets: Vec<Vec<u64>>,
     /// The current instance of the service: each start of the service is
     /// a new one, with a new pool socket.
     instance: u64,
@@ -424,6 +473,7 @@ impl Slots {
         Slots {
             slots: vec![Slot::Free; n],
             pending: vec![None; n],
+            resets: vec![Vec::new(); n],
             instance: 0,
         }
     }
@@ -460,12 +510,55 @@ impl Slots {
         }
     }
 
+    /// Notes a `reset` of the current instance for the slot, to pass on to
+    /// its launcher, or why not: only a free slot is emptied (0017), and a
+    /// child that still runs could write to its directory.
+    pub(crate) fn reset(&mut self, slot: u16) -> Result<(), Reason> {
+        let i = usize::from(slot);
+        match (self.slots.get(i), self.resets.get_mut(i)) {
+            (None, _) | (_, None) => Err(Reason::NoSlot),
+            (Some(Slot::Busy), _) => Err(Reason::Busy),
+            (Some(Slot::Lost), _) => Err(Reason::Lost),
+            (Some(Slot::Free), Some(queue)) if queue.len() >= MAX_RESETS => Err(Reason::Busy),
+            (Some(Slot::Free), Some(queue)) => {
+                queue.push(self.instance);
+                Ok(())
+            }
+        }
+    }
+
+    /// The slot's launcher is gone: how many of the current instance's
+    /// `reset`s there went unanswered, each to be refused `lost`.
+    pub(crate) fn lose_resets(&mut self, slot: u16) -> usize {
+        let instance = self.instance;
+        self.resets
+            .get_mut(usize::from(slot))
+            .map(|queue| {
+                let ours = queue.iter().filter(|&&from| from == instance).count();
+                queue.clear();
+                ours
+            })
+            .unwrap_or(0)
+    }
+
     /// A slot's launcher's answer, checked against what is in flight
     /// there: what to do with it, or `None` if the slot's launcher said
     /// something it could not have, which the caller treats as the slot
     /// lost.
     pub(crate) fn heard(&mut self, slot: u16, reply: &Reply) -> Option<Heard> {
         let i = usize::from(slot);
+        if let Reply::Reset { slot: s, .. } = reply {
+            let queue = self.resets.get_mut(i)?;
+            if *s != slot || queue.is_empty() {
+                return None;
+            }
+            let from = queue.remove(0);
+            return Some(if from == self.instance {
+                Heard::Forward
+            } else {
+                Heard::Drop
+            });
+        }
         let pending = *self.pending.get(i)?;
         let ours = |instance: u64| instance == self.instance;
         match (*self.slots.get(i)?, reply, pending) {

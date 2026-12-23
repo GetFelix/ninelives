@@ -5,9 +5,9 @@
 //! (none busy), starts a child that sleeps in the last slot, then a
 //! checking child in each other slot, then the starts its launcher must
 //! refuse: a busy slot, a slot past the pool, too many arguments, too many
-//! fds and an fd of a kind the pool does not list. Once the checking
-//! children have exited it empties the first slot's directory with
-//! `reset`, starts a child there that finds it empty, and exits, leaving
+//! fds and an fd of a kind the pool does not list, and a `reset` of the
+//! busy slot. Once the checking children have exited it empties the first
+//! slot's directory with `reset`, waits for the answer, starts a child there that finds it empty, and exits, leaving
 //! the sleeper. Its second instance finds the sleeper's slot busy in
 //! `slots`, stops it with its slot's `cgroup.kill` and sees it exit, then
 //! notes that it is done; every later instance finds the note and sleeps.
@@ -29,7 +29,8 @@ pub(crate) const POOL_START: i32 = 2;
 pub(crate) const POOL_CHILD: i32 = 4;
 /// A start that must be refused was not, or for another reason.
 pub(crate) const POOL_REFUSE: i32 = 8;
-/// The slot's directory was not empty after `reset`.
+/// A `reset` was not answered as it should be, or the slot's directory
+/// was not empty after it.
 pub(crate) const POOL_RESET: i32 = 16;
 /// The second instance did not find the sleeper, or could not stop it.
 pub(crate) const POOL_SECOND: i32 = 32;

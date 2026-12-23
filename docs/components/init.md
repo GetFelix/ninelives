@@ -2000,7 +2000,9 @@ How a child is started (`init/src/slot`, `init/src/relay.rs`):
   `fcntl`, `socketpair`, `waitid`, `getdents64`, `openat`, `unlinkat` and
   `lseek`. Its stdio is the service's output pipe, which each child
   inherits, and it writes one line there per start, refusal, exit and
-  `reset`.
+  `reset`. A child can write the same text, so those lines are a log and
+  nothing reads them as what happened; the replies on the pool socket
+  are.
 - **The service's side.** The service's launcher holds the slots'
   sockets, and gives each instance of its service a new `SOCK_SEQPACKET`
   pool socket as its stdin, fd 0, in place of `/dev/null`, sending `slots`
@@ -2025,14 +2027,19 @@ How a child is started (`init/src/slot`, `init/src/relay.rs`):
   `slots` said, and its `exited` goes to the new instance; after such a
   `refused` the slot is free with no exit to say so, and the new instance
   gets `slots` again. A service takes `slots` at any time as the busy set
-  from then on.
+  from then on. Every `reset` is answered: refused by the service's
+  launcher for a busy, lost or unknown slot, for one sent with fds, or
+  past four waiting in one slot; otherwise answered by the slot's
+  launcher once the directory is empty, or refused `reset` with the errno
+  when it will not empty, after which the slot is lost. A `start` sent
+  after an emptied answer finds the directory empty.
 - **The child.** Cloned with `clone3` into `<slot>/run/` at the pool's
   `oom_score_adj`, as the slot launcher's own child (no `CLONE_PARENT`, so
   it can reap it through the pidfd); signals reset; a new session; stderr a copy of stdout;
   the start's first fd on its stdin, fd 0, and the rest on 3 upward, in
   order (with none, stdin stays `/dev/null`), everything above
   close-on-exec;
-  the pool's rlimits; the pool's Landlock ruleset and its program behind
+  the pool's rlimits, hard and soft alike so it cannot raise its own; the pool's Landlock ruleset and its program behind
   the service prefix; then `execve` of the pool's program with the start's
   arguments and only the pool's `env`. A failure before `execve` comes
   back on a close-on-exec pipe as `refused` with the step's errno. When
@@ -2044,6 +2051,11 @@ How a child is started (`init/src/slot`, `init/src/relay.rs`):
   directory, never following a link, and only while no child runs. It
   walks the tree one directory at a time with one fd, making each `0700`
   first, so no mode or depth a child leaves can keep the slot out of use.
+- **Children go with their service.** A crash and restart of the service
+  keep its children, which the new instance finds in `slots`. Once the
+  service is stopped, has failed for good or has lost its launcher, PID 1
+  writes each slot's `run/cgroup.kill`, opened while root before the
+  drop: a service's own kill at its deadline reaches only its `run/`.
 - **A child that confines itself.** The service prefix in front of the
   pool's program refuses none of `seccomp`, the `landlock_*` calls and
   `prctl`, so the pool's program decides. One for children that sandbox

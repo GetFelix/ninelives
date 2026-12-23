@@ -55,6 +55,14 @@ fn replies_round_trip() {
             slot: 0,
             exit: Exit::Signal(9),
         },
+        Reply::Reset {
+            slot: 4,
+            refused: None,
+        },
+        Reply::Reset {
+            slot: 4,
+            refused: Some((Reason::Reset, 13)),
+        },
         Reply::Slots { busy: vec![] },
         Reply::Slots {
             busy: vec![0, 2, 255],
@@ -118,6 +126,11 @@ fn anything_but_the_exact_layout_is_refused() {
         vec![SLOTS, 2, 0, 3, 0, 1, 0],
         vec![SLOTS, 2, 0, 1, 0, 1, 0],
         vec![SLOTS, 3, 0, 1, 0, 2, 0],
+        // A reset's answer that is done with a reason, or refused for no
+        // known one.
+        vec![RESET_DONE, 0, 0, 0, 1, 0, 0, 0, 0],
+        vec![RESET_DONE, 0, 0, 1, 200, 0, 0, 0, 0],
+        vec![RESET_DONE, 0, 0, 2, 0, 0, 0, 0, 0],
     ] {
         assert_eq!(decode_reply(&bad), Err(Malformed::Layout), "{bad:?}");
     }
@@ -326,4 +339,63 @@ fn a_lost_slot_refuses_only_the_current_instances_start() {
     s.take(1, 1).unwrap();
     assert_eq!(s.lose(0), None);
     assert_eq!(s.lose(1), Some(1));
+}
+
+#[test]
+fn every_reset_is_answered_in_order_and_only_a_free_slot_is_emptied() {
+    let mut s = Slots::new(3);
+    s.connect();
+    assert_eq!(s.take(1, 7), Ok(()));
+    assert_eq!(s.reset(1), Err(Reason::Busy));
+    assert_eq!(s.reset(3), Err(Reason::NoSlot));
+    for _ in 0..MAX_RESETS {
+        assert_eq!(s.reset(0), Ok(()));
+    }
+    assert_eq!(s.reset(0), Err(Reason::Busy));
+    let done = Reply::Reset {
+        slot: 0,
+        refused: None,
+    };
+    for _ in 0..MAX_RESETS {
+        assert_eq!(s.heard(0, &done), Some(Heard::Forward));
+    }
+    // One more than was sent is out of turn.
+    assert_eq!(s.heard(0, &done), None);
+    // So is one for another slot.
+    assert_eq!(s.reset(2), Ok(()));
+    assert_eq!(
+        s.heard(
+            2,
+            &Reply::Reset {
+                slot: 0,
+                refused: None
+            }
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_reset_answers_only_the_instance_that_sent_it() {
+    let mut s = Slots::new(2);
+    s.connect();
+    assert_eq!(s.reset(0), Ok(()));
+    s.connect();
+    assert_eq!(s.reset(0), Ok(()));
+    let done = Reply::Reset {
+        slot: 0,
+        refused: None,
+    };
+    assert_eq!(s.heard(0, &done), Some(Heard::Drop));
+    assert_eq!(s.heard(0, &done), Some(Heard::Forward));
+    // A lost slot refuses the current instance's resets in flight, and
+    // every later one.
+    assert_eq!(s.reset(1), Ok(()));
+    s.connect();
+    assert_eq!(s.reset(1), Ok(()));
+    assert_eq!(s.reset(1), Ok(()));
+    assert_eq!(s.lose(1), None);
+    assert_eq!(s.lose_resets(1), 2);
+    assert_eq!(s.lose_resets(1), 0);
+    assert_eq!(s.reset(1), Err(Reason::Lost));
 }

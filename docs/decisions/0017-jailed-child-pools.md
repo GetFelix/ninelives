@@ -138,6 +138,7 @@ waits on a socketpair whose other end the service's launcher holds.
 | launcher | `refused(id, reason)` | Slot busy or out of range, an argument or an fd refused, setup failed |
 | launcher | `exited(slot, status)` | A child exited and its slot is free |
 | service | `reset(slot)` | Empty the slot's state directory, before a slot changes hands |
+| launcher | `reset(slot, refused)` | The answer to every `reset`: emptied, or why not ([amended](#amended-while-building-2026-12-23)) |
 | launcher | `slots(busy…)` | Sent first on every connection, so a restarted service learns which children still run |
 
 The service's launcher checks every `start` itself: the slot exists and is
@@ -279,6 +280,29 @@ Landlock rules on `/sys/fs/cgroup`.
   those and checks `seccomp`'s and `prctl`'s first argument. They can only
   narrow the child: `no_new_privs` is already set, Landlock and seccomp
   stack under the pool's, and a thread's name grants nothing.
+- **Every `reset` is answered.** A `reset` of a busy, lost or unknown slot
+  was dropped, so a service that sent one while the old tenant's child
+  was still exiting could start the next tenant on a directory nobody
+  emptied. Now each gets an answer: emptied, or refused with a reason
+  (`busy`, `lost`, `no_slot`, `fd_kind` for a `reset` with fds, or
+  `reset` with an errno when the directory would not empty, after which
+  the slot is lost). At most four may wait unanswered per slot; one more
+  is refused `busy`. A service gives a slot to a new tenant only after
+  its `reset` came back emptied: the slot's socket keeps the order, so a
+  `start` sent after that answer finds the directory empty.
+- **Children go with their service.** `cgroup.kill` on `<service>/` was
+  only PID 1's last kill at shutdown; a service's own kill at its
+  deadline reaches only `<service>/run/`. Now PID 1 writes each slot's
+  `run/cgroup.kill` (opened while root, before the drop) once its service
+  is stopped, has failed for good or has lost its launcher, which holds
+  the slots' sockets. A crash and restart keep the children, as before.
+- **Limits are hard.** The pool's rlimits set the hard limit as well as
+  the soft one, so a child cannot raise its own.
+- **The slot notes are a log.** A slot's launcher writes one line per
+  start, refusal, exit and `reset` to its service's output, as before.
+  Its children share that output, so a child can write the same text:
+  nothing reads those lines as the truth of a slot. What happened is in
+  the replies on the pool socket.
 
 ## Options considered
 

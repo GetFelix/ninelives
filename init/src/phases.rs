@@ -34,6 +34,8 @@ pub(crate) struct Spec {
     pub(crate) join_env: bool,
     /// A lost launcher reboots the machine, within I23's limit.
     pub(crate) reboot_on_loss: bool,
+    /// It has a pool of children (0017).
+    pub(crate) children: bool,
     /// It runs on first boot only: the join.
     pub(crate) first_boot: bool,
     /// The `config_partition` service's `state_dir`, where it writes its
@@ -208,6 +210,11 @@ impl Phases {
     /// launcher is lost (I23).
     pub(crate) fn reboots_on_loss(&self, index: usize) -> bool {
         self.specs.get(index).is_some_and(|s| s.reboot_on_loss)
+    }
+
+    /// Whether the service at `index` has a pool of children.
+    pub(crate) fn has_children(&self, index: usize) -> bool {
+        self.specs.get(index).is_some_and(|s| s.children)
     }
 
     /// Whether the service at `index` is the join.

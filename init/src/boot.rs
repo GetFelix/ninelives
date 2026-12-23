@@ -76,6 +76,10 @@ pub(crate) struct Launcher {
     pub(crate) socket: OwnedFd,
     /// The read end of its service's output pipe, non-blocking.
     pub(crate) output: OwnedFd,
+    /// Each of its pool's slots' `run/cgroup.kill` (0017), opened while
+    /// root, since they are its service's to write after the drop: PID 1
+    /// kills its children once it is stopped or has failed for good.
+    pub(crate) children: Vec<OwnedFd>,
 }
 
 pub(crate) fn run() -> Booted {
@@ -644,6 +648,7 @@ fn fork_launcher(
             pid,
             socket: ours,
             output,
+            children: children_kills(service),
         }),
         (result, pid) => {
             // It has exited or must: a launcher PID 1 does not hold must
@@ -665,6 +670,29 @@ fn fork_launcher(
 /// the service's launcher, which is then not forked: the slots forked so
 /// far are killed and the loop reaps them. Their pids, and PID 1's end of
 /// each socket, which goes to the service's launcher.
+/// Each slot's `run/cgroup.kill` for a service with a pool; one that will
+/// not open is left out, and the shutdown's kill of every group still
+/// reaches it.
+fn children_kills(service: &Service) -> Vec<OwnedFd> {
+    let Some(pool) = &service.children else {
+        return Vec::new();
+    };
+    (0..pool.count)
+        .filter_map(|slot| {
+            rustix::fs::open(
+                format!(
+                    "{}/{}/run/cgroup.kill",
+                    cgroups::MOUNT,
+                    cgroups::slot(&service.name, slot)
+                ),
+                OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )
+            .ok()
+        })
+        .collect()
+}
+
 fn fork_slots(
     service: &'static Service,
     pool: &'static Pool,

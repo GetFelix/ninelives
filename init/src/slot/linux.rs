@@ -16,7 +16,7 @@ use rustix::net::{
     sendmsg, socketpair, sockopt,
 };
 use rustix::pipe::{PipeFlags, pipe_with};
-use rustix::process::{Rlimit, WaitId, WaitIdOptions, getrlimit, setrlimit, setsid, waitid};
+use rustix::process::{Rlimit, WaitId, WaitIdOptions, setrlimit, setsid, waitid};
 
 use super::{
     Exec, FAILURE_LEN, Note, Step, encode_failure, exec, first_unplaced, heard, note, start_fd,
@@ -243,15 +243,24 @@ pub(crate) fn serve_pool(launcher: &Launcher<'_>, pool: &Pool, slots: Vec<OwnedF
                     if let Some(slot) = slots.get_mut(i) {
                         *slot = None;
                     }
-                    if let Some(id) = state.lose(index)
-                        && let Some(s) = &service
-                    {
-                        let refused = Reply::Refused {
+                    let mut answers: Vec<Reply> = Vec::new();
+                    if let Some(id) = state.lose(index) {
+                        answers.push(Reply::Refused {
                             id,
                             reason: Reason::Lost,
                             errno: 0,
-                        };
-                        if send_reply(s, &refused, None).is_err() {
+                        });
+                    }
+                    for _ in 0..state.lose_resets(index) {
+                        answers.push(Reply::Reset {
+                            slot: index,
+                            refused: Some((Reason::Lost, 0)),
+                        });
+                    }
+                    for answer in &answers {
+                        if let Some(s) = &service
+                            && send_reply(s, answer, None).is_err()
+                        {
                             service = None;
                         }
                     }
@@ -307,15 +316,45 @@ fn from_service(
                 }
             }
         }
-        // Only a free slot is emptied; a request for a busy, lost or
-        // unknown one is dropped, as the slot's launcher would drop it.
+        // Every `reset` is answered. Only a free slot is emptied: one that
+        // is busy, lost or unknown is refused here, and an emptied one is
+        // answered by its launcher, after which a `start` there finds the
+        // directory empty (the slot's socket keeps the order).
         Request::Reset { slot } => {
-            if !fds.is_empty() || state.busy().contains(&slot) {
-                return Ok(());
-            }
-            match slots.get(usize::from(slot)).and_then(Option::as_ref) {
-                Some(socket) => send_with_fds(socket, &relay::encode_reset(slot), &[]),
-                None => Ok(()),
+            let checked = if fds.is_empty() {
+                state.reset(slot)
+            } else {
+                Err(Reason::FdKind)
+            };
+            match (
+                checked,
+                slots.get(usize::from(slot)).and_then(Option::as_ref),
+            ) {
+                (Err(reason), _) => send_reply(
+                    service,
+                    &Reply::Reset {
+                        slot,
+                        refused: Some((reason, 0)),
+                    },
+                    None,
+                ),
+                // A send that fails means the slot's launcher is gone; its
+                // end of file refuses this `reset` `lost`.
+                (Ok(()), Some(socket)) => {
+                    let _ = send_with_fds(socket, &relay::encode_reset(slot), &[]);
+                    Ok(())
+                }
+                (Ok(()), None) => {
+                    let _ = state.lose_resets(slot);
+                    send_reply(
+                        service,
+                        &Reply::Reset {
+                            slot,
+                            refused: Some((Reason::Lost, 0)),
+                        },
+                        None,
+                    )
+                }
             }
         }
     }
@@ -446,18 +485,28 @@ pub(crate) fn serve_slot(l: &SlotLauncher<'_>) -> ! {
                 }
             }
             Request::Reset { slot: s } => {
-                if s == slot
-                    && child.is_none()
-                    && fds.is_empty()
-                    && let Some(dir) = l.state
-                {
-                    // A slot that cannot be emptied must not change hands:
-                    // the launcher stops, and its service's launcher marks
-                    // the slot lost.
-                    if super::empty::empty(dir).is_err() {
-                        sys::exit_now(1);
+                let refused = if s != slot {
+                    Some((Reason::NoSlot, 0))
+                } else if child.is_some() {
+                    Some((Reason::Busy, 0))
+                } else if !fds.is_empty() {
+                    Some((Reason::FdKind, 0))
+                } else {
+                    match l.state.map(super::empty::empty) {
+                        None | Some(Ok(())) => None,
+                        Some(Err(e)) => Some((Reason::Reset, e.raw_os_error())),
                     }
+                };
+                drop(fds);
+                if refused.is_none() && l.state.is_some() {
                     say(l, note(l.slot, Note::Reset));
+                }
+                let sent = send_reply(l.socket, &Reply::Reset { slot: s, refused }, None);
+                // A slot that cannot be emptied must not change hands: the
+                // launcher stops after its answer, and its service's
+                // launcher marks the slot lost.
+                if sent.is_err() || matches!(refused, Some((Reason::Reset, _))) {
+                    sys::exit_now(1);
                 }
             }
         }
@@ -609,14 +658,13 @@ fn child(
     if let Err(e) = sys::cloexec_from(first) {
         fail(Step::CloseRange, io(e));
     }
-    for &(limit, soft) in &built.rlimits {
-        let resource = resource(limit);
-        let hard = getrlimit(resource).maximum;
+    // Hard and soft both, so a child cannot raise its own past the pool's.
+    for &(limit, value) in &built.rlimits {
         if let Err(e) = setrlimit(
-            resource,
+            resource(limit),
             Rlimit {
-                current: Some(soft),
-                maximum: hard,
+                current: Some(value),
+                maximum: Some(value),
             },
         ) {
             fail(Step::Rlimits, e.raw_os_error());

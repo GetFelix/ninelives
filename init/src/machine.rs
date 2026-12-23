@@ -579,6 +579,16 @@ impl Machine {
                     if matches!(report, Report::Failed(_) | Report::LauncherLost) {
                         self.degrade(actions);
                     }
+                    // A pool's children do not outlive their service (0017):
+                    // stopped, failed for good, or without its launcher,
+                    // which holds the slots' sockets.
+                    if matches!(
+                        report,
+                        Report::Stopped | Report::Failed(_) | Report::LauncherLost
+                    ) && self.services.has_children(index)
+                    {
+                        actions.push(Action::Service(index, service::Action::KillChildren));
+                    }
                     if report == Report::Failed(Why::LauncherLost)
                         && self.services.reboots_on_loss(index)
                     {

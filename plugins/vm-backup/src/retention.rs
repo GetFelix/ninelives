@@ -1,7 +1,8 @@
 //! Which backups a retention policy keeps: the newest few, and the newest
 //! in each of the last so many days, weeks and months that have one. The
-//! same rules as restic's `forget --keep-*` and Proxmox's `keep-*`, so an
-//! operator who knows either reads a policy the same way.
+//! same rules as restic's `forget --keep-*`: each looks at every backup.
+//! Proxmox's `keep-*` differ: there each option looks only at backups older
+//! than those the one before it covered, so the same numbers keep more.
 
 use std::cmp::Reverse;
 use std::fmt;

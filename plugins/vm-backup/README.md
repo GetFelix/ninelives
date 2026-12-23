@@ -11,7 +11,7 @@ So far: **retention**. `plan(policy, backups)` says which backups a policy keeps
 | `weekly` | The same per ISO week, Monday to Sunday |
 | `monthly` | The same per calendar month |
 
-The rules are restic's `forget --keep-*` and Proxmox's `keep-*`, so a policy reads the same to anyone who knows either. Their results add up: a backup kept by any rule is kept. A policy that keeps nothing is refused rather than pruning everything, as are times outside 1970 to 9999 and an id listed twice. Ties in time go to the larger id, so the plan does not depend on the order backups arrive in.
+The rules are restic's `forget --keep-*`: each looks at every backup, and one kept by any rule is kept. Proxmox's `keep-*` have the same names but count differently: there each option looks only at backups older than those the one before it covered, so the same numbers reach further back. A policy copied from Proxmox keeps less here: with `daily` 7 and `weekly` 4, about four weeks, not five. A policy that keeps nothing is refused rather than pruning everything, as are times outside 1970 to 9999 and an id listed twice. Ties in time go to the larger id, so the plan does not depend on the order backups arrive in.
 
 ```
 cargo test

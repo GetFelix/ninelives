@@ -1,7 +1,11 @@
 {% extends "base.html" %}
 {% block title %}NineLives: an operating system with the Felix log at its core{% endblock title %}
 {% block ogtitle %}NineLives{% endblock ogtitle %}
-{% block head %}<script defer src="{{ get_url(path='js/hero-bg.js') }}?h={{ get_hash(path='js/hero-bg.js', sha_type=256, base64=false) | truncate(length=12, end='') }}"></script>{% endblock head %}
+{% block head %}<script defer src="{{ get_url(path='js/hero-bg.js') }}?h={{ get_hash(path='js/hero-bg.js', sha_type=256, base64=false) | truncate(length=12, end='') }}"></script>
+{%- if config.extra.film %}
+<link rel="stylesheet" href="{{ get_url(path='css/film.css') }}?h={{ get_hash(path='css/film.css', sha_type=256, base64=false) | truncate(length=12, end='') }}">
+<script defer src="{{ get_url(path='js/film.js') }}?h={{ get_hash(path='js/film.js', sha_type=256, base64=false) | truncate(length=12, end='') }}"></script>
+{%- endif %}{% endblock head %}
 {% block main %}
 {% set d = load_data(path="data/milestones.toml") %}
 <section class="hero">
@@ -25,7 +29,14 @@
   <!-- Last, so .hero .wrap:first-child keeps the hero layout. -->
   <canvas class="hero-bg" aria-hidden="true"></canvas>
 </section>
-
+{% if config.extra.film %}
+<div class="wrap"><div class="film">
+  <a class="film-link" href="{{ config.extra.film }}" data-title="The NineLives film">
+    <img src="/img/film/still-1920.webp" srcset="/img/film/still-960.webp 960w, /img/film/still-1920.webp 1920w" sizes="(max-width: 1000px) 94vw, 960px" width="1920" height="1080" alt="A silver cat sits on a tall machine, looking out over a city of machines with lit windows." decoding="async">
+    <span class="film-play"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3.2v17.6L21 12Z"/></svg><span>Watch the film <small>1:15 on YouTube</small></span></span>
+  </a>
+</div></div>
+{% endif %}
 <section class="section why" id="why" aria-labelledby="why-title">
   <div class="wrap"><div class="why-body reveal">
     <span class="eyebrow">Why NineLives</span>

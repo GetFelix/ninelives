@@ -234,8 +234,10 @@ pub(crate) fn plan(ask: &Ask) -> Vec<Step> {
     );
     push(
         "5",
-        format!("Confirm {n}'s work moved: every lease it held has lapsed and been taken"),
-        "none; reads felixd's leases and lists where each workload went".to_owned(),
+        format!("Confirm {n}'s work moved: wait until every lease it held has lapsed"),
+        "none; reads felixd's leases, then lists where each workload went and which have no \
+         other node to run on, which does not hold up the next steps"
+            .to_owned(),
         Owner::Felixd,
         "read on the namespaces' system caches",
         false,
@@ -244,7 +246,8 @@ pub(crate) fn plan(ask: &Ask) -> Vec<Step> {
         push(
             "storage",
             format!(
-                "Reassign every shard replica {n} held; report shards whose in-sync replicas included it"
+                "Reassign every shard replica {n} held; report each shard whose only in-sync replicas \
+                 include it, since its records are not to be trusted"
             ),
             format!("move each replica on {n} to another storage machine"),
             Owner::ControlPlane,
@@ -266,7 +269,7 @@ pub(crate) fn plan(ask: &Ask) -> Vec<Step> {
             "Rotate every tenant's signing key, with no verify-only window; every client re-exchanges".to_owned(),
             "a new signing key for each tenant".to_owned(),
             Owner::ControlPlane,
-            "tenant.manage on each tenant",
+            "cluster tenant tenant.manage",
             false,
         );
         push(

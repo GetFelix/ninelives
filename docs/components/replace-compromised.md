@@ -151,7 +151,6 @@ fx node replace <id> --role <core|storage|worker> --reason <text>
 - `--role` is given by the person for now, since the preview reads
   nothing from the cluster. The slice that runs steps reads the role from
   the issuer's records and refuses a `--role` that disagrees.
-
 - Without `--yes` it prints every step for the machine's role, the request
   each makes and the grant each needs, and sends nothing, like `fx run`'s plan.
 - With `--yes` it runs them in order, printing each as it completes. A step

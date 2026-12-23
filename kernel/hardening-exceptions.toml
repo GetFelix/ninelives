@@ -6,6 +6,9 @@
 # option: the checker's option name (CONFIG_ names for kconfig checks).
 # type:   kconfig (default), cmdline or sysctl.
 # arch:   the architectures the exception applies to.
+# profiles: where it applies: "base" for the image without a deployment
+#         profile, or a profile's name (kernel/profiles/). Every one when left
+#         out.
 
 # Kconfig.
 
@@ -77,7 +80,8 @@ reason = "glibc registers rseq for every thread (kernel.md, EXPERT options)."
 [[exception]]
 option = "CONFIG_SCHED_CORE"
 arch = ["x86_64", "aarch64"]
-reason = "Core scheduling only acts on tasks given a cookie, and nothing sets one; it would add a prctl interface for nothing. SMT is reopened with bare metal (M5)."
+profiles = ["base"]
+reason = "Core scheduling only acts on tasks given a cookie, and nothing in the base image sets one; it would add a prctl interface for nothing. The compute profile builds it, where the VM driver gives each VM a cookie (#347). SMT is reopened with bare metal (M5)."
 
 [[exception]]
 option = "CONFIG_HW_RANDOM_TPM"

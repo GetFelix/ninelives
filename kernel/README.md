@@ -27,8 +27,13 @@ the latest artifact with that name: any pull request's run can upload one.
   in this order: `common.config`, `<arch>.config`, `<target>.config`,
   `<target>-<arch>.config`. Every option line sits under a
   `# <who>: <why>` comment.
-- `resolved/`: the full resolved config per target and architecture. CI
-  regenerates it and fails on any byte of difference.
+- `resolved/`: the full resolved config per target and architecture, and
+  per deployment profile (`qemu-compute-<arch>.config`). CI regenerates
+  each and fails on any byte of difference.
+- `profiles/<name>.toml`: what a deployment profile (decision 0015) changes
+  in `policy.toml` for its machines, and its fragments are
+  `fragments/profile-<name>[-<arch>].config`, applied after the target's
+  (kernel.md, "Deployment profiles").
 - `policy.toml`: options that must be set or unset, upstream
   `hardening.config` lines that cannot apply and why, the expected
   sysctls, the command line words the kernel policy requires, and the

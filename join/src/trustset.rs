@@ -224,14 +224,12 @@ pub fn parse(bytes: &[u8]) -> Result<TrustSet, Refused> {
             .map_err(|_| Refused::Shape("the generation is not 8 bytes"))?,
     );
     let roots_of = |tag: u16| -> Result<Vec<Vec<u8>>, Refused> {
-        let roots: Vec<Vec<u8>> = list
-            .iter()
-            .filter(|r| r.tag == tag)
-            .map(|r| r.content.to_vec())
-            .collect();
-        if roots.is_empty() || roots.len() > MAX_ROOTS {
+        // Counted before any is copied: the body may hold thousands.
+        let of_tag = || list.iter().filter(|r| r.tag == tag);
+        if !(1..=MAX_ROOTS).contains(&of_tag().count()) {
             return Err(Refused::Shape("a CA has no roots or more than two"));
         }
+        let roots: Vec<Vec<u8>> = of_tag().map(|r| r.content.to_vec()).collect();
         if roots.len() == MAX_ROOTS && roots.first() == roots.last() {
             return Err(Refused::Shape("a CA lists one root twice"));
         }

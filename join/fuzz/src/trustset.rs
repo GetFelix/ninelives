@@ -8,9 +8,11 @@ use crate::peak;
 
 /// Room for the parser's small values.
 const SLACK: usize = 4 * 1024;
-/// The parsed roots copy the body once, and the list of records may take
-/// six times its 4-byte headers.
-const PER_BYTE: usize = 8;
+/// How many bytes the parser may hold for each byte of the set. An empty
+/// record is 4 bytes in the set and 24 in the list of records, which may
+/// have twice the room it needs; the roots it copies are no longer than the
+/// set.
+const PER_BYTE: usize = 14;
 
 /// Parses `data` as a set. True if it was one.
 ///

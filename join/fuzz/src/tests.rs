@@ -429,3 +429,22 @@ fn a_trust_set_that_is_not_canonical_is_refused() {
     extra.splice(at..at, more.iter().copied());
     assert!(!trustset::check(&extra));
 }
+
+/// A CA may list only two roots, so a set of many small ones is refused
+/// without copying them: parsing holds little more than the list of records.
+#[test]
+fn a_trust_set_of_many_small_roots_stays_in_its_bound() {
+    let (_, body) = seeds("trustset").into_iter().next().unwrap();
+    // The first of tag 5's records, found by walking the body.
+    let mut at = 0;
+    while body[at..at + 2] != [0, 5] {
+        at += 4 + usize::from(u16::from_be_bytes([body[at + 2], body[at + 3]]));
+    }
+    for count in [1, 165, 1000, 4000] {
+        for root in [&[0, 5, 0, 0][..], &[0, 5, 0, 1, 9]] {
+            let mut many = body.clone();
+            many.splice(at..at, root.repeat(count));
+            assert!(!trustset::check(&many), "{count}");
+        }
+    }
+}

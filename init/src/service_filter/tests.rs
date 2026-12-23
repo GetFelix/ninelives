@@ -208,3 +208,133 @@ fn the_numbers_are_this_machines() {
     let got: Vec<libc::c_long> = rules().iter().map(|&(nr, _)| nr).collect();
     assert_eq!(got, want);
 }
+
+/// The image build compiles each service's program from
+/// `images/seccomp/syscalls.toml` (`scripts/image_seccomp.py`), not from the
+/// libc crate this prefix uses. A number that differs between the two would
+/// put a service's own rules on the wrong call, so every call a profile
+/// names is checked against libc here, on this machine's architecture.
+#[test]
+fn the_image_builds_numbers_are_this_machines() {
+    #[cfg(target_arch = "x86_64")]
+    let (arch, own) = (
+        "x86_64",
+        vec![
+            ("open", libc::SYS_open),
+            ("access", libc::SYS_access),
+            ("poll", libc::SYS_poll),
+            ("epoll_wait", libc::SYS_epoll_wait),
+            ("mkdir", libc::SYS_mkdir),
+            ("rename", libc::SYS_rename),
+            ("unlink", libc::SYS_unlink),
+            ("readlink", libc::SYS_readlink),
+            ("arch_prctl", libc::SYS_arch_prctl),
+        ],
+    );
+    #[cfg(target_arch = "aarch64")]
+    let (arch, own) = ("aarch64", Vec::<(&str, libc::c_long)>::new());
+    let common = [
+        ("read", libc::SYS_read),
+        ("write", libc::SYS_write),
+        ("openat", libc::SYS_openat),
+        ("openat2", libc::SYS_openat2),
+        ("close", libc::SYS_close),
+        ("pread64", libc::SYS_pread64),
+        ("pwrite64", libc::SYS_pwrite64),
+        ("fsync", libc::SYS_fsync),
+        ("fdatasync", libc::SYS_fdatasync),
+        ("syncfs", libc::SYS_syncfs),
+        ("lseek", libc::SYS_lseek),
+        ("fstat", libc::SYS_fstat),
+        ("statx", libc::SYS_statx),
+        ("newfstatat", libc::SYS_newfstatat),
+        ("getdents64", libc::SYS_getdents64),
+        ("flock", libc::SYS_flock),
+        ("mkdirat", libc::SYS_mkdirat),
+        ("renameat", libc::SYS_renameat),
+        ("renameat2", libc::SYS_renameat2),
+        ("unlinkat", libc::SYS_unlinkat),
+        ("readlinkat", libc::SYS_readlinkat),
+        ("faccessat", libc::SYS_faccessat),
+        ("faccessat2", libc::SYS_faccessat2),
+        ("fallocate", libc::SYS_fallocate),
+        ("ftruncate", libc::SYS_ftruncate),
+        ("fchmod", libc::SYS_fchmod),
+        ("fcntl", libc::SYS_fcntl),
+        ("ioctl", libc::SYS_ioctl),
+        ("futex", libc::SYS_futex),
+        ("epoll_pwait", libc::SYS_epoll_pwait),
+        ("epoll_create1", libc::SYS_epoll_create1),
+        ("epoll_ctl", libc::SYS_epoll_ctl),
+        ("eventfd2", libc::SYS_eventfd2),
+        ("ppoll", libc::SYS_ppoll),
+        ("socket", libc::SYS_socket),
+        ("socketpair", libc::SYS_socketpair),
+        ("bind", libc::SYS_bind),
+        ("listen", libc::SYS_listen),
+        ("accept4", libc::SYS_accept4),
+        ("connect", libc::SYS_connect),
+        ("getsockname", libc::SYS_getsockname),
+        ("getpeername", libc::SYS_getpeername),
+        ("getsockopt", libc::SYS_getsockopt),
+        ("setsockopt", libc::SYS_setsockopt),
+        ("shutdown", libc::SYS_shutdown),
+        ("sendto", libc::SYS_sendto),
+        ("recvfrom", libc::SYS_recvfrom),
+        ("sendmsg", libc::SYS_sendmsg),
+        ("recvmsg", libc::SYS_recvmsg),
+        ("recvmmsg", libc::SYS_recvmmsg),
+        ("writev", libc::SYS_writev),
+        ("mmap", libc::SYS_mmap),
+        ("munmap", libc::SYS_munmap),
+        ("mprotect", libc::SYS_mprotect),
+        ("madvise", libc::SYS_madvise),
+        ("mremap", libc::SYS_mremap),
+        ("brk", libc::SYS_brk),
+        ("memfd_create", libc::SYS_memfd_create),
+        ("membarrier", libc::SYS_membarrier),
+        ("clone3", libc::SYS_clone3),
+        ("set_robust_list", libc::SYS_set_robust_list),
+        ("rseq", libc::SYS_rseq),
+        ("gettid", libc::SYS_gettid),
+        ("getpid", libc::SYS_getpid),
+        ("geteuid", libc::SYS_geteuid),
+        ("sched_getaffinity", libc::SYS_sched_getaffinity),
+        ("sched_setaffinity", libc::SYS_sched_setaffinity),
+        ("sched_yield", libc::SYS_sched_yield),
+        ("prctl", libc::SYS_prctl),
+        ("prlimit64", libc::SYS_prlimit64),
+        ("rt_sigaction", libc::SYS_rt_sigaction),
+        ("rt_sigprocmask", libc::SYS_rt_sigprocmask),
+        ("rt_sigreturn", libc::SYS_rt_sigreturn),
+        ("sigaltstack", libc::SYS_sigaltstack),
+        ("tgkill", libc::SYS_tgkill),
+        ("restart_syscall", libc::SYS_restart_syscall),
+        ("clock_gettime", libc::SYS_clock_gettime),
+        ("gettimeofday", libc::SYS_gettimeofday),
+        ("clock_nanosleep", libc::SYS_clock_nanosleep),
+        ("nanosleep", libc::SYS_nanosleep),
+        ("adjtimex", libc::SYS_adjtimex),
+        ("getrandom", libc::SYS_getrandom),
+        ("uname", libc::SYS_uname),
+        ("sysinfo", libc::SYS_sysinfo),
+        ("set_tid_address", libc::SYS_set_tid_address),
+        ("execve", libc::SYS_execve),
+        ("exit", libc::SYS_exit),
+        ("exit_group", libc::SYS_exit_group),
+    ];
+    let table = include_str!("../../../images/seccomp/syscalls.toml");
+    let section = format!("[{arch}]");
+    let mut numbers = std::collections::BTreeMap::new();
+    let mut inside = false;
+    for line in table.lines() {
+        if line.starts_with('[') {
+            inside = line == section;
+        } else if inside && let Some((name, nr)) = line.split_once(" = ") {
+            numbers.insert(name, nr.parse::<libc::c_long>().unwrap());
+        }
+    }
+    for (name, nr) in common.into_iter().chain(own) {
+        assert_eq!(numbers.get(name), Some(&nr), "{name} on {arch}");
+    }
+}

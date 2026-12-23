@@ -39,14 +39,27 @@ power button powers it off. `image-issuer-aarch64` and
 `NL_VARIANT=test` and the test image's init (`scripts/init-build.sh build
 --work <dir> --test-image`, the `test-image` feature, which adds `init
 probe`). [`test/`](test/) holds what it adds: services appended to
-`init.toml`, their users, and the seccomp program they name. `boot-test`
+`init.toml`, their users, and the allow-all seccomp program the probes name. `boot-test`
 and `boot-test-aarch64` boot it with `tools/boot.sh --services`, which checks that the init
 restarts a crashing service with backoff and kills one that ignores
 `SIGTERM` at its deadline, and that a service cannot make a file on the
 root or run a program from the data partition (S3), and that a service
 holds no root ids, capabilities or way back to uid 0 after its `execve`
-(#68), and that the inspector, `nl-inspect`, finds no root-owned writable file on a writable mount, no zombie child of PID 1 and every launcher's `oom_score_adj` at -1000 (#98). Its `network` service is a stand-in for the DHCP client: `init probe net` gives a NIC whose MAC starts `52:54:00:4e:4c:` the address 10.77.0.*n*/24, *n* being the MAC's last byte, and leaves any other NIC alone, so VMs booted from one image can reach each other (#265). Its `smoke-controlplane`, `smoke-broker` and `smoke-felixd` services run the Felix and felixd the image ships for the multi-machine smoke test (`scripts/smoke_cluster.py`, CI's `smoke` job): each starts through `init probe planted`, which adds the values the test wrote into its state directory before the first boot, and stays idle when there are none. It is never published. Its qemu and UEFI firmware are the `boot` set in the architecture's
+(#68), and that the inspector, `nl-inspect`, finds no root-owned writable file on a writable mount, no zombie child of PID 1 and every launcher's `oom_score_adj` at -1000 (#98). Its `network` service is a stand-in for the DHCP client: `init probe net` gives a NIC whose MAC starts `52:54:00:4e:4c:` the address 10.77.0.*n*/24, *n* being the MAC's last byte, and leaves any other NIC alone, so VMs booted from one image can reach each other (#265). Its `smoke-controlplane`, `smoke-broker` and `smoke-felixd` services run the Felix and felixd the image ships for the multi-machine smoke test (`scripts/smoke_cluster.py`, CI's `smoke` job): each starts through `init probe planted`, which adds the values the test wrote into its state directory before the first boot, and stays idle when there are none. Each runs under its program's own seccomp profile and a narrowed Landlock ruleset, as a production service would (below). It is never published. Its qemu and UEFI firmware are the `boot` set in the architecture's
 lock (`debian.lock`, `debian-aarch64.lock`).
+
+## Seccomp profiles
+
+[`seccomp/`](seccomp/) holds one profile per program a service runs:
+`felix-controlplane`, `felix-broker`, `felixd` and `join` so far. Each lists
+the calls the program may make by name, a few with conditions on their
+arguments, and says where each call comes from. `scripts/image_seccomp.py`
+compiles every profile a variant's services name into
+`/usr/lib/ninelives/seccomp/NAME.bpf` for the build's architecture, with the
+numbers in [`seccomp/syscalls.toml`](seccomp/syscalls.toml), and fails the
+build on a program that ends any way but `SECCOMP_RET_ERRNO` with
+`EKEYREJECTED`. How the profiles were recorded and what each allows is in
+[init.md, "Service profiles"](../docs/components/init.md#service-profiles).
 
 ## Pins
 

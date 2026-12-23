@@ -301,10 +301,16 @@ class Variants(unittest.TestCase):
         for s in config["service"]:
             self.assertEqual(by_uid.get(s["uid"]), s["name"])
             self.assertIn(s["gid"], groups)
-            self.assertEqual(s["seccomp"], ic.TEST_SECCOMP)
+            # The smoke services run Felix and felixd under their own
+            # profiles (#272); every probe under the allow-all program.
+            if not s["name"].startswith("smoke-"):
+                self.assertEqual(s["seccomp"], ic.TEST_SECCOMP)
             self.assertEqual(s["exec"][:2], ["/usr/lib/ninelives/init", "probe"])
         for arch in ("x86_64", "aarch64"):
+            profiles = {f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, arch)
+                        for p in ("felix-controlplane", "felix-broker", "felixd")}
             self.assertEqual(ic.variant_files("test", arch), {
+                **profiles,
                 ic.TEST_SECCOMP: ic.ALLOW_ALL,
                 ic.TEST_KERNEL_CONFIG: (ic.ROOT / "kernel" / "resolved" / f"qemu-{arch}.config").read_bytes(),
                 ic.TEST_SYSCTLS: ic.policy_sysctls(arch)})

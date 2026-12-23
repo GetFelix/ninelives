@@ -20,6 +20,7 @@ import urllib.request
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_kernel_config  # noqa: E402  (policy.toml's sysctls)
 import fetch_kernel  # noqa: E402  (key and gpgv status helpers)
+import image_seccomp  # noqa: E402  (the services' seccomp profiles)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 IMAGES = ROOT / "images"
@@ -53,14 +54,15 @@ ISSUER_DIR = IMAGES / "issuer"
 # Where the issuer variant installs nl-issuer; images/issuer/init.toml and
 # executables.toml name the same path.
 ISSUER_BIN = "/usr/lib/ninelives/nl-issuer"
-# The issuer's seccomp program: allow-all, as every service's is until the
-# filters are compiled at build time (#272). Its user, Landlock and its
-# empty capability set are what hold it until then.
+# The issuer's seccomp program: allow-all until nl-issuer has a profile of
+# its own in images/seccomp/ (#272). Its user, Landlock and its empty
+# capability set are what hold it until then.
 ISSUER_SECCOMP = "/usr/lib/ninelives/seccomp/issuer.bpf"
 # The one line the issuer variant adds to [machine] (init.md, "A fixed role").
 ISSUER_ROLE = b'role = "issuer"\n'
 # One classic BPF instruction, BPF_RET | BPF_K with SECCOMP_RET_ALLOW: the
-# program the test image's probe services name.
+# program the test image's probe services name. Its smoke services run
+# Felix and felixd under their own profiles (images/seccomp/).
 ALLOW_ALL = bytes([0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x7F])
 TEST_SECCOMP = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 # The reviewed kernel config, kernel/resolved/qemu-<arch>.config, where the
@@ -200,18 +202,24 @@ def uid_range_problems(users: dict, config: dict) -> list[str]:
     return out
 
 
-def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path = RESOLVED) -> dict[str, bytes]:
+def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path = RESOLVED,
+                  images: pathlib.Path = IMAGES) -> dict[str, bytes]:
     """The files a variant adds to the root beyond the init's config and the
-    users, by path, for arch (the build's if None). The test image's are its
-    probes' seccomp program, and the reviewed kernel config and policy.toml's
-    sysctls for arch."""
+    users, by path, for arch (the build's if None): the seccomp program of
+    every service whose `seccomp` names one of images/seccomp/'s profiles,
+    compiled for arch (init.md, "Service profiles"). The test image adds
+    its probes' allow-all program, and the reviewed kernel config and
+    policy.toml's sysctls for arch."""
     check_variant(variant)
+    arch = arch or target_arch()
+    config = tomllib.loads(variant_init_config(variant, images).decode("utf-8"))
+    files = image_seccomp.programs_for(config, arch, images / "seccomp")
     if variant == "test":
-        arch = arch or target_arch()
-        config = resolved / f"qemu-{arch}.config"
-        return {TEST_SECCOMP: ALLOW_ALL, TEST_KERNEL_CONFIG: config.read_bytes(),
-                TEST_SYSCTLS: policy_sysctls(arch)}
-    return {"development": {DEV_SECCOMP: ALLOW_ALL}, "issuer": {ISSUER_SECCOMP: ALLOW_ALL}}.get(variant, {})
+        kernel_config = resolved / f"qemu-{arch}.config"
+        files |= {TEST_SECCOMP: ALLOW_ALL, TEST_KERNEL_CONFIG: kernel_config.read_bytes(),
+                  TEST_SYSCTLS: policy_sysctls(arch)}
+    files |= {"development": {DEV_SECCOMP: ALLOW_ALL}, "issuer": {ISSUER_SECCOMP: ALLOW_ALL}}.get(variant, {})
+    return files
 
 
 def policy_sysctls(arch: str, policy: pathlib.Path = POLICY) -> bytes:

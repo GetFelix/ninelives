@@ -8,7 +8,8 @@
 //! and the cluster key under it, reads the PCRs, quotes them and certifies
 //! the cluster key. The EK's policy is PolicySecret on the endorsement
 //! hierarchy, so every use of it as a parent runs through a fresh policy
-//! session. ActivateCredential comes with the exchange's steps.
+//! session. ActivateCredential opens a credential the issuer made for the
+//! AK; the issuer's MakeCredential comes with its checks.
 //!
 //! Every command uses the empty password of its hierarchy or key, as a
 //! machine's TPM has it on first boot; the join sets no authorization
@@ -38,6 +39,7 @@ const ALG_AES: u16 = 0x0006;
 /// `TPM_ALG_CFB`.
 const ALG_CFB: u16 = 0x0043;
 
+const CC_ACTIVATE_CREDENTIAL: u32 = 0x0147;
 const CC_CERTIFY: u32 = 0x0148;
 const CC_CREATE_PRIMARY: u32 = 0x0131;
 const CC_POLICY_SECRET: u32 = 0x0151;
@@ -677,6 +679,39 @@ pub fn certify<T: Transport>(
     let signature = r.rest.to_vec();
     super::Signature::parse(&signature)?;
     Ok(Quoted { attest, signature })
+}
+
+/// Opens the issuer's credential for the AK at `ak` with the EK at `ek`
+/// (attested-join.md, step 5): only the TPM that holds both keys can, and
+/// only for an AK whose name the issuer used. `blob` is the
+/// `TPM2B_ID_OBJECT`'s content and `secret` the `TPM2B_ENCRYPTED_SECRET`'s.
+///
+/// # Errors
+///
+/// See [`Error`]; a credential for another AK or EK is the TPM's refusal.
+pub fn activate_credential<T: Transport>(
+    tpm: &mut T,
+    ak: u32,
+    ek: u32,
+    blob: &[u8],
+    secret: &[u8],
+    nonce: &[u8; 16],
+) -> Result<Vec<u8>, Error> {
+    let session = ek_session(tpm, nonce)?;
+    let mut params = Vec::new();
+    sized(&mut params, blob)?;
+    sized(&mut params, secret)?;
+    let command = encode_auths(
+        CC_ACTIVATE_CREDENTIAL,
+        &[ak, ek],
+        &[Auth::Password, Auth::Policy(session)],
+        &params,
+    )?;
+    let response = call_n(tpm, &command, 0, 2)?;
+    let mut r = response.params();
+    let credential = r.sized(MAX_TPM2B)?.to_vec();
+    r.end()?;
+    Ok(credential)
 }
 
 /// Flushes a transient object or session.

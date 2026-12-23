@@ -231,8 +231,9 @@ through a PolicySecret session (the EK's policy), makes the cluster key and
 certifies it with the AK, reads PCRs 4, 11, 12 and
 13 and quotes them, and resends a command the TPM asks to retry. Its tests
 replay a transcript recorded from swtpm byte for byte, and run live against
-swtpm when `NINELIVES_SWTPM` names its port. ActivateCredential
-and `MakeCredential` come with the exchange's steps.
+swtpm when `NINELIVES_SWTPM` names its port. ActivateCredential opens a
+credential made for the AK; the tests use one made by tpm2-tools'
+software `tpm2_makecredential`, until the issuer makes its own.
 
 ## Fuzzing
 

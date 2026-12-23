@@ -18,6 +18,52 @@ use crate::tpm::{check_ak, check_certify, check_quote};
 
 const TRANSCRIPT: &[u8] = include_bytes!("../vectors/transcript.bin");
 const QUALIFYING: [u8; 32] = [0x5a; 32];
+/// The secret the credential carries.
+const CREDENTIAL: [u8; 32] = [0x42; 32];
+/// The credential made for the recorded AK by tpm2-tools' software
+/// `tpm2_makecredential`, as its blob and encrypted secret.
+const RECORDED_CREDENTIAL: &[u8] = include_bytes!("../vectors/credential.bin");
+
+/// A credential for `ak` under `ek`. Live, tpm2-tools makes it in
+/// software and it is kept in `vectors/credential.bin` when recording;
+/// replayed, the kept one is used, so the command matches the transcript.
+fn credential(ek: &Public, ak: &Public) -> (Vec<u8>, Vec<u8>) {
+    let file = if std::env::var("NINELIVES_SWTPM").is_ok() {
+        let dir = std::env::temp_dir().join(format!("nl-mkcred-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sized_ek = (ek.encoded.len() as u16).to_be_bytes().to_vec();
+        sized_ek.extend_from_slice(&ek.encoded);
+        std::fs::write(dir.join("ek.pub"), sized_ek).unwrap();
+        std::fs::write(dir.join("secret"), CREDENTIAL).unwrap();
+        let name: String = ak.name().iter().map(|b| format!("{b:02x}")).collect();
+        let status = std::process::Command::new("tpm2_makecredential")
+            .args(["-T", "none", "-e"])
+            .arg(dir.join("ek.pub"))
+            .arg("-s")
+            .arg(dir.join("secret"))
+            .args(["-n", &name, "-o"])
+            .arg(dir.join("cred"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let file = std::fs::read(dir.join("cred")).unwrap();
+        if let Ok(path) = std::env::var("NINELIVES_SWTPM_RECORD") {
+            let kept = std::path::Path::new(&path).with_file_name("credential.bin");
+            std::fs::write(kept, &file).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        file
+    } else {
+        RECORDED_CREDENTIAL.to_vec()
+    };
+    // tpm2-tools' file: a magic, a version, then the TPM2B_ID_OBJECT and
+    // the TPM2B_ENCRYPTED_SECRET.
+    let mut r = crate::tpm::Reader::new(&file[8..]);
+    let blob = r.sized(1024).unwrap().to_vec();
+    let secret = r.sized(1024).unwrap().to_vec();
+    r.end().unwrap();
+    (blob, secret)
+}
 
 /// swtpm's command port: raw commands, each answered whole.
 struct Swtpm {
@@ -90,6 +136,9 @@ fn flow<T: Transport>(tpm: &mut T) {
         &pcrs,
     )
     .unwrap();
+    let (blob, secret) = credential(&ek.public, &ak.public);
+    let opened = activate_credential(tpm, ak.handle, ek.handle, &blob, &secret, &[5; 16]).unwrap();
+    assert_eq!(opened, CREDENTIAL);
     let made = create_cluster_key(tpm, ek.handle, &[3; 16]).unwrap();
     let key = load_under_ek(tpm, ek.handle, &made, &[4; 16]).unwrap();
     let certified = certify(tpm, key.handle, ak.handle, &QUALIFYING).unwrap();

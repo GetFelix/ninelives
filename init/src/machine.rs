@@ -517,7 +517,7 @@ impl Machine {
         ) && now >= self.uptime_at
         {
             actions.push(Action::Record(Record {
-                step: Some("uptime"),
+                step: Some(crate::record::ledger::UPTIME),
                 ..Record::new(self.state())
             }));
             actions.push(Action::SampleClock);

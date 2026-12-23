@@ -6,7 +6,12 @@ by the issuer and chained so a gap or an edit shows, and each machine's
 per-boot record of what it runs and what it dropped. Tracked in
 [#269](https://github.com/GetFelix/ninelives/issues/269).
 
-Status: designed here, not built.
+Status: designed here, partly built. The issuer's mirror records, the
+redaction and the signed head are `issuer/src/mirror.rs`; the log key, named
+in Start, and the Log Admin command are in the issuer. Until the operator
+list names each operator's allowed commands, Log is a command any listed
+operator may send, as it only reads. The relay, the boot reporter and the
+Audit page are not built.
 
 ## Why
 

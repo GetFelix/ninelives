@@ -7,7 +7,7 @@ use ninelives_join::config::{JoinConfig, Roots, TokenSecret, encode_unpadded};
 use ninelives_join::keys::{SIGNATURE_LEN, SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::state::Role;
 use ninelives_join::wire::admin::{
-    Answer, Ca, Command, IntermediateStep, Outcome, Page, Row, Source, Table, TokenState,
+    Answer, Ca, Command, IntermediateStep, LogPage, Outcome, Page, Row, Source, Table, TokenState,
 };
 use ninelives_join::wire::{Fetch, Issued, IssuedCert, Kind, Message, ProofEntry, Refusal};
 use std::time::Duration;
@@ -76,6 +76,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
             outcome: Outcome::Done,
             config,
             page,
+            log: None,
         })
     };
     let page = |rows: Vec<Row>| {
@@ -212,6 +213,23 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         (
+            "admin-log",
+            admin(Command::Log {
+                after: Some(41),
+                max: 100,
+            }),
+        ),
+        (
+            "answer-log",
+            Message::AdminAnswer(Answer {
+                log: Some(LogPage {
+                    head: vec![18; 40],
+                    records: vec![vec![19; 24], vec![20; 8]],
+                }),
+                ..Answer::bare(Outcome::Done)
+            }),
+        ),
+        (
             "answer-tokens",
             page(vec![Row::Token {
                 token: [15; 16],
@@ -289,6 +307,9 @@ fn every_seed_is_accepted_and_holds() {
     }
     for (name, body) in seeds("frame") {
         assert!(frame::check(&body), "{name}");
+    }
+    for (name, body) in seeds("trustset") {
+        assert!(trustset::check(&body), "{name}");
     }
     for (name, der) in seeds("cert") {
         let all = cert::Accepted {
@@ -416,4 +437,40 @@ fn peak_counts_what_was_held_at_once() {
         grown.len()
     });
     assert!((3000..4000).contains(&held), "{held}");
+}
+
+#[test]
+fn a_trust_set_that_is_not_canonical_is_refused() {
+    let (_, body) = seeds("trustset").into_iter().next().unwrap();
+    // A trailing byte, a truncated record, and a third root for one CA.
+    let mut longer = body.clone();
+    longer.push(0);
+    assert!(!trustset::check(&longer));
+    assert!(!trustset::check(&body[..body.len() - 1]));
+    let mut extra = body.clone();
+    let at = extra.len() - 4 - SPKI_LEN;
+    let third = [0, 7, 0, 5, 0x30, 3, 2, 1, 9];
+    extra.splice(at..at, third.iter().copied());
+    let more = [0, 7, 0, 5, 0x30, 3, 2, 1, 8];
+    extra.splice(at..at, more.iter().copied());
+    assert!(!trustset::check(&extra));
+}
+
+/// A CA may list only two roots, so a set of many small ones is refused
+/// without copying them: parsing holds little more than the list of records.
+#[test]
+fn a_trust_set_of_many_small_roots_stays_in_its_bound() {
+    let (_, body) = seeds("trustset").into_iter().next().unwrap();
+    // The first of tag 5's records, found by walking the body.
+    let mut at = 0;
+    while body[at..at + 2] != [0, 5] {
+        at += 4 + usize::from(u16::from_be_bytes([body[at + 2], body[at + 3]]));
+    }
+    for count in [1, 165, 1000, 4000] {
+        for root in [&[0, 5, 0, 0][..], &[0, 5, 0, 1, 9]] {
+            let mut many = body.clone();
+            many.splice(at..at, root.repeat(count));
+            assert!(!trustset::check(&many), "{count}");
+        }
+    }
 }

@@ -11,7 +11,9 @@
 //! it reads), the TLS connection to the issuer ([`tls`]), the order of the
 //! exchange's messages ([`exchange`]), and the credential writes
 //! ([`install`], with [`pem`] for the files' form), and the run that does
-//! the steps in order ([`run`]), which the `nl-join` binary calls.
+//! the steps in order ([`run`]), which the `nl-join` binary calls. Beside
+//! the join, the trust root set the join writes as generation 1 and the
+//! checks a later set must pass ([`trustset`]), which `nl-trust` will run.
 #![deny(unsafe_code)]
 
 pub mod answer;
@@ -28,6 +30,7 @@ pub mod run;
 pub mod state;
 pub mod tls;
 pub mod tpm;
+pub mod trustset;
 pub mod wire;
 
 #[cfg(target_os = "linux")]

@@ -54,7 +54,8 @@ pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
 
 /// Directories on the data partition that belong to the init and the join
 /// (init.md and join.md), so no service may take one as its `state_dir`.
-const RESERVED_STATE_DIRS: [&str; 4] = ["init", "join", "credentials", "trust"];
+/// `children` holds the slots' directories of every pool (0017).
+const RESERVED_STATE_DIRS: [&str; 5] = ["init", "join", "credentials", "trust", "children"];
 
 /// The join's role file, beneath `$DATA` (I24): its absence is a first
 /// boot, which also opens the config partition for the join.
@@ -283,6 +284,8 @@ pub(crate) struct Service {
     /// Whether its stdio is the kernel console instead of an output pipe:
     /// only the development image's serial shell (image.md, "Variants").
     pub(crate) console: bool,
+    /// The service's child pool (decision 0017), if it has one.
+    pub(crate) children: Option<pool::Pool>,
 }
 
 impl Service {
@@ -580,7 +583,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 28] = [
+const SERVICE_KEYS: [&str; 29] = [
     "name",
     "roles",
     "phase",
@@ -609,6 +612,7 @@ const SERVICE_KEYS: [&str; 28] = [
     "metadata",
     "on_launcher_loss",
     "console",
+    "children",
 ];
 
 fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
@@ -665,6 +669,9 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let listen = parse_ports(&f, "listen", p);
     let metadata = f.boolean("metadata", p).unwrap_or(false);
     let console = f.boolean("console", p).unwrap_or(false);
+    let children = f
+        .table("children", false, p)
+        .and_then(|c| pool::parse(c, &f.at("children"), p));
     let reboot_on_loss = match f.string("on_launcher_loss", false, p).as_deref() {
         Some("reboot") => true,
         Some("fail") | None => false,
@@ -706,6 +713,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         metadata,
         reboot_on_loss,
         console,
+        children,
     })
 }
 
@@ -955,6 +963,7 @@ fn check(c: &Config, p: &mut Problems) {
         );
     }
     check_ids(c, p);
+    pool::check_all(&c.services, &[c.machine.init_gid, STOP_GID, INSPECT_GID], p);
     check_projects(c, p);
     match c.machine.role {
         Some(role) => check_fixed_role(c, role, p),
@@ -1263,6 +1272,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     }
     if let Some(target) = &s.state_of {
         check_state_of(c, s, target, at, p);
+    }
+    if let Some(children) = &s.children {
+        pool::check(s, children, at, p);
     }
 }
 
@@ -1856,6 +1868,7 @@ fn valid_env_name(s: &str) -> bool {
 }
 
 mod felix;
+pub(crate) mod pool;
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -14,11 +14,12 @@ use ninelives_join::config::{self, ConfigError, JoinConfig, Roots, TokenSecret};
 use ninelives_join::der;
 use ninelives_join::state::Role;
 use ninelives_join::wire::admin::{
-    self as wire_admin, Answer, Ca, Command, MAX_LIST_ROWS, Outcome, Page, Row, Table, TokenConfig,
-    TokenState,
+    self as wire_admin, Answer, Ca, Command, LogPage, MAX_LIST_ROWS, MAX_LOG_BYTES, Outcome, Page,
+    Row, Table, TokenConfig, TokenState,
 };
 use ninelives_join::wire::{Message, Refusal};
 use ring::rand::SecureRandom;
+use ring::signature::EcdsaKeyPair;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -119,6 +120,85 @@ pub struct Tools<'a> {
     pub keys: &'a dyn Keys,
     /// The assertion keys.
     pub assertions: &'a Mutex<Assertions>,
+    /// The log key, when Start names one.
+    pub log: Option<&'a EcdsaKeyPair>,
+}
+
+/// Log (security-log.md): the mirror records after `after`, at most `max`
+/// of them and [`MAX_LOG_BYTES`] in all, and the signed head. Refused by an
+/// issuer whose Start names no log key, and for an entry that cannot be
+/// mirrored; not found for a cursor past the last entry; `None` (retry)
+/// when the file does not read or signing fails.
+fn log_page<D: Disk>(
+    registry: &mut Registry<D>,
+    cx: &Context<'_>,
+    after: Option<u64>,
+    max: u16,
+) -> Option<Answer> {
+    let (Some(key), Some(issuer)) = (
+        cx.tools.log,
+        registry.state().start().map(|s| s.issuer.clone()),
+    ) else {
+        return Some(Answer::bare(Outcome::Refused));
+    };
+    let entries = registry.entries().ok()?;
+    let last = u64::try_from(entries.len()).ok()?.checked_sub(1)?;
+    let from = match after {
+        None => 0,
+        Some(a) if a > last => return Some(Answer::bare(Outcome::NotFound)),
+        Some(a) => a.checked_add(1)?,
+    };
+    let mut records = Vec::new();
+    let mut bytes = 0usize;
+    let start = usize::try_from(from).ok()?;
+    let mut previous = match start.checked_sub(1) {
+        None => crate::log::GENESIS,
+        Some(i) => entries.get(i)?.1,
+    };
+    for (index, (entry, hash)) in (from..).zip(entries.iter().skip(start)) {
+        if records.len() >= usize::from(max) {
+            break;
+        }
+        let (record, chained) =
+            match crate::mirror::record(index, entry, &previous, key, cx.tools.rng) {
+                Ok(done) => done,
+                // The random source failed: worth a retry.
+                Err(crate::mirror::Unmirrorable::Sign) => return None,
+                // An entry with no redaction rule, or one that does not
+                // encode, never will: say so rather than ask for retries.
+                Err(_) => return Some(Answer::bare(Outcome::Refused)),
+            };
+        if chained != *hash {
+            // The file and the chain disagree: nothing is signed for it.
+            return Some(Answer::bare(Outcome::Refused));
+        }
+        // Each record costs its own 4-byte header in the page.
+        let cost = record.len().checked_add(4)?;
+        if bytes.checked_add(cost)? > MAX_LOG_BYTES {
+            if records.is_empty() {
+                // A record that fills a page alone never fits: a retry
+                // would ask for it forever. The largest entry (an operator
+                // list, 16 KiB) is far below the page, so this is a bug.
+                return Some(Answer::bare(Outcome::Refused));
+            }
+            break;
+        }
+        bytes = bytes.checked_add(cost)?;
+        records.push(record);
+        previous = chained;
+    }
+    let head = crate::mirror::Head {
+        issuer,
+        index: last,
+        chain: entries.last()?.1,
+        time: cx.now,
+    }
+    .sign(key, cx.tools.rng)
+    .ok()?;
+    Some(Answer {
+        log: Some(LogPage { head, records }),
+        ..Answer::bare(Outcome::Done)
+    })
 }
 
 /// The refusal the wire carries for `why`.
@@ -182,6 +262,9 @@ fn run<D: Disk>(
 ) -> Result<Option<Answer>, Stop> {
     let (operator, now) = (cx.operator, cx.now);
     let bare = |outcome| Ok(Some(Answer::bare(outcome)));
+    if let Command::Log { after, max } = command {
+        return Ok(log_page(registry, cx, *after, *max));
+    }
     let state = registry.state();
     let entry = match command {
         Command::Operators { list } => Entry::Operators {
@@ -290,6 +373,7 @@ fn run<D: Disk>(
                 outcome: Outcome::Done,
                 config: None,
                 page: Some(Page { rows, next: None }),
+                log: None,
             }));
         }
         Command::ActivateKey { key } => {
@@ -319,6 +403,7 @@ fn run<D: Disk>(
                     outcome: Outcome::Done,
                     config: None,
                     page: Some(page),
+                    log: None,
                 },
                 None => Answer::bare(Outcome::NotFound),
             }));
@@ -326,6 +411,8 @@ fn run<D: Disk>(
         Command::Intermediate { ca, step } => {
             return intermediate(registry, cx, *ca, step);
         }
+        // Answered above, before the state is borrowed.
+        Command::Log { .. } => return Ok(None),
         Command::List { table, after } => {
             let cas = cx.tools.cas.read().map_err(|_| Stop::Registry)?;
             let page = list(state, &cas, *table, after.as_deref());
@@ -334,6 +421,7 @@ fn run<D: Disk>(
                     outcome: Outcome::Done,
                     config: None,
                     page: Some(page),
+                    log: None,
                 },
                 None => Answer::bare(Outcome::Refused),
             }));
@@ -414,6 +502,7 @@ fn make_token<D: Disk>(
             outcome,
             config: Some(config),
             page: None,
+            log: None,
         },
         _ => Answer::bare(outcome),
     }))

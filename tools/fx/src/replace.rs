@@ -104,6 +104,15 @@ fn control_plane(
     }
     let need =
         |flag: &str| get(flag).ok_or_else(|| format!("{flag} is required with --control-plane"));
+    // It goes into the request's path as it is.
+    let tenant = need("--tenant")?;
+    if tenant.starts_with('.')
+        || !tenant
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return Err("--tenant may hold only letters, digits, '-', '_' and '.'".to_owned());
+    }
     let identity = match (get("--cert-file"), get("--key-file")) {
         (Some(c), Some(k)) => Some((c.into(), k.into())),
         (None, None) => None,
@@ -111,7 +120,7 @@ fn control_plane(
     };
     Ok(Some(crate::controlplane::CpConn {
         address,
-        tenant: need("--tenant")?,
+        tenant,
         token_file: need("--token-file")?.into(),
         ca_file: need("--ca-file")?.into(),
         identity,
@@ -252,10 +261,28 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
         );
     }
     let run = if yes {
+        let conn = crate::config::issuer_conn(&given, env)?;
+        let control_plane = control_plane(&given, env)?;
+        // Step 4 hashes the name into each principal's id. TLS takes it in
+        // any case, and another spelling would name principals that don't
+        // exist, which the control plane revokes without complaint.
+        if control_plane.is_some()
+            && (conn.name.ends_with('.')
+                || !conn
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b)))
+        {
+            return Err(
+                "--issuer-name must be spelled as on the issuer's certificate, in lower case, \
+                 for step 4"
+                    .to_owned(),
+            );
+        }
         Some(Box::new(RunWith {
-            conn: crate::config::issuer_conn(&given, env)?,
+            conn,
             cut_off,
-            control_plane: control_plane(&given, env)?,
+            control_plane,
         }))
     } else if cut_off || !given.is_empty() {
         return Err(
@@ -662,6 +689,58 @@ mod tests {
             "--issuer", "b:1",
         ]);
         assert!(parse(&w, &env).unwrap_err().contains("given twice"));
+    }
+
+    #[test]
+    fn step_4_takes_the_issuer_name_and_the_tenant_only_as_they_are_spelled() {
+        let given = |name: &str, tenant: &str| {
+            let root = "ab".repeat(32);
+            parse(
+                &args(&[
+                    "replace",
+                    "worker-2",
+                    "--role",
+                    "worker",
+                    "--reason",
+                    "x",
+                    "--yes",
+                    "--issuer",
+                    "10.0.0.2:7443",
+                    "--issuer-name",
+                    name,
+                    "--issuer-root",
+                    &root,
+                    "--operator-cert",
+                    "/op/cert.pem",
+                    "--operator-key",
+                    "/op/key.pem",
+                    "--control-plane",
+                    "cp.example:8443",
+                    "--tenant",
+                    tenant,
+                    "--token-file",
+                    "/op/token",
+                    "--ca-file",
+                    "/op/ca.pem",
+                ]),
+                &|_| None,
+            )
+        };
+        assert!(given("issuer.example", "cluster").is_ok());
+        for name in ["Issuer.example", "issuer.example."] {
+            assert!(
+                given(name, "cluster")
+                    .unwrap_err()
+                    .contains("--issuer-name")
+            );
+        }
+        for tenant in ["a/b", "..", "a b", "a\r\nX: y", "a%2f"] {
+            assert!(
+                given("issuer.example", tenant)
+                    .unwrap_err()
+                    .contains("--tenant")
+            );
+        }
     }
 
     #[test]

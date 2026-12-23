@@ -324,11 +324,11 @@ fn a_partial_or_failed_revocation_stops_at_step_4() {
             ..FakeControlPlane::default()
         };
         let report = go_cp(&ask("storage"), &mut issuer, &mut cp);
-        // The first principal's failure stops the run before the second.
-        assert_eq!(cp.revoked.len(), 1);
+        // The first principal's failure does not spare the second.
+        assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
         let r = results(&report);
-        assert_eq!(r[4], ("4", Result::Stopped));
-        assert!(r[5..].iter().all(|(_, res)| *res == Result::NotRun));
+        assert_eq!(r[4..6], [("4", Result::Stopped), ("4", Result::Stopped)]);
+        assert!(r[6..].iter().all(|(_, res)| *res == Result::NotRun));
         assert_eq!(report.exit, 2);
     }
 }
@@ -388,7 +388,11 @@ fn a_run_stopped_between_its_revokes_finishes_both_when_run_again() {
         ..FakeControlPlane::default()
     };
     let first = go_cp(&ask("storage"), &mut issuer, &mut cp);
-    assert_eq!(results(&first)[4], ("4", Result::Stopped));
+    assert_eq!(
+        results(&first)[4..6],
+        [("4", Result::Stopped), ("4", Result::Done)]
+    );
+    assert!(first.lines[4].said.contains("broker is not revoked"));
     assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
     // Running again revokes felixd a second time, which only moves its
     // cutoff later, then broker.

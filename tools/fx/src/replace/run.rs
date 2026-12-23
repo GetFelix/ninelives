@@ -281,31 +281,31 @@ pub(crate) fn run(
             Role::Worker | Role::Core => &["felixd"],
         };
         let mut ended = Vec::new();
+        // One that fails does not spare the others: the machine is believed
+        // compromised, and each principal revoked is one less it can use.
         for service in services {
             let sub = format!("nl/{n}/{}/{service}", issuer::hex(&node.incarnation));
-            match cp.revoke(&principal_id(iss, &sub)) {
+            let problem = match cp.revoke(&principal_id(iss, &sub)) {
                 Ok(Revoked::Ended(count)) => {
                     ended.push(format!("{service} ({count} refresh tokens ended)"));
+                    continue;
                 }
-                Ok(Revoked::Partly) => {
-                    lines.push(
-                        "4",
-                        Result::Stopped,
-                        format!(
-                            "the control plane revoked {service}'s refresh tokens but not its broker \
-                             sessions, since a member predates revocations: run again once the \
-                             control plane is upgraded"
-                        ),
-                    );
-                    stopped = true;
-                    break;
-                }
-                Err(error) => {
-                    lines.push("4", Result::Stopped, error);
-                    stopped = true;
-                    break;
-                }
-            }
+                Ok(Revoked::Partly) => format!(
+                    "the control plane revoked {service}'s refresh tokens but not its broker \
+                     sessions, since a member predates revocations: run again once the \
+                     control plane is upgraded"
+                ),
+                Err(error) => format!("{service} is not revoked: {error}"),
+            };
+            lines.push("4", Result::Stopped, problem);
+            stopped = true;
+        }
+        if stopped && !ended.is_empty() {
+            lines.push(
+                "4",
+                Result::Done,
+                format!("revoked at the control plane: {}", ended.join(", ")),
+            );
         }
         if !stopped {
             lines.push(

@@ -104,6 +104,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
        fx issuer revoke-node <id> [--yes] [issuer settings]
        fx issuer revoke-token <token> [--yes] [issuer settings]
+       fx issuer approve <token> <fingerprint> [--yes] [issuer settings]
        fx issuer make-token core|storage|worker <node> --out <path>
              [--lifetime-mins <n>] [--from <prefix>] [--yes] [issuer settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
@@ -141,8 +142,10 @@ another module or inputs.
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
 printed), and keys the assertion keys, or with --jwks the JWK set for
-Felix's inline jwks. revoke-node, revoke-token and make-token change the
-registry: without --yes each prints what it would send and sends nothing.
+Felix's inline jwks. revoke-node, revoke-token, approve and make-token
+change the registry: without --yes each prints what it would send and sends
+nothing. approve takes the fingerprint a held core machine shows on its
+console, eight groups of four hex digits, as you read it there.
 make-token writes the new token's config, padded to a config partition, to
 --out, a new file only you can read; it holds the token's secret. The issuer
 logs every command with your name.
@@ -510,6 +513,13 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         ["revoke-token", token] => Ask::RevokeToken(
             hex16(token).ok_or("a token id is the 32 hex digits fx issuer list tokens prints")?,
         ),
+        ["approve", token, groups @ ..] if !groups.is_empty() => Ask::Approve {
+            token: hex16(token)
+                .ok_or("a token id is the 32 hex digits fx issuer list tokens prints")?,
+            fingerprint: console_fingerprint(groups).ok_or(
+                "the fingerprint is the eight groups of four hex digits the machine's console shows",
+            )?,
+        },
         ["make-token", role, node] => Ask::MakeToken {
             role: ninelives_join::state::Role::from_name(role)
                 .ok_or("the role is core, storage or worker")?,
@@ -523,7 +533,8 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         _ => {
             return Err(
                 "give fx issuer list tokens|nodes|intermediates, alerts, keys, revoke-node <id>, \
-                 revoke-token <token> or make-token <role> <node> --out <path>"
+                 revoke-token <token>, approve <token> <fingerprint> or make-token <role> <node> \
+                 --out <path>"
                     .to_owned(),
             );
         }
@@ -621,9 +632,20 @@ fn hex16(text: &str) -> Option<[u8; 16]> {
     hex_bytes(text)
 }
 
+/// The fingerprint as the console shows it and the operator reads it: eight
+/// groups of four hex digits, given as eight words or as one with spaces.
+/// Either case. No other spelling.
+fn console_fingerprint(words: &[&str]) -> Option<[u8; 16]> {
+    let groups: Vec<&str> = words.iter().flat_map(|w| w.split(' ')).collect();
+    if groups.len() != 8 || groups.iter().any(|g| g.len() != 4) {
+        return None;
+    }
+    hex_bytes(&groups.concat())
+}
+
 /// `2 * N` hex digits, either case, as `N` bytes.
 fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
-    if text.len() != N.checked_mul(2)? || !text.is_ascii() {
+    if text.len() != N.checked_mul(2)? || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; N];
@@ -816,6 +838,33 @@ mod tests {
         };
         assert_eq!(ask, Ask::RevokeToken([0x0a; 16]));
         assert!(!yes);
+        // The fingerprint as eight words, or as the console's one line,
+        // either case.
+        let want = Ask::Approve {
+            token: [0x0a; 16],
+            fingerprint: [
+                0xab, 0x12, 0xcd, 0x34, 0x00, 0x01, 0xfe, 0xdc, 0x9a, 0x0b, 0x77, 0x66, 0x01, 0x02,
+                0x0f, 0xf0,
+            ],
+        };
+        let groups = [
+            "ab12", "CD34", "0001", "fedc", "9a0b", "7766", "0102", "0ff0",
+        ];
+        let mut words = vec!["approve", token.as_str()];
+        words.extend(groups);
+        words.push("--yes");
+        let Command::Issuer { ask, yes, .. } = parse(&issuer_args(&words), &none).unwrap() else {
+            panic!()
+        };
+        assert_eq!(ask, want);
+        assert!(yes);
+        let line = groups.join(" ");
+        let Command::Issuer { ask, .. } =
+            parse(&issuer_args(&["approve", &token, &line]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, want);
         let Command::Issuer { ask, .. } = parse(
             &issuer_args(&[
                 "make-token",
@@ -852,6 +901,40 @@ mod tests {
         for (words, needle) in [
             (&["revoke-node", "Node_7"][..], "not a node id"),
             (&["revoke-token", "abc"], "32 hex digits"),
+            (&["revoke-token", &"+a".repeat(16)], "32 hex digits"),
+            (&["approve", &"0a".repeat(16)], "give fx issuer"),
+            (
+                &[
+                    "approve",
+                    &"0a".repeat(16),
+                    "ab12 cd34 0001 fedc 9a0b 7766 0102",
+                ],
+                "eight groups",
+            ),
+            (
+                &[
+                    "approve",
+                    &"0a".repeat(16),
+                    "ab12cd340001fedc9a0b776601020ff0",
+                ],
+                "eight groups",
+            ),
+            (
+                &[
+                    "approve",
+                    &"0a".repeat(16),
+                    "ab12 cd34 0001 fedc 9a0b 7766 0102 0ffg",
+                ],
+                "eight groups",
+            ),
+            (
+                &[
+                    "approve",
+                    &"0a".repeat(16),
+                    "ab12  cd34 0001 fedc 9a0b 7766 0102 0ff0",
+                ],
+                "eight groups",
+            ),
             (&["make-token", "core", "core-1"], "--out"),
             (
                 &["make-token", "admin", "core-1", "--out", "x"],

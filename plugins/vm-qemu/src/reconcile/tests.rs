@@ -17,6 +17,7 @@ fn desired(version: u64, power: Power) -> Desired {
                 boot: true,
             }],
             nics: Vec::new(),
+            cloud_init: None,
         },
     }
 }

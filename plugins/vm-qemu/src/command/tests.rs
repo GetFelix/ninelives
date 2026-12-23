@@ -18,6 +18,7 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
                 mac: Mac::new([0x52, 0x54, 0, 0, 0, (i as u8).wrapping_add(1)]).unwrap(),
             })
             .collect(),
+        cloud_init: None,
     }
 }
 
@@ -179,4 +180,48 @@ fn a_bad_spec_makes_no_command_line() {
     let mut s = spec(1, 0);
     s.vcpus = 0;
     assert!(args(&s).is_err());
+}
+
+fn seeded(disks: usize, nics: usize) -> VmSpec {
+    let mut s = spec(disks, nics);
+    s.cloud_init = Some(crate::CloudInit {
+        user: "ops".to_owned(),
+        ssh_keys: Vec::new(),
+        host_name: "web-1".to_owned(),
+        networks: vec![crate::Addressing::Dhcp; nics],
+    });
+    s
+}
+
+#[test]
+fn the_seed_is_a_read_only_disk_after_the_others() {
+    let s = seeded(2, 1);
+    assert_eq!(
+        fd_order(&s),
+        [
+            Fd::Control,
+            Fd::Console,
+            Fd::FirmwareVars,
+            Fd::Disk(0),
+            Fd::Disk(1),
+            Fd::Seed,
+            Fd::Nic(0)
+        ]
+    );
+    let a = args(&s).unwrap();
+    assert!(after(&a, "-add-fd").contains(&"fd=7,set=7"));
+    assert!(after(&a, "-blockdev").contains(
+        &"driver=raw,node-name=seed,read-only=on,file.driver=file,file.filename=/dev/fdset/7,file.read-only=on"
+    ));
+    assert!(after(&a, "-device").contains(&"virtio-blk-pci,drive=seed,serial=cidata"));
+    assert!(after(&a, "-netdev").contains(&"tap,id=nic0,fd=8"));
+}
+
+#[test]
+fn the_largest_seeded_vm_fits_the_pool() {
+    let s = seeded(MAX_DISKS - 1, MAX_NICS);
+    let a = args(&s).unwrap();
+    assert!(a.len() <= MAX_ARGS, "{}", a.len());
+    assert!(fd_order(&s).len() <= 16);
+    assert!(args(&seeded(MAX_DISKS, 1)).is_err());
 }

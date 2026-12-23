@@ -7,6 +7,7 @@
 | `VmSpec::check` | 1 to 64 vCPUs, 128 MiB to 1 TiB of memory in even MiB, 1 to 8 disks with one boot disk and unique serials, up to 4 NICs with unique unicast MACs |
 | `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables, each disk, each tap. The pool puts them on fd 0, then 3 upward |
 | `args(spec)` | QEMU's arguments, naming each fd by the number the child sees |
+| `CloudInit::image` | A cloud image's NoCloud seed (#329): `meta-data`, `user-data` and `network-config` on ISO 9660 labelled `cidata`, for the driver to pass as a sealed, read-only memfd |
 | `qmp::Session` | QMP on the control socket: the handshake, `query-status`, `system_powerdown`, `quit`, and events, all bounded and parsed as untrusted |
 | `next(desired, qemu, history, claim, now)` | The driver's next step for one VM: open its disks, start, power down, kill, drain, release, wait, or nothing |
 
@@ -17,6 +18,8 @@
 - A desired entry older than the one last acted on moves nothing, so a cache that is behind can't move a VM backwards.
 - Off or deleted: ACPI power-down, then a kill after 2 minutes. Deleted, and stopped: give up the claim.
 - On: open the volumes, then start. A newer spec powers down and starts again. A start whose control socket doesn't answer in a minute is killed. A crash restarts after 10 s, doubling per crash in a row up to 5 minutes.
+
+The seed holds a user with SSH public keys only (no password can be given; password log-in and root log-in are off), the host name, and each NIC's addressing, DHCP or static, matched by MAC and named `nic<n>`. Every field is checked down to characters that need no escaping, and the files are written here rather than by a YAML library, so what the guest reads is what the tests show. The seed is one more read-only disk, so it counts against the 8.
 
 What the command line holds, and why:
 

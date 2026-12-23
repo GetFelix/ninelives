@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crate::seed::{CloudInit, SeedError};
+
 /// Most disks a VM may have.
 pub const MAX_DISKS: usize = 8;
 /// Most NICs a VM may have.
@@ -27,6 +29,8 @@ pub enum SpecError {
     Serial,
     Nics,
     Mac,
+    /// The cloud-init seed, and what is wrong with it.
+    Seed(SeedError),
 }
 
 impl fmt::Display for SpecError {
@@ -42,6 +46,7 @@ impl fmt::Display for SpecError {
             }
             Self::Nics => "more than 4 NICs, or two with one MAC",
             Self::Mac => "a MAC is multicast or all zeros",
+            Self::Seed(e) => return write!(f, "cloud-init: {e}"),
         })
     }
 }
@@ -115,6 +120,9 @@ pub struct VmSpec {
     pub memory_mib: u32,
     pub disks: Vec<Disk>,
     pub nics: Vec<Nic>,
+    /// What a cloud image's cloud-init is told. Its seed is one more
+    /// read-only disk, so it counts against [`MAX_DISKS`].
+    pub cloud_init: Option<CloudInit>,
 }
 
 impl VmSpec {
@@ -128,7 +136,8 @@ impl VmSpec {
         {
             return Err(SpecError::Memory);
         }
-        if self.disks.is_empty() || self.disks.len() > MAX_DISKS {
+        let seed = usize::from(self.cloud_init.is_some());
+        if self.disks.is_empty() || self.disks.len().saturating_add(seed) > MAX_DISKS {
             return Err(SpecError::Disks);
         }
         if self.disks.iter().filter(|d| d.boot).count() != 1 {
@@ -161,6 +170,9 @@ impl VmSpec {
             {
                 return Err(SpecError::Nics);
             }
+        }
+        if let Some(c) = &self.cloud_init {
+            c.check(&self.nics).map_err(SpecError::Seed)?;
         }
         Ok(())
     }

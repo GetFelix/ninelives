@@ -29,18 +29,20 @@ that fails the one time it is needed.
 - **One writer.** `nl-trust` runs at a uid of its own, the only uid that
   can write `$DATA/trust/` after the join. No renewal helper, no service and
   no other part of the image can write there. It has no network rights: its
-  seccomp filter has no `socket`, and its Landlock rule set reads its inbox
-  and writes only `$DATA/trust/`.
+  seccomp filter has no `socket`, and its Landlock rule set gives it
+  reading and removing files in its inbox (below) and writing only under
+  `$DATA/trust/`.
 - **Signed by the offline issuer root.** A root set is the four roots, each
   file holding one or two certificates, with a generation number. It is
   installed only if it is signed by the issuer root that the installed set
   names as the signer of the next one. The issuer root has no online
   intermediate (0008), so an issuer compromise does not give the thief this
   key.
-- **Only forward.** A set's generation must be higher than the installed
-  one. A set with the same generation must be byte for byte the installed
-  set, which is a no-op. A replayed old set cannot bring back a removed
-  root.
+- **One step at a time.** A set's generation must be exactly one higher
+  than the installed one. The installed set offered again is a no-op. A
+  replayed old set cannot bring back a removed root, and one set with a
+  huge generation cannot lock out the sets after it. A machine that missed
+  steps takes each one in turn (Delivery).
 - **Staged rotation.** 0008's steps with two roots per file for a while:
   1. Generation n+1 adds the new root beside the old in each file that
      changes. Every machine installs it and restarts its Felix services,
@@ -56,10 +58,19 @@ that fails the one time it is needed.
   one as the signer of n+2.
 - **Atomic.** A set is written to `$DATA/trust/g<generation>/` (the four
   files and the signed set itself), synced, and only then does a rename
-  point `$DATA/trust/current` at it. A power cut leaves either the old set
-  current or the new one, never a mix. Services read
-  `$DATA/trust/current/<root>.pem`. The previous generation's directory is
-  kept until the next install, and older ones are removed.
+  point the symlink `$DATA/trust/current` at it. A power cut leaves either
+  the old set current or the new one, never a mix. Services' CA settings
+  name `$DATA/trust/current/<root>.pem`. The previous generation's directory
+  is kept until the next install, and older ones are removed.
+- **Landlock on the directory.** The init makes Landlock rules by opening
+  each path with symlinks refused (sandbox/linux.rs, `NO_SYMLINKS`), and a
+  rule made when a launcher starts would otherwise stay on the old
+  generation's directory. So each service's rule is read access on
+  `$DATA/trust` itself, which covers every generation; the service follows
+  `current` when it opens its CA file, and the file it reaches is beneath
+  the rule. This loosens one thing: each service can now read all four
+  roots, not only its own. They are public certificates, read-only to it,
+  so nothing it trusts changes.
 
 ## What it does not do
 
@@ -100,21 +111,30 @@ authorizations are:
 
 A set is 1 to 16 KiB on the wire. The domain string keeps a signed set from
 reading as an operator list or a break-glass authorization, and the other
-way round. The join writes generation 1 from the roots it receives, with
-tag 8 naming the issuer root the token pinned, and no signature, since the
-join's own checks stand for it.
+way round. The ceremony that makes the roots signs generation 1, and the
+issuer keeps every set it was given. A joining machine installs the
+issuer's current set from Issued, as signed, with its own generation, after
+checking that tag 4 holds the issuer root its token pinned and that the
+answer's certificates chain to the set's roots. A cluster made before this
+design has no signed set: its machines' join writes one from the roots it
+received, unsigned, as generation 1, naming the pinned issuer root in tag 8.
 
 ### Checks before an install
 
 In order, each refusing the set and leaving the installed one current:
 
-1. It parses within the bounds above, with each tag once and in order.
+1. It parses within the bounds above, with each tag once and in order. If
+   its signed part (everything but tag 9) is the installed set's, it is the
+   installed set again: a no-op, with no further checks. The installed
+   bytes are trusted, and an ECDSA signature has a second valid form, so
+   the signed part is what is compared.
 2. Tag 2 is this cluster's issuer name.
 3. Tag 9 verifies against the key the installed set's tag 8 names.
-4. Tag 3 is higher than the installed generation; or equal and the bytes
-   are the installed set's, which is a no-op.
-5. Every certificate is a CA certificate with the key usages 0008 gives
-   roots, unexpired, and each root file holds one or two.
+4. Tag 3 is exactly the installed generation plus one.
+5. Every certificate is a self-signed P-256 CA certificate, and each root
+   file holds one or two. A root new to this machine must be valid now; a
+   root it already holds is kept even after it expires, so a late rotation
+   can still overlap it.
 6. Each of tags 4 to 7 keeps at least one root that the installed set
    holds for the same CA, so no CA's roots are all new. A step that
    replaces a root outright, with no overlap, would cut the machine off its
@@ -129,23 +149,47 @@ The set is signed, so any channel can carry it:
 - The operator hands a set to an issuer with a new Admin command, Trust
   set, which checks it as above against the issuer's own view and
   records it in the registry. Joins from then on include it in Issued.
-- Machines fetch it through `nl-renew`, which already talks to the issuer:
-  the renewal answer carries the issuer's current generation, and a helper
-  that sees a higher one fetches the set and drops it into
-  `$DATA/trust-inbox/`, a directory only renewal helpers write and only
-  `nl-trust` reads.
-- `nl-trust` watches the inbox, checks each file, installs or refuses it,
-  and removes it.
+- Machines fetch sets through `nl-renew`, which already talks to the
+  issuer. A renewal request carries the machine's installed generation, and
+  the answer carries the issuer's current one. A helper that sees a higher
+  one fetches the set for exactly the installed generation plus one, which
+  the issuer serves from its registry, and drops it into its inbox. Once
+  `nl-trust` installs it, the next renewal fetches the one after, so a
+  machine that was off during a rotation takes every step in order.
+- Each renewal helper has its own inbox, `$DATA/trust-inbox/<service>/`,
+  writable only by that helper's uid, and keeps at most one file there,
+  written to a temporary name and renamed. A compromised helper can fill
+  only its own inbox with one file and cannot remove another helper's.
+- `nl-trust` watches the inboxes. It opens each file without following
+  links and without blocking (`O_NOFOLLOW`, `O_NONBLOCK`), takes it only if
+  `fstat` says it is a regular file of at most 16 KiB, checks it, installs
+  or refuses it, and removes it.
 
-A helper that is compromised can only drop files, and every file is checked
-against the offline key.
+Every file is checked against the offline key, so the channel needs no
+trust.
+
+### Who says a step is done
+
+Steps 2 and 3 must wait until every machine runs on the step before, or a
+machine is cut off its peers:
+
+- Each renewal reports the installed generation and when it was installed.
+  The init reports each service's last start in its state, so `fx trust
+  status` and mission control show, for every active node, whether each
+  Felix service started after the install.
+- The issuer refuses to activate an intermediate under a new root (step 2)
+  until every active node has renewed with the generation that adds that
+  root, and refuses a Trust set Admin command for the generation that
+  removes a root (step 3) until every active node has renewed with the one
+  before. A machine that never reports holds the rotation until it is
+  revoked or comes back.
 
 ## Changes this design needs elsewhere
 
 | Where | Change |
 |---|---|
-| Join | Write `$DATA/trust/g1/` and `current`, and the generation 1 set |
-| Init and image | `nl-trust` as a service with its own uid, seccomp filter and Landlock rules; every service's Felix CA settings point at `$DATA/trust/current/` |
+| Join | Install the issuer's current set from Issued into `$DATA/trust/g<generation>/` and `current`; for a cluster with no signed set, write an unsigned generation 1 |
+| Init and image | `nl-trust` as a service with its own uid, seccomp filter and Landlock rules; every service's Felix CA settings point at `$DATA/trust/current/`, with each service's Landlock read rule on `$DATA/trust` itself; service start times in the init's state |
 | Issuer | Trust set Admin command; the current set in Issued and in renewal answers; the registry entry type |
 | Felix | Each CA setting must take a file with two certificates; felixd's agent already does. Reloading CA files without a restart ([felix#2816](https://github.com/GetFelix/felix/issues/2816)) makes the restarts unnecessary |
 | Ceremony | Steps to sign a set, kept with the root ceremony, and a rehearsal on a test cluster |
@@ -155,7 +199,7 @@ against the offline key.
 
 - **U1.** After the join, only `nl-trust` writes `$DATA/trust/`.
 - **U2.** An installed set verifies against the key the previous set named.
-- **U3.** Installed generations only increase.
+- **U3.** Installed generations increase by exactly one at a time.
 - **U4.** `current` always names a complete set.
 - **U5.** No install leaves a root file whose roots are all new.
 
@@ -165,7 +209,7 @@ against the offline key.
 |---|---|---|
 | A set fails a check | It is removed from the inbox; the reason goes to the init's log and the boot record counts it | A forged or stale set is the finding |
 | Power cut during an install | The old set or the new is current | The rename is the commit |
-| A machine is off during a rotation | It installs n+1 and n+2 in turn when it is back, if both are in the inbox, or the latest if n+1's overlap holds | Each step checks only against the installed set |
+| A machine is off during a rotation | When it is back, its renewals fetch n+1, then n+2, and it installs each in turn | The issuer serves every set after the machine's generation, and each step checks only against the installed set |
 | A machine misses step 1 entirely and step 3 is done | Its peers reject it; it is wiped and rejoined (S25) | The same cost as today, only for that machine |
 | The new root is wrong | Step 1 adds it beside the old, so nothing breaks; a further set removes it | The overlap is what makes a mistake recoverable |
 

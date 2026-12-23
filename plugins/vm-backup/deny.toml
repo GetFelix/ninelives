@@ -1,7 +1,9 @@
-# cargo deny for vm-backup, as for the init (decision 0005). Its control
-# part runs as a deterministic controller; nothing here touches the machine.
+# cargo deny for vm-backup, as for the init (decision 0005). Retention runs
+# in the controller; the host feature is nl-backup on compute machines.
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# The host feature too: it is what runs on a machine.
+all-features = true
 
 [advisories]
 yanked = "deny"
@@ -9,6 +11,11 @@ yanked = "deny"
 [licenses]
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception"]
 confidence-threshold = 0.93
+# As in the join: ring and its untrusted are ISC.
+exceptions = [
+    { name = "ring", allow = ["ISC"] },
+    { name = "untrusted", allow = ["ISC"] },
+]
 
 [bans]
 multiple-versions = "deny"

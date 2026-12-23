@@ -279,19 +279,69 @@ Admin wire and the registry's entry encoding:
 
 ## Renewal
 
-A core machine's renewal message gains a signature by its TPM-resident
-cluster key over the renewal's own nonce. The issuer refuses a renewal
-without it for a node registered with one. A quote is not required at
-renewal in this slice; adding PCR 4 and 11 to renewal is the M4 step that
-makes an updated image re-attest.
+A core machine joined with attestation proves at each renewal that it
+still holds its TPM: the Renew carries a signature by the TPM-resident
+cluster key, and the issuer refuses a renewal without it for a node
+registered with one. A quote is not required at renewal in this slice;
+adding PCR 4 and 11 to renewal is the M4 step that makes an updated image
+re-attest.
 
-**Who opens the TPM.** One small service, `nl-tpm`, at a uid of its own in
-the `tss` group, is the only process that opens `/dev/tpmrm0` after the
-join; the join opens it during the join only. The renewal helpers ask
-`nl-tpm` over a socket to sign their renewal's nonce with the cluster key,
-and it signs nothing else. A compromised `nl-tpm` can sign renewals for
-this machine's own identity, which the machine already holds, and extend
-PCRs, which makes the next attestation fail: a denial, not a forgery.
+**Renewal layouts.** Decided for slice 6:
+
+- **What is signed.** `SHA-256("ninelives-renew-tpm-v1" ‖ exporter)`, with
+  the Renew connection's 32 bytes of exporter output (label
+  `EXPORTER-ninelives-renew`), the same output each entry's signature
+  covers. The exporter binds the signature to this TLS session, which the
+  node's current certificate opened, so a signature cannot be replayed on
+  another connection or by another node. The label keeps it apart from
+  every other use of the key.
+- **Renew** gains tag 3, the cluster key's `TPMT_SIGNATURE` over that
+  digest, ECDSA with SHA-256, 1 to 256 bytes, once, after the entries.
+- **The issuer** verifies it with the cluster key that the node's Joined
+  recorded (tag 9). A node joined with attestation whose Renew has no tag 3,
+  or one that does not verify, is refused as `token_refused` with alert 11
+  (`attestation`), subject the node, and nothing is signed. A Renew with tag
+  3 from a node with no cluster key is a bad request. A node joined without
+  attestation renews as before.
+- **No new state.** The issuer keeps no counter or nonce for this: the
+  exporter is fresh per connection, and the rate limit on renewals already
+  bounds how often a node asks.
+
+**Who opens the TPM.** One small service, `nl-tpm`, core machines only, at
+a uid and gid of its own, is the only process that opens `/dev/tpmrm0`
+after the join; the join opens it during the join only. On every boot after
+the first, the init gives the device to `nl-tpm`'s gid the way it gives it
+to the join's on a first boot ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)).
+
+- **Its key.** On success the join moves the cluster key's wrapped blob from
+  `join/pending/cluster-key` to `$DATA/tpm/cluster-key`, mode 0440. The init
+  makes `$DATA/tpm` owned by the join's uid with `nl-tpm`'s gid, setgid,
+  2750, so the join can write there once and the file takes `nl-tpm`'s group.
+  `tpm` becomes a reserved name beside `join`, so no service takes it as
+  its `state_dir`.
+  The blob is wrapped by the TPM and useless off it, so its file mode only
+  keeps other services from using it on this machine. `nl-tpm` reads it at
+  start and loads the key under the EK.
+- **Its socket.** `/run/ninelives/tpm/sign`, a stream socket in a directory
+  that `nl-tpm` owns, 0755, the socket 0666. Access is checked by the
+  caller's uid, read with `SO_PEERCRED`: only the uids of the config's
+  renewal helpers (`renews`) are answered, since each helper runs at its own
+  service's uid and no group can hold them all (the init sets no
+  supplementary groups). The list comes from the init's config, read at
+  start.
+- **Its one request.** The caller sends the 32 bytes of exporter output and
+  nothing else; `nl-tpm` builds the digest itself and answers with a 2-byte
+  length and the `TPMT_SIGNATURE`, or a single zero byte for a refusal. It
+  never signs a digest it did not build, so the key signs nothing but
+  renewal proofs, though the key itself, not being restricted, could. One
+  request per connection, at most one signature a second in all, so a
+  looping helper cannot keep the TPM busy.
+
+A compromised `nl-tpm` can sign renewals for this machine's own identity,
+which the machine already holds, and extend PCRs, which makes the next
+attestation fail: a denial, not a forgery. A compromised renewal helper can
+ask for signatures over exporters of its own sessions, which is what it is
+for.
 
 **At M4.** image.md seals the machine's cluster key under a PCR 11 policy
 with a minimum version (Rollback). Here the key has no policy, so any OS
@@ -341,7 +391,7 @@ join `CAP_DAC_READ_SEARCH`, which reaches every file on the machine.
 | Image | The UKI's Authenticode hash and expected PCR 11 as outputs; the `tss` group, gid 903, with the join's and `nl-tpm`'s uids in it and no others | image build, `users.toml` |
 | Init | In boot step 5, `/dev/tpmrm0` to group `tss`, 0660, and on a first boot the event log copied to `$DATA/join/eventlog` ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)); `init check` keeps gid 903 to the join and `nl-tpm`; `/dev/tpmrm0` in their Landlock rules only; `nl-tpm` as a core service | init, init config |
 | Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending`; the event log read from `$DATA/join/eventlog` | join |
-| `nl-tpm` | Signs a renewal nonce with the cluster key for the renewal helpers, nothing else | new, small |
+| `nl-tpm` | Signs `SHA-256("ninelives-renew-tpm-v1" ‖ exporter)` with the cluster key for the renewal helpers' uids, nothing else ([Renewal](#renewal)) | new, small |
 | Issuer | The checks above, the EK pin on Make token, the allowed-images list and its Admin commands, the registry columns | issuer |
 | CI | swtpm beside qemu for the core boot test, with a CI-only EK CA | ci.yml, `tools/boot.sh` |
 | Threat model | T5 and T71 gain this mitigation for core joins; the stolen-token and copied-key rows for core machines move from gap to built when it ships | threat-model.md |
@@ -421,7 +471,10 @@ manager (`/dev/tpmrm0`) does what the join needs.
 4. The join's Endorse, Activate and Proof steps.
 5. The issuer's checks, the EK pin, the allowed-images list and the Admin
    commands.
-6. Renewal signed by the cluster key.
+6. Renewal signed by the cluster key: the layouts above, then the
+   issuer's check, the join's move of the key to `$DATA/tpm`, `nl-tpm`
+   and the init's device and directory for it, and the renewal helpers'
+   request.
 
 ## Open questions
 

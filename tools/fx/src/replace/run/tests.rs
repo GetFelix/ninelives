@@ -247,11 +247,16 @@ fn the_run_s_json_says_it_ran() {
 struct FakeControlPlane {
     revoked: Vec<String>,
     answer: Option<std::result::Result<Revoked, String>>,
+    /// Fail the call with this index (from 0) as unreachable.
+    fail_at: Option<usize>,
 }
 
 impl ControlPlane for FakeControlPlane {
     fn revoke(&mut self, principal: &str) -> std::result::Result<Revoked, String> {
         self.revoked.push(principal.to_owned());
+        if self.fail_at == self.revoked.len().checked_sub(1) {
+            return Err("could not reach the control plane".to_owned());
+        }
         self.answer.clone().unwrap_or(Ok(Revoked::Ended(1)))
     }
 }
@@ -343,4 +348,51 @@ fn the_control_plane_is_not_asked_before_the_wait() {
         &mut |_| {},
     );
     assert!(cp.revoked.is_empty());
+}
+
+#[test]
+fn a_run_stopped_between_its_revokes_finishes_both_when_run_again() {
+    // Stopped after the issuer's revocation, before the control plane's
+    // (here: the control plane could not be reached).
+    let mut issuer = FakeIssuer::new(WireRole::Storage, false);
+    let mut cp = FakeControlPlane {
+        answer: Some(Err("could not reach the control plane".to_owned())),
+        ..FakeControlPlane::default()
+    };
+    let first = go_cp(&ask("storage"), &mut issuer, &mut cp);
+    assert_eq!(results(&first)[2], ("2", Result::Done));
+    assert_eq!(results(&first)[4], ("4", Result::Stopped));
+
+    // Run again: the issuer shows the node revoked, so step 2 is skipped,
+    // the wait runs again in full, and both principals are revoked.
+    let mut cp = FakeControlPlane::default();
+    let mut waited = Vec::new();
+    let again = run(
+        &ask("storage"),
+        true,
+        &mut issuer,
+        Some((ISS, &mut cp)),
+        &mut |d| waited.push(d),
+    );
+    assert_eq!(results(&again)[2], ("2", Result::Skipped));
+    assert_eq!(waited, [ASSERTION_WAIT]);
+    assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
+    assert_eq!(results(&again)[4], ("4", Result::Done));
+    assert_eq!(issuer.revokes(), 1);
+
+    // Stopped between the two principals: felixd revoked, broker not.
+    let mut issuer = FakeIssuer::new(WireRole::Storage, false);
+    let mut cp = FakeControlPlane {
+        fail_at: Some(1),
+        ..FakeControlPlane::default()
+    };
+    let first = go_cp(&ask("storage"), &mut issuer, &mut cp);
+    assert_eq!(results(&first)[4], ("4", Result::Stopped));
+    assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
+    // Running again revokes felixd a second time, which only moves its
+    // cutoff later, then broker.
+    let mut cp = FakeControlPlane::default();
+    let again = go_cp(&ask("storage"), &mut issuer, &mut cp);
+    assert_eq!(cp.revoked, [principal("felixd"), principal("broker")]);
+    assert_eq!(results(&again)[4], ("4", Result::Done));
 }

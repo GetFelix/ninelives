@@ -1355,6 +1355,11 @@ pub(super) fn decode_answer(fields: &[Option<&[u8]>]) -> Result<Answer, MessageE
                 tag: if field(6).is_some() { 6 } else { 7 },
             });
         }
+        // No records are said by leaving tag 7 out, so an empty one would be
+        // a second encoding of the same answer.
+        (Some(_), Some([])) => {
+            return Err(MessageError::WrongLength { tag: 7, length: 0 });
+        }
         (Some(head), list) => Some(decode_log(head, list.unwrap_or_default())?),
         (None, Some(_)) => return Err(MessageError::Missing(6)),
     };

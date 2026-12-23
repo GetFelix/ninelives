@@ -7,7 +7,7 @@ use ninelives_join::config::{JoinConfig, Roots, TokenSecret, encode_unpadded};
 use ninelives_join::keys::{SIGNATURE_LEN, SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::state::Role;
 use ninelives_join::wire::admin::{
-    Answer, Ca, Command, IntermediateStep, Outcome, Page, Row, Source, Table, TokenState,
+    Answer, Ca, Command, IntermediateStep, LogPage, Outcome, Page, Row, Source, Table, TokenState,
 };
 use ninelives_join::wire::{Fetch, Issued, IssuedCert, Kind, Message, ProofEntry, Refusal};
 use std::time::Duration;
@@ -210,6 +210,23 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
             "admin-remove-operator",
             admin(Command::RemoveOperator {
                 name: "operator".to_owned(),
+            }),
+        ),
+        (
+            "admin-log",
+            admin(Command::Log {
+                after: Some(41),
+                max: 100,
+            }),
+        ),
+        (
+            "answer-log",
+            Message::AdminAnswer(Answer {
+                log: Some(LogPage {
+                    head: vec![18; 40],
+                    records: vec![vec![19; 24], vec![20; 8]],
+                }),
+                ..Answer::bare(Outcome::Done)
             }),
         ),
         (

@@ -1033,6 +1033,9 @@ fn a_log_answers_records_only_with_its_head() {
     crate::records::push(&mut list, 1, &[8]).unwrap();
     let body = records(&[(1, &[15]), (2, &[1]), (7, &list)]);
     assert_eq!(err(&body), MessageError::Missing(6));
+    // No records is tag 7 left out, never an empty one.
+    let body = records(&[(1, &[15]), (2, &[1]), (6, &[1]), (7, &[])]);
+    assert_eq!(err(&body), MessageError::WrongLength { tag: 7, length: 0 });
     // A Refused answer carries neither.
     let body = records(&[(1, &[15]), (2, &[2]), (6, &[1])]);
     assert!(matches!(

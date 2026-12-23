@@ -5,8 +5,14 @@ end everything it held, wipe it from outside and let it join again as a new
 machine (requirement S25). Tracked in
 [#75](https://github.com/GetFelix/ninelives/issues/75).
 
-Status: proposed here. `fx node replace` previews the steps (slice 2);
-nothing runs them yet. The pieces it orders are designed
+Status: proposed here. `fx node replace` previews the steps (slice 2), and
+with `--yes` runs the issuer's part of slice 3 for a worker or storage
+machine: the role from the issuer, step 1 on the person's word
+(`--cut-off`), step 2 checked at the issuer before and after, and step 3's
+wait. It stops at step 4, which is by hand until fx has a control plane
+client, and step 9 is `fx issuer make-token`. A core machine is refused,
+since it must leave Raft before step 2. Step records on `sys.nodeops` are
+not written yet; a second run checks the issuer instead. The pieces it orders are designed
 elsewhere: revocation and the wipe in [join.md](join.md#wipe-and-rejoin-s25),
 the issuer's Admin commands in [issuer.md](issuer.md#admin-commands), and
 operations from mission control and `fx` in
@@ -145,12 +151,15 @@ Between steps 4 and 8:
 
 ```
 fx node replace <id> --role <core|storage|worker> --reason <text>
-    [--keep-evidence] [--retire] [--json] [--yes]
+    [--keep-evidence] [--retire] [--json] [--yes [--cut-off]]
 ```
 
-- `--role` is given by the person for now, since the preview reads
-  nothing from the cluster. The slice that runs steps reads the role from
-  the issuer's records and refuses a `--role` that disagrees.
+- `--role` is given by the person, since the preview reads nothing from the
+  cluster. A run reads the role from the issuer's records first and refuses
+  a `--role` that disagrees, before it sends anything.
+- `--cut-off` is the person's word that they cut the machine off by hand
+  and saw it off from outside it. Until a driver does step 1, a run without
+  it stops there with exit 2 and sends nothing.
 - Without `--yes` it prints every step for the machine's role, the request
   each makes and the grant each needs, and sends nothing, like `fx run`'s plan.
 - With `--yes` it runs them in order, printing each as it completes. A step

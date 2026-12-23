@@ -448,7 +448,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Milliseconds since 1970, as RFC 3339.
-fn millis(ms: u64) -> String {
+pub(crate) fn millis(ms: u64) -> String {
     time(ms.saturating_mul(1000))
 }
 

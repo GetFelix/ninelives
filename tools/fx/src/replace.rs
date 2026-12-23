@@ -1,12 +1,14 @@
 //! `fx node replace`: the ordered steps that replace a compromised machine,
 //! for its role (docs/components/replace-compromised.md, #75).
 //!
-//! This slice previews only. It prints every step, the request each makes,
-//! who carries it out and the grant it needs, and sends nothing. Running the
-//! steps comes in later slices, once the issuer, the control plane and the
-//! drivers they call are reachable from fx.
+//! Without `--yes` it prints every step, the request each makes, who carries
+//! it out and the grant it needs, and sends nothing. With `--yes` it runs the
+//! issuer's steps ([`run`]); the control plane's and the drivers' come in
+//! later slices.
 
 use std::fmt::Write as _;
+
+pub(crate) mod run;
 
 /// The role the machine joined as, which decides the extra steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +46,17 @@ pub(crate) struct Ask {
     pub(crate) keep_evidence: bool,
     pub(crate) retire: bool,
     pub(crate) json: bool,
+    /// With `--yes`: run the steps fx can run, at the issuer.
+    pub(crate) run: Option<Box<RunWith>>,
+}
+
+/// What a run needs beyond the preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RunWith {
+    pub(crate) conn: crate::issuer::IssuerConn,
+    /// `--cut-off`: the person's word that the machine is powered off or
+    /// unplugged, since no driver does step 1 yet.
+    pub(crate) cut_off: bool,
 }
 
 /// Who carries a step out.
@@ -100,7 +113,7 @@ fn valid_node(id: &str) -> bool {
 }
 
 /// Parses the words after `fx node`.
-pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
+pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ask, String> {
     let mut args = args.iter();
     match args.next().map(String::as_str) {
         Some("replace") => {}
@@ -114,6 +127,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
     let mut role = None;
     let mut reason = None;
     let mut flags = (false, false, false);
+    let mut yes = false;
+    let mut cut_off = false;
+    let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--role" => {
@@ -137,11 +153,22 @@ pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
             "--keep-evidence" => flags.0 = true,
             "--retire" => flags.1 = true,
             "--json" => flags.2 = true,
-            "--yes" => {
-                return Err(
-                    "fx node replace previews only in this build: it sends nothing, so --yes is not taken yet"
-                        .to_owned(),
-                );
+            "--yes" => yes = true,
+            "--cut-off" => cut_off = true,
+            flag if crate::config::ISSUER_SETTINGS
+                .iter()
+                .any(|(f, _)| *f == flag) =>
+            {
+                let v = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
+                if given.iter().any(|(f, _)| *f == flag) {
+                    return Err(format!("{flag} given twice"));
+                }
+                let flag = crate::config::ISSUER_SETTINGS
+                    .iter()
+                    .map(|(f, _)| *f)
+                    .find(|f| *f == flag)
+                    .unwrap_or_default();
+                given.push((flag, v.clone()));
             }
             flag if flag.starts_with('-') => {
                 return Err(format!(
@@ -162,6 +189,16 @@ pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
             "a node id is 1 to 63 of a-z, 0-9 and -, not starting or ending with -".to_owned(),
         );
     }
+    let run = if yes {
+        Some(Box::new(RunWith {
+            conn: crate::config::issuer_conn(&given, env)?,
+            cut_off,
+        }))
+    } else if cut_off || !given.is_empty() {
+        return Err("--cut-off and the issuer settings are for a run, with --yes".to_owned());
+    } else {
+        None
+    };
     Ok(Ask {
         node,
         role: role.ok_or("give the machine's role with --role core, storage or worker")?,
@@ -169,6 +206,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
         keep_evidence: flags.0,
         retire: flags.1,
         json: flags.2,
+        run,
     })
 }
 
@@ -404,7 +442,7 @@ mod tests {
     fn ask(role: &str, extra: &[&str]) -> Ask {
         let mut w = vec!["replace", "worker-2", "--role", role, "--reason", "alert"];
         w.extend_from_slice(extra);
-        parse(&args(&w)).unwrap()
+        parse(&args(&w), &|_| None).unwrap()
     }
 
     fn labels(steps: &[Step]) -> Vec<&str> {
@@ -483,13 +521,32 @@ mod tests {
     }
 
     #[test]
-    fn the_command_previews_only_and_checks_its_words() {
-        let refused = |w: &[&str]| parse(&args(w)).unwrap_err();
+    fn the_command_checks_its_words() {
+        let refused = |w: &[&str]| parse(&args(w), &|_| None).unwrap_err();
+        // A run needs the issuer's settings; a preview takes none.
         assert!(
             refused(&[
                 "replace", "worker-2", "--role", "worker", "--reason", "x", "--yes"
             ])
-            .contains("previews only")
+            .contains("--issuer or FX_ISSUER is required")
+        );
+        assert!(
+            refused(&[
+                "replace",
+                "worker-2",
+                "--role",
+                "worker",
+                "--reason",
+                "x",
+                "--cut-off"
+            ])
+            .contains("with --yes")
+        );
+        assert!(
+            refused(&[
+                "replace", "worker-2", "--role", "worker", "--reason", "x", "--issuer", "a:1"
+            ])
+            .contains("with --yes")
         );
         assert!(refused(&["replace", "worker-2", "--reason", "x"]).contains("--role"));
         assert!(refused(&["replace", "worker-2", "--role", "worker"]).contains("--reason"));
@@ -505,6 +562,40 @@ mod tests {
                 .contains("one node id")
         );
         assert!(refused(&["drain", "a"]).contains("fx node replace"));
+    }
+
+    #[test]
+    fn a_run_takes_the_issuer_settings_from_flags_or_the_environment() {
+        let env = |v: &str| match v {
+            "FX_ISSUER" => Some("10.0.0.1:7443".to_owned()),
+            "FX_ISSUER_NAME" => Some("issuer.cluster.example".to_owned()),
+            "FX_ISSUER_ROOT" => Some("ab".repeat(32)),
+            "FX_OPERATOR_CERT" => Some("/op/cert.pem".to_owned()),
+            "FX_OPERATOR_KEY" => Some("/op/key.pem".to_owned()),
+            _ => None,
+        };
+        let w = args(&[
+            "replace",
+            "worker-2",
+            "--role",
+            "worker",
+            "--reason",
+            "x",
+            "--yes",
+            "--cut-off",
+            "--issuer",
+            "10.0.0.2:7443",
+        ]);
+        let a = parse(&w, &env).unwrap();
+        let with = a.run.unwrap();
+        assert!(with.cut_off);
+        assert_eq!(with.conn.addresses, ["10.0.0.2:7443"]);
+        assert_eq!(with.conn.name, "issuer.cluster.example");
+        let w = args(&[
+            "replace", "worker-2", "--role", "worker", "--reason", "x", "--yes", "--issuer", "a:1",
+            "--issuer", "b:1",
+        ]);
+        assert!(parse(&w, &env).unwrap_err().contains("given twice"));
     }
 
     #[test]

@@ -238,6 +238,27 @@ fn main() -> ExitCode {
             })
         }
         Command::Replace(ask) => {
+            if let Some(with) = &ask.run {
+                let mut link = match issuer::Tls::new(&with.conn) {
+                    Ok(link) => link,
+                    Err(error) => return fail(&error),
+                };
+                let mut wait = |delay: std::time::Duration| {
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "fx: step 3, waiting {} s for assertions issued before the revocation to expire",
+                        delay.as_secs()
+                    );
+                    std::thread::sleep(delay);
+                };
+                let report = replace::run::run(&ask, with.cut_off, &mut link, &mut wait);
+                let text = if ask.json {
+                    replace::run::json(&ask, &report)
+                } else {
+                    replace::run::text(&ask, &report)
+                };
+                return out(&text, ExitCode::from(report.exit));
+            }
             let steps = replace::plan(&ask);
             let text = if ask.json {
                 replace::json(&ask, &steps)

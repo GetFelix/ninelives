@@ -1,0 +1,170 @@
+//! A VM's spec as the driver gets it from desired state, checked before any
+//! of it reaches a command line.
+
+use std::fmt;
+
+/// Most disks a VM may have.
+pub const MAX_DISKS: usize = 8;
+/// Most NICs a VM may have.
+pub const MAX_NICS: usize = 4;
+/// The child pool passes at most 16 fds (0017); a VM takes three of its
+/// own (control socket, console, firmware variables), so disks and NICs
+/// share the other 13 and their caps keep within it.
+const _: () = assert!(3 + MAX_DISKS + MAX_NICS <= 16);
+
+const MAX_VCPUS: u16 = 64;
+const MIN_MEMORY_MIB: u32 = 128;
+const MAX_MEMORY_MIB: u32 = 1 << 20;
+
+/// Why a spec was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpecError {
+    Id,
+    Vcpus,
+    Memory,
+    Disks,
+    Boot,
+    Serial,
+    Nics,
+    Mac,
+}
+
+impl fmt::Display for SpecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Id => "id is not 1 to 64 of a-z, 0-9 and '-', starting with a letter or digit",
+            Self::Vcpus => "vcpus is not 1 to 64",
+            Self::Memory => "memory is not 128 MiB to 1 TiB in whole MiB, a multiple of 2",
+            Self::Disks => "not 1 to 8 disks",
+            Self::Boot => "not exactly one boot disk",
+            Self::Serial => {
+                "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same"
+            }
+            Self::Nics => "more than 4 NICs, or two with one MAC",
+            Self::Mac => "a MAC is multicast or all zeros",
+        })
+    }
+}
+
+impl std::error::Error for SpecError {}
+
+/// A VM's id: the same rule as a volume's, since both name records and
+/// appear in command lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmId(String);
+
+impl VmId {
+    pub fn new(s: &str) -> Result<Self, SpecError> {
+        let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        if s.is_empty() || s.len() > 64 || s.starts_with('-') || !s.bytes().all(ok) {
+            return Err(SpecError::Id);
+        }
+        Ok(Self(s.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A NIC's MAC. Any unicast address but zero: an imported VM keeps the
+/// one it had, whoever's prefix it carries, because a guest often treats a
+/// new MAC as a new NIC (guest-network.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mac([u8; 6]);
+
+impl Mac {
+    pub fn new(bytes: [u8; 6]) -> Result<Self, SpecError> {
+        if bytes == [0; 6] || bytes[0] & 1 != 0 {
+            return Err(SpecError::Mac);
+        }
+        Ok(Self(bytes))
+    }
+}
+
+impl fmt::Display for Mac {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [a, b, c, d, e, g] = self.0;
+        write!(f, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}")
+    }
+}
+
+/// One disk: a volume the provider opens and the driver passes as an fd.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disk {
+    /// What the guest sees as the disk's serial number, so it can find the
+    /// disk by name whatever order it enumerates them in.
+    pub serial: String,
+    pub read_only: bool,
+    pub boot: bool,
+}
+
+/// One NIC: a tap the net-bridge helper made, passed as an fd.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nic {
+    pub mac: Mac,
+}
+
+/// A VM, as the driver runs it. UEFI only: the compute kernel has no
+/// `KVM_SMM`, which OVMF's Secure Boot build needs, so Secure Boot waits
+/// for that option to be weighed (#347).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmSpec {
+    pub id: VmId,
+    pub vcpus: u16,
+    pub memory_mib: u32,
+    pub disks: Vec<Disk>,
+    pub nics: Vec<Nic>,
+}
+
+impl VmSpec {
+    /// Checks everything a command line will carry.
+    pub fn check(&self) -> Result<(), SpecError> {
+        if self.vcpus == 0 || self.vcpus > MAX_VCPUS {
+            return Err(SpecError::Vcpus);
+        }
+        if !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&self.memory_mib)
+            || !self.memory_mib.is_multiple_of(2)
+        {
+            return Err(SpecError::Memory);
+        }
+        if self.disks.is_empty() || self.disks.len() > MAX_DISKS {
+            return Err(SpecError::Disks);
+        }
+        if self.disks.iter().filter(|d| d.boot).count() != 1 {
+            return Err(SpecError::Boot);
+        }
+        let serial_ok = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 20
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        };
+        for (i, d) in self.disks.iter().enumerate() {
+            let repeated = self
+                .disks
+                .iter()
+                .skip(i.saturating_add(1))
+                .any(|e| e.serial == d.serial);
+            if !serial_ok(&d.serial) || repeated {
+                return Err(SpecError::Serial);
+            }
+        }
+        if self.nics.len() > MAX_NICS {
+            return Err(SpecError::Nics);
+        }
+        for (i, n) in self.nics.iter().enumerate() {
+            if self
+                .nics
+                .iter()
+                .skip(i.saturating_add(1))
+                .any(|m| m.mac == n.mac)
+            {
+                return Err(SpecError::Nics);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

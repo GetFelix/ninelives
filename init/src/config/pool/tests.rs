@@ -85,7 +85,7 @@ fn a_service_without_a_pool_has_none() {
 fn every_fd_kind_parses_and_each_is_listed_once() {
     let pool = pool_of(&pool_with(
         r#"fds = ["unix"]"#,
-        r#"fds = ["block", "char 10:232", "unix", "tun"]"#,
+        r#"fds = ["block", "char 10:232", "unix", "tun", "file"]"#,
     ));
     assert_eq!(
         pool.fds,
@@ -96,7 +96,8 @@ fn every_fd_kind_parses_and_each_is_listed_once() {
                 minor: 232
             },
             FdKind::Unix,
-            FdKind::Tun
+            FdKind::Tun,
+            FdKind::File
         ]
     );
     refused(
@@ -104,7 +105,8 @@ fn every_fd_kind_parses_and_each_is_listed_once() {
         "`unix` is listed twice",
     );
     for bad in [
-        "file",
+        "regular",
+        "File",
         "char 10",
         "char :1",
         "char 10:x",
@@ -407,4 +409,34 @@ fn slot_state_has_a_quota_of_at_least_1m() {
         &pool_with("args_max = 8", "args_max = 8\nstate = true"),
         "unknown key `state`",
     );
+}
+
+#[test]
+fn a_pool_s_service_may_write_its_own_children_group_and_nothing_else_there() {
+    let rule = "landlock.write = [\"/sys/fs/cgroup/ninelives/felixd/children\"]";
+    let text = with_pool(POOL).replacen(
+        "landlock.devices = [\"/dev/null\", \"/dev/urandom\"]",
+        &format!("landlock.devices = [\"/dev/null\", \"/dev/urandom\"]\n{rule}"),
+        1,
+    );
+    pool_of(&text);
+    // Without a pool, or anywhere else in the tree, it is refused.
+    let no_pool = VALID.replacen(
+        "landlock.devices = [\"/dev/null\", \"/dev/urandom\"]",
+        &format!("landlock.devices = [\"/dev/null\", \"/dev/urandom\"]\n{rule}"),
+        1,
+    );
+    refused(&no_pool, "is at, under or above /sys/fs/cgroup");
+    for other in [
+        "/sys/fs/cgroup/ninelives/felixd",
+        "/sys/fs/cgroup/ninelives/felixd/children/0",
+        "/sys/fs/cgroup/ninelives/felix/broker/children",
+    ] {
+        let text = with_pool(POOL).replacen(
+            "landlock.devices = [\"/dev/null\", \"/dev/urandom\"]",
+            &format!("landlock.devices = [\"/dev/null\", \"/dev/urandom\"]\nlandlock.write = [\"{other}\"]"),
+            1,
+        );
+        refused(&text, "is at, under or above /sys/fs/cgroup");
+    }
 }

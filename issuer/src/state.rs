@@ -47,8 +47,8 @@ pub struct Token {
     pub held: Option<Vec<HeldKey>>,
     /// A second key set reached the held redemption.
     pub blocked: bool,
-    /// The fingerprint an operator approved.
-    pub approved: Option<Hash>,
+    /// The fingerprint an operator approved, as the console shows it.
+    pub approved: Option<Id>,
     /// Redeemed: its Joined is written.
     pub joined: bool,
     /// For an attested core join, the EK's pin (attested-join.md).
@@ -282,6 +282,9 @@ pub const MAX_IMAGES: usize = 64;
 /// An image allowed for attested joins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
+    /// The kernel's Authenticode SHA-256, when the firmware measures it
+    /// after the UKI.
+    pub kernel: Option<Hash>,
     /// Its expected PCR 11.
     pub pcr11: Hash,
     /// Its name.
@@ -318,6 +321,14 @@ pub fn held_fingerprint_attested(keys: &[HeldKey], cluster_key: Option<&[u8]>) -
         h.update(key);
     }
     h.finalize().into()
+}
+
+/// The part of a fingerprint the machine's console shows and an operator
+/// approves: its first 16 bytes. Matching 128 bits of SHA-256 with another
+/// key set is a second-preimage search, out of reach.
+#[must_use]
+pub fn shown_fingerprint(fingerprint: &Hash) -> Id {
+    *fingerprint.first_chunk::<16>().unwrap_or(&[0; 16])
 }
 
 impl State {
@@ -400,6 +411,21 @@ impl State {
     #[must_use]
     pub fn image(&self, uki: &Hash) -> Option<&Image> {
         self.images.get(uki)
+    }
+
+    /// The allowed image whose boot starts exactly these EFI applications,
+    /// in order (attested-join.md, check 4): its UKI alone, or its UKI then
+    /// its kernel where it has one. A list that only holds the UKI
+    /// somewhere matches nothing, since a loader may have run before it.
+    #[must_use]
+    pub fn image_started(&self, applications: &[Hash]) -> Option<(&Hash, &Image)> {
+        let (uki, kernel) = match applications {
+            [uki] => (uki, None),
+            [uki, kernel] => (uki, Some(*kernel)),
+            _ => return None,
+        };
+        let (uki, image) = self.images.get_key_value(uki)?;
+        (image.kernel == kernel).then_some((uki, image))
     }
 
     /// The allowed images after `after`, or from the first, hashes in
@@ -493,7 +519,11 @@ impl State {
                 if t.approved.is_some() {
                     return Err(Refusal::NotHeld);
                 }
-                if held_fingerprint_attested(held, t.held_cluster_key.as_deref()) != *fingerprint {
+                if shown_fingerprint(&held_fingerprint_attested(
+                    held,
+                    t.held_cluster_key.as_deref(),
+                )) != *fingerprint
+                {
                     return Err(Refusal::Fingerprint);
                 }
                 t.approved = Some(*fingerprint);
@@ -559,9 +589,13 @@ impl State {
                 .map_err(|_| Refusal::Intermediate)?,
             Entry::Alert { .. } => {}
             Entry::ImageAllowed {
-                uki, pcr11, name, ..
+                uki,
+                kernel,
+                pcr11,
+                name,
+                ..
             } => match self.images.get(uki) {
-                Some(image) if image.pcr11 == *pcr11 => {
+                Some(image) if image.pcr11 == *pcr11 && image.kernel == *kernel => {
                     // The same image again: its name is the newest given.
                     if let Some(image) = self.images.get_mut(uki) {
                         image.name.clone_from(name);
@@ -574,6 +608,7 @@ impl State {
                     self.images.insert(
                         *uki,
                         Image {
+                            kernel: *kernel,
                             pcr11: *pcr11,
                             name: name.clone(),
                         },

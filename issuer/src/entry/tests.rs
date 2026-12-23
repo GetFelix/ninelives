@@ -33,7 +33,7 @@ fn every_entry() -> Vec<Entry> {
         },
         Entry::Approved {
             token: id(2),
-            fingerprint: [5; 32],
+            fingerprint: [5; 16],
             operator: "ana".into(),
             time: NOW,
         },
@@ -107,6 +107,7 @@ fn every_entry() -> Vec<Entry> {
         }),
         Entry::ImageAllowed {
             uki: [0x71; 32],
+            kernel: Some([0x73; 32]),
             pcr11: [0x72; 32],
             name: "ninelives-0.3.0-x86_64".into(),
             operator: "ana".into(),

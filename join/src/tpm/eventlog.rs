@@ -1,7 +1,13 @@
 //! The firmware's event log, replayed to PCR 4 (attested-join.md, step 6,
 //! check 4): the issuer checks that the events for PCR 4 give the value
-//! the AK quoted, and that they started exactly one EFI application, whose
-//! digest is the UKI's Authenticode hash.
+//! the AK quoted, and which EFI applications they started: the UKI, then
+//! the kernel inside it, which the stub loads through the firmware.
+//!
+//! The quote vouches for the digests and their order, and for nothing else
+//! in the log. Whoever sends it can call any event what they like, so an
+//! event for PCR 4 that is not named an application must have the digest of
+//! one of the few fixed values firmware measures there ([`FIXED`]).
+//! Otherwise a loader of someone's own, renamed, would go unseen.
 //!
 //! The log is the TCG PC Client Platform Firmware Profile's crypto-agile
 //! format, as Linux exposes it in
@@ -35,6 +41,19 @@ pub const EV_EFI_BOOT_SERVICES_APPLICATION: u32 = 0x8000_0003;
 /// The PCR the firmware measures boot applications into.
 const PCR_BOOT: u32 = 4;
 
+/// What firmware extends PCR 4 with besides applications, by the platform
+/// profile: its three boot action strings and the separator. None is an
+/// image's hash, so an event with one of these digests started nothing.
+const FIXED: [&[u8]; 4] = [
+    b"Calling EFI Application from Boot Option",
+    b"Returning from EFI Application from Boot Option",
+    b"BOOT ATTEMPTS OMITTED",
+    &[0; 4],
+];
+
+/// The most applications a boot of one UKI starts: itself and its kernel.
+pub const MAX_APPLICATIONS: usize = 2;
+
 /// Why bytes are not a log, or not one that matches the quote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Invalid {
@@ -51,7 +70,11 @@ pub enum Invalid {
     Banks,
     /// The SHA-256 digests for PCR 4 do not replay to the quoted value.
     Replay,
-    /// PCR 4 records no EFI application, or more than one.
+    /// An event for PCR 4 is not called an application and is none of the
+    /// values firmware measures there.
+    Unknown,
+    /// PCR 4 records no EFI application, or more than
+    /// [`MAX_APPLICATIONS`].
     Applications(usize),
 }
 
@@ -64,7 +87,12 @@ impl fmt::Display for Invalid {
             Invalid::NoSha256 => f.write_str("the event log has no SHA-256 bank"),
             Invalid::Banks => f.write_str("an event's digests are not the log's banks"),
             Invalid::Replay => f.write_str("PCR 4's events do not replay to the quoted value"),
-            Invalid::Applications(n) => write!(f, "PCR 4 records {n} EFI applications, not one"),
+            Invalid::Unknown => {
+                f.write_str("PCR 4 has an event that is neither an application nor a known value")
+            }
+            Invalid::Applications(n) => {
+                write!(f, "PCR 4 records {n} EFI applications, not one or two")
+            }
         }
     }
 }
@@ -116,6 +144,9 @@ impl<'a> Le<'a> {
 pub struct Replayed {
     /// PCR 4's SHA-256 value after every event for it.
     pub pcr4: [u8; 32],
+    /// Events for PCR 4 that are not called applications and whose digest
+    /// is not one of [`FIXED`].
+    pub unknown: usize,
     /// The SHA-256 digest of each EFI application PCR 4 records, in order.
     pub applications: Vec<[u8; 32]>,
 }
@@ -240,7 +271,9 @@ pub fn pcr4_extends(log: &[u8]) -> Vec<[u8; 32]> {
 /// See [`Invalid`]; this checks the log's shape, not the quote.
 pub fn replay(log: &[u8]) -> Result<Replayed, Invalid> {
     let (_, events) = walk(log)?;
+    let fixed = FIXED.map(|v| <[u8; 32]>::from(Sha256::digest(v)));
     let mut pcr4 = [0u8; 32];
+    let mut unknown = 0usize;
     let mut applications = Vec::new();
     for event in events {
         if event.pcr != PCR_BOOT || event.kind == EV_NO_ACTION {
@@ -252,9 +285,15 @@ pub fn replay(log: &[u8]) -> Result<Replayed, Invalid> {
         pcr4 = h.finalize().into();
         if event.kind == EV_EFI_BOOT_SERVICES_APPLICATION {
             applications.push(event.sha256);
+        } else if !fixed.contains(&event.sha256) {
+            unknown = unknown.saturating_add(1);
         }
     }
-    Ok(Replayed { pcr4, applications })
+    Ok(Replayed {
+        pcr4,
+        unknown,
+        applications,
+    })
 }
 
 /// The log as a Proof carries it (attested-join.md, "Version 2 layouts"):
@@ -279,21 +318,26 @@ pub fn trim(log: &[u8], max: usize) -> Result<Vec<u8>, Invalid> {
     Ok(out)
 }
 
-/// Checks the log against the quoted PCR 4 and returns the one EFI
-/// application's digest, which the issuer looks up among its allowed
-/// images.
+/// Checks the log against the quoted PCR 4 and returns the digests of the
+/// EFI applications it started, in order. They must be exactly an allowed
+/// image's list: its UKI, then the kernel inside it if the stub loads that
+/// through the firmware. A list that only contains the UKI's hash somewhere
+/// is not enough, since a loader may have run before it.
 ///
 /// # Errors
 ///
 /// See [`Invalid`].
-pub fn check(log: &[u8], quoted_pcr4: &[u8; 32]) -> Result<[u8; 32], Invalid> {
+pub fn check(log: &[u8], quoted_pcr4: &[u8; 32]) -> Result<Vec<[u8; 32]>, Invalid> {
     let replayed = replay(log)?;
     if replayed.pcr4 != *quoted_pcr4 {
         return Err(Invalid::Replay);
     }
-    match replayed.applications.as_slice() {
-        [one] => Ok(*one),
-        other => Err(Invalid::Applications(other.len())),
+    if replayed.unknown != 0 {
+        return Err(Invalid::Unknown);
+    }
+    match replayed.applications.len() {
+        1..=MAX_APPLICATIONS => Ok(replayed.applications),
+        n => Err(Invalid::Applications(n)),
     }
 }
 

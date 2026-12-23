@@ -185,12 +185,14 @@ pub enum Command {
         token: [u8; 16],
     },
     /// Code 3: approve a held core join. Tag 3 the token id; tag 4 the
-    /// fingerprint the operator read on the machine's console.
+    /// fingerprint the operator read on the machine's console: the first
+    /// 16 bytes of the key set's SHA-256, all the console shows
+    /// ([`crate::keys::show_fingerprint`]).
     Approve {
         /// The token id.
         token: [u8; 16],
         /// The fingerprint, as the console showed it.
-        fingerprint: [u8; 32],
+        fingerprint: [u8; 16],
     },
     /// Code 4: revoke a node. Tag 3 the node id.
     RevokeNode {
@@ -267,10 +269,14 @@ pub enum Command {
     },
     /// Code 16: allow an image for attested joins. Tag 3 the UKI's
     /// Authenticode SHA-256, tag 4 its expected PCR 11, tag 5 its name, 1
-    /// to [`MAX_IMAGE_NAME`] bytes of visible ASCII.
+    /// to [`MAX_IMAGE_NAME`] bytes of visible ASCII, and tag 6, optional,
+    /// the Authenticode SHA-256 of the kernel in its `.linux` section, where
+    /// the stub loads it through the firmware, which measures it too.
     AllowImage {
         /// The UKI's Authenticode SHA-256.
         uki: [u8; 32],
+        /// The kernel's, when the firmware measures it after the UKI.
+        kernel: Option<[u8; 32]>,
         /// PCR 11 after the stub measures it.
         pcr11: [u8; 32],
         /// What the build's output calls it.
@@ -385,9 +391,15 @@ impl fmt::Debug for Command {
                 .debug_struct("RemoveOperator")
                 .field("name", name)
                 .finish(),
-            Command::AllowImage { uki, pcr11, name } => f
+            Command::AllowImage {
+                uki,
+                kernel,
+                pcr11,
+                name,
+            } => f
                 .debug_struct("AllowImage")
                 .field("uki", uki)
+                .field("kernel", kernel)
                 .field("pcr11", pcr11)
                 .field("name", name)
                 .finish(),
@@ -638,10 +650,12 @@ pub enum Row {
         spki: [u8; SPKI_LEN],
     },
     /// An allowed image, for List's images table: the UKI's hash, its
-    /// PCR 11 and its name.
+    /// PCR 11, its name and, optionally, its kernel's hash.
     Image {
         /// The UKI's Authenticode SHA-256, the table's key.
         uki: [u8; 32],
+        /// The kernel's, when the firmware measures it after the UKI.
+        kernel: Option<[u8; 32]>,
         /// Its expected PCR 11.
         pcr11: [u8; 32],
         /// Its name.
@@ -757,13 +771,21 @@ impl Row {
                 records::push(&mut out, 1, &[ca.code()])?;
                 records::push(&mut out, 2, spki)?;
             }
-            Row::Image { uki, pcr11, name } => {
+            Row::Image {
+                uki,
+                kernel,
+                pcr11,
+                name,
+            } => {
                 if !valid_image_name(name.as_bytes()) {
                     return Err(MessageError::Unencodable);
                 }
                 records::push(&mut out, 1, uki)?;
                 records::push(&mut out, 2, pcr11)?;
                 records::push(&mut out, 3, name.as_bytes())?;
+                if let Some(kernel) = kernel {
+                    records::push(&mut out, 4, kernel)?;
+                }
             }
         }
         Ok(out)
@@ -826,12 +848,16 @@ impl Row {
                     },
                 }
             }
-            (None, [uki, pcr11, name]) if kind == ROW_IMAGE => {
+            (None, [uki, pcr11, name, kernel @ ..]) if kind == ROW_IMAGE && kernel.len() <= 1 => {
                 if !valid_image_name(name) {
                     return Err(MessageError::BadRow);
                 }
                 Row::Image {
                     uki: (*uki).try_into().map_err(bad)?,
+                    kernel: match kernel {
+                        [kernel] => Some((*kernel).try_into().map_err(bad)?),
+                        _ => None,
+                    },
                     pcr11: (*pcr11).try_into().map_err(bad)?,
                     name: String::from_utf8(name.to_vec()).map_err(|_| MessageError::BadRow)?,
                 }
@@ -982,7 +1008,7 @@ fn argument_tags(code: u8) -> Option<&'static [u16]> {
         }
         APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
         ALERTS | ACTIVATE_KEY | REMOVE_IMAGE => &[3],
-        ALLOW_IMAGE => &[3, 4, 5],
+        ALLOW_IMAGE => &[3, 4, 5, 6],
         LOG => &[3, 4],
         INTERMEDIATE => &[3, 4, 5],
         EXPORT_KEYS => &[],
@@ -1105,7 +1131,12 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             records::push(body, 2, &[REMOVE_OPERATOR])?;
             records::push(body, 3, name.as_bytes())?;
         }
-        Command::AllowImage { uki, pcr11, name } => {
+        Command::AllowImage {
+            uki,
+            kernel,
+            pcr11,
+            name,
+        } => {
             if !valid_image_name(name.as_bytes()) {
                 return Err(MessageError::Unencodable);
             }
@@ -1113,6 +1144,9 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             records::push(body, 3, uki)?;
             records::push(body, 4, pcr11)?;
             records::push(body, 5, name.as_bytes())?;
+            if let Some(kernel) = kernel {
+                records::push(body, 6, kernel)?;
+            }
         }
         Command::RemoveImage { uki } => {
             records::push(body, 2, &[REMOVE_IMAGE])?;
@@ -1284,7 +1318,7 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
         },
         APPROVE => Command::Approve {
             token: exact::<16>(3, get(3)?)?,
-            fingerprint: exact::<32>(4, get(4)?)?,
+            fingerprint: exact::<16>(4, get(4)?)?,
         },
         REVOKE_NODE => Command::RevokeNode { node: node(3)? },
         REFUSE_SERIAL => Command::RefuseSerial {
@@ -1394,6 +1428,7 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
             }
             Command::AllowImage {
                 uki: exact::<32>(3, get(3)?)?,
+                kernel: field(6).map(|k| exact::<32>(6, k)).transpose()?,
                 pcr11: exact::<32>(4, get(4)?)?,
                 name: String::from_utf8(name.to_vec()).map_err(|_| MessageError::BadRow)?,
             }

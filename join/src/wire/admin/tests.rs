@@ -40,8 +40,15 @@ fn commands() -> Vec<Command> {
         },
         Command::AllowImage {
             uki: [0x71; 32],
+            kernel: Some([0x73; 32]),
             pcr11: [0x72; 32],
             name: "ninelives-0.3.0-x86_64".to_owned(),
+        },
+        Command::AllowImage {
+            uki: [0x74; 32],
+            kernel: None,
+            pcr11: [0x72; 32],
+            name: "ninelives-0.3.0-aarch64".to_owned(),
         },
         Command::RemoveImage { uki: [0x71; 32] },
         Command::List {
@@ -51,7 +58,7 @@ fn commands() -> Vec<Command> {
         Command::RevokeToken { token: [0x11; 16] },
         Command::Approve {
             token: [0x22; 16],
-            fingerprint: [0x33; 32],
+            fingerprint: [0x33; 16],
         },
         Command::RevokeNode {
             node: "node-7".to_owned(),
@@ -126,11 +133,13 @@ fn answers() -> Vec<Answer> {
                 rows: vec![
                     Row::Image {
                         uki: [1; 32],
+                        kernel: Some([5; 32]),
                         pcr11: [2; 32],
                         name: "a".repeat(MAX_IMAGE_NAME),
                     },
                     Row::Image {
                         uki: [3; 32],
+                        kernel: None,
                         pcr11: [4; 32],
                         name: "ninelives-0.3.0".to_owned(),
                     },
@@ -1038,6 +1047,7 @@ fn an_image_s_name_is_visible_ascii_and_its_pin_and_hashes_are_32_bytes() {
     for name in ["", "with space", "caf\u{e9}"] {
         let m = Message::Admin(Command::AllowImage {
             uki: [1; 32],
+            kernel: None,
             pcr11: [2; 32],
             name: name.to_owned(),
         });
@@ -1045,6 +1055,7 @@ fn an_image_s_name_is_visible_ascii_and_its_pin_and_hashes_are_32_bytes() {
     }
     let long = Message::Admin(Command::AllowImage {
         uki: [1; 32],
+        kernel: None,
         pcr11: [2; 32],
         name: "a".repeat(MAX_IMAGE_NAME + 1),
     });

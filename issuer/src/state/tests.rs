@@ -32,7 +32,7 @@ fn with_core() -> State {
     };
     s.apply(&Entry::Approved {
         token: id(2),
-        fingerprint: held_fingerprint(&keys),
+        fingerprint: shown_fingerprint(&held_fingerprint(&keys)),
         operator: "ana".into(),
         time: NOW,
     })
@@ -129,10 +129,14 @@ fn a_held_token_joins_only_once_approved_and_only_with_its_keys() {
         operator: "ana".into(),
         time: NOW,
     };
-    assert_eq!(refuse(&mut s, &approve([0; 32])), Refusal::Fingerprint);
-    s.apply(&approve(held_fingerprint(&keys))).unwrap();
+    assert_eq!(refuse(&mut s, &approve([0; 16])), Refusal::Fingerprint);
+    s.apply(&approve(shown_fingerprint(&held_fingerprint(&keys))))
+        .unwrap();
     assert_eq!(
-        refuse(&mut s, &approve(held_fingerprint(&keys))),
+        refuse(
+            &mut s,
+            &approve(shown_fingerprint(&held_fingerprint(&keys)))
+        ),
         Refusal::NotHeld
     );
     // Other keys than the held ones.
@@ -550,13 +554,16 @@ fn a_pinned_token_joins_only_with_its_ek_and_held_cluster_key() {
         time: NOW,
     };
     assert_eq!(
-        refuse(&mut s, &approve(held_fingerprint(&keys))),
+        refuse(
+            &mut s,
+            &approve(shown_fingerprint(&held_fingerprint(&keys)))
+        ),
         Refusal::Fingerprint
     );
-    s.apply(&approve(held_fingerprint_attested(
+    s.apply(&approve(shown_fingerprint(&held_fingerprint_attested(
         &keys,
         Some(&cluster_key()),
-    )))
+    ))))
     .unwrap();
     // Not attested, another EK, another cluster key: refused.
     assert_eq!(refuse(&mut s, &joined(None)), Refusal::Attestation);
@@ -617,4 +624,17 @@ fn a_failed_attestation_closes_a_pinned_token_and_no_other() {
     let mut s = started();
     s.apply(&testutil::token_made(5, Role::Core, "c5")).unwrap();
     assert_eq!(refuse(&mut s, &failed(5)), Refusal::Attestation);
+}
+
+#[test]
+fn approve_takes_exactly_what_the_console_shows() {
+    let Entry::Held { keys, .. } = testutil::held(2, Role::Core, 200) else {
+        panic!()
+    };
+    let full = held_fingerprint(&keys);
+    let shown = shown_fingerprint(&full);
+    let console = ninelives_join::keys::show_fingerprint(&full);
+    let hex: String = shown.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(console.replace(' ', ""), hex);
+    assert_eq!(&full[..16], &shown[..]);
 }

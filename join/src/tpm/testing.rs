@@ -12,13 +12,14 @@ use super::command::Transport;
 /// software and it is kept in `vectors/credential.bin` when recording;
 /// replayed, the kept one is used, so the command matches the transcript.
 pub(crate) fn credential(
+    live: bool,
     ek: &Public,
     ak: &Public,
     secret: &[u8; 32],
     recorded: &[u8],
     kept_as: &str,
 ) -> (Vec<u8>, Vec<u8>) {
-    let file = if std::env::var("NINELIVES_SWTPM").is_ok() {
+    let file = if live {
         let dir = std::env::temp_dir().join(format!("nl-mkcred-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut sized_ek = (ek.encoded.len() as u16).to_be_bytes().to_vec();

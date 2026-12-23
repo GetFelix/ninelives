@@ -499,6 +499,7 @@ mod with_services {
             roles: &crate::config::ALL_ROLES,
             join_env: false,
             reboot_on_loss: false,
+            children: false,
             holds_certificate: false,
             first_boot: false,
             provisions: None,
@@ -554,6 +555,7 @@ mod with_services {
                 roles: &crate::config::ALL_ROLES,
                 join_env: false,
                 reboot_on_loss: false,
+                children: false,
                 holds_certificate: false,
                 first_boot: true,
                 provisions: None,
@@ -567,6 +569,7 @@ mod with_services {
                 roles: &[crate::config::Role::Core],
                 join_env,
                 reboot_on_loss: false,
+                children: false,
                 holds_certificate: false,
                 first_boot: false,
                 provisions: None,
@@ -603,6 +606,7 @@ mod with_services {
                     roles: &crate::config::ALL_ROLES,
                     join_env: false,
                     reboot_on_loss: false,
+                    children: false,
                     holds_certificate: false,
                     first_boot: true,
                     provisions: None,
@@ -849,6 +853,7 @@ mod with_services {
             roles: &crate::config::ALL_ROLES,
             join_env: false,
             reboot_on_loss: false,
+            children: false,
             holds_certificate: false,
             first_boot: true,
             provisions: None,
@@ -1497,6 +1502,28 @@ mod with_services {
         );
         let actions = m.handle(secs(11), Event::ClockSet(sample(3, 61_000, false)));
         assert_eq!(clock_records(&actions)[0].result, Some("step before sync"));
+    }
+
+    #[test]
+    fn a_pools_children_go_once_their_service_is_stopped_or_failed() {
+        let felixd = Spec {
+            children: true,
+            ..spec(1, 30)
+        };
+        let phases = Phases::new(vec![spec(0, 5), felixd], 0);
+        let (mut m, _) = Machine::with_services(BootOutcome::Up, phases, T0);
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        m.handle(T0, Event::Service(1, service::Event::Ready));
+        // A crash and restart keep them: a restarted service finds them in
+        // `slots`.
+        let actions = gone(&mut m, secs(1), 1);
+        assert!(!actions.contains(&Action::Service(1, service::Action::KillChildren)));
+        // Lost for good: they go.
+        let actions = m.handle(secs(2), Event::Service(1, service::Event::LauncherLost));
+        assert!(actions.contains(&Action::Service(1, service::Action::KillChildren)));
+        // A service with no pool never sends it.
+        let actions = m.handle(secs(3), Event::Service(0, service::Event::LauncherLost));
+        assert!(!actions.contains(&Action::Service(0, service::Action::KillChildren)));
     }
 
     #[test]

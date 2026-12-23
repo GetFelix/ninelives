@@ -498,6 +498,14 @@ SERVICES_BEFORE = [
     svc("probe-fill", "exited", 3500, code=0),
     svc("probe-flood", "starting", 3000), svc("probe-flood", "running", 3010),
     svc("probe-flood", "exited", 3600, code=0),
+    svc("probe-pool", "starting", 3000), svc("probe-pool", "running", 3010),
+    svc("probe-pool", "exited", 3700, code=0), svc("probe-pool", "backoff", 3710, delay_ms=1000),
+    svc("probe-pool", "starting", 4710), svc("probe-pool", "running", 4720),
+    svc("probe-pool", "exited", 4800, code=0), svc("probe-pool", "backoff", 4810, delay_ms=2000),
+    svc("probe-pool", "starting", 6810), svc("probe-pool", "running", 6820),
+    svc("probe-vm", "starting", 3000), svc("probe-vm", "running", 3010),
+    svc("probe-vm", "exited", 3400, code=0), svc("probe-vm", "backoff", 3410, delay_ms=1000),
+    svc("probe-vm", "starting", 4410), svc("probe-vm", "running", 4420),
     svc("probe-daemon", "starting", 3000), svc("probe-daemon", "running", 3010),
     svc("probe-daemon", "exited", 3030, code=3), svc("probe-daemon", "backoff", 3040, delay_ms=1000),
     svc("probe-daemon", "starting", 4040), svc("probe-daemon", "running", 4050),
@@ -538,7 +546,7 @@ LAUNCHER_FAULT = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
-                 "probe-refused", "probe-trace", "probe-fill", "probe-flood", "probe-writer")
+                 "probe-refused", "probe-trace", "probe-fill", "probe-flood", "probe-writer", "probe-pool", "probe-vm")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
 # Each test service's launcher's drop read-back (S24).
@@ -557,7 +565,8 @@ LAUNCHER_DROPS = [
                                    ("probe-flood", (1919, 1919), 0), ("probe-writer", (1920, 1920), 0),
                                    ("network", (1930, 1930), 1 << 12),
                                    ("smoke-controlplane", (1931, 1931), 0), ("smoke-broker", (1932, 1932), 0),
-                                   ("smoke-felixd", (1933, 1933), 0))
+                                   ("smoke-felixd", (1933, 1933), 0), ("probe-pool", (1940, 1940), 0),
+                                   ("probe-vm", (1942, 1942), 0))
 ]
 # Each test service's launcher's fds (I20).
 LAUNCHER_FDS = [
@@ -566,7 +575,7 @@ LAUNCHER_FDS = [
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
                  "probe-refused", "probe-trace", "probe-fill", "probe-flood", "probe-writer", "network", "smoke-controlplane",
-                 "smoke-broker", "smoke-felixd")
+                 "smoke-broker", "smoke-felixd", "probe-pool", "probe-vm")
     for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
 ]
 # The bad starts, each refused by its throwaway launcher.
@@ -919,7 +928,7 @@ class ServicesVerdicts(unittest.TestCase):
     def test_a_missing_launcher_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")
         self.assertNotEqual(log, SERVICES)
-        self.assertTrue(any("probe-writer's launcher: no 'sched_setaffinity pid 1' record" in e
+        self.assertTrue(any("probe-vm's launcher: no 'sched_setaffinity pid 1' record" in e
                             for e in bi.verdict(log, "services")))
 
     def test_a_launcher_with_a_capability_left_fails(self):
@@ -968,7 +977,7 @@ class ServicesVerdicts(unittest.TestCase):
 
     def test_a_missing_launcher_fds_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FDS[-1] + "\n", "")
-        self.assertIn("smoke-felixd's launcher: no launcher fds 'stdout and stderr' record",
+        self.assertIn("probe-vm's launcher: no launcher fds 'stdout and stderr' record",
                       bi.verdict(log, "services"))
 
     def test_the_launcher_ids_are_the_test_images(self):
@@ -1685,3 +1694,28 @@ class IssuerVerdicts(unittest.TestCase):
         bad = rec("up", service="nl-issuer", step="provisioning", result="block malformed")
         errors = bi.verdict(ISSUER_LOG.replace(PRESSED, bad + "\n" + PRESSED), "issuer")
         self.assertTrue(any("provisioning block was refused" in e for e in errors), errors)
+
+
+class PoolVerdicts(unittest.TestCase):
+    """probe-pool (0017): both its checking instances must exit 0."""
+
+    def test_a_second_instance_that_fails_is_reported_by_its_bits(self):
+        second = svc("probe-pool", "exited", 4800, code=0)
+        self.assertIn(second, SERVICES)
+        log = SERVICES.replace(second, svc("probe-pool", "exited", 4800, code=32))
+        self.assertIn("probe-pool: its second instance exited", "\n".join(bi.verdict(log, "services")))
+        self.assertTrue(any("could not stop it" in e for e in bi.verdict(log, "services")))
+
+    def test_a_first_instance_that_fails_is_reported_by_its_bits(self):
+        first = svc("probe-pool", "exited", 3700, code=0)
+        log = SERVICES.replace(first, svc("probe-pool", "exited", 3700, code=12))
+        errors = "\n".join(bi.verdict(log, "services"))
+        self.assertIn("a checking child exited", errors)
+        self.assertIn("a start its launcher must refuse was not", errors)
+
+    def test_not_settled_or_passed_before_the_second_exit(self):
+        before = [l for l in SERVICES_BEFORE if "probe-pool" not in l or '"mono_ms":4' not in l and '"mono_ms":6' not in l]
+        self.assertFalse(bi.services_settled("\n".join([READY, *before])))
+        second = svc("probe-pool", "exited", 4800, code=0)
+        errors = bi.verdict(SERVICES.replace(second + "\n", ""), "services")
+        self.assertIn("probe-pool: exited 1 times, not twice: its second instance never finished", errors)

@@ -590,9 +590,14 @@ impl<D: Disk> Joins<'_, D> {
             }
         })?;
         let [pcr4, pcr11, pcr12, pcr13] = &ev.pcrs;
-        // 4: the log replays to PCR 4, and its one application is allowed.
-        let uki = eventlog::check(&ev.event_log, pcr4).map_err(|_| 4u8)?;
-        let image = self.registry.state().image(&uki).ok_or(4u8)?;
+        // 4: the log replays to PCR 4, and the applications it started are
+        // exactly an allowed image's: its UKI, then its kernel where it has one.
+        let applications = eventlog::check(&ev.event_log, pcr4).map_err(|_| 4u8)?;
+        let (_, image) = self
+            .registry
+            .state()
+            .image_started(&applications)
+            .ok_or(4u8)?;
         // 5: nothing loaded beside the UKI, and its PCR 11.
         if *pcr12 != [0; 32] || *pcr13 != [0; 32] || *pcr11 != image.pcr11 {
             return Err(5);

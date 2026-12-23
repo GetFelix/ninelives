@@ -559,7 +559,7 @@ fn create_under_ek<T: Transport>(
     let public = r.sized(MAX_STRUCTURE)?.to_vec();
     skip_creation(&mut r)?;
     r.end()?;
-    // What the TPM made is what was asked for.
+    // It decodes; the issuer checks its attributes.
     Public::parse(&public)?;
     Ok(Created { private, public })
 }

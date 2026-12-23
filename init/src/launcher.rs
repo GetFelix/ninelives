@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::config::Service;
+use crate::config::pool::{MAX_POOL_UID, MIN_POOL_UID, Pool};
 use crate::machine::Failure;
 use crate::privilege::State;
 
@@ -135,6 +136,25 @@ pub(crate) fn ids(service: &Service) -> Result<Ids, &'static str> {
     })
 }
 
+/// The ids for slot `slot` of a pool's launcher (0017): the slot's uid and
+/// the pool's group, and no capability. Refuses a slot outside the pool and
+/// a uid outside the pool range, whatever `init check` said.
+pub(crate) fn slot_ids(pool: &Pool, slot: u32) -> Result<Ids, &'static str> {
+    if slot >= pool.count || pool.gid == 0 {
+        return Err("launcher: slot");
+    }
+    let uid = pool
+        .first_uid
+        .checked_add(slot)
+        .filter(|uid| (MIN_POOL_UID..=MAX_POOL_UID).contains(uid))
+        .ok_or("launcher: slot")?;
+    Ok(Ids {
+        uid,
+        gid: pool.gid,
+        capabilities: 0,
+    })
+}
+
 /// What is wrong with the launcher's state after the drop, if anything, as
 /// the step name. As with PID 1's own drop, success from every call is not
 /// enough: the kernel has to show it.
@@ -188,7 +208,7 @@ pub(crate) trait LauncherOps {
 /// failure to PID 1 as its index here, one byte, and PID 1 takes the name
 /// from the same list, so nothing the launcher sends becomes text PID 1
 /// records.
-pub(crate) const FAILURES: [&str; 29] = [
+pub(crate) const FAILURES: [&str; 30] = [
     "launcher: uid or gid 0",
     "launcher: unknown capability",
     "launcher: cgroup",
@@ -218,6 +238,7 @@ pub(crate) const FAILURES: [&str; 29] = [
     "launcher: verify dumpable",
     "launcher: build sandbox",
     "launcher: own sandbox",
+    "launcher: slot",
 ];
 
 /// The index of `step` in [`FAILURES`].

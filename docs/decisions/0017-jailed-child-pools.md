@@ -138,6 +138,7 @@ waits on a socketpair whose other end the service's launcher holds.
 | launcher | `refused(id, reason)` | Slot busy or out of range, an argument or an fd refused, setup failed |
 | launcher | `exited(slot, status)` | A child exited and its slot is free |
 | service | `reset(slot)` | Empty the slot's state directory, before a slot changes hands |
+| launcher | `reset(slot, refused)` | The answer to every `reset`: emptied, or why not ([amended](#amended-while-building-2026-12-23)) |
 | launcher | `slots(busy…)` | Sent first on every connection, so a restarted service learns which children still run |
 
 The service's launcher checks every `start` itself: the slot exists and is
@@ -146,7 +147,8 @@ fds and each is a kind the pool lists, checked with `fstat` (a block
 device; a character device by major and minor; a Unix socket; a tap from
 `/dev/net/tun`). It never opens anything for the service. It passes the
 request to the slot's launcher, which clones the child with `clone3` and
-`CLONE_INTO_CGROUP` into `<slot>/run/`, puts the fds at 3 upward in order,
+`CLONE_INTO_CGROUP` into `<slot>/run/`, puts the fds on 0 and then 3 upward in order
+([amended](#amended-while-building-2026-12-23)),
 opens the devices its profile lists (for a VM, `/dev/kvm`, so the driver
 never holds it), sets the rlimits and `oom_score_adj`, applies Landlock and
 then seccomp, and calls `execve`. The pidfd the service gets lets it wait
@@ -249,6 +251,66 @@ when it comes back; and `reset` empties a slot's directory. Unit tests
 cover the config checks: overlapping ranges, a named user in a range, a
 pool with `ambient`, a namespace call allowed by the pool's program, and
 Landlock rules on `/sys/fs/cgroup`.
+
+### Amended while building, 2026-12-23
+
+- **Regular files.** `fds` may list `file`, a regular file by `fstat`. A
+  VM's disks and its UEFI variable store are files on the data partition
+  ([0021](0021-vm-disks-are-files.md)), opened by the service in its own
+  directory and passed like any other fd. A directory or a pipe is still
+  never a kind a pool can list. An `O_PATH` fd to a regular file passes
+  too, as `fstat` sees its file, and gives the child nothing it could not
+  already reach: it cannot read or write through it, and opening the file
+  again by path is checked against the child's own uid.
+- **Where the fds go.** A start's first fd goes on the child's stdin, fd 0,
+  in place of the slot launcher's `/dev/null`, and the rest on 3 upward,
+  past stdout and stderr. The service gets its pool socket as its stdin
+  too. A program can take fd 0 through its standard library, while an
+  inherited fd 3 needs `unsafe` (`from_raw_fd`) or a crate that does it,
+  and felixd, the first pool's service and the first pool's program,
+  forbids `unsafe`. It is inetd's convention, so it surprises no one. A
+  start with no fds leaves `/dev/null` on fd 0.
+- **A start from an earlier instance.** A service restarted in the
+  middle of a start never hears that start's `started` or `refused`,
+  whose id is not its own. After a `refused` it gets `slots` again, since
+  a slot `slots` called busy is free with no `exited`; a service takes
+  `slots` at any time as the busy set from then on.
+- **A slot is free only once `run/` is empty.** After the child exits,
+  its slot's launcher kills what is left in `<slot>/run/` and waits for
+  the group to empty before `exited`.
+- **A child that confines itself.** Nothing the init adds in front of the
+  pool's program refuses `seccomp`, the `landlock_*` calls or `prctl`:
+  whether a child may make them is its pool's program's to say. A child
+  that sandboxes itself at start, as felixd's workers do, needs `seccomp`
+  with `SECCOMP_SET_MODE_FILTER`, `landlock_create_ruleset`,
+  `landlock_add_rule`, `landlock_restrict_self`, and `prctl` with
+  `PR_SET_NO_NEW_PRIVS` and `PR_SET_NAME`. A program for such a pool allows
+  those and checks `seccomp`'s and `prctl`'s first argument. They can only
+  narrow the child: `no_new_privs` is already set, Landlock and seccomp
+  stack under the pool's, and a thread's name grants nothing.
+- **Every `reset` is answered.** A `reset` of a busy, lost or unknown slot
+  was dropped, so a service that sent one while the old tenant's child
+  was still exiting could start the next tenant on a directory nobody
+  emptied. Now each gets an answer: emptied, or refused with a reason
+  (`busy`, `lost`, `no_slot`, `fd_kind` for a `reset` with fds, or
+  `reset` with an errno when the directory would not empty, after which
+  the slot is lost). At most four may wait unanswered per slot; one more
+  is refused `busy`. A service gives a slot to a new tenant only after
+  its `reset` came back emptied: the slot's socket keeps the order, so a
+  `start` sent after that answer finds the directory empty.
+- **Children go with their service.** `cgroup.kill` on `<service>/` was
+  only PID 1's last kill at shutdown; a service's own kill at its
+  deadline reaches only `<service>/run/`. Now PID 1 writes each slot's
+  `run/cgroup.kill` (opened while root, before the drop) once its service
+  is stopped, has failed for good or has lost its launcher, which holds
+  the slots' sockets. A crash and restart keep the children, as before.
+- **Limits are hard.** The pool's rlimits set the hard limit as well as
+  the soft one, so a child cannot raise its own.
+- **The slot notes are a log.** A slot's launcher writes one line per
+  start, refusal, exit and `reset` to its service's output, as before.
+  Its children share that output, so a child can write the same text:
+  nothing reads those lines as the truth of a slot. What happened is in
+  the replies on the pool socket.
 
 ## Options considered
 

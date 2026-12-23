@@ -76,6 +76,13 @@ security history where they read.
   published, a monitor that compares the certificates brokers see against
   the log finds one; that monitor needs Felix to report the serials it
   accepts, which it does not.
+- **It publishes nothing outside the cluster.** No entry, head or
+  signature goes to a public transparency log such as Rekor (decided
+  2026-12-23). The relay posts signed heads to `security.head` only. So
+  the cluster's operator, who controls the streams, could drop and rewrite
+  history and no one outside would see it; a reader who kept an earlier
+  head still sees the fork. Reopened when an operator needs a history that
+  even they cannot rewrite.
 
 ## Records
 
@@ -208,4 +215,3 @@ Admin read of the issuer.
 | Question | Who decides | By when |
 |---|---|---|
 | Whether the scheduler refuses nodes whose boot record does not match an allowed image (the conformance check #269 names) | Gabriel | After slice 4 |
-| Whether to publish into a public transparency log (Rekor) as well, so a history cannot be rewritten even by the cluster's operator | Gabriel | Before slice 3 |

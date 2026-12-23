@@ -472,6 +472,7 @@ fn an_attested_core_join_over_tls_on_swtpm() {
         registry
             .commit(&Entry::ImageAllowed {
                 uki: Sha256::digest(b"the UKI image").into(),
+                kernel: None,
                 pcr11,
                 name: "ninelives-test".into(),
                 operator: "ana".into(),

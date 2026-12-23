@@ -16,7 +16,7 @@ use crate::assertion::Names;
 use crate::cert::tests::{TestCa, World};
 use crate::entry::AlertKind;
 use crate::operators::tests::Root;
-use crate::state::held_fingerprint;
+use crate::state::{held_fingerprint, shown_fingerprint};
 use crate::testutil::{DAY, NOW, held, id, joined, token_made};
 
 /// The registry's file in memory; appends fail while `fail` is set, and
@@ -239,9 +239,10 @@ fn refused(refusal: Refusal) -> Vec<u8> {
 }
 
 /// The fingerprint an operator reads on the console for a Held.
-fn fingerprint_of(entry: &Entry) -> crate::entry::Hash {
+/// What the console shows for a Held entry's keys, and Approve takes.
+fn fingerprint_of(entry: &Entry) -> crate::entry::Id {
     match entry {
-        Entry::Held { keys, .. } => held_fingerprint(keys),
+        Entry::Held { keys, .. } => shown_fingerprint(&held_fingerprint(keys)),
         other => panic!("not a Held: {other:?}"),
     }
 }
@@ -409,7 +410,7 @@ fn approve_needs_the_held_keys_fingerprint() {
     };
     // Nothing held yet.
     assert_eq!(
-        lab.send("ana", &approve([0; 32]), NOW).0,
+        lab.send("ana", &approve([0; 16]), NOW).0,
         answered(Outcome::Refused)
     );
     let held_entry = held(1, Role::Core, 10);
@@ -1088,6 +1089,7 @@ fn a_core_token_takes_an_ek_pin_and_no_other_does() {
 fn allow(uki: u8, pcr11: u8, name: &str) -> Command {
     Command::AllowImage {
         uki: [uki; 32],
+        kernel: None,
         pcr11: [pcr11; 32],
         name: name.into(),
     }
@@ -1120,11 +1122,13 @@ fn images_are_allowed_once_listed_and_removed() {
         [
             Row::Image {
                 uki: [1; 32],
+                kernel: None,
                 pcr11: [11; 32],
                 name: "ninelives-0.3.0-x86_64".into(),
             },
             Row::Image {
                 uki: [2; 32],
+                kernel: None,
                 pcr11: [22; 32],
                 name: "ninelives-0.3.1".into(),
             },
@@ -1314,4 +1318,44 @@ fn log_is_a_read_and_writes_nothing() {
         &key,
     );
     assert_eq!(lab.entries(), before);
+}
+
+#[test]
+fn an_image_s_kernel_is_part_of_it_and_matches_only_the_whole_list() {
+    let mut lab = Lab::new();
+    let with_kernel = |kernel: u8| Command::AllowImage {
+        uki: [1; 32],
+        kernel: Some([kernel; 32]),
+        pcr11: [11; 32],
+        name: "ninelives-0.3.0".into(),
+    };
+    assert_eq!(
+        lab.send("ana", &with_kernel(5), NOW).0,
+        answered(Outcome::Done)
+    );
+    // Another kernel, or none, for the same UKI is another image: refused.
+    assert_eq!(
+        lab.send("ana", &with_kernel(6), NOW).0,
+        answered(Outcome::Refused)
+    );
+    assert_eq!(
+        lab.send("ana", &allow(1, 11, "ninelives-0.3.0"), NOW).0,
+        answered(Outcome::Refused)
+    );
+    lab.send("ana", &allow(2, 22, "ninelives-0.3.1"), NOW);
+    let rows = page(lab.run("ana", &list(Table::Images, None), NOW).0).rows;
+    assert!(matches!(rows.first(), Some(Row::Image { kernel: Some(k), .. }) if *k == [5; 32]));
+
+    let state = lab.registry.state();
+    let started = |apps: &[[u8; 32]]| state.image_started(apps).map(|(uki, _)| *uki);
+    assert_eq!(started(&[[1; 32], [5; 32]]), Some([1; 32]));
+    assert_eq!(started(&[[2; 32]]), Some([2; 32]));
+    // The UKI without its kernel, the wrong kernel, a loader first, or the
+    // UKI anywhere but first, matches nothing.
+    assert_eq!(started(&[[1; 32]]), None);
+    assert_eq!(started(&[[1; 32], [6; 32]]), None);
+    assert_eq!(started(&[[9; 32], [2; 32]]), None);
+    assert_eq!(started(&[[2; 32], [5; 32]]), None);
+    assert_eq!(started(&[]), None);
+    assert_eq!(started(&[[1; 32], [5; 32], [5; 32]]), None);
 }

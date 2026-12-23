@@ -142,6 +142,7 @@ impl Lab {
         self.reg
             .commit(&Entry::ImageAllowed {
                 uki,
+                kernel: None,
                 pcr11,
                 name: "ninelives-test".into(),
                 operator: "ana".into(),
@@ -518,7 +519,7 @@ fn an_attested_core_join_is_held_with_its_cluster_key_in_the_fingerprint() {
         lab.reg
             .commit(&Entry::Approved {
                 token: TOKEN,
-                fingerprint: keys.fingerprint(),
+                fingerprint: crate::state::shown_fingerprint(&keys.fingerprint()),
                 operator: "ana".into(),
                 time: NOW,
             })
@@ -527,7 +528,7 @@ fn an_attested_core_join_is_held_with_its_cluster_key_in_the_fingerprint() {
     lab.reg
         .commit(&Entry::Approved {
             token: TOKEN,
-            fingerprint,
+            fingerprint: crate::state::shown_fingerprint(&fingerprint),
             operator: "ana".into(),
             time: NOW,
         })

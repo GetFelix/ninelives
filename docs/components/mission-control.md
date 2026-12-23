@@ -316,14 +316,15 @@ not cover yet:
 
 ## Open questions
 
-- How a browser holds a Felix client certificate and token. Gabriel decides,
-  with the read path's decision record.
+- How a browser holds a Felix client certificate and token: proposed in
+  [0020](../decisions/0020-browser-read-path.md), desktop and mobile only for
+  now. Gabriel decides.
 - Where machine figures come from: the collector's reports need a read path
   over mutual TLS.
 - Whether the decoders move from fx into a shared crate now or when mission
   control first reads.
 - Whether a gateway holds browser sessions instead of the page (0016, with
-  #274). Gabriel decides.
+  #274): 0020 proposes no gateway for now and says what one would need.
 - Per-tenant audit reads need a Felix change: until then only an operator can
   read the control-plane audit log.
 - Step-up sign-in (asking the IdP for a fresh login before a reimage or a

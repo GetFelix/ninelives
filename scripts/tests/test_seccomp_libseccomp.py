@@ -175,29 +175,91 @@ def run(data: bytes, nr: int, arch: str, args: tuple[int, ...] = ()) -> int:
     raise ValueError("did not end")
 
 
-def arg_vectors(conds: list) -> list[tuple[int, ...]]:
-    """Arguments that each condition allows, and arguments that break one
-    condition at a time: a value next to an allowed one, another high word,
-    the bits outside the mask set, and zero."""
+def allowed_bases(conds: list) -> list[list[int]]:
+    """Arguments the conditions allow: each allowed value of each
+    condition, with the others at their first."""
     base = [0] * 6
     for arg, _mask, values in conds:
         base[arg] = min(values)
-    out = {tuple(base)}
-    for i, (arg, mask, values) in enumerate(conds):
+    out = [list(base)]
+    for arg, _mask, values in conds:
+        for v in values:
+            vec = list(base)
+            vec[arg] = v
+            out.append(vec)
+    return out
+
+
+def breaking(conds: list) -> list[tuple[int, int]]:
+    """(argument, value) pairs that break one condition, or sit next to it:
+    a value next to an allowed one, another high word, the bits outside the
+    mask set, zero and all ones."""
+    out = set()
+    for arg, mask, values in conds:
         tries = set(values) | {0, mask, 2**64 - 1}
         for v in values:
             tries |= {v ^ 1, (v + 1) % 2**64, (v - 1) % 2**64, v ^ (1 << 32), v ^ (1 << 63),
                       v | (~mask % 2**64)}
-        for t in tries:
-            vec = list(base)
-            vec[arg] = t
-            out.add(tuple(vec))
-        # Every allowed value of this condition with the others at their first.
-        for v in values:
-            vec = list(base)
-            vec[arg] = v
-            out.add(tuple(vec))
+        out |= {(arg, t) for t in tries}
     return sorted(out)
+
+
+def arg_vectors(conds: list) -> list[tuple[int, ...]]:
+    """Arguments one call's conditions allow, and arguments that break one
+    of its conditions at a time."""
+    out = {tuple(b) for b in allowed_bases(conds)}
+    base = allowed_bases(conds)[0]
+    for arg, t in breaking(conds):
+        vec = list(base)
+        vec[arg] = t
+        out.add(tuple(vec))
+    return sorted(out)
+
+
+def overlay_vectors(all_conds: list[list]) -> list[tuple[int, ...]]:
+    """Every call's own vectors, and each call's breaking values laid over
+    every call's allowed arguments. A jump that leaves one call's checks
+    lands in another's, so a refused call is allowed only where its
+    arguments also fit that other call: these are the arguments that show
+    it."""
+    out: set[tuple[int, ...]] = set()
+    for conds in all_conds:
+        out |= set(arg_vectors(conds))
+    pairs = sorted({p for conds in all_conds for p in breaking(conds)})
+    for conds in all_conds:
+        for base in allowed_bases(conds):
+            out.add(tuple(base))
+            for arg, t in pairs:
+                vec = list(base)
+                vec[arg] = t
+                out.add(tuple(vec))
+    return sorted(out)
+
+
+def differences(ours: bytes, theirs: bytes, profile: dict, arch: str, table: dict[str, int],
+                known: set[str]) -> list[str]:
+    """Where the two programs give different verdicts: every number in the
+    table and a few past it with no arguments and its own call's vectors,
+    and every conditional call and one unlisted number with every call's
+    vectors laid over each other (overlay_vectors)."""
+    rules = dict(sp.rules_for(profile, table, known, "profile"))
+    conditional = {nr: alts for nr, alts in rules.items() if alts != [[]]}
+    unlisted = max(table.values()) + 1
+    numbers = sorted(set(table.values()) | {max(table.values()) + n for n in (1, 2, 100)} | {1000, 4095})
+    shared = overlay_vectors([conds for alts in conditional.values() for conds in alts])
+    out = []
+    for nr in numbers:
+        vectors = [()]
+        if nr in conditional or nr == unlisted:
+            vectors += shared
+        else:
+            for conds in rules.get(nr, []):
+                vectors += arg_vectors(conds)
+        for args in vectors:
+            a, b = run(ours, nr, arch, args), run(theirs, nr, arch, args)
+            if a != b:
+                out.append(f"nr {nr} args {[hex(v) for v in args]}: ours {a:#x}, libseccomp's {b:#x}")
+    return out
 
 
 @unittest.skipIf(LIB is None and os.environ.get("NL_LIBSECCOMP") != "required", "libseccomp.so.2 not found")
@@ -213,17 +275,7 @@ class AgainstLibseccomp(unittest.TestCase):
         ours = sp.compile_profile(name, arch, tables=self.tables)
         theirs, differ = libseccomp_program(LIB, profile, arch, table, self.known)
         self.assertEqual(differ, [], f"{name} ({arch}): call numbers")
-        rules = dict(sp.rules_for(profile, table, self.known, name))
-        numbers = sorted(set(table.values()) | {max(table.values()) + n for n in (1, 2, 100)} | {1000, 4095})
-        mismatches = []
-        for nr in numbers:
-            vectors = [()]
-            for conds in rules.get(nr, []):
-                vectors += arg_vectors(conds)
-            for args in vectors:
-                a, b = run(ours, nr, arch, args), run(theirs, nr, arch, args)
-                if a != b:
-                    mismatches.append(f"nr {nr} args {[hex(v) for v in args]}: ours {a:#x}, libseccomp's {b:#x}")
+        mismatches = differences(ours, theirs, profile, arch, table, self.known)
         self.assertEqual(mismatches[:10], [], f"{name} ({arch}): {len(mismatches)} verdicts differ")
 
     def test_every_profile_on_both_architectures(self):
@@ -232,21 +284,49 @@ class AgainstLibseccomp(unittest.TestCase):
                 with self.subTest(profile=name, arch=arch):
                     self.compare(name, arch)
 
-    def test_a_wrong_jump_is_caught(self):
-        # The comparison is only worth having if a broken program fails it:
-        # point the first allowed call's jump one instruction too far.
+    def broken(self, which) -> tuple[list[str], int]:
+        """The differences the comparison finds once the first profile's
+        x86_64 program has one false jump made one instruction longer: the
+        instruction `which` picks from the decoded program."""
         name, arch = sp.profile_names()[0], "x86_64"
-        ours = bytearray(sp.compile_profile(name, arch, tables=self.tables))
-        code, jt, jf, k = struct.unpack_from("<HBBI", ours, 8)
-        self.assertEqual(code, sp.JMP_JEQ_K)
-        struct.pack_into("<HBBI", ours, 8, code, jt, jf + 1, k)
-        nr = k
-        profile = sp.load_profile(name)
-        theirs, _ = libseccomp_program(LIB, profile, arch, self.tables[arch], self.known)
         table = self.tables[arch]
-        differ = [n for n in sorted(set(table.values()))
-                  if run(bytes(ours), n, arch) != run(theirs, n, arch)]
-        self.assertNotEqual(differ, [], f"a broken jump at call {nr} went unseen")
+        data = sp.compile_profile(name, arch, tables=self.tables)
+        at = which(sp.decode(data))
+        code, jt, jf, k = sp.decode(data)[at]
+        self.assertIn(code, sp.JUMPS_K)
+        ours = bytearray(data)
+        struct.pack_into("<HBBI", ours, 8 * at, code, jt, jf + 1, k)
+        self.assertEqual(sp.check_program(bytes(ours)), [])
+        profile = sp.load_profile(name)
+        theirs, _ = libseccomp_program(LIB, profile, arch, table, self.known)
+        return differences(bytes(ours), theirs, profile, arch, table, self.known), at
+
+    def test_a_wrong_jump_in_the_head_is_caught(self):
+        # The first call's test, and the last one before the default deny,
+        # which then falls into the first call's checks.
+        deny = lambda prog: prog.index((sp.RET_K, 0, 0, sp.RET_DENY))  # noqa: E731
+        for which in (lambda prog: 1,
+                      lambda prog: max(i for i in range(deny(prog)) if prog[i][0] == sp.JMP_JEQ_K)):
+            differ, at = self.broken(which)
+            self.assertNotEqual(differ, [], f"a broken jump at instruction {at} went unseen")
+
+    def test_a_wrong_jump_out_of_a_condition_block_is_caught(self):
+        # The first false jump on an argument's low word in the calls'
+        # checks: one longer, it skips that call's deny into the next call's
+        # checks, which allow other values. (On a high word the next call
+        # tests the same word against the same 0, so nothing changes.)
+        def which(prog):
+            start = prog.index((sp.RET_K, 0, 0, sp.RET_DENY)) + 1
+            loaded = None
+            for i in range(start, len(prog)):
+                code, _jt, jf, k = prog[i]
+                if code == sp.LD_W_ABS:
+                    loaded = k
+                elif code in sp.JUMPS_K and jf and loaded is not None and (loaded - sp.ARGS) % 8 == 0:
+                    return i
+            raise AssertionError("no false jump on a low word")
+        differ, at = self.broken(which)
+        self.assertNotEqual(differ, [], f"a broken jump at instruction {at} went unseen")
 
     def test_a_wrong_value_in_a_condition_is_caught(self):
         # The last comparison in the program is inside a condition block:

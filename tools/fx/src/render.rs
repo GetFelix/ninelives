@@ -624,7 +624,7 @@ pub(crate) fn whatif_text(c: &Compared, given: &str) -> String {
 
 /// Every string in `value` escaped as [`escape`] does, so JSON output holds
 /// only printable ASCII however a decoder shows a decision (I2).
-fn escaped(value: Value) -> Value {
+pub(crate) fn escaped(value: Value) -> Value {
     match value {
         Value::String(s) => Value::String(escape(s.as_bytes())),
         Value::Array(items) => Value::Array(items.into_iter().map(escaped).collect()),

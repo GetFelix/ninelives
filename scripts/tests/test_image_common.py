@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tomllib
 import tempfile
 import unittest
 from unittest import mock
@@ -655,3 +656,61 @@ class LockMirror(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UidRanges(unittest.TestCase):
+    """users.toml's [[uid_range]] against the init config's pools (0017)."""
+
+    USERS = {
+        "user": [{"name": "felixd", "uid": 1105, "gid": 1105}],
+        "group": [{"name": "felixd", "gid": 1105}, {"name": "felixd-pool", "gid": 2100}],
+        "uid_range": [{"first": 200000, "count": 4, "gid": 2100, "service": "felixd",
+                       "requirement": "0017: felixd's Wasm workers"}],
+    }
+    CONFIG = {"service": [{"name": "felixd", "children": {"uids": {"first": 200000, "count": 4}, "gid": 2100}}]}
+
+    def problems(self, users=None, config=None):
+        return ic.uid_range_problems(users or self.USERS, config if config is not None else self.CONFIG)
+
+    def changed(self, **range_values):
+        users = {**self.USERS, "uid_range": [{**self.USERS["uid_range"][0], **range_values}]}
+        return users
+
+    def test_a_range_matching_its_pool_passes(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_every_variant_passes(self):
+        for variant in ic.VARIANTS:
+            with self.subTest(variant=variant):
+                config = tomllib.loads(ic.variant_init_config(variant).decode("utf-8"))
+                self.assertEqual(ic.uid_range_problems(ic.variant_users(variant), config), [])
+
+    def test_a_range_is_in_the_pool_range(self):
+        for first, count in ((1105, 4), (65534, 4), (0x7FFFFFFE, 4), (200000, 0)):
+            with self.subTest(first=first, count=count):
+                self.assertIn("users: uid_range felixd must lie within 65536 to 2147483647",
+                              self.problems(self.changed(first=first, count=count)))
+
+    def test_ranges_do_not_overlap_or_hold_a_named_user(self):
+        users = {**self.USERS, "uid_range": self.USERS["uid_range"] + [
+            {"first": 200003, "count": 2, "gid": 2101, "service": "vm", "requirement": "0017"}],
+                 "user": self.USERS["user"] + [{"name": "worker", "uid": 200001, "gid": 2100}],
+                 "group": self.USERS["group"] + [{"name": "vm-pool", "gid": 2101}]}
+        found = self.problems(users)
+        self.assertIn("users: uid_range vm overlaps felixd's", found)
+        self.assertIn("users: uid_range felixd holds the named user worker", found)
+
+    def test_the_group_is_named_for_the_service(self):
+        self.assertIn("users: uid_range felixd: gid 2101 must be the group felixd-pool",
+                      self.problems(self.changed(gid=2101)))
+
+    def test_keys_are_exact(self):
+        users = self.changed(note="x")
+        self.assertTrue(any("must have exactly" in f for f in self.problems(users)))
+
+    def test_each_pool_has_its_range_and_each_range_a_pool(self):
+        self.assertIn("users: service felixd has a pool and no uid_range",
+                      self.problems({**self.USERS, "uid_range": []}))
+        self.assertIn("users: uid_range felixd is for no service's pool", self.problems(config={}))
+        self.assertIn("users: uid_range felixd is not its pool's uids and gid in the init config",
+                      self.problems(self.changed(count=5)))

@@ -108,8 +108,10 @@ class Body(unittest.TestCase):
         self.assertIn("by 2026-12-26 06:00 UTC", text)
         self.assertIn("Still open after the move", text)
         self.assertIn("openssl CVE-2", text)
+        self.assertTrue(text.endswith("<!-- s9 start=2026-12-23T06:00Z due=2026-12-26T06:00Z -->\n"))
         text = da.body(after, [], "20261223T060000Z", now)
         self.assertIn("7 days", text)
+        self.assertIn("due=2026-12-30T06:00Z", text)
         self.assertNotIn("Still open", text)
 
 

@@ -26,6 +26,7 @@ import re
 import shlex
 import stat
 import struct
+import tomllib
 import subprocess
 import sys
 import tempfile
@@ -665,6 +666,7 @@ def main() -> int:
     lock = ic.load_toml(ic.lock_path(arch))
     keep = ic.variant_packages(args.variant)
     users = ic.variant_users(args.variant)
+    range_errors = ic.uid_range_problems(users, tomllib.loads(ic.variant_init_config(args.variant).decode("utf-8")))
     removals = ic.variant_removals(args.variant, ic.load_removals(ic.ROOT / "rootfs" / "removals.toml"))
     execs = ic.for_arch(ic.variant_executables(args.variant, target), arch)
     shell_paths, shell_packages = (frozenset(x) for x in ic.variant_shells(args.variant, target))
@@ -672,7 +674,7 @@ def main() -> int:
                                               if (ic.IMAGES / "symlinks.toml").exists() else [])}
     budget = ic.load_toml(ic.IMAGES / "budget.toml")[arch]
 
-    errors: list[str] = []
+    errors: list[str] = list(range_errors)
     parts = read_gpt(args.image)
     sizes_cfg = target["sizes"]
     by_name = {p["name"]: p for p in parts}

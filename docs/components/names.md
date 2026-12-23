@@ -57,6 +57,16 @@ for principals' own subtrees: `/u/<principal>/...` can be bound only in that
 principal's view and by that principal. Every other top-level segment, such
 as `svc` or `net`, is open to the root view, by an operator.
 
+A Felix principal is a string with no rule on its characters: `p:alice`, or
+the hex of `sha256(iss + "|" + sub)` (0009). In a path and in a key it is
+written as one segment: each byte of `a-z`, `0-9`, `-` and `.` as itself, and
+every other byte, `_` included, as `_` and two lowercase hex digits. So
+`p:alice` is `p_3aalice`, and the 64-character hex id is itself. The encoding
+is one-to-one and is read back the same way; a segment that does not decode
+(a `_` not followed by two lowercase hex digits) is `bad_path`. A principal
+whose encoding is longer than 64 bytes has no `/u/` subtree: a request for
+one is `bad_path`, and its own view holds no names.
+
 ### Targets
 
 | Target | Means | JSON |
@@ -87,8 +97,8 @@ that view replaces it; an unbind of a path not bound is rejected as
 
 ### Decisions
 
-On `wl.names.out`, one output per request, keyed by its `sys.names.in`
-offset, in the shape of admission's decisions:
+Every request gets one output on `wl.names.out` named `decision`, keyed by
+its `sys.names.in` offset in decimal, in the shape of admission's decisions:
 
 ```json
 {"format": 1, "request": 41, "requester": "alice", "outcome": "accepted"}
@@ -97,21 +107,24 @@ offset, in the shape of admission's decisions:
 
 Reasons: `unreadable`, `no_requester`, `bad_path`, `bad_target`, `built_in`
 (a path under `/proc`, `/stream` or `/sys`), `not_yours` (`/u/<p>` from
-anyone but `p`, or `root` view from anyone but an operator), `not_operator`,
+anyone but `p`), `not_operator` (the root view from anyone but an operator),
 `not_bound`, `over_limit`.
 
 ### The tree, as outputs and a cache
 
-Each accepted request also writes the change as an output on `wl.names.out`,
-named `entry` and keyed `<view>:<path>`, whose payload is the new entry or,
-for an unbind, a tombstone:
+An accepted request writes a second output, `entry`, with the change: the
+new entry or, for an unbind, a tombstone. A rejected request writes the
+`decision` alone.
 
-| Output | Key | Payload |
-|---|---|---|
-| `decision` | none | The decision above |
-| `entry` | `<view>:<path>` | `{"target": ..., "bound_by": "alice", "request": 41}`, or `{"unbound": 42}` |
+| Output | Written for | Key | Payload |
+|---|---|---|---|
+| `decision` | Every request | Its `sys.names.in` offset, such as `41` | The decision above |
+| `entry` | An accepted request | `<view>:<path>` | `{"target": ..., "bound_by": "alice", "request": 41}`, or `{"unbound": 42}` |
 
-`<view>` is `root` or `u:<principal>`. The `names` cache in the workload
+`<view>` is `root` or `u:<segment>`, the principal written as a segment as
+[Paths](#paths) says. Neither a segment nor a path holds `:`, so a key splits
+one way only: `root:` and the path, or `u:`, the segment up to the next `:`,
+and the path. The `names` cache in the workload
 namespace is those `entry` outputs folded by key, the latest winning and a
 tombstone deleting the key. A workload cannot write a cache itself: felixd
 0.2 has a projector for admission's decisions only. So the cache needs one
@@ -122,7 +135,12 @@ cache, which is the materialized view
 Until felixd has it, the spec sets `render` (record level 3), so each snapshot of `names`
 carries the tree as text (its `inspect` is the tree as JSON), and a client
 resolves from the latest snapshot's rendering plus the `entry` outputs after
-it, as `fx at` reads a workload's state. That costs a read of the snapshot
+it, as `fx at` reads a workload's state. felixd leaves a rendering over 4 MiB
+out of a snapshot with only a warning, so the tree is bounded to fit (N8):
+at most 3,072 names in all views together, each entry at most 1 KiB, which
+renders well under 4 MiB. A client that still finds a snapshot with no
+rendering folds the `entry` outputs from the start of `wl.names.out`, which
+the program keeps untrimmed for that reason. That costs a read of the snapshot
 stream and of the outputs since it, bounded by the snapshot cadence, instead
 of one cache read.
 
@@ -131,7 +149,7 @@ of one cache read.
 A client resolving path `P` for principal `U`:
 
 1. `P` under `/proc`, `/stream` or `/sys`: the built-in rule, with no read.
-2. Otherwise read `u:<U>:P`, then `root:P`. The first found is the target.
+2. Otherwise read `u:<U>:P`, with `U` written as a segment, then `root:P`. The first found is the target.
 3. Neither: the name is not bound. The client says so and stops.
 
 With the cache, that is at most two reads. A directory lists the names in
@@ -175,7 +193,9 @@ as a system workload of the namespace, like admission, until then.
   cache, and a request for one is rejected as `built_in`.
 - **N2.** The root view changes only on requests from a principal the policy
   lists as an operator.
-- **N3.** `/u/<p>/...` changes only on requests published by `p`.
+- **N3.** `/u/<p>/...` changes only on requests published by `p`, where
+  `<p>` is `p` written as a segment; decoding the segment gives `p` back,
+  and no two principals write as the same segment.
 - **N4.** The tree is a function of `sys.names.in` up to an offset: replaying
   the program over the same requests gives the same tree, the same decisions
   and the same cache writes.
@@ -185,8 +205,8 @@ as a system workload of the namespace, like admission, until then.
   decision folded by key, and equals the snapshot rendering after `n`.
 - **N7.** A name's target is never read, written or checked by the program;
   with the cache, resolution reads at most two keys.
-- **N8.** No view holds more than 4,096 names, and no request above 4 KiB is
-  read.
+- **N8.** No view holds more than 1,024 names, the tree no more than 3,072,
+  no entry is over 1 KiB, and no request above 4 KiB is read.
 
 ## Failure modes
 
@@ -195,7 +215,7 @@ as a system workload of the namespace, like admission, until then.
 | `names` is not running, or behind | Clients resolve the built-ins as now and say that other names are unavailable, or answer from the cache as it stands | The built-ins are the paths people use today; a stale name is a cache read behind the log, as any felixd cache |
 | The `names` cache is lost or behind | The projector folds `wl.names.out` into it again; until then clients resolve from the rendering | The tree is on the log; the cache is a view of it |
 | A bind to a stream that does not exist, or is deleted later | Accepted; resolution says the target is missing | Binding ahead of creating is useful, and checking existence would make the tree depend on state outside its inputs (N4) |
-| A principal floods requests | Each is decided; past the view's limit, `over_limit` | Publishing at all needs the grant, and the limit bounds each view's size |
+| A principal floods requests | Each is decided; past its view's limit or the tree's, `over_limit` | Publishing at all needs the grant. A view's limit keeps one principal to a third of the tree; three full views fill it, and the operators then see `over_limit` on their own binds, which the root view's names already bound keep working through |
 | A malformed or oversized request | Rejected as `unreadable`, without being parsed past 4 KiB | The request stream takes any publisher's bytes |
 | The program panics on a request | felixd's handling of a failed step applies: the workload stops at that input and an operator skips it | The same as every workload; the tree up to that request stands |
 | A hostile name points at a stream someone should not read | They get the stream's name and nothing else; Felix still refuses the read | Names grant nothing |
@@ -230,8 +250,9 @@ is [#273](https://github.com/GetFelix/ninelives/issues/273)'s.
 | What | Proves | Where |
 |---|---|---|
 | Built-in paths, the root view from a non-operator, another's `/u/` | N1 to N3, each reason | Unit, on the program's decision function |
+| Principals with `:`, `_`, upper case and non-ASCII bytes, written as a segment and read back; one too long; a segment that does not decode; keys split back into view and path | N3, the key rule | Unit and a fuzz target on the encoding |
 | The same requests replayed from 0 and from a snapshot; the fold of `entry` outputs against the rendering | N4, N6 | Unit, under felixd-runtime |
-| One decision per request, including unreadable and oversized ones | N5, N8 | Unit and a fuzz target on request parsing |
+| One decision per request, including unreadable and oversized ones; a full tree's rendering under 4 MiB | N5, N8 | Unit and a fuzz target on request parsing |
 | Resolution order, shadowing, missing targets | N7 and the failure rows | Unit, in fx against an in-memory log |
 | The program beside admission in the smoke cluster, a bind, a failover, a resolve | Failover of the program and the cache | qemu, the smoke job |
 

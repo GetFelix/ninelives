@@ -647,7 +647,7 @@ impl Message {
     /// See [`MessageError`].
     pub fn decode(body: &[u8]) -> Result<Message, MessageError> {
         let records = records::split(body, LAST_TAG, &[TAG_RENEWED_CERTS, TAG_CERTS, TAG_ENV])?;
-        let mut fields: [Option<&[u8]>; 7] = [None; 7];
+        let mut fields: [Option<&[u8]>; 8] = [None; 8];
         for r in &records {
             if let Some(slot) = fields.get_mut(usize::from(r.tag)) {
                 *slot = Some(r.content);
@@ -675,7 +675,7 @@ impl Message {
             TYPE_ASSERT => &[],
             TYPE_FETCH | TYPE_FETCHED => &[2],
             TYPE_ADMIN => &[2, 3, 4, 5, 6],
-            TYPE_ADMIN_ANSWER => &[2, 3, 4, 5],
+            TYPE_ADMIN_ANSWER => &[2, 3, 4, 5, 6, 7],
             _ => return Err(MessageError::UnknownType(ty)),
         };
         // Only Renewed's tag 2 repeats: `split` let it through for any type.

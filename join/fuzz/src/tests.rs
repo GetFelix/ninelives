@@ -76,6 +76,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
             outcome: Outcome::Done,
             config,
             page,
+            log: None,
         })
     };
     let page = |rows: Vec<Row>| {

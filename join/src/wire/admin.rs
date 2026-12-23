@@ -9,8 +9,8 @@
 //!
 //! Every command in the table is here: Make token to Store Raft token (1
 //! to 6), List (7), Alerts (8), Export keys (9), Activate key (10),
-//! Intermediate (11), Break glass (12), Operators (13) and Remove operator
-//! (14).
+//! Intermediate (11), Break glass (12), Operators (13), Remove operator
+//! (14) and Log (15).
 //!
 //! What the arguments mean, such as whether a node id is free or an
 //! operator list verifies, is the issuer's to check. This module checks
@@ -51,6 +51,16 @@ pub const MAX_TOKEN_CONFIG: usize = 16 + crate::config::MAX_BODY + 32;
 pub const MAX_LIST_ROWS: usize = 100;
 /// The longest List cursor: the key of the last row read, at most a node id.
 pub const MAX_CURSOR: usize = super::MAX_NODE_ID;
+/// The most registry entries one Log asks for.
+pub const MAX_LOG_ENTRIES: u16 = 100;
+/// The most bytes of mirror records one Log answer carries. One record
+/// always fits: the longest entry is an operator list, under
+/// [`MAX_OPERATOR_LIST`] plus its signature and fields, and a page of 48 KiB
+/// leaves the frame room for the head and the rest.
+pub const MAX_LOG_BYTES: usize = 48 * 1024;
+/// The longest signed head: the issuer's name, an index, a chain hash, a
+/// time, a key id and a signature, well under 512 bytes.
+pub const MAX_LOG_HEAD: usize = 1024;
 /// The longest alert subject: a token id, node id, serial or entry hash.
 pub const MAX_ALERT_SUBJECT: usize = 64;
 
@@ -68,6 +78,7 @@ const INTERMEDIATE: u8 = 11;
 const BREAK_GLASS: u8 = 12;
 const OPERATORS: u8 = 13;
 const REMOVE_OPERATOR: u8 = 14;
+const LOG: u8 = 15;
 
 const OUTCOME_DONE: u8 = 1;
 const OUTCOME_REFUSED: u8 = 2;
@@ -243,6 +254,16 @@ pub enum Command {
         /// The name, as the list has it.
         name: String,
     },
+    /// Code 15: the registry's entries as signed mirror records, and the
+    /// signed head (security-log.md). Tag 3, optional, the 8-byte index of
+    /// the last entry read; without it the page starts at Start. Tag 4 the
+    /// most entries wanted, 1 to [`MAX_LOG_ENTRIES`].
+    Log {
+        /// The last entry read.
+        after: Option<u64>,
+        /// The most entries wanted.
+        max: u16,
+    },
 }
 
 impl Command {
@@ -264,6 +285,7 @@ impl Command {
             Command::BreakGlass { .. } => BREAK_GLASS,
             Command::Operators { .. } => OPERATORS,
             Command::RemoveOperator { .. } => REMOVE_OPERATOR,
+            Command::Log { .. } => LOG,
         }
     }
 }
@@ -331,6 +353,11 @@ impl fmt::Debug for Command {
             Command::RemoveOperator { name } => f
                 .debug_struct("RemoveOperator")
                 .field("name", name)
+                .finish(),
+            Command::Log { after, max } => f
+                .debug_struct("Log")
+                .field("after", after)
+                .field("max", max)
                 .finish(),
         }
     }
@@ -830,6 +857,21 @@ pub struct Answer {
     /// Tags 4 and 5, only with [`Outcome::Done`] and only for List and
     /// Alerts.
     pub page: Option<Page>,
+    /// Tags 6 and 7, only with [`Outcome::Done`] and only for Log.
+    pub log: Option<LogPage>,
+}
+
+/// A Log's results: the signed head (tag 6) and the mirror records after
+/// the cursor, oldest first (tag 7, each a record of tag 1; absent when
+/// there are none). Each is as the
+/// issuer signed it; a reader checks them with the log key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogPage {
+    /// The signed head, 1 to [`MAX_LOG_HEAD`] bytes.
+    pub head: Vec<u8>,
+    /// The mirror records, at most [`MAX_LOG_ENTRIES`] and
+    /// [`MAX_LOG_BYTES`] in all.
+    pub records: Vec<Vec<u8>>,
 }
 
 impl Answer {
@@ -840,6 +882,7 @@ impl Answer {
             outcome,
             config: None,
             page: None,
+            log: None,
         }
     }
 }
@@ -854,6 +897,7 @@ fn argument_tags(code: u8) -> Option<&'static [u16]> {
         }
         APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
         ALERTS | ACTIVATE_KEY => &[3],
+        LOG => &[3, 4],
         INTERMEDIATE => &[3, 4, 5],
         EXPORT_KEYS => &[],
         _ => return None,
@@ -971,6 +1015,16 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             records::push(body, 2, &[REMOVE_OPERATOR])?;
             records::push(body, 3, name.as_bytes())?;
         }
+        Command::Log { after, max } => {
+            if !(1..=MAX_LOG_ENTRIES).contains(max) {
+                return Err(MessageError::Unencodable);
+            }
+            records::push(body, 2, &[LOG])?;
+            if let Some(after) = after {
+                records::push(body, 3, &after.to_be_bytes())?;
+            }
+            records::push(body, 4, &max.to_be_bytes())?;
+        }
     }
     Ok(())
 }
@@ -993,6 +1047,31 @@ pub(super) fn encode_answer(body: &mut Vec<u8>, answer: &Answer) -> Result<(), M
             return Err(MessageError::Unencodable);
         }
         encode_page(body, page)?;
+    }
+    if let Some(log) = &answer.log {
+        if answer.outcome != Outcome::Done || answer.config.is_some() || answer.page.is_some() {
+            return Err(MessageError::Unencodable);
+        }
+        if !(1..=MAX_LOG_HEAD).contains(&log.head.len())
+            || log.records.len() > usize::from(MAX_LOG_ENTRIES)
+        {
+            return Err(MessageError::Unencodable);
+        }
+        let mut list = Vec::new();
+        for record in &log.records {
+            if record.is_empty() {
+                return Err(MessageError::Unencodable);
+            }
+            records::push(&mut list, 1, record)?;
+        }
+        if list.len() > MAX_LOG_BYTES {
+            return Err(MessageError::Unencodable);
+        }
+        records::push(body, 6, &log.head)?;
+        // No records after the cursor: the head alone, without tag 7.
+        if !list.is_empty() {
+            records::push(body, 7, &list)?;
+        }
     }
     Ok(())
 }
@@ -1197,6 +1276,22 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
                 list: list.to_vec(),
             }
         }
+        LOG => {
+            let max = u16::from_be_bytes(exact::<2>(4, get(4)?)?);
+            if !(1..=MAX_LOG_ENTRIES).contains(&max) {
+                return Err(MessageError::WrongLength {
+                    tag: 4,
+                    length: usize::from(max),
+                });
+            }
+            Command::Log {
+                after: match field(3) {
+                    Some(after) => Some(u64::from_be_bytes(exact::<8>(3, after)?)),
+                    None => None,
+                },
+                max,
+            }
+        }
         _ => {
             // REMOVE_OPERATOR: argument_tags knows no other code.
             let name = get(3)?;
@@ -1250,10 +1345,47 @@ pub(super) fn decode_answer(fields: &[Option<&[u8]>]) -> Result<Answer, MessageE
         (None, Some(_)) => return Err(MessageError::Missing(4)),
         (None, None) => None,
     };
+    let log = match (field(6), field(7)) {
+        (None, None) => None,
+        (Some(_), _) | (_, Some(_))
+            if outcome != Outcome::Done || config.is_some() || page.is_some() =>
+        {
+            return Err(MessageError::UnexpectedTag {
+                message: super::TYPE_ADMIN_ANSWER,
+                tag: if field(6).is_some() { 6 } else { 7 },
+            });
+        }
+        (Some(head), list) => Some(decode_log(head, list.unwrap_or_default())?),
+        (None, Some(_)) => return Err(MessageError::Missing(6)),
+    };
     Ok(Answer {
         outcome,
         config,
         page,
+        log,
+    })
+}
+
+fn decode_log(head: &[u8], list: &[u8]) -> Result<LogPage, MessageError> {
+    if !(1..=MAX_LOG_HEAD).contains(&head.len()) {
+        return Err(MessageError::WrongLength {
+            tag: 6,
+            length: head.len(),
+        });
+    }
+    if list.len() > MAX_LOG_BYTES {
+        return Err(MessageError::WrongLength {
+            tag: 7,
+            length: list.len(),
+        });
+    }
+    let found = records::split(list, 1, &[1]).map_err(|_| MessageError::BadRow)?;
+    if found.len() > usize::from(MAX_LOG_ENTRIES) || found.iter().any(|r| r.content.is_empty()) {
+        return Err(MessageError::BadRow);
+    }
+    Ok(LogPage {
+        head: head.to_vec(),
+        records: found.iter().map(|r| r.content.to_vec()).collect(),
     })
 }
 

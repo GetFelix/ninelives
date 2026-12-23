@@ -441,7 +441,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 
 | Entry | Type | Fields |
 |---|---|---|
-| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the four roots' fingerprints. Written once, at provisioning |
+| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the four roots' fingerprints; the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
 | TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time |
 | TokenRevoked | 3 | Token id; operator; time |
 | Held | 4 | Token id; the proven kinds and public keys; time |
@@ -503,6 +503,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Break glass | 12 | The root-signed authorization | done; refused if it does not verify or has expired |
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
 | Remove operator | 14 | An operator's name | done; not found if the name is not on the list or was removed already; refused for the sending operator's own name |
+| Log | 15 | The index of the last entry read, optional; the most entries wanted, `1..=100` | The entries after it as signed mirror records, oldest first, at most 100 and 48 KiB, and the signed head ([security-log.md](security-log.md#records)); not found past the last entry; refused when Start names no log key |
 
 Decided, for the Admin wire:
 

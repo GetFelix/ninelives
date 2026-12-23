@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::machine::{Action, BootOutcome, Event, Machine};
 use crate::record::{Header, MachineState, Record, encode_json};
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -324,4 +325,100 @@ fn lines_without_a_boot_id_or_with_odd_numbers_are_torn() {
         assert!(!l.complete, "{bad}");
         assert_eq!(l.reach, Duration::ZERO, "{bad}");
     }
+}
+
+impl Boot {
+    /// An hourly `uptime` record as PID 1 writes it once its count is out.
+    fn stamped_uptime(self, mono: Duration, count: u64) -> Boot {
+        let record = Record {
+            step: Some(UPTIME),
+            ..Record::new(MachineState::Up)
+        };
+        self.put(mono, None, stamp(record, Some(count)))
+    }
+}
+
+#[test]
+fn the_machine_s_records_carry_the_count_and_a_service_s_do_not() {
+    let uptime = Record {
+        step: Some(UPTIME),
+        ..Record::new(MachineState::Up)
+    };
+    assert_eq!(stamp(uptime, Some(4)).boot_count, Some(4));
+    let up = Record::new(MachineState::Up);
+    assert_eq!(stamp(up, Some(4)).boot_count, Some(4));
+    // A stop's records name the step they are about.
+    let stopping = Record {
+        action: Some("poweroff"),
+        step: Some("power button"),
+        ..Record::new(MachineState::Stopping)
+    };
+    assert_eq!(stamp(stopping, Some(4)).boot_count, Some(4));
+    // Before the count is out, nothing changes.
+    assert_eq!(stamp(up, None), up);
+    // A service's record is left as it is.
+    let service = Record {
+        service: Some("felixd"),
+        state: Some("running"),
+        ..Record::new(MachineState::Up)
+    };
+    assert_eq!(stamp(service, Some(4)), service);
+    let loss = Record {
+        service: Some("felixd"),
+        action: Some("reboot"),
+        step: Some(STEP),
+        ..Record::new(MachineState::Degraded)
+    };
+    assert_eq!(stamp(loss, Some(4)), loss);
+    // `previous shutdown` keeps its own.
+    let previous = Record {
+        step: Some("previous shutdown"),
+        boot_count: Some(4),
+        ..Record::new(MachineState::Booting)
+    };
+    assert_eq!(stamp(previous, Some(9)).boot_count, Some(4));
+}
+
+#[test]
+fn a_boot_whose_previous_shutdown_rotated_out_keeps_its_count() {
+    // Boot 2 flooded: its `previous shutdown` record is gone, and its
+    // records start with an uptime record that carries its count (#255).
+    let l = read(vec![
+        Boot::new(1).counted(1).loss(HOUR).until(2 * HOUR),
+        Boot::new(2)
+            .stamped_uptime(HOUR, 2)
+            .loss(3 * HOUR)
+            .stamped_uptime(4 * HOUR, 2),
+    ]);
+    assert_eq!(l.count, 3);
+    assert!(l.complete);
+    assert_eq!(l.reach, 6 * HOUR);
+    // Both reboots still count: 1 h and 5 h of uptime back.
+    assert_eq!(l.recent, [Some(HOUR), Some(5 * HOUR)]);
+    assert_eq!(l.verdict(HOUR, 0), Verdict::LimitReached);
+}
+
+#[test]
+fn an_ordered_shutdown_carries_the_count_past_a_flood() {
+    // All that is left of boot 1 is a flood's last record and what its
+    // shutdown wrote, as PID 1 writes it (#255).
+    let at = Duration::from_secs(5);
+    let (mut machine, _) = Machine::start(BootOutcome::Up, at);
+    let actions = machine.handle(at, Event::PowerButton);
+    let mut boot = Boot::new(1).put(
+        at,
+        None,
+        Record {
+            step: Some("flood"),
+            ..Record::new(MachineState::Up)
+        },
+    );
+    for action in actions {
+        if let Action::Record(record) = action {
+            boot = boot.put(at, None, stamp(record, Some(1)));
+        }
+    }
+    let l = read(vec![boot]);
+    assert_eq!(l.count, 2);
+    assert!(l.complete);
 }

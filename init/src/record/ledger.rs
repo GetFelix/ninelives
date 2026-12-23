@@ -4,12 +4,14 @@
 //! files whole and hands the bytes here.
 //!
 //! Each boot's `previous shutdown` record carries `boot_count`, one more
-//! than the boot before it. A boot's uptime is its last record's
-//! `mono_ms`, which never overstates it: PID 1 writes an uptime record every
-//! hour, so after a power cut the sum is at most an hour short. The walk
-//! goes back from the newest boot while each boot is whole and its count is
-//! the next one down, and stops at the first that is not. Wall time plays
-//! no part, because the clock can be set.
+//! than the boot before it, and so do its later records about the machine
+//! itself ([`stamp`]), so the count outlives that record's rotation. A
+//! boot's uptime is its last record's `mono_ms`, which never overstates it:
+//! PID 1 writes an uptime record every hour, so after a power cut the sum
+//! is at most an hour short. The walk goes back from the newest boot while
+//! each boot is whole and its count is the next one down, and stops at the
+//! first that is not. Wall time plays no part, because the clock can be
+//! set.
 //!
 //! Every way the records can be wrong errs toward refusing a reboot: an
 //! age read short counts a reboot that may be older, and a walk that stops
@@ -18,6 +20,7 @@
 
 use std::time::Duration;
 
+use super::Record;
 use super::previous::{START, boot, contains};
 
 /// The window the limit counts in.
@@ -103,6 +106,26 @@ impl Ledger {
         } else {
             Verdict::Reboot
         }
+    }
+}
+
+/// The step of PID 1's hourly record.
+pub(crate) const UPTIME: &str = "uptime";
+
+/// `record` with this boot's `count` on it, when it is about the machine
+/// and not one of its services: the hourly `uptime` record, each change of
+/// the machine's own state and every step of an ordered shutdown. These
+/// are few. A boot that writes more than the two records files hold
+/// rotates its `previous shutdown` record out, and the walk then takes the
+/// count from these instead (#255).
+pub(crate) fn stamp(record: Record, count: Option<u64>) -> Record {
+    if record.service.is_none() && record.boot_count.is_none() {
+        Record {
+            boot_count: count,
+            ..record
+        }
+    } else {
+        record
     }
 }
 

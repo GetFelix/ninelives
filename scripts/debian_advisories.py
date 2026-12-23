@@ -216,6 +216,10 @@ def body(before: list[dict], after: list[dict], snapshot: str, now: datetime.dat
         "the archive's signed InRelease. Review the inventory diff CI shows against the advisories above.",
         "",
         "Opened by `.github/workflows/advisories.yml` (#57).",
+        "",
+        # The clock runs from when the fix was found, the earliest time
+        # this job knows it was out.
+        f"<!-- s9 start={now:%Y-%m-%dT%H:%MZ} due={due:%Y-%m-%dT%H:%MZ} -->",
     ]
     return "\n".join(lines) + "\n"
 

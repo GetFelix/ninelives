@@ -33,6 +33,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "trustset"
+path = "fuzz_targets/trustset.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "frame"
 path = "fuzz_targets/frame.rs"
 test = false

@@ -223,8 +223,15 @@ signed by the AK and carries this exchange's qualifying data; a quote
 selects exactly PCRs 4, 11, 12 and 13 in the SHA-256 bank with the digest
 of the values sent; a certify names the cluster key, which is a fixed,
 TPM-made signing key. Its tests run on output from swtpm and tpm2-tools,
-kept in `src/tpm/vectors/`. Sending commands to the TPM and
-`MakeCredential` come with the exchange's steps.
+kept in `src/tpm/vectors/`.
+
+`tpm::command` sends the join's TPM commands through `/dev/tpmrm0`: it
+makes the EK from the TCG's template L-2, makes and loads the AK under it
+through a PolicySecret session (the EK's policy), reads PCRs 4, 11, 12 and
+13 and quotes them, and resends a command the TPM asks to retry. Its tests
+replay a transcript recorded from swtpm byte for byte, and run live against
+swtpm when `NINELIVES_SWTPM` names its port. Certify, ActivateCredential
+and `MakeCredential` come with the exchange's steps.
 
 ## Fuzzing
 

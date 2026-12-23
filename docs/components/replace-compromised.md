@@ -5,7 +5,8 @@ end everything it held, wipe it from outside and let it join again as a new
 machine (requirement S25). Tracked in
 [#75](https://github.com/GetFelix/ninelives/issues/75).
 
-Status: proposed here, not built. The pieces it orders are designed
+Status: proposed here. `fx node replace` previews the steps (slice 2);
+nothing runs them yet. The pieces it orders are designed
 elsewhere: revocation and the wipe in [join.md](join.md#wipe-and-rejoin-s25),
 the issuer's Admin commands in [issuer.md](issuer.md#admin-commands), and
 operations from mission control and `fx` in
@@ -143,9 +144,13 @@ Between steps 4 and 8:
 ## Interfaces
 
 ```
-fx node replace <id> --reason <text> [--keep-evidence] [--retire] [--yes]
+fx node replace <id> --role <core|storage|worker> --reason <text>
+    [--keep-evidence] [--retire] [--json] [--yes]
 ```
 
+- `--role` is given by the person for now, since the preview reads
+  nothing from the cluster. The slice that runs steps reads the role from
+  the issuer's records and refuses a `--role` that disagrees.
 - Without `--yes` it prints every step for the machine's role, the request
   each makes and the grant each needs, and sends nothing, like `fx run`'s plan.
 - With `--yes` it runs them in order, printing each as it completes. A step

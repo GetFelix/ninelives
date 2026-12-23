@@ -325,7 +325,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [config, frame, cert, tpm]
+        target: [config, frame, cert, tpm, trustset]
     defaults:
       run:
         working-directory: join/fuzz

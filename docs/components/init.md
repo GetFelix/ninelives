@@ -1094,6 +1094,20 @@ Decided with I23 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
   `"result":"count unknown"`, and the service stays `failed`. A reboot
   recorded this boot counts at once. A second loss while a reboot's record
   is syncing adds nothing, as that reboot is on its way.
+- **Where the count is.** A boot writes its count on its `previous
+  shutdown` record and again on the later records that are about the
+  machine and not a service: the hourly `uptime` record, `up`, `degraded`
+  and `emergency`, and the steps of an ordered shutdown, such as `power
+  button` and `shutdown`. A boot that writes more than both records files
+  hold rotates its `previous shutdown` record out, and its later records
+  still carry the count
+  ([#255](https://github.com/GetFelix/ninelives/issues/255)). The count is
+  lost only when a boot writes more than both files hold after its last
+  record that carries it, and then ends without another: an ordered
+  shutdown's own steps carry it, so this takes a power cut, a panic or a
+  hang within the hour after such a flood. The next boot then starts again
+  at 1, as below, which refuses launcher-loss reboots until the new count
+  covers 24 hours.
 - **Reading the count.** Lines are grouped by boot id across
   `records.jsonl.1` then `records.jsonl`. A boot's uptime is its last
   record's `mono_ms`. Walking back from the newest boot, the walk stops at a
@@ -1678,6 +1692,23 @@ the console can still be seconds behind the boot. 64 KiB is
 several seconds of the console at that speed, far more than a boot's burst,
 and is a fixed bound like the other holds.
 
+A non-blocking write can still cost its writer time: a serial console
+under qemu with KVM took about 20 µs a byte in CI before the write
+returned, so a record cost PID 1 about 4.4 ms. When every test service
+started and exited at once, 29 records in one round held the loop for
+126 ms, and a child that exited early in that stretch stayed a zombie past
+I2's 100 ms. So a round of the loop writes to the console for at most
+20 ms (`backlog::ROUND_WRITES`), the flush before its next poll included,
+and a terminal is written 256 bytes at a time, so the round overshoots by
+at most one write. What is left waits in the backlog for the next round,
+and since the poll also wakes when the console has room, a busy console
+gives rounds that each reap and then write for 20 ms. `/dev/kmsg` has no
+such bound: it takes each write as one message and refuses one over 1 KiB,
+and it never polls as writable, so nothing may wait for it, and it is used
+only where no console device is there to be slow. Before the loop's first
+round, where nothing waits to be reaped, writes are not bounded, and the
+wait before `reboot(2)` writes for its whole limit.
+
 The init's records and output have their own project quota on `$DATA/init`.
 The filesystem's reserved blocks belong to the init's uid (the `resuid`
 mount option, [data partition design](data.md#the-filesystem)), so records still land when a service has filled
@@ -1960,12 +1991,45 @@ uses.
 
 ### Child pools
 
-Not built. Decided in [0017](../decisions/0017-jailed-child-pools.md)
-([#344](https://github.com/GetFelix/ninelives/issues/344)), and built only
-after [#272](https://github.com/GetFelix/ninelives/issues/272)'s first two
-items (Felix, felixd and the join under their own profiles; filters
-compiled at build time). The second is built
-([Filters compiled at build time](#filters-compiled-at-build-time)).
+Partly built: the config and its checks. Nothing makes a slot or starts a
+child yet. Decided in [0017](../decisions/0017-jailed-child-pools.md)
+([#344](https://github.com/GetFelix/ninelives/issues/344)). The parts that
+start children land only after [#272](https://github.com/GetFelix/ninelives/issues/272)'s
+first two items (Felix, felixd and the join under their own profiles;
+filters compiled at build time), which are both built
+([Filters compiled at build time](#filters-compiled-at-build-time)); the
+config and its checks need neither.
+
+What `init check` holds a pool to (`init/src/config/pool.rs`):
+
+- **Slots and uids.** `uids = { first, count }`, 1 to 256 slots, all
+  within 65536 to 2^31 - 1: above every named user (whose ids are at most
+  65533), past `nobody` and 65535, and clear of -1 to `setresuid` and of
+  ids that read as negative. No two pools share a uid.
+- **The group.** `gid` is 1 to 65533, the pool's own: not its service's,
+  another service's, the init's or another pool's. `/etc/group` holds it
+  as `<service>-pool`, and `/etc/passwd` holds no user among the pool's
+  uids. `users.toml` has one `[[uid_range]]` per pool (`first`, `count`,
+  `gid`, `service`, `requirement`) with the pool's numbers, no named user
+  inside and no overlap, checked by the image check.
+- **The service.** Only a long-running service with no ambient capability,
+  and not the console's shell.
+- **The child's program and profile.** `exec` and `seccomp` are plain
+  absolute paths; `args_max` is 1 to 512; `env` follows a service's rules
+  and nothing of the service's reaches a child; `fds` lists at most 16
+  kinds, each once, from `block`, `char MAJOR:MINOR`, `unix` and `tun`;
+  `rlimits.core` is 0; `oom_score_adj` is -999 to 1000. No Landlock rule
+  of any kind is at, under or above `/sys/fs/cgroup`, no write rule
+  touches `/proc`, and devices are files under `/dev`. There is no
+  `ambient` key. The image build compiles the pool's own profile with the
+  services' (`image_seccomp.py`) and refuses one that allows `unshare`,
+  `setns`, `mount` or another mount call.
+- **The ceiling.** `memory_max` is a size, never `max`; `cpu_weight` is 1
+  to 10000; `pids_max` is at least twice the number of slots, since each slot's launcher is a task under `children/` too.
+- **Slot state.** `state_quota = "64M"` gives each slot a directory,
+  `$DATA/children/<service>/<slot>/`, owned by the slot's uid, as an ext4
+  project of its own with that quota, at least 1M. Without it a pool's
+  slots have no state. `children` is a reserved state directory name.
 
 A service may declare `[service.children]`: a uid range reserved in
 `users.toml`, the pool's group, one program, the most arguments and fds a
@@ -2695,7 +2759,7 @@ lands at a random point of the shutdown.
 | Known test credentials planted; console, records, output and `/run` searched | qemu (test image). *Built so far:* the test init's fault hook writes a value made for the test into `$DATA/credentials/probe-secret/token` once boot step 5 has made that directory, root's with the service's group and mode 0640, as the join would; one record says it did, without the value. The test image's `probe-secret` (`init probe secret`, `boot-test`), uid 1913, finds the file there as planted and holding that value, finds it can neither open it for writing nor make a file beside it, and finds every other service's credential directory refused to it; it never prints the value. `boot_image.py --services` requires the planting's record to say `ok` and fails if the value is anywhere on the console, which carries every record. Decided: the init plants it, at step 5 and in the test build only, because the boot container cannot write the data disk and the test image has no join; this is the one place a test init opens a file under `$DATA/credentials/`, and production builds have no such code. The probe's Landlock read list is the whole credentials directory, wider than any real service's, so the owner and mode alone keep it out of the others' (T17), and Landlock's own refusal is left to the renewal test. Still to come: a search of the output files and `/run`, which only PID 1 can read, and the `join_env` values once the test image has a join | I13, S8 |
 | A service writes 1 GB to stdout while the console is throttled; `state.json` reports the longest iteration under 100 ms, and sinks returning `EAGAIN` never block the fake loop | qemu, unit | I14 |
 | A service fills its quota and keeps writing; the init's records and Felix's directory still accept writes | fault. *Built so far:* the test image's `probe-fill` (`init probe fill 8`, uid 1918, an 8 MiB quota) writes 64 KiB chunks into its state directory until one is refused, which must be `EDQUOT` within 1 MiB of the quota and never `ENOSPC`, then tries 50 more writes, to the full file and to a new one, each of which must be refused with `EDQUOT`; it leaves the file full. `boot_image.py --services` requires it to exit 0 (`boot-test`, both arches). `fault_image.py`'s `disk-full` (`fault-test`) presses the button once it has exited, so the rest of the boot and the ordered shutdown write the init's records beside the full quota: the first boot must show no failed records write, and the next must read `forced` with `boot_count` 2. Decided: the quota is filled, not the partition, because the quota is what the design says stops a service; the root reserve that keeps the init's own writes going when the partition itself is full is the "Data partition full despite quotas" row's. Still to come: Felix's directory, once the image has Felix | I15, disk full |
-| A service writes 1 GB of output and a fault hook makes the init emit records in a loop: `$DATA/init` never holds more than 8 MiB of records plus 32 MiB of output per service | qemu (test image). *Built so far:* the test image's `probe-flood` (`init probe flood 48`, uid 1919) writes 48 MiB of numbered 128-byte lines to its stdout and exits 0 only if every write went through. A test-build hook records at boot step 5 what `$DATA/init` holds, the bytes and files of the records and of each service's output (`fault hook: init usage`), and `boot_image.py --services` requires each to be at most two files within twice its file bound (`boot-test`, both arches). `fault_image.py`'s `flood` (`fault-test`) boots once with the fault switch, a read-only second disk whose first sector says `records-flood`: the init then writes 80,000 records to the records file alone while `probe-flood` runs. The button is pressed once both are done, and the next boot's usage records must show the records and `probe-flood`'s output each in exactly two files within the bound, so both rotated and rotation held them, and must read `forced` with `boot_count` 1: the flood rotates the first boot's own `previous shutdown` record, and with it its count, out of both records files, so the count starts again as "Reading the count" says, and a launcher-loss reboot waits for 24 hours of the new count. Decided: 48 MiB, not 1 GB, since three times the output's 32 MiB bound proves the same rotation on a 128 MiB test partition in seconds; the switch is a disk because the test kernel has no `fw_cfg` in sysfs and no built-in command line, and the flood skips the console so the serial log stays readable; the usage is read at step 5, before this boot writes, so it is what the earlier boots left | I15 size bound |
+| A service writes 1 GB of output and a fault hook makes the init emit records in a loop: `$DATA/init` never holds more than 8 MiB of records plus 32 MiB of output per service | qemu (test image). *Built so far:* the test image's `probe-flood` (`init probe flood 48`, uid 1919) writes 48 MiB of numbered 128-byte lines to its stdout and exits 0 only if every write went through. A test-build hook records at boot step 5 what `$DATA/init` holds, the bytes and files of the records and of each service's output (`fault hook: init usage`), and `boot_image.py --services` requires each to be at most two files within twice its file bound (`boot-test`, both arches). `fault_image.py`'s `flood` (`fault-test`) boots once with the fault switch, a read-only second disk whose first sector says `records-flood`: the init then writes 80,000 records to the records file alone while `probe-flood` runs. The button is pressed once both are done, and the next boot's usage records must show the records and `probe-flood`'s output each in exactly two files within the bound, so both rotated and rotation held them, and must read `forced` with `boot_count` 2: the flood rotates the first boot's own `previous shutdown` record out of both records files, and its shutdown's own steps carry the count on ("Where the count is"). *Found by the test:* the count was on `previous shutdown` alone, so a flood restarted it at 1 and a launcher-loss reboot from before the flood stopped counting ([#255](https://github.com/GetFelix/ninelives/issues/255)). Decided: 48 MiB, not 1 GB, since three times the output's 32 MiB bound proves the same rotation on a 128 MiB test partition in seconds; the switch is a disk because the test kernel has no `fw_cfg` in sysfs and no built-in command line, and the flood skips the console so the serial log stays readable; the usage is read at step 5, before this boot writes, so it is what the earlier boots left | I15 size bound |
 | Every transition in the unit traces yields a record or a drop count per sink; console order matches | unit, qemu | I16 |
 | A console that takes nothing, then part, then fails: what has no room waits and goes out in order, a held record is not counted as dropped, only what passes 64 KiB is dropped, and a failed write counts the lines it held | unit | I14, I16 |
 | Image build scan for setuid, setgid and `security.capability` files, seeded with one to see it fail | CI | S24 |

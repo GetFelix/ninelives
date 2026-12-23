@@ -10,9 +10,9 @@ sit on top of it; leases come from the IPAM controller
 VLANs are `ninelives:net-bridge`'s ([#330](https://github.com/GetFelix/ninelives/issues/330),
 [0015](../decisions/0015-plugins.md)).
 
-**Status:** proposed; whether a guest may keep an address it set itself
-is waiting on a decision (see [Open questions](#open-questions)). Nothing
-here is built. The compute kernel profile in
+**Status:** design accepted, 2026-12-23: a guest uses only addresses
+NineLives records, fixed ones as reserved leases, and IPv6 comes later.
+Nothing here is built. The compute kernel profile in
 #347 carries what it needs: bridge, 802.1Q, TUN and nftables' bridge
 family.
 
@@ -121,7 +121,7 @@ was set inside it is pinned as long as that address is its lease.
   which often come from Proxmox or ESXi with addresses set by hand: the
   import reads the guest's address (from the source's configuration or the
   guest agent) and records it as the VM's lease, so the guest keeps it
-  unchanged.
+  unchanged; nothing in the guest has to change first.
 - **A VM restarted on another machine**
   ([#333](https://github.com/GetFelix/ninelives/issues/333), and later
   replicated disks): the lease is the VM's on the log, not the machine's.
@@ -206,12 +206,6 @@ addresses), T90 (the helper's reach, bounded by G1).
 | The responder stopped: guests keep sending until lapse, then only DHCP | fault | Failure modes |
 
 ## Open questions
-
-- Whether a guest may use an address NineLives has not recorded. This
-  design says no: a guest's address is its lease, whether DHCP or the guest
-  itself sets it, and imports record the address they find. Allowing
-  unrecorded addresses would need a writer after boot or trust in the
-  guest's first frame, both turned down above. Gabriel decides.
 
 - IPv6 for guests: its own design, before any guest needs it.
 - The lease time the profile sets, which bounds how long a revoked or

@@ -3,9 +3,9 @@
 //! (docs/components/trust-updater.md, "The signed set" and "Checks before
 //! an install").
 //!
-//! The join writes generation 1, unsigned, from the roots it was given;
-//! every later generation is signed by the issuer root the installed set
-//! names. `nl-trust` reads a candidate, runs [`check`] against the
+//! The join writes the issuer's current set, or, where the cluster has none,
+//! an unsigned generation 1 from the roots it was given; every later
+//! generation is signed by the issuer root the installed set names. `nl-trust` reads a candidate, runs [`check`] against the
 //! installed set, and installs only on [`Outcome::Install`].
 //!
 //! Every byte of a candidate is untrusted until its signature verifies,

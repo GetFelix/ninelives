@@ -193,7 +193,7 @@ fn the_installed_set_again_or_a_refused_one_writes_nothing() {
 }
 
 #[test]
-fn the_first_set_is_written_once_and_only_as_generation_one() {
+fn the_first_set_is_written_once() {
     let t = Tree::new();
     let data = t.data();
     let s = steps();
@@ -202,10 +202,6 @@ fn the_first_set_is_written_once_and_only_as_generation_one() {
     assert!(matches!(
         install(&data, &s.second, now()),
         Err(Error::Layout(_))
-    ));
-    assert!(matches!(
-        install_first(&data, &s.second),
-        Err(Error::Refused(Refused::Generation { candidate: 2, .. }))
     ));
     install_first(&data, &s.c.first).unwrap();
     assert!(matches!(
@@ -237,7 +233,43 @@ fn a_current_that_disagrees_with_its_set_is_refused() {
     assert!(matches!(current(&data), Err(Error::Io(_))));
 }
 
-/// `$DATA` whose writes to one name fail.
+#[test]
+fn a_machine_that_joins_after_a_rotation_starts_at_the_issuers_generation() {
+    let t = Tree::new();
+    let data = t.data();
+    let s = steps();
+    // Past generation 1 a set has a signature, and there is no generation 0.
+    let unsigned = |generation: u64| {
+        encode(&Unsigned {
+            issuer_name: b"issuer.lab",
+            generation,
+            roots: [
+                std::slice::from_ref(&s.c.issuer.cert),
+                std::slice::from_ref(&s.c.cluster),
+                std::slice::from_ref(&s.c.internal),
+                std::slice::from_ref(&s.c.raft),
+            ],
+            next_signer: &s.c.issuer.spki,
+        })
+        .unwrap()
+    };
+    assert!(matches!(
+        install_first(&data, &unsigned(2)),
+        Err(Error::Refused(Refused::Signature))
+    ));
+    assert!(matches!(
+        install_first(&data, &unsigned(0)),
+        Err(Error::Refused(Refused::Generation { candidate: 0, .. }))
+    ));
+    assert!(t.generations().is_empty());
+
+    install_first(&data, &s.second).unwrap();
+    assert_eq!(t.current(), "g2");
+    assert_eq!(current(&data).unwrap(), (2, s.second.clone()));
+    assert_eq!(install(&data, &s.third, now()).unwrap(), Installed::New(3));
+}
+
+/// `$DATA` whose writes and removals of one name fail.
 struct Failing<'a> {
     inner: &'a DataDir,
     name: &'static str,
@@ -257,6 +289,9 @@ impl Data for Failing<'_> {
         self.inner.write(path, bytes, mode)
     }
     fn remove(&self, path: &str) -> io::Result<()> {
+        if path.ends_with(self.name) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
         self.inner.remove(path)
     }
     fn make_dir(&self, path: &str, mode: u32) -> io::Result<()> {
@@ -297,6 +332,26 @@ fn a_write_that_fails_partway_leaves_the_installed_set_current() {
     // The half-written directory is written over by the next try.
     assert_eq!(install(&data, &s.second, now()).unwrap(), Installed::New(2));
     assert_eq!(current(&data).unwrap(), (2, s.second.clone()));
+}
+
+#[test]
+fn a_clean_up_that_fails_does_not_unsay_the_install() {
+    let t = Tree::new();
+    let data = t.data();
+    let s = steps();
+    install_first(&data, &s.c.first).unwrap();
+    assert_eq!(install(&data, &s.second, now()).unwrap(), Installed::New(2));
+    // The third install removes g1, whose removal fails.
+    let failing = Failing {
+        inner: &data,
+        name: "g1/raft.pem",
+    };
+    assert_eq!(
+        install(&failing, &s.third, now()).unwrap(),
+        Installed::New(3)
+    );
+    assert_eq!(t.current(), "g3");
+    assert_eq!(t.generations(), ["g1", "g2", "g3"]);
 }
 
 #[test]

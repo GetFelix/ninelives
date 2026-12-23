@@ -67,7 +67,7 @@ pub enum Error {
     /// `current`, a `current` that is not a generation, or a set whose
     /// generation is not its directory's. Nothing was written.
     Layout(&'static str),
-    /// A read or write failed. A failed write leaves `current` as it was.
+    /// A read or write failed before the set was installed.
     Io(io::Error),
 }
 
@@ -177,35 +177,42 @@ pub fn install(data: &impl Data, candidate: &[u8], now: Duration) -> Result<Inst
         Outcome::Install => {
             write_generation(data, &set, candidate)?;
             data.point(CURRENT, &generation_dir(set.generation))?;
-            // The switch is done; a failed clean-up leaves an extra
-            // directory, which the next install removes.
-            prune(data, &[installed, set.generation])?;
+            // The switch is done and the set is installed, whatever becomes
+            // of the clean-up: one that fails leaves an extra directory,
+            // which the next install removes.
+            let _ = prune(data, &[installed, set.generation]);
             Ok(Installed::New(set.generation))
         }
     }
 }
 
-/// Writes the first set as the join does, at a machine's first boot. It is
-/// generation 1, and is checked for shape only, since there is nothing to
-/// check it against: the join pinned the issuer it came from.
+/// Writes the first set as the join does, at a machine's first boot: the
+/// issuer's current set, signed and at its own generation, or, for a cluster
+/// with no signed set, an unsigned generation 1 the join wrote from the roots
+/// it was given (trust-updater.md, "The signed set"). It is checked for shape
+/// only, since this machine has no set to check it against: the caller has
+/// checked that it holds the issuer root its token pinned.
 ///
 /// # Errors
 ///
-/// [`Error::Refused`] for a set that does not parse or is not generation 1,
-/// [`Error::Layout`] when a set is already installed, and write errors.
+/// [`Error::Refused`] for a set that does not parse, for generation 0, and
+/// for an unsigned set past generation 1, [`Error::Layout`] when a set is already installed, and write errors.
 pub fn install_first(data: &impl Data, bytes: &[u8]) -> Result<(), Error> {
     if data.pointed(CURRENT)?.is_some() {
         return Err(Error::Layout("a set is already installed"));
     }
     let set = trustset::parse(bytes).map_err(Error::Refused)?;
-    if set.generation != 1 {
+    if set.generation == 0 {
         return Err(Error::Refused(Refused::Generation {
             installed: 0,
-            candidate: set.generation,
+            candidate: 0,
         }));
     }
+    if set.generation > 1 && !set.is_signed() {
+        return Err(Error::Refused(Refused::Signature));
+    }
     write_generation(data, &set, bytes)?;
-    data.point(CURRENT, &generation_dir(1))?;
+    data.point(CURRENT, &generation_dir(set.generation))?;
     Ok(())
 }
 
@@ -289,8 +296,8 @@ pub fn take_inboxes(data: &impl Data, now: Duration) -> io::Result<Vec<Taken>> {
     for (_, service, path, bytes) in waiting {
         let result = install(data, &bytes, now);
         // Removed whatever the result: a refused set offered again is
-        // refused again, and a helper fetches the next one only once the
-        // installed generation moves.
+        // refused again, and each renewal fetches the set after the
+        // installed one, so one that failed to install comes again.
         let removed = data.remove(&path);
         taken.push(Taken {
             service,

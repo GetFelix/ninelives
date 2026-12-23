@@ -182,14 +182,46 @@ gets the same policy: `PolicyAuthorize` with the PCR policy key over PCR 4
 and 11, and the NV counter for the minimum version, so only an allowed,
 current image on this machine can use it.
 
+## How the join reaches the TPM
+
+Two things on a booted machine belong to root and nothing else, and the
+join runs at its own uid after the privilege drop:
+
+- **`/dev/tpmrm0`**, which devtmpfs makes `root:root 0600`. The init, in
+  boot step 5 beside the request FIFO, opens it with `O_PATH | O_NOFOLLOW`,
+  checks that it is a character device whose number matches
+  `/sys/class/tpmrm/tpmrm0/dev`, and sets its group to `tss` (gid 903, fixed
+  in `images/users.toml` and the init, like `nl-stop` and `nl-inspect`) and
+  its mode to 0660, through the fd. Only the join and `nl-tpm` are in `tss`,
+  and `init check` refuses gid 903 for any other service. `/dev/tpm0`, the
+  raw device without the resource manager, stays `root:root 0600`: nothing
+  uses it. A machine with no TPM has no `/dev/tpmrm0`, and the join sends
+  version 1 (above).
+- **The firmware's event log**, `/sys/kernel/security/tpm0/binary_bios_measurements`,
+  which securityfs makes `root:root 0440`. On a first boot only (no
+  `$DATA/join/role`), and only when the config runs a join, the init in
+  boot step 5 mounts securityfs read-only, reads the log (at most 256 KiB,
+  the join's own bound), writes it to `$DATA/join/eventlog` (`nl-join`,
+  0440, synced) and unmounts securityfs again, all before any service runs.
+  The join reads that file. A log over 256 KiB, or none, leaves no file, and
+  an attested join stops with the reason on the console.
+
+Copying the log, not mounting securityfs for the join, keeps securityfs
+unmounted after boot, as it is today: it holds lockdown and the LSMs'
+files, which no service needs. The copy is the bytes the firmware logged,
+and the issuer replays it against the PCR 4 the TPM quoted, so a changed
+copy fails check 4 rather than passing. Turned down: setting the
+securityfs file's owner, which leaves securityfs mounted, and giving the
+join `CAP_DAC_READ_SEARCH`, which reaches every file on the machine.
+
 ## Changes this needs elsewhere
 
 | Where | Change | Owner |
 |---|---|---|
 | Kernel | `CONFIG_TCG_TPM`, `CONFIG_TCG_CRB` and `CONFIG_TCG_TIS` (x86_64), `CONFIG_TCG_TIS` over the platform's interface (aarch64), built in, no modules (S2) | kernel policy and fragments |
-| Image | The UKI's Authenticode hash and expected PCR 11 as outputs; the join's and `nl-tpm`'s uids in the `tss` group for `/dev/tpmrm0`, and no others | image build, `users.toml` |
-| Init | `/dev/tpmrm0` in the join's and `nl-tpm`'s Landlock rules only; `nl-tpm` as a core service | init config |
-| Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending` | join |
+| Image | The UKI's Authenticode hash and expected PCR 11 as outputs; the `tss` group, gid 903, with the join's and `nl-tpm`'s uids in it and no others | image build, `users.toml` |
+| Init | In boot step 5, `/dev/tpmrm0` to group `tss`, 0660, and on a first boot the event log copied to `$DATA/join/eventlog` ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)); `init check` keeps gid 903 to the join and `nl-tpm`; `/dev/tpmrm0` in their Landlock rules only; `nl-tpm` as a core service | init, init config |
+| Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending`; the event log read from `$DATA/join/eventlog` | join |
 | `nl-tpm` | Signs a renewal nonce with the cluster key for the renewal helpers, nothing else | new, small |
 | Issuer | The checks above, the EK pin on Make token, the allowed-images list and its Admin commands, the registry columns | issuer |
 | CI | swtpm beside qemu for the core boot test, with a CI-only EK CA | ci.yml, `tools/boot.sh` |

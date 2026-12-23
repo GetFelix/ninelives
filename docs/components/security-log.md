@@ -10,8 +10,12 @@ Status: designed here, partly built. The issuer's mirror records, the
 redaction and the signed head are `issuer/src/mirror.rs`; the log key, named
 in Start, and the Log Admin command are in the issuer. Until the operator
 list names each operator's allowed commands, Log is a command any listed
-operator may send, as it only reads. The relay, the boot reporter and the
-Audit page are not built.
+operator may send, as it only reads. The relay's rounds are
+[`security-relay/`](../../security-relay/): it publishes each record at the
+`security.registry` offset equal to its registry index, so Felix refuses a
+second write of any record, and it checks each record and head against the
+log key before publishing. The service that runs it, the boot reporter and
+the Audit page are not built.
 
 ## Why
 
@@ -166,6 +170,8 @@ Admin read of the issuer.
 
 - **L1.** Every registry entry appears on `security.registry` at least
   once, with the registry's chain hash; readers keep the first by index.
+  The relay publishes each at the offset equal to its index, so from the
+  relay it appears exactly once, at that offset.
 - **L2.** No record on `security.registry` holds a token secret, its hash, or a
   Raft token ciphertext. A reader checks it too: the removed tags must be
   exactly the entry type's secret fields.

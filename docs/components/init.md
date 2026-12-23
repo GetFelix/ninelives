@@ -657,18 +657,21 @@ at boot rather than at the first start.
 Decided in the second slice of step 8 and step 9 ([#48](https://github.com/GetFelix/ninelives/issues/48)):
 the launcher makes its own filter from the service's program at boot,
 rather than the image build compiling a second program per service. It is
-a fixed prefix of 31 instructions followed by the service's program,
+a fixed prefix of 32 instructions followed by the service's program,
 unchanged. The prefix is compiled once at image build, into `launcher.bpf`
 ([Filters compiled at build time](#filters-compiled-at-build-time)); the
 launcher reads and checks it and only stacks the two. On the image's own architecture the prefix allows the calls in
-step 9, and `prlimit64` only with pid 0, and sends every other call, or
-another architecture, into the service's program. The service runs under
+step 9, and `prlimit64` only with pid 0, and sends every other call into
+the service's program. Another architecture is denied in the prefix: the
+service's program starts from the call's number and checks none
+([#370](https://github.com/GetFelix/ninelives/issues/370); until then it
+went on into the service's program). The service runs under
 both filters and the kernel takes the most restrictive answer, so it ends
 with exactly its own profile; the launcher gets its own calls and the
 service's, no more. One program per service keeps one thing for the image
 build to check and trace, and the prefix is tested once, in the init. The
 cost is room: the service's program must leave space for the prefix within
-`BPF_MAXINSNS` (4096), so at most 4065 instructions, or the launcher fails
+`BPF_MAXINSNS` (4096), so at most 4064 instructions, or the launcher fails
 with `E2BIG`. The launcher applies its Landlock domain first, then the
 filter, before it sends `up`, so a kernel that refuses either is
 `launcher: own sandbox` at boot, and `up` itself proves the filter lets the
@@ -1932,7 +1935,22 @@ init's compilers write: word loads inside `struct seccomp_data`, `jeq`,
 `jset` and `ja`, and returns that allow or deny with `EKEYREJECTED`, never a
 kill, a trap or another errno. Its jumps must land inside it; a prefix's may
 also land just past its end, on the first instruction of the program
-stacked after it, and no further. A batch must be whole netlink messages
+stacked after it, and no further. Each must also be the program its
+reader expects, as its compiler always writes it
+([#370](https://github.com/GetFelix/ninelives/issues/370)): the
+architecture loaded and tested first, another architecture going to a
+deny inside the file, a whole program ending in that deny, and every call
+its compiler names (PID 1's list, the launcher's start calls and
+`prlimit64`, the service prefix's rules) tested by number. So a file cut
+short, a lone allow, or one program in another's place fails. What each
+allows beyond that is held by the image check, which runs the image's own
+init's `init filters` on the image's own config again and requires the
+files in the root to be exactly what it writes, byte for byte, and no
+others. The test image's `probe-refused` runs under felixd's real profile
+and requires a Unix socket, `mount` and `unshare` to fail with
+`EKEYREJECTED` and a UDP socket to go through (`boot-test`, both
+architectures), and the init's unit tests also run on aarch64
+(`init-aarch64`), where the call numbers are aarch64's. A batch must be whole netlink messages
 with consecutive sequence numbers, the batch's begin and end around nf_tables
 messages of family `inet` that only make, delete, or add chains and rules to
 table `ninelives`, each asking for an acknowledgement. A file that fails is

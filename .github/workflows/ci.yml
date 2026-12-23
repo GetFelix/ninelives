@@ -120,6 +120,32 @@ jobs:
         # the pull request was merged onto it, so the diff is the PR's own.
         run: python3 -I scripts/check_pins.py HEAD^1 HEAD
 
+  # The init's unit tests on aarch64 (#370): the call numbers PID 1's own
+  # filter and the launcher's and service's prefixes name come from libc for
+  # the machine they are built for, and only a run on aarch64 compares
+  # aarch64's with images/seccomp/syscalls.toml and runs the filters
+  # through the interpreter with them. The root tests stay on x86_64.
+  init-aarch64:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04-arm
+    defaults:
+      run:
+        working-directory: init
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: test
+        run: cargo test --locked --bin init
+      - name: test, test image's init
+        run: cargo test --locked --features test-image --bin init
+
   init:
     permissions:
       contents: read
@@ -2552,7 +2578,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, fx, mission-control, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

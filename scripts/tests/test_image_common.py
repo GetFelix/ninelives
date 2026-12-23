@@ -292,7 +292,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(names, ["network", "smoke-controlplane", "smoke-broker", "smoke-felixd", "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret",
-                                 "probe-daemon", "probe-dump", "probe-nosys", "probe-trace",
+                                 "probe-daemon", "probe-dump", "probe-nosys", "probe-refused", "probe-trace",
                                  "probe-fill", "probe-flood", "probe-writer"])
         users = ic.variant_users("test")
         by_uid = {u["uid"]: u["name"] for u in users["user"]}
@@ -301,8 +301,11 @@ class Variants(unittest.TestCase):
             self.assertEqual(by_uid.get(s["uid"]), s["name"])
             self.assertIn(s["gid"], groups)
             # The smoke services run Felix and felixd under their own
-            # profiles (#272); every probe under the allow-all program.
-            if not s["name"].startswith("smoke-"):
+            # profiles (#272), probe-refused under felixd's to see it refuse
+            # (#370); every other probe under the allow-all program.
+            if s["name"] == "probe-refused":
+                self.assertEqual(s["seccomp"], "/usr/lib/ninelives/seccomp/felixd.bpf")
+            elif not s["name"].startswith("smoke-"):
                 self.assertEqual(s["seccomp"], ic.TEST_SECCOMP)
             self.assertEqual(s["exec"][:2], ["/usr/lib/ninelives/init", "probe"])
         for arch in ("x86_64", "aarch64"):

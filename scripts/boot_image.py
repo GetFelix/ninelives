@@ -548,6 +548,8 @@ ORPHANS, SYSCTL, ENV, CGROUP = "probe-orphans", "probe-sysctl", "probe-env", "pr
 LIMITS, ESCALATE, LINKS = "probe-limits", "probe-escalate", "probe-links"
 SECRET = "probe-secret"
 NOSYS, TRACE, FILL, FLOOD = "probe-nosys", "probe-trace", "probe-fill", "probe-flood"
+# Under felixd's real profile, what it leaves out fails with EKEYREJECTED (#370).
+REFUSED = "probe-refused"
 # Exits once leaving a daemon; its next instance checks it starts alone (I4).
 DAEMON = "probe-daemon"
 DAEMON_LEFT = 3
@@ -652,6 +654,8 @@ CHECKS = {
     NOSYS: [(1, "a call the kernel compiles out (K2, K3) did not fail with ENOSYS"),
             (2, "/proc/modules, a namespace the kernel does not build, or /dev/userfaultfd exists"),
             (4, "a path could not be looked up for a reason other than its absence")],
+    REFUSED: [(1, "a call felixd's profile leaves out did not fail with EKEYREJECTED"),
+              (2, "the UDP socket felixd's profile allows failed")],
     TRACE: [(1, "a ptrace attach, seize or TRACEME was not refused with EPERM (K7)"),
             (2, "process_vm_readv was not refused"),
             (4, "another process's /proc/<pid>/mem opened, or failed for another reason"),
@@ -718,7 +722,7 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             LINKS: (1912, 1912), SECRET: (1913, 1913),
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
             TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919),
-            WRITER: (1920, 1920),
+            WRITER: (1920, 1920), REFUSED: (1950, 1950),
             NETWORK: (1930, 1930), SMOKE_CP: (1931, 1931), SMOKE_BROKER: (1932, 1932),
             SMOKE_FELIXD: (1933, 1933)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:

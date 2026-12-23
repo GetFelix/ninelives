@@ -461,7 +461,7 @@ def svc(name: str, state: str, mono_ms: int, machine: str = "up", **fields) -> s
 # starts, exits, waits 2 s, starts, exits and waits again; probe-deaf runs;
 # probe-fs, probe-creds, nl-inspect, probe-orphans, probe-sysctl, probe-env,
 # probe-cgroup, probe-limits, probe-escalate, probe-links, probe-secret and
-# probe-nosys, probe-trace, probe-fill and probe-flood run their checks and exit 0; probe-daemon exits 3 once,
+# probe-nosys, probe-refused, probe-trace, probe-fill and probe-flood run their checks and exit 0; probe-daemon exits 3 once,
 # leaving a daemon, and its next instance runs; probe-dump dies by SIGABRT once and its next
 # instance runs; probe-writer runs, waiting for SIGTERM.
 SERVICES_BEFORE = [
@@ -490,6 +490,8 @@ SERVICES_BEFORE = [
     svc("probe-secret", "exited", 3040, code=0),
     svc("probe-nosys", "starting", 3000), svc("probe-nosys", "running", 3010),
     svc("probe-nosys", "exited", 3020, code=0),
+    svc("probe-refused", "starting", 3000), svc("probe-refused", "running", 3010),
+    svc("probe-refused", "exited", 3025, code=0),
     svc("probe-trace", "starting", 3000), svc("probe-trace", "running", 3010),
     svc("probe-trace", "exited", 3070, code=0),
     svc("probe-fill", "starting", 3000), svc("probe-fill", "running", 3010),
@@ -535,7 +537,7 @@ LAUNCHER_FAULT = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
-                 "probe-trace", "probe-fill", "probe-flood", "probe-writer")
+                 "probe-refused", "probe-trace", "probe-fill", "probe-flood", "probe-writer")
     for action in ("ptrace pid 1", "mount", "setresuid 0", "socket packet", "prlimit64 pid 1", "sched_setaffinity pid 1")
 ]
 # Each test service's launcher's drop read-back (S24).
@@ -549,6 +551,7 @@ LAUNCHER_DROPS = [
                                    ("probe-escalate", (1911, 1911), 0), ("probe-links", (1912, 1912), 0),
                                    ("probe-secret", (1913, 1913), 0), ("probe-daemon", (1914, 1914), 0),
                                    ("probe-dump", (1915, 1915), 0), ("probe-nosys", (1916, 1916), 0),
+                                   ("probe-refused", (1950, 1950), 0),
                                    ("probe-trace", (1917, 1917), 0), ("probe-fill", (1918, 1918), 0),
                                    ("probe-flood", (1919, 1919), 0), ("probe-writer", (1920, 1920), 0),
                                    ("network", (1930, 1930), 1 << 12),
@@ -561,7 +564,7 @@ LAUNCHER_FDS = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
-                 "probe-trace", "probe-fill", "probe-flood", "probe-writer", "network", "smoke-controlplane",
+                 "probe-refused", "probe-trace", "probe-fill", "probe-flood", "probe-writer", "network", "smoke-controlplane",
                  "smoke-broker", "smoke-felixd")
     for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
 ]

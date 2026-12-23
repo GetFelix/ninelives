@@ -98,10 +98,15 @@ fn start(socket: &OwnedFd, id: u64, slot: u16, args: &[&str], fds: &[BorrowedFd<
 /// `probe pool`. Exits 0 when every part holds, else with a bit for each
 /// that does not.
 pub(crate) fn run_pool() -> i32 {
-    let Ok(socket) = sys::take_inherited(3) else {
-        line("fd 3 is not open");
+    // The pool socket is its stdin.
+    let Ok(socket) = std::io::stdin().as_fd().try_clone_to_owned() else {
+        line("cannot take its stdin");
         return POOL_IO;
     };
+    if fstat(&socket).map(|st| FileType::from_raw_mode(st.st_mode)) != Ok(FileType::Socket) {
+        line("its stdin is not the pool socket");
+        return POOL_IO;
+    }
     let Some(config) = config() else {
         line("cannot read the config");
         return POOL_IO;
@@ -439,12 +444,22 @@ fn data_mount() -> String {
     config().map_or_else(|| "/var/lib/ninelives".to_owned(), |c| c.machine.data_mount)
 }
 
-fn errno(e: &std::io::Error) -> i32 {
-    e.raw_os_error().unwrap_or(libc::EIO)
-}
-
 fn check(slot: u16, uid: u32, gid: u32, sibling: i32) -> i32 {
     let mut code = 0;
+
+    // The start's fd on its stdin, a Unix socket, and nothing past stderr.
+    // First, before anything here opens a file onto fd 3.
+    match fstat(std::io::stdin().as_fd()) {
+        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::Socket => {}
+        other => {
+            child_line(&format!("its stdin is {other:?}, not the start's socket"));
+            code |= CHILD_FD;
+        }
+    }
+    if std::fs::symlink_metadata("/proc/self/fd/3").is_ok() {
+        child_line("it holds fd 3");
+        code |= CHILD_FD;
+    }
 
     // Its ids and what it holds.
     match std::fs::read_to_string("/proc/self/status") {
@@ -575,25 +590,6 @@ fn check(slot: u16, uid: u32, gid: u32, sibling: i32) -> i32 {
                 code |= CHILD_LANDLOCK;
             }
         }
-    }
-
-    // The start's fd on 3, a Unix socket, and nothing above it.
-    match sys::take_inherited(3)
-        .map_err(|e| errno(&e))
-        .and_then(|fd| {
-            fstat(&fd)
-                .map_err(rustix::io::Errno::raw_os_error)
-                .map(|st| st.st_mode)
-        }) {
-        Ok(mode) if FileType::from_raw_mode(mode) == FileType::Socket => {}
-        other => {
-            child_line(&format!("fd 3 is {other:?}, not the start's socket"));
-            code |= CHILD_FD;
-        }
-    }
-    if sys::take_inherited(4).is_ok() {
-        child_line("it holds fd 4");
-        code |= CHILD_FD;
     }
 
     // Its slot's directory is its own to write.

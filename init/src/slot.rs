@@ -18,7 +18,8 @@ pub(crate) enum Step {
     Setsid,
     /// stderr a copy of stdout, the service's output pipe.
     Stdio,
-    /// The start's fds onto 3 upward, in order, kept across `execve`.
+    /// The start's fds onto 0, then 3 upward ([`start_fd`]), in order,
+    /// kept across `execve`.
     Fds,
     /// Everything above them close-on-exec.
     CloseRange,
@@ -137,6 +138,16 @@ pub(crate) enum Note {
 
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
+
+/// Where a start's `i`th fd goes in the child: the first on its stdin, fd
+/// 0, in place of the slot launcher's `/dev/null`, which a program can take
+/// without `unsafe`, and the rest on 3 upward, past stdout and stderr.
+pub(crate) fn start_fd(i: usize) -> i32 {
+    match i {
+        0 => 0,
+        i => 2i32.saturating_add(i32::try_from(i).unwrap_or(i32::MAX)),
+    }
+}
 
 #[cfg(test)]
 mod tests;

@@ -18,7 +18,7 @@ use rustix::net::{
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{Rlimit, WaitId, WaitIdOptions, getrlimit, setrlimit, setsid, waitid};
 
-use super::{Exec, FAILURE_LEN, Note, Step, encode_failure, exec, heard, note};
+use super::{Exec, FAILURE_LEN, Note, Step, encode_failure, exec, heard, note, start_fd};
 use crate::config::pool::{MAX_FDS, Pool};
 use crate::relay::{
     self, Exit, FdInfo, MAX_MESSAGE, Reason, Reply, Request, Slots, check_fds, check_start,
@@ -102,7 +102,7 @@ fn fd_info(fd: &OwnedFd) -> Result<FdInfo, Errno> {
 
 /// The pool service's launcher's loop (0017, "Starting a child"): PID 1's
 /// starts as in [`crate::start::linux::serve`], each with a new pool socket
-/// the service gets as fd 3, and on that socket the service's requests,
+/// the service gets as its stdin, fd 0, and on that socket the service's requests,
 /// checked here and passed to the slot's launcher, whose answers go back.
 /// PID 1's end closing ends it, as for any launcher.
 pub(crate) fn serve_pool(launcher: &Launcher<'_>, pool: &Pool, slots: Vec<OwnedFd>) -> ! {
@@ -571,8 +571,9 @@ fn child(
     sandbox: &Built,
 ) -> ! {
     // Everything the child still needs, and every start fd, above where
-    // the start fds go, so moving them onto 3 upward overwrites nothing it
-    // uses: the error pipe and the ruleset may sit at any low number.
+    // the start fds go, so moving them onto 0 and 3 upward overwrites
+    // nothing it uses: the error pipe and the ruleset may sit at any low
+    // number.
     let count = i32::try_from(fds.len()).unwrap_or(i32::MAX);
     let above = 3i32.saturating_add(count);
     let Ok(errors) = fcntl_dupfd_cloexec(errors, above) else {
@@ -604,8 +605,7 @@ fn child(
         fail(Step::Stdio, io(e));
     }
     for (i, h) in high.iter().enumerate() {
-        let to = 3i32.saturating_add(i32::try_from(i).unwrap_or(i32::MAX));
-        if let Err(e) = sys::dup3(h.as_raw_fd(), to) {
+        if let Err(e) = sys::dup3(h.as_raw_fd(), start_fd(i)) {
             fail(Step::Fds, io(e));
         }
     }

@@ -129,15 +129,7 @@ pub(crate) fn run(
     // Above 2, so the child's stdio cannot be the socket, and fds 1 and 2
     // are free for the output pipe. Above 3 too when there is a config
     // partition, which goes on 3.
-    // A pool's service gets its pool socket on fd 3 (0017), so the
-    // launcher keeps 3 taken, by a copy of the output pipe, until each
-    // child puts the socket there.
-    let pool = service.children.is_some();
-    let lowest = if config.is_some() || pool {
-        ABOVE_CONFIG
-    } else {
-        3
-    };
+    let lowest = if config.is_some() { ABOVE_CONFIG } else { 3 };
     let (Ok(high), Ok(output_high)) = (
         fcntl_dupfd_cloexec(&socket, lowest),
         fcntl_dupfd_cloexec(&output, lowest),
@@ -160,14 +152,6 @@ pub(crate) fn run(
             sys::exit_now(1);
         }
     }
-    if pool {
-        let Ok(copy) = fcntl_dupfd_cloexec(&output, ABOVE_CONFIG) else {
-            sys::exit_now(1)
-        };
-        if sys::dup3(copy.as_raw_fd(), CONFIG_FD).is_err() {
-            sys::exit_now(1);
-        }
-    }
     // Its slots' sockets, above the rest, kept for its life.
     let mut held = Vec::with_capacity(slots.len());
     for slot in slots {
@@ -181,11 +165,7 @@ pub(crate) fn run(
     let target = Target::Service(service);
     let mut ops = Linux {
         socket: raw(&socket),
-        keep: slots
-            .iter()
-            .map(raw)
-            .chain(pool.then_some(CONFIG_FD.cast_unsigned()))
-            .collect(),
+        keep: slots.iter().map(raw).collect(),
         output: raw(&output),
         config: config.is_some(),
         group: target.group(),

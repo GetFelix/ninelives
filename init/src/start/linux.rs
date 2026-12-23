@@ -26,8 +26,9 @@ use crate::launch::{self, MAX_DATAGRAM, Reply, Step, Value};
 use crate::sandbox::linux::Built;
 use crate::sys::{self, Argv, Cloned};
 
-/// A pool service's end of its pool socket (0017; init.md, "Child pools").
-pub(crate) const POOL_FD: i32 = 3;
+/// A pool service's end of its pool socket (0017; init.md, "Child pools"):
+/// its stdin, which a service can take without `unsafe`.
+pub(crate) const POOL_FD: i32 = 0;
 
 /// What a launcher holds for its starts.
 pub(crate) struct Launcher<'a> {
@@ -95,7 +96,7 @@ pub(crate) struct Broken;
 impl Pid1 {
     /// One message from PID 1, answered. `pool` is the service's end of a
     /// new pool socket, for a `start` of a pool's service (0017), which the
-    /// child gets as fd 3.
+    /// child gets as fd 0.
     pub(crate) fn command(
         &mut self,
         launcher: &Launcher<'_>,
@@ -340,8 +341,8 @@ struct Child<'a> {
     console: bool,
     /// Its fd 3 is the config partition, kept across `execve`.
     config: bool,
-    /// Its service's end of the pool socket (0017), which goes on fd 3,
-    /// where the launcher holds a placeholder.
+    /// Its service's end of the pool socket (0017), which goes on fd 0 in
+    /// place of `/dev/null`.
     pool: Option<&'a OwnedFd>,
 }
 
@@ -409,8 +410,7 @@ impl Child<'_> {
                 if let Some(pool) = self.pool {
                     sys::dup3(pool.as_raw_fd(), POOL_FD).map_err(io)?;
                 }
-                let keep_3 = self.config || self.pool.is_some();
-                sys::cloexec_from(if keep_3 { 4 } else { 3 }).map_err(io)
+                sys::cloexec_from(if self.config { 4 } else { 3 }).map_err(io)
             }
             Step::Chdir => chdir(self.exec.dir.as_c_str()),
             Step::Rlimits => {

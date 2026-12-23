@@ -57,3 +57,10 @@ fn notes_carry_no_text_from_a_start() {
     );
     assert_eq!(note(2, Note::Reset), "init slot 2: emptied\n");
 }
+
+#[test]
+fn a_starts_first_fd_is_stdin_and_the_rest_follow_stderr() {
+    let at: Vec<i32> = (0..4).map(start_fd).collect();
+    assert_eq!(at, [0, 3, 4, 5]);
+    assert_eq!(start_fd(15), 17);
+}

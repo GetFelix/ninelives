@@ -17,7 +17,8 @@
 //! leave or grow its slot opens for writing, that it reaches neither its
 //! slot's launcher nor the sleeper, that no namespace call goes through,
 //! that nothing outside its Landlock rules opens, that the start's fd is
-//! its fd 3, and that it can write its slot's directory.
+//! its stdin with no fd past stderr, and that it can write its slot's
+//! directory.
 
 /// `probe pool`: the first message was not `slots`, or listed what it
 /// should not.
@@ -47,7 +48,7 @@ pub(crate) const CHILD_REACH: i32 = 4;
 pub(crate) const CHILD_NS: i32 = 8;
 /// A path outside its Landlock rules opened.
 pub(crate) const CHILD_LANDLOCK: i32 = 16;
-/// Its fd 3 was not the start's Unix socket, or it held another above it.
+/// Its stdin was not the start's Unix socket, or it held fd 3.
 pub(crate) const CHILD_FD: i32 = 32;
 /// It could not write its slot's directory.
 pub(crate) const CHILD_STATE: i32 = 64;

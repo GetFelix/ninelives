@@ -146,7 +146,8 @@ fds and each is a kind the pool lists, checked with `fstat` (a block
 device; a character device by major and minor; a Unix socket; a tap from
 `/dev/net/tun`). It never opens anything for the service. It passes the
 request to the slot's launcher, which clones the child with `clone3` and
-`CLONE_INTO_CGROUP` into `<slot>/run/`, puts the fds at 3 upward in order,
+`CLONE_INTO_CGROUP` into `<slot>/run/`, puts the fds on 0 and then 3 upward in order
+([amended](#amended-while-building-2026-12-23)),
 opens the devices its profile lists (for a VM, `/dev/kvm`, so the driver
 never holds it), sets the rlimits and `oom_score_adj`, applies Landlock and
 then seccomp, and calls `execve`. The pidfd the service gets lets it wait
@@ -245,6 +246,27 @@ when it comes back; and `reset` empties a slot's directory. Unit tests
 cover the config checks: overlapping ranges, a named user in a range, a
 pool with `ambient`, a namespace call allowed by the pool's program, and
 Landlock rules on `/sys/fs/cgroup`.
+
+### Amended while building, 2026-12-23
+
+- **Where the fds go.** A start's first fd goes on the child's stdin, fd 0,
+  in place of the slot launcher's `/dev/null`, and the rest on 3 upward,
+  past stdout and stderr. The service gets its pool socket as its stdin
+  too. A program can take fd 0 through its standard library, while an
+  inherited fd 3 needs `unsafe` (`from_raw_fd`) or a crate that does it,
+  and felixd, the first pool's service and the first pool's program,
+  forbids `unsafe`. It is inetd's convention, so it surprises no one. A
+  start with no fds leaves `/dev/null` on fd 0.
+- **A child that confines itself.** Nothing the init adds in front of the
+  pool's program refuses `seccomp`, the `landlock_*` calls or `prctl`:
+  whether a child may make them is its pool's program's to say. A child
+  that sandboxes itself at start, as felixd's workers do, needs `seccomp`
+  with `SECCOMP_SET_MODE_FILTER`, `landlock_create_ruleset`,
+  `landlock_add_rule`, `landlock_restrict_self`, and `prctl` with
+  `PR_SET_NO_NEW_PRIVS` and `PR_SET_NAME`. A program for such a pool allows
+  those and checks `seccomp`'s and `prctl`'s first argument. They can only
+  narrow the child: `no_new_privs` is already set, Landlock and seccomp
+  stack under the pool's, and a thread's name grants nothing.
 
 ## Options considered
 

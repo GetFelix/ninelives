@@ -391,6 +391,43 @@ landlock = { read = ["/usr", "/var/lib/ninelives/credentials"], execute = ["/usr
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
 
+# The child pool (decision 0017, test plan; init.md, "Child pools"): four
+# slots at uids 300000 to 300003 in group probe-pool-pool. Its first instance
+# starts a sleeper in slot 3 and a checking `init probe child` in slots 0 to
+# 2, which find their ids, their sandbox and their slot's directory as the
+# pool says, and reach nothing outside their slot; the starts the launcher
+# must refuse are refused; `reset` empties slot 0's directory. It exits 0,
+# and its second instance finds the sleeper in `slots`, stops it through its
+# slot's cgroup.kill and exits 0; every later one finds its note and sleeps.
+# boot_image.py --services expects its first two exits, each code 0.
+[[service]]
+name = "probe-pool"
+roles = ["core", "storage", "worker"]
+phase = 9
+kind = "long-running"
+exec = ["/usr/lib/ninelives/init", "probe", "pool"]
+uid = 1940
+gid = 1940
+state_dir = "probe-pool"
+quota = "1M"
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc"], execute = ["/usr"], write = ["/var/lib/ninelives/probe-pool", "/sys/fs/cgroup/ninelives/system/probe-pool/children"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+[service.children]
+uids = { first = 300000, count = 4 }
+gid = 1941
+exec = "/usr/lib/ninelives/init"
+args_max = 8
+fds = ["unix"]
+seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+landlock = { read = ["/usr", "/proc"], execute = ["/usr"] }
+rlimits = { nofile = 64, core = 0 }
+oom_score_adj = 500
+ceiling = { memory_max = "256M", cpu_weight = 100, pids_max = 64 }
+state_quota = "1M"
+
 # Exits leaving a daemon behind, then checks the next instance starts alone
 # (init.md, I4). The first instance starts a child that blocks every signal,
 # sees it in its own run/, notes it in its state directory and exits 3. The

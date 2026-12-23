@@ -10,10 +10,11 @@ use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, open, openat2};
 use rustix::io::{Errno, read};
 
 use super::{
-    HANDLED_FS, INSN_BYTES, Insn, MIN_ABI, SCOPED, instructions, program_insns, relative, rules,
-    stack,
+    HANDLED_FS, INSN_BYTES, Insn, MIN_ABI, Rule, SCOPED, WRITE_DIR, instructions, program_insns,
+    relative, rules, stack,
 };
-use crate::config::Service;
+use crate::config::pool::Pool;
+use crate::config::{Landlock, Service};
 use crate::filters::{self, Program};
 use crate::sys;
 
@@ -34,6 +35,44 @@ pub(crate) struct Built {
 /// [`MIN_ABI`], a prefix that fails `filters::check` (`EINVAL`), or a
 /// program too long to leave room for the longer prefix (`E2BIG`).
 pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
+    let launcher = if service.children.is_some() {
+        (filters::POOL_LAUNCHER, Program::PoolLauncher)
+    } else {
+        (filters::LAUNCHER, Program::Launcher)
+    };
+    build_from(&service.landlock, &[], &service.seccomp, launcher)
+}
+
+/// A slot's sandbox (0017): the pool's Landlock rules, and read and write
+/// on the slot's own directory when it has one, and the pool's program,
+/// behind the slot launcher's prefix for itself and the service prefix for
+/// each child.
+pub(crate) fn build_slot(pool: &Pool, state: Option<&str>) -> Result<Built, Errno> {
+    let extra: Vec<Rule<'_>> = state
+        .map(|path| Rule {
+            path,
+            access: WRITE_DIR,
+            file_only: false,
+        })
+        .into_iter()
+        .collect();
+    build_from(
+        &pool.landlock,
+        &extra,
+        &pool.seccomp,
+        (filters::SLOT_LAUNCHER, Program::SlotLauncher),
+    )
+}
+
+/// The sandbox for these Landlock lists and `extra` rules, the program at
+/// `seccomp`, and the launcher prefix `launcher` in front of it: its file, and
+/// which program that file must be.
+fn build_from(
+    landlock: &Landlock,
+    extra: &[Rule<'_>],
+    seccomp: &str,
+    launcher: (&str, Program),
+) -> Result<Built, Errno> {
     let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
     let abi = sys::landlock_abi().map_err(io)?;
     if abi < MIN_ABI {
@@ -41,7 +80,7 @@ pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
     }
     let ruleset = sys::landlock_ruleset(HANDLED_FS, SCOPED).map_err(io)?;
     let root = open_root()?;
-    for rule in rules(&service.landlock) {
+    for rule in rules(landlock).iter().chain(extra) {
         let path = beneath_root(&root, rule.path, OFlags::PATH)?;
         let is_dir = FileType::from_raw_mode(fstat(&path)?.st_mode) == FileType::Directory;
         if rule.file_only && is_dir {
@@ -49,9 +88,10 @@ pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
         }
         sys::landlock_add_path(&ruleset, rule.access_for(is_dir), &path).map_err(io)?;
     }
-    let program = read_program(&root, &service.seccomp)?;
+    let program = read_program(&root, seccomp)?;
     let program = instructions(&program).ok_or(Errno::INVAL)?;
-    let launcher = read_filter(&root, filters::LAUNCHER, Program::Launcher)?;
+    let (file, which) = launcher;
+    let launcher = read_filter(&root, file, which)?;
     let launcher = stack(&launcher, &program).ok_or(Errno::TOOBIG)?;
     let prefix = read_filter(&root, filters::SERVICE, Program::Service)?;
     let program = stack(&prefix, &program).ok_or(Errno::TOOBIG)?;

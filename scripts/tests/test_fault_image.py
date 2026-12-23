@@ -210,31 +210,31 @@ class Verdicts(unittest.TestCase):
                          rec("booting", step=bi.SWITCH, result="records-flood"))
         errors = fi.first_boot_errors(on, "power-off", "powered off")
         self.assertTrue(any("switch read 'records-flood', not 'none'" in e for e in errors), errors)
-        errors = fi.second_boot_errors("\n".join(second("forced", 1, found=ROTATED)).replace(
+        errors = fi.second_boot_errors("\n".join(second("forced", found=ROTATED)).replace(
             rec("booting", step=bi.SWITCH, result="none"), rec("booting", step=bi.SWITCH, result="unknown")), "flood")
         self.assertTrue(any("second boot: the fault switch read 'unknown'" in e for e in errors), errors)
 
     def test_after_a_flood_both_must_be_rotated_and_within_the_bound(self):
-        self.assertEqual(fi.second_boot_errors("\n".join(second("forced", 1, found=ROTATED)), "flood"), [])
+        self.assertEqual(fi.second_boot_errors("\n".join(second("forced", found=ROTATED)), "flood"), [])
         once = [usage("records", 1, 4096), *ROTATED[1:]]
-        errors = fi.second_boot_errors("\n".join(second("forced", 1, found=once)), "flood")
+        errors = fi.second_boot_errors("\n".join(second("forced", found=once)), "flood")
         self.assertTrue(any("the records: 1 files, not 2: it was never rotated" in e for e in errors), errors)
         big = [*ROTATED[:1], usage("output", 2, (32 << 20) + 1, "probe-flood")]
-        errors = fi.second_boot_errors("\n".join(second("forced", 1, found=big)), "flood")
+        errors = fi.second_boot_errors("\n".join(second("forced", found=big)), "flood")
         self.assertTrue(any("probe-flood's output" in e and "more than" in e for e in errors), errors)
-        errors = fi.second_boot_errors("\n".join(second("forced", 1, found=ROTATED[:1])), "flood")
+        errors = fi.second_boot_errors("\n".join(second("forced", found=ROTATED[:1])), "flood")
         self.assertTrue(any("no record for probe-flood's output" in e for e in errors), errors)
-        errors = fi.second_boot_errors("\n".join(second("forced", 1)), "flood")
+        errors = fi.second_boot_errors("\n".join(second("forced")), "flood")
         self.assertTrue(any("init usage: no record" in e for e in errors), errors)
         # The other faults leave the bound to the services test.
         self.assertEqual(fi.second_boot_errors("\n".join(second("forced")), "power-off"), [])
 
-    def test_after_a_flood_the_count_starts_again(self):
-        # The flood rotates the first boot's `previous shutdown` record, and
-        # its count, out of the records: a count that went on would mean it
-        # never rotated that far.
-        errors = fi.second_boot_errors("\n".join(second("forced", 2, found=ROTATED)), "flood")
-        self.assertTrue(any("boot_count 2, not 1" in e for e in errors), errors)
+    def test_after_a_flood_the_count_goes_on(self):
+        # The flood rotates the first boot's `previous shutdown` record out
+        # of the records, and its later records carry the count on (#255): a
+        # count that starts again means they did not.
+        errors = fi.second_boot_errors("\n".join(second("forced", 1, found=ROTATED)), "flood")
+        self.assertTrue(any("boot_count 1, not 2" in e for e in errors), errors)
 
     def test_a_panic_needs_its_fire_its_panic_lines_and_a_reset_in_time(self):
         log = "\n".join(l for l in PANIC_FIRST if l != "exit")
@@ -451,7 +451,7 @@ class Run(unittest.TestCase):
         self.assertTrue(any("not 'forced'" in e for e in results[0]["errors"]), results)
 
     def test_a_flood_reads_forced_and_both_rotated_on_the_next_boot(self):
-        status, results, args, _ = self.run_faults([FLOOD_FIRST, second("forced", 1, found=ROTATED)], "--fault", "flood")
+        status, results, args, _ = self.run_faults([FLOOD_FIRST, second("forced", found=ROTATED)], "--fault", "flood")
         self.assertEqual(status, 0, results)
         self.assertEqual(results[0]["stopped"], ["powered off", "ready"])
         # The switch is on the first boot only, read-only, under the serial the init looks for.

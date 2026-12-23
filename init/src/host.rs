@@ -28,7 +28,7 @@ use crate::output::{self, Chunk, Held, files::Files};
 use crate::privilege::{self, linux::Raised};
 use crate::provisioning;
 use crate::record::journal::{self, Batch};
-use crate::record::ledger::Ledger;
+use crate::record::ledger::{Ledger, stamp};
 use crate::record::{Header, MachineState, Record, encode_json, previous};
 use crate::request;
 use crate::runtime;
@@ -100,6 +100,9 @@ pub(crate) struct LinuxOs {
     /// This boot's `previous shutdown` record is written, so a sync now
     /// carries its count.
     counted: bool,
+    /// This boot's count, once that record is written, for the records
+    /// [`stamp`] puts it on too.
+    count: Option<u64>,
     /// Results taken from the worker outside the poll, by the shutdown's
     /// wait for the count, for the next poll to handle.
     early: Vec<Done>,
@@ -270,6 +273,7 @@ impl LinuxOs {
             #[cfg(feature = "test-image")]
             fire_syncing: false,
             counted: false,
+            count: None,
             early: Vec::new(),
             #[cfg(feature = "test-image")]
             skip_sync: false,
@@ -320,6 +324,7 @@ impl LinuxOs {
             ..Record::new(self.machine)
         });
         self.counted = true;
+        self.count = ledger.map(|l| l.count);
     }
 
     /// Waits up to [`COUNT_WAIT`] for the worker's read of the previous
@@ -1205,7 +1210,7 @@ impl Os for LinuxOs {
     fn record(&mut self, record: &Record) {
         self.machine = record.machine;
         self.snapshot.record(record);
-        self.console.write(record);
+        self.console.write(&stamp(*record, self.count));
     }
 
     fn kill_groups(&mut self) -> Vec<(&'static str, i32)> {

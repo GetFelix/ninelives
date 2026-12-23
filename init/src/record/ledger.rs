@@ -4,7 +4,8 @@
 //! files whole and hands the bytes here.
 //!
 //! Each boot's `previous shutdown` record carries `boot_count`, one more
-//! than the boot before it. A boot's uptime is its last record's
+//! than the boot before it, and so do its later `uptime` and machine state
+//! records ([`stamp`]), so the count outlives that record's rotation. A boot's uptime is its last record's
 //! `mono_ms`, which never overstates it: PID 1 writes an uptime record every
 //! hour, so after a power cut the sum is at most an hour short. The walk
 //! goes back from the newest boot while each boot is whole and its count is
@@ -18,6 +19,7 @@
 
 use std::time::Duration;
 
+use super::Record;
 use super::previous::{START, boot, contains};
 
 /// The window the limit counts in.
@@ -103,6 +105,28 @@ impl Ledger {
         } else {
             Verdict::Reboot
         }
+    }
+}
+
+/// The step of PID 1's hourly record.
+pub(crate) const UPTIME: &str = "uptime";
+
+/// `record` with this boot's `count` on it, when it is one of the records
+/// that carry it besides `previous shutdown`: the hourly `uptime` record
+/// and each change of the machine's own state (`up`, `degraded`,
+/// `stopping` and the rest), which are few. A boot that writes more than
+/// the two records files hold rotates its `previous shutdown` record out,
+/// and the walk then takes the count from these instead (#255).
+pub(crate) fn stamp(record: Record, count: Option<u64>) -> Record {
+    let carries =
+        record.step == Some(UPTIME) || (record.service.is_none() && record.step.is_none());
+    if carries && record.boot_count.is_none() {
+        Record {
+            boot_count: count,
+            ..record
+        }
+    } else {
+        record
     }
 }
 

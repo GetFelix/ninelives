@@ -1692,6 +1692,23 @@ the console can still be seconds behind the boot. 64 KiB is
 several seconds of the console at that speed, far more than a boot's burst,
 and is a fixed bound like the other holds.
 
+A non-blocking write can still cost its writer time: a serial console
+under qemu with KVM took about 20 µs a byte in CI before the write
+returned, so a record cost PID 1 about 4.4 ms. When every test service
+started and exited at once, 29 records in one round held the loop for
+126 ms, and a child that exited early in that stretch stayed a zombie past
+I2's 100 ms. So a round of the loop writes to the console for at most
+20 ms (`backlog::ROUND_WRITES`), the flush before its next poll included,
+and a terminal is written 256 bytes at a time, so the round overshoots by
+at most one write. What is left waits in the backlog for the next round,
+and since the poll also wakes when the console has room, a busy console
+gives rounds that each reap and then write for 20 ms. `/dev/kmsg` has no
+such bound: it takes each write as one message and refuses one over 1 KiB,
+and it never polls as writable, so nothing may wait for it, and it is used
+only where no console device is there to be slow. Before the loop's first
+round, where nothing waits to be reaped, writes are not bounded, and the
+wait before `reboot(2)` writes for its whole limit.
+
 The init's records and output have their own project quota on `$DATA/init`.
 The filesystem's reserved blocks belong to the init's uid (the `resuid`
 mount option, [data partition design](data.md#the-filesystem)), so records still land when a service has filled

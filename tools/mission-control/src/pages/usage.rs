@@ -11,24 +11,24 @@ use crate::ui::{AreaChart, Panel};
 
 const HOUR_LABELS: [&str; 3] = ["13:05", "13:35", "14:05"];
 
-/// 48 made-up readings around `level`, the machine's current figure, in
-/// `0.0..=100.0`. A machine that stopped reporting has none after it did.
+/// Readings in the hour the charts show, one per 75 s.
+const SLOTS: usize = 48;
+/// worker-2's last report, 13:52:02, falls in slot 37.
+const LOST_AFTER: usize = 37;
+
+/// Made-up readings around `level`, the machine's current figure, in
+/// `0.0..=100.0`, one for each slot. A machine that stopped reporting has
+/// none after it did, so its series is shorter and its line ends there.
 fn readings(m: &Machine, salt: u32, level: Option<u32>) -> Vec<f64> {
     let seed =
         m.id.bytes()
             .fold(salt, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)));
     let mut rng = Lcg::new(seed);
     let base = f64::from(level.unwrap_or(0));
-    let lost_at = if m.lost() { 37 } else { 48 };
-    (0..48u32)
-        .map(|i| {
-            if i >= lost_at {
-                0.0
-            } else {
-                let lvl = if m.lost() { 45.0 } else { base };
-                (lvl + (rng.sample() - 0.5) * 12.0).clamp(0.0, 100.0)
-            }
-        })
+    let count = if m.lost() { LOST_AFTER } else { SLOTS };
+    let lvl = if m.lost() { 45.0 } else { base };
+    (0..count)
+        .map(|_| (lvl + (rng.sample() - 0.5) * 12.0).clamp(0.0, 100.0))
         .collect()
 }
 
@@ -70,15 +70,15 @@ pub(crate) fn Usage() -> Element {
             div { class: "cols-even",
                 div {
                     p { class: "label", "CPU %" }
-                    AreaChart { values: readings(&m, 1, m.cpu_pct), lo: 0.0, hi: 100.0, x_labels: HOUR_LABELS.to_vec(), id: "u-cpu", peak_unit: "%" }
+                    AreaChart { values: readings(&m, 1, m.cpu_pct), lo: 0.0, hi: 100.0, x_labels: HOUR_LABELS.to_vec(), slots: SLOTS, id: "u-cpu", peak_unit: "%" }
                 }
                 div {
                     p { class: "label", "Memory %" }
-                    AreaChart { values: readings(&m, 2, m.mem_pct), lo: 0.0, hi: 100.0, x_labels: HOUR_LABELS.to_vec(), id: "u-mem", color: "var(--series-2)", peak_unit: "%" }
+                    AreaChart { values: readings(&m, 2, m.mem_pct), lo: 0.0, hi: 100.0, x_labels: HOUR_LABELS.to_vec(), slots: SLOTS, id: "u-mem", color: "var(--series-2)", peak_unit: "%" }
                 }
                 div {
                     p { class: "label", "Disk %" }
-                    AreaChart { values: readings(&m, 3, m.disk_pct), lo: 0.0, hi: 100.0, x_labels: HOUR_LABELS.to_vec(), id: "u-disk", color: "var(--series-3)", peak_unit: "%" }
+                    AreaChart { values: readings(&m, 3, m.disk_pct), lo: 0.0, hi: 100.0, x_labels: HOUR_LABELS.to_vec(), slots: SLOTS, id: "u-disk", color: "var(--series-3)", peak_unit: "%" }
                 }
                 div {
                     p { class: "label", "Network" }
@@ -97,14 +97,7 @@ pub(crate) fn Usage() -> Element {
 fn Alerts() -> Element {
     let rules = alerts::rules();
     let targets = alerts::targets();
-    let machines = data::machines();
-    let mut subjects: Vec<&str> = machines.iter().map(|m| m.id).collect();
-    subjects.extend(
-        rules
-            .iter()
-            .map(|r| r.subject.as_str())
-            .filter(|s| *s != "*"),
-    );
+    let subjects = alerts::subjects(&rules);
     let mut shown = use_signal(|| None::<String>);
     let record = shown
         .read()
@@ -136,7 +129,7 @@ fn Alerts() -> Element {
                                 }
                             }
                             td { class: "xs",
-                                "{r.metric.name()} over {r.above} on {r.subject}, {r.for_reports} reports running"
+                                "{r.when()}"
                             }
                             td { class: "mono xs", "{r.target}" }
                             td {
@@ -160,7 +153,7 @@ fn Alerts() -> Element {
                 pre { class: "code", {text} }
             }
             p { class: "note",
-                "Whether a rule fires is decided by a workload over the collector's reports, so replay can check it; the mail or webhook is an effect, sent once per firing. Changing a rule is a request like any other, shown before it is sent."
+                "Whether a rule fires is decided by a workload over the collector's reports, so replay can check it; the mail or webhook is an effect, sent at most once per firing. Changing a rule is a request like any other, shown before it is sent."
             }
         }
         Panel { title: "Notification targets".to_string(),
@@ -188,9 +181,10 @@ mod tests {
         let machines = data::machines();
         let lost = machines.iter().find(|m| m.lost()).unwrap();
         let r = readings(lost, 1, lost.cpu_pct);
-        assert_eq!(r.len(), 48);
-        assert!(r[37..].iter().all(|v| *v == 0.0));
+        assert_eq!(r.len(), LOST_AFTER);
+        assert!(r.iter().all(|v| *v > 0.0));
         let up = machines.iter().find(|m| !m.lost()).unwrap();
+        assert_eq!(readings(up, 1, up.cpu_pct).len(), SLOTS);
         assert!(
             readings(up, 1, up.cpu_pct)
                 .iter()

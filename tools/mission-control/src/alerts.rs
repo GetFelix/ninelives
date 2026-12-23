@@ -4,9 +4,17 @@
 //! notification is an effect (0013), so a mail or webhook is sent at most
 //! once per firing, under the alerting workload's lease.
 //!
+//! A machine that stops reporting sends nothing more, so the silent rule
+//! cannot run over its reports. The alerting workload also wakes on a tick
+//! (felixd's `time/now`), and at each tick it records, for every machine,
+//! the seconds since that machine's last report; the silent rule runs over
+//! those.
+//!
 //! This build evaluates the sample's rules over the sample's figures, the
 //! same way the workload would, so a preview of a new rule shows whether it
 //! would be firing now.
+
+use crate::data;
 
 /// What a rule watches.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,10 +82,39 @@ impl Rule {
         n > 0 && reports.len() >= n && reports.iter().rev().take(n).all(|v| *v > self.above)
     }
 
-    /// The subjects the rule covers among `machines`.
-    pub(crate) fn covers(&self, subject: &str) -> bool {
-        self.subject == "*" || self.subject == subject
+    /// Whether the rule covers `subject`. `*` covers every machine and
+    /// nothing else, so a machine rule never fires for a VM.
+    pub(crate) fn covers(&self, subject: &Subject<'_>) -> bool {
+        if self.subject == "*" {
+            subject.machine
+        } else {
+            self.subject == subject.name
+        }
     }
+
+    /// What the rule waits for, in words.
+    pub(crate) fn when(&self) -> String {
+        match self.metric {
+            Metric::Silent => format!(
+                "no report from {} for over {} s, checked at each tick",
+                self.subject, self.above
+            ),
+            m => format!(
+                "{} over {} on {}, {} reports running",
+                m.name(),
+                self.above,
+                self.subject,
+                self.for_reports
+            ),
+        }
+    }
+}
+
+/// Something a rule can name: a machine, or a resource such as a VM.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Subject<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) machine: bool,
 }
 
 pub(crate) fn targets() -> Vec<Target> {
@@ -120,28 +157,64 @@ pub(crate) fn rules() -> Vec<Rule> {
     ]
 }
 
+/// The sample's VMs' disk reports, oldest first. Machines' figures come
+/// from [`data::machines`].
+const VM_DISK: [(&str, [u32; 3]); 1] = [("pg-replica", [71, 72, 72])];
+
 /// The last reports of `metric` for `subject` in the sample, oldest first.
+/// The sample holds one figure per machine, its latest, so each of a
+/// machine's last three reports is that figure. A machine that stopped
+/// reporting has no reports since; for the silent rule, the values are the
+/// seconds since its last report at the last three ticks.
 pub(crate) fn reports(subject: &str, metric: Metric) -> Vec<u32> {
-    match (subject, metric) {
-        // worker-2 stopped reporting at 13:52:02; the reading is 14:05.
-        ("worker-2", Metric::Silent) => vec![1, 1, 778],
-        (_, Metric::Silent) => vec![1, 1, 1],
-        // gpu-1 holds a model in memory.
-        ("gpu-1", Metric::Memory) => vec![81, 81, 81],
-        ("pg-replica", Metric::Disk) => vec![71, 72, 72],
-        (_, Metric::Memory) => vec![50, 52, 51],
-        (_, Metric::Disk) => vec![20, 20, 21],
-        (_, Metric::Cpu) => vec![30, 34, 31],
+    if let Some(m) = data::machines().into_iter().find(|m| m.id == subject) {
+        let figure = match metric {
+            // worker-2's last report was 13:52:02; the last tick is 14:05:00.
+            Metric::Silent if m.lost() => return vec![658, 718, 778],
+            Metric::Silent => return vec![1, 1, 1],
+            Metric::Cpu => m.cpu_pct,
+            Metric::Memory => m.mem_pct,
+            Metric::Disk => m.disk_pct,
+        };
+        return figure.map(|v| vec![v; 3]).unwrap_or_default();
+    }
+    match metric {
+        Metric::Disk => VM_DISK
+            .iter()
+            .find(|(name, _)| *name == subject)
+            .map(|(_, r)| r.to_vec())
+            .unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 
-/// The subjects each rule is firing for, given the subjects there are.
-pub(crate) fn firing<'a>(rule: &Rule, subjects: &[&'a str]) -> Vec<&'a str> {
+/// The subjects a rule is firing for, given the subjects there are.
+pub(crate) fn firing<'a>(rule: &Rule, subjects: &[Subject<'a>]) -> Vec<&'a str> {
     subjects
         .iter()
-        .copied()
-        .filter(|s| rule.covers(s) && rule.firing(&reports(s, rule.metric)))
+        .filter(|s| rule.covers(s) && rule.firing(&reports(s.name, rule.metric)))
+        .map(|s| s.name)
         .collect()
+}
+
+/// The sample's subjects: every machine, and the VMs the rules name.
+pub(crate) fn subjects(rules: &[Rule]) -> Vec<Subject<'_>> {
+    let mut out: Vec<Subject<'_>> = data::machines()
+        .into_iter()
+        .map(|m| Subject {
+            name: m.id,
+            machine: true,
+        })
+        .collect();
+    for r in rules {
+        if r.subject != "*" && !out.iter().any(|s| s.name == r.subject) {
+            out.push(Subject {
+                name: r.subject.as_str(),
+                machine: false,
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -172,10 +245,51 @@ mod tests {
 
     #[test]
     fn the_sample_fires_for_the_lost_machine_and_the_model_host() {
-        let subjects = ["core-1", "worker-2", "gpu-1", "pg-replica"];
+        let rules = rules();
+        let subjects = subjects(&rules);
         assert_eq!(firing(&rule("machine-silent"), &subjects), vec!["worker-2"]);
         assert_eq!(firing(&rule("memory-high"), &subjects), vec!["gpu-1"]);
+        assert!(firing(&rule("cpu-busy"), &subjects).is_empty());
         assert!(firing(&rule("pg-replica-disk"), &subjects).is_empty());
+    }
+
+    #[test]
+    fn a_rule_on_every_machine_never_fires_for_a_vm() {
+        let vm = Subject {
+            name: "pg-replica",
+            machine: false,
+        };
+        for r in rules().into_iter().filter(|r| r.subject == "*") {
+            assert!(!r.covers(&vm), "{}", r.name);
+        }
+        let disk_full = Rule {
+            subject: "*".to_string(),
+            metric: Metric::Disk,
+            above: 50,
+            for_reports: 1,
+            ..rule("pg-replica-disk")
+        };
+        assert!(!firing(&disk_full, &[vm]).contains(&"pg-replica"));
+        assert!(disk_full.covers(&Subject {
+            name: "storage-1",
+            machine: true
+        }));
+    }
+
+    #[test]
+    fn reports_are_the_sample_machines_figures() {
+        assert_eq!(reports("worker-3", Metric::Cpu), vec![71, 71, 71]);
+        assert_eq!(reports("gpu-1", Metric::Memory), vec![81, 81, 81]);
+        assert!(reports("worker-2", Metric::Cpu).is_empty());
+        assert_eq!(reports("pg-replica", Metric::Disk), vec![71, 72, 72]);
+    }
+
+    #[test]
+    fn the_silent_rule_is_described_by_ticks_not_reports() {
+        let r = rule("machine-silent");
+        assert!(r.when().contains("tick"));
+        assert!(!r.when().contains("reports running"));
+        assert!(rule("cpu-busy").when().contains("5 reports running"));
     }
 
     #[test]

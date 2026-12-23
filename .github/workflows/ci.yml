@@ -890,10 +890,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/sizes"
           python3 -I scripts/image_sizes.py measure "$RUNNER_TEMP/image/out" --commit "$GITHUB_SHA" > "$RUNNER_TEMP/sizes/sizes.json"
+          python3 -I scripts/image_diff.py record "$RUNNER_TEMP/image/out" "$RUNNER_TEMP/sizes"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: image-sizes-qemu-x86_64
-          path: ${{ runner.temp }}/sizes/sizes.json
+          path: ${{ runner.temp }}/sizes/
           if-no-files-found: error
 
   # Build B of the image (image.md, "Reproducibility"): the same commit and
@@ -2014,10 +2015,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/sizes"
           python3 -I scripts/image_sizes.py measure "$RUNNER_TEMP/image/out" --commit "$GITHUB_SHA" > "$RUNNER_TEMP/sizes/sizes.json"
+          python3 -I scripts/image_diff.py record "$RUNNER_TEMP/image/out" "$RUNNER_TEMP/sizes"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: image-sizes-qemu-aarch64
-          path: ${{ runner.temp }}/sizes/sizes.json
+          path: ${{ runner.temp }}/sizes/
           if-no-files-found: error
 
   image-rebuild-aarch64:
@@ -2509,10 +2511,14 @@ jobs:
   # The one check main requires, so a job added later is covered without
   # changing the ruleset. A job skipped by its own condition counts as passed.
   # Every pull request reports each output's size against the target
-  # branch's latest build (image.md, "Checks": size budget; #103). A report,
-  # not a gate: images/budget.toml is the limit, which check_image.py enforces.
-  # The only job with actions: read, to find that build's size record. It
-  # builds nothing, and reads the record as numbers only.
+  # branch's latest build (image.md, "Checks": size budget; #103), and what
+  # changes in the image: packages, components, the kernel, executables,
+  # owners and symlinks (image.md, "How a bump flows through review"; #57).
+  # A report in the job summary, not a gate and not a comment, so the token
+  # stays read-only: images/budget.toml is the size limit, which
+  # check_image.py enforces. The only job with actions: read, to find that
+  # build's records. It builds nothing, and prints names and versions only
+  # as code.
   sizes:
     needs: [image, image-aarch64]
     if: always() && github.event_name == 'pull_request' && (needs.image.result == 'success' || needs.image-aarch64.result == 'success')
@@ -2549,6 +2555,9 @@ jobs:
               [[ -n "$art" ]] || continue
               if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$art/zip" > "$base/$arch.zip" \
                 && unzip -p "$base/$arch.zip" sizes.json > "$base/$arch.json"; then
+                # Builds before #57's report have no inventory; the report says so.
+                mkdir -p "$base/$arch"
+                unzip -o -q "$base/$arch.zip" inventory.json files.json -d "$base/$arch" || true
                 break
               fi
               rm -f "$base/$arch.json"
@@ -2560,6 +2569,13 @@ jobs:
             head=$RUNNER_TEMP/head/image-sizes-qemu-$arch/sizes.json
             [[ -f "$head" ]] || continue
             python3 -I scripts/image_sizes.py report --arch "$arch" --head "$head" --base "$RUNNER_TEMP/base/$arch.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: What changes in the image against the target branch
+        run: |
+          for arch in x86_64 aarch64; do
+            head=$RUNNER_TEMP/head/image-sizes-qemu-$arch
+            [[ -d "$head" ]] || continue
+            python3 -I scripts/image_diff.py report --arch "$arch" --head "$head" --base "$RUNNER_TEMP/base/$arch" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
   # A changed component pin is rebuilt from its tag and compared (S23).

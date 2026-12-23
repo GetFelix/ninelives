@@ -185,7 +185,7 @@ images over `/usr`, as systemd-sysext does). Turned down for now: the kernel
 has no loadable modules (0007), so kernel options must be in the image
 anyway; it is a second verified boot path beside S13's; and a machine whose
 running code changes outside an image upgrade breaks the one-image,
-one-version story S22 and the M3 upgrades rest on. Reopened if profiles
+one-version story S22 and the M4 upgrades rest on. Reopened if profiles
 grow past what CI can build and boot.
 
 **Only host parts, no sandboxed tier.** Simpler: every executor and driver

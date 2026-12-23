@@ -179,7 +179,21 @@ pub(crate) fn Run() -> Element {
             }
         };
 
+    let creates: Vec<(String, String)> = crate::plugins::kinds(&crate::plugins::sample())
+        .into_iter()
+        .filter(|(_, k)| k.action("create").is_some())
+        .map(|(_, k)| (k.noun.to_string(), k.plural.to_string()))
+        .collect();
+
     rsx! {
+        if !creates.is_empty() {
+            nav { class: "tabbar", "aria-label": "What to run",
+                a { class: "on", href: "#", onclick: move |e| e.prevent_default(), "Workload" }
+                for (noun , plural) in creates {
+                    Link { key: "{noun}", to: crate::Route::Create { noun: noun.clone() }, "{plural}" }
+                }
+            }
+        }
         PageHead {
             title: "Run",
             lede: "Run new work. Plan first to see what admission would decide; nothing is written until you submit.",

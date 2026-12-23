@@ -83,6 +83,10 @@ jobs:
           chmod +x "$RUNNER_TEMP/cosign"
           echo "NL_COSIGN=$RUNNER_TEMP/cosign" >> "$GITHUB_ENV"
       - name: Unit tests
+        env:
+          # The service programs are held against libseccomp's for the same
+          # profiles (#271); the runner has libseccomp.so.2, so it must load.
+          NL_LIBSECCOMP: required
         run: python3 -m unittest discover -s scripts/tests -v
       - name: Kernel pin and fragments
         run: |
@@ -121,6 +125,8 @@ jobs:
         run: python3 -I scripts/check_pins.py HEAD^1 HEAD
 
   init:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.init == 'true'
     permissions:
       contents: read
     runs-on: ubuntu-26.04
@@ -172,6 +178,8 @@ jobs:
         run: cargo deny --locked check
 
   fx:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.fx == 'true'
     runs-on: ubuntu-26.04
     defaults:
       run:
@@ -210,6 +218,8 @@ jobs:
         run: cargo deny --locked check
 
   mission-control:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.mission_control == 'true'
     runs-on: ubuntu-26.04
     defaults:
       run:
@@ -249,6 +259,8 @@ jobs:
         run: cargo deny --locked check
 
   join:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.join == 'true'
     runs-on: ubuntu-26.04
     defaults:
       run:
@@ -304,6 +316,8 @@ jobs:
   # failure prints what broke, and the input in base64 if it is 256 bytes or
   # less. A longer one stays on the runner: run the target locally to find it.
   fuzz:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.fuzz == 'true'
     permissions:
       contents: read
     runs-on: ubuntu-26.04
@@ -353,6 +367,8 @@ jobs:
             -max_total_time="$SECONDS_TO_RUN" -timeout=10 -max_len=65540 -print_final_stats=1
 
   issuer:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.issuer == 'true'
     runs-on: ubuntu-26.04
     defaults:
       run:
@@ -391,12 +407,25 @@ jobs:
 
   # The kernel and image jobs take several minutes, so a pull request runs
   # them only when it touches what they check. Pushes to main always run them.
+  # What the change needs (#276, scripts/ci_changes.py): the x86_64 image
+  # jobs when it touches the image, each crate's job when it touches the
+  # crate, and the aarch64 jobs and the second build and compare only for a
+  # pin, anything aarch64 or the workflows. A push to main, the daily run and
+  # a run by hand run everything.
   kernel-changes:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     outputs:
       run: ${{ steps.diff.outputs.run }}
+      full: ${{ steps.diff.outputs.full }}
+      kernels: ${{ steps.diff.outputs.kernels }}
+      init: ${{ steps.diff.outputs.init }}
+      fx: ${{ steps.diff.outputs.fx }}
+      mission_control: ${{ steps.diff.outputs.mission_control }}
+      join: ${{ steps.diff.outputs.join }}
+      fuzz: ${{ steps.diff.outputs.fuzz }}
+      issuer: ${{ steps.diff.outputs.issuer }}
       epoch: ${{ steps.diff.outputs.epoch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -405,15 +434,12 @@ jobs:
           fetch-depth: 2
       - id: diff
         run: |
-          run=true
+          : > "$RUNNER_TEMP/changed"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # The checkout is the merge commit; its first parent is the base.
-            if ! git diff --name-only HEAD^1 HEAD \
-              | grep -qE '^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)'; then
-              run=false
-            fi
+            git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
+          python3 -I scripts/ci_changes.py --event "$GITHUB_EVENT_NAME" < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
           # The image's timestamp: the commit time of the commit checked out,
           # which is github.sha. The image container has no git to ask.
           echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
@@ -426,11 +452,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x86_64
-            image: arch/x86/boot/bzImage
-          - arch: aarch64
-            image: arch/arm64/boot/Image
+        # x86_64, and aarch64 when the change needs the whole set.
+        include: ${{ fromJSON(needs.kernel-changes.outputs.kernels) }}
     runs-on: ubuntu-24.04
     # Debian 13 by digest, with packages from one snapshot, so the compiler
     # (and with it the resolved config) changes only in a reviewed commit.
@@ -613,7 +636,7 @@ jobs:
     permissions:
       contents: read
     needs: kernel-changes
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     container:
@@ -686,7 +709,7 @@ jobs:
     permissions:
       contents: read
     needs: kernel-changes
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -871,10 +894,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/sizes"
           python3 -I scripts/image_sizes.py measure "$RUNNER_TEMP/image/out" --commit "$GITHUB_SHA" > "$RUNNER_TEMP/sizes/sizes.json"
+          python3 -I scripts/image_diff.py record "$RUNNER_TEMP/image/out" "$RUNNER_TEMP/sizes"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: image-sizes-qemu-x86_64
-          path: ${{ runner.temp }}/sizes/sizes.json
+          path: ${{ runner.temp }}/sizes/
           if-no-files-found: error
 
   # Build B of the image (image.md, "Reproducibility"): the same commit and
@@ -890,7 +914,7 @@ jobs:
     permissions:
       contents: read
     needs: [kernel-changes, kernel-rebuild, init-rebuild]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
@@ -954,7 +978,7 @@ jobs:
     permissions:
       contents: read
     needs: [kernel-changes, kernel, init-binary, image, kernel-rebuild, init-rebuild, image-rebuild]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -1689,7 +1713,7 @@ jobs:
     permissions:
       contents: read
     needs: kernel-changes
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     outputs:
@@ -1742,7 +1766,7 @@ jobs:
     permissions:
       contents: read
     needs: kernel-changes
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     container:
@@ -1811,7 +1835,7 @@ jobs:
     permissions:
       contents: read
     needs: kernel-changes
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     outputs:
@@ -1877,7 +1901,7 @@ jobs:
     permissions:
       contents: read
     needs: [kernel-changes, kernel, init-binary-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     outputs:
@@ -1995,17 +2019,18 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/sizes"
           python3 -I scripts/image_sizes.py measure "$RUNNER_TEMP/image/out" --commit "$GITHUB_SHA" > "$RUNNER_TEMP/sizes/sizes.json"
+          python3 -I scripts/image_diff.py record "$RUNNER_TEMP/image/out" "$RUNNER_TEMP/sizes"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: image-sizes-qemu-aarch64
-          path: ${{ runner.temp }}/sizes/sizes.json
+          path: ${{ runner.temp }}/sizes/
           if-no-files-found: error
 
   image-rebuild-aarch64:
     permissions:
       contents: read
     needs: [kernel-changes, kernel-rebuild-aarch64, init-rebuild-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     outputs:
@@ -2066,7 +2091,7 @@ jobs:
     permissions:
       contents: read
     needs: [kernel-changes, kernel, init-binary-aarch64, image-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-rebuild-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     defaults:
@@ -2162,7 +2187,7 @@ jobs:
     permissions:
       contents: read
     needs: [kernel-changes, image-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -2206,7 +2231,7 @@ jobs:
   # x86_64 one, on the arm64 runner with the aarch64 lock.
   image-test-aarch64:
     needs: [kernel-changes, kernel, init-binary-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
@@ -2255,7 +2280,7 @@ jobs:
   # The aarch64 test image in qemu: the same service checks as boot-test.
   boot-test-aarch64:
     needs: [kernel-changes, image-test-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     # As boot-aarch64: TCG on aarch64 is the slowest case.
     timeout-minutes: 60
@@ -2302,7 +2327,7 @@ jobs:
   # the x86_64 one.
   image-development-aarch64:
     needs: [kernel-changes, kernel, init-binary-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
@@ -2351,7 +2376,7 @@ jobs:
   # The aarch64 development image in qemu: the same shell check as boot-development.
   boot-development-aarch64:
     needs: [kernel-changes, image-development-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     # As boot-aarch64: TCG on aarch64 is the slowest case.
     timeout-minutes: 60
@@ -2394,7 +2419,7 @@ jobs:
   # root with the aarch64 nl-issuer, its services and the fixed issuer role.
   image-issuer-aarch64:
     needs: [kernel-changes, kernel, init-binary-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
@@ -2448,7 +2473,7 @@ jobs:
   # The aarch64 issuer image in qemu: the same check as boot-issuer.
   boot-issuer-aarch64:
     needs: [kernel-changes, image-issuer-aarch64]
-    if: needs.kernel-changes.outputs.run == 'true'
+    if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     # As boot-aarch64: TCG on aarch64 is the slowest case.
     timeout-minutes: 60
@@ -2490,10 +2515,14 @@ jobs:
   # The one check main requires, so a job added later is covered without
   # changing the ruleset. A job skipped by its own condition counts as passed.
   # Every pull request reports each output's size against the target
-  # branch's latest build (image.md, "Checks": size budget; #103). A report,
-  # not a gate: images/budget.toml is the limit, which check_image.py enforces.
-  # The only job with actions: read, to find that build's size record. It
-  # builds nothing, and reads the record as numbers only.
+  # branch's latest build (image.md, "Checks": size budget; #103), and what
+  # changes in the image: packages, components, the kernel, executables,
+  # owners and symlinks (image.md, "How a bump flows through review"; #57).
+  # A report in the job summary, not a gate and not a comment, so the token
+  # stays read-only: images/budget.toml is the size limit, which
+  # check_image.py enforces. The only job with actions: read, to find that
+  # build's records. It builds nothing, and prints names and versions only
+  # as code.
   sizes:
     needs: [image, image-aarch64]
     if: always() && github.event_name == 'pull_request' && (needs.image.result == 'success' || needs.image-aarch64.result == 'success')
@@ -2530,6 +2559,9 @@ jobs:
               [[ -n "$art" ]] || continue
               if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$art/zip" > "$base/$arch.zip" \
                 && unzip -p "$base/$arch.zip" sizes.json > "$base/$arch.json"; then
+                # Builds before #57's report have no inventory; the report says so.
+                mkdir -p "$base/$arch"
+                unzip -o -q "$base/$arch.zip" inventory.json files.json -d "$base/$arch" || true
                 break
               fi
               rm -f "$base/$arch.json"
@@ -2541,6 +2573,13 @@ jobs:
             head=$RUNNER_TEMP/head/image-sizes-qemu-$arch/sizes.json
             [[ -f "$head" ]] || continue
             python3 -I scripts/image_sizes.py report --arch "$arch" --head "$head" --base "$RUNNER_TEMP/base/$arch.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: What changes in the image against the target branch
+        run: |
+          for arch in x86_64 aarch64; do
+            head=$RUNNER_TEMP/head/image-sizes-qemu-$arch
+            [[ -d "$head" ]] || continue
+            python3 -I scripts/image_diff.py report --arch "$arch" --head "$head" --base "$RUNNER_TEMP/base/$arch" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
   # A changed component pin is rebuilt from its tag and compared (S23).

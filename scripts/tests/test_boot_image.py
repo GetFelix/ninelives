@@ -533,7 +533,8 @@ FAULT_HOOK = [
 ]
 # Each test service's launcher's fault hook (I20).
 LAUNCHER_FAULT = [
-    rec("booting", service=name, step="fault hook: launcher", action=action, result="refused", error="EPERM")
+    rec("booting", service=name, step="fault hook: launcher", action=action, result="refused",
+        error="EKEYREJECTED" if name == "probe-refused" and action != "prlimit64 pid 1" else "EPERM")
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
@@ -903,6 +904,17 @@ class ServicesVerdicts(unittest.TestCase):
         log = SERVICES.replace(LAUNCHER_FAULT[15], allowed)
         self.assertNotEqual(log, SERVICES)
         self.assertTrue(any("probe-fs's launcher: 'socket packet' got allowed" in e for e in bi.verdict(log, "services")))
+
+    def test_a_launcher_under_a_real_profile_is_refused_by_it(self):
+        # Under felixd's profile the filter refuses mount before the drop
+        # does, so EPERM there means the filter was not in force.
+        real = next(r for r in LAUNCHER_FAULT if '"probe-refused"' in r and '"mount"' in r)
+        for error in ("EPERM", "EACCES"):
+            log = SERVICES.replace(real, rec("booting", service="probe-refused", step="fault hook: launcher",
+                                             action="mount", result="refused", error=error))
+            self.assertNotEqual(log, SERVICES)
+            self.assertEqual(bi.verdict(log, "services"),
+                             [f"probe-refused's launcher: 'mount' got refused {error}, not refused with EKEYREJECTED"])
 
     def test_a_missing_launcher_record_fails(self):
         log = SERVICES.replace(LAUNCHER_FAULT[-1] + "\n", "")

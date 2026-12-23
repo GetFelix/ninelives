@@ -253,3 +253,166 @@ fn the_operator_s_files_are_checked_before_anything_is_dialled() {
     assert!(error.contains("CERTIFICATE in PEM"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn done() -> Result<Answer, String> {
+    Ok(Answer::bare(Outcome::Done))
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fx-issuer-w-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The config the issuer would answer Make token with.
+fn token_config(token: [u8; 16]) -> TokenConfig {
+    use ninelives_join::config::{JoinConfig, Roots, TokenSecret, encode_unpadded};
+    let config = JoinConfig::new(
+        token,
+        TokenSecret::new([9; 32]),
+        vec!["10.0.0.9:7443".parse().unwrap()],
+        "issuer.example".to_owned(),
+        Roots {
+            issuer: [1; 32],
+            cluster: [2; 32],
+            internal: [3; 32],
+            raft: [4; 32],
+        },
+    )
+    .unwrap();
+    TokenConfig::new(encode_unpadded(&config).unwrap()).unwrap()
+}
+
+fn make(out: PathBuf) -> Ask {
+    Ask::MakeToken {
+        role: Role::Storage,
+        node: "node-7".to_owned(),
+        lifetime: Some(30),
+        source: Some(Source::V4([10, 0, 4, 0], 24)),
+        out,
+    }
+}
+
+#[test]
+fn revocations_send_their_command_once_and_say_what_they_did() {
+    let mut s = Script::new(vec![done()]);
+    let ask = Ask::RevokeNode("node-7".to_owned());
+    let got = run(&mut s, &ask).unwrap();
+    assert_eq!(
+        s.asked,
+        [Command::RevokeNode {
+            node: "node-7".to_owned()
+        }]
+    );
+    assert_eq!(text(&ask, &got), "revoked node node-7\n");
+    let mut s = Script::new(vec![Ok(Answer::bare(Outcome::NotFound))]);
+    let ask = Ask::RevokeToken([0xaa; 16]);
+    assert_eq!(run(&mut s, &ask), Err(Fail::Answered(Outcome::NotFound)));
+    assert_eq!(
+        answered(&ask, Outcome::NotFound),
+        format!("the issuer has no token {}", "aa".repeat(16))
+    );
+    // A failed link is not tried again.
+    let mut s = Script::new(vec![Err("gone".to_owned())]);
+    assert!(run(&mut s, &Ask::RevokeNode("node-7".to_owned())).is_err());
+    assert_eq!(s.asked.len(), 1);
+}
+
+#[test]
+fn a_write_is_previewed_with_where_and_as_whom() {
+    let conn = IssuerConn {
+        addresses: vec!["10.0.0.9:7443".to_owned()],
+        name: "issuer.example".to_owned(),
+        root: [0; 32],
+        cert_file: PathBuf::from("/home/ana/op.pem"),
+        key_file: PathBuf::from("/home/ana/op.key"),
+    };
+    let text = preview(&make(PathBuf::from("/tmp/node-7.cfg")), &conn);
+    assert_eq!(
+        text,
+        "would ask the issuer issuer.example (10.0.0.9:7443) to make a storage token for \
+         node node-7, good for 30 minutes, redeemable only from 10.0.4.0/24, and write its \
+         config to /tmp/node-7.cfg, as the operator in /home/ana/op.pem.\n\
+         Nothing was sent. Run it again with --yes to send it.\n"
+    );
+    let core = Ask::MakeToken {
+        role: Role::Core,
+        node: "core-1".to_owned(),
+        lifetime: None,
+        source: None,
+        out: PathBuf::from("c.cfg"),
+    };
+    assert!(preview(&core, &conn).contains("good for 60 minutes, and write"));
+}
+
+#[test]
+fn make_token_writes_the_padded_config_to_a_new_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("make");
+    let out = dir.join("node-7.cfg");
+    let mut s = Script::new(vec![Ok(Answer {
+        outcome: Outcome::Done,
+        config: Some(token_config([0x3c; 16])),
+        page: None,
+    })]);
+    let ask = make(out.clone());
+    let got = run(&mut s, &ask).unwrap();
+    assert_eq!(
+        s.asked,
+        [Command::MakeToken {
+            role: Role::Storage,
+            node: "node-7".to_owned(),
+            lifetime: Some(30),
+            source: Some(Source::V4([10, 0, 4, 0], 24)),
+        }]
+    );
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(bytes.len(), ninelives_join::config::PARTITION_SIZE);
+    let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let said = text(&ask, &got);
+    assert!(said.starts_with(&format!(
+        "made storage token {} for node node-7",
+        "3c".repeat(16)
+    )));
+    // The secret is never printed.
+    assert!(!said.contains(&"09".repeat(32)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn make_token_sends_nothing_over_a_file_and_leaves_none_when_it_fails() {
+    let dir = scratch("fail");
+    let taken = dir.join("taken.cfg");
+    std::fs::write(&taken, b"keep me").unwrap();
+    let mut s = Script::new(vec![]);
+    assert!(matches!(
+        run(&mut s, &make(taken.clone())),
+        Err(Fail::Error(_))
+    ));
+    assert!(s.asked.is_empty(), "nothing is sent");
+    assert_eq!(std::fs::read(&taken).unwrap(), b"keep me");
+
+    let out = dir.join("new.cfg");
+    let mut s = Script::new(vec![Ok(Answer::bare(Outcome::Refused))]);
+    assert_eq!(
+        run(&mut s, &make(out.clone())),
+        Err(Fail::Answered(Outcome::Refused))
+    );
+    assert!(!out.exists());
+    let mut s = Script::new(vec![Err("gone".to_owned())]);
+    let Err(Fail::Error(error)) = run(&mut s, &make(out.clone())) else {
+        panic!()
+    };
+    assert!(error.contains("may have been made"), "{error}");
+    assert!(!out.exists());
+    // Done without a config breaks the protocol.
+    let mut s = Script::new(vec![done()]);
+    assert!(matches!(
+        run(&mut s, &make(out.clone())),
+        Err(Fail::Error(_))
+    ));
+    assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

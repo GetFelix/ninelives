@@ -69,7 +69,11 @@ def bumps(pulls: list, repo: str) -> list[dict]:
         found = MARKER.findall(p.get("body") or "")
         if len(found) != 1:
             continue
-        start, due = (_time(t) for t in found[0])
+        try:
+            start, due = (_time(t) for t in found[0])
+        except ValueError:
+            # The pattern lets through a month 13 or a 31st of June.
+            continue
         if not start < due:
             continue
         number = p.get("number")

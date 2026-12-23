@@ -57,6 +57,10 @@ class Bumps(unittest.TestCase):
 
 
 class Report(unittest.TestCase):
+    def test_a_marker_with_an_impossible_date_is_skipped_not_fatal(self):
+        body = "fix\n<!-- s9 start=2026-13-40T00:00Z due=2026-12-22T00:00Z -->"
+        self.assertEqual(at.bumps([pull(7, "bump/kernel-6.18.66", body)], REPO), [])
+
     def test_merged_bumps_show_hours_and_whether_they_met_s9(self):
         body = kernel_body("2026-12-19")
         found = at.bumps([pull(7, "bump/kernel-6.18.66", body, merged="2026-12-20T12:00:00Z"),

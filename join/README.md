@@ -237,9 +237,11 @@ software `tpm2_makecredential`, until the issuer makes its own.
 
 `tpm::eventlog` replays the firmware's crypto-agile event log to PCR 4's
 SHA-256 value and lists the EFI applications it records, so the issuer can
-check the quoted PCR 4 and that one application, an allowed UKI, was
-started. Its tests agree with the values tpm2-tools' `tpm2_eventlog`
-computes for the same logs.
+check the quoted PCR 4 and that what was started is an allowed UKI and the
+kernel inside it, and nothing before or between. An event it cannot name is
+refused, because the quote does not cover what the log calls an event. Its
+tests agree with the values tpm2-tools' `tpm2_eventlog` computes for the same
+logs, one of them from a real boot of OVMF with swtpm.
 
 ## Fuzzing
 

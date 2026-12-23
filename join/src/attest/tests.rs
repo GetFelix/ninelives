@@ -35,7 +35,7 @@ fn attester<T: Transport>(tpm: T) -> Tpm<T> {
 
 /// Two runs, as a core join that waits for approval makes: the first makes
 /// and saves the AK and the cluster key, the second loads the same ones.
-fn flow<T: Transport>(tpm: &mut T) {
+fn flow<T: Transport>(live: bool, tpm: &mut T) {
     let disk = Disk::default();
     let q = qualifying(&[1; 32], &[2; 32], &[3; 16]);
     let first = {
@@ -46,6 +46,7 @@ fn flow<T: Transport>(tpm: &mut T) {
         let ak = Public::parse(&e.ak).unwrap();
         assert_eq!(e.ek_certificate, None);
         let (blob, secret) = credential(
+            live,
             &ek,
             &ak,
             &SECRET,
@@ -76,7 +77,7 @@ impl<T: Transport> Transport for &mut T {
 #[test]
 fn the_attested_steps_replay_byte_for_byte() {
     let mut replay = Replay { rest: TRANSCRIPT };
-    flow(&mut replay);
+    flow(false, &mut replay);
     assert!(replay.rest.is_empty(), "commands left in the transcript");
 }
 
@@ -92,7 +93,7 @@ fn the_attested_steps_run_on_swtpm_when_there_is_one() {
         stream: TcpStream::connect(port).unwrap(),
         record: record.as_ref().map(|_| Vec::new()),
     };
-    flow(&mut tpm);
+    flow(true, &mut tpm);
     if let (Some(path), Some(bytes)) = (record, tpm.record.take()) {
         std::fs::write(path, bytes).unwrap();
     }

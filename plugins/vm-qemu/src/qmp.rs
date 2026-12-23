@@ -1,0 +1,308 @@
+//! QMP, QEMU's control protocol, on the socket the driver keeps the other
+//! end of (fd 0 of the child, [`crate::Fd::Control`]): the handshake, the
+//! few commands the driver sends, and the replies and events it reads.
+//!
+//! Everything QEMU writes is untrusted: a guest that escaped into QEMU
+//! writes what it likes here. Lines are bounded, parsed by serde_json, and
+//! anything that is not a message this module knows is an error that ends
+//! the session; the driver then treats the VM as it would a QEMU that
+//! stopped answering.
+
+use std::io::{Read, Write};
+
+use serde_json::{Map, Value};
+
+/// Longest line read from QEMU. Its replies to the commands here and its
+/// events are a few hundred bytes.
+pub const MAX_LINE: usize = 64 * 1024;
+/// Most events kept while waiting for one reply.
+pub const MAX_EVENTS: usize = 256;
+
+/// A command the driver sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Leaves capabilities negotiation; the first command of a session.
+    Capabilities,
+    /// The run state.
+    QueryStatus,
+    /// ACPI power button.
+    SystemPowerdown,
+    /// QEMU exits at once.
+    Quit,
+}
+
+impl Command {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Capabilities => "qmp_capabilities",
+            Self::QueryStatus => "query-status",
+            Self::SystemPowerdown => "system_powerdown",
+            Self::Quit => "quit",
+        }
+    }
+
+    /// The command as one line, with its id.
+    pub fn line(self, id: u64) -> String {
+        let mut m = Map::new();
+        m.insert("execute".to_owned(), Value::from(self.name()));
+        m.insert("id".to_owned(), Value::from(id));
+        let mut s = Value::Object(m).to_string();
+        s.push('\n');
+        s
+    }
+}
+
+/// One message from QEMU.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    /// The greeting, with QEMU's version as `major.minor.micro`.
+    Greeting { version: String },
+    /// A command's reply.
+    Return { id: u64, value: Value },
+    /// A command's error.
+    Error {
+        id: u64,
+        class: String,
+        desc: String,
+    },
+    /// An event, such as `SHUTDOWN`, with its data.
+    Event { name: String, data: Value },
+}
+
+/// Why a session ended.
+#[derive(Debug)]
+pub enum QmpError {
+    Io(std::io::Error),
+    /// QEMU closed the socket.
+    Closed,
+    /// A line longer than [`MAX_LINE`], or more events than [`MAX_EVENTS`]
+    /// before a reply.
+    TooMuch,
+    /// A line that is not a message this module knows.
+    Message(&'static str),
+    /// The reply's id is not the command's.
+    Id,
+    /// The command was refused: QMP's error class and description.
+    Refused {
+        class: String,
+        desc: String,
+    },
+}
+
+impl std::fmt::Display for QmpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "QMP socket: {e}"),
+            Self::Closed => f.write_str("QEMU closed QMP"),
+            Self::TooMuch => f.write_str("QMP sent too much"),
+            Self::Message(why) => write!(f, "QMP message: {why}"),
+            Self::Id => f.write_str("QMP reply for another command"),
+            Self::Refused { class, desc } => write!(f, "QMP refused: {class}: {desc}"),
+        }
+    }
+}
+
+impl std::error::Error for QmpError {}
+
+fn short(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+/// One line from QEMU, without its line end, as a message.
+pub fn parse(line: &[u8]) -> Result<Message, QmpError> {
+    let v: Value = serde_json::from_slice(line).map_err(|_| QmpError::Message("not JSON"))?;
+    let Value::Object(m) = v else {
+        return Err(QmpError::Message("not an object"));
+    };
+    let id = || {
+        m.get("id")
+            .and_then(Value::as_u64)
+            .ok_or(QmpError::Message("no id"))
+    };
+    if let Some(q) = m.get("QMP") {
+        let v = q.get("version").and_then(|v| v.get("qemu"));
+        let n = |k: &str| v.and_then(|v| v.get(k)).and_then(Value::as_u64);
+        return match (n("major"), n("minor"), n("micro")) {
+            (Some(a), Some(b), Some(c)) => Ok(Message::Greeting {
+                version: format!("{a}.{b}.{c}"),
+            }),
+            _ => Err(QmpError::Message("greeting without a version")),
+        };
+    }
+    if let Some(value) = m.get("return") {
+        return Ok(Message::Return {
+            id: id()?,
+            value: value.clone(),
+        });
+    }
+    if let Some(e) = m.get("error") {
+        let text = |k: &str| e.get(k).and_then(Value::as_str).map(short);
+        return match (text("class"), text("desc")) {
+            (Some(class), Some(desc)) => Ok(Message::Error {
+                id: id()?,
+                class,
+                desc,
+            }),
+            _ => Err(QmpError::Message("error without class and desc")),
+        };
+    }
+    if let Some(name) = m.get("event").and_then(Value::as_str) {
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
+        {
+            return Err(QmpError::Message("event name"));
+        }
+        return Ok(Message::Event {
+            name: name.to_owned(),
+            data: m.get("data").cloned().unwrap_or(Value::Null),
+        });
+    }
+    Err(QmpError::Message("unknown message"))
+}
+
+/// QEMU's run state, as `query-status` gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunState {
+    Running,
+    Paused,
+    Shutdown,
+    /// The guest crashed (with a pvpanic device) or QEMU hit an internal
+    /// error.
+    Failed,
+    /// Any other state QEMU names (prelaunch, inmigrate, …), as named.
+    Other(String),
+}
+
+impl RunState {
+    pub fn from_status(value: &Value) -> Result<Self, QmpError> {
+        let s = value
+            .get("status")
+            .and_then(Value::as_str)
+            .ok_or(QmpError::Message("status without a state"))?;
+        Ok(match s {
+            "running" => Self::Running,
+            "paused" | "suspended" => Self::Paused,
+            "shutdown" => Self::Shutdown,
+            "guest-panicked" | "internal-error" | "io-error" => Self::Failed,
+            other => Self::Other(short(other)),
+        })
+    }
+}
+
+/// A QMP session on a connected stream.
+pub struct Session<S> {
+    stream: S,
+    buf: Vec<u8>,
+    next_id: u64,
+    /// QEMU's version, from the greeting.
+    pub version: String,
+    /// Events read so far and not yet taken.
+    events: Vec<(String, Value)>,
+}
+
+impl<S: Read + Write> Session<S> {
+    /// Reads the greeting and leaves capabilities negotiation.
+    pub fn handshake(stream: S) -> Result<Self, QmpError> {
+        let mut s = Self {
+            stream,
+            buf: Vec::new(),
+            next_id: 1,
+            version: String::new(),
+            events: Vec::new(),
+        };
+        match s.read_message()? {
+            Message::Greeting { version } => s.version = version,
+            _ => return Err(QmpError::Message("no greeting")),
+        }
+        s.execute(Command::Capabilities)?;
+        Ok(s)
+    }
+
+    fn read_line(&mut self) -> Result<Vec<u8>, QmpError> {
+        loop {
+            if let Some(at) = self.buf.iter().position(|&b| b == b'\n') {
+                let mut line: Vec<u8> = self.buf.drain(..=at).collect();
+                line.pop();
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                return Ok(line);
+            }
+            if self.buf.len() > MAX_LINE {
+                return Err(QmpError::TooMuch);
+            }
+            let mut piece = [0u8; 4096];
+            let n = self.stream.read(&mut piece).map_err(QmpError::Io)?;
+            if n == 0 {
+                return Err(QmpError::Closed);
+            }
+            self.buf
+                .extend_from_slice(piece.get(..n).unwrap_or_default());
+        }
+    }
+
+    fn read_message(&mut self) -> Result<Message, QmpError> {
+        let line = self.read_line()?;
+        if line.len() > MAX_LINE {
+            return Err(QmpError::TooMuch);
+        }
+        parse(&line)
+    }
+
+    /// Sends `command` and waits for its reply, keeping the events that
+    /// arrive first.
+    pub fn execute(&mut self, command: Command) -> Result<Value, QmpError> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        self.stream
+            .write_all(command.line(id).as_bytes())
+            .and_then(|()| self.stream.flush())
+            .map_err(QmpError::Io)?;
+        loop {
+            match self.read_message()? {
+                Message::Return { id: got, value } if got == id => return Ok(value),
+                Message::Error {
+                    id: got,
+                    class,
+                    desc,
+                } if got == id => {
+                    return Err(QmpError::Refused { class, desc });
+                }
+                Message::Return { .. } | Message::Error { .. } => return Err(QmpError::Id),
+                Message::Event { name, data } => {
+                    if self.events.len() >= MAX_EVENTS {
+                        return Err(QmpError::TooMuch);
+                    }
+                    self.events.push((name, data));
+                }
+                Message::Greeting { .. } => return Err(QmpError::Message("a second greeting")),
+            }
+        }
+    }
+
+    pub fn status(&mut self) -> Result<RunState, QmpError> {
+        RunState::from_status(&self.execute(Command::QueryStatus)?)
+    }
+
+    /// The events read so far, oldest first, and forgets them.
+    pub fn take_events(&mut self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Reads one event, blocking until one comes or the socket ends.
+    pub fn wait_event(&mut self) -> Result<(String, Value), QmpError> {
+        if !self.events.is_empty() {
+            return Ok(self.events.remove(0));
+        }
+        match self.read_message()? {
+            Message::Event { name, data } => Ok((name, data)),
+            _ => Err(QmpError::Message("a reply with no command")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

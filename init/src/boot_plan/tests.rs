@@ -9,6 +9,8 @@ enum Call {
     Absent(String),
     OpenConfigPartition,
     DataDir(String),
+    TpmDevice(tpm::Holder),
+    EventLog(tpm::Holder),
     RunNode(&'static str),
     Cgroup(cgroups::Step),
     EnableIocost,
@@ -56,6 +58,8 @@ struct Fake {
     /// Whether the file `absent` asks about is absent.
     absent: bool,
     config_partition: Result<(), Failure>,
+    tpm_device: Result<tpm::Device, i32>,
+    event_log: Result<tpm::Log, i32>,
 }
 
 impl Default for Fake {
@@ -82,6 +86,8 @@ impl Default for Fake {
             fail_launcher: None,
             absent: true,
             config_partition: Ok(()),
+            tpm_device: Ok(tpm::Device::Given),
+            event_log: Ok(tpm::Log::Copied),
         }
     }
 }
@@ -118,6 +124,14 @@ impl BootOps for Fake {
             Some((path, stage)) if path == dir.path => Err((stage, 13)),
             _ => Ok(()),
         }
+    }
+    fn tpm_device(&mut self, holder: tpm::Holder) -> Result<tpm::Device, i32> {
+        self.calls.push(Call::TpmDevice(holder));
+        self.tpm_device
+    }
+    fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {
+        self.calls.push(Call::EventLog(holder));
+        self.event_log
     }
     fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32> {
         self.calls.push(Call::RunNode(node.path));
@@ -1469,6 +1483,142 @@ fn no_join_or_no_data_partition_opens_nothing() {
         run(&mut fake);
         assert!(!fake.calls.iter().any(|c| matches!(c, Call::Absent(_))));
         assert!(!fake.calls.contains(&Call::OpenConfigPartition));
+    }
+}
+
+fn tpm_records(calls: &[Call]) -> Vec<Record> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Record(r)
+                if r.step == Some(tpm::DEVICE_STEP) || r.step == Some(tpm::EVENT_LOG_STEP) =>
+            {
+                Some(**r)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn join_holder() -> tpm::Holder {
+    let c = config::load(with_join()).unwrap();
+    tpm::Holder {
+        uid: 1003,
+        gid: 1003,
+        dir_gid: c.machine.init_gid,
+    }
+}
+
+/// Step 5 on a first boot: once `$DATA/join` is made, the device goes to
+/// the join's own group and the log is copied, each recorded, all before
+/// any launcher.
+#[test]
+fn a_first_boot_gives_the_join_the_tpm_after_its_directory() {
+    let mut fake = Fake {
+        config: Ok(with_join()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    let holder = join_holder();
+    assert_eq!(
+        tpm::holder(&config::load(with_join()).unwrap()),
+        Some(holder)
+    );
+    let dir = position(&fake.calls, &Call::DataDir("join".to_owned()));
+    let device = position(&fake.calls, &Call::TpmDevice(holder));
+    let log = position(&fake.calls, &Call::EventLog(holder));
+    let launcher = fake
+        .calls
+        .iter()
+        .position(|c| matches!(c, Call::Launcher(_)))
+        .unwrap();
+    assert!(dir < device && device < log && log < launcher);
+    let records = tpm_records(&fake.calls);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].step, Some(tpm::DEVICE_STEP));
+    assert_eq!(records[0].result, Some("given"));
+    assert_eq!(records[1].step, Some(tpm::EVENT_LOG_STEP));
+    assert_eq!(records[1].result, Some("copied"));
+    assert!(records.iter().all(|r| r.error.is_none()));
+}
+
+/// No TPM, or a device that could not be given: no securityfs, no copy,
+/// and boot goes on, neither degraded nor an emergency.
+#[test]
+fn without_the_device_no_log_is_copied_and_boot_goes_on() {
+    for (device, result, error) in [
+        (Ok(tpm::Device::Absent), Some("absent"), None),
+        (Err(19), None, Some(19)),
+    ] {
+        let mut fake = Fake {
+            config: Ok(with_join()),
+            tpm_device: device,
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        assert_eq!((planned.emergency, planned.degraded), (None, None));
+        assert!(!fake.calls.iter().any(|c| matches!(c, Call::EventLog(_))));
+        let records = tpm_records(&fake.calls);
+        assert_eq!(records.len(), 1);
+        assert_eq!((records[0].result, records[0].error), (result, error));
+    }
+}
+
+/// A log that is missing, too long or not copied is recorded, and boot
+/// goes on.
+#[test]
+fn the_logs_outcome_is_recorded_and_never_stops_boot() {
+    for (log, result, error) in [
+        (Ok(tpm::Log::Absent), Some("absent"), None),
+        (Ok(tpm::Log::TooLong), Some("too long"), None),
+        (Err(28), None, Some(28)),
+    ] {
+        let mut fake = Fake {
+            config: Ok(with_join()),
+            event_log: log,
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        assert_eq!((planned.emergency, planned.degraded), (None, None));
+        let records = tpm_records(&fake.calls);
+        assert_eq!(records.len(), 2);
+        assert_eq!((records[1].result, records[1].error), (result, error));
+    }
+}
+
+/// On a later boot, without a join, or where `$DATA/join` could not be
+/// made, the TPM is left to root.
+#[test]
+fn the_tpm_is_left_to_root_but_on_a_join_s_first_boot() {
+    for mut fake in [
+        Fake {
+            config: Ok(with_join()),
+            absent: false,
+            ..Fake::default()
+        },
+        Fake::default(),
+        Fake {
+            config: Ok(with_join()),
+            fail_dir: Some(("join", data::Stage::Dir)),
+            ..Fake::default()
+        },
+        Fake {
+            config: Ok(with_join()),
+            fail_data: Some(Failure {
+                step: crate::data::NOT_FOUND,
+                errno: 110,
+            }),
+            ..Fake::default()
+        },
+    ] {
+        run(&mut fake);
+        assert!(
+            !fake
+                .calls
+                .iter()
+                .any(|c| matches!(c, Call::TpmDevice(_) | Call::EventLog(_)))
+        );
+        assert!(tpm_records(&fake.calls).is_empty());
     }
 }
 

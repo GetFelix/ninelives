@@ -53,6 +53,7 @@ mod signals;
 mod slot;
 mod start;
 mod state;
+mod tpm;
 mod watchdog;
 
 #[cfg(all(target_os = "linux", not(test)))]

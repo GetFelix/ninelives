@@ -50,6 +50,8 @@ const JA: u16 = 0x05; // BPF_JMP | BPF_JA
 const JEQ: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
 const JSET: u16 = 0x45; // BPF_JMP | BPF_JSET | BPF_K
 const RET: u16 = 0x06; // BPF_RET | BPF_K
+/// `seccomp_data.arch`.
+const ARCH: u32 = 4;
 /// `sizeof(struct seccomp_data)`.
 const DATA_BYTES: u32 = 64;
 
@@ -82,6 +84,74 @@ pub(crate) fn check(program: &[Insn], shape: Shape) -> bool {
         RET => i.jt == 0 && i.jf == 0 && (i.k == RET_ALLOW || i.k == DENY),
         _ => false,
     })
+}
+
+/// Which of the three programs a file must be, for [`check_as`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Program {
+    /// `own.bpf`, PID 1's own filter.
+    Own,
+    /// `launcher.bpf`, the launcher's prefix.
+    Launcher,
+    /// `service.bpf`, the service prefix.
+    Service,
+}
+
+impl Program {
+    fn shape(self) -> Shape {
+        match self {
+            Program::Own => Shape::Whole,
+            Program::Launcher | Program::Service => Shape::Prefix,
+        }
+    }
+
+    /// The calls its compiler tests by number, each of which the file must
+    /// test too: what tells one program from another, and a whole one from
+    /// a cut one.
+    fn calls(self) -> Vec<libc::c_long> {
+        match self {
+            Program::Own => own_filter::calls().into_iter().map(|(nr, _)| nr).collect(),
+            Program::Launcher => {
+                let mut calls = sandbox::start_calls().to_vec();
+                calls.push(libc::SYS_prlimit64);
+                calls
+            }
+            Program::Service => service_filter::rules()
+                .into_iter()
+                .map(|(nr, _)| nr)
+                .collect(),
+        }
+    }
+}
+
+/// [`check`] for the shape `which` has, and what its compiler always
+/// writes (#370): the architecture loaded and tested first, with another
+/// one going to a deny inside the program; a whole program ending in the
+/// deny; and every call its compiler names tested by number. A file cut
+/// short, a lone allow, or one program in another's place fails.
+pub(crate) fn check_as(program: &[Insn], which: Program) -> bool {
+    if !check(program, which.shape()) {
+        return false;
+    }
+    let (Some(load), Some(test)) = (program.first(), program.get(1)) else {
+        return false;
+    };
+    let other_arch = usize::from(test.jf).checked_add(2);
+    let arch_first = load.code == LD_ABS
+        && load.k == ARCH
+        && test.code == JEQ
+        && test.k == sandbox::AUDIT_ARCH
+        && other_arch
+            .and_then(|at| program.get(at))
+            .is_some_and(|i| i.code == RET && i.k == DENY);
+    let ends = match which.shape() {
+        Shape::Whole => program.last().is_some_and(|i| i.code == RET && i.k == DENY),
+        Shape::Prefix => true,
+    };
+    let tested = |nr: libc::c_long| {
+        u32::try_from(nr).is_ok_and(|nr| program.iter().skip(2).any(|i| i.code == JEQ && i.k == nr))
+    };
+    arch_first && ends && which.calls().into_iter().all(tested)
 }
 
 /// The scopes PID 1 can pass the firewall service on a machine with this

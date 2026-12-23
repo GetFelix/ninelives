@@ -11,6 +11,8 @@ sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
 CRATES = ["init", "fx", "mission_control", "join", "fuzz", "issuer"]
+# Crate jobs that run on an arm runner, with their crate's own output.
+CRATE_ARM = ["init-aarch64"]
 
 
 def ran(event: str, *files: str) -> set[str]:
@@ -102,11 +104,18 @@ class Workflow(unittest.TestCase):
 
     def test_aarch64_and_the_second_build_wait_for_full(self):
         jobs = re.findall(r"^  ([a-z0-9-]+):\n", self.ci, re.M)
-        second = [j for j in jobs if j.endswith("-aarch64") or j in
+        # init-aarch64 is a crate job, the init's unit tests on an arm
+        # runner, and runs with the init job instead.
+        second = [j for j in jobs if (j.endswith("-aarch64") and j not in CRATE_ARM) or j in
                   ("kernel-rebuild", "init-rebuild", "image-rebuild", "image-compare")]
         self.assertGreaterEqual(len(second), 17)
         for j in second:
             self.assertIn("needs.kernel-changes.outputs.full == 'true'", self.job(j), j)
+
+    def test_the_init_runs_on_arm_with_the_init_job(self):
+        for job in CRATE_ARM:
+            self.assertIn("needs: kernel-changes", self.job(job), job)
+            self.assertIn("if: needs.kernel-changes.outputs.init == 'true'", self.job(job), job)
 
     def test_the_kernel_matrix_comes_from_the_output(self):
         self.assertIn("include: ${{ fromJSON(needs.kernel-changes.outputs.kernels) }}", self.job("kernel"))

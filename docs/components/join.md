@@ -365,7 +365,8 @@ arises only after an issuer compromise or at the roots' 10-year expiry. The [ini
 had proposed per-service bundles the renewal helper rewrites; this design
 returns to 0008's layout and the init design is updated to match. Decided:
 the trust update path is a signed single-purpose updater, built in M4
-([#107](https://github.com/GetFelix/ninelives/issues/107)). Until then M1
+([#107](https://github.com/GetFelix/ninelives/issues/107), designed in
+[trust-updater.md](trust-updater.md)). Until then M1
 accepts a rebuild after an issuer compromise.
 
 **Principals.** Each Felix-facing service on a machine is its own Felix

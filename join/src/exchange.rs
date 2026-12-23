@@ -133,12 +133,22 @@ pub fn exchange(
     // is dropped, like the config's own copy.
     let secret = TokenSecret::new(*config.token_secret().expose());
     channel.send(&Message::Join {
+        version: crate::wire::PROTOCOL_VERSION,
         token_id: *config.token_id(),
         secret,
     })?;
 
     let (nonce, kinds) = match channel.receive()? {
-        Message::Challenge { nonce, time, kinds } => {
+        Message::Challenge {
+            nonce,
+            time,
+            kinds,
+            attest,
+        } => {
+            // A version 1 Join is never answered with attestation.
+            if attest {
+                return Err(protocol());
+            }
             issuer_clock(local, time)?;
             // Keys are made only for a set some role needs.
             if !kinds_of_a_role(&kinds) {
@@ -154,7 +164,10 @@ pub fn exchange(
     let keys = keys::prepare(data, &kinds)?;
     let exporter = channel.exporter()?;
     let entries = proof(&keys, &exporter, &nonce, config.token_id())?;
-    channel.send(&Message::Proof { entries })?;
+    channel.send(&Message::Proof {
+        entries,
+        attested: None,
+    })?;
 
     match channel.receive()? {
         Message::Issued(issued) => {

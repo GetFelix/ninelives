@@ -16,16 +16,19 @@ fn samples() -> Vec<Message> {
         Message::Join {
             token_id: [0x11; 16],
             secret: secret(),
+            version: 1,
         },
         Message::Challenge {
             nonce: [0x33; 32],
             time: Duration::from_millis(1_765_779_201_000),
             kinds: vec![Kind::FelixdClient],
+            attest: false,
         },
         Message::Challenge {
             nonce: [0x44; 32],
             time: Duration::ZERO,
             kinds: Kind::ALL.to_vec(),
+            attest: false,
         },
         Message::AwaitingApproval {
             fingerprint: [0x55; 32],
@@ -53,6 +56,47 @@ fn samples() -> Vec<Message> {
         Message::Fetch(Fetch::RaftToken),
         Message::Fetched {
             ciphertext: vec![0x77; 200],
+        },
+        Message::Join {
+            version: ATTESTED_VERSION,
+            token_id: [0x12; 16],
+            secret: TokenSecret::new([0x23; 32]),
+        },
+        Message::Challenge {
+            nonce: [0x34; 32],
+            time: Duration::from_millis(1_765_779_200_000),
+            kinds: crate::answer::kinds_for(Role::Core).to_vec(),
+            attest: true,
+        },
+        Message::Endorse {
+            ek: vec![1; 122],
+            ak: vec![2; 90],
+            ek_certificate: Some(vec![3; 900]),
+        },
+        Message::Endorse {
+            ek: vec![1; 122],
+            ak: vec![2; 1],
+            ek_certificate: None,
+        },
+        Message::Activate {
+            credential: vec![4; 68],
+            secret: vec![5; 68],
+        },
+        Message::Proof {
+            entries: crate::answer::kinds_for(Role::Core)
+                .iter()
+                .map(|k| entry(*k, 7))
+                .collect(),
+            attested: Some(Box::new(Attested {
+                secret: [6; 32],
+                quote: vec![7; 145],
+                quote_signature: vec![8; 72],
+                pcrs: [[9; 32], [10; 32], [11; 32], [12; 32]],
+                event_log: vec![13; 300],
+                cluster_key: vec![14; 88],
+                certify: vec![15; 145],
+                certify_signature: vec![16; 72],
+            })),
         },
     ]
 }
@@ -140,6 +184,7 @@ fn a_join_does_not_print_its_secret() {
         Message::Join {
             token_id: [0; 16],
             secret: TokenSecret::new([0xab; 32]),
+            version: 1,
         }
     );
     assert!(
@@ -206,7 +251,7 @@ fn the_type_comes_first_and_must_be_known() {
         err(&records(&[(1, &[1, 1])])),
         MessageError::WrongLength { tag: 1, length: 2 }
     );
-    for ty in [0u8, 16, 255] {
+    for ty in [0u8, 18, 255] {
         assert_eq!(err(&records(&[(1, &[ty])])), MessageError::UnknownType(ty));
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
@@ -295,6 +340,7 @@ fn kinds_are_known_increasing_and_not_empty() {
             nonce: [0; 32],
             time: Duration::ZERO,
             kinds: vec![],
+            attest: false,
         }
         .encode(),
         Err(MessageError::Unencodable)
@@ -304,6 +350,7 @@ fn kinds_are_known_increasing_and_not_empty() {
             nonce: [0; 32],
             time: Duration::ZERO,
             kinds: vec![Kind::BrokerTls, Kind::FelixdClient],
+            attest: false,
         }
         .encode(),
         Err(MessageError::KindsOutOfOrder)
@@ -447,6 +494,7 @@ fn a_proof_carries_one_entry_per_kind() {
     ];
     let frame = Message::Proof {
         entries: entries.clone(),
+        attested: None,
     }
     .encode()
     .unwrap();
@@ -455,7 +503,11 @@ fn a_proof_carries_one_entry_per_kind() {
         body,
         records(&[(1, &[4]), (2, &proof_content(&entries))]).as_slice()
     );
-    let Message::Proof { entries: back } = Message::decode(body).unwrap() else {
+    let Message::Proof {
+        entries: back,
+        attested: _,
+    } = Message::decode(body).unwrap()
+    else {
         panic!()
     };
     assert_eq!(back, entries);
@@ -468,7 +520,8 @@ fn a_proof_with_bad_entries_is_refused_both_ways() {
     for bad in [vec![], vec![b, a], vec![a, a]] {
         assert!(
             Message::Proof {
-                entries: bad.clone()
+                entries: bad.clone(),
+                attested: None,
             }
             .encode()
             .is_err()
@@ -480,7 +533,8 @@ fn a_proof_with_bad_entries_is_refused_both_ways() {
     *not_p256.spki.get_mut(20).unwrap() ^= 1;
     assert_eq!(
         Message::Proof {
-            entries: vec![not_p256]
+            entries: vec![not_p256],
+            attested: None,
         }
         .encode()
         .unwrap_err(),
@@ -512,7 +566,12 @@ fn a_proof_with_bad_entries_is_refused_both_ways() {
 #[test]
 fn a_proof_for_every_kind_fits_a_frame() {
     let entries: Vec<_> = Kind::ALL.iter().map(|&k| entry(k, 7)).collect();
-    let frame = Message::Proof { entries }.encode().unwrap();
+    let frame = Message::Proof {
+        entries,
+        attested: None,
+    }
+    .encode()
+    .unwrap();
     assert!(frame.len() < 1024);
 }
 
@@ -998,4 +1057,82 @@ fn fetched_holds_one_to_4096_bytes() {
             MessageError::WrongLength { tag: 2, length: n }
         );
     }
+}
+
+/// The largest attested Proof's parts.
+fn attested() -> Attested {
+    Attested {
+        secret: [6; 32],
+        quote: vec![7; MAX_TPM_ATTEST],
+        quote_signature: vec![8; MAX_TPM_SIGNATURE],
+        pcrs: [[9; 32], [10; 32], [11; 32], [12; 32]],
+        event_log: vec![13; MAX_EVENT_LOG],
+        cluster_key: vec![14; MAX_TPM_PUBLIC],
+        certify: vec![15; MAX_TPM_ATTEST],
+        certify_signature: vec![16; MAX_TPM_SIGNATURE],
+    }
+}
+
+#[test]
+fn the_largest_attested_proof_fits_a_frame() {
+    let m = Message::Proof {
+        entries: Kind::ALL.iter().map(|k| entry(*k, 1)).collect(),
+        attested: Some(Box::new(attested())),
+    };
+    assert!(m.encode().unwrap().len() <= MAX_FRAME);
+}
+
+#[test]
+fn version_2_fields_are_all_or_nothing_and_bounded() {
+    // A Join version other than 1 or 2.
+    let body = records(&[(1, &[2]), (2, &[0, 3]), (3, &[0; 16]), (4, &[0; 32])]);
+    assert_eq!(err(&body), MessageError::BadVersion(3));
+    // attest is the byte 1 and nothing else.
+    let body = records(&[(1, &[3]), (2, &[0; 32]), (3, &[0; 8]), (4, &[1]), (5, &[2])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::WrongLength { tag: 5, .. }
+    ));
+    // A Proof with some of tags 3 to 10 and not the others.
+    let content = proof_content(&[entry(Kind::FelixdClient, 1)]);
+    let body = records(&[(1, &[4]), (2, &content), (3, &[0; 32])]);
+    assert_eq!(err(&body), MessageError::Missing(4));
+    // An event log over its bound is not encoded.
+    let mut long = attested();
+    long.event_log = vec![0; MAX_EVENT_LOG + 1];
+    let m = Message::Proof {
+        entries: vec![entry(Kind::FelixdClient, 1)],
+        attested: Some(Box::new(long)),
+    };
+    assert_eq!(m.encode().unwrap_err(), MessageError::Unencodable);
+    // An Endorse without its AK, an Activate without its secret.
+    assert_eq!(
+        err(&records(&[(1, &[16]), (2, &[1])])),
+        MessageError::Missing(3)
+    );
+    assert_eq!(
+        err(&records(&[(1, &[17]), (2, &[1])])),
+        MessageError::Missing(3)
+    );
+    // An empty EK.
+    assert!(matches!(
+        err(&records(&[(1, &[16]), (2, &[]), (3, &[1])])),
+        MessageError::WrongLength { tag: 2, .. }
+    ));
+}
+
+#[test]
+fn only_issued_repeats_tags_9_and_10() {
+    let content = proof_content(&[entry(Kind::FelixdClient, 1)]);
+    let mut body = records(&[(1, &[4]), (2, &content)]);
+    for tag in 3..=10u16 {
+        let len = match tag {
+            3 => 32,
+            6 => 128,
+            _ => 4,
+        };
+        records::push(&mut body, tag, &vec![1; len]).unwrap();
+    }
+    records::push(&mut body, 10, &[1; 4]).unwrap();
+    assert!(matches!(err(&body), MessageError::Record(_)));
 }

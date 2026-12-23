@@ -187,6 +187,37 @@ pub(crate) fn facts(id: &str) -> NodeFacts {
     }
 }
 
+/// A machine request on the log, as the node page lists it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct NodeRequest {
+    pub(crate) at: &'static str,
+    pub(crate) who: &'static str,
+    pub(crate) what: &'static str,
+    pub(crate) answer: &'static str,
+}
+
+/// The sample's machine requests for `id`: worker-2 was drained shortly
+/// before it stopped reporting, and a reboot of it since was refused.
+pub(crate) fn node_requests(id: &str) -> Vec<NodeRequest> {
+    if id != "worker-2" {
+        return Vec::new();
+    }
+    vec![
+        NodeRequest {
+            at: "13:58:40",
+            who: "gabriel@getfelix.dev",
+            what: "sys.nodeops reboot worker-2, boot c06b9e21",
+            answer: "refused: not reporting, so nl-ops on it cannot act",
+        },
+        NodeRequest {
+            at: "13:51:30",
+            who: "gabriel@getfelix.dev",
+            what: "put drains/worker-2",
+            answer: "written; no acknowledgement before it stopped reporting",
+        },
+    ]
+}
+
 pub(crate) fn machines() -> Vec<Machine> {
     use Role::*;
     vec![

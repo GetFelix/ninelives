@@ -15,6 +15,24 @@ use crate::teams::Session;
 use crate::ui::Panel;
 use crate::view::View;
 
+/// The object pane's tabs for a machine (design, "Layout").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tab {
+    Summary,
+    Workloads,
+    Drains,
+    Hardware,
+    Requests,
+}
+
+const TABS: [(Tab, &str); 5] = [
+    (Tab::Summary, "Summary"),
+    (Tab::Workloads, "Workloads"),
+    (Tab::Drains, "Drains"),
+    (Tab::Hardware, "Hardware"),
+    (Tab::Requests, "Requests"),
+];
+
 /// The sample's clock when the page plans: 14:05:00.
 const NOW_S: u32 = 1500;
 
@@ -38,6 +56,7 @@ fn request_id(id: &str, action: Action) -> String {
 pub(crate) fn Node(id: String) -> Element {
     let session = use_context::<Signal<Session>>();
     let mut picked = use_signal(|| None::<Action>);
+    let mut tab = use_signal(|| Tab::Summary);
     let s = session.read().clone();
     let machines = data::machines();
 
@@ -79,101 +98,172 @@ pub(crate) fn Node(id: String) -> Element {
         nodeops::preview(a, &m, &facts, &machines, &ask)
     });
     let gate = preview.as_ref().map(|p| s.may(&p.action.act(m.id)));
+    let slots = match m.slots {
+        Some(n) => format!("{} of {n} slots", m.slots_used),
+        None => "effect executor: no slots".to_string(),
+    };
+
+    let ops = rsx! {
+        for a in Action::ALL {
+            button {
+                key: "{a.name()}",
+                class: if picked() == Some(a) { "btn on" } else { "btn" },
+                onclick: move |_| picked.set(Some(a)),
+                {a.name()}
+                "…"
+            }
+        }
+        Link { class: "btn", to: Route::Machines { view: View::default() }, "All machines" }
+    };
+    let requests = data::node_requests(m.id);
 
     rsx! {
         PageHead {
             title: m.id.to_string(),
-            lede: format!("{}, {} cores, {} GiB. Every operation here is a request made with your own credentials and decided by admission, as `fx node` would make it.", m.role_text, m.cores, m.mem_gib),
-            actions: back,
+            lede: format!("{}. Each operation is a request made with your own credentials and decided by admission, the same request `fx node` makes.", m.role_text),
+            actions: ops,
         }
-        div { class: "cols-even",
-            Panel { title: "Machine".to_string(), meta: format!("last report {}", m.last_report),
-                dl { class: "kv",
-                    dt { "State" }
-                    dd {
-                        span { class: "t-dot {dot}" }
-                        " {word}"
-                    }
-                    dt { "Role" }
-                    dd { "{m.role_text}" }
-                    dt { "Image" }
-                    dd { class: "mono", "{facts.image}" }
-                    dt { "Kernel" }
-                    dd { class: "mono", "{facts.kernel}" }
-                    dt { "Boot" }
-                    dd {
-                        span { class: "mono", "{facts.boot_id}" }
-                        span { class: "muted", " since {facts.booted}" }
-                    }
-                    dt { "CPU" }
-                    dd { "{facts.cpu}" }
-                    dt { "Memory" }
-                    dd { "{m.mem_text}" }
-                    dt { "Disk" }
-                    dd { "{facts.disk}" }
-                    dt { "Certificate" }
-                    dd { class: "mono", "serial {facts.serial}" }
+        if let Some(p) = preview.clone() {
+            Panel {
+                title: format!("{} {}: preview", p.action.name(), m.id),
+                meta: "0014".to_string(),
+                Plan { p, m: m.clone(), gate: gate.clone().unwrap_or(Ok(())), on_close: move |_| picked.set(None) }
+            }
+        }
+        nav { class: "tabbar", "aria-label": "Machine views",
+            for (t , label) in TABS {
+                a {
+                    key: "{label}",
+                    href: "#",
+                    class: if t == tab() { "on" } else { "" },
+                    onclick: move |e| {
+                        e.prevent_default();
+                        tab.set(t);
+                    },
+                    {label}
                 }
             }
-            Panel {
-                title: "Leases".to_string(),
-                meta: match m.slots {
-                    Some(n) => format!("{} of {n} slots", m.slots_used),
-                    None => "effect executor: no slots".to_string(),
-                },
-                if leases.is_empty() {
-                    p { class: "note",
-                        if facts.drained {
-                            "None: it is drained, so it claims nothing."
-                        } else if m.slots.is_none() {
-                            "None: it runs effects for workloads on other machines."
-                        } else {
-                            "None right now."
+        }
+        match tab() {
+            Tab::Summary => rsx! {
+                Panel { title: "Summary".to_string(), meta: format!("last report {}", m.last_report),
+                    dl { class: "kv",
+                        dt { "State" }
+                        dd {
+                            span { class: "t-dot {dot}" }
+                            " {word}"
                         }
+                        dt { "Role" }
+                        dd { "{m.role_text}" }
+                        dt { "Image" }
+                        dd { class: "mono", "{facts.image}" }
+                        dt { "Boot" }
+                        dd {
+                            span { class: "mono", "{facts.boot_id}" }
+                            span { class: "muted", " since {facts.booted}" }
+                        }
+                        dt { "Leases" }
+                        dd { class: "mono", "{slots}" }
+                        dt { "Certificate" }
+                        dd { class: "mono", "serial {facts.serial}" }
                     }
-                } else {
-                    table { class: "table dense",
-                        thead {
-                            tr {
-                                th { "Workload" }
-                                th { "Epoch" }
-                                th { "State" }
-                                th { "Lag" }
+                }
+            },
+            Tab::Workloads => rsx! {
+                Panel { title: "Workloads".to_string(), meta: slots.clone(),
+                    if leases.is_empty() {
+                        p { class: "note",
+                            if facts.drained {
+                                "None: it is drained, so it claims nothing."
+                            } else if m.slots.is_none() {
+                                "None: it runs effects for workloads on other machines."
+                            } else {
+                                "None right now."
                             }
                         }
-                        tbody {
-                            for w in leases.iter().cloned() {
-                                tr { key: "{w.name}",
-                                    td { class: "mono strong", "{w.name}" }
-                                    td { class: "mono", "{w.epoch}" }
-                                    td { "{w.state}" }
-                                    td { class: "mono", "{w.lag}" }
+                    } else {
+                        table { class: "table dense",
+                            thead {
+                                tr {
+                                    th { "Workload" }
+                                    th { "Epoch" }
+                                    th { "State" }
+                                    th { "Lag" }
+                                }
+                            }
+                            tbody {
+                                for w in leases.iter().cloned() {
+                                    tr { key: "{w.name}",
+                                        td { class: "mono strong", "{w.name}" }
+                                        td { class: "mono", "{w.epoch}" }
+                                        td { "{w.state}" }
+                                        td { class: "mono", "{w.lag}" }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-        Panel { title: "Operations".to_string(), meta: "0014".to_string(),
-            div { class: "bulk", role: "toolbar", "aria-label": "Operations on {m.id}",
-                for a in Action::ALL {
-                    button {
-                        key: "{a.name()}",
-                        class: if picked() == Some(a) { "btn on" } else { "btn" },
-                        onclick: move |_| picked.set(Some(a)),
-                        {a.name()}
-                        "…"
+            },
+            Tab::Drains => rsx! {
+                Panel { title: "Drains".to_string(), meta: format!("drains/{}", m.id),
+                    if facts.drained {
+                        p {
+                            span { class: "chip new", "marked" }
+                            " {m.id} has a mark in felixd's drains cache: it claims nothing until an undrain deletes it."
+                        }
+                        if m.lost() {
+                            p { class: "note",
+                                "It stopped reporting after the mark was written, so whether it acknowledged this mark is unknown. Its leases have expired, so nothing waits on it."
+                            }
+                        }
+                    } else {
+                        p { "No mark: {m.id} claims work. A drain writes one; its agent reads it within a second." }
                     }
                 }
-            }
-            if let Some(p) = preview.clone() {
-                Plan { p, m: m.clone(), gate: gate.clone().unwrap_or(Ok(())), on_close: move |_| picked.set(None) }
-            } else {
-                p { class: "note",
-                    "Pick an operation to see the request it writes, who carries it out and admission's answer before anything is sent."
+            },
+            Tab::Hardware => rsx! {
+                Panel { title: "Hardware".to_string(),
+                    dl { class: "kv",
+                        dt { "CPU" }
+                        dd { "{facts.cpu}" }
+                        dt { "Memory" }
+                        dd { "{m.mem_gib} GiB, {m.mem_text} in use" }
+                        dt { "Disk" }
+                        dd { "{facts.disk}" }
+                        dt { "Kernel" }
+                        dd { class: "mono", "{facts.kernel}" }
+                    }
                 }
-            }
+            },
+            Tab::Requests => rsx! {
+                Panel { title: "Requests".to_string(), meta: "sys.nodeops and drains".to_string(),
+                    if requests.is_empty() {
+                        p { class: "note", "No machine requests for {m.id} in the sample's day." }
+                    } else {
+                        table { class: "table dense",
+                            thead {
+                                tr {
+                                    th { "Time" }
+                                    th { "Who" }
+                                    th { "Request" }
+                                    th { "Answer" }
+                                }
+                            }
+                            tbody {
+                                for r in requests.iter().cloned() {
+                                    tr { key: "{r.at}",
+                                        td { class: "mono", "{r.at}" }
+                                        td { "{r.who}" }
+                                        td { class: "mono xs", "{r.what}" }
+                                        td { "{r.answer}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
         }
         IssuerPanel { m: m.clone() }
     }

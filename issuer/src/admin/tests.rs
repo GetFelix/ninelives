@@ -16,7 +16,7 @@ use crate::assertion::Names;
 use crate::cert::tests::{TestCa, World};
 use crate::entry::AlertKind;
 use crate::operators::tests::Root;
-use crate::state::held_fingerprint;
+use crate::state::{held_fingerprint, shown_fingerprint};
 use crate::testutil::{DAY, NOW, held, id, joined, token_made};
 
 /// The registry's file in memory; appends fail while `fail` is set, and
@@ -239,9 +239,10 @@ fn refused(refusal: Refusal) -> Vec<u8> {
 }
 
 /// The fingerprint an operator reads on the console for a Held.
-fn fingerprint_of(entry: &Entry) -> crate::entry::Hash {
+/// What the console shows for a Held entry's keys, and Approve takes.
+fn fingerprint_of(entry: &Entry) -> crate::entry::Id {
     match entry {
-        Entry::Held { keys, .. } => held_fingerprint(keys),
+        Entry::Held { keys, .. } => shown_fingerprint(&held_fingerprint(keys)),
         other => panic!("not a Held: {other:?}"),
     }
 }
@@ -409,7 +410,7 @@ fn approve_needs_the_held_keys_fingerprint() {
     };
     // Nothing held yet.
     assert_eq!(
-        lab.send("ana", &approve([0; 32]), NOW).0,
+        lab.send("ana", &approve([0; 16]), NOW).0,
         answered(Outcome::Refused)
     );
     let held_entry = held(1, Role::Core, 10);

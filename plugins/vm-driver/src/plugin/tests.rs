@@ -36,7 +36,8 @@ fn seen(qemu: Qemu) -> Seen {
     Seen {
         qemu,
         crashes: 0,
-        disks_open: true,
+        disks_open: Some(3),
+        spec: None,
         now: 1_000,
     }
 }
@@ -53,7 +54,7 @@ fn decisions() {
     );
     assert_eq!(
         d(set(3, "on"), Qemu::Running { version: 3 }, true),
-        Next::Wait
+        Next::Settled
     );
     assert_eq!(
         d(set(3, "off"), Qemu::Running { version: 3 }, true),
@@ -113,6 +114,57 @@ fn decisions() {
     );
 }
 
+#[test]
+fn a_newer_entry_restarts_only_for_another_machine() {
+    let entry = |version, vcpus| desired::Desired::Set {
+        version,
+        value: spec_json("on", vcpus),
+    };
+    let running = |vcpus| {
+        let id = vm(VM).unwrap();
+        Seen {
+            spec: Some(
+                wire::vm_desired(&id, 3, &spec_json("on", vcpus))
+                    .unwrap()
+                    .spec,
+            ),
+            ..seen(Qemu::Running { version: 3 })
+        }
+    };
+    let d = |entry: &desired::Desired, seen: &Seen| {
+        decide(VM, Some(entry), seen, &State::Held, 3, true).1
+    };
+    // Written again with the same spec: it runs on, and version 4 counts as
+    // acted on.
+    assert_eq!(d(&entry(4, 1), &running(1)), Next::Settled);
+    assert_eq!(
+        d(&entry(4, 2), &running(1)),
+        Next::Step("power-down".to_owned())
+    );
+    // A host that can't say what it runs restarts nothing.
+    let unknown = seen(Qemu::Running { version: 3 });
+    assert_eq!(d(&entry(4, 2), &unknown), Next::Settled);
+    // Other cloud-init fields alone restart nothing.
+    let mut seeded = running(1);
+    seeded.spec.as_mut().unwrap().cloud_init = Some(nl_vm_qemu::CloudInit {
+        user: "ops".to_owned(),
+        ssh_keys: vec![],
+        host_name: "a".to_owned(),
+        networks: vec![],
+    });
+    assert_eq!(d(&entry(4, 1), &seeded), Next::Settled);
+    // Volumes open for an older version are asked for again.
+    assert_eq!(
+        d(&entry(4, 1), &seen(Qemu::Absent)),
+        Next::Step("open-disks".to_owned())
+    );
+    // Off and stopped is as wanted too.
+    assert_eq!(
+        d(&set(4, "off").unwrap(), &seen(Qemu::Absent)),
+        Next::Settled
+    );
+}
+
 /// A host whose VM is absent until a start, and records each call.
 #[derive(Default)]
 struct FakeHost {
@@ -123,6 +175,9 @@ struct FakeHost {
 impl Hypervisor for FakeHost {
     async fn see(&self, _: &VmId) -> Result<Seen> {
         Ok(seen(self.qemu.lock().unwrap().unwrap_or(Qemu::Absent)))
+    }
+    async fn running(&self) -> Result<Vec<VmId>> {
+        Ok(Vec::new())
     }
     async fn open_disks(&self, _: &VmId, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {
         self.calls

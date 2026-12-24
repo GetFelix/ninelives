@@ -21,13 +21,16 @@ use nl_vm_qemu::{Claim, History, Qemu, Step, VmId, VmSpec, next};
 use crate::wire;
 
 /// What the host can say of one VM, at one moment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
     pub qemu: Qemu,
-    /// Crashes in a row, and whether its volumes are open for the desired
-    /// version, as the host counts them.
+    /// Crashes in a row, as the host counts them.
     pub crashes: u32,
-    pub disks_open: bool,
+    /// The desired version its volumes were last opened for, while they are
+    /// open still.
+    pub disks_open: Option<u64>,
+    /// The spec the QEMU there is was started with, if the host knows it.
+    pub spec: Option<VmSpec>,
     /// The host's monotonic clock in ms, the one `qemu`'s times are on.
     pub now: u64,
 }
@@ -37,6 +40,9 @@ pub struct Seen {
 /// and answers whether it happened.
 pub trait Hypervisor: Send + Sync {
     fn see(&self, vm: &VmId) -> impl Future<Output = Result<Seen>> + Send;
+    /// Every VM that has anything on this host: a QEMU, fenced or not, or
+    /// open volumes. The host loop stops those no longer listed here.
+    fn running(&self) -> impl Future<Output = Result<Vec<VmId>>> + Send;
     fn open_disks(
         &self,
         vm: &VmId,
@@ -96,6 +102,17 @@ fn claim_of(state: &State) -> Claim {
     }
 }
 
+/// Whether a VM running `runs` has to restart to run `wanted`. Its cloud-init
+/// fields don't count: the guest reads its seed on its first boot, so a
+/// restart would change nothing.
+fn needs_restart(runs: &VmSpec, wanted: &VmSpec) -> bool {
+    let wanted = VmSpec {
+        cloud_init: runs.cloud_init.clone(),
+        ..wanted.clone()
+    };
+    *runs != wanted
+}
+
 /// The step `nl_vm_qemu::next` gives for `resource`, and what the loop
 /// should be told. Pure: the plugin's `next` is this.
 pub fn decide(
@@ -124,7 +141,13 @@ pub fn decide(
     let history = History {
         acted: acted_on,
         crashes: seen.crashes,
-        disks_open: seen.disks_open,
+        disks_open: wanted
+            .as_ref()
+            .is_some_and(|d| seen.disks_open == Some(d.version)),
+        other_spec: match (&seen.spec, &wanted) {
+            (Some(runs), Some(d)) => needs_restart(runs, &d.spec),
+            _ => false,
+        },
     };
     let step = next(
         wanted.as_ref(),
@@ -134,6 +157,9 @@ pub fn decide(
         seen.now,
     );
     let told = match &step {
+        // As wanted: the loop counts the entry's version as acted on, also
+        // when it asked for nothing new.
+        Step::Nothing if wanted.is_some() && *claim == State::Held => Next::Settled,
         Step::Nothing => Next::Wait,
         Step::WaitUntil(t) => Next::WaitFor(Duration::from_millis(t.saturating_sub(seen.now))),
         // Deleted while still listed: the index will drop it; until then

@@ -42,7 +42,7 @@ impl fmt::Display for SpecError {
             Self::Disks => "not 1 to 8 disks",
             Self::Boot => "not exactly one boot disk",
             Self::Serial => {
-                "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same"
+                "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same, or one is the seed's"
             }
             Self::Nics => "more than 4 NICs, or two with one MAC",
             Self::Mac => "a MAC is multicast or all zeros",
@@ -154,7 +154,9 @@ impl VmSpec {
                 .iter()
                 .skip(i.saturating_add(1))
                 .any(|e| e.serial == d.serial);
-            if !serial_ok(&d.serial) || repeated {
+            // The seed's own serial, which a guest finds it by.
+            let seeds = self.cloud_init.is_some() && d.serial == "cidata";
+            if !serial_ok(&d.serial) || repeated || seeds {
                 return Err(SpecError::Serial);
             }
         }

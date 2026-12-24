@@ -149,7 +149,7 @@ fn join(
         join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS"],
         now: &now,
     };
-    exchange(&mut session, data, config, &local)
+    exchange(&mut session, data, config, &local, None)
 }
 
 #[test]

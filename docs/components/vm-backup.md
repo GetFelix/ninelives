@@ -1,0 +1,222 @@
+# VM backups
+
+Backups of VM disks to S3-compatible object storage, with retention and
+restore ([#336](https://github.com/GetFelix/ninelives/issues/336)): what lets
+a VM come back after its machine is gone when its disks were local files
+([0021](../decisions/0021-vm-disks-are-files.md)). plugins.md makes backups a
+plugin of their own, `ninelives:vm-backup`, with a backup-target interface;
+S3-compatible storage is its first target (decided 2026-12-23), which covers
+MinIO, Ceph's object gateway and the cloud providers' stores with one
+client. Snapshots come from `storage-local` (#336, part 1); which backups
+to keep is `plugins/vm-backup`'s retention (part 2).
+
+**Status:** design. Snapshots and retention are built; nothing below is.
+
+## What it does
+
+On a schedule or on request, the plugin's controller asks for a backup of
+a VM. The VM driver takes a snapshot of each of its disks, `nl-backup` on
+that machine reads each snapshot, cuts it into 4 MiB chunks, encrypts and
+uploads the chunks the repository does not already hold, then uploads an
+encrypted manifest that lists them, and the backup is recorded on the log.
+Unchanged chunks are not uploaded again, so every backup after the first
+sends only what changed, though it still reads and hashes all the data the
+disk holds. Retention prunes manifests by the policy, and a
+collection pass deletes chunks no manifest names. A restore creates new
+volumes, writes each chunk into them after checking it, and starts the VM
+on any compute machine, which is the path back when a machine is lost.
+
+## What it does not do
+
+- Back up anything but VM disks: not a VM's memory, Felix's data or the
+  machines themselves.
+- Consistent backups of a running guest's filesystems. The first version
+  backs up a stopped VM, or one whose disk writes QEMU has paused while the
+  snapshot is taken; freezing filesystems through a guest agent comes later.
+- Take a snapshot at once. A `storage-local` snapshot is a whole copy (0021),
+  so the VM's writes wait for the data the disk holds to be copied: about
+  100 seconds for 100 GB at 1 GB/s. The policy page says so next to the
+  schedule. A shorter pause needs QEMU to copy blocks before they are
+  overwritten ("Open questions").
+- Replicate disks or keep a VM running through a machine's loss: that is the
+  two-machine disk design (0022).
+- Other targets. The interface below lets NFS or another NineLives machine
+  follow without changing the format.
+
+## Interfaces
+
+### The repository in the bucket
+
+One repository per cluster, under a prefix the plugin's config names:
+
+| Object | Holds |
+|---|---|
+| `<prefix>/config` | The repository's format version, chunk size and the fingerprint of its key, in plain text so a wrong key is reported before anything is decrypted |
+| `<prefix>/chunks/<id[0:2]>/<id>` | One chunk, encrypted |
+| `<prefix>/backups/<vm>/<backup>` | One backup's manifest, encrypted |
+
+A **chunk** is 4 MiB of a disk at a 4 MiB-aligned offset, the last one
+shorter. A chunk that is all zeros, or that lies in a hole of the snapshot,
+is not stored: the manifest leaves its offset out and a restore leaves a
+hole there. A chunk's **id** is HMAC-SHA256 of its bytes under a key
+derived from the repository key, in hex, so equal chunks share one object
+and the bucket's owner learns nothing from the ids. Each chunk object is
+the chunk sealed with ChaCha20-Poly1305 under a second key derived from the
+repository key, with its id as associated data, so one chunk cannot stand
+in for another. The nonce is the first 12 bytes of the id: the same chunk
+always seals to the same object, so an upload repeated after a crash writes
+the same bytes, and two different chunks share a nonce only if their ids
+collide in 96 bits. The cryptography is ring's, the library the join and
+the issuer already carry, as rustls will be for the S3 connection.
+
+A **manifest** names the VM, the backup's id and time (the log's), the VM's
+spec as it was, and for each disk its serial, length and the (offset, chunk
+id) pairs of its stored chunks. It is sealed the same way, with its own
+object key as associated data and a random nonce. It is uploaded last, so
+a backup that stops part way leaves chunks and no manifest.
+
+A manifest is at most 64 MiB, about 2.7 TiB of a VM's data that is not
+zeros. A backup that would pass it is refused while it runs: written, it
+could not be read back, and it would stop every collection. Splitting a
+manifest over several objects would lift this and needs a new format.
+
+### Keys and credentials
+
+The repository key (32 bytes) and the S3 access key come from the
+cluster's secret source, which plugins.md leaves open (shared with
+`nl-sandbox`'s credentials, plugins.md "Open questions"). Backups run
+nowhere but a test cluster until that is decided. Losing the repository key
+loses every backup; mission control shows its fingerprint, and the operator
+keeps a copy off the cluster.
+
+### Services and steps
+
+| Part | Where | Does |
+|---|---|---|
+| Controller | felixd, deterministic | Schedules backups per policy, asks for them, plans retention ([retention](../../plugins/vm-backup/)), asks for prunes and collections, plans restores |
+| `nl-backup` | Each compute machine, its own user, no capabilities | Reads a snapshot from a descriptor `storage-local` passes it, uploads chunks and the manifest; for a restore, writes chunks into a descriptor of a new volume; outbound only to the S3 endpoint (S18) |
+| VM driver | `ninelives:vm-qemu` | Stops or pauses the VM's disk writes for the snapshot, then resumes |
+| `storage-local` | Its store | Takes and deletes the snapshot; creates the restore's volumes; passes descriptors |
+
+Each step is a driver step under 0013: fenced, keyed, with an outcome on
+the action log. A backup's record on the log (VM, backup id, time, manifest
+key, bytes uploaded) is what retention plans over and what `fx why` shows.
+
+### Retention and collection
+
+The controller plans which backups to keep with the policy's `last`,
+`daily`, `weekly` and `monthly` counts and asks `nl-backup` to delete the
+pruned manifests. A collection lists every manifest, reads the chunk ids
+they name, and deletes chunks no manifest names and that are older than 48
+hours by the bucket's own clock, so a backup tried again after a failure
+finds the chunks it already sent.
+
+**A collection never runs beside a backup.** The age alone does not protect
+one: a backup skips a chunk the bucket already holds, and that chunk may be
+months old and named by nothing since its last backup was pruned. A
+collection that had listed the manifests before the new one arrived would
+delete it, and the new backup would be recorded with a chunk missing. S3
+has no lock and not every store a conditional delete, so the controller
+keeps the two apart for the whole repository:
+
+- Backups run beside each other. A due collection goes first: no new backup
+  starts, and the collection waits for the running ones to end.
+- `nl-backup` reports that it is starting a step, and makes its first
+  request to the bucket only once the log holds that report. A report that
+  comes after the controller gave the step up is refused, so a step
+  delivered late does nothing.
+- Every backup and every collection has a deadline (24 hours and 1 hour).
+  `nl-backup` measures it on its own monotonic clock from before it sent
+  that report, starts no request after it, and gives each request a time
+  limit of 5 minutes. A backup past its deadline uploads no
+  manifest; a collection past it deletes nothing more, and the next one
+  goes on from there.
+- When the outcome is `unknown`, because the machine went away, the
+  controller waits until the deadline and 10 minutes have passed since the
+  report on the log before it starts the other kind. A lease alone would
+  not do: the bucket does not check a fence, so a holder that lost its
+  lease could still delete.
+
+### Restore
+
+A restore names a backup and a target: the same VM, which is stopped and
+gets new volumes in place of its old ones, or a new VM. Before it runs,
+mission control shows what changes: the backup's time, each disk's length,
+and the spec differences from the VM as it is now. `nl-backup` checks every
+chunk's id against its bytes after decrypting and before writing; a missing
+or altered chunk stops the restore and names the chunk, and the new volumes
+are deleted.
+
+## Invariants
+
+- **B1.** Nothing reaches the bucket unencrypted except `config`.
+- **B2.** A manifest is uploaded only after every chunk it names is.
+- **B3.** A restore writes no chunk whose id does not match its bytes, and
+  leaves no volume behind when it fails.
+- **B4.** A collection deletes no chunk named by any manifest, and no chunk
+  younger than 48 hours.
+- **B5.** A policy that keeps nothing is refused (retention's own check).
+- **B6.** `nl-backup` opens no volume or snapshot by path; it gets
+  descriptors from `storage-local`.
+- **B7.** No collection's delete overlaps a backup, from the backup's first
+  look at the bucket to its manifest, whatever became of the machine that
+  ran either.
+
+## Failure modes
+
+| Failure | What happens | Why that is acceptable |
+|---|---|---|
+| S3 unreachable or refusing | The backup step's outcome is a failure; the snapshot is deleted; the next schedule tries again | Nothing half-written counts as a backup (B2) |
+| A backup stops part way | Chunks without a manifest; collection removes them after 48 hours | Room on S3 for two days |
+| The machine is lost mid-backup | The same, from the controller's view: an intent with no outcome resolves `unknown`, then a new attempt | Driver semantics (0013) |
+| A chunk is missing or altered in the bucket | Restore stops and names it (B3); other backups that do not name it still restore | Content ids find it; nothing guesses |
+| Wrong repository key | `config`'s fingerprint does not match; nothing is decrypted or written | Reported before any work |
+| The repository key is lost | No backup can be read | Stated where the key is set; mission control shows its fingerprint |
+| A collection's machine is cut off and keeps deleting | It stops at its deadline; no backup starts until that and 10 minutes have passed (B7) | Backups wait up to 70 minutes |
+| A backup's machine is cut off and keeps uploading | It uploads no manifest after its deadline; no collection starts before | Collection waits up to a day; the bucket grows meanwhile |
+| The pool has no room for the snapshot | The step fails before the VM's writes are paused, and says how much room is missing. A snapshot takes room for the disk's whole length (0021), so a pool more than half promised may not back up its largest disk | Shown on the VM and its policy; nothing is overcommitted to make a backup |
+
+## Security
+
+`nl-backup` runs as its own user with no capability, reaches the S3
+endpoint and Felix only, and holds the repository key and S3 credentials.
+It reads volumes only through descriptors it is given, so it cannot read a
+volume nobody asked it to back up. The bucket is another matter: every
+compute machine's `nl-backup` holds the same key and credentials, so one
+that is taken over can read, and delete, the backups of every VM in the
+cluster. A key per tenant, and credentials that can write but not delete on
+the machines that only back up, are for the secret source's design. The bucket's owner sees object sizes,
+counts and times, and nothing of their content or which chunks are equal
+across clusters. A bucket owner who deletes or rolls back objects can deny
+a restore but not change what it writes (B3). Object lock, so that a
+compromised cluster cannot delete its own backups, is a later option of the
+target.
+
+Requirements and threats: S18 (outbound to the endpoint only), T90 (the
+plugin reaches only volumes it is handed), and #333's restart elsewhere,
+which restores from here when a volume's `hosts` leave it nowhere to start.
+
+## Test plan
+
+| Check | Where |
+|---|---|
+| Chunking of a sparse file: holes and zero chunks left out, offsets and the last short chunk right | Unit |
+| Sealing and opening chunks and manifests; a chunk under another id, a flipped byte, the wrong key all refused | Unit |
+| Backup then restore through an S3 server in the test (MinIO's binary, pinned): byte-identical volumes, holes kept | Integration |
+| A second backup of a lightly changed disk uploads only the changed chunks | Integration |
+| A backup killed before its manifest, then a collection: chunks kept inside 48 hours, removed after | Integration with a fake clock |
+| A chunk whose last manifest was pruned more than 48 hours ago, used again by a new backup while a collection is due: the backup restores | Model of the controller and `nl-backup`, with a machine cut off at each step |
+| A restore with a missing chunk fails, names it, and leaves no volume | Integration |
+| A VM backed up on one machine, its machine removed, restored and booted on another | qemu, two machines (#336's done criterion) |
+
+## Open questions
+
+- The cluster's secret source for the repository key and S3 credentials,
+  shared with plugins.md's open question. Decided before backups leave a
+  test cluster.
+- Freezing guest filesystems for consistent backups of a running VM,
+  through QEMU's guest agent.
+- A shorter pause for a running VM: QEMU copying blocks before they are
+  overwritten into the snapshot's file, and its dirty bitmaps to read only
+  what changed.
+- Object lock and a second target (NFS or another NineLives machine).

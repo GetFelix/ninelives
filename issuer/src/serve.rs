@@ -420,12 +420,19 @@ fn certified<D: Disk>(
     let done = match (shared.clock.now(), got) {
         (None, _) => turn(link, Refusal::Retry(RETRY), Turned::Unsynchronized),
         (Some(_), Got::Unreadable) => turn(link, Refusal::BadRequest, Turned::Unreadable),
-        (Some(now), Got::Message(Message::Renew { entries })) => {
+        (
+            Some(now),
+            Got::Message(Message::Renew {
+                entries,
+                tpm_signature,
+            }),
+        ) => {
             let req = renew::Request {
                 now,
                 exporter: link.renew_exporter(),
             };
-            let (message, note) = shared.with_renewals(|r| r.renew(client, &entries, &req))?;
+            let (message, note) = shared
+                .with_renewals(|r| r.renew(client, &entries, tpm_signature.as_deref(), &req))?;
             match link.send(&message) {
                 Ok(()) => Done::Renew(note),
                 Err(e) => Done::Dropped(e.kind()),

@@ -142,7 +142,7 @@ unsynchronized, every request gets Refused(`retry`).
 
 | Message | Type | Fields |
 |---|---|---|
-| Renew | 8 | Tag 2, 1 to 3 entries of 263 bytes, kinds strictly increasing: the kind, 1 byte; the current serial, 16 bytes; the current public key as a P-256 SubjectPublicKeyInfo, 91 bytes; the new public key, 91 bytes; the new key's signature `r ‖ s`, 64 bytes. Tag 3, the same number of 64-byte signatures by each current key, in the same order |
+| Renew | 8 | Tag 2, 1 to 3 entries of 263 bytes, kinds strictly increasing: the kind, 1 byte; the current serial, 16 bytes; the current public key as a P-256 SubjectPublicKeyInfo, 91 bytes; the new public key, 91 bytes; the new key's signature `r ‖ s`, 64 bytes. Tag 3, the same number of 64-byte signatures by each current key, in the same order. Tag 4, only from a node that joined with attestation: the cluster key's `TPMT_SIGNATURE`, 1 to 256 bytes ([attested join](attested-join.md#renewal)) |
 | Renewed | 9 | Tag 2, repeated once per kind as in Issued's tag 9. Tag 3, the issuer's time, 8 bytes |
 | Assert | 10 | No fields |
 | Assertion | 11 | Tag 2, the JWT, 1 to 2048 ASCII bytes. Tag 3, the issuer's time, 8 bytes |
@@ -234,6 +234,9 @@ The issuer renews only if every one of these holds:
   both signatures verify.
 - No new key has been seen before (join check 6), none equals another, and
   none equals a current key.
+- For a node that joined with attestation, the cluster key the registry
+  recorded signed for this connection (tag 4,
+  [attested join](attested-join.md#renewal)).
 - No new leaf would outlive its intermediate (join check 8).
 
 The issuer then makes one durable write recording each new serial and key
@@ -755,7 +758,7 @@ The operator tool polls Alerts with a cursor. M1 has no push.
 | `operators-expiry` | Daily, from 30 days before the operator list expires |
 | `registry-torn` | A torn final entry was truncated at startup |
 | `break-glass` | A break-glass renewal was made |
-| `attestation` | An attested join failed a check after its EK matched; the token is spent |
+| `attestation` | An attested join failed a check after its EK matched, and the token is spent; or a node that joined with attestation asked to renew without a good signature by its cluster key |
 | `ek-mismatch` | A join for a token with an EK pin came with another EK, with no attestation, or with a live node's EK; the token stays open |
 
 ### Provisioning an issuer

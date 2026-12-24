@@ -43,6 +43,11 @@ fn samples() -> Vec<Message> {
                 renew_entry(Kind::BrokerTls, 1),
                 renew_entry(Kind::BrokerInternal, 2),
             ],
+            tpm_signature: None,
+        },
+        Message::Renew {
+            entries: vec![renew_entry(Kind::FelixdClient, 3)],
+            tpm_signature: Some(vec![0x5c; MAX_TPM_SIGNATURE]),
         },
         Message::Renewed {
             certs: issued().certs,
@@ -802,12 +807,17 @@ fn renew_matches_the_hand_written_layout() {
     ];
     let m = Message::Renew {
         entries: entries.clone(),
+        tpm_signature: None,
     };
     assert_eq!(body(&m), renew_body(&entries));
     let (content, signatures) = renew_contents(&entries);
     assert_eq!(content.len(), 3 * 263);
     assert_eq!(signatures.len(), 3 * 64);
-    let Message::Renew { entries: back } = Message::decode(&renew_body(&entries)).unwrap() else {
+    let Message::Renew {
+        entries: back,
+        tpm_signature: None,
+    } = Message::decode(&renew_body(&entries)).unwrap()
+    else {
         panic!()
     };
     assert_eq!(back, entries);
@@ -822,7 +832,8 @@ fn a_renew_names_one_to_three_kinds_in_order_with_a_signature_each() {
     for bad in [vec![], vec![b, a], vec![a, a], vec![a, b, c, d]] {
         assert!(
             Message::Renew {
-                entries: bad.clone()
+                entries: bad.clone(),
+                tpm_signature: None,
             }
             .encode()
             .is_err(),
@@ -857,7 +868,8 @@ fn a_renew_names_one_to_three_kinds_in_order_with_a_signature_each() {
     *not_p256.spki.get_mut(20).unwrap() ^= 1;
     assert_eq!(
         Message::Renew {
-            entries: vec![not_p256]
+            entries: vec![not_p256],
+            tpm_signature: None,
         }
         .encode()
         .unwrap_err(),
@@ -869,7 +881,8 @@ fn a_renew_names_one_to_three_kinds_in_order_with_a_signature_each() {
     *not_p256.current_spki.get_mut(20).unwrap() ^= 1;
     assert_eq!(
         Message::Renew {
-            entries: vec![not_p256]
+            entries: vec![not_p256],
+            tpm_signature: None,
         }
         .encode()
         .unwrap_err(),
@@ -1135,4 +1148,54 @@ fn only_issued_repeats_tags_9_and_10() {
     }
     records::push(&mut body, 10, &[1; 4]).unwrap();
     assert!(matches!(err(&body), MessageError::Record(_)));
+}
+
+#[test]
+fn a_renew_s_tpm_signature_is_tag_4_of_1_to_256_bytes() {
+    let entries = [renew_entry(Kind::FelixdClient, 1)];
+    let (content, signatures) = renew_contents(&entries);
+    for len in [1, MAX_TPM_SIGNATURE] {
+        let m = Message::Renew {
+            entries: entries.to_vec(),
+            tpm_signature: Some(vec![3; len]),
+        };
+        let Message::Renew {
+            entries: back,
+            tpm_signature: Some(sig),
+        } = Message::decode(&body(&m)).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((back.as_slice(), sig), (&entries[..], vec![3; len]));
+    }
+    for len in [0, MAX_TPM_SIGNATURE + 1] {
+        assert!(
+            Message::Renew {
+                entries: entries.to_vec(),
+                tpm_signature: Some(vec![3; len]),
+            }
+            .encode()
+            .is_err()
+        );
+        let sig = vec![3; len];
+        assert!(matches!(
+            err(&records(&[
+                (1, &[8]),
+                (2, &content),
+                (3, &signatures),
+                (4, &sig)
+            ])),
+            MessageError::WrongLength { tag: 4, .. }
+        ));
+    }
+    // Tag 5 is no Renew's.
+    assert!(matches!(
+        err(&records(&[
+            (1, &[8]),
+            (2, &content),
+            (3, &signatures),
+            (5, &[1])
+        ])),
+        MessageError::UnexpectedTag { tag: 5, .. }
+    ));
 }

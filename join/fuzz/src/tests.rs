@@ -153,6 +153,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                     new_signature: [11; SIGNATURE_LEN],
                     current_signature: [12; SIGNATURE_LEN],
                 }],
+                tpm_signature: None,
             },
         ),
         (

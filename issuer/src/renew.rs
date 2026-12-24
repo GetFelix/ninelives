@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX, renew_message};
+use ninelives_join::tpm::{self, Public};
 use ninelives_join::wire::{IssuedCert, Kind, Message, Refusal, RenewEntry};
 use ring::rand::SecureRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
@@ -70,6 +71,11 @@ pub enum Why {
     BadSignature,
     /// Two new keys alike.
     SameKey,
+    /// A node joined with attestation sent no signature by its cluster
+    /// key, or one that does not verify (alerted).
+    Tpm,
+    /// A signature by a cluster key from a node that joined without one.
+    NotAttested,
     /// A new key the registry has seen before (join check 6).
     KeySeen,
     /// An intermediate not valid now (join check 8).
@@ -89,6 +95,7 @@ pub enum Why {
 pub fn refusal(why: Why) -> Refusal {
     match why {
         Why::Intermediate | Why::Disk => Refusal::Retry(RETRY),
+        Why::NotAttested => Refusal::BadRequest,
         _ => Refusal::TokenRefused,
     }
 }
@@ -190,9 +197,10 @@ impl<D: Disk> Renewals<'_, D> {
         &mut self,
         client: &[u8],
         entries: &[RenewEntry],
+        tpm_signature: Option<&[u8]>,
         req: &Request,
     ) -> Result<(Message, Note), Stop> {
-        match self.attempt(client, entries, req) {
+        match self.attempt(client, entries, tpm_signature, req) {
             Ok(done) => Ok(done),
             Err(Fail::Why(why)) => Ok((Message::Refused(refusal(why)), Note::Refused(why))),
             Err(Fail::Stop(stop)) => Err(stop),
@@ -203,6 +211,7 @@ impl<D: Disk> Renewals<'_, D> {
         &mut self,
         client: &[u8],
         entries: &[RenewEntry],
+        tpm_signature: Option<&[u8]>,
         req: &Request,
     ) -> Result<(Message, Note), Fail> {
         let presented = cert::presented(client).ok_or(Why::Certificate)?;
@@ -228,6 +237,26 @@ impl<D: Disk> Renewals<'_, D> {
         }
         if !distinct_keys(entries) {
             return Err(Why::SameKey.into());
+        }
+        // A node that joined with attestation proves at each renewal that its
+        // TPM took part (attested-join.md, "Renewal layouts").
+        match (&node.attested, tpm_signature) {
+            (None, None) => {}
+            (None, Some(_)) => return Err(Why::NotAttested.into()),
+            (Some(attested), signature) => {
+                let verified = signature.is_some_and(|s| {
+                    Public::parse(&attested.cluster_key)
+                        .is_ok_and(|key| tpm::check_renew_signature(&key, &req.exporter, s).is_ok())
+                });
+                if !verified {
+                    self.alert(
+                        AlertKind::Attestation,
+                        who.node.as_bytes().to_vec(),
+                        req.now,
+                    )?;
+                    return Err(Why::Tpm.into());
+                }
+            }
         }
         match who.superseded_by {
             None => self.fresh(&who, &node, entries, req),

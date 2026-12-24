@@ -220,8 +220,8 @@ pub enum Refusal {
     /// An image allowed already with another PCR 11, one more than
     /// [`MAX_IMAGES`], or a removal of one not allowed.
     Image,
-    /// A token with an EK pin joined without that EK, or an attested
-    /// join's cluster key that is not the held one's.
+    /// A token with an EK pin joined without that EK, an attested join's
+    /// cluster key that is not the held one's, or an EK a live node holds.
     Attestation,
 }
 
@@ -248,7 +248,9 @@ impl fmt::Display for Refusal {
             Self::BreakGlass => "break-glass authorization not valid, not this cluster's or closed",
             Self::Intermediate => "intermediate step out of order, or its certificate not valid",
             Self::Image => "image allowed with another PCR 11, too many images, or none to remove",
-            Self::Attestation => "join without the token's EK, or with another cluster key",
+            Self::Attestation => {
+                "join without the token's EK, with another cluster key, or with a live node's EK"
+            }
         };
         f.write_str(s)
     }
@@ -765,6 +767,11 @@ impl State {
                     .as_ref()
                     .is_some_and(|held| *held != a.cluster_key)
                 {
+                    return Err(Refusal::Attestation);
+                }
+                // A5 again: two joins with one EK can both pass the Endorse
+                // before either is recorded.
+                if self.ek_holder(pin, &j.node).is_some() {
                     return Err(Refusal::Attestation);
                 }
             }

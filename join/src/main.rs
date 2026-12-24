@@ -99,7 +99,17 @@ mod linux {
             // join's group on a first boot, and Landlock): the join is
             // version 1, and a token with an EK pin is refused with an alert
             // at the issuer.
-            let device = Device::open(std::path::Path::new(TPM)).ok()?;
+            let device = match Device::open(std::path::Path::new(TPM)) {
+                Ok(device) => device,
+                Err(e) => {
+                    // Said, since such a machine's token may be refused
+                    // for it.
+                    if e.kind() != io::ErrorKind::NotFound {
+                        say(&format!("joining without attestation: {TPM}: {e}"));
+                    }
+                    return None;
+                }
+            };
             let log = self.data.as_ref()?.join(ninelives_join::attest::EVENT_LOG);
             Some(Box::new(Tpm::new(device, log)))
         }

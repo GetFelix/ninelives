@@ -442,12 +442,12 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | Entry | Type | Fields |
 |---|---|---|
 | Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the four roots' fingerprints; the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
-| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time |
+| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)) |
 | TokenRevoked | 3 | Token id; operator; time |
-| Held | 4 | Token id; the proven kinds and public keys; time |
+| Held | 4 | Token id; the proven kinds and public keys; time; for an attested join, the cluster key |
 | Blocked | 5 | Token id; time |
 | Approved | 6 | Token id; the fingerprint the operator typed, the first 16 bytes the console shows; operator; time |
-| Joined | 7 | Token id; node id; role; incarnation; for each kind, the serial, the SHA-256 of the public key, and `notAfter`; time |
+| Joined | 7 | Token id; node id; role; incarnation; for each kind, the serial, the SHA-256 of the public key, and `notAfter`; time; for an attested join, the EK's pin and the cluster key |
 | Renewed | 8 | Node id; for each kind, the old serial, the new serial, the SHA-256 of the new key, and `notAfter`; time |
 | NodeRevoked | 9 | Node id; operator; time |
 | SerialRefused | 10 | Serial; operator; time |
@@ -457,6 +457,9 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | Intermediate | 14 | The CA; the new intermediate's certificate; its state: `prepared`, `active` or `retired` (0008's steps); operator; time |
 | BreakGlass | 15 | The root-signed authorization; operator; time |
 | Alert | 16 | The alert's kind, below, and its subject: a token id, node id or serial; time |
+| ImageAllowed | 17 | The UKI's Authenticode hash; its PCR 11; its name; operator; time; the kernel's hash, if the firmware measures it |
+| ImageRemoved | 18 | The UKI's hash; operator; time |
+| AttestationFailed | 19 | Token id; the number of the check that failed; time. It closes the token |
 
 Every public key the registry has ever seen is in a Held, Joined or Renewed
 entry, so join check 6 and the renew check need no separate list.
@@ -752,6 +755,8 @@ The operator tool polls Alerts with a cursor. M1 has no push.
 | `operators-expiry` | Daily, from 30 days before the operator list expires |
 | `registry-torn` | A torn final entry was truncated at startup |
 | `break-glass` | A break-glass renewal was made |
+| `attestation` | An attested join failed a check after its EK matched; the token is spent |
+| `ek-mismatch` | A join for a token with an EK pin came with another EK, with no attestation, or with a live node's EK; the token stays open |
 
 ### Provisioning an issuer
 

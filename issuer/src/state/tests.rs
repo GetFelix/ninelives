@@ -593,6 +593,34 @@ fn a_pinned_token_joins_only_with_its_ek_and_held_cluster_key() {
     assert_eq!(s.node("c3").unwrap().attested, Some(right));
     assert_eq!(s.ek_holder(&[0xe4; 32], "other"), Some("c3"));
     assert_eq!(s.ek_holder(&[0xe4; 32], "c3"), None);
+    // A second token for the same EK, under way at the same time, joins no
+    // other node while this one lives.
+    let Entry::TokenMade(t) = testutil::token_made(5, Role::Core, "c5") else {
+        panic!()
+    };
+    s.apply(&Entry::TokenMade(TokenMade {
+        ek: Some([0xe4; 32]),
+        ..t
+    }))
+    .unwrap();
+    let Entry::Joined(j) = testutil::joined(5, Role::Core, "c5", 500, 500) else {
+        panic!()
+    };
+    let second = Entry::Joined(Joined {
+        attested: Some(AttestedJoin {
+            ek: [0xe4; 32],
+            cluster_key: cluster_key(),
+        }),
+        ..j
+    });
+    assert_eq!(refuse(&mut s, &second), Refusal::Attestation);
+    s.apply(&Entry::NodeRevoked {
+        node: "c3".into(),
+        operator: "ana".into(),
+        time: NOW,
+    })
+    .unwrap();
+    s.apply(&second).unwrap();
     // An unpinned token's Joined may not claim attestation.
     let mut s = with_worker();
     s.apply(&testutil::token_made(4, Role::Worker, "w4"))

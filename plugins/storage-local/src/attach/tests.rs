@@ -479,6 +479,16 @@ fn another_uid_is_dropped_before_it_can_ask() {
     assert!(client.recv().is_none(), "the connection is closed");
 }
 
+/// The driver runs as another user, and a connection needs write on the
+/// socket, which the usual umask takes from everyone but its owner.
+#[test]
+fn another_user_may_connect() {
+    let dir = TempDir::new();
+    let path = dir.0.join("attach");
+    let _listener = listen(&path).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o666);
+}
+
 #[test]
 fn a_closed_connection_is_let_go() {
     let dir = TempDir::new();

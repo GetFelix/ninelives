@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::{AtFlags, CWD, unlinkat};
+use rustix::fs::{AtFlags, CWD, Mode, chmodat, unlinkat};
 use rustix::io::Errno;
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvFlags, ReturnFlags, SendAncillaryBuffer,
@@ -34,10 +34,15 @@ use wire::{Entry, MAX_LIST, MAX_MESSAGE, Reason, Reply, Request};
 /// closed. The VM driver keeps one.
 pub const MAX_CONNECTIONS: usize = 8;
 
+/// The socket's mode. Its directory says who may reach it.
+pub const SOCKET_MODE: u32 = 0o666;
+
 /// Binds the attach socket at `path`, replacing a socket a previous run
 /// left there. The directory's mode and group are the image's to set
 /// (storage-local.md): only the VM driver's user may reach the socket at
-/// all, and the uid check is the second fence.
+/// all, and the uid check is the second fence. The socket itself is
+/// [`SOCKET_MODE`] whatever the umask: a connection needs write on it, and
+/// the driver runs as another user.
 pub fn listen(path: &Path) -> io::Result<OwnedFd> {
     let fd = socket_with(
         AddressFamily::UNIX,
@@ -50,6 +55,12 @@ pub fn listen(path: &Path) -> io::Result<OwnedFd> {
         Err(e) => return Err(e.into()),
     }
     bind(&fd, &SocketAddrUnix::new(path)?)?;
+    chmodat(
+        CWD,
+        path,
+        Mode::from_raw_mode(SOCKET_MODE),
+        AtFlags::empty(),
+    )?;
     listen_on(&fd, i32::try_from(MAX_CONNECTIONS).unwrap_or(8))?;
     Ok(fd)
 }

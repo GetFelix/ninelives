@@ -377,3 +377,167 @@ fn a_saved_answer_that_is_not_one_renewed_frame_is_refused() {
         Err(Error::RenewedKinds)
     );
 }
+
+/// What `nl-tpm` answers, fixed.
+struct FixedTpm(TpmAnswer, usize);
+
+impl Tpm for FixedTpm {
+    fn sign(&mut self, _: &[u8; 32]) -> TpmAnswer {
+        self.1 += 1;
+        self.0.clone()
+    }
+}
+
+fn issuer_with(answer: Option<Message>) -> crate::testissuer::Issuer {
+    use crate::testissuer::{Issuer, Step};
+    Issuer::new(answer.map_or_else(|| vec![Step::Drop], |m| vec![Step::Give(m)]))
+}
+
+#[test]
+fn an_attempt_sends_renew_and_installs_what_comes_back() {
+    let (w, disk) = World::new(Service::Felixd);
+    let new = pending(&disk, Service::Felixd).unwrap();
+    let certs = w.certs(&new, 0x20, "node-7");
+    let mut issuer = issuer_with(Some(Message::Renewed { certs, time: now() }));
+    let mut tpm = FixedTpm(TpmAnswer::NoSocket, 0);
+    assert_eq!(
+        attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
+        Ok(Attempt::Renewed)
+    );
+    assert_eq!(tpm.1, 1);
+    let Ok(Message::Renew { entries }) = Message::decode(&issuer.sent[0][4..]) else {
+        panic!("not a Renew");
+    };
+    assert_eq!(entries[0].spki, new.keys()[0].spki());
+    let (current, _) = read_current(&disk, Service::Felixd).unwrap();
+    assert_eq!(current[0].serial, [0x20; 16]);
+    assert!(disk.file(&Service::Felixd.pending_path()).is_none());
+}
+
+#[test]
+fn a_tpm_that_does_not_sign_holds_the_renew_back() {
+    let (_, disk) = World::new(Service::Felixd);
+    let mut issuer = issuer_with(None);
+    let mut tpm = FixedTpm(TpmAnswer::Refused, 0);
+    assert_eq!(
+        attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
+        Ok(Attempt::Retry(RETRY_SOON))
+    );
+    assert!(issuer.sent.is_empty());
+}
+
+#[test]
+fn refusals_and_silence_wait_and_keep_the_pending_keys() {
+    for (answer, want) in [
+        (
+            Some(Message::Refused(wire::Refusal::Retry(Duration::from_secs(
+                30,
+            )))),
+            Attempt::Retry(Duration::from_secs(30)),
+        ),
+        (
+            Some(Message::Refused(wire::Refusal::Retry(Duration::from_secs(
+                3600,
+            )))),
+            Attempt::Retry(RETRY_SLOW),
+        ),
+        (
+            Some(Message::Refused(wire::Refusal::TokenRefused)),
+            Attempt::Refused("token_refused"),
+        ),
+        (
+            Some(Message::Refused(wire::Refusal::BadRequest)),
+            Attempt::Refused("bad_request"),
+        ),
+        (
+            Some(Message::Assert),
+            Attempt::Refused("a message out of turn"),
+        ),
+        (None, Attempt::Retry(RETRY_SOON)),
+    ] {
+        let (_, disk) = World::new(Service::Felixd);
+        let mut issuer = issuer_with(answer);
+        let mut tpm = FixedTpm(TpmAnswer::NoSocket, 0);
+        assert_eq!(
+            attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
+            Ok(want)
+        );
+        assert!(disk.file(&Service::Felixd.pending_path()).is_some());
+        let (current, _) = read_current(&disk, Service::Felixd).unwrap();
+        assert_eq!(current[0].serial, [0x10; 16]);
+    }
+}
+
+#[test]
+fn an_answer_that_is_not_what_was_asked_installs_nothing() {
+    let (w, disk) = World::new(Service::Felixd);
+    // Certificates for the old keys, not the pending ones.
+    let certs = w.certs(&w.keys, 0x20, "node-7");
+    let mut issuer = issuer_with(Some(Message::Renewed { certs, time: now() }));
+    let mut tpm = FixedTpm(TpmAnswer::NoSocket, 0);
+    assert_eq!(
+        attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
+        Ok(Attempt::Refused("the answer is not what was asked"))
+    );
+    assert!(disk.file(&Service::Felixd.renewed_path()).is_none());
+    let (current, _) = read_current(&disk, Service::Felixd).unwrap();
+    assert_eq!(current[0].serial, [0x10; 16]);
+}
+
+#[test]
+fn a_saved_answer_is_installed_at_start_without_the_issuer() {
+    let (w, disk) = World::new(Service::ControlPlane);
+    assert_eq!(resume(&disk, Service::ControlPlane), Ok(false));
+    let new = pending(&disk, Service::ControlPlane).unwrap();
+    let certs = w.certs(&new, 0x30, "node-7");
+    save_renewed(&disk, Service::ControlPlane, &certs, now()).unwrap();
+    assert_eq!(resume(&disk, Service::ControlPlane), Ok(true));
+    let (current, _) = read_current(&disk, Service::ControlPlane).unwrap();
+    assert!(current.iter().all(|c| c.serial[0] >= 0x30));
+    assert_eq!(resume(&disk, Service::ControlPlane), Ok(false));
+}
+
+#[test]
+fn nl_tpm_s_answer_is_a_length_and_a_signature_or_a_refusal() {
+    assert_eq!(
+        parse_tpm_answer(&[0, 2, 7, 8]),
+        TpmAnswer::Signature(vec![7, 8])
+    );
+    let mut long = vec![1, 0];
+    long.extend_from_slice(&[9; 256]);
+    assert!(matches!(parse_tpm_answer(&long), TpmAnswer::Signature(_)));
+    for bad in [&[][..], &[0], &[0, 0], &[0, 2, 7], &[0, 2, 7, 8, 9]] {
+        assert_eq!(parse_tpm_answer(bad), TpmAnswer::Refused, "{bad:?}");
+    }
+    let mut over = vec![1, 1];
+    over.extend_from_slice(&[9; 257]);
+    assert_eq!(parse_tpm_answer(&over), TpmAnswer::Refused);
+}
+
+#[test]
+fn the_socket_is_asked_with_the_exporter_alone() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    let dir = std::env::temp_dir().join(format!("nl-renew-tpm-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sign");
+    let _ = std::fs::remove_file(&path);
+    let mut tpm = TpmSocket { path: path.clone() };
+    assert_eq!(tpm.sign(&[1; 32]), TpmAnswer::NoSocket);
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for answer in [vec![0, 3, 4, 5, 6], vec![0]] {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut request = [0u8; 32];
+            s.read_exact(&mut request).unwrap();
+            seen.push(request);
+            s.write_all(&answer).unwrap();
+        }
+        seen
+    });
+    assert_eq!(tpm.sign(&[2; 32]), TpmAnswer::Signature(vec![4, 5, 6]));
+    assert_eq!(tpm.sign(&[3; 32]), TpmAnswer::Refused);
+    assert_eq!(server.join().unwrap(), vec![[2; 32], [3; 32]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

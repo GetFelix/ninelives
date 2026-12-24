@@ -447,5 +447,226 @@ pub fn install(
     data.sync().map_err(|e| io(&e))
 }
 
+/// How long to wait after an attempt that got no answer, or that `nl-tpm`
+/// could not sign for (renew.md, "When it renews").
+pub const RETRY_SOON: Duration = Duration::from_secs(600);
+/// How long to wait after a refusal for good, or an answer that is not
+/// what was asked: slowly enough to cost nothing, soon enough to pick up an
+/// operator's fix.
+pub const RETRY_SLOW: Duration = Duration::from_secs(3600);
+
+/// What `nl-tpm` answered for this connection's exporter
+/// (renew.md, "The cluster key's signature").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TpmAnswer {
+    /// No socket: the machine has no cluster key, and Renew carries none.
+    NoSocket,
+    /// The cluster key's `TPMT_SIGNATURE`.
+    Signature(Vec<u8>),
+    /// A refusal, or no answer in time: send no Renew.
+    Refused,
+}
+
+/// Asks `nl-tpm` for the cluster key's signature over an exporter.
+pub trait Tpm {
+    /// Asks once.
+    fn sign(&mut self, exporter: &[u8; 32]) -> TpmAnswer;
+}
+
+/// What one attempt came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attempt {
+    /// The new certificates are installed.
+    Renewed,
+    /// Try again after this long, with the same pending keys.
+    Retry(Duration),
+    /// Refused for good (`token_refused` or `bad_request`), or the answer
+    /// was not what was asked: recorded, and tried again slowly.
+    Refused(&'static str),
+}
+
+/// Finishes a renewal that stopped while installing, from the saved
+/// answer and without the issuer. Answers whether there was one. Run at
+/// every start, before anything is read or sent.
+///
+/// # Errors
+///
+/// As [`saved_renewed`], [`pending`] and [`install`].
+pub fn resume(data: &impl Data, service: Service) -> Result<bool, Error> {
+    let Some(certs) = saved_renewed(data, service)? else {
+        return Ok(false);
+    };
+    let keys = pending(data, service)?;
+    install(data, service, &certs, &keys)?;
+    Ok(true)
+}
+
+/// One renewal over an open connection whose exporter is the renewal's
+/// (renew.md, "One renewal", steps 1 and 3 to 7). The connection presents
+/// the service's [`Service::connects_with`] certificate.
+///
+/// # Errors
+///
+/// A file that does not read or write, from [`read_current`], [`pending`],
+/// [`save_renewed`] or [`install`]: the caller records it and tries again
+/// slowly.
+pub fn attempt(
+    data: &impl Data,
+    service: Service,
+    conn: &mut impl crate::exchange::Channel,
+    tpm: &mut impl Tpm,
+) -> Result<Attempt, Error> {
+    let (current, current_keys) = read_current(data, service)?;
+    let new = pending(data, service)?;
+    let Ok(exporter) = conn.exporter() else {
+        return Ok(Attempt::Retry(RETRY_SOON));
+    };
+    let entries = entries(&current, &current_keys, &new, &exporter)?;
+    // Asked whenever the socket is there. Renew carries the signature as
+    // its tag 4 once the wire has it (attested-join.md, slice 6); a
+    // refusal holds the Renew back so a busy machine raises no alert.
+    match tpm.sign(&exporter) {
+        TpmAnswer::NoSocket | TpmAnswer::Signature(_) => {}
+        TpmAnswer::Refused => return Ok(Attempt::Retry(RETRY_SOON)),
+    }
+    if conn.send(&Message::Renew { entries }).is_err() {
+        return Ok(Attempt::Retry(RETRY_SOON));
+    }
+    match conn.receive() {
+        Ok(Message::Renewed { certs, time }) => {
+            if check_renewed(data, &certs, time, &current, &new).is_err() {
+                return Ok(Attempt::Refused("the answer is not what was asked"));
+            }
+            save_renewed(data, service, &certs, time)?;
+            install(data, service, &certs, &new)?;
+            Ok(Attempt::Renewed)
+        }
+        Ok(Message::Refused(wire::Refusal::Retry(delay))) => Ok(Attempt::Retry(
+            delay.clamp(Duration::from_secs(1), RETRY_SLOW),
+        )),
+        Ok(Message::Refused(wire::Refusal::TokenRefused)) => Ok(Attempt::Refused("token_refused")),
+        Ok(Message::Refused(wire::Refusal::BadRequest)) => Ok(Attempt::Refused("bad_request")),
+        Ok(_) => Ok(Attempt::Refused("a message out of turn")),
+        Err(_) => Ok(Attempt::Retry(RETRY_SOON)),
+    }
+}
+
+/// A renewal's connection: the join's session, with the renewal's
+/// exporter in place of the join's.
+#[derive(Debug)]
+pub struct RenewSession<S: std::io::Read + std::io::Write>(pub crate::tls::Session<S>);
+
+impl<S: std::io::Read + std::io::Write> crate::exchange::Channel for RenewSession<S> {
+    fn exporter(&self) -> Result<[u8; 32], crate::state::Stop> {
+        self.0.renew_exporter()
+    }
+
+    fn issuer_root(&self) -> Result<Vec<u8>, crate::state::Stop> {
+        self.0.issuer_root()
+    }
+
+    fn send(&mut self, message: &Message) -> Result<(), crate::state::Stop> {
+        self.0.send(message)
+    }
+
+    fn receive(&mut self) -> Result<Message, crate::state::Stop> {
+        self.0.receive()
+    }
+}
+
+/// The SHA-256 of the issuer root's public key, the pin the connection
+/// checks, from `trust/issuer.pem`.
+///
+/// # Errors
+///
+/// [`Error::Io`] or a root that does not read.
+pub fn issuer_pin(data: &impl Data) -> Result<[u8; 32], Error> {
+    use sha2::{Digest, Sha256};
+    let bad = Error::Io(std::io::ErrorKind::InvalidData);
+    let roots = read_pem(data, &format!("{TRUST}/issuer.pem"), pem::CERTIFICATE)?;
+    let [root] = <[Vec<u8>; 1]>::try_from(roots).map_err(|_| bad)?;
+    let cert = der::parse(&root).map_err(|_| bad)?;
+    Ok(Sha256::digest(cert.spki).into())
+}
+
+/// The certificate a service connects with, as rustls takes it: the leaf
+/// and its key's PKCS#8.
+///
+/// # Errors
+///
+/// As [`read_current`].
+pub fn identity(
+    current: &[Current],
+    keys: &KeySet,
+    service: Service,
+) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), Error> {
+    let kind = service.connects_with();
+    let leaf = current
+        .iter()
+        .find(|c| c.kind == kind)
+        .map(|c| c.leaf.clone())
+        .ok_or(Error::Installed(kind))?;
+    let key = keys
+        .keys()
+        .iter()
+        .find(|k| k.kind() == kind)
+        .ok_or(Error::Installed(kind))?;
+    Ok((leaf, Zeroizing::new(key.pkcs8().to_vec())))
+}
+
+/// `nl-tpm`'s socket, as a renewal helper asks it (attested-join.md, "Its
+/// socket"): the 32 exporter bytes out, then a 2-byte length and the
+/// signature, or a single zero byte, all within a second.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct TpmSocket {
+    /// The socket's path.
+    pub path: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Tpm for TpmSocket {
+    fn sign(&mut self, exporter: &[u8; 32]) -> TpmAnswer {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        let mut stream = match UnixStream::connect(&self.path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return TpmAnswer::NoSocket,
+            Err(_) => return TpmAnswer::Refused,
+        };
+        let second = Some(Duration::from_secs(1));
+        if stream.set_read_timeout(second).is_err()
+            || stream.set_write_timeout(second).is_err()
+            || stream.write_all(exporter).is_err()
+        {
+            return TpmAnswer::Refused;
+        }
+        // nl-tpm closes once it has answered, so the answer is all there is.
+        let mut answer = Vec::new();
+        let limit = u64::try_from(MAX_TPM_SIGNATURE.saturating_add(3)).unwrap_or(u64::MAX);
+        if (&mut stream).take(limit).read_to_end(&mut answer).is_err() {
+            return TpmAnswer::Refused;
+        }
+        parse_tpm_answer(&answer)
+    }
+}
+
+/// The longest signature `nl-tpm` answers, as Renew's tag 4 takes it.
+pub const MAX_TPM_SIGNATURE: usize = 256;
+
+/// `nl-tpm`'s answer: a 2-byte length and that many bytes, 1 to 256, or
+/// anything else, a single zero byte included, as a refusal.
+#[must_use]
+pub fn parse_tpm_answer(answer: &[u8]) -> TpmAnswer {
+    let Some((len, signature)) = answer.split_first_chunk::<2>() else {
+        return TpmAnswer::Refused;
+    };
+    let n = usize::from(u16::from_be_bytes(*len));
+    if n == 0 || n > MAX_TPM_SIGNATURE || signature.len() != n {
+        return TpmAnswer::Refused;
+    }
+    TpmAnswer::Signature(signature.to_vec())
+}
+
 #[cfg(test)]
 mod tests;

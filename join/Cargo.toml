@@ -18,6 +18,11 @@ path = "src/lib.rs"
 name = "nl-join"
 path = "src/main.rs"
 
+# The renewal helper: nl-renew <service> --data PATH (renew.md).
+[[bin]]
+name = "nl-renew"
+path = "src/renewd.rs"
+
 [dependencies]
 # The config's digest (join.md, "The config partition"). RustCrypto, no std needed.
 sha2 = { version = "0.11.3", default-features = false }

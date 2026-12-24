@@ -590,3 +590,36 @@ fn attestation_out_of_turn_or_refused_ends_the_run() {
     );
     assert_eq!(issuer.sent.len(), 2);
 }
+
+#[test]
+fn an_older_issuer_s_bad_request_to_version_2_leaves_the_token_for_later() {
+    let cas = Cas::new();
+    let disk = Disk::default();
+    let mut tpm = FakeTpm::default();
+    let mut issuer = Issuer::new(vec![
+        hello(),
+        Step::Give(Message::Refused(Refusal::BadRequest)),
+    ]);
+    assert_eq!(
+        run_attested(&mut issuer, &disk, cas.roots(), &mut tpm),
+        Ok(Outcome::OlderIssuer)
+    );
+    // Nothing asked of the TPM, nothing saved, and only the one Join sent.
+    assert!(tpm.steps.is_empty());
+    assert_eq!(disk.file(ISSUED), None);
+    assert_eq!(disk.file(crate::attest::AK), None);
+    assert_eq!(issuer.sent.len(), 1);
+
+    // After a challenge, a bad request is the issuer's answer to this
+    // machine (an EK it cannot use, say), and stays permanent.
+    let mut tpm = FakeTpm::default();
+    let mut issuer = Issuer::new(vec![
+        hello(),
+        attest_challenge(Role::Core),
+        Step::Give(Message::Refused(Refusal::BadRequest)),
+    ]);
+    assert_eq!(
+        run_attested(&mut issuer, &Disk::default(), cas.roots(), &mut tpm),
+        Err(Stop::Permanent(Reason::BadRequest))
+    );
+}

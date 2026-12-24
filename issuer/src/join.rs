@@ -25,9 +25,13 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use sha2::{Digest, Sha256};
 
 use crate::cert::{self, Cas, Leaf, SignError};
-use crate::entry::{AlertKind, Entry, Hash, HeldKey, Id, Joined, JoinedCert, Source};
+use ninelives_join::attest::qualifying;
+use ninelives_join::tpm::{self, Public, eventlog};
+
+use crate::credential;
+use crate::entry::{AlertKind, AttestedJoin, Entry, Hash, HeldKey, Id, Joined, JoinedCert, Source};
 use crate::registry::{CommitError, Disk, Registry};
-use crate::state::{self, Owner, State, Token, held_fingerprint, key_hash};
+use crate::state::{self, Owner, State, Token, held_fingerprint_attested, key_hash};
 
 /// The delay every `retry` this module sends asks for.
 pub const RETRY: Duration = Duration::from_secs(30);
@@ -117,13 +121,43 @@ pub struct Request {
     pub exporter: [u8; 32],
 }
 
-/// A Challenge sent and not yet answered. It holds no secret.
+/// A Challenge sent and not yet answered. Only an attested one holds a
+/// secret, the credential's, until its Proof.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Challenged {
     token: Id,
     nonce: [u8; 32],
     at: u64,
     kinds: Vec<Kind>,
+    attesting: Option<Box<Attesting>>,
+}
+
+impl Challenged {
+    /// Whether the Challenge asked for attestation: an Endorse comes next.
+    #[must_use]
+    pub fn attest(&self) -> bool {
+        self.attesting.is_some()
+    }
+}
+
+/// An attested join under way (attested-join.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Attesting {
+    /// The token's EK pin.
+    ek: Hash,
+    /// The AK, once the Endorse brought it.
+    ak: Option<Public>,
+    /// The secret the credential carries, once made.
+    secret: Option<[u8; 32]>,
+}
+
+/// The answer to an Endorse.
+#[derive(Debug)]
+pub enum Endorsed {
+    /// Send this Activate, then read the Proof.
+    Activate(Message),
+    /// Send this and close.
+    Close(Message, Note),
 }
 
 /// What happened, for the issuer's log line. The wire says only `retry`,
@@ -183,6 +217,20 @@ pub enum Why {
     Registry(state::Refusal),
     /// A recorded certificate that cannot be signed the same way again.
     Changed,
+    /// A version 1 Join for a token with an EK pin (alerted; the token
+    /// stays open).
+    NotAttested,
+    /// The Endorse's EK is not the token's (alerted; the token stays
+    /// open).
+    EkMismatch,
+    /// The EK is a live node's (A5; alerted, the token stays open).
+    EkInUse,
+    /// The EK is not one this issuer makes credentials for: the token
+    /// stays open.
+    EkUnsupported,
+    /// An attested join failed this check (0 the AK, 1 to 6 step 6's);
+    /// the token is spent and alerted.
+    Attestation(u8),
 }
 
 /// The issuer must stop with exit 78: a signed certificate failed its
@@ -235,7 +283,7 @@ pub struct Joins<'a, D: Disk> {
 pub fn refusal(why: Why) -> Refusal {
     match why {
         Why::Late | Why::NoBrokers | Why::Intermediate | Why::Disk => Refusal::Retry(RETRY),
-        Why::Kinds => Refusal::BadRequest,
+        Why::Kinds | Why::EkUnsupported => Refusal::BadRequest,
         _ => Refusal::TokenRefused,
     }
 }
@@ -354,6 +402,7 @@ impl<D: Disk> Joins<'_, D> {
         token_id: &Id,
         secret: &[u8; 32],
         req: &Request,
+        version: u16,
     ) -> Result<Answer, Stop> {
         let close = |why| {
             let (m, n) = refused(why);
@@ -368,12 +417,27 @@ impl<D: Disk> Joins<'_, D> {
             return close(Why::WrongSecret);
         }
         let role = token.role;
+        let pin = token.ek;
         if let Err(why) = usable(self.registry.state(), token, req) {
             if why == Why::Reused {
                 self.alert(AlertKind::TokenReuse, token_id.to_vec(), req.now)?;
             }
             return close(why);
         }
+        // A token with an EK pin joins only attested; one without may use
+        // either version, and goes on as version 1 does.
+        let attesting = match (pin, version) {
+            (Some(ek), wire::ATTESTED_VERSION) => Some(Box::new(Attesting {
+                ek,
+                ak: None,
+                secret: None,
+            })),
+            (Some(_), _) => {
+                self.alert(AlertKind::EkMismatch, token_id.to_vec(), req.now)?;
+                return close(Why::NotAttested);
+            }
+            (None, _) => None,
+        };
         let mut nonce = [0u8; 32];
         if self.rng.fill(&mut nonce).is_err() {
             // The kernel's randomness failed: nothing is sent without it.
@@ -384,7 +448,7 @@ impl<D: Disk> Joins<'_, D> {
             nonce,
             time: Duration::from_millis(req.now),
             kinds: kinds.clone(),
-            attest: false,
+            attest: attesting.is_some(),
         };
         Ok(Answer::Challenge(
             Challenged {
@@ -392,9 +456,156 @@ impl<D: Disk> Joins<'_, D> {
                 nonce,
                 at: req.now,
                 kinds,
+                attesting,
             },
             message,
         ))
+    }
+
+    /// Answers an Endorse (attested-join.md, steps 3 and 4): the EK against
+    /// the token's pin and against live nodes (A5), the AK's attributes,
+    /// then a credential for the AK that only that EK can open. The Proof
+    /// window starts again at the Activate, since making the AK and the
+    /// cluster key can take a slow TPM many seconds.
+    ///
+    /// # Errors
+    ///
+    /// The registry is poisoned: stop with exit 78.
+    pub fn endorse(
+        &mut self,
+        ch: &mut Challenged,
+        ek: &[u8],
+        ak: &[u8],
+        req: &Request,
+    ) -> Result<Endorsed, Stop> {
+        let close = |why| {
+            let (m, n) = refused(why);
+            Ok(Endorsed::Close(m, n))
+        };
+        let Some(pin) = ch.attesting.as_ref().map(|a| a.ek) else {
+            return close(Why::Kinds);
+        };
+        if ch.attesting.as_ref().is_some_and(|a| a.ak.is_some()) {
+            return close(Why::Kinds);
+        }
+        let state = self.registry.state();
+        let Some(token) = state.token(&ch.token) else {
+            return close(Why::UnknownToken);
+        };
+        if let Err(why) = usable(state, token, req) {
+            return close(why);
+        }
+        let node = token.node.clone();
+        let sent: Hash = Sha256::digest(ek).into();
+        if !same_hash(&sent, &pin) {
+            self.alert(AlertKind::EkMismatch, ch.token.to_vec(), req.now)?;
+            return close(Why::EkMismatch);
+        }
+        if state.ek_holder(&pin, &node).is_some() {
+            self.alert(AlertKind::EkMismatch, ch.token.to_vec(), req.now)?;
+            return close(Why::EkInUse);
+        }
+        let Ok(ek) = Public::parse(ek) else {
+            return close(Why::EkUnsupported);
+        };
+        let ak = match Public::parse(ak) {
+            Ok(ak) if tpm::check_ak(&ak).is_ok() => ak,
+            _ => {
+                return self
+                    .attestation_failed(ch, 0, req)
+                    .map(|(m, n)| Endorsed::Close(m, n));
+            }
+        };
+        let mut secret = [0u8; 32];
+        if self.rng.fill(&mut secret).is_err() {
+            return close(Why::Disk);
+        }
+        let made = match credential::make(&ek, &ak.name(), &secret, self.rng) {
+            Ok(made) => made,
+            Err(credential::Unmade::Ek) => return close(Why::EkUnsupported),
+            Err(_) => return close(Why::Disk),
+        };
+        if let Some(a) = ch.attesting.as_mut() {
+            a.ak = Some(ak);
+            a.secret = Some(secret);
+        }
+        ch.at = req.now;
+        Ok(Endorsed::Activate(Message::Activate {
+            credential: made.blob,
+            secret: made.secret,
+        }))
+    }
+
+    /// Spends the token for a failed attestation check, and alerts.
+    fn attestation_failed(
+        &mut self,
+        ch: &Challenged,
+        check: u8,
+        req: &Request,
+    ) -> Result<(Message, Note), Stop> {
+        match self.commit(&Entry::AttestationFailed {
+            token: ch.token,
+            check,
+            time: req.now,
+        }) {
+            Err(Fail::Stop(stop)) => return Err(stop),
+            Err(Fail::Why(Why::Disk)) => return Ok(refused(Why::Disk)),
+            _ => {}
+        }
+        self.alert(AlertKind::Attestation, ch.token.to_vec(), req.now)?;
+        Ok(refused(Why::Attestation(check)))
+    }
+
+    /// Step 6's checks, in order. The failed check's number, or what the
+    /// Joined records.
+    fn check_attested(
+        &self,
+        ch: &Challenged,
+        a: &Attesting,
+        ev: &wire::Attested,
+        req: &Request,
+    ) -> Result<AttestedJoin, u8> {
+        let (Some(ak), Some(secret)) = (&a.ak, &a.secret) else {
+            return Err(1);
+        };
+        // 1: the credential's secret, so this TPM holds the pinned EK.
+        if !same_hash(&ev.secret, secret) {
+            return Err(1);
+        }
+        let q = qualifying(&req.exporter, &ch.nonce, &ch.token);
+        // 2 and 3: the quote, TPM-made, by the AK, over this exchange, of
+        // exactly PCRs 4, 11, 12 and 13 with the values sent.
+        tpm::check_quote(ak, &ev.quote, &ev.quote_signature, &q, &ev.pcrs).map_err(
+            |r| match r {
+                tpm::Refused::Selection | tpm::Refused::PcrDigest => 3,
+                _ => 2,
+            },
+        )?;
+        // 2 and 6: the certify of the cluster key, and the key's attributes.
+        let cluster = Public::parse(&ev.cluster_key).map_err(|_| 6u8)?;
+        tpm::check_certify(ak, &ev.certify, &ev.certify_signature, &q, &cluster).map_err(|r| {
+            match r {
+                tpm::Refused::CertifiedName | tpm::Refused::ClusterKey(_) => 6,
+                _ => 2,
+            }
+        })?;
+        let [pcr4, pcr11, pcr12, pcr13] = &ev.pcrs;
+        // 4: the log replays to PCR 4, and the applications it started are
+        // exactly an allowed image's: its UKI, then its kernel where it has one.
+        let applications = eventlog::check(&ev.event_log, pcr4).map_err(|_| 4u8)?;
+        let (_, image) = self
+            .registry
+            .state()
+            .image_started(&applications)
+            .ok_or(4u8)?;
+        // 5: nothing loaded beside the UKI, and its PCR 11.
+        if *pcr12 != [0; 32] || *pcr13 != [0; 32] || *pcr11 != image.pcr11 {
+            return Err(5);
+        }
+        Ok(AttestedJoin {
+            ek: a.ek,
+            cluster_key: ev.cluster_key.clone(),
+        })
     }
 
     /// Answers the Proof for `ch`: checks 6 to 10, then one durable Joined,
@@ -409,9 +620,10 @@ impl<D: Disk> Joins<'_, D> {
         &mut self,
         ch: &Challenged,
         entries: &[ProofEntry],
+        attested: Option<&wire::Attested>,
         req: &Request,
     ) -> Result<(Message, Note), Stop> {
-        match self.prove(ch, entries, req) {
+        match self.prove(ch, entries, attested, req) {
             Ok(done) => Ok(done),
             Err(Fail::Why(why)) => Ok(refused(why)),
             Err(Fail::Stop(stop)) => Err(stop),
@@ -422,6 +634,7 @@ impl<D: Disk> Joins<'_, D> {
         &mut self,
         ch: &Challenged,
         entries: &[ProofEntry],
+        attested: Option<&wire::Attested>,
         req: &Request,
     ) -> Result<(Message, Note), Fail> {
         if req.now < ch.at || req.now.saturating_sub(ch.at) > PROOF_WINDOW {
@@ -439,8 +652,20 @@ impl<D: Disk> Joins<'_, D> {
         if !entries.iter().all(|e| proven(e, &req.exporter, ch)) {
             return Err(Why::BadProof.into());
         }
+        // Attestation was asked for exactly when the evidence must come.
+        let attested = match (ch.attesting.as_deref(), attested) {
+            (None, None) => None,
+            (Some(a), Some(ev)) => match self.check_attested(ch, a, ev, req) {
+                Ok(done) => Some(done),
+                Err(check) => {
+                    let (m, n) = self.attestation_failed(ch, check, req)?;
+                    return Ok((m, n));
+                }
+            },
+            _ => return Err(Why::Kinds.into()),
+        };
         if token.joined {
-            return self.redeliver(ch, &token, entries, req);
+            return self.redeliver(ch, &token, entries, attested.as_ref(), req);
         }
         let hashes: Vec<Hash> = entries.iter().map(|e| key_hash(&e.spki)).collect();
         for h in &hashes {
@@ -450,13 +675,14 @@ impl<D: Disk> Joins<'_, D> {
                 Some(_) => return Err(Why::KeySeen.into()),
             }
         }
+        let cluster_key = attested.as_ref().map(|a| a.cluster_key.as_slice());
         if token.role == Role::Core
             && self.policy.approval
-            && !self.approved(ch, &token, entries, req)?
+            && !self.approved(ch, &token, entries, cluster_key, req)?
         {
             return Ok((
                 Message::AwaitingApproval {
-                    fingerprint: held_fingerprint(&held_keys(entries)),
+                    fingerprint: held_fingerprint_attested(&held_keys(entries), cluster_key),
                 },
                 Note::Awaiting,
             ));
@@ -489,6 +715,7 @@ impl<D: Disk> Joins<'_, D> {
             incarnation,
             certs,
             time: req.now,
+            attested,
         }))?;
         let issued = self.issued(&token, incarnation, now, &signing, env, req)?;
         Ok((Message::Issued(Box::new(issued)), Note::Issued))
@@ -501,6 +728,7 @@ impl<D: Disk> Joins<'_, D> {
         ch: &Challenged,
         token: &Token,
         entries: &[ProofEntry],
+        cluster_key: Option<&[u8]>,
         req: &Request,
     ) -> Result<bool, Fail> {
         let keys = held_keys(entries);
@@ -510,10 +738,14 @@ impl<D: Disk> Joins<'_, D> {
                     token: ch.token,
                     keys,
                     time: req.now,
+                    cluster_key: cluster_key.map(<[u8]>::to_vec),
                 })?;
                 Ok(false)
             }
-            Some(held) if *held == keys => Ok(token.approved.is_some()),
+            // A retry with another cluster key is another key set.
+            Some(held) if *held == keys && token.held_cluster_key.as_deref() == cluster_key => {
+                Ok(token.approved.is_some())
+            }
             Some(_) => {
                 self.commit(&Entry::Blocked {
                     token: ch.token,
@@ -534,12 +766,14 @@ impl<D: Disk> Joins<'_, D> {
         ch: &Challenged,
         token: &Token,
         entries: &[ProofEntry],
+        attested: Option<&AttestedJoin>,
         req: &Request,
     ) -> Result<(Message, Note), Fail> {
         let state = self.registry.state();
         let recorded = state.node(&token.node).filter(|n| {
             !n.revoked
                 && n.role == token.role
+                && n.attested.as_ref() == attested
                 && n.certs.len() == entries.len()
                 && entries.iter().all(|e| {
                     n.certs
@@ -719,3 +953,6 @@ impl From<Stop> for Fail {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod attested_tests;

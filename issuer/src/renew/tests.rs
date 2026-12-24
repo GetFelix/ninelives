@@ -162,7 +162,7 @@ impl Lab {
             rng: &self.rng,
         };
         let Answer::Challenge(ch, Message::Challenge { nonce, .. }) =
-            joins.join(&[n; 16], &[n; 32], &req).unwrap()
+            joins.join(&[n; 16], &[n; 32], &req, 1).unwrap()
         else {
             panic!("no challenge")
         };
@@ -176,7 +176,7 @@ impl Lab {
                 signature: keys.sign(k, &EXPORTER, &nonce, &[n; 16]).unwrap(),
             })
             .collect();
-        let (Message::Issued(issued), _) = joins.proof(&ch, &entries, &req).unwrap() else {
+        let (Message::Issued(issued), _) = joins.proof(&ch, &entries, None, &req).unwrap() else {
             panic!("not issued")
         };
         let issued: Issued = *issued;

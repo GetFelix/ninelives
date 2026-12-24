@@ -118,7 +118,58 @@ fn every_entry() -> Vec<Entry> {
             operator: "ana".into(),
             time: NOW,
         },
+        Entry::AttestationFailed {
+            token: id(3),
+            check: 6,
+            time: NOW,
+        },
+        match testutil::held(3, Role::Core, 30) {
+            Entry::Held {
+                token, keys, time, ..
+            } => Entry::Held {
+                token,
+                keys,
+                time,
+                cluster_key: Some(ninelives_join::tpm::command::cluster_key_template()),
+            },
+            _ => panic!(),
+        },
+        match testutil::joined(3, Role::Core, "c3", 30, 30) {
+            Entry::Joined(j) => Entry::Joined(Joined {
+                attested: Some(AttestedJoin {
+                    ek: [0xe4; 32],
+                    cluster_key: ninelives_join::tpm::command::cluster_key_template(),
+                }),
+                ..j
+            }),
+            _ => panic!(),
+        },
     ]
+}
+
+#[test]
+fn attested_fields_come_whole_or_not_at_all() {
+    let Entry::Joined(j) = testutil::joined(3, Role::Core, "c3", 30, 30) else {
+        panic!()
+    };
+    let plain = Entry::Joined(j).encode().unwrap();
+    let mut half = plain.clone();
+    ninelives_join::records::push(&mut half, 8, &[0xe4; 32]).unwrap();
+    assert_eq!(Entry::decode(&half), Err(EntryError::Field(9)));
+    let mut bad_key = half.clone();
+    ninelives_join::records::push(&mut bad_key, 9, &[1; 40]).unwrap();
+    assert_eq!(Entry::decode(&bad_key), Err(EntryError::Field(9)));
+    // A check past 6 is not one.
+    let mut b = Vec::new();
+    for (tag, c) in [
+        (1u16, &[19u8][..]),
+        (2, &[3; 16]),
+        (3, &[7]),
+        (4, &NOW.to_be_bytes()),
+    ] {
+        ninelives_join::records::push(&mut b, tag, c).unwrap();
+    }
+    assert_eq!(Entry::decode(&b), Err(EntryError::Field(3)));
 }
 
 #[test]
@@ -179,7 +230,7 @@ fn alert_codes_and_names_are_one_to_one() {
         assert_eq!(AlertKind::from_code(a.code()), Some(a));
     }
     assert_eq!(AlertKind::from_code(0), None);
-    assert_eq!(AlertKind::from_code(11), None);
+    assert_eq!(AlertKind::from_code(13), None);
     let names: Vec<&str> = AlertKind::ALL.iter().map(|a| a.name()).collect();
     assert_eq!(
         names,
@@ -194,6 +245,8 @@ fn alert_codes_and_names_are_one_to_one() {
             "operators-expiry",
             "registry-torn",
             "break-glass",
+            "attestation",
+            "ek-mismatch",
         ]
     );
 }
@@ -242,7 +295,7 @@ fn fields_are_held_to_their_types_rules() {
 
 #[test]
 fn types_this_version_does_not_read_are_refused() {
-    for ty in [0u8, 19, 255] {
+    for ty in [0u8, 20, 255] {
         assert_eq!(
             Entry::decode(&body(&[(1, &[ty])])),
             Err(EntryError::Type),
@@ -361,13 +414,20 @@ fn a_held_key_must_be_a_p256_spki() {
         token,
         mut keys,
         time,
+        cluster_key: _,
     } = testutil::held(1, Role::Worker, 1)
     else {
         panic!()
     };
     keys[0].spki = [0; SPKI_LEN];
     assert_eq!(
-        Entry::Held { token, keys, time }.encode(),
+        Entry::Held {
+            token,
+            keys,
+            time,
+            cluster_key: None
+        }
+        .encode(),
         Err(EntryError::Field(3))
     );
     assert!(spki(3).starts_with(&SPKI_PREFIX));

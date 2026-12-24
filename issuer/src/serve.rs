@@ -14,14 +14,14 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
-use ninelives_join::wire::{Message, PROTOCOL_VERSION, Refusal};
+use ninelives_join::wire::{Message, Refusal};
 use ring::rand::SecureRandom;
 
 use crate::admin;
 use crate::assertion::{self, Assertions, UnknownKey};
 use crate::cert::Cas;
 use crate::fetch;
-use crate::join::{self, Answer, Joins, Note, Policy, RETRY, Request, Stop};
+use crate::join::{self, Answer, Endorsed, Joins, Note, Policy, RETRY, Request, Stop};
 use crate::registry::{Disk, Registry};
 use crate::renew::{self, Renewals};
 use crate::rotation::Keys;
@@ -484,7 +484,9 @@ fn certified<D: Disk>(
     Ok(done)
 }
 
-/// A joining machine's connection: Hello, Join, Challenge, Proof, answer.
+/// A joining machine's connection: Hello, Join, Challenge, Proof, answer;
+/// for an attested join, an Endorse and an Activate before the Proof
+/// (attested-join.md).
 fn joining<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, Stop> {
     let Some(now) = shared.clock.now() else {
         return Ok(turn(link, Refusal::Retry(RETRY), Turned::Unsynchronized));
@@ -494,13 +496,12 @@ fn joining<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, St
     }) {
         return Ok(Done::Dropped(e.kind()));
     }
-    let (token_id, secret) = match link.receive(FIRST_MESSAGE) {
-        // The attested exchange (version 2) is not served yet.
+    let (version, token_id, secret) = match link.receive(FIRST_MESSAGE) {
         Ok(Got::Message(Message::Join {
-            version: PROTOCOL_VERSION,
+            version,
             token_id,
             secret,
-        })) => (token_id, secret),
+        })) => (version, token_id, secret),
         Ok(Got::Message(_)) => return Ok(turn(link, Refusal::BadRequest, Turned::OutOfTurn)),
         Ok(Got::Unreadable) => return Ok(turn(link, Refusal::BadRequest, Turned::Unreadable)),
         Err(e) => return Ok(Done::Dropped(e.kind())),
@@ -508,21 +509,41 @@ fn joining<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, St
     let Some(req) = request(shared, link) else {
         return Ok(turn(link, Refusal::Retry(RETRY), Turned::Unsynchronized));
     };
-    let challenged = match shared.with_joins(|j| j.join(&token_id, secret.expose(), &req))? {
-        Answer::Close(message, note) => return Ok(answer(link, &message, note)),
-        Answer::Challenge(challenged, message) => {
-            if let Err(e) = link.send(&message) {
-                return Ok(Done::Dropped(e.kind()));
+    let challenged =
+        match shared.with_joins(|j| j.join(&token_id, secret.expose(), &req, version))? {
+            Answer::Close(message, note) => return Ok(answer(link, &message, note)),
+            Answer::Challenge(challenged, message) => {
+                if let Err(e) = link.send(&message) {
+                    return Ok(Done::Dropped(e.kind()));
+                }
+                challenged
             }
-            challenged
+        };
+    let mut challenged = challenged;
+    if challenged.attest() {
+        let (ek, ak) = match link.receive(IO_TIMEOUT) {
+            Ok(Got::Message(Message::Endorse { ek, ak, .. })) => (ek, ak),
+            Ok(Got::Message(_)) => return Ok(turn(link, Refusal::BadRequest, Turned::OutOfTurn)),
+            Ok(Got::Unreadable) => return Ok(turn(link, Refusal::BadRequest, Turned::Unreadable)),
+            Err(e) => return Ok(Done::Dropped(e.kind())),
+        };
+        let Some(req) = request(shared, link) else {
+            return Ok(turn(link, Refusal::Retry(RETRY), Turned::Unsynchronized));
+        };
+        match shared.with_joins(|j| j.endorse(&mut challenged, &ek, &ak, &req))? {
+            Endorsed::Close(message, note) => return Ok(answer(link, &message, note)),
+            Endorsed::Activate(message) => {
+                if let Err(e) = link.send(&message) {
+                    return Ok(Done::Dropped(e.kind()));
+                }
+            }
         }
-    };
-    let entries = match link.receive(IO_TIMEOUT) {
-        // Attestation was not asked for, so a Proof that carries it is out of turn.
-        Ok(Got::Message(Message::Proof {
-            entries,
-            attested: None,
-        })) => entries,
+    }
+    let (entries, attested) = match link.receive(IO_TIMEOUT) {
+        // Evidence comes exactly when it was asked for; the join's checks
+        // refuse a Proof with it after a Challenge without it, and the other
+        // way round.
+        Ok(Got::Message(Message::Proof { entries, attested })) => (entries, attested),
         Ok(Got::Message(_)) => return Ok(turn(link, Refusal::BadRequest, Turned::OutOfTurn)),
         Ok(Got::Unreadable) => return Ok(turn(link, Refusal::BadRequest, Turned::Unreadable)),
         Err(e) => return Ok(Done::Dropped(e.kind())),
@@ -531,7 +552,8 @@ fn joining<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, St
     let Some(req) = request(shared, link) else {
         return Ok(turn(link, Refusal::Retry(RETRY), Turned::Unsynchronized));
     };
-    let (message, note) = shared.with_joins(|j| j.proof(&challenged, &entries, &req))?;
+    let (message, note) =
+        shared.with_joins(|j| j.proof(&challenged, &entries, attested.as_deref(), &req))?;
     Ok(answer(link, &message, note))
 }
 

@@ -68,6 +68,19 @@ pub fn check(data: &[u8]) -> Accepted {
         // At most one application per event, each at least an event long.
         assert!(log.applications.len() <= eventlog::MAX_EVENTS);
     }
+    // Trimming keeps a part of the log that replays the same, and changes
+    // nothing a second time.
+    let (trimmed, held) = peak(|| eventlog::trim(data, eventlog::MAX_LOG));
+    bounded("trimmed event log", held, data.len());
+    assert_eq!(trimmed.is_ok(), log.is_ok());
+    if let (Ok(trimmed), Ok(log)) = (&trimmed, &log) {
+        assert!(trimmed.len() <= data.len());
+        assert_eq!(eventlog::replay(trimmed).as_ref(), Ok(log));
+        assert_eq!(
+            eventlog::trim(trimmed, eventlog::MAX_LOG).as_ref(),
+            Ok(trimmed)
+        );
+    }
     Accepted {
         public: public.is_ok(),
         attest: attest.is_ok(),

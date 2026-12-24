@@ -1,6 +1,7 @@
 //! VM backups (#336): the parts of the backup plugin that decide, as
 //! opposed to the parts that copy, and with the `host` feature, the
-//! repository format `nl-backup` writes ([vm-backup.md]).
+//! repository format `nl-backup` writes and the S3 requests that carry it
+//! ([vm-backup.md]).
 //!
 //! [vm-backup.md]: ../../docs/components/vm-backup.md
 
@@ -12,6 +13,8 @@ mod retention;
 mod chunks;
 #[cfg(all(feature = "host", target_os = "linux"))]
 mod format;
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub mod s3;
 
 pub use retention::{Backup, MAX_TIME, Plan, Policy, PolicyError, Reason, plan};
 

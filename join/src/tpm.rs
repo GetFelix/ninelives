@@ -701,6 +701,7 @@ pub fn check_certify(
 }
 
 pub mod command;
+pub mod eventlog;
 
 #[cfg(test)]
 mod tests;

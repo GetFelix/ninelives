@@ -1,0 +1,18 @@
+QEMU 8.2.2
+   ok epoch=1
+   round 1: a answered up to 217, b found 217 ok; disk open 14 ms after the cut, guest reading it 4.0 s
+            a back in step in 0.0 s: ok mode=Both dirty=0 copied=131072 compared=1048576 held_ms=0 instance=10731960204641525980
+   round 2: b answered up to 410, a found 410 ok; disk open 15 ms after the cut, guest reading it 3.8 s
+            b back in step in 0.2 s: ok mode=Both dirty=0 copied=196608 compared=2097152 held_ms=0 instance=17923155132454842045
+   round 3: a answered up to 739, b found 739 ok; disk open 18 ms after the cut, guest reading it 4.3 s
+            a back in step in 0.7 s: ok mode=Both dirty=0 copied=458752 compared=4194304 held_ms=0 instance=9497839914876425129
+   round 4: b answered up to 986, a found 987 ok; disk open 15 ms after the cut, guest reading it 5.4 s
+            b back in step in 1.0 s: ok mode=Both dirty=0 copied=655360 compared=5242880 held_ms=0 instance=9844253135146225391
+   round 5: a answered up to 1390, b found 1390 ok; disk open 11 ms after the cut, guest reading it 4.8 s
+            a back in step in 0.3 s: ok mode=Both dirty=0 copied=262144 compared=6291456 held_ms=0 instance=11770294145266694403
+   round 6: b answered up to 1646, a found 1646 ok; disk open 14 ms after the cut, guest reading it 5.2 s
+            b back in step in 1.2 s: ok mode=Both dirty=0 copied=786432 compared=8388608 held_ms=0 instance=7245799710617836914
+   second machine cut off: longest pause the guest saw 1.50 s (timeout 1.5 s); ok mode=One dirty=1966080 copied=0 compared=0 held_ms=0 instance=0
+   it returns: in step 0.00 s later, ok mode=Both dirty=0 copied=2031616 compared=0 held_ms=0 instance=4224633189900773749
+   the disk service killed under a running guest: 0 answers while it was gone; restarted, ok epoch=2; 208 more since, errors []; ok mode=Both dirty=0 copied=0 compared=1048576 held_ms=0 instance=2602778675292288097
+   live migration: ok both=true, ok epoch=2; handing over the disk took 4 ms; downtime 17 ms, 100 MiB of memory sent, disk copied 0; last answer on a 217, first on b 218, 190 since; ok mode=Both dirty=0 copied=0 compared=0 held_ms=0 instance=17132824402348075449

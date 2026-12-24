@@ -224,4 +224,10 @@ fn the_largest_seeded_vm_fits_the_pool() {
     assert!(a.len() <= MAX_ARGS, "{}", a.len());
     assert!(fd_order(&s).len() <= 16);
     assert!(args(&seeded(MAX_DISKS, 1)).is_err());
+    // A disk can't take the seed's serial, unless there is no seed.
+    let mut s = seeded(2, 0);
+    s.disks[1].serial = "cidata".to_owned();
+    assert!(args(&s).is_err());
+    s.cloud_init = None;
+    assert!(args(&s).is_ok());
 }

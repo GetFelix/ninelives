@@ -314,7 +314,8 @@ the first, the init gives the device to `nl-tpm`'s gid the way it gives it
 to the join's on a first boot ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)).
 
 - **Its key.** On success the join moves the cluster key's wrapped blob from
-  `join/pending/cluster-key` to `$DATA/tpm/cluster-key`, mode 0440. The init
+  `join/pending/cluster-key` to `$DATA/tpm/cluster-key`, mode 0440, before
+  it removes anything else, so a run stopped in between does it again. The init
   makes `$DATA/tpm` owned by the join's uid with `nl-tpm`'s gid, setgid,
   2750, so the join can write there once and the file takes `nl-tpm`'s group.
   `tpm` becomes a reserved name beside `join`, so no service takes it as
@@ -340,8 +341,11 @@ to the join's on a first boot ([How the join reaches the TPM](#how-the-join-reac
 A compromised `nl-tpm` can sign renewals for this machine's own identity,
 which the machine already holds, and extend PCRs, which makes the next
 attestation fail: a denial, not a forgery. A compromised renewal helper can
-ask for signatures over exporters of its own sessions, which is what it is
-for.
+ask for a signature over any 32 bytes, so also over the exporter of a
+session that a stolen certificate's holder opened elsewhere. `nl-tpm` cannot
+tell the two apart. What the signature proves is that this machine, with
+its TPM, took part in the renewal, so a certificate copied off it is
+renewed no longer than something of the attacker's still runs on it.
 
 **At M4.** image.md seals the machine's cluster key under a PCR 11 policy
 with a minimum version (Rollback). Here the key has no policy, so any OS

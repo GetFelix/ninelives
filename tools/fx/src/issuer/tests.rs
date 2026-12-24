@@ -345,6 +345,65 @@ fn revocations_send_their_command_once_and_say_what_they_did() {
 }
 
 #[test]
+fn approve_sends_the_console_fingerprint_once() {
+    let fingerprint = [0x12; 16];
+    let ask = Ask::Approve {
+        token: [0xaa; 16],
+        fingerprint,
+    };
+    let mut s = Script::new(vec![done()]);
+    let got = run(&mut s, &ask).unwrap();
+    assert_eq!(
+        s.asked,
+        [Command::Approve {
+            token: [0xaa; 16],
+            fingerprint
+        }]
+    );
+    assert_eq!(
+        text(&ask, &got),
+        format!(
+            "approved token {}; the machine's join finishes on its next retry\n",
+            "aa".repeat(16)
+        )
+    );
+    let mut s = Script::new(vec![Ok(Answer::bare(Outcome::Refused))]);
+    assert_eq!(run(&mut s, &ask), Err(Fail::Answered(Outcome::Refused)));
+    assert!(answered(&ask, Outcome::Refused).contains("Check the fingerprint"));
+    assert_eq!(
+        answered(&ask, Outcome::NotFound),
+        format!("the issuer has no token {}", "aa".repeat(16))
+    );
+    let mut s = Script::new(vec![Err("gone".to_owned())]);
+    assert!(run(&mut s, &ask).is_err());
+    assert_eq!(s.asked.len(), 1);
+}
+
+#[test]
+fn approve_is_previewed_in_the_consoles_own_form() {
+    let conn = IssuerConn {
+        addresses: vec!["10.0.0.9:7443".to_owned()],
+        name: "issuer.example".to_owned(),
+        root: [0; 32],
+        cert_file: PathBuf::from("/home/ana/op.pem"),
+        key_file: PathBuf::from("/home/ana/op.key"),
+    };
+    let ask = Ask::Approve {
+        token: [0xaa; 16],
+        fingerprint: [
+            0xab, 0x12, 0xcd, 0x34, 0x00, 0x01, 0xfe, 0xdc, 0x9a, 0x0b, 0x77, 0x66, 0x01, 0x02,
+            0x0f, 0xf0,
+        ],
+    };
+    let shown = preview(&ask, &conn);
+    assert!(
+        shown.contains("console shows ab12 cd34 0001 fedc 9a0b 7766 0102 0ff0:"),
+        "{shown}"
+    );
+    assert!(shown.contains("Nothing was sent."));
+}
+
+#[test]
 fn a_write_is_previewed_with_where_and_as_whom() {
     let conn = IssuerConn {
         addresses: vec!["10.0.0.9:7443".to_owned()],
@@ -442,6 +501,14 @@ fn make_token_sends_nothing_over_a_file_and_leaves_none_when_it_fails() {
     ));
     assert!(!out.exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fx_writes_the_fingerprint_as_the_join_shows_it() {
+    let full: [u8; 32] = std::array::from_fn(|i| u8::try_from(i * 7 % 256).unwrap());
+    let shown = ninelives_join::keys::show_fingerprint(&full);
+    let first: [u8; 16] = *full.first_chunk::<16>().unwrap();
+    assert_eq!(super::groups(&first), shown);
 }
 
 #[test]

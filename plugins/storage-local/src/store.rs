@@ -27,16 +27,18 @@ const MAX_RECORD: u64 = 16 * 1024;
 /// What a step does to its volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Make the volume with this length. Repeating it with the same length
-    /// is not an error; another length is.
-    Create { length: u64 },
+    /// Make the volume with this length, for the VM `owner`. Repeating it
+    /// with the same length and owner is not an error; another length or
+    /// owner is.
+    Create { length: u64, owner: VolumeId },
     /// Grow the volume to this length. Growing to its length is not an
     /// error; shrinking is, since the guest's filesystem may use the end.
     Grow { length: u64 },
     /// Delete the volume. Its record stays, so a late create on the id is
-    /// refused rather than bringing it back. The driver stops the VM first:
-    /// a file that is still open keeps its blocks until it is closed, while
-    /// its room is promised again at once. Its snapshots go with it.
+    /// refused rather than bringing it back. The driver stops the VM first,
+    /// and it is refused while a QEMU still has the file: an open file keeps
+    /// its blocks until it is closed, while its room is promised again at
+    /// once. Its snapshots go with it.
     Delete,
     /// Copy the volume, as it is now, to a snapshot with this name (#336).
     /// A whole copy, holes kept as holes, so it costs the volume's length in
@@ -45,8 +47,9 @@ pub enum Action {
     /// one moment. Repeating it for a name already taken is not an error.
     Snapshot { name: VolumeId },
     /// Make the volume what the snapshot holds, and its length the length
-    /// it had then. The driver stops the VM first: QEMU keeps writing the
-    /// old file through its fd, which the roll back replaces. It needs room
+    /// it had then. The driver stops the VM first, and it is refused while a
+    /// QEMU still has the file: it would keep writing the old one through its
+    /// fd, which the roll back replaces. It needs room
     /// for one more copy while it runs, and fails cleanly without it. One
     /// interrupted while it replaced the file leaves a volume that takes only
     /// a roll back or a delete, and is not opened, until one of them is done.
@@ -87,6 +90,12 @@ pub enum StepError {
     NoRoom { need: u64, free: u64 },
     /// A create for a volume that exists with another length.
     Exists { length: u64 },
+    /// A create for a volume another VM owns, or an attach for a VM that
+    /// does not own the volume.
+    Owner,
+    /// Something still holds the volume's file open, as handed to a QEMU: an
+    /// attach, a detach, a roll back or a delete waits for it to end.
+    InUse,
     /// A grow to less than the volume's length.
     Shrink { length: u64 },
     /// A grow on a volume that was never made.
@@ -119,6 +128,8 @@ impl fmt::Display for StepError {
             ),
             Self::NoRoom { need, free } => write!(f, "no room: needs {need} bytes, {free} left"),
             Self::Exists { length } => write!(f, "exists with length {length}"),
+            Self::Owner => f.write_str("the volume belongs to another VM"),
+            Self::InUse => f.write_str("the volume's file is still open"),
             Self::Shrink { length } => write!(f, "would shrink the volume from {length}"),
             Self::Missing => f.write_str("no such volume"),
             Self::Deleted => f.write_str("the volume was deleted"),
@@ -318,7 +329,7 @@ impl Store {
             }
         }
         match &step.action {
-            Action::Create { length } => self.create(step, record, *length),
+            Action::Create { length, owner } => self.create(step, record, *length, owner),
             Action::Grow { length } => self.grow(step, record, *length),
             Action::Delete => self.delete(step, record),
             Action::Snapshot { name } => self.snapshot(step, record, name),
@@ -347,6 +358,7 @@ impl Store {
         step: &Step,
         record: Option<Record>,
         length: u64,
+        owner: &VolumeId,
     ) -> Result<Outcome, StepError> {
         self.check_length(length)?;
         if let Some(r) = record {
@@ -354,6 +366,9 @@ impl Store {
                 return Err(StepError::Deleted);
             }
             Self::settled(&r)?;
+            if r.owner.as_ref() != Some(owner) {
+                return Err(StepError::Owner);
+            }
             if r.length != length {
                 return Err(StepError::Exists { length: r.length });
             }
@@ -378,7 +393,19 @@ impl Store {
         ftruncate(&fd, length)?;
         fsync(&fd)?;
         fsync(&self.volumes)?;
-        self.commit(step, None, length, false)
+        let fresh = Record {
+            epoch: step.epoch,
+            length,
+            deleted: false,
+            owner: Some(owner.clone()),
+            attach: 0,
+            version: 0,
+            attached: false,
+            snapshots: Vec::new(),
+            rolling: None,
+            keys: Default::default(),
+        };
+        self.commit(step, Some(fresh), length, false)
     }
 
     fn grow(
@@ -428,6 +455,7 @@ impl Store {
     }
 
     fn delete(&mut self, step: &Step, record: Option<Record>) -> Result<Outcome, StepError> {
+        self.unused(&step.volume)?;
         // Record first, then remove: a crash in between leaves a deleted
         // record and files, which a replay of the step or a sweep removes.
         let snapshots: Vec<VolumeId> = record
@@ -554,6 +582,7 @@ impl Store {
         };
         self.check_room(length.saturating_sub(r.length))?;
         let id = &step.volume;
+        self.unused(id)?;
         let src = match openat(
             &self.snapshots,
             snapshot_file(id, name),
@@ -647,6 +676,10 @@ impl Store {
             epoch: step.epoch,
             length,
             deleted,
+            owner: None,
+            attach: 0,
+            version: 0,
+            attached: false,
             snapshots: Vec::new(),
             rolling: None,
             keys: Default::default(),
@@ -656,6 +689,7 @@ impl Store {
         if deleted {
             r.snapshots.clear();
             r.rolling = None;
+            r.attached = false;
         }
         r.remember(step.key.clone());
         self.write_record(&step.volume, &r)?;
@@ -704,20 +738,25 @@ impl Store {
         Ok(())
     }
 
-    /// Opens a live volume for its VM's QEMU, which gets the file
-    /// descriptor and opens no path itself. `direct` asks for `O_DIRECT`,
-    /// which QEMU's `cache=none` uses; a filesystem without it refuses.
-    /// The file's length must be the record's: after a grow that was
+    /// Opens a volume's file, which is locked until its last descriptor is
+    /// closed. Its length must be the record's: after a grow that was
     /// interrupted before its record, a grow to the length wanted, the
     /// record's own included, comes first, so a guest never sees a disk larger
     /// than was promised.
-    pub fn open_volume(&self, id: &VolumeId, direct: bool) -> Result<OwnedFd, StepError> {
-        let r = self.read_record(id)?.ok_or(StepError::Missing)?;
-        if r.deleted {
-            return Err(StepError::Deleted);
-        }
-        Self::settled(&r)?;
-        let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    fn open_file(
+        &self,
+        id: &VolumeId,
+        r: &Record,
+        read_only: bool,
+        direct: bool,
+    ) -> Result<OwnedFd, StepError> {
+        Self::settled(r)?;
+        let mut flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        flags |= if read_only {
+            OFlags::RDONLY
+        } else {
+            OFlags::RDWR
+        };
         if direct {
             flags |= OFlags::DIRECT;
         }
@@ -733,7 +772,126 @@ impl Store {
                 r.length
             )));
         }
-        Ok(fd)
+        // The lock belongs to this open file, wherever its descriptor goes
+        // and however often it is copied, and ends with the last copy. So
+        // while a QEMU has the file nothing else gets it to write, whatever a
+        // driver believes of that QEMU.
+        let lock = if read_only {
+            FlockOperation::NonBlockingLockShared
+        } else {
+            FlockOperation::NonBlockingLockExclusive
+        };
+        match flock(&fd, lock) {
+            Ok(()) => Ok(fd),
+            Err(Errno::WOULDBLOCK) => Err(StepError::InUse),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Refuses a volume whose file something still has from [`Self::attach`].
+    /// Only this process opens volumes, so what it says holds until the next
+    /// attach.
+    fn unused(&self, id: &VolumeId) -> Result<(), StepError> {
+        let fd = match openat(
+            &self.volumes,
+            file_name(id),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(()),
+            Err(Errno::WOULDBLOCK) => Err(StepError::InUse),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Opens a volume for `vm`'s QEMU at the claim's `epoch`, for the VM's
+    /// desired `version` (storage-local.md, "The attach socket"): only for
+    /// the VM that owns it (L2), never below the highest epoch an attach or
+    /// detach carried (L3), only at its record's length and not while rolling
+    /// back (L4), read-only when the disk is (L5), and not to write while an
+    /// earlier attach's file is still open anywhere (L6). `direct` asks for
+    /// `O_DIRECT`, which QEMU's `cache=none` uses; a filesystem without it
+    /// refuses. The epoch is recorded before anything else is checked, so a
+    /// newer holder fences the older ones even when it is refused. Returns
+    /// the file and its length.
+    pub fn attach(
+        &mut self,
+        id: &VolumeId,
+        vm: &VolumeId,
+        epoch: u64,
+        version: u64,
+        read_only: bool,
+        direct: bool,
+    ) -> Result<(OwnedFd, u64), StepError> {
+        let mut r = self.read_record(id)?.ok_or(StepError::Missing)?;
+        if r.deleted {
+            return Err(StepError::Deleted);
+        }
+        if r.owner.as_ref() != Some(vm) {
+            return Err(StepError::Owner);
+        }
+        if epoch < r.attach {
+            return Err(StepError::Fenced { held: r.attach });
+        }
+        if epoch > r.attach {
+            r.attach = epoch;
+            self.write_record(id, &r)?;
+        }
+        let fd = self.open_file(id, &r, read_only, direct)?;
+        // Before the file leaves: an attach nobody recorded would be missed
+        // by whoever asks what is attached.
+        if !r.attached || r.version != version {
+            r.attached = true;
+            r.version = version;
+            self.write_record(id, &r)?;
+        }
+        Ok((fd, r.length))
+    }
+
+    /// Records `vm`'s volumes as no longer attached at the claim's `epoch`,
+    /// which fences lower ones from then on. It closes nothing: QEMU holds
+    /// the only descriptors, so it is refused while one is still open
+    /// ([`StepError::InUse`]). It is refused too when a volume of the VM has
+    /// seen a higher epoch. Nothing is recorded then. Returns how many were
+    /// attached.
+    pub fn detach(&mut self, vm: &VolumeId, epoch: u64) -> Result<usize, StepError> {
+        let mut owned = Vec::new();
+        for name in Self::names(&self.state)? {
+            let Ok(id) = VolumeId::new(&name) else {
+                continue;
+            };
+            let Some(r) = self.read_record(&id)? else {
+                continue;
+            };
+            if r.owner.as_ref() == Some(vm) && !r.deleted {
+                owned.push((id, r));
+            }
+        }
+        if let Some(held) = owned.iter().map(|(_, r)| r.attach).max()
+            && epoch < held
+        {
+            return Err(StepError::Fenced { held });
+        }
+        for (id, _) in &owned {
+            self.unused(id)?;
+        }
+        let mut changed = 0usize;
+        for (id, mut r) in owned {
+            if r.attached {
+                changed = changed.saturating_add(1);
+            } else if r.attach == epoch {
+                continue;
+            }
+            r.attached = false;
+            r.attach = epoch;
+            self.write_record(&id, &r)?;
+        }
+        Ok(changed)
     }
 
     fn names(dir: impl AsFd) -> Result<Vec<String>, StepError> {

@@ -337,8 +337,14 @@ to the join's on a first boot ([How the join reaches the TPM](#how-the-join-reac
   length and the `TPMT_SIGNATURE`, or a single zero byte for a refusal. It
   never signs a digest it did not build, so the key signs nothing but
   renewal proofs, though the key itself, not being restricted, could. One
-  request per connection, at most one signature a second in all, so a
-  looping helper cannot keep the TPM busy.
+  request per connection, at most one signature a second for each helper,
+  so a looping one neither keeps the TPM busy nor keeps the other services
+  from renewing. A caller that is not a helper is turned away before
+  anything it sends is read, since anyone may connect and connections are
+  answered one at a time.
+- **No cluster key.** On a machine that joined without attestation it makes
+  no socket and waits to be stopped, since the init restarts a service that
+  exits.
 
 A compromised `nl-tpm` can sign renewals for this machine's own identity,
 which the machine already holds, and extend PCRs, which makes the next

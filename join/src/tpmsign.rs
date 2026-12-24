@@ -9,8 +9,10 @@
 //! builds the digest itself, SHA-256("ninelives-renew-tpm-v1" ‖ exporter),
 //! so the key signs nothing but renewal proofs, and answers a 2-byte length
 //! and the `TPMT_SIGNATURE`, or a single zero byte for a refusal. One
-//! request per connection and at most one signature a second in all, so a
-//! looping helper cannot keep the TPM busy.
+//! request per connection and at most one signature a second for each
+//! helper, so a looping one neither keeps the TPM busy nor keeps the others
+//! from renewing. Any other caller is turned away before anything it sends
+//! is read, since `nl-tpm` answers one connection at a time.
 //!
 //! This is the library `nl-tpm` runs; its uid, seccomp filter, Landlock
 //! rules and start under the init are the init's and the image's part.
@@ -39,10 +41,10 @@ pub const REQUEST: usize = 32;
 /// The answer to any refusal.
 pub const REFUSED: [u8; 1] = [0];
 
-/// The least time between two signatures.
+/// The least time between two signatures for one helper.
 pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
 
-/// How long a caller has to send its request.
+/// How long a caller has to send its whole request.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The file the cluster key is read from, under `$DATA`.
@@ -58,7 +60,7 @@ pub enum Refusal {
     Caller,
     /// The request was not 32 bytes.
     Request,
-    /// The last signature was less than a second ago.
+    /// The caller's last signature was less than a second ago.
     Busy,
     /// The TPM did not sign.
     Tpm,
@@ -69,7 +71,7 @@ impl fmt::Display for Refusal {
         f.write_str(match self {
             Self::Caller => "not a renewal helper's uid",
             Self::Request => "not a 32-byte exporter",
-            Self::Busy => "less than a second since the last signature",
+            Self::Busy => "less than a second since its last signature",
             Self::Tpm => "the TPM did not sign",
         })
     }
@@ -82,11 +84,10 @@ pub fn renewal_digest(exporter: &[u8; 32]) -> [u8; 32] {
     Sha256::digest(tpm::renew_tpm_message(exporter)).into()
 }
 
-/// Who may ask, and when the last signature was made.
+/// Who may ask, and when each last had a signature.
 #[derive(Debug)]
 pub struct Gate {
-    callers: Vec<u32>,
-    last: Option<Duration>,
+    callers: Vec<(u32, Option<Duration>)>,
 }
 
 impl Gate {
@@ -94,28 +95,33 @@ impl Gate {
     #[must_use]
     pub fn new(callers: Vec<u32>) -> Self {
         Self {
-            callers,
-            last: None,
+            callers: callers.into_iter().map(|uid| (uid, None)).collect(),
         }
     }
 
+    /// Whether `uid` is a renewal helper's, so worth reading from.
+    #[must_use]
+    pub fn knows(&self, uid: u32) -> bool {
+        self.callers.iter().any(|(known, _)| *known == uid)
+    }
+
     /// Lets `uid` have a signature at `now`, a monotonic time, or refuses.
-    /// A let-through counts against the next second whether or not the
+    /// A let-through counts against `uid`'s next second whether or not the
     /// TPM then signs, so a failing TPM is not asked more often either.
     ///
     /// # Errors
     ///
     /// [`Refusal::Caller`] or [`Refusal::Busy`].
     pub fn admit(&mut self, uid: u32, now: Duration) -> Result<(), Refusal> {
-        if !self.callers.contains(&uid) {
+        let Some((_, at)) = self.callers.iter_mut().find(|(known, _)| *known == uid) else {
             return Err(Refusal::Caller);
-        }
-        if let Some(last) = self.last
+        };
+        if let Some(last) = *at
             && now.checked_sub(last).is_none_or(|gap| gap < MIN_INTERVAL)
         {
             return Err(Refusal::Busy);
         }
-        self.last = Some(now);
+        *at = Some(now);
         Ok(())
     }
 }
@@ -205,6 +211,35 @@ pub fn load<T: Transport>(
 /// empty one.
 fn has_point(public: &Public) -> bool {
     matches!(&public.key, tpm::Key::Ecc { x, y, .. } if !x.is_empty() && !y.is_empty())
+}
+
+/// Reads one request, as much of it as comes. `left` is the time the caller
+/// still has, and `wait` sets how long the next read may take, so one that
+/// sends a byte at a time gets no longer than one that sends nothing.
+///
+/// # Errors
+///
+/// The read failed or ran out of time.
+pub fn read_request<S: std::io::Read>(
+    stream: &mut S,
+    mut left: impl FnMut() -> Option<Duration>,
+    mut wait: impl FnMut(&S, Duration) -> std::io::Result<()>,
+) -> std::io::Result<Vec<u8>> {
+    let mut request = Vec::with_capacity(REQUEST);
+    while request.len() < REQUEST {
+        let Some(time) = left().filter(|t| !t.is_zero()) else {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        };
+        wait(stream, time)?;
+        let mut buf = [0u8; REQUEST];
+        let want = REQUEST.saturating_sub(request.len());
+        let got = stream.read(buf.get_mut(..want).unwrap_or_default())?;
+        if got == 0 {
+            break;
+        }
+        request.extend_from_slice(buf.get(..got).unwrap_or_default());
+    }
+    Ok(request)
 }
 
 /// The answer to one request: the bytes to send back, and why it was

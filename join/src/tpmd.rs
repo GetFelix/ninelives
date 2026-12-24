@@ -4,9 +4,11 @@
 //!
 //! `nl-tpm --data PATH --callers UID[,UID...]`, a long-running service on
 //! core machines. Its output, one line per event, goes to stderr. It exits
-//! 0 when the join left no cluster key (the machine joined without
-//! attestation, so nothing will ask), 64 for bad arguments, and 1 when the
-//! key or the socket cannot be set up.
+//! 64 for bad arguments, and 1 when the key or the socket cannot be set up
+//! or the TPM stops signing. When the join left no cluster key (the machine
+//! joined without attestation, so nothing will ask) it waits without a
+//! socket until it is stopped: the init starts a long-running service that
+//! exits again, whatever its status, and would report it as crash-looping.
 #![deny(unsafe_code)]
 
 use std::process::ExitCode;
@@ -24,7 +26,7 @@ fn main() -> ExitCode {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::io::{self, Read, Write};
+    use std::io::{self, Write};
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
@@ -61,7 +63,9 @@ mod linux {
             Ok(true) => {}
             Ok(false) => {
                 say("no cluster key: this machine joined without attestation");
-                return ExitCode::SUCCESS;
+                loop {
+                    std::thread::park();
+                }
             }
             Err(e) => {
                 say(&format!("{}: {e}", tpmsign::KEY_FILE));
@@ -153,25 +157,33 @@ mod linux {
     }
 
     /// One connection: one request, one answer. Answers why it was refused,
-    /// and whether the TPM failed.
+    /// and whether the TPM failed. A caller that is no renewal helper is
+    /// refused before it is read from: connections are answered one at a
+    /// time, and reading from anyone would let anyone hold the rest up.
     fn one(
         stream: &mut UnixStream,
         now: Duration,
         gate: &mut Gate,
         key: &mut impl Signer,
     ) -> Option<(String, bool)> {
-        let _ = stream.set_read_timeout(Some(tpmsign::READ_TIMEOUT));
         let _ = stream.set_write_timeout(Some(tpmsign::READ_TIMEOUT));
         let uid = match rustix::net::sockopt::socket_peercred(&*stream) {
             Ok(cred) => cred.uid.as_raw(),
             Err(e) => return Some((format!("no peer credentials: {e}"), false)),
         };
-        let mut request = [0u8; tpmsign::REQUEST];
-        let got = match stream.read_exact(&mut request) {
-            Ok(()) => request.as_slice(),
-            Err(_) => &[],
-        };
-        let (out, why) = tpmsign::answer(got, uid, now, gate, key);
+        if !gate.knows(uid) {
+            let _ = stream.set_nonblocking(true);
+            let _ = stream.write_all(&tpmsign::REFUSED);
+            return Some((format!("uid {uid}: {}", Refusal::Caller), false));
+        }
+        let asked = Instant::now();
+        let got = tpmsign::read_request(
+            stream,
+            || tpmsign::READ_TIMEOUT.checked_sub(asked.elapsed()),
+            |s, time| s.set_read_timeout(Some(time)),
+        )
+        .unwrap_or_default();
+        let (out, why) = tpmsign::answer(&got, uid, now, gate, key);
         let _ = stream.write_all(&out);
         why.map(|w| (format!("uid {uid}: {w}"), w == Refusal::Tpm))
     }

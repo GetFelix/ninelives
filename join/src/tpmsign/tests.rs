@@ -64,13 +64,13 @@ fn only_the_renewal_helpers_are_let_through() {
 }
 
 #[test]
-fn at_most_one_signature_a_second_in_all() {
+fn at_most_one_signature_a_second_for_each_helper() {
     let mut g = gate();
     assert_eq!(g.admit(HELPER, at(5_000)), Ok(()));
     assert_eq!(g.admit(HELPER, at(5_999)), Err(Refusal::Busy));
-    // The limit is the machine's, not each helper's.
-    assert_eq!(g.admit(OTHER_HELPER, at(5_500)), Err(Refusal::Busy));
-    assert_eq!(g.admit(OTHER_HELPER, at(6_000)), Ok(()));
+    // One that asks all the time keeps no other from its own.
+    assert_eq!(g.admit(OTHER_HELPER, at(5_500)), Ok(()));
+    assert_eq!(g.admit(OTHER_HELPER, at(6_000)), Err(Refusal::Busy));
     // A clock that went back is busy, never a free signature.
     assert_eq!(g.admit(HELPER, at(1_000)), Err(Refusal::Busy));
     assert_eq!(g.admit(HELPER, at(7_000)), Ok(()));
@@ -136,6 +136,54 @@ fn a_tpm_that_fails_or_answers_too_much_is_a_refusal() {
     key.signature = Vec::new();
     let (out, why) = answer(&[1; 32], HELPER, at(0) + SECOND * 2, &mut g, &mut key);
     assert_eq!((out, why), (REFUSED.to_vec(), Some(Refusal::Tpm)));
+}
+
+/// A caller that sends so many bytes a read.
+struct Drip {
+    a_read: usize,
+    reads: u32,
+}
+
+impl io::Read for Drip {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        let n = self.a_read.min(buf.len());
+        buf[..n].fill(7);
+        Ok(n)
+    }
+}
+
+#[test]
+fn a_request_takes_no_longer_in_pieces_than_it_may_at_once() {
+    let read = |a_read: usize, each: Duration| {
+        let mut caller = Drip { a_read, reads: 0 };
+        let mut spent = Duration::ZERO;
+        let mut waits = Vec::new();
+        let got = read_request(
+            &mut caller,
+            || {
+                let left = READ_TIMEOUT.checked_sub(spent);
+                spent += each;
+                left
+            },
+            |_, time| {
+                waits.push(time);
+                Ok(())
+            },
+        );
+        (got, waits, caller.reads)
+    };
+    let (got, waits, _) = read(32, at(0));
+    assert_eq!((got.unwrap(), waits), (vec![7; 32], vec![SECOND]));
+    let (got, _, reads) = read(8, at(100));
+    assert_eq!((got.unwrap().len(), reads), (32, 4));
+    // A byte every 300 ms: out of time after the fourth, not after 32.
+    let (got, waits, reads) = read(1, at(300));
+    assert_eq!(got.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!((waits.last(), reads), (Some(&at(100)), 4));
+    // One that closes early is short, and refused for it.
+    let (got, _, _) = read(0, at(0));
+    assert!(got.unwrap().is_empty());
 }
 
 fn args(list: &[&str]) -> Result<Args, String> {

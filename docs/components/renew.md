@@ -1,0 +1,241 @@
+# Renewal helper (`nl-renew`)
+
+Status: design, in review. Part of S19, one machine with its own credentials
+([#63](https://github.com/GetFelix/ninelives/issues/63)).
+
+`nl-renew` keeps one service's certificates alive after the join. The
+issuer's side of every message is fixed in the [issuer design](issuer.md#renewal)
+and the certificate rules in [0008](../decisions/0008-ca-keys-and-machine-certificates.md);
+this page is the machine's side: which files it reads and writes, when it
+runs, what it presents, and how it fails. Where this page and those two
+differ, they win.
+
+## What runs
+
+One `nl-renew` per service that holds certificates, started by the init as
+a long-running service at that service's uid and gid
+([init design](init.md#programs-it-starts)):
+
+| Service | Helper | Kinds it renews, in kind order | Certificate it connects with |
+|---|---|---|---|
+| felixd | `renew-felixd` | felixd client | felixd client (`client.pem`) |
+| broker | `renew-broker` | broker client listener, broker internal, broker control-plane client | broker internal (`internal.pem`) |
+| control plane | `renew-controlplane` | control-plane API, control-plane Raft | control-plane Raft (`raft.pem`) |
+
+`nl-renew <service> --data PATH`. The service name picks the row; nothing
+else on the command line or in the environment changes what it renews.
+Each certificate it connects with has the client EKU, which is why it is the
+one presented.
+
+It holds nothing its service does not already hold: the same uid, the same
+credential directory. What it adds is the connection to the issuer and,
+on an attested core machine, `nl-tpm`'s socket.
+
+## Its files
+
+All under `$DATA`, through one directory fd, every open beneath it, and
+with no links followed but one, `trust/current`, which `nl-trust` switches
+in one rename ([trust updater](trust-updater.md)):
+
+| Path | Read or written | Why |
+|---|---|---|
+| `credentials/<service>/*.pem`, `*.key` | Read; written at a renewal | The certificates and keys it renews |
+| `credentials/<service>/renew/pending.key` | Written before connecting; removed after the new files are in place | The new keys, so a lost answer is retried with the same keys ([issuer design](issuer.md#renewal)) |
+| `credentials/<service>/renew/renewed.pem` | Written when the answer has been checked, before any installed file is touched; removed last | The new certificates, so a crash during the install is finished from the disk |
+| `trust/current/issuer.pem` | Read | The issuer CA root the issuer's server certificate must chain to |
+| The other roots in `trust/current/` | Read | What each new certificate must chain to |
+| `trust-inbox/<service>/` | Written | A newer trust set for `nl-trust` ([trust updater](trust-updater.md)); slice 7 |
+| `join/env` | Not read | The issuer's addresses come as `join_env` (below) |
+
+`renew/` is made by the helper itself, 0700, in the credential directory,
+which is the join's with the service's group, setgid, 2770
+([join design](join.md#files-the-join-writes)). The service runs at the same uid, so the mode keeps out only other services.
+
+**The issuer's addresses.** The config partition, where the join read
+them, is zeroed after the join. Decided: the join also writes
+`NINELIVES_ISSUERS` to `join/env`, the config's issuer addresses joined by
+commas in the config's order, and the server name as
+`NINELIVES_ISSUER_NAME`; each helper's service entry lists both in
+`join_env`, so the init passes them at start as it passes Felix's values.
+The helper connects to the first that answers, in order, as the join does.
+M1 has one issuer, so more than one address is more than one way to it.
+A cluster that moves its issuer rejoins machines or, later, carries new
+addresses in Renewed; that is an open question below.
+
+The join writes a third value, `NINELIVES_ATTESTED`, `1` or `0`: whether
+this machine joined with attestation
+([below](#the-cluster-keys-signature)). All three are the join's own. It
+refuses an Issued whose env names any of them, since the image's `join_env`
+now lists names the issuer has no business setting.
+
+The init refuses `join/env` whole when a service of the role lists a name
+the file does not give, and then starts no service with a `join_env` list.
+So a machine that joined under an image from before slice 2 cannot take one
+from after it without a rejoin. No image runs the join yet; slice 2 lands
+before one does.
+
+## When it renews
+
+A renewal is due at half life of the oldest certificate it holds: from its
+`notBefore`, half of `notAfter − notBefore`, plus a jitter of up to an
+hour picked once per start (0008: 12 hours plus up to an hour on a 24-hour
+certificate). The time is read from the certificates on disk at each
+start and after each renewal, so a restart, a reboot or a crash picks the
+same schedule back up with nothing else saved.
+
+- **Due, and the issuer answers Renewed:** install (below) and schedule
+  the next.
+- **Refused(`retry`):** wait the delay it carries, at most an hour, then
+  try again with the same pending keys.
+- **No answer, a lost connection, or a TLS failure:** try again in 10
+  minutes ([issuer design](issuer.md#failure-modes)), with the same keys.
+- **Refused(`token_refused`) or `bad_request`:** record it and try again
+  in an hour. The issuer refused for good, so the reason is the operator's
+  to see (a refused serial, a revoked node); retrying slowly costs
+  nothing and picks up an operator's fix.
+- **The certificate it connects with has expired:** the issuer renews it
+  only while a break-glass window is open (0008: no grace otherwise). It
+  records that and goes on trying once an hour: the window is the
+  issuer's, and a helper that stopped would leave the operator to restart
+  every machine to use it. With no window the machine is re-enrolled.
+
+The clock is the machine's wall clock, read as the join reads it: no
+renewal is attempted while it is unsynchronized, since neither the
+schedule nor the check of the issuer's certificate means anything then.
+
+## One renewal
+
+1. If `renew/renewed.pem` exists, an install was cut short: go to step 8.
+   If `renew/pending.key` exists and holds one key per kind, use those keys.
+   Otherwise make one P-256 key per kind, write them to
+   `renew/pending.key.tmp`, sync, rename to `renew/pending.key`, sync the
+   directory.
+2. Connect to the issuer, TLS 1.3 only, verifying its server certificate
+   under `trust/current/issuer.pem` for `NINELIVES_ISSUER_NAME`, and
+   presenting the service's connecting certificate from the table.
+3. Read 32 bytes of exporter output, label `EXPORTER-ninelives-renew`,
+   empty context. Build each entry and its two signatures over the 158
+   bytes the issuer design fixes, the current key's from the installed
+   `.key` file and the new key's from `pending.key`.
+4. On an attested core machine (below), ask `nl-tpm` for the cluster key's
+   signature over the exporter, and send it as tag 4.
+5. Send Renew, read one answer, close.
+6. On Renewed: check each certificate before anything is written. Its
+   public key is the pending key for its kind, its kind, names, node id and
+   incarnation are the current certificate's, it chains to the root for
+   its kind in `trust/current/`, and its validity has started by the
+   issuer's time in the answer. Any mismatch is the issuer's fault: record
+   it, keep the old files and the pending keys, and retry in an hour.
+7. Write all the new certificates, in kind order, to
+   `renew/renewed.pem.tmp`, sync, rename to `renew/renewed.pem`, sync the
+   directory. From here on the renewal is finished from the disk.
+8. Install, per kind in kind order: write `<name>.key.tmp` and
+   `<name>.pem.tmp` (0640; the directory's setgid bit gives the service's
+   group) from `pending.key` and `renewed.pem`, sync both, rename the key
+   then the certificate over the old ones. Felix's 30-second reload keeps
+   the old pair if it reads the two files between renames (0008). Sync the
+   directory, remove `renew/pending.key`, sync, then remove
+   `renew/renewed.pem`.
+
+**A crash.** Decided: the install does not depend on the issuer.
+
+- Before `renewed.pem` is in place, the installed files are the old ones,
+  whole. The next attempt sends the same Renew with the pending keys, and
+  if the first was signed the issuer answers it as a re-delivery.
+- After it, step 8 runs again from its start, at the next start and before
+  anything else. Every write in it gives the same files however often it
+  runs. It checks the certificates again as step 6 does, by its own clock.
+- `renewed.pem` with no `pending.key` means every kind is installed, and it
+  is removed. The keys go first because the other order could leave
+  `pending.key` beside certificates that already use its keys, and a Renew
+  that names a current key as new is refused.
+
+Asking the issuer again could not finish an install. A re-delivered Renew
+must be signed by the old key of every kind, and renaming the first new key
+into place has already destroyed one; a request with one kind's new serial
+and another's old one is no re-delivery either, and raises the compromise
+alert for the old one.
+
+## The cluster key's signature
+
+A core machine that joined with attestation renews only with its cluster
+key's signature ([attested join](attested-join.md#renewal)).
+The join knows whether its machine attested and leaves the answer in
+`NINELIVES_ATTESTED`. With `0` the helper sends no tag 4 and never looks
+for `nl-tpm`. With `1` it asks `/run/ninelives/tpm/sign`:
+
+- Connect, send the 32 exporter bytes, read a 2-byte length and that many
+  bytes, or a single zero byte. One second for all of it.
+- No socket, a refusal or no answer: do not send Renew; retry in 10
+  minutes. Sending without the signature would be refused and raise an
+  alert at the issuer for a machine that is only busy or still starting.
+
+A missing socket cannot stand for "joined without attestation": the
+helpers and `nl-tpm` start in the same phase, so a helper whose renewal is
+due at boot can look before `nl-tpm` has made it.
+
+`nl-tpm` signs at most once a second for each helper, so one machine's
+helpers do not wait for each other.
+
+## The control plane's restart
+
+Felix reads the Raft certificate only at start until
+[felix#2815](https://github.com/GetFelix/felix/issues/2815) lands, so after
+installing a new Raft certificate the control plane's helper asks the init
+to restart the control plane (0008). The request is a byte on a second
+FIFO, `/run/ninelives/init/restart-controlplane`, that only the control
+plane's gid may write (init, 0620). The init's request FIFO cannot take it:
+a FIFO does not say who wrote, and whoever may write that one may also
+reboot the machine. Any byte there means that one restart. That is the
+init's part and a design change there, built in slice 6.
+
+Until it is built, the new Raft certificate takes effect at the control
+plane's next restart, and a control plane that runs for 24 hours without
+one goes on with an expired Raft certificate. So it is needed before a
+cluster runs for a day.
+
+Only one member may be down at a time, so 0008 staggers Raft renewals by
+member, 2 hours apart: the control plane's helper adds 0, 2 or 4 hours to
+the half life, by its member's place among the control-plane members. With
+the jitter, the last renews at most 17 hours into its 24. How the helper
+learns the place is open, below; the stagger lands with the restart.
+
+## Privileges
+
+| | |
+|---|---|
+| uid, gid | The service's ([init design](init.md#programs-it-starts)) |
+| Landlock read | `/usr/lib/ninelives/nl-renew` and its libraries, `$DATA/credentials/<service>`, `$DATA/trust/` |
+| Landlock write | `$DATA/credentials/<service>`, `$DATA/trust-inbox/<service>`; the control plane's helper also its restart FIFO |
+| Network | TCP to the issuer port (7443) only (S7); the `nl-tpm` socket, a Unix socket, needs no network rule |
+| Seccomp | Its own profile, recorded as the join's is |
+
+## Slices
+
+1. The design (this page).
+2. `join`: write `NINELIVES_ISSUERS`, `NINELIVES_ISSUER_NAME` and
+   `NINELIVES_ATTESTED` to `join/env`, and refuse them from the issuer; the
+   image config's helpers list them in `join_env`.
+3. The library: the schedule, `pending.key`, building Renew, checking
+   Renewed and installing, each against a fake issuer and a fake disk that
+   stops at each write in turn; every stop must end in the new pair for
+   every kind after a restart.
+4. The binary: TLS to the issuer, the exporter, `nl-tpm`, retries; against
+   the test issuer in the join crate.
+5. The image: `nl-renew` installed, its seccomp profile, a qemu test that
+   renews felixd's certificate.
+6. The control plane's restart, with the stagger by member.
+7. Assert and Fetch, and the trust inbox.
+
+## Open questions
+
+- Issuers that move. A machine keeps the addresses it joined with; a
+  cluster that changes its issuers' addresses needs Renewed to carry the
+  current list, or the machines rejoin. Not needed for M1.
+- How the control plane's helper learns its member's place for the stagger.
+  The issuer knows every active control-plane node and could give it in
+  Issued, but members join one after another and are replaced, so a place
+  given once can be shared by two later.
+- Whether a refused renewal should also stop the service it renews before
+  the certificate runs out, so a refused machine is seen to fail early.
+  Today the service runs until its certificate expires.

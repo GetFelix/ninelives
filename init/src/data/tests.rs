@@ -316,6 +316,8 @@ fn every_directory_has_init_mds_owner_and_mode() {
             d("join", 1003, 900, 0o2750),
             d("credentials", 0, 0, 0o755),
             d("trust", 1003, 1003, 0o755),
+            // No `nl-tpm` in this config: the blob would be root's group.
+            d("tpm", 1003, 0, 0o2750),
             d("time", 1002, 1002, 0o700),
             d("felix-controlplane", 1101, 1101, 0o700),
             d("felix-broker", 1102, 1102, 0o700),
@@ -338,6 +340,7 @@ fn without_a_join_its_directories_are_roots() {
     let all = owners(dirs(&c));
     assert!(all.contains(&d("join", 0, 900, 0o2750)));
     assert!(all.contains(&d("trust", 0, 0, 0o755)));
+    assert!(all.contains(&d("tpm", 0, 0, 0o755)));
     assert!(all.contains(&d("credentials/felixd", 0, 1105, 0o2750)));
     assert!(
         all.iter()
@@ -370,7 +373,15 @@ fn the_image_config_gets_only_the_fixed_directories() {
     let paths: Vec<String> = dirs(&c).into_iter().map(|d| d.path).collect();
     assert_eq!(
         paths,
-        ["", "init", "init/output", "join", "credentials", "trust"]
+        [
+            "",
+            "init",
+            "init/output",
+            "join",
+            "credentials",
+            "trust",
+            "tpm"
+        ]
     );
 }
 
@@ -499,4 +510,19 @@ fn a_pool_without_slot_state_adds_no_directory() {
     use crate::config::pool::tests::{POOL, with_pool};
     let c = config::load(with_pool(POOL).as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
     assert_eq!(dirs(&c), dirs(&valid()));
+}
+
+/// `$DATA/tpm` is the join's, with `nl-tpm`'s group once the config has
+/// `nl-tpm`, so the cluster key's blob the join leaves there takes it.
+#[test]
+fn the_tpm_directory_takes_nl_tpm_s_group() {
+    let mut c = valid();
+    let mut tpm = c.services.iter().find(|s| !s.first_boot).unwrap().clone();
+    tpm.name = TPM_SERVICE.to_owned();
+    tpm.uid = 1200;
+    tpm.gid = 1200;
+    tpm.state_dir = None;
+    c.services.push(tpm);
+    let all = owners(dirs(&c));
+    assert!(all.contains(&d(TPM_DIR, 1003, 1200, 0o2750)), "{all:?}");
 }

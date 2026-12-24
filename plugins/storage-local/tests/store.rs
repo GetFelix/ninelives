@@ -53,6 +53,17 @@ fn step(volume: &str, epoch: u64, key: u8, action: Action) -> Step {
     }
 }
 
+/// The volume's file as its owner's QEMU gets it.
+fn opened(
+    store: &mut Store,
+    volume: &str,
+    direct: bool,
+) -> Result<std::os::fd::OwnedFd, StepError> {
+    store
+        .attach(&id(volume), &id("web-1"), 1, 1, false, direct)
+        .map(|(fd, _)| fd)
+}
+
 fn file(dir: &TempDir, volume: &str) -> PathBuf {
     dir.0.join("volumes").join(format!("{volume}.raw"))
 }
@@ -115,7 +126,7 @@ fn create_grow_delete() {
         Err(StepError::Deleted)
     ));
     assert!(matches!(
-        store.open_volume(&id("d0"), false),
+        opened(&mut store, "d0", false),
         Err(StepError::Deleted)
     ));
 }
@@ -210,11 +221,11 @@ fn a_file_that_is_not_its_records_length() {
     };
     // A grow that never got its record, and is no longer wanted.
     set_len(8 * MIB);
-    assert!(store.open_volume(&id("d0"), false).is_err());
+    assert!(opened(&mut store, "d0", false).is_err());
     let same = Action::Grow { length: 4 * MIB };
     store.step(&step("d0", 1, 2, same)).unwrap();
     assert_eq!(fs::metadata(file(&dir, "d0")).unwrap().len(), 4 * MIB);
-    assert!(store.open_volume(&id("d0"), false).is_ok());
+    assert!(opened(&mut store, "d0", false).is_ok());
     // A file that lost its end is not grown over.
     set_len(MIB);
     assert!(matches!(
@@ -422,13 +433,13 @@ fn crashes_between_acting_and_recording() {
     );
     // The grown file is not handed to a guest until the grow is repeated.
     assert!(matches!(
-        store.open_volume(&id("d0"), false),
+        opened(&mut store, "d0", false),
         Err(StepError::Mismatch(_))
     ));
     store
         .step(&step("d0", 1, 2, Action::Grow { length: 8 * MIB }))
         .unwrap();
-    assert!(store.open_volume(&id("d0"), false).is_ok());
+    assert!(opened(&mut store, "d0", false).is_ok());
     // Replaying the delete's key finishes it.
     assert_eq!(
         store.step(&step("d1", 1, 7, Action::Delete)).unwrap(),
@@ -492,7 +503,7 @@ fn opened_for_a_guest() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
     assert!(matches!(
-        store.open_volume(&id("d0"), false),
+        opened(&mut store, "d0", false),
         Err(StepError::Missing)
     ));
     store
@@ -506,11 +517,12 @@ fn opened_for_a_guest() {
             },
         ))
         .unwrap();
-    let fd = store.open_volume(&id("d0"), false).unwrap();
+    let fd = opened(&mut store, "d0", false).unwrap();
     let f = fs::File::from(fd);
     assert_eq!(f.metadata().unwrap().len(), 4 * MIB);
+    drop(f);
     // O_DIRECT where the filesystem has it; tmpfs refuses it with EINVAL.
-    match store.open_volume(&id("d0"), true) {
+    match opened(&mut store, "d0", true) {
         Ok(_) => {}
         Err(StepError::Io(e)) => assert_eq!(e.raw_os_error(), Some(22)),
         Err(e) => panic!("{e}"),
@@ -590,7 +602,7 @@ fn snapshot_and_roll_back() {
     assert_eq!(read_at(&file(&dir, "d0"), MIB, 6), b"before");
     assert_eq!(fs::metadata(file(&dir, "d0")).unwrap().len(), 16 * MIB);
     assert_eq!(record(&dir, "d0").length, 16 * MIB);
-    assert!(store.open_volume(&id("d0"), false).is_ok());
+    assert!(opened(&mut store, "d0", false).is_ok());
     assert!(matches!(
         store.step(&step("d0", 1, 6, Action::RollBack { name: name("s9") })),
         Err(StepError::NoSnapshot)
@@ -749,7 +761,7 @@ fn a_roll_back_that_stopped_halfway_is_finished_first() {
         );
     };
     assert!(matches!(
-        store.open_volume(&id("d0"), false),
+        opened(&mut store, "d0", false),
         Err(StepError::RollingBack(_))
     ));
     refused(store.step(&step("d0", 1, 3, Action::Grow { length: 8 * MIB })));
@@ -772,7 +784,7 @@ fn a_roll_back_that_stopped_halfway_is_finished_first() {
         .step(&step("d0", 1, 7, Action::RollBack { name: name("s1") }))
         .unwrap();
     assert_eq!(record(&dir, "d0").rolling, None);
-    assert!(store.open_volume(&id("d0"), false).is_ok());
+    assert!(opened(&mut store, "d0", false).is_ok());
     assert_eq!(read_at(&file(&dir, "d0"), 0, 3), b"old");
 
     fs::write(&state, &rolling).unwrap();
@@ -848,44 +860,90 @@ fn a_create_for_another_owner_is_refused() {
 fn attach_hands_the_owner_its_file_at_its_epoch() {
     let dir = TempDir::new();
     let mut store = made(&dir);
-    let root = id("web-1-root");
+    let (root, web) = (id("web-1-root"), id("web-1"));
     // Another VM: refused (L2), nothing recorded.
     assert!(matches!(
-        store.attach(&root, &id("db-1"), 5, false, false),
+        store.attach(&root, &id("db-1"), 5, 3, false, false),
         Err(StepError::Owner)
     ));
-    assert!(!record(&dir, "web-1-root").attached);
+    assert_eq!(record(&dir, "web-1-root").attach, 0);
 
-    let (fd, length) = store.attach(&root, &id("web-1"), 5, false, false).unwrap();
+    let (fd, length) = store.attach(&root, &web, 5, 3, false, false).unwrap();
     assert_eq!(length, 8 * MIB);
     let r = record(&dir, "web-1-root");
-    assert_eq!((r.attach, r.attached), (5, true));
+    assert_eq!((r.attach, r.version, r.attached), (5, 3, true));
     let mode = rustix::fs::fcntl_getfl(&fd).unwrap() & rustix::fs::OFlags::RWMODE;
     assert_eq!(mode, rustix::fs::OFlags::RDWR);
+    drop(fd);
 
-    // Read-only when the disk is (L5).
-    let (ro, _) = store.attach(&root, &id("web-1"), 5, true, false).unwrap();
+    // Read-only when the disk is (L5), to as many as ask.
+    let (ro, _) = store.attach(&root, &web, 5, 4, true, false).unwrap();
     let mode = rustix::fs::fcntl_getfl(&ro).unwrap() & rustix::fs::OFlags::RWMODE;
     assert_eq!(mode, rustix::fs::OFlags::RDONLY);
+    let again = store.attach(&root, &web, 5, 4, true, false).unwrap();
+    assert_eq!(record(&dir, "web-1-root").version, 4);
+    drop((ro, again));
 
-    // A later holder attaches at 7: the old one at 5 is fenced (L3).
-    store.attach(&root, &id("web-1"), 7, false, false).unwrap();
+    // A later holder attaches at 7: the old one at 5 is fenced (L3), and so
+    // is its detach.
+    store.attach(&root, &web, 7, 4, false, false).unwrap();
     assert!(matches!(
-        store.attach(&root, &id("web-1"), 5, false, false),
+        store.attach(&root, &web, 5, 4, false, false),
         Err(StepError::Fenced { held: 7 })
     ));
-
-    // A detach at 5 leaves the attach at 7; one at 7 detaches.
-    assert_eq!(store.detach(&id("web-1"), 5).unwrap(), 0);
+    assert!(matches!(
+        store.detach(&web, 5),
+        Err(StepError::Fenced { held: 7 })
+    ));
     assert!(record(&dir, "web-1-root").attached);
-    assert_eq!(store.detach(&id("web-1"), 7).unwrap(), 1);
+    // One by a holder elsewhere, at 9, fences what is below it here.
+    assert_eq!(store.detach(&web, 9).unwrap(), 1);
     let r = record(&dir, "web-1-root");
-    assert_eq!((r.attach, r.attached), (7, false));
-    // Still fenced below 7 after the detach.
+    assert_eq!((r.attach, r.attached), (9, false));
     assert!(matches!(
-        store.attach(&root, &id("web-1"), 6, false, false),
-        Err(StepError::Fenced { held: 7 })
+        store.attach(&root, &web, 8, 4, false, false),
+        Err(StepError::Fenced { held: 9 })
     ));
+    assert_eq!(store.detach(&web, 9).unwrap(), 0);
+}
+
+#[test]
+fn a_file_a_qemu_still_has_goes_to_nobody_else() {
+    let dir = TempDir::new();
+    let mut store = made(&dir);
+    let (root, web) = (id("web-1-root"), id("web-1"));
+    let (fd, _) = store.attach(&root, &web, 5, 3, false, false).unwrap();
+    // As QEMU holds it: a copy of the descriptor, the first one closed.
+    let qemu = rustix::io::dup(&fd).unwrap();
+    drop(fd);
+    let in_use = |r: Result<(), StepError>| assert!(matches!(r, Err(StepError::InUse)), "{r:?}");
+    // A newer holder is refused, to write or to read, and fences the old one
+    // all the same.
+    in_use(store.attach(&root, &web, 7, 3, false, false).map(drop));
+    in_use(store.attach(&root, &web, 7, 3, true, false).map(drop));
+    assert_eq!(record(&dir, "web-1-root").attach, 7);
+    in_use(store.detach(&web, 7).map(drop));
+    assert!(record(&dir, "web-1-root").attached);
+    // A snapshot of a paused VM and a grow of a running one are fine, a roll
+    // back or a delete is not.
+    let snap = || Action::Snapshot { name: id("s1") };
+    store.step(&step("web-1-root", 3, 2, snap())).unwrap();
+    let back = || Action::RollBack { name: id("s1") };
+    in_use(store.step(&step("web-1-root", 3, 3, back())).map(drop));
+    in_use(
+        store
+            .step(&step("web-1-root", 3, 4, Action::Delete))
+            .map(drop),
+    );
+    assert!(file(&dir, "web-1-root").exists());
+    drop(qemu);
+    store.step(&step("web-1-root", 3, 5, back())).unwrap();
+    assert_eq!(store.detach(&web, 7).unwrap(), 1);
+    drop(store.attach(&root, &web, 7, 3, false, false).unwrap());
+    store
+        .step(&step("web-1-root", 3, 6, Action::Delete))
+        .unwrap();
+    assert!(!record(&dir, "web-1-root").attached);
 }
 
 #[test]
@@ -899,11 +957,11 @@ fn attach_refuses_a_volume_not_at_its_length() {
         .unwrap();
     f.set_len(16 * MIB).unwrap();
     assert!(matches!(
-        store.attach(&id("web-1-root"), &id("web-1"), 5, false, false),
+        store.attach(&id("web-1-root"), &id("web-1"), 5, 3, false, false),
         Err(StepError::Mismatch(_))
     ));
     assert!(matches!(
-        store.attach(&id("nothing"), &id("web-1"), 5, false, false),
+        store.attach(&id("nothing"), &id("web-1"), 5, 3, false, false),
         Err(StepError::Missing)
     ));
 }

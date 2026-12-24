@@ -12,6 +12,7 @@ fn round_trip() {
         deleted: false,
         owner: None,
         attach: 0,
+        version: 0,
         attached: false,
         snapshots: Vec::new(),
         rolling: None,
@@ -35,6 +36,7 @@ fn keeps_the_newest_keys() {
         deleted: false,
         owner: None,
         attach: 0,
+        version: 0,
         attached: false,
         snapshots: Vec::new(),
         rolling: None,
@@ -95,6 +97,7 @@ fn snapshots_round_trip_and_are_checked() {
         deleted: false,
         owner: None,
         attach: 0,
+        version: 0,
         attached: false,
         snapshots: vec![
             (crate::VolumeId::new("s1").unwrap(), 4096),
@@ -142,6 +145,7 @@ fn owner_and_attach_round_trip() {
         deleted: false,
         owner: Some(crate::VolumeId::new("web-1").unwrap()),
         attach: 7,
+        version: 12,
         attached: true,
         snapshots: vec![(crate::VolumeId::new("s1").unwrap(), 4096)],
         rolling: None,
@@ -152,17 +156,19 @@ fn owner_and_attach_round_trip() {
     assert_eq!(
         text,
         format!(
-            "epoch 3\nlength 4096\ndeleted no\nowner web-1\nattach 7 yes\nsnapshot s1 4096\nkey {}\n",
+            "epoch 3\nlength 4096\ndeleted no\nowner web-1\nattach 7 12 yes\nsnapshot s1 4096\nkey {}\n",
             key(1).hex()
         )
     );
     assert_eq!(Record::decode(&text).unwrap(), r);
     for bad in [
-        "epoch 3\nlength 4096\ndeleted no\nattach 7 yes\nowner web-1\n",
+        "epoch 3\nlength 4096\ndeleted no\nattach 7 12 yes\nowner web-1\n",
         "epoch 3\nlength 4096\ndeleted no\nowner web-1\nowner web-2\n",
         "epoch 3\nlength 4096\ndeleted no\nsnapshot s1 4096\nowner web-1\n",
-        "epoch 3\nlength 4096\ndeleted no\nattach 7 maybe\n",
-        "epoch 3\nlength 4096\ndeleted no\nattach 0 no\n",
+        "epoch 3\nlength 4096\ndeleted no\nattach 7 12 maybe\n",
+        "epoch 3\nlength 4096\ndeleted no\nattach 0 0 no\n",
+        "epoch 3\nlength 4096\ndeleted no\nattach 7 yes\n",
+        "epoch 3\nlength 4096\ndeleted no\nattach 7 12 yes 1\n",
         "epoch 3\nlength 4096\ndeleted no\nowner Web\n",
     ] {
         assert!(Record::decode(bad).is_err(), "{bad:?}");

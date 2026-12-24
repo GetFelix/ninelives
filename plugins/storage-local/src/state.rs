@@ -28,9 +28,12 @@ pub struct Record {
     /// The VM the volume belongs to, set when it is made: it is handed to
     /// that VM's QEMU only (storage-local.md, L2).
     pub owner: Option<VolumeId>,
-    /// The highest epoch an attach carried, 0 if none ever did. An attach
-    /// below it is refused (L3).
+    /// The highest epoch an attach or a detach carried, 0 if none ever did.
+    /// Either below it is refused (L3).
     pub attach: u64,
+    /// The VM's desired version the volume was last attached for, given back
+    /// to a driver that asks what is attached.
+    pub version: u64,
     /// Attached at `attach` and not closed since.
     pub attached: bool,
     /// The volume's snapshots, oldest first: each name and the length the
@@ -81,8 +84,9 @@ impl Record {
         }
         if self.attach > 0 || self.attached {
             s.push_str(&format!(
-                "attach {} {}\n",
+                "attach {} {} {}\n",
                 self.attach,
+                self.version,
                 if self.attached { "yes" } else { "no" }
             ));
         }
@@ -141,18 +145,24 @@ impl Record {
                 if attach.is_some() || later {
                     return Err(bad("a second or late attach"));
                 }
-                let (epoch, now) = rest
-                    .split_once(' ')
-                    .ok_or_else(|| bad("expected attach epoch and yes or no"))?;
+                let mut fields = rest.splitn(3, ' ');
+                let (Some(epoch), Some(version), Some(now)) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
+                    return Err(bad("expected attach epoch, version and yes or no"));
+                };
                 let epoch: u64 = epoch
                     .parse()
                     .map_err(|_| bad("attach epoch is not a number"))?;
+                let version: u64 = version
+                    .parse()
+                    .map_err(|_| bad("attach version is not a number"))?;
                 let now = match now {
                     "yes" => true,
                     "no" => false,
                     _ => return Err(bad("attached is not yes or no")),
                 };
-                attach = Some((epoch, now));
+                attach = Some((epoch, version, now));
                 continue;
             }
             if let Some(name) = line.strip_prefix("rolling ") {
@@ -203,13 +213,14 @@ impl Record {
         if !text.is_empty() && !text.ends_with('\n') {
             return Err(bad("no final newline"));
         }
-        let (attach, attached) = attach.unwrap_or((0, false));
+        let (attach, version, attached) = attach.unwrap_or((0, 0, false));
         let record = Self {
             epoch,
             length,
             deleted,
             owner,
             attach,
+            version,
             attached,
             snapshots,
             rolling,

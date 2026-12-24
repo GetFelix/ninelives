@@ -21,6 +21,11 @@ pub mod https;
 pub mod repo;
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod s3;
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub mod service;
+#[allow(unsafe_code)]
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub mod sys;
 
 pub use retention::{Backup, MAX_TIME, Plan, Policy, PolicyError, Reason, plan};
 

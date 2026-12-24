@@ -3,10 +3,11 @@
 //! the bucket", "Restore"). [`S3Store`] is the store `nl-backup` uses; the
 //! tests use one in memory.
 //!
-//! Collection, which deletes chunks no manifest names, needs the objects'
-//! ages and the controller's guard (vm-backup.md, "Retention and
-//! collection") and comes with the service.
+//! [`Repo::collect`] deletes chunks no manifest names. It never runs
+//! beside a backup: keeping the two apart is the controller's
+//! (vm-backup.md, "Retention and collection").
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use crate::chunks::{stored_chunks, write_chunk};
 use crate::format::{CHUNK, ChunkId, FormatError, Manifest, ManifestDisk, RepoKey, config_text};
 use crate::http::Response;
 use crate::https::{self, Tls, TransportError};
-use crate::s3::{self, Credentials, Endpoint, Request, S3Error};
+use crate::s3::{self, Credentials, Endpoint, Listed, Request, S3Error};
 
 /// The AEAD tag a sealed chunk adds.
 const TAG: usize = 16;
@@ -34,6 +35,18 @@ pub const MAX_CHUNKS: u64 = ((MAX_MANIFEST - (128 << 10)) / 92) as u64;
 pub const REQUEST_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// The `config` object is a few lines.
 const MAX_CONFIG: usize = 4096;
+/// How old, by the bucket's clock, a chunk no manifest names must be before
+/// a collection deletes it: a backup tried again after a failure finds the
+/// chunks it already sent.
+pub const GRACE: i64 = 48 * 3600;
+
+/// What a list found, and the bucket's clock when it answered, from its
+/// `Date` header, if it sent one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Listing {
+    pub objects: Vec<Listed>,
+    pub now: Option<i64>,
+}
 
 /// Why a store request failed.
 #[derive(Debug)]
@@ -65,8 +78,8 @@ pub trait Store {
     fn exists(&self, key: &str) -> Result<bool, StoreError>;
     /// Deletes `key`; deleting what is not there is not an error.
     fn delete(&self, key: &str) -> Result<(), StoreError>;
-    /// Every key that starts with `prefix`.
-    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError>;
+    /// Every object whose key starts with `prefix`.
+    fn list(&self, prefix: &str) -> Result<Listing, StoreError>;
 }
 
 /// An S3-compatible bucket over HTTPS.
@@ -154,20 +167,21 @@ impl Store for S3Store {
         expect_ok(&r)
     }
 
-    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
-        let mut keys = Vec::new();
+    fn list(&self, prefix: &str) -> Result<Listing, StoreError> {
+        let mut listing = Listing::default();
         let mut after: Option<String> = None;
         loop {
             let request = Request::list(&self.endpoint, prefix, after.as_deref());
             let r = self.call(request, &[], s3::MAX_LIST_BODY)?;
             expect_ok(&r)?;
             let page = s3::parse_list(&r.body).map_err(StoreError::S3)?;
-            keys.extend(page.keys);
+            listing.objects.extend(page.objects);
+            listing.now = r.header("date").and_then(s3::parse_http_date);
             match page.next {
                 // A store that hands back the token it was given would loop.
                 Some(next) if after.as_deref() != Some(next.as_str()) => after = Some(next),
                 Some(_) => return Err(StoreError::S3(S3Error::Body("list token repeated"))),
-                None => return Ok(keys),
+                None => return Ok(listing),
             }
         }
     }
@@ -197,6 +211,8 @@ pub enum RepoError {
     /// The restore's targets do not match the manifest's disks: by serial,
     /// or a target whose length is not the disk's.
     Targets(String),
+    /// A collection's list came with no `Date` to judge chunks' ages by.
+    NoClock,
 }
 
 impl fmt::Display for RepoError {
@@ -211,6 +227,7 @@ impl fmt::Display for RepoError {
             Self::NoBackup => f.write_str("no such backup"),
             Self::Chunk(id) => write!(f, "chunk {} missing or altered", id.hex()),
             Self::Targets(why) => write!(f, "restore targets: {why}"),
+            Self::NoClock => f.write_str("the bucket sent no usable Date"),
         }
     }
 }
@@ -286,6 +303,24 @@ impl<'a, S: Store> Repo<'a, S> {
             return Err(RepoError::Config);
         }
         Ok(Self { store, prefix, key })
+    }
+
+    /// Opens the repository under `prefix` if there is one, and writes
+    /// nothing: for the steps that only read or delete, so a prefix spelled
+    /// wrong is not made into a repository.
+    pub fn existing(
+        store: &'a S,
+        prefix: &str,
+        key: &'a RepoKey,
+    ) -> Result<Option<Self>, RepoError> {
+        let prefix = prefix.trim_end_matches('/').to_owned();
+        match store.get(&format!("{prefix}/config"), MAX_CONFIG)? {
+            None => Ok(None),
+            Some(held) if held == config_text(key).as_bytes() => {
+                Ok(Some(Self { store, prefix, key }))
+            }
+            Some(_) => Err(RepoError::Config),
+        }
     }
 
     /// Backs `disks` up as backup `backup` of `vm`, taken at `time` with
@@ -468,10 +503,11 @@ impl<'a, S: Store> Repo<'a, S> {
     /// Every backup in the bucket, as (vm, backup), in key order.
     pub fn backups(&self) -> Result<Vec<(String, String)>, RepoError> {
         let under = format!("{}/backups/", self.prefix);
-        let keys = self.store.list(&under)?;
-        Ok(keys
+        let listing = self.store.list(&under)?;
+        Ok(listing
+            .objects
             .iter()
-            .filter_map(|k| k.strip_prefix(&under))
+            .filter_map(|o| o.key.strip_prefix(&under))
             .filter_map(|rest| rest.split_once('/'))
             .filter(|(vm, backup)| !vm.is_empty() && !backup.is_empty() && !backup.contains('/'))
             .map(|(vm, backup)| (vm.to_owned(), backup.to_owned()))
@@ -483,4 +519,59 @@ impl<'a, S: Store> Repo<'a, S> {
         self.store.delete(&self.manifest_key(vm, backup)?)?;
         Ok(())
     }
+
+    /// Deletes chunks no manifest names that are at least [`GRACE`] old by
+    /// the bucket's clock. Every manifest is read first; one that cannot be
+    /// read stops the collection before anything is deleted, since its
+    /// chunks would look unnamed. Keys under `chunks/` that are not a chunk
+    /// id are left alone. Past `deadline` it deletes nothing more, and the
+    /// next collection goes on from there.
+    pub fn collect(&self, deadline: Instant) -> Result<CollectReport, RepoError> {
+        let mut named = BTreeSet::new();
+        for (vm, backup) in self.backups()? {
+            if Instant::now() >= deadline {
+                return Err(RepoError::Deadline);
+            }
+            for disk in self.manifest(&vm, &backup)?.disks {
+                named.extend(disk.chunks.into_iter().map(|(_, id)| id));
+            }
+        }
+        let under = format!("{}/chunks/", self.prefix);
+        let listing = self.store.list(&under)?;
+        let now = listing.now.ok_or(RepoError::NoClock)?;
+        let mut report = CollectReport::default();
+        for object in &listing.objects {
+            let Some(id) = object
+                .key
+                .rsplit('/')
+                .next()
+                .and_then(ChunkId::from_hex)
+                .filter(|id| id.object(&self.prefix) == object.key)
+            else {
+                continue;
+            };
+            if named.contains(&id) {
+                report.named = report.named.saturating_add(1);
+            } else if now.saturating_sub(object.modified) < GRACE {
+                report.young = report.young.saturating_add(1);
+            } else {
+                if Instant::now() >= deadline {
+                    return Err(RepoError::Deadline);
+                }
+                self.store.delete(&object.key)?;
+                report.deleted = report.deleted.saturating_add(1);
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// What a collection did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CollectReport {
+    /// Chunks a manifest names, kept.
+    pub named: u64,
+    /// Chunks no manifest names, kept for being younger than [`GRACE`].
+    pub young: u64,
+    pub deleted: u64,
 }

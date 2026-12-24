@@ -203,6 +203,10 @@ pub fn repository_key(bytes: &[u8]) -> Result<RepoKey, UsageError> {
         let pair = text
             .get(at..at.saturating_add(2))
             .ok_or_else(|| bad.clone())?;
+        // from_str_radix takes a sign too.
+        if !pair.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(bad);
+        }
         *byte = u8::from_str_radix(pair, 16).map_err(|_| bad.clone())?;
     }
     RepoKey::new(&key).map_err(|_| bad)
@@ -258,6 +262,7 @@ steps:
   list
   delete --vm VM --backup ID
   collect
+the time limit holds for back-up, restore and collect
 descriptors are inherited, 3 or more, each named once";
 
 fn args_err(why: impl Into<String>) -> UsageError {
@@ -522,7 +527,21 @@ pub fn run<S: Store, F: std::os::fd::AsFd>(
     let deadline = Instant::now()
         .checked_add(command.timeout)
         .ok_or_else(|| args_err("--timeout"))?;
-    let repo = Repo::open(store, prefix, key)?;
+    let repo = match &command.step {
+        Step::Check | Step::BackUp { .. } => Repo::open(store, prefix, key)?,
+        step => match (Repo::existing(store, prefix, key)?, step) {
+            (Some(repo), _) => repo,
+            // Nothing was ever backed up here.
+            (None, Step::Has { .. }) => return Ok(vec!["present=no".to_owned()]),
+            (None, Step::List) => return Ok(Vec::new()),
+            (None, Step::Collect) => {
+                return Ok(["named=0", "young=0", "deleted=0"]
+                    .map(str::to_owned)
+                    .into());
+            }
+            (None, _) => return Err(RepoError::NoBackup.into()),
+        },
+    };
     let lines = match &command.step {
         Step::Check => vec![format!("fingerprint={}", key.fingerprint_hex())],
         Step::BackUp {
@@ -572,6 +591,9 @@ pub fn run<S: Store, F: std::os::fd::AsFd>(
         Step::List => repo
             .backups()?
             .into_iter()
+            // The bucket names these. Anything but two ids is no backup of
+            // ours, and could hold a line of its own.
+            .filter(|(vm, backup)| id_ok(vm) && id_ok(backup))
             .map(|(vm, backup)| format!("backup={vm} {backup}"))
             .collect(),
         Step::Delete { vm, backup } => {

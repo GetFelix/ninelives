@@ -380,3 +380,39 @@ fn a_device_or_directory_is_not_a_snapshot() {
     );
     assert!(store.0.borrow().keys().all(|k| k.ends_with("/config")));
 }
+
+#[test]
+fn a_step_that_only_reads_makes_no_repository() {
+    let store = Memory::default();
+    assert_eq!(
+        step(&store, "has --vm v --backup b", none()).unwrap(),
+        ["present=no"]
+    );
+    assert!(step(&store, "list", none()).unwrap().is_empty());
+    assert_eq!(
+        step(&store, "collect", none()).unwrap(),
+        ["named=0", "young=0", "deleted=0"]
+    );
+    assert!(step(&store, "delete --vm v --backup b", none()).is_err());
+    assert!(store.0.borrow().is_empty());
+}
+
+#[test]
+fn a_name_the_bucket_made_up_prints_no_line() {
+    let store = Memory::default();
+    step(&store, "check", none()).unwrap();
+    for key in [
+        "cluster-a/backups/web-1/b1\npresent=yes",
+        "cluster-a/backups/a b/c",
+        "cluster-a/backups/web-1/b2",
+    ] {
+        store.put(key, b"x").unwrap();
+    }
+    assert_eq!(step(&store, "list", none()).unwrap(), ["backup=web-1 b2"]);
+}
+
+#[test]
+fn a_repository_key_is_hex_digits_only() {
+    assert!(repository_key(&[b'a'; 64]).is_ok());
+    assert!(repository_key("+a".repeat(32).as_bytes()).is_err());
+}

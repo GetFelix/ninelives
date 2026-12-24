@@ -30,8 +30,16 @@ pub const AK: &str = "join/pending/ak";
 /// `join/pending/cluster-key`: the cluster key's, the same way.
 pub const CLUSTER_KEY: &str = "join/pending/cluster-key";
 
+/// `tpm/cluster-key`: where a finished join leaves the cluster key's file
+/// for `nl-tpm`, in the directory the init makes with `nl-tpm`'s group
+/// (attested-join.md, "Who opens the TPM").
+pub const TPM_KEY: &str = "tpm/cluster-key";
+
+/// The kept cluster key's mode: read-only, the join's and `nl-tpm`'s.
+pub const TPM_KEY_MODE: u32 = 0o440;
+
 /// The most a saved key file may be: two `TPM2B`s of at most 1024 bytes.
-const KEY_FILE_MAX: usize = 2 * (2 + 1024);
+pub(crate) const KEY_FILE_MAX: usize = 2 * (2 + 1024);
 
 /// The quote's and the certify's qualifying data's label.
 const LABEL: &[u8] = b"ninelives-attest-v1";

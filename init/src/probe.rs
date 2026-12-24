@@ -252,7 +252,8 @@ pub(crate) const CREDS_OOM: i32 = 128;
 pub(crate) const INSPECT_WRITABLE: i32 = 1;
 /// `init probe inspect`: a child of PID 1 stayed a zombie for 100 ms or more.
 pub(crate) const INSPECT_ZOMBIE: i32 = 2;
-/// `init probe inspect`: a launcher's `oom_score_adj` is not -1000.
+/// `init probe inspect`: a launcher's `oom_score_adj` is not -1000 between
+/// starts.
 pub(crate) const INSPECT_LAUNCHER_OOM: i32 = 4;
 /// `init probe inspect`: `/proc/sys` is not a read-only mount.
 pub(crate) const INSPECT_PROC_SYS: i32 = 8;
@@ -532,6 +533,35 @@ fn unescape(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What a launcher's `oom_score_adj` reads as, or None when it is -1000 or
+/// the launcher has exited. A launcher holds its service's score for the
+/// moment around each `clone3` (init.md, "The OOM score"), so another value
+/// is a problem only when `reads` reads in a row, `wait` between them, never
+/// show -1000.
+pub(crate) fn launcher_oom_problem(
+    reads: usize,
+    mut read: impl FnMut() -> std::io::Result<String>,
+    mut wait: impl FnMut(),
+) -> Option<String> {
+    let mut last = None;
+    for n in 0..reads {
+        if n > 0 {
+            wait();
+        }
+        match read() {
+            Ok(v) if v.trim() == "-1000" => return None,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+            {
+                return None;
+            }
+            other => last = Some(format!("{other:?}")),
+        }
+    }
+    last
 }
 
 /// The pids that were zombies in samples at least [`ZOMBIE_MS`] apart.

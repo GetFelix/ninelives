@@ -520,6 +520,11 @@ and reads only the kernel, the read-only root and directory entries on
    group `nl-stop`, 0620), and `/run/resolv` (the network service, 0755), are
    created the same way. The FIFO gets its group here because `fchown` to a
    group PID 1 is not in needs `CAP_CHOWN`, which it gives up.
+   On a first boot with a join, once `$DATA/join` is made, `/dev/tpmrm0`
+   goes to the join's gid, 0660, and the firmware's event log is copied to
+   `$DATA/join/eventlog`, each recorded (`tpm device`, `event log`) and
+   neither stopping boot or making it `degraded`
+   ([attested-join.md](attested-join.md#how-the-join-reaches-the-tpm)).
 6. The cgroup tree, every limit written, ownership set
    ([cgroups](#cgroups)), and the init moved into `ninelives/init`. Before
    the limits, the init enables the iocost controller on the root's disk

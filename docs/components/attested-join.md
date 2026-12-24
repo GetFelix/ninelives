@@ -11,7 +11,9 @@ quote and certify checks are `join/src/tpm.rs`; the join's TPM commands
 `join/src/tpm/command.rs`; MakeCredential for an ECC EK is
 `issuer/src/credential.rs`; the event log's replay to PCR 4 is
 `join/src/tpm/eventlog.rs`; the kernel's TPM drivers are built in
-(`kernel/fragments/common.config`). The version 2 messages are `join/src/wire.rs`,
+(`kernel/fragments/common.config`); on a first boot the init gives the join
+the device and a copy of the event log (`init/src/tpm.rs`). The version 2
+messages are `join/src/wire.rs`,
 and the join's steps (Endorse, Activate, the Proof's evidence, the AK and
 cluster key kept for retries) are `join/src/attest.rs` and the exchange;
 the join sends version 2 when `/dev/tpmrm0` opens. The issuer's side is
@@ -367,25 +369,34 @@ current image on this machine can use it.
 Two things on a booted machine belong to root and nothing else, and the
 join runs at its own uid after the privilege drop:
 
-- **`/dev/tpmrm0`**, which devtmpfs makes `root:root 0600`. The init, in
-  boot step 5 beside the request FIFO, opens it with `O_PATH | O_NOFOLLOW`,
-  checks that it is a character device whose number matches
-  `/sys/class/tpmrm/tpmrm0/dev`, and sets its group to `tss` (gid 903, fixed
-  in `images/users.toml` and the init, like `nl-stop` and `nl-inspect`) and
-  its mode to 0660, through the fd: `fchownat` and `fchmodat2` with
-  `AT_EMPTY_PATH`, since `fchown` and `fchmod` refuse an `O_PATH` fd. Only the join and `nl-tpm` are in `tss`,
-  and `init check` refuses gid 903 for any other service. `/dev/tpm0`, the
-  raw device without the resource manager, stays `root:root 0600`: nothing
-  uses it. A machine with no TPM has no `/dev/tpmrm0`, and the join sends
-  version 1 (above).
+- **`/dev/tpmrm0`**, which devtmpfs makes `root:root 0600`. On a first
+  boot only (no `$DATA/join/role`), and only when the config runs a join,
+  the init in boot step 5 opens it with `O_PATH | O_NOFOLLOW`, checks that
+  it is a character device whose number matches
+  `/sys/class/tpmrm/tpmrm0/dev`, and sets its group to the join's own gid
+  and then its mode to 0660, through the fd: the group with `fchownat` and
+  `AT_EMPTY_PATH`, and the mode through the fd's `/proc/self/fd` link,
+  since `fchown` and `fchmod` refuse an `O_PATH` fd. The device is never
+  opened for reading or writing, so the init holds no TPM session. On any
+  other boot nothing needs it yet, and it stays `root:root 0600`; once
+  `nl-tpm` exists, later boots give it to `nl-tpm`'s gid the same way.
+  There is no shared `tss` group: the init sets no supplementary groups
+  and `init check` gives every gid to one service, and the join and
+  `nl-tpm` never run on the same boot, so each gets the device alone.
+  `/dev/tpm0`, the raw device without the resource manager, stays
+  `root:root 0600`: nothing uses it. A machine with no TPM has no
+  `/dev/tpmrm0`, and the join sends version 1 (above).
 - **The firmware's event log**, `/sys/kernel/security/tpm0/binary_bios_measurements`,
-  which securityfs makes `root:root 0440`. On a first boot only (no
-  `$DATA/join/role`), and only when the config runs a join, the init in
-  boot step 5 mounts securityfs read-only, reads the log (at most 256 KiB,
-  the join's own bound), writes it to `$DATA/join/eventlog` (`nl-join`,
-  0440, synced) and unmounts securityfs again, all before any service runs.
-  The join reads that file. A log over 256 KiB, or none, leaves no file, and
-  an attested join stops with the reason on the console.
+  which securityfs makes `root:root 0440`. Right after the device is given,
+  and only then, so securityfs is never mounted on a machine with no TPM,
+  the init mounts securityfs read-only, reads the log (at most 256 KiB, the
+  join's own bound), unmounts securityfs again, and writes the log to
+  `$DATA/join/eventlog` (`nl-join`, group init like the rest of
+  `$DATA/join`, 0440) under another name, synced, then renamed into place,
+  all before any service runs. The join reads that file. A log over
+  256 KiB, or none, leaves no file (one an unfinished earlier first boot
+  left is removed), and an attested join stops with the reason on the
+  console. A failed unmount is the step's failure and nothing is written.
 
 Copying the log, not mounting securityfs for the join, keeps securityfs
 unmounted after boot, as it is today: it holds lockdown and the LSMs'
@@ -400,8 +411,8 @@ join `CAP_DAC_READ_SEARCH`, which reaches every file on the machine.
 | Where | Change | Owner |
 |---|---|---|
 | Kernel | `CONFIG_TCG_TPM`, `CONFIG_TCG_CRB` and `CONFIG_TCG_TIS` (x86_64), `CONFIG_TCG_TIS` over the platform's interface (aarch64), built in, no modules (S2) | kernel policy and fragments |
-| Image | The UKI's Authenticode hash and expected PCR 11 as outputs; the `tss` group, gid 903, with the join's and `nl-tpm`'s uids in it and no others | image build, `users.toml` |
-| Init | In boot step 5, `/dev/tpmrm0` to group `tss`, 0660, and on a first boot the event log copied to `$DATA/join/eventlog` ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)); `init check` keeps gid 903 to the join and `nl-tpm`; `/dev/tpmrm0` in their Landlock rules only; `nl-tpm` as a core service | init, init config |
+| Image | The UKI's Authenticode hash and expected PCR 11 as outputs; no new group: the device goes to the join's or `nl-tpm`'s own gid | image build |
+| Init | Built: on a first boot, in step 5, `/dev/tpmrm0` to the join's gid, 0660, and the event log copied to `$DATA/join/eventlog` ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)), each recorded (`tpm device`, `event log`) and neither stopping boot (`init/src/tpm.rs`). Not built: on later boots, the device to `nl-tpm`'s gid; `/dev/tpmrm0` in the join's and `nl-tpm`'s Landlock rules only; `nl-tpm` as a core service | init, init config |
 | Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending`; the event log read from `$DATA/join/eventlog` | join |
 | `nl-tpm` | Signs `SHA-256("ninelives-renew-tpm-v1" ‖ exporter)` with the cluster key for the renewal helpers' uids, nothing else ([Renewal](#renewal)) | new, small |
 | Issuer | The checks above, the EK pin on Make token, the allowed-images list and its Admin commands, the registry columns | issuer |

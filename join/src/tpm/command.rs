@@ -98,6 +98,12 @@ impl Device {
     }
 }
 
+impl<T: Transport + ?Sized> Transport for &mut T {
+    fn exchange(&mut self, command: &[u8]) -> io::Result<Vec<u8>> {
+        (**self).exchange(command)
+    }
+}
+
 impl Transport for Device {
     fn exchange(&mut self, command: &[u8]) -> io::Result<Vec<u8>> {
         use std::io::{Read, Write};
@@ -712,6 +718,51 @@ pub fn activate_credential<T: Transport>(
     let credential = r.sized(MAX_TPM2B)?.to_vec();
     r.end()?;
     Ok(credential)
+}
+
+/// Extends `pcr` in the SHA-256 bank with `digest`, as firmware and the
+/// stub do. Nothing in a join extends a PCR: this is for tests that set a
+/// software TPM up as a machine's would be.
+///
+/// # Errors
+///
+/// See [`Error`].
+pub fn extend_pcr<T: Transport>(tpm: &mut T, pcr: u32, digest: &[u8; 32]) -> Result<(), Error> {
+    const CC_PCR_EXTEND: u32 = 0x0182;
+    let mut params = 1u32.to_be_bytes().to_vec();
+    params.extend_from_slice(&ALG_SHA256.to_be_bytes());
+    params.extend_from_slice(digest);
+    let command = encode(CC_PCR_EXTEND, &[pcr], Some(Auth::Password), &params)?;
+    let response = call(tpm, &command, 0, true)?;
+    response.params().end()?;
+    Ok(())
+}
+
+/// Signs `digest`, a SHA-256 the caller made, with the loaded unrestricted
+/// signing key at `key` in its own scheme (the cluster key's ECDSA with
+/// SHA-256), and answers the `TPMT_SIGNATURE` as the TPM gave it. The
+/// ticket is the null one, which an unrestricted key takes.
+///
+/// # Errors
+///
+/// See [`Error`]; a signature that does not parse is malformed.
+pub fn sign<T: Transport>(tpm: &mut T, key: u32, digest: &[u8; 32]) -> Result<Vec<u8>, Error> {
+    const CC_SIGN: u32 = 0x015d;
+    /// `TPM_ST_HASHCHECK`.
+    const ST_HASHCHECK: u16 = 0x8024;
+    let mut params = Vec::new();
+    sized(&mut params, digest)?;
+    // inScheme: TPM_ALG_NULL, the key's own.
+    params.extend_from_slice(&ALG_NULL.to_be_bytes());
+    // validation: TPMT_TK_HASHCHECK with TPM_RH_NULL and an empty digest.
+    params.extend_from_slice(&ST_HASHCHECK.to_be_bytes());
+    params.extend_from_slice(&RH_NULL.to_be_bytes());
+    params.extend_from_slice(&0u16.to_be_bytes());
+    let command = encode(CC_SIGN, &[key], Some(Auth::Password), &params)?;
+    let response = call(tpm, &command, 0, true)?;
+    let signature = response.params().rest.to_vec();
+    super::Signature::parse(&signature)?;
+    Ok(signature)
 }
 
 /// Flushes a transient object or session.

@@ -74,24 +74,50 @@ pub struct Plan {
     pub prune: Vec<String>,
 }
 
-const DAY: i64 = 86_400;
+pub(crate) const DAY: i64 = 86_400;
 
-/// Days since 1970-01-01 to (year, month), Howard Hinnant's civil-from-days.
-/// `days` is at most `MAX_TIME / DAY`, so nothing here can overflow.
+/// Days since 1970-01-01 to (year, month, day), Howard Hinnant's
+/// civil-from-days. `days` is at most `MAX_TIME / DAY`, so nothing here can
+/// overflow.
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "days is bounded by MAX_TIME, far inside i64"
 )]
-fn year_month(days: i64) -> (i64, i64) {
+pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
+    let days = days.clamp(0, MAX_TIME / DAY);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month)
+    (year, month, day)
+}
+
+/// (year, month, day) to days since 1970-01-01, Howard Hinnant's
+/// days-from-civil: the inverse of [`civil`]. `None` outside 1970 to 9999
+/// or for a day the month does not have.
+#[cfg(all(feature = "host", target_os = "linux"))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "every input is range-checked first, so values stay small"
+)]
+pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || day < 1 {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    // A day past the month's end lands in the next month.
+    (civil(days) == (year, month, day)).then_some(days)
 }
 
 /// The bucket a backup falls in for each rule: its day, the Monday of its
@@ -104,7 +130,7 @@ fn buckets(time: i64) -> [i64; 3] {
     let day = time.div_euclid(DAY);
     // 1970-01-01 was a Thursday: (day + 3) mod 7 is 0 on a Monday.
     let monday = day - (day + 3).rem_euclid(7);
-    let (year, month) = year_month(day);
+    let (year, month, _) = civil(day);
     [day, monday, year * 12 + month]
 }
 

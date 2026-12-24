@@ -26,6 +26,25 @@ With the `host` feature, the **repository format** `nl-backup` writes ([vm-backu
 
 The cryptography is ring's, the library the join and the issuer already carry. Retention needs none of it, so the controller's build has no dependencies.
 
+### `nl-backup`
+
+The binary that runs one backup step per run, as its own user, for the VM driver's host side. It takes the snapshots or new volumes as inherited descriptors and opens no volume by path (B6). Its output is `name=value` lines; exit 0 is done, 1 the step failed (the bucket, a disk, a chunk, the deadline), 2 the command line, the config or a secret was refused and nothing was sent.
+
+```
+nl-backup --config PATH [--timeout SECS] STEP
+  check                                   open the repository, print the key's fingerprint
+  back-up --vm VM --backup ID --time SECS --spec-fd FD --disk SERIAL=FD...
+  restore --vm VM --backup ID --disk SERIAL=FD...
+  has --vm VM --backup ID                 present=yes|no: the probe for a backup whose outcome is unknown
+  list
+  delete --vm VM --backup ID
+  collect
+```
+
+The config is `name value` lines: `endpoint`, `port` (optional), `region`, `bucket`, `prefix`, `ca`, and the paths of three secret files, `access-key-file`, `secret-key-file` and `repository-key-file` (64 hex digits). The config holds no secret itself, so the files can come from whichever secret source the cluster settles on (vm-backup.md, "Keys and credentials").
+
+Not yet: the init service entry and user, and the host side that runs it (storage-local's descriptors, the VM driver's steps), which come with #264's runtime.
+
 ```
 cargo test --features host
 ```

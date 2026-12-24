@@ -56,6 +56,9 @@ pub(crate) enum FdKind {
     Unix,
     /// A tap from `/dev/net/tun`.
     Tun,
+    /// A regular file: a VM's disk or UEFI variable store on the data
+    /// partition (0021), which a service opens in its own directory.
+    File,
 }
 
 /// The pool's share of its service's cgroup, held in root-owned files on
@@ -145,7 +148,7 @@ pub(super) fn parse(t: &Table, at: &str, p: &mut Problems) -> Option<Pool> {
     })
 }
 
-/// `"block"`, `"char 10:232"`, `"unix"` or `"tun"`, each listed once.
+/// `"block"`, `"char 10:232"`, `"unix"`, `"tun"` or `"file"`, each listed once.
 fn parse_fds(kinds: &[String], at: &str, p: &mut Problems) -> Vec<FdKind> {
     let mut out = Vec::with_capacity(kinds.len());
     for k in kinds {
@@ -153,6 +156,7 @@ fn parse_fds(kinds: &[String], at: &str, p: &mut Problems) -> Vec<FdKind> {
             "block" => Some(FdKind::Block),
             "unix" => Some(FdKind::Unix),
             "tun" => Some(FdKind::Tun),
+            "file" => Some(FdKind::File),
             other => other.strip_prefix("char ").and_then(parse_dev),
         };
         match kind {
@@ -160,7 +164,7 @@ fn parse_fds(kinds: &[String], at: &str, p: &mut Problems) -> Vec<FdKind> {
             Some(kind) => out.push(kind),
             None => p.add(
                 at,
-                format!("`{k}` is not block, unix, tun or `char MAJOR:MINOR`"),
+                format!("`{k}` is not block, unix, tun, file or `char MAJOR:MINOR`"),
             ),
         }
     }

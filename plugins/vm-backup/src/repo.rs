@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::os::fd::AsFd;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustix::fs::fstat;
 use rustix::io::Errno;
@@ -23,10 +23,16 @@ use crate::s3::{self, Credentials, Endpoint, Listed, Request, S3Error};
 
 /// The AEAD tag a sealed chunk adds.
 const TAG: usize = 16;
-/// Largest manifest object read: 8 disks of 64 TiB in 4 MiB chunks would
-/// be far more, but a manifest names only stored chunks, about 70 bytes
-/// each; 64 MiB is a million of them, 4 TiB of data.
+/// Largest manifest object read. A backup that would write a larger one is
+/// refused: nothing could restore it, and it would stop every collection.
 const MAX_MANIFEST: usize = 64 << 20;
+/// Most chunks one backup names, so its manifest fits [`MAX_MANIFEST`]: a
+/// `chunk` line is at most 92 bytes, and everything else, the spec mostly,
+/// under 128 KiB. About 2.7 TiB of data that is not zeros.
+pub const MAX_CHUNKS: u64 = ((MAX_MANIFEST - (128 << 10)) / 92) as u64;
+/// How long one request may take (vm-backup.md, "Retention and
+/// collection"): the controller waits 10 minutes past a step's deadline.
+pub const REQUEST_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// The `config` object is a few lines.
 const MAX_CONFIG: usize = 4096;
 /// How old, by the bucket's clock, a chunk no manifest names must be before
@@ -107,6 +113,9 @@ impl S3Store {
             &request,
             body,
             max.max(s3::MAX_LIST_BODY),
+            Instant::now()
+                .checked_add(REQUEST_LIMIT)
+                .unwrap_or_else(Instant::now),
         )
         .map_err(StoreError::Transport)
     }
@@ -186,6 +195,9 @@ pub enum RepoError {
     /// The bucket's `config` is not this repository's: another key, format
     /// or chunk size. Nothing was written.
     Config,
+    /// More data than one manifest can name, [`MAX_CHUNKS`]. No manifest was
+    /// written.
+    TooLarge,
     /// Reading a disk or writing a new volume failed.
     Disk(Errno),
     /// The step's deadline passed before it finished. A backup that stops
@@ -209,6 +221,7 @@ impl fmt::Display for RepoError {
             Self::Store(e) => write!(f, "bucket: {e}"),
             Self::Format(e) => write!(f, "{e}"),
             Self::Config => f.write_str("the bucket's config is another repository's"),
+            Self::TooLarge => f.write_str("more data than one backup can hold"),
             Self::Disk(e) => write!(f, "disk: {e}"),
             Self::Deadline => f.write_str("deadline passed"),
             Self::NoBackup => f.write_str("no such backup"),
@@ -241,6 +254,14 @@ pub struct Source<F> {
     pub length: u64,
 }
 
+/// Refuses to start a request once `deadline` has passed.
+fn before(deadline: Instant) -> Result<(), RepoError> {
+    if Instant::now() >= deadline {
+        return Err(RepoError::Deadline);
+    }
+    Ok(())
+}
+
 /// What a backup sent.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackupReport {
@@ -270,9 +291,13 @@ impl<'a, S: Store> Repo<'a, S> {
         let ours = config_text(key);
         let held = match store.get(&config_key, MAX_CONFIG)? {
             Some(held) => held,
-            None if store.put_new(&config_key, ours.as_bytes())? => ours.clone().into_bytes(),
-            // Another machine wrote it first: read what it wrote.
-            None => store.get(&config_key, MAX_CONFIG)?.unwrap_or_default(),
+            // Read back whoever wrote it: another machine may have been
+            // first, and some stores ignore the condition and let the last
+            // one win.
+            None => {
+                store.put_new(&config_key, ours.as_bytes())?;
+                store.get(&config_key, MAX_CONFIG)?.unwrap_or_default()
+            }
         };
         if held != ours.as_bytes() {
             return Err(RepoError::Config);
@@ -336,12 +361,14 @@ impl<'a, S: Store> Repo<'a, S> {
             let mut failed: Option<RepoError> = None;
             let walked = stored_chunks(&disk.fd, disk.length, |offset, bytes| {
                 let step = (|| {
-                    if Instant::now() >= deadline {
-                        return Err(RepoError::Deadline);
+                    before(deadline)?;
+                    if report.chunks >= MAX_CHUNKS {
+                        return Err(RepoError::TooLarge);
                     }
                     let (id, object) = self.key.seal_chunk(bytes)?;
                     let name = id.object(&self.prefix);
                     if !self.store.exists(&name)? {
+                        before(deadline)?;
                         self.store.put(&name, &object)?;
                         report.uploaded = report.uploaded.saturating_add(1);
                         report.bytes = report.bytes.saturating_add(object.len() as u64);
@@ -366,11 +393,12 @@ impl<'a, S: Store> Repo<'a, S> {
             });
         }
         manifest.check()?;
-        if Instant::now() >= deadline {
-            return Err(RepoError::Deadline);
-        }
         let name = manifest.object(&self.prefix);
         let sealed = self.key.seal_manifest(&name, &manifest.encode())?;
+        if sealed.len() > MAX_MANIFEST {
+            return Err(RepoError::TooLarge);
+        }
+        before(deadline)?;
         self.store.put(&name, &sealed)?;
         report.bytes = report.bytes.saturating_add(sealed.len() as u64);
         report.manifest = name;
@@ -432,6 +460,8 @@ impl<'a, S: Store> Repo<'a, S> {
                 manifest.disks.len()
             )));
         }
+        // Every target first: a wrong one is no reason to fetch the others.
+        let mut fds = Vec::new();
         for disk in &manifest.disks {
             let (_, fd) = targets
                 .iter()
@@ -444,13 +474,14 @@ impl<'a, S: Store> Repo<'a, S> {
                     disk.serial, disk.length
                 )));
             }
-            let max = usize::try_from(CHUNK)
-                .unwrap_or(usize::MAX)
-                .saturating_add(TAG);
+            fds.push(fd);
+        }
+        let max = usize::try_from(CHUNK)
+            .unwrap_or(usize::MAX)
+            .saturating_add(TAG);
+        for (disk, fd) in manifest.disks.iter().zip(fds) {
             for (offset, id) in &disk.chunks {
-                if Instant::now() >= deadline {
-                    return Err(RepoError::Deadline);
-                }
+                before(deadline)?;
                 let object = self
                     .store
                     .get(&id.object(&self.prefix), max)?
@@ -459,8 +490,8 @@ impl<'a, S: Store> Repo<'a, S> {
                     .key
                     .open_chunk(id, object)
                     .map_err(|_| RepoError::Chunk(*id))?;
-                let end = offset.saturating_add(bytes.len() as u64);
-                if end > disk.length {
+                // A shorter one would leave a hole where the disk had data.
+                if bytes.len() as u64 != disk.length.saturating_sub(*offset).min(CHUNK) {
                     return Err(RepoError::Chunk(*id));
                 }
                 write_chunk(fd, *offset, &bytes).map_err(RepoError::Disk)?;

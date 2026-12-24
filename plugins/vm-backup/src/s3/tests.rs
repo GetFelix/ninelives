@@ -175,6 +175,14 @@ fn endpoint_checks() {
     assert_eq!(e.check(), Ok(()));
     e.host = "evil\r\nx: y".to_owned();
     assert_eq!(e.check(), Err(S3Error::Config("host")));
+    // A port in the host would be sent twice.
+    for host in ["s3.example.net:9000", "::1", "[::1", "[]", "[s3]"] {
+        e.host = host.to_owned();
+        assert_eq!(e.check(), Err(S3Error::Config("host")), "{host}");
+    }
+    e.host = "[fd00::1]".to_owned();
+    assert_eq!(e.check(), Ok(()));
+    assert_eq!(e.host_header(), "[fd00::1]:9000");
     e = minio();
     e.bucket = "Backups".to_owned();
     assert_eq!(e.check(), Err(S3Error::Config("bucket")));
@@ -187,6 +195,24 @@ fn endpoint_checks() {
     let mut r = Request::get(&e, "k");
     e.host = String::new();
     assert!(r.sign(&e, &Credentials::new("k", "s"), TIME).is_err());
+}
+
+#[test]
+fn keys_that_would_break_the_header_are_refused() {
+    let mut r = Request::get(&minio(), "k");
+    for (access, secret, what) in [
+        ("AKIA\n", "s", "access key"),
+        ("AKIA\r\nx: y", "s", "access key"),
+        ("", "s", "access key"),
+        ("AKIA", "s\n", "secret key"),
+        ("AKIA", "", "secret key"),
+    ] {
+        assert_eq!(
+            r.sign(&minio(), &Credentials::new(access, secret), TIME),
+            Err(S3Error::Config(what))
+        );
+    }
+    assert!(r.headers.is_empty());
 }
 
 #[test]
@@ -225,6 +251,8 @@ fn lists() {
     let bad = br"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a&bogus;</Key><LastModified>2026-12-23T00:00:00Z</LastModified></Contents></ListBucketResult>";
     assert!(parse_list(bad).is_err());
     assert!(parse_list(b"<Error><Code>AccessDenied</Code></Error>").is_err());
+    let markup = br"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a<b/>&amp;c</Key><LastModified>2026-12-23T00:00:00Z</LastModified></Contents></ListBucketResult>";
+    assert!(parse_list(markup).is_err());
     let refs = br"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#x41;&#66;</Key><LastModified>1970-01-01T00:00:00.5Z</LastModified></Contents></ListBucketResult>";
     let got = parse_list(refs).unwrap();
     assert_eq!(got.objects[0].key, "AB");

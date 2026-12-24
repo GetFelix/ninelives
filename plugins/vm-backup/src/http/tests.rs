@@ -47,6 +47,9 @@ fn continue_then_answer() {
     let both = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
     assert_eq!(parse(both, false, 0).unwrap().unwrap().status, 200);
     assert_eq!(parse(&both[..30], false, 0), Ok(None));
+    // A server that only ever says "continue" is stopped at the head limit.
+    let endless = b"HTTP/1.1 100 \r\n\r\n".repeat(MAX_HEAD / 8);
+    assert_eq!(parse(&endless, false, 0), Err(HttpError::HeadTooLong));
 }
 
 #[test]
@@ -55,6 +58,8 @@ fn refused_framing() {
         &b"HTTP/1.1 200 OK\r\n\r\nbody until close"[..],
         b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx",
         b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\n",
     ] {

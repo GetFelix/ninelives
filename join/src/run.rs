@@ -196,7 +196,7 @@ fn fresh<M: Machine>(
             join_env,
             now: &now,
         };
-        exchange::exchange(&mut channel, data, &config, &local)?
+        exchange::exchange(&mut channel, data, &config, &local, None)?
     };
     drop(channel);
     match outcome {

@@ -18,6 +18,10 @@
 #                                      leaving DIR/out/nl-issuer; it builds
 #                                      from a copy of issuer/ and join/ at
 #                                      /build, so as root, as in the container
+#   init-build.sh build --work DIR --join
+#                                      nl-join from join/, with the same
+#                                      toolchain and the crates of its own
+#                                      Cargo.lock, leaving DIR/out/nl-join
 #
 # NL_ARCH picks the architecture (x86_64 if unset). The rebuild job runs
 # `build` with libfaketime loaded and RUSTC set to a rustc that drops it, as in
@@ -41,7 +45,10 @@ case ${4:-} in
   --issuer)
     [[ $cmd == build ]] || { echo "usage: --issuer is for build" >&2; exit 2; }
     crate=issuer bin=nl-issuer out_name=nl-issuer bin_args=(--bin nl-issuer) ;;
-  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer]" >&2; exit 2 ;;
+  --join)
+    [[ $cmd == build ]] || { echo "usage: --join is for build" >&2; exit 2; }
+    crate=join bin=nl-join out_name=nl-join bin_args=(--bin nl-join) ;;
+  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer|--join]" >&2; exit 2 ;;
 esac
 mkdir -p "$work"
 work=$(cd "$work" && pwd)

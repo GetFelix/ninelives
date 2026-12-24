@@ -434,8 +434,8 @@ aarch64 twins). `prepare` installs the `build` set of the lock (gcc and
 `libc6-dev`, each `.deb` checked against its SHA-256; rustc links through
 `cc`), then `scripts/init_toolchain.py` downloads the three Rust archives and
 checks each against its SHA-256 in `images/tools.toml`. It downloads every crate
-in `init/Cargo.lock` and `issuer/Cargo.lock` (once each; a version both
-name must have one checksum) and checks each against the checksum there, so a registry
+in `init/Cargo.lock`, `issuer/Cargo.lock` and `join/Cargo.lock` (once each;
+a version two of them name must have one checksum) and checks each against the checksum there, so a registry
 that served other bytes fails the build. `build` unpacks the archives with their own
 installer, lays the crates out as a cargo directory source and runs
 `cargo build --release --locked --offline`. It stops unless `rustc` is the
@@ -445,6 +445,10 @@ pinned version at the path it installed. `build --issuer` does the same in
 outside `issuer/`'s workspace, and cargo puts such a dependency's absolute path
 into its crate hash and so into every symbol after it, which made two
 checkout paths give two binaries.
+`build --join` builds `nl-join` in `join/` the same way, in place, since
+the join has no path dependency. No image installs it yet
+([#5](https://github.com/GetFelix/ninelives/issues/5)); both builds of each
+architecture make it, and the compare jobs hold the two to the same bytes.
 
 Builds are native, so each architecture pins its own host archives and builds
 for its own target. The two builds of the reproducibility check differ in

@@ -11,8 +11,9 @@
 The archives are pinned by SHA-256 in images/tools.toml ([rust]) because rustup
 does not enforce signatures; scripts/pin_toolchain.py checks the published
 signatures once, when a bump writes the pins. The crates are the ones in
-init/Cargo.lock and issuer/Cargo.lock (nl-issuer, built with the same pins
-for the issuer image), each checked against the checksum there and laid
+init/Cargo.lock, issuer/Cargo.lock (nl-issuer, built with the same pins
+for the issuer image) and join/Cargo.lock (nl-join, for the images that
+join), each checked against the checksum there and laid
 out as one cargo directory source, so each build runs with `--locked
 --offline` (docs/components/image.md, "Inputs"). Standard library only: this runs in the
 bootstrap container before anything else is trusted.
@@ -36,7 +37,7 @@ TRIPLE = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-unknown-linu
 DIST = "https://static.rust-lang.org/dist"
 # The crates built with these pins, each with its own Cargo.lock and
 # rust-toolchain.toml.
-CRATES = ("init", "issuer")
+CRATES = ("init", "issuer", "join")
 
 
 class PinError(Exception):

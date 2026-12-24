@@ -432,3 +432,40 @@ fn schemes_that_are_not_just_a_hash_are_refused() {
     t.extend_from_slice(&0u16.to_be_bytes());
     assert_eq!(Public::parse(&t), Err(Malformed::Value("scheme ECDAA")));
 }
+
+#[test]
+fn a_renewal_signature_by_the_cluster_key_covers_the_label_and_this_exporter() {
+    let key = SoftAk::new();
+    let exporter = [7u8; 32];
+    let message = renew_tpm_message(&exporter);
+    assert_eq!(&message[..RENEW_TPM_LABEL.len()], RENEW_TPM_LABEL);
+    assert_eq!(&message[RENEW_TPM_LABEL.len()..], &exporter);
+    let signature = key.sign(&message);
+    check_renew_signature(&key.public, &exporter, &signature).unwrap();
+    // Another connection's exporter, another key, a spoiled or unreadable
+    // signature: refused.
+    assert_eq!(
+        check_renew_signature(&key.public, &[8; 32], &signature),
+        Err(Refused::Signature)
+    );
+    assert_eq!(
+        check_renew_signature(&SoftAk::new().public, &exporter, &signature),
+        Err(Refused::Signature)
+    );
+    let mut spoiled = signature.clone();
+    let n = spoiled.len();
+    spoiled[n - 1] ^= 1;
+    assert_eq!(
+        check_renew_signature(&key.public, &exporter, &spoiled),
+        Err(Refused::Signature)
+    );
+    assert!(matches!(
+        check_renew_signature(&key.public, &exporter, &signature[..10]),
+        Err(Refused::Malformed(..))
+    ));
+    // The signature over the exporter alone, without the label, is not one.
+    assert_eq!(
+        check_renew_signature(&key.public, &exporter, &key.sign(&exporter)),
+        Err(Refused::Signature)
+    );
+}

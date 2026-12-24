@@ -394,6 +394,7 @@ fn felixd_renewal(keys: &KeySet, issued: &Issued, exporter: &[u8; 32]) -> (Vec<u
         cert.leaf.clone(),
         Message::Renew {
             entries: vec![entry],
+            tpm_signature: None,
         },
     )
 }

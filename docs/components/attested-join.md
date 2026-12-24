@@ -295,13 +295,14 @@ re-attest.
   node's current certificate opened, so a signature cannot be replayed on
   another connection or by another node. The label keeps it apart from
   every other use of the key.
-- **Renew** gains tag 3, the cluster key's `TPMT_SIGNATURE` over that
-  digest, ECDSA with SHA-256, 1 to 256 bytes, once, after the entries.
+- **Renew** gains tag 4, the cluster key's `TPMT_SIGNATURE` over that
+  digest, ECDSA with SHA-256, 1 to 256 bytes, once, after the entries and
+  their signatures (tags 2 and 3).
 - **The issuer** verifies it with the cluster key that the node's Joined
   recorded (tag 9). A node joined with attestation whose Renew has no tag 3,
   or one that does not verify, is refused as `token_refused` with alert 11
   (`attestation`), subject the node, and nothing is signed. A Renew with tag
-  3 from a node with no cluster key is a bad request. A node joined without
+  4 from a node with no cluster key is a bad request. A node joined without
   attestation renews as before.
 - **No new state.** The issuer keeps no counter or nonce for this: the
   exporter is fresh per connection, and the rate limit on renewals already
@@ -476,7 +477,8 @@ manager (`/dev/tpmrm0`) does what the join needs.
 5. The issuer's checks, the EK pin, the allowed-images list and the Admin
    commands.
 6. Renewal signed by the cluster key: the layouts above, then the
-   issuer's check, the join's move of the key to `$DATA/tpm`, `nl-tpm`
+   issuer's check (built: `tpm::check_renew_signature` and
+   `issuer/src/renew.rs`), the join's move of the key to `$DATA/tpm`, `nl-tpm`
    and the init's device and directory for it, and the renewal helpers'
    request.
 

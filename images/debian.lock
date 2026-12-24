@@ -748,6 +748,15 @@ architecture = "amd64"
 source = "bzip2"
 
 [[tools.package]]
+name = "libc-bin"
+version = "2.41-12+deb13u6"
+sha256 = "dd40c7d860e114b554160c0c2834b91dd2d8f01d0ed20c7c429621aee15dd3b0"
+archive = "debian-security"
+filename = "pool/updates/main/g/glibc/libc-bin_2.41-12+deb13u6_amd64.deb"
+architecture = "amd64"
+source = "glibc"
+
+[[tools.package]]
 name = "libc6"
 version = "2.41-12+deb13u6"
 sha256 = "e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e"

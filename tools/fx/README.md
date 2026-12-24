@@ -87,7 +87,7 @@ fx issuer keys --jwks
 ```
 
 asks the cluster's issuer, as an operator, through Admin: `list` reads the
-tokens, nodes or intermediates table page by page to its end, `alerts` the
+tokens, nodes, intermediates or images table page by page to its end, `alerts` the
 alerts after the hash the last run printed, and `keys` the assertion keys,
 or with `--jwks` the JWK set for Felix's inline `jwks`. Each is one TLS 1.3
 connection through the join's own client, checked against the issuer root's

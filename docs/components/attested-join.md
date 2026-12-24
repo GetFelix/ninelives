@@ -206,18 +206,23 @@ Admin wire and the registry's entry encoding:
   another role the command is refused. TokenMade keeps it as tag 10, after
   its time, so entries written before it still read.
 - **Allow image**, Admin command 16: tag 3 the UKI's Authenticode SHA-256,
-  tag 4 its expected PCR 11, 32 bytes each, and tag 5 a name for it, 1 to
-  64 bytes of visible ASCII, which the build's output names. Done, also if
-  the same image is allowed already with the same PCR 11; refused if it is
-  allowed with another PCR 11, or if 64 images are allowed already. Written
-  as ImageAllowed, entry type 17: the three fields, the operator and the
-  time.
+  tag 4 its expected PCR 11, 32 bytes each, tag 5 a name for it, 1 to
+  64 bytes of visible ASCII, which the build's output names, and tag 6,
+  optional, the Authenticode SHA-256 of the kernel in its `.linux`
+  section, where the stub loads it through the firmware, which measures it
+  as a second application. Done, also if the same image is allowed already
+  with the same PCR 11 and kernel; refused if it is allowed with another
+  PCR 11 or another kernel (or none), or if 64 images are allowed already.
+  Written as ImageAllowed, entry type 17: the UKI, PCR 11 and name, the
+  operator, the time, and tag 7 the kernel where there is one. An image
+  matches a join only when the log's applications are exactly its UKI, or
+  its UKI then its kernel where it has one.
 - **Remove image**, Admin command 17: tag 3 the UKI's hash. Done, also if
   it was removed already; not found if it was never allowed. Written as
   ImageRemoved, entry type 18: the hash, the operator and the time.
 - **List** gains table 4, images, keyed by the UKI's hash. Its rows are of
-  kind 7, since kind 4 is an alert's, and hold the hash, PCR 11 and the
-  name.
+  kind 7, since kind 4 is an alert's, and hold the hash, PCR 11, the
+  name and, as tag 4, the kernel's hash where there is one.
 - **Joined** for an attested join gains tag 8, the EK's pin, and tag 9, the
   cluster key's `TPMT_PUBLIC`, so renewal (slice 6) can check the cluster
   key's signature, and A5 can find a live node holding the same EK.

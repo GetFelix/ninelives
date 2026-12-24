@@ -785,7 +785,7 @@ impl Message {
             TYPE_RENEW | TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
             TYPE_ASSERT => &[],
             TYPE_FETCH | TYPE_FETCHED => &[2],
-            TYPE_ADMIN => &[2, 3, 4, 5, 6],
+            TYPE_ADMIN => &[2, 3, 4, 5, 6, 7],
             TYPE_ADMIN_ANSWER => &[2, 3, 4, 5, 6, 7],
             _ => return Err(MessageError::UnknownType(ty)),
         };

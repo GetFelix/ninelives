@@ -450,6 +450,7 @@ fn make_token_writes_the_padded_config_to_a_new_private_file() {
             node: "node-7".to_owned(),
             lifetime: Some(30),
             source: Some(Source::V4([10, 0, 4, 0], 24)),
+            ek: None,
         }]
     );
     let bytes = std::fs::read(&out).unwrap();
@@ -508,4 +509,48 @@ fn fx_writes_the_fingerprint_as_the_join_shows_it() {
     let shown = ninelives_join::keys::show_fingerprint(&full);
     let first: [u8; 16] = *full.first_chunk::<16>().unwrap();
     assert_eq!(super::groups(&first), shown);
+}
+
+#[test]
+fn list_images_shows_each_with_its_kernel_where_it_has_one() {
+    let image = |uki: u8, kernel: Option<u8>, name: &str| Row::Image {
+        uki: [uki; 32],
+        kernel: kernel.map(|k| [k; 32]),
+        pcr11: [0xbb; 32],
+        name: name.to_owned(),
+    };
+    let mut s = Script::new(vec![page(
+        vec![
+            image(1, Some(2), "ninelives-0.3.0"),
+            image(3, None, "plain"),
+        ],
+        None,
+    )]);
+    let ask = Ask::List(Table::Images);
+    let got = run(&mut s, &ask).unwrap();
+    let text = text(&ask, &got);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!(
+            "image ninelives-0.3.0 uki {} kernel {} pcr11 {}",
+            "01".repeat(32),
+            "02".repeat(32),
+            "bb".repeat(32)
+        )
+    );
+    assert_eq!(
+        lines[1],
+        format!(
+            "image plain uki {} pcr11 {}",
+            "03".repeat(32),
+            "bb".repeat(32)
+        )
+    );
+    let json = row_json(&got.rows[1]);
+    assert_eq!(json["kernel"], serde_json::Value::Null);
+    assert_eq!(json["name"], "plain");
+    // Another table's rows in an images page are refused.
+    let mut s = Script::new(vec![page(vec![node("node-1")], None)]);
+    assert!(matches!(run(&mut s, &ask), Err(Fail::Error(_))));
 }

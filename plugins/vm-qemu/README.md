@@ -21,6 +21,8 @@
 
 The seed holds a user with SSH public keys only (no password can be given; password log-in and root log-in are off), the host name, and each NIC's addressing, DHCP or static, matched by MAC and named `nic<n>`. Every field is checked down to characters that need no escaping, and the files are written here rather than by a YAML library, so what the guest reads is what the tests show. The seed is one more read-only disk, so it counts against the 8.
 
+CI's `guest-boot` job boots Debian's generic cloud image, pinned by sha512 in `guest-images.toml`, with the seed `examples/guest_seed.rs` writes, and passes when the console shows cloud-init finishing on it: the host name, `nic0` with its static address, and the user's key (`scripts/guest_boot.py`, `tools/guest-boot.sh`).
+
 What the command line holds, and why:
 
 - **Nothing opened by path** but OVMF's code under `/usr` (and `/dev/kvm`, which the pool's Landlock rule allows). Disks and the variable store come in through fd sets (`-add-fd`, `/dev/fdset/N`), the tap as `fd=`, QMP and the console as connected sockets. A read-only disk's fd must be opened read-only, since QEMU takes an fd from a set only if its access mode matches. The option ROMs QEMU would load for a virtio NIC and for the APIC are turned off; the firmware has its own network driver.

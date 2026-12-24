@@ -358,7 +358,7 @@ Landlock devices are under `/dev`; `rlimits` names only `nofile`, `nproc`,
 `memlock`, `core`, `stack` and `fsize`, `core` is 0, and `nofile` is at
 most 1048576, the kernel's default `fs.nr_open`, which the image keeps; a `state_dir` comes
 with a `quota`, is used by one service, and is not `init`, `join`,
-`credentials` or `trust`; uids and gids are at most 65533; `memory_min`,
+`credentials`, `trust`, `children` or `tpm`; uids and gids are at most 65533; `memory_min`,
 `memory_low` and `memory_max` are in that order; `env` refuses glibc's
 unsafe variables as well as `LD_*`; a `[[mount]]` target or the data mount
 is never at, under or above `/dev`, `/proc`, `/sys`, `/run`, `/usr` or
@@ -487,7 +487,9 @@ and reads only the kernel, the read-only root and directory entries on
    (root, 0755), `$DATA/init` (init, 0700), `$DATA/init/output` (init,
    0700, a project of its own), `$DATA/join` (`nl-join`, group
    init, 2750), `$DATA/credentials` (root, 0755), `$DATA/trust` (`nl-join`,
-   0755), and per service `$DATA/<state_dir>` (service, 0700; the
+   0755), `$DATA/tpm` (`nl-join`, group `nl-tpm`, 2750: the cluster key's
+   blob the join leaves for `nl-tpm`, [attested join](attested-join.md);
+   root's group while the config has no `nl-tpm`), and per service `$DATA/<state_dir>` (service, 0700; the
    `config_partition` service's is group init, 2750, as `join` is) and
    `$DATA/credentials/<service>` (`nl-join`, group service, 2770). The
    setgid bit gives every file created there the directory's group, so

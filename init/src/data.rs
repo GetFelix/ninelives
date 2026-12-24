@@ -233,6 +233,26 @@ pub(crate) fn project_id(path: &str) -> u32 {
     })
 }
 
+/// `$DATA/tpm`: the cluster key's wrapped blob, which the join writes once
+/// and `nl-tpm` reads (attested-join.md, "Who opens the TPM").
+pub(crate) const TPM_DIR: &str = "tpm";
+
+/// The service that signs renewals with the cluster key.
+pub(crate) const TPM_SERVICE: &str = "nl-tpm";
+
+/// The group `$DATA/tpm` gives the blob: `nl-tpm`'s, or root's while there
+/// is no `nl-tpm` or no join to write there.
+fn tpm_gid(config: &Config, join_uid: u32) -> u32 {
+    if join_uid == 0 {
+        return 0;
+    }
+    config
+        .services
+        .iter()
+        .find(|s| s.name == TPM_SERVICE)
+        .map_or(0, |s| s.gid)
+}
+
 /// Every directory step 5 makes or fixes, each parent before its children.
 /// The join is the config's `first_boot` service, `nl-join`; a config with
 /// none still gets the join's directories, owned by root and with no group
@@ -268,6 +288,15 @@ pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
         dir("join", (join.0, init.1), 0o2750, JOIN_QUOTA),
         dir("credentials", (0, 0), 0o755, CREDENTIALS_QUOTA),
         dir("trust", join, 0o755, TRUST_QUOTA),
+        // setgid: the cluster key's blob the join leaves here takes the
+        // group of `nl-tpm`, which signs renewals with it (attested-join.md,
+        // "Who opens the TPM"); root's while the config has no `nl-tpm`.
+        dir(
+            TPM_DIR,
+            (join.0, tpm_gid(config, join.0)),
+            if join.0 == 0 { 0o755 } else { 0o2750 },
+            MIN_QUOTA,
+        ),
     ];
     for s in &config.services {
         if let Some(state) = &s.state_dir {

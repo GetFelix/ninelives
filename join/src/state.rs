@@ -492,10 +492,26 @@ pub fn stop(data: &impl Data, stop: Stop) -> Exit {
 ///   [`classify`] retries. Every step here is safe to run again.
 /// - Any other filesystem error, sorted by [`classify`].
 pub fn finish(data: &impl Data, config: Option<&impl Device>, role: Role) -> Result<(), Stop> {
+    // The cluster key's file goes to `nl-tpm` before anything else is
+    // removed, so a run stopped in between moves it again (attested-join.md,
+    // "Who opens the TPM"). The blob is wrapped by the TPM and holds no
+    // secret off it.
+    if data
+        .exists(crate::attest::CLUSTER_KEY)
+        .map_err(|e| classify(&e))?
+    {
+        let blob = data
+            .read(crate::attest::CLUSTER_KEY, crate::attest::KEY_FILE_MAX)
+            .map_err(|e| classify(&e))?;
+        data.write(crate::attest::TPM_KEY, &blob, crate::attest::TPM_KEY_MODE)
+            .map_err(|e| classify(&e))?;
+        data.sync().map_err(|e| classify(&e))?;
+        data.remove(crate::attest::CLUSTER_KEY)
+            .map_err(|e| classify(&e))?;
+    }
     data.sync().map_err(|e| classify(&e))?;
     data.remove(KEYS).map_err(|e| classify(&e))?;
-    // The AK is for the join alone. The cluster key's file stays, for
-    // renewals signed by the cluster key (attested-join.md, slice 6).
+    // The AK is for the join alone.
     data.remove(crate::attest::AK).map_err(|e| classify(&e))?;
     if let Some(device) = config {
         partition::wipe(device).map_err(|e| match e {

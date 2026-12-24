@@ -331,6 +331,10 @@ pub enum Message {
     Renew {
         /// One per kind the service holds, in kind order.
         entries: Vec<RenewEntry>,
+        /// Tag 4, for a node joined with attestation: the cluster key's
+        /// `TPMT_SIGNATURE` over [`crate::tpm::renew_tpm_message`] of this
+        /// connection's exporter (attested-join.md, "Renewal layouts").
+        tpm_signature: Option<Vec<u8>>,
     },
     /// Issuer to machine: the renewed certificates.
     Renewed {
@@ -710,7 +714,18 @@ impl Message {
                 Refusal::TokenRefused => records::push(&mut body, 2, &[CODE_TOKEN_REFUSED])?,
                 Refusal::BadRequest => records::push(&mut body, 2, &[CODE_BAD_REQUEST])?,
             },
-            Message::Renew { entries } => encode_renew(&mut body, entries)?,
+            Message::Renew {
+                entries,
+                tpm_signature,
+            } => {
+                encode_renew(&mut body, entries)?;
+                if let Some(signature) = tpm_signature {
+                    if !(1..=MAX_TPM_SIGNATURE).contains(&signature.len()) {
+                        return Err(MessageError::Unencodable);
+                    }
+                    records::push(&mut body, 4, signature)?;
+                }
+            }
             Message::Renewed { certs, time } => {
                 if !(1..=MAX_RENEW_KINDS).contains(&certs.len()) {
                     return Err(MessageError::Unencodable);
@@ -782,10 +797,11 @@ impl Message {
             TYPE_ACTIVATE => &[2, 3],
             TYPE_REFUSED => &[2, 3],
             TYPE_ISSUED => &[2, 3, 4, 5, 6, 7, 8, 9, 10],
-            TYPE_RENEW | TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
+            TYPE_RENEW => &[2, 3, 4],
+            TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
             TYPE_ASSERT => &[],
             TYPE_FETCH | TYPE_FETCHED => &[2],
-            TYPE_ADMIN => &[2, 3, 4, 5, 6],
+            TYPE_ADMIN => &[2, 3, 4, 5, 6, 7],
             TYPE_ADMIN_ANSWER => &[2, 3, 4, 5, 6, 7],
             _ => return Err(MessageError::UnknownType(ty)),
         };
@@ -927,7 +943,19 @@ impl Message {
             TYPE_AWAITING_APPROVAL => Ok(Message::AwaitingApproval {
                 fingerprint: exact::<32>(2, get(2)?)?,
             }),
-            TYPE_RENEW => decode_renew(get(2)?, get(3)?),
+            TYPE_RENEW => {
+                let tpm_signature = match fields.get(4).copied().flatten() {
+                    Some(s) if (1..=MAX_TPM_SIGNATURE).contains(&s.len()) => Some(s.to_vec()),
+                    Some(s) => {
+                        return Err(MessageError::WrongLength {
+                            tag: 4,
+                            length: s.len(),
+                        });
+                    }
+                    None => None,
+                };
+                decode_renew(get(2)?, get(3)?, tpm_signature)
+            }
             TYPE_ASSERT => Ok(Message::Assert),
             TYPE_ASSERTION => {
                 let jwt = get(2)?;
@@ -1265,7 +1293,11 @@ fn encode_renew(body: &mut Vec<u8>, entries: &[RenewEntry]) -> Result<(), Messag
     Ok(())
 }
 
-fn decode_renew(content: &[u8], signatures: &[u8]) -> Result<Message, MessageError> {
+fn decode_renew(
+    content: &[u8],
+    signatures: &[u8],
+    tpm_signature: Option<Vec<u8>>,
+) -> Result<Message, MessageError> {
     let (chunks, rest) = content.as_chunks::<RENEW_ENTRY_LEN>();
     if !rest.is_empty() || !(1..=MAX_RENEW_KINDS).contains(&chunks.len()) {
         return Err(MessageError::WrongLength {
@@ -1305,7 +1337,10 @@ fn decode_renew(content: &[u8], signatures: &[u8]) -> Result<Message, MessageErr
         });
     }
     check_kinds(&kinds)?;
-    Ok(Message::Renew { entries })
+    Ok(Message::Renew {
+        entries,
+        tpm_signature,
+    })
 }
 
 /// An assertion as the wire carries it: 1 to [`MAX_JWT`] bytes of visible

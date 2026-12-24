@@ -55,7 +55,7 @@ pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
 /// Directories on the data partition that belong to the init and the join
 /// (init.md and join.md), so no service may take one as its `state_dir`.
 /// `children` holds the slots' directories of every pool (0017).
-const RESERVED_STATE_DIRS: [&str; 5] = ["init", "join", "credentials", "trust", "children"];
+const RESERVED_STATE_DIRS: [&str; 6] = ["init", "join", "credentials", "trust", "children", "tpm"];
 
 /// The join's role file, beneath `$DATA` (I24): its absence is a first
 /// boot, which also opens the config partition for the join.

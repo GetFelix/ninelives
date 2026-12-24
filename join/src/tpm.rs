@@ -99,12 +99,12 @@ impl fmt::Display for Malformed {
 impl std::error::Error for Malformed {}
 
 /// Reads TPM wire format, never past its input.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     rest: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self { rest: bytes }
     }
 
@@ -136,7 +136,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A `TPM2B_*`: a 2-byte size and at most `max` bytes.
-    fn sized(&mut self, max: usize) -> Result<&'a [u8], Malformed> {
+    pub(crate) fn sized(&mut self, max: usize) -> Result<&'a [u8], Malformed> {
         let len = usize::from(self.u16()?);
         if len > max {
             return Err(Malformed::TooLong);
@@ -144,7 +144,7 @@ impl<'a> Reader<'a> {
         self.take(len)
     }
 
-    fn end(&self) -> Result<(), Malformed> {
+    pub(crate) fn end(&self) -> Result<(), Malformed> {
         if self.rest.is_empty() {
             Ok(())
         } else {
@@ -316,7 +316,7 @@ impl Public {
     }
 
     /// The uncompressed P-256 point, `04 || x || y`, for an ECC P-256 key.
-    fn p256_point(&self) -> Option<[u8; 65]> {
+    pub(crate) fn p256_point(&self) -> Option<[u8; 65]> {
         let Key::Ecc { curve, x, y, .. } = &self.key else {
             return None;
         };
@@ -614,6 +614,43 @@ fn signed(
     Ok(parsed)
 }
 
+/// What a renewal's TPM signature covers, before the TPM's SHA-256
+/// (attested-join.md, "Renewal layouts"): the label, then the Renew
+/// connection's exporter output. The label keeps it apart from every other
+/// use of the cluster key.
+pub const RENEW_TPM_LABEL: &[u8] = b"ninelives-renew-tpm-v1";
+
+/// The message a renewal's TPM signature is over; the TPM signs its SHA-256.
+#[must_use]
+pub fn renew_tpm_message(exporter: &[u8; 32]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(RENEW_TPM_LABEL.len().saturating_add(32));
+    m.extend_from_slice(RENEW_TPM_LABEL);
+    m.extend_from_slice(exporter);
+    m
+}
+
+/// Checks a renewal's signature by the cluster key the node joined with,
+/// over [`renew_tpm_message`] of `exporter`.
+///
+/// # Errors
+///
+/// [`Refused::ClusterKey`] for a key that is not P-256,
+/// [`Refused::Malformed`] for a signature that does not read, and
+/// [`Refused::Signature`] for one that does not verify.
+pub fn check_renew_signature(
+    cluster_key: &Public,
+    exporter: &[u8; 32],
+    signature: &[u8],
+) -> Result<(), Refused> {
+    let point = cluster_key
+        .p256_point()
+        .ok_or(Refused::ClusterKey("not a P-256 key"))?;
+    let signature = Signature::parse(signature).map_err(|e| Refused::Malformed("signature", e))?;
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
+        .verify(&renew_tpm_message(exporter), &signature.0)
+        .map_err(|_| Refused::Signature)
+}
+
 /// Checks a quote (attested-join.md, step 6, checks 2 and 3): signed by
 /// `ak`, over `qualifying`, selecting exactly [`QUOTED_PCRS`] in the
 /// SHA-256 bank, with the digest of `pcrs`, the four values in that order.
@@ -702,6 +739,8 @@ pub fn check_certify(
 
 pub mod command;
 pub mod eventlog;
+#[cfg(test)]
+pub(crate) mod testing;
 
 #[cfg(test)]
 mod tests;

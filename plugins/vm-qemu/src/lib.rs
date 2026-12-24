@@ -1,0 +1,25 @@
+//! `ninelives:vm-qemu`'s host part (#264): the QEMU command line for one VM,
+//! built from a checked spec, for a child of the VM driver's pool
+//! ([0017](../../docs/decisions/0017-jailed-child-pools.md)).
+//!
+//! The child opens no path of its own but the firmware's code under `/usr`
+//! and `/dev/kvm`: its control socket, serial console, firmware variables,
+//! disks and taps arrive as file descriptors in the order [`fd_order`]
+//! gives, which the pool puts on fd 0 and then 3 upward. [`args`] names each
+//! by that number, so the two cannot disagree.
+
+#![deny(unsafe_code)]
+
+mod command;
+pub mod qmp;
+mod reconcile;
+mod seed;
+mod spec;
+
+pub use command::{FIRMWARE_CODE, Fd, MAX_ARG_BYTES, MAX_ARGS, args, fd_order};
+pub use reconcile::{
+    Claim, Desired, FIRST_BACKOFF_MS, History, MAX_BACKOFF_MS, Power, Qemu, START_TIMEOUT_MS,
+    STOP_GRACE_MS, Step, Why, backoff_ms, next,
+};
+pub use seed::{Addressing, CloudInit, MAX_DNS, MAX_KEY_LEN, MAX_KEYS, MAX_KEYS_LEN, SeedError};
+pub use spec::{Disk, MAX_DISKS, MAX_NICS, Mac, Nic, SpecError, VmId, VmSpec};

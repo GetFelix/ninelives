@@ -142,7 +142,7 @@ unsynchronized, every request gets Refused(`retry`).
 
 | Message | Type | Fields |
 |---|---|---|
-| Renew | 8 | Tag 2, 1 to 3 entries of 263 bytes, kinds strictly increasing: the kind, 1 byte; the current serial, 16 bytes; the current public key as a P-256 SubjectPublicKeyInfo, 91 bytes; the new public key, 91 bytes; the new key's signature `r ‖ s`, 64 bytes. Tag 3, the same number of 64-byte signatures by each current key, in the same order |
+| Renew | 8 | Tag 2, 1 to 3 entries of 263 bytes, kinds strictly increasing: the kind, 1 byte; the current serial, 16 bytes; the current public key as a P-256 SubjectPublicKeyInfo, 91 bytes; the new public key, 91 bytes; the new key's signature `r ‖ s`, 64 bytes. Tag 3, the same number of 64-byte signatures by each current key, in the same order. Tag 4, only from a node that joined with attestation: the cluster key's `TPMT_SIGNATURE`, 1 to 256 bytes ([attested join](attested-join.md#renewal)) |
 | Renewed | 9 | Tag 2, repeated once per kind as in Issued's tag 9. Tag 3, the issuer's time, 8 bytes |
 | Assert | 10 | No fields |
 | Assertion | 11 | Tag 2, the JWT, 1 to 2048 ASCII bytes. Tag 3, the issuer's time, 8 bytes |
@@ -234,6 +234,9 @@ The issuer renews only if every one of these holds:
   both signatures verify.
 - No new key has been seen before (join check 6), none equals another, and
   none equals a current key.
+- For a node that joined with attestation, the cluster key the registry
+  recorded signed for this connection (tag 4,
+  [attested join](attested-join.md#renewal)).
 - No new leaf would outlive its intermediate (join check 8).
 
 The issuer then makes one durable write recording each new serial and key
@@ -442,12 +445,12 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | Entry | Type | Fields |
 |---|---|---|
 | Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the four roots' fingerprints; the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
-| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time |
+| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)) |
 | TokenRevoked | 3 | Token id; operator; time |
-| Held | 4 | Token id; the proven kinds and public keys; time |
+| Held | 4 | Token id; the proven kinds and public keys; time; for an attested join, the cluster key |
 | Blocked | 5 | Token id; time |
 | Approved | 6 | Token id; the fingerprint the operator typed, the first 16 bytes the console shows; operator; time |
-| Joined | 7 | Token id; node id; role; incarnation; for each kind, the serial, the SHA-256 of the public key, and `notAfter`; time |
+| Joined | 7 | Token id; node id; role; incarnation; for each kind, the serial, the SHA-256 of the public key, and `notAfter`; time; for an attested join, the EK's pin and the cluster key |
 | Renewed | 8 | Node id; for each kind, the old serial, the new serial, the SHA-256 of the new key, and `notAfter`; time |
 | NodeRevoked | 9 | Node id; operator; time |
 | SerialRefused | 10 | Serial; operator; time |
@@ -457,6 +460,9 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | Intermediate | 14 | The CA; the new intermediate's certificate; its state: `prepared`, `active` or `retired` (0008's steps); operator; time |
 | BreakGlass | 15 | The root-signed authorization; operator; time |
 | Alert | 16 | The alert's kind, below, and its subject: a token id, node id or serial; time |
+| ImageAllowed | 17 | The UKI's Authenticode hash; its PCR 11; its name; operator; time; the kernel's hash, if the firmware measures it |
+| ImageRemoved | 18 | The UKI's hash; operator; time |
+| AttestationFailed | 19 | Token id; the number of the check that failed; time. It closes the token |
 
 Every public key the registry has ever seen is in a Held, Joined or Renewed
 entry, so join check 6 and the renew check need no separate list.
@@ -489,13 +495,13 @@ is left to M2, when the first cluster gets old enough to need it (see
 
 | Command | Code | Arguments | Result |
 |---|---|---|---|
-| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional | The join config blob, ready for the config partition |
+| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)) | The join config blob, ready for the config partition |
 | Revoke token | 2 | Token id | done, also if it was revoked already; not found; refused once the token is used or blocked |
 | Approve | 3 | Token id; the fingerprint the operator read on the console: the first 16 bytes of the held keys' SHA-256, all the console shows | done; not found; refused if no Held matches, if the token is Blocked, or if the 16 bytes differ from the first 16 of the Held keys' fingerprint |
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
 | Refuse serial | 5 | Serial | done, also if it was refused already; not found if the issuer never signed it |
 | Store Raft token | 6 | Node id; the ciphertext | done; not found; refused unless the node is an active core node |
-| List | 7 | What: tokens, nodes or intermediates; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
+| List | 7 | What: tokens, nodes, intermediates or allowed images; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
 | Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
 | Export keys | 9 | None | Both assertion public keys, with their ids, and which is active |
 | Activate key | 10 | Key id | done, also if it is active already; refused if the key is not in `config` |
@@ -504,6 +510,8 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Operators | 13 | The root-signed operator list | done; refused unless newer than the current one |
 | Remove operator | 14 | An operator's name | done; not found if the name is not on the list or was removed already; refused for the sending operator's own name |
 | Log | 15 | The index of the last entry read, optional; the most entries wanted, `1..=100` | The entries after it as signed mirror records, oldest first, at most 100 and 48 KiB, and the signed head ([security-log.md](security-log.md#records)); not found past the last entry; refused when Start names no log key |
+| Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name; optionally the kernel's Authenticode hash, where the firmware measures it after the UKI | done, also if allowed already with the same PCR 11 and kernel; refused for another PCR 11 or kernel, or past 64 images ([attested join](attested-join.md#allowed-images)) |
+| Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
 
 Decided, for the Admin wire:
 
@@ -750,6 +758,8 @@ The operator tool polls Alerts with a cursor. M1 has no push.
 | `operators-expiry` | Daily, from 30 days before the operator list expires |
 | `registry-torn` | A torn final entry was truncated at startup |
 | `break-glass` | A break-glass renewal was made |
+| `attestation` | An attested join failed a check after its EK matched, and the token is spent; or a node that joined with attestation asked to renew without a good signature by its cluster key |
+| `ek-mismatch` | A join for a token with an EK pin came with another EK, with no attestation, or with a live node's EK; the token stays open |
 
 ### Provisioning an issuer
 
@@ -881,7 +891,7 @@ offline, signs files and talks to no network.
 | [image design](image.md) | An issuer image, or the `issuer` role in the production image, with `nl-issuer` and `nl-ceremony`'s provisioning formats | Built: the `issuer` variant (`NL_VARIANT=issuer`, `images/issuer/`), with `nl-issuer` built from the commit by the init's pinned toolchain, built by `image-issuer` and booted by `boot-issuer`, and on aarch64 by `image-issuer-aarch64` and `boot-issuer-aarch64`, which check that provisioning holds the partition, exits 75 and is retried, and that serving waits ([image design](image.md#building-the-root), "Variants"). `nl-issuer` is built twice and compared with the init in `image-compare` ([Reproducibility](image.md#reproducibility)). Not built: chrony; until chrony, provisioning waits at the clock |
 | S7's port list, [packet filter](firewall.md) | TCP 7443 inbound on `issuer` (and `core-dev` on development images); outbound TCP 7443 for the join's and every `nl-renew`'s uid | With the issuer's code |
 | [join design](join.md) | The `nl-issuer` design row of its own table points here | This change |
-| `nl-renew` design | Renew, Assert and Fetch as fixed here; `renew/pending.key`; which certificate each service presents | Not written |
+| `nl-renew` design | Renew, Assert and Fetch as fixed here; `renew/pending.key`; which certificate each service presents | Written: [renew.md](renew.md), in review |
 
 ## Invariants
 

@@ -266,6 +266,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::DataDir("join".to_owned()),
             Call::DataDir("credentials".to_owned()),
             Call::DataDir("trust".to_owned()),
+            Call::DataDir("tpm".to_owned()),
             Call::RunNode("ninelives"),
             Call::RunNode("ninelives/init"),
             Call::RunNode("ninelives/init/request"),

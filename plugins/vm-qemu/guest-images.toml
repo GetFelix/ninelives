@@ -1,0 +1,17 @@
+# The guest image the cloud-init boot test boots (scripts/guest_boot.py,
+# #329): Debian's generic cloud image for trixie, x86_64. A pin like
+# images/tools.toml's: move it only in a reviewed pull request that changes
+# pin files and nothing else (check_pins.py, I12).
+#
+# url and sums are one dated build directory under index; sha512 is what
+# that build's SHA512SUMS lists for the file, and the download must match
+# it. With url left out, `guest_boot.py fetch` prints the newest build's
+# three lines from Debian's SHA512SUMS and fails, which is how this is bumped.
+[debian]
+index = "https://cloud.debian.org/images/cloud/trixie"
+name = "debian-13-genericcloud-amd64"
+# From Debian's SHA512SUMS for this build, as guest_boot.py fetch printed it
+# in CI (ninelives run 51469636087).
+url = "https://cloud.debian.org/images/cloud/trixie/20261217-2695/debian-13-genericcloud-amd64-20261217-2695.qcow2"
+sums = "https://cloud.debian.org/images/cloud/trixie/20261217-2695/SHA512SUMS"
+sha512 = "95353a3ba8480eb3560ccbb6cff82738d9d0fb066cc30fff9ce8d6978468f8cb82d5b935b8f150d3f481f33dba62be6b2236e7a79111e33569762269867a2e42"

@@ -153,6 +153,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                     new_signature: [11; SIGNATURE_LEN],
                     current_signature: [12; SIGNATURE_LEN],
                 }],
+                tpm_signature: None,
             },
         ),
         (
@@ -184,6 +185,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                 node: node(),
                 lifetime: Some(15),
                 source: Some(Source::V4([192, 0, 2, 0], 24)),
+                ek: None,
             }),
         ),
         (

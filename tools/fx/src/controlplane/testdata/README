@@ -1,0 +1,3 @@
+Test-only certificates for the control plane client tests in ../tests.rs: a CA and a
+server certificate for localhost, valid until 2126, made with openssl. The CA key
+was not kept. server.key is for these tests and nothing else.

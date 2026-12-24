@@ -1,0 +1,36 @@
+# vm-qemu
+
+`ninelives:vm-qemu`'s host part ([#264](https://github.com/GetFelix/ninelives/issues/264), [0015](../../docs/decisions/0015-plugins.md)): what the VM driver needs to start a VM in a child of its pool ([0017](../../docs/decisions/0017-jailed-child-pools.md)). For now that is the VM spec and the QEMU command line built from it; the driver loop waits on felixd's driver runtime ([felixd docs/driver-workloads.md](https://github.com/GetFelix/felixd/blob/main/docs/driver-workloads.md)), and nothing in an image runs this yet.
+
+| Call | Does |
+|---|---|
+| `VmSpec::check` | 1 to 64 vCPUs, 128 MiB to 1 TiB of memory in even MiB, 1 to 8 disks with one boot disk and unique serials, up to 4 NICs with unique unicast MACs |
+| `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables, each disk, each tap. The pool puts them on fd 0, then 3 upward |
+| `args(spec)` | QEMU's arguments, naming each fd by the number the child sees |
+| `qmp::Session` | QMP on the control socket: the handshake, `query-status`, `system_powerdown`, `quit`, and events, all bounded and parsed as untrusted |
+| `next(desired, qemu, history, claim, now)` | The driver's next step for one VM: open its disks, start, power down, kill, drain, release, wait, or nothing |
+
+`next` is the driver loop's decision, pure so each rule is tested alone (felixd's [driver-workloads.md](https://github.com/GetFelix/felixd/blob/main/docs/driver-workloads.md), "Reconciling"):
+
+- A VM whose storage or port refused the driver's epoch is drained, whatever the claim says.
+- With the claim in doubt or lost, no step at all: silence never kills a running VM.
+- A desired entry older than the one last acted on, or than the one QEMU was started for, moves nothing, so a cache that is behind can't move a VM backwards.
+- Off or deleted: ACPI power-down, then a kill after 2 minutes. Deleted, and stopped: give up the claim.
+- On: open the volumes, then start. Another spec powers down and starts again; a newer entry with the same spec restarts nothing. A start whose control socket doesn't answer in a minute is killed, wanted or not, and counts as a crash. A crash restarts after 10 s, doubling per crash in a row up to 5 minutes.
+
+What the command line holds, and why:
+
+- **Nothing opened by path** but OVMF's code under `/usr` (and `/dev/kvm`, which the pool's Landlock rule allows). Disks and the variable store come in through fd sets (`-add-fd`, `/dev/fdset/N`), the tap as `fd=`, QMP and the console as connected sockets. A read-only disk's fd must be opened read-only, since QEMU takes an fd from a set only if its access mode matches. The option ROMs QEMU would load for a virtio NIC and for the APIC are turned off; the firmware has its own network driver.
+- **`-sandbox on`** with every option denied (obsolete calls, privilege changes, `execve`, resource changes), under the pool's own filter (T86).
+- **No defaults** (`-nodefaults -no-user-config`), no display, no USB, no SMM, guest memory not merged with other guests' (`mem-merge=off`) and left out of core dumps.
+- **Disks** are raw with `O_DIRECT` and native AIO, and pass discards through, so a guest's TRIM punches holes in its sparse file ([0021](../../docs/decisions/0021-vm-disks-are-files.md)).
+- **Entropy** from `rng-builtin` (QEMU's `getrandom`), not a path under `/dev`.
+- **`kernel-irqchip=split`**, because the compute kernel has no in-kernel I/O APIC ([kernel.md](../../docs/components/kernel.md)): KVM keeps the local APICs and QEMU does the rest.
+- **UEFI only, without Secure Boot**, which needs SMM; the compute kernel leaves `KVM_SMM` out (#347).
+- **x86_64 only**, as `ninelives:vm-qemu`'s packages are.
+
+The largest spec, 8 disks and 4 NICs, takes 124 arguments and 15 fds, within the pool's 128 and 16.
+
+```
+cargo test
+```

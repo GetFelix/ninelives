@@ -1,0 +1,82 @@
+use super::*;
+
+fn good() -> VmSpec {
+    VmSpec {
+        id: VmId::new("vm-1").unwrap(),
+        vcpus: 2,
+        memory_mib: 2048,
+        disks: vec![Disk {
+            serial: "root".into(),
+            read_only: false,
+            boot: true,
+        }],
+        nics: vec![Nic {
+            mac: Mac::new([0x00, 0x50, 0x56, 1, 2, 3]).unwrap(),
+        }],
+    }
+}
+
+#[test]
+fn a_good_spec() {
+    assert_eq!(good().check(), Ok(()));
+    assert_eq!(
+        Mac::new([0x52, 0x54, 0, 0xab, 0, 1]).unwrap().to_string(),
+        "52:54:00:ab:00:01"
+    );
+}
+
+type Case = (fn(&mut VmSpec), SpecError);
+
+#[test]
+fn each_refusal() {
+    let cases: Vec<Case> = vec![
+        (|s| s.vcpus = 0, SpecError::Vcpus),
+        (|s| s.vcpus = 65, SpecError::Vcpus),
+        (|s| s.memory_mib = 64, SpecError::Memory),
+        (|s| s.memory_mib = 2049, SpecError::Memory),
+        (|s| s.memory_mib = (1 << 20) + 2, SpecError::Memory),
+        (|s| s.disks.clear(), SpecError::Disks),
+        (|s| s.disks = vec![s.disks[0].clone(); 9], SpecError::Disks),
+        (|s| s.disks[0].boot = false, SpecError::Boot),
+        (
+            |s| {
+                s.disks.push(Disk {
+                    serial: "data".into(),
+                    read_only: false,
+                    boot: true,
+                })
+            },
+            SpecError::Boot,
+        ),
+        (|s| s.disks[0].serial = String::new(), SpecError::Serial),
+        (|s| s.disks[0].serial = "a,b".into(), SpecError::Serial),
+        (|s| s.disks[0].serial = "x".repeat(21), SpecError::Serial),
+        (
+            |s| {
+                s.disks.push(Disk {
+                    serial: "root".into(),
+                    read_only: true,
+                    boot: false,
+                })
+            },
+            SpecError::Serial,
+        ),
+        (|s| s.nics = vec![s.nics[0].clone(); 2], SpecError::Nics),
+        (|s| s.nics = vec![s.nics[0].clone(); 5], SpecError::Nics),
+    ];
+    for (i, (change, want)) in cases.into_iter().enumerate() {
+        let mut s = good();
+        change(&mut s);
+        assert_eq!(s.check(), Err(want), "case {i}");
+    }
+}
+
+#[test]
+fn ids_and_macs() {
+    for bad in ["", "-a", "A", "a,b", "a=b", "a b", &"a".repeat(65)] {
+        assert!(VmId::new(bad).is_err(), "{bad:?}");
+    }
+    assert!(Mac::new([0; 6]).is_err());
+    assert!(Mac::new([1, 0, 0, 0, 0, 1]).is_err());
+    assert!(Mac::new([0xff; 6]).is_err());
+}

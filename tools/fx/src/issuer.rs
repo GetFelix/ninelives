@@ -1,5 +1,7 @@
-//! `fx issuer`: the operator's read-only Admin commands at the issuer
-//! (fx.md, "`fx issuer`"; issuer.md, "Admin commands").
+//! `fx issuer`: the operator's Admin commands at the issuer (fx.md,
+//! "`fx issuer`"; issuer.md, "Admin commands"). The read-only ones run as
+//! given; the ones that change the registry print what they would send
+//! and send it only with `--yes`.
 //!
 //! Each command is one connection, through the join's own TLS client: the
 //! issuer is checked against the root's pin as a joining machine checks
@@ -12,9 +14,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
+use ninelives_join::state::Role;
 use ninelives_join::tls;
 use ninelives_join::wire::Message;
-use ninelives_join::wire::admin::{Answer, Ca, Command, Outcome, Row, Table, TokenState};
+use ninelives_join::wire::admin::{
+    Answer, Ca, Command, Outcome, Row, Source, Table, TokenConfig, TokenState,
+};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::{Value, json};
 
@@ -42,8 +47,131 @@ pub(crate) struct IssuerConn {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
     List(Table),
-    Alerts { after: Option<[u8; 32]> },
-    Keys { jwks: bool },
+    Alerts {
+        after: Option<[u8; 32]>,
+    },
+    Keys {
+        jwks: bool,
+    },
+    RevokeNode(String),
+    RevokeToken([u8; 16]),
+    /// Approve a held core join: the token, and the 16 bytes of its
+    /// fingerprint the machine's console shows.
+    Approve {
+        token: [u8; 16],
+        fingerprint: [u8; 16],
+    },
+    MakeToken {
+        role: Role,
+        node: String,
+        lifetime: Option<u8>,
+        source: Option<Source>,
+        /// Where the config goes, created new, mode 0600.
+        out: PathBuf,
+    },
+}
+
+impl Ask {
+    /// Whether the command changes the registry, and so is previewed
+    /// unless `--yes` is given.
+    pub(crate) fn writes(&self) -> bool {
+        matches!(
+            self,
+            Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::Approve { .. } | Ask::MakeToken { .. }
+        )
+    }
+
+    /// The Admin command a write sends.
+    fn command(&self) -> Option<Command> {
+        Some(match self {
+            Ask::RevokeNode(node) => Command::RevokeNode { node: node.clone() },
+            Ask::RevokeToken(token) => Command::RevokeToken { token: *token },
+            Ask::Approve { token, fingerprint } => Command::Approve {
+                token: *token,
+                fingerprint: *fingerprint,
+            },
+            Ask::MakeToken {
+                role,
+                node,
+                lifetime,
+                source,
+                ..
+            } => Command::MakeToken {
+                role: *role,
+                node: node.clone(),
+                lifetime: *lifetime,
+                source: *source,
+            },
+            _ => return None,
+        })
+    }
+
+    /// What a write does, in words.
+    fn says(&self) -> String {
+        match self {
+            Ask::RevokeNode(node) => format!(
+                "revoke node {}: its renewals, assertions and fetches stop, and its current serials are refused",
+                escape(node.as_bytes())
+            ),
+            Ask::RevokeToken(token) => format!("revoke token {}", hex(token)),
+            Ask::Approve { token, fingerprint } => format!(
+                "approve the held core join of token {} whose machine's console shows {}: \
+                 its join then finishes on its next retry. Send this only if you read that \
+                 fingerprint on the machine's own console",
+                hex(token),
+                groups(fingerprint)
+            ),
+            Ask::MakeToken {
+                role,
+                node,
+                lifetime,
+                source,
+                out,
+            } => {
+                let mut said = format!(
+                    "make a {} token for node {}, good for {} minutes",
+                    role.name(),
+                    escape(node.as_bytes()),
+                    lifetime.map_or_else(|| default_lifetime(*role).to_string(), |m| m.to_string())
+                );
+                if let Some(source) = source {
+                    let _ = write!(said, ", redeemable only from {}", prefix(*source));
+                }
+                let _ = write!(said, ", and write its config to {}", out.display());
+                said
+            }
+            _ => String::new(),
+        }
+    }
+}
+
+/// The issuer's default token lifetime for `role` (issuer.md, "Make
+/// token"), which the preview names.
+fn default_lifetime(role: Role) -> u8 {
+    match role {
+        Role::Core => 60,
+        Role::Storage | Role::Worker => 15,
+    }
+}
+
+/// A source range as an operator writes it.
+fn prefix(source: Source) -> String {
+    match source {
+        Source::V4(addr, len) => format!("{}/{len}", std::net::Ipv4Addr::from(addr)),
+        Source::V6(addr, len) => format!("{}/{len}", std::net::Ipv6Addr::from(addr)),
+    }
+}
+
+/// The words fx prints for a write it was not told to send.
+pub(crate) fn preview(ask: &Ask, conn: &IssuerConn) -> String {
+    format!(
+        "would ask the issuer {} ({}) to {}, as the operator in {}.\n\
+         Nothing was sent. Run it again with --yes to send it.\n",
+        escape(conn.name.as_bytes()),
+        escape(conn.addresses.join(", ").as_bytes()),
+        ask.says(),
+        conn.cert_file.display()
+    )
 }
 
 /// Why a command did not get its answer.
@@ -139,11 +267,18 @@ pub(crate) struct Got {
     pub(crate) next: Option<Vec<u8>>,
     /// `list` stopped at [`MAX_PAGES`] with more to read.
     pub(crate) cut: bool,
+    /// A write that was sent and answered done: what it did, in words.
+    pub(crate) done: Option<String>,
 }
 
-/// Runs `ask` against `link`.
+/// Runs `ask` against `link`. A write is sent once: a connection that
+/// fails after sending is not retried, since the issuer may have done it.
 pub(crate) fn run(link: &mut dyn Link, ask: &Ask) -> Result<Got, Fail> {
     match ask {
+        Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::Approve { .. } | Ask::MakeToken { .. } => {
+            let command = ask.command().ok_or_else(protocol)?;
+            write(link, ask, &command)
+        }
         Ask::List(table) => list(link, *table),
         Ask::Alerts { after } => {
             let page = one(link, &Command::Alerts { after: *after })?;
@@ -154,6 +289,7 @@ pub(crate) fn run(link: &mut dyn Link, ask: &Ask) -> Result<Got, Fail> {
                 rows: page.rows,
                 next: page.next,
                 cut: false,
+                done: None,
             })
         }
         Ask::Keys { .. } => {
@@ -172,9 +308,118 @@ pub(crate) fn run(link: &mut dyn Link, ask: &Ask) -> Result<Got, Fail> {
                 rows,
                 next: None,
                 cut: false,
+                done: None,
             })
         }
     }
+}
+
+fn write(link: &mut dyn Link, ask: &Ask, command: &Command) -> Result<Got, Fail> {
+    // The config file is made before anything is sent, so a path that is
+    // taken stops the command with no token made.
+    let file = match ask {
+        Ask::MakeToken { out, .. } => Some((out, create_private(out).map_err(Fail::Error)?)),
+        _ => None,
+    };
+    let answer = link.ask(command);
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            if let Some((out, _)) = &file {
+                let _ = std::fs::remove_file(out);
+            }
+            let made = if matches!(ask, Ask::MakeToken { .. }) {
+                "; a token may have been made with its config lost, which runs out on its own"
+            } else {
+                ""
+            };
+            return Err(Fail::Error(format!("{error}{made}")));
+        }
+    };
+    if answer.outcome != Outcome::Done {
+        if let Some((out, _)) = &file {
+            let _ = std::fs::remove_file(out);
+        }
+        return Err(Fail::Answered(answer.outcome));
+    }
+    let done = match (ask, file) {
+        (Ask::MakeToken { role, node, .. }, Some((out, mut f))) => {
+            let Some(config) = answer.config else {
+                let _ = std::fs::remove_file(out);
+                return Err(protocol());
+            };
+            let (token, padded) = match read_config(&config) {
+                Ok(read) => read,
+                Err(error) => {
+                    let _ = std::fs::remove_file(out);
+                    return Err(Fail::Error(format!(
+                        "{error}; the token was made, so revoke it: fx issuer list tokens shows it"
+                    )));
+                }
+            };
+            if let Err(error) = save_config(&mut f, &padded) {
+                let _ = std::fs::remove_file(out);
+                return Err(Fail::Error(format!(
+                    "{error}; token {} was made and its config is gone, so revoke it",
+                    hex(&token)
+                )));
+            }
+            format!(
+                "made {} token {} for node {}; its config is in {}, which holds the token's secret: \
+                 write it to the machine's config partition and delete the file",
+                role.name(),
+                hex(&token),
+                escape(node.as_bytes()),
+                out.display()
+            )
+        }
+        (Ask::RevokeNode(node), _) => format!("revoked node {}", escape(node.as_bytes())),
+        (Ask::RevokeToken(token), _) => format!("revoked token {}", hex(token)),
+        (Ask::Approve { token, .. }, _) => format!(
+            "approved token {}; the machine's join finishes on its next retry",
+            hex(token)
+        ),
+        _ => return Err(protocol()),
+    };
+    Ok(Got {
+        done: Some(done),
+        ..Got::default()
+    })
+}
+
+/// A new file at `path` that only the user can read, which must not exist.
+fn create_private(path: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Pads the config to the partition's size and checks it reads as the join
+/// will read it. Returns the token id and the padded config.
+fn read_config(config: &TokenConfig) -> Result<([u8; 16], zeroize::Zeroizing<Vec<u8>>), String> {
+    use ninelives_join::config::{PARTITION_SIZE, Source as Partition, parse};
+    let mut padded = zeroize::Zeroizing::new(config.expose().to_vec());
+    if padded.len() > PARTITION_SIZE {
+        return Err("the issuer's config is larger than a config partition".to_owned());
+    }
+    padded.resize(PARTITION_SIZE, 0);
+    let token = match parse(&padded) {
+        Ok(Partition::Config(c)) => *c.token_id(),
+        _ => return Err("the issuer's config does not read as a join config".to_owned()),
+    };
+    Ok((token, padded))
+}
+
+/// Writes the config and syncs it.
+fn save_config(file: &mut std::fs::File, padded: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    file.write_all(padded)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("writing the config: {e}"))
 }
 
 fn protocol() -> Fail {
@@ -227,6 +472,11 @@ fn row_of(row: &Row, table: Table) -> bool {
             | (Row::Node { .. }, Table::Nodes)
             | (Row::Intermediate { .. }, Table::Intermediates)
     )
+}
+
+/// A console fingerprint as the console prints it: eight groups of four.
+fn groups(fingerprint: &[u8; 16]) -> String {
+    fingerprint.chunks(2).map(hex).collect::<Vec<_>>().join(" ")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -457,6 +707,9 @@ fn alerts_next(got: &Got) -> Option<String> {
 
 /// What a command printed, for people.
 pub(crate) fn text(ask: &Ask, got: &Got) -> String {
+    if let Some(done) = &got.done {
+        return format!("{done}\n");
+    }
     if let Ask::Keys { jwks: true } = ask {
         let mut out = jwks(&got.rows).to_string();
         out.push('\n');
@@ -489,6 +742,9 @@ pub(crate) fn text(ask: &Ask, got: &Got) -> String {
 
 /// What a command printed, for programs.
 pub(crate) fn json_of(ask: &Ask, got: &Got) -> String {
+    if let Some(done) = &got.done {
+        return json!({ "done": done }).to_string();
+    }
     if let Ask::Keys { jwks: true } = ask {
         return jwks(&got.rows).to_string();
     }
@@ -509,6 +765,27 @@ pub(crate) fn answered(ask: &Ask, outcome: Outcome) -> String {
     match (ask, outcome) {
         (Ask::Alerts { .. }, Outcome::NotFound) => {
             "the issuer holds no alert with that hash: is this the right cluster?".to_owned()
+        }
+        (Ask::RevokeNode(node), Outcome::NotFound) => {
+            format!("the issuer has no node {}", escape(node.as_bytes()))
+        }
+        (Ask::RevokeToken(token), Outcome::NotFound) => {
+            format!("the issuer has no token {}", hex(token))
+        }
+        (Ask::MakeToken { .. }, Outcome::Refused) => {
+            "the issuer refused: the node id has joined before, or the issuer has no Start yet"
+                .to_owned()
+        }
+        (Ask::RevokeToken(_), Outcome::Refused) => {
+            "the issuer refused: the token has been used or is blocked".to_owned()
+        }
+        (Ask::Approve { token, .. }, Outcome::NotFound) => {
+            format!("the issuer has no token {}", hex(token))
+        }
+        (Ask::Approve { .. }, Outcome::Refused) => {
+            "the issuer refused: no join is held for that token with that fingerprint, or the \
+             token is blocked or already approved. Check the fingerprint on the machine's console"
+                .to_owned()
         }
         (_, Outcome::NotFound) => "the issuer answered not found".to_owned(),
         (_, Outcome::Refused) => "the issuer refused the command".to_owned(),

@@ -10,7 +10,7 @@ in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
 `fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
-read-only commands.
+commands but Log.
 
 ## What it does
 
@@ -94,6 +94,17 @@ connection through the join's own client, checked against the issuer root's
 pin, with your operator certificate. They read only, and the issuer logs each
 with your name. These take their own settings (`--issuer`, `--issuer-name`,
 `--issuer-root`, `--operator-cert`, `--operator-key`), not Felix's.
+
+```sh
+fx issuer revoke-node node-7 --yes
+fx issuer make-token storage node-8 --out node-8.cfg --yes
+```
+
+change the registry: revoke a node or a token, or make a join token. Without
+`--yes` each prints what it would send, to which issuer and as whom, and
+sends nothing. With it the command is sent once. `make-token` writes the
+token's config, padded to a config partition, to a new file only you can
+read; the file holds the token's secret, so fx prints only the token's id.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no

@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_qemu", "security_relay", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -38,9 +38,13 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "tools/fx/src/run.rs"), {"fx"})
         self.assertEqual(ran("pull_request", "tools/mission-control/src/main.rs"), {"mission_control"})
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local"})
-        self.assertEqual(ran("pull_request", "issuer/src/lib.rs"), {"issuer"})
+        self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
+        self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
+        self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu"})
+        self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
+        self.assertEqual(ran("pull_request", "issuer/src/lib.rs"), {"issuer", "security_relay"})
         # The issuer and the fuzz targets build from the join.
-        self.assertEqual(ran("pull_request", "join/src/lib.rs"), {"join", "fuzz", "issuer", "fx"})
+        self.assertEqual(ran("pull_request", "join/src/lib.rs"), {"join", "fuzz", "issuer", "fx", "security_relay"})
 
     def test_files_a_crates_tests_read_run_it(self):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))

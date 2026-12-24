@@ -379,7 +379,9 @@ pub(crate) enum FdInfo {
     Socket {
         domain: i32,
     },
-    /// Anything else: a regular file, a directory, a pipe, a pidfd.
+    /// A regular file.
+    File,
+    /// Anything else: a directory, a pipe, a pidfd.
     Other,
 }
 
@@ -406,6 +408,7 @@ pub(crate) fn fd_kind(pool: &Pool, info: FdInfo) -> Option<FdKind> {
                 .find(|k| *k == FdKind::Char { major, minor });
         }
         FdInfo::Socket { domain } if domain == libc::AF_UNIX => &[FdKind::Unix],
+        FdInfo::File => &[FdKind::File],
         FdInfo::Socket { .. } | FdInfo::Other => &[],
     };
     candidates.iter().copied().find(|k| pool.fds.contains(k))

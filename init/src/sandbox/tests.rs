@@ -254,6 +254,47 @@ fn a_program_is_read_as_whole_instructions_in_the_machines_order() {
     assert_eq!(instructions(&[]), Some(vec![]));
 }
 
+fn service(name: &str) -> crate::config::Service {
+    let c = crate::config::load(crate::config::tests::VALID.as_bytes())
+        .unwrap_or_else(|p| panic!("{p:#?}"));
+    c.services.into_iter().find(|s| s.name == name).unwrap()
+}
+
+#[test]
+fn tcp_ports_become_bind_and_connect_rules_and_udp_none() {
+    // The time service connects over UDP only: no TCP right at all.
+    assert_eq!(ports(&service("time")), []);
+    // The join connects to tcp/443 and to the metadata service on tcp/80.
+    assert_eq!(
+        ports(&service("join")),
+        [(80, CONNECT_TCP), (443, CONNECT_TCP)]
+    );
+    assert_eq!(ports(&service("felix-controlplane")), [(8443, BIND_TCP)]);
+    // tcp/7000 is bound; udp/7000 is the packet filter's alone.
+    assert_eq!(
+        ports(&service("felix-broker")),
+        [(7000, BIND_TCP), (8443, CONNECT_TCP)]
+    );
+    assert_eq!(ports(&service("felixd")), [(8443, CONNECT_TCP)]);
+}
+
+#[test]
+fn a_local_listen_binds_and_one_port_gets_both_rights() {
+    let mut s = service("felix-controlplane");
+    s.listen_local = vec![crate::config::Port {
+        proto: crate::config::Proto::Tcp,
+        number: 8080,
+    }];
+    s.connect = vec![crate::config::Port {
+        proto: crate::config::Proto::Tcp,
+        number: 8443,
+    }];
+    assert_eq!(
+        ports(&s),
+        [(8080, BIND_TCP), (8443, BIND_TCP | CONNECT_TCP)]
+    );
+}
+
 #[test]
 fn a_pool_launcher_adds_only_its_wait_and_fd_checks() {
     let prefix = pool_launcher_prefix().unwrap();

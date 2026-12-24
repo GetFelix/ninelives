@@ -27,7 +27,10 @@ import sys
 import tomllib
 
 # Hand-written TOML pin files.
-TOML_PINS = ("images/components.toml", "images/tools.toml", "kernel/VERSION", "init/rust-toolchain.toml")
+TOML_PINS = (
+    "images/components.toml", "images/tools.toml", "kernel/VERSION", "init/rust-toolchain.toml",
+    "plugins/vm-qemu/guest-images.toml",
+)
 # Generated TOML pin files.
 LOCKS = ("images/debian.lock", "images/debian-aarch64.lock")
 # Each directory under these holds one set of trusted keys.

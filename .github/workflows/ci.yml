@@ -497,6 +497,58 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  # Boots Debian's generic cloud image, pinned by sha512 in
+  # plugins/vm-qemu/guest-images.toml, with the cloud-init seed vm-qemu
+  # builds (examples/guest_seed.rs), attached as the VM driver attaches it
+  # (#329). The image and Debian's SHA512SUMS are fetched on the runner and
+  # checked against the pin before anything opens them; qemu and the
+  # firmware are the lock's boot set in the pinned container, as for the
+  # image's own boot test (tools/guest-boot.sh). Passes when the console
+  # shows cloud-init finishing on the seed: the host name, nic0 with the
+  # static address, and the user's key.
+  guest-boot:
+    permissions:
+      contents: read
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.guest_boot == 'true'
+    runs-on: ubuntu-24.04
+    # One boot, at most 25 min under TCG, after the boot set is prepared.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch the guest image, checked against the pin
+        run: python3 -I scripts/guest_boot.py fetch --pins plugins/vm-qemu/guest-images.toml --out "$RUNNER_TEMP/guest/image"
+      - name: Toolchain
+        working-directory: plugins/vm-qemu
+        run: rustup toolchain install
+      - name: Seed
+        working-directory: plugins/vm-qemu
+        run: cargo run --locked --example guest_seed -- "$RUNNER_TEMP/guest/seed.iso"
+      - name: Accelerator
+        run: |
+          if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
+      - name: Boot
+        run: |
+          tools/guest-boot.sh --out "$RUNNER_TEMP/guest/out" --seed "$RUNNER_TEMP/guest/seed.iso" \
+            --image "$(ls "$RUNNER_TEMP"/guest/image/*.qcow2)"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Guest boot'
+            echo '```'
+            grep -h '^guest-boot' "$RUNNER_TEMP/guest/out/guest-boot.txt" || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: guest-boot-serial-log
+          path: ${{ runner.temp }}/guest/out/
+          if-no-files-found: warn
+
   join:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.join == 'true'
@@ -670,6 +722,7 @@ jobs:
       join: ${{ steps.diff.outputs.join }}
       fuzz: ${{ steps.diff.outputs.fuzz }}
       issuer: ${{ steps.diff.outputs.issuer }}
+      guest_boot: ${{ steps.diff.outputs.guest_boot }}
       epoch: ${{ steps.diff.outputs.epoch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -2864,7 +2917,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, storage-local, ops, vm-backup, vm-qemu, security-relay, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, storage-local, ops, vm-backup, vm-qemu, guest-boot, security-relay, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

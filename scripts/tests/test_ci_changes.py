@@ -27,7 +27,7 @@ def arches(event: str, *files: str) -> list[str]:
 class Outputs(unittest.TestCase):
     def test_anything_but_a_pull_request_runs_everything(self):
         for event in ("push", "schedule", "workflow_dispatch"):
-            self.assertEqual(ran(event), {"run", "full", *CRATES}, event)
+            self.assertEqual(ran(event), {"run", "full", "guest_boot", *CRATES}, event)
             self.assertEqual(arches(event), ["x86_64", "aarch64"])
 
     def test_docs_and_the_site_run_no_image_and_no_crate_job(self):
@@ -40,7 +40,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
-        self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu"})
+        self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "guest_boot"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "issuer/src/lib.rs"), {"issuer", "security_relay"})
         # The issuer and the fuzz targets build from the join.
@@ -128,6 +128,19 @@ class Workflow(unittest.TestCase):
     def test_the_job_runs_this_script(self):
         self.assertIn("scripts/ci_changes.py", self.job("kernel-changes"))
 
+
+
+class GuestBoot(unittest.TestCase):
+    def test_its_inputs_run_it(self):
+        for f in ("plugins/vm-qemu/src/seed.rs", "plugins/vm-qemu/guest-images.toml",
+                  "scripts/guest_boot.py", "tools/guest-boot.sh", "scripts/boot-run.sh",
+                  "images/tools.toml", "images/debian.lock", ".github/workflows/ci.yml"):
+            self.assertIn("guest_boot", ran("pull_request", f), f)
+
+    def test_others_do_not(self):
+        for f in ("init/src/main.rs", "plugins/storage-local/src/lib.rs", "docs/components/init.md",
+                  "images/debian-aarch64.lock", "scripts/guest_boot_notes.py"):
+            self.assertNotIn("guest_boot", ran("pull_request", f), f)
 
 if __name__ == "__main__":
     unittest.main()

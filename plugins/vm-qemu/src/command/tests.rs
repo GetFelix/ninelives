@@ -1,0 +1,233 @@
+use super::*;
+use crate::spec::{Disk, MAX_DISKS, MAX_NICS, Mac, Nic, VmId};
+
+fn spec(disks: usize, nics: usize) -> VmSpec {
+    VmSpec {
+        id: VmId::new("vm-7f3c").unwrap(),
+        vcpus: 4,
+        memory_mib: 4096,
+        disks: (0..disks)
+            .map(|i| Disk {
+                serial: format!("d{i}"),
+                read_only: i == 1,
+                boot: i == 0,
+            })
+            .collect(),
+        nics: (0..nics)
+            .map(|i| Nic {
+                mac: Mac::new([0x52, 0x54, 0, 0, 0, (i as u8).wrapping_add(1)]).unwrap(),
+            })
+            .collect(),
+        cloud_init: None,
+    }
+}
+
+fn after<'a>(a: &'a [String], flag: &str) -> Vec<&'a str> {
+    a.windows(2)
+        .filter(|w| w[0] == flag)
+        .map(|w| w[1].as_str())
+        .collect()
+}
+
+#[test]
+fn fds_are_named_where_the_pool_puts_them() {
+    let s = spec(2, 1);
+    assert_eq!(
+        fd_order(&s),
+        [
+            Fd::Control,
+            Fd::Console,
+            Fd::FirmwareVars,
+            Fd::Disk(0),
+            Fd::Disk(1),
+            Fd::Nic(0)
+        ]
+    );
+    let a = args(&s).unwrap();
+    assert_eq!(
+        after(&a, "-chardev"),
+        ["socket,id=qmp,fd=0", "socket,id=console,fd=3"]
+    );
+    assert_eq!(
+        after(&a, "-add-fd"),
+        ["fd=4,set=4", "fd=5,set=5", "fd=6,set=6"]
+    );
+    assert_eq!(after(&a, "-netdev"), ["tap,id=nic0,fd=7"]);
+}
+
+#[test]
+fn the_whole_command_line() {
+    let a = args(&spec(2, 1)).unwrap();
+    let want = [
+        "-name",
+        "guest=vm-7f3c,debug-threads=on",
+        "-nodefaults",
+        "-no-user-config",
+        "-display",
+        "none",
+        "-machine",
+        "q35,accel=kvm,kernel-irqchip=split,smm=off,usb=off,dump-guest-core=off,mem-merge=off,pflash0=fw-code,pflash1=fw-vars",
+        "-cpu",
+        "host",
+        "-global",
+        "apic-common.vapic=off",
+        "-smp",
+        "4",
+        "-m",
+        "size=4096M",
+        "-overcommit",
+        "mem-lock=off",
+        "-sandbox",
+        "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+        "-msg",
+        "timestamp=on",
+        "-chardev",
+        "socket,id=qmp,fd=0",
+        "-mon",
+        "chardev=qmp,mode=control",
+        "-chardev",
+        "socket,id=console,fd=3",
+        "-serial",
+        "chardev:console",
+        "-blockdev",
+        "driver=file,node-name=fw-code-file,filename=/usr/share/OVMF/OVMF_CODE_4M.fd,read-only=on",
+        "-blockdev",
+        "driver=raw,node-name=fw-code,file=fw-code-file,read-only=on",
+        "-add-fd",
+        "fd=4,set=4",
+        "-blockdev",
+        "driver=file,node-name=fw-vars-file,filename=/dev/fdset/4",
+        "-blockdev",
+        "driver=raw,node-name=fw-vars,file=fw-vars-file",
+        "-add-fd",
+        "fd=5,set=5",
+        "-blockdev",
+        "driver=file,node-name=disk0-file,filename=/dev/fdset/5,cache.direct=on,aio=native,read-only=off,discard=unmap",
+        "-blockdev",
+        "driver=raw,node-name=disk0,file=disk0-file,read-only=off,discard=unmap",
+        "-device",
+        "virtio-blk-pci,drive=disk0,serial=d0,bootindex=0",
+        "-add-fd",
+        "fd=6,set=6",
+        "-blockdev",
+        "driver=file,node-name=disk1-file,filename=/dev/fdset/6,cache.direct=on,aio=native,read-only=on,discard=unmap",
+        "-blockdev",
+        "driver=raw,node-name=disk1,file=disk1-file,read-only=on,discard=unmap",
+        "-device",
+        "virtio-blk-pci,drive=disk1,serial=d1",
+        "-netdev",
+        "tap,id=nic0,fd=7",
+        "-device",
+        "virtio-net-pci,netdev=nic0,mac=52:54:00:00:00:01,romfile=",
+        "-object",
+        "rng-builtin,id=rng",
+        "-device",
+        "virtio-rng-pci,rng=rng",
+    ];
+    assert_eq!(a, want);
+}
+
+#[test]
+fn the_largest_vm_fits_the_pool() {
+    let s = spec(MAX_DISKS, MAX_NICS);
+    let a = args(&s).unwrap();
+    // 44 for the machine, 8 per disk, 4 per NIC.
+    assert_eq!(a.len(), 124);
+    assert!(a.len() <= MAX_ARGS);
+    assert!(
+        a.iter()
+            .all(|x| x.len() < MAX_ARG_BYTES && x.bytes().all(|b| b.is_ascii_graphic()))
+    );
+    assert!(fd_order(&s).len() <= 16);
+}
+
+#[test]
+fn nothing_opens_a_path_but_the_firmware() {
+    let a = args(&spec(MAX_DISKS, MAX_NICS)).unwrap();
+    let mut files = 0;
+    for x in &a {
+        for part in x.split(',') {
+            if let Some(f) = part.strip_prefix("filename=") {
+                files += 1;
+                assert!(
+                    f == FIRMWARE_CODE
+                        || f.strip_prefix("/dev/fdset/")
+                            .is_some_and(|n| n.parse::<u32>().is_ok()),
+                    "{x}"
+                );
+            }
+            assert!(
+                !part.starts_with("path=")
+                    && !part.starts_with("script=")
+                    && !part.starts_with("ifname="),
+                "{x}"
+            );
+        }
+    }
+    // The firmware's code, its variables and each disk.
+    assert_eq!(files, 2 + MAX_DISKS);
+    // A PCI NIC opens an option ROM unless it is told there is none, and so
+    // does the APIC.
+    let nics = after(&a, "-device")
+        .into_iter()
+        .filter(|d| d.starts_with("virtio-net-pci"));
+    assert_eq!(nics.filter(|d| d.ends_with(",romfile=")).count(), MAX_NICS);
+    assert_eq!(after(&a, "-global"), ["apic-common.vapic=off"]);
+}
+
+#[test]
+fn a_bad_spec_makes_no_command_line() {
+    let mut s = spec(1, 0);
+    s.vcpus = 0;
+    assert!(args(&s).is_err());
+}
+
+fn seeded(disks: usize, nics: usize) -> VmSpec {
+    let mut s = spec(disks, nics);
+    s.cloud_init = Some(crate::CloudInit {
+        user: "ops".to_owned(),
+        ssh_keys: Vec::new(),
+        host_name: "web-1".to_owned(),
+        networks: vec![crate::Addressing::Dhcp; nics],
+    });
+    s
+}
+
+#[test]
+fn the_seed_is_a_read_only_disk_after_the_others() {
+    let s = seeded(2, 1);
+    assert_eq!(
+        fd_order(&s),
+        [
+            Fd::Control,
+            Fd::Console,
+            Fd::FirmwareVars,
+            Fd::Disk(0),
+            Fd::Disk(1),
+            Fd::Seed,
+            Fd::Nic(0)
+        ]
+    );
+    let a = args(&s).unwrap();
+    assert!(after(&a, "-add-fd").contains(&"fd=7,set=7"));
+    assert!(after(&a, "-blockdev").contains(
+        &"driver=raw,node-name=seed,read-only=on,file.driver=file,file.filename=/dev/fdset/7,file.read-only=on"
+    ));
+    assert!(after(&a, "-device").contains(&"virtio-blk-pci,drive=seed,serial=cidata"));
+    assert!(after(&a, "-netdev").contains(&"tap,id=nic0,fd=8"));
+}
+
+#[test]
+fn the_largest_seeded_vm_fits_the_pool() {
+    let s = seeded(MAX_DISKS - 1, MAX_NICS);
+    let a = args(&s).unwrap();
+    assert!(a.len() <= MAX_ARGS, "{}", a.len());
+    assert!(fd_order(&s).len() <= 16);
+    assert!(args(&seeded(MAX_DISKS, 1)).is_err());
+    // A disk can't take the seed's serial, unless there is no seed.
+    let mut s = seeded(2, 0);
+    s.disks[1].serial = "cidata".to_owned();
+    assert!(args(&s).is_err());
+    s.cloud_init = None;
+    assert!(args(&s).is_ok());
+}

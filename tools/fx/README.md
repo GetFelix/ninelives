@@ -10,7 +10,7 @@ in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
 `fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
-commands but Approve.
+commands but Log.
 
 ## What it does
 

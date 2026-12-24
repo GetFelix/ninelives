@@ -10,8 +10,9 @@ quote and certify checks are `join/src/tpm.rs`; the join's TPM commands
 (EK, AK, cluster key, PCR read, quote, certify, ActivateCredential) are
 `join/src/tpm/command.rs`; MakeCredential for an ECC EK is
 `issuer/src/credential.rs`; the event log's replay to PCR 4 is
-`join/src/tpm/eventlog.rs`. The version 2 exchange, the EK pin, the allowed
-images and swtpm in CI's boots are not built. It pulls part of M4's measured boot
+`join/src/tpm/eventlog.rs`; the kernel's TPM drivers are built in
+(`kernel/fragments/common.config`). The version 2 exchange, the EK pin, the
+allowed images and swtpm in CI's boots are not built. It pulls part of M4's measured boot
 ([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
 forward for the core role, and adds the steps below to the
 [join](join.md#the-exchange-with-the-issuer) and the
@@ -72,6 +73,12 @@ the next renewal.
   and a measured UKI are in every release (M4).
 - **It does not trust any TPM.** A genuine TPM from any vendor is not enough:
   the EK the operator pinned is.
+- **It does not stop someone on the TPM's bus.** Whoever holds the opened
+  machine (X7) and sits between the CPU and a discrete TPM can keep back
+  what the firmware measures and extend PCRs with an allowed image's values
+  instead, and the TPM quotes them. The keys still cannot leave the TPM. The
+  kernel's own HMAC sessions (`TCG_TPM2_HMAC`) would not help: they cover
+  neither the firmware's commands nor those sent through `/dev/tpmrm0`.
 
 ## The exchange, with attestation
 

@@ -55,6 +55,12 @@ pub(crate) enum Ask {
     },
     RevokeNode(String),
     RevokeToken([u8; 16]),
+    /// Approve a held core join: the token, and the 16 bytes of its
+    /// fingerprint the machine's console shows.
+    Approve {
+        token: [u8; 16],
+        fingerprint: [u8; 16],
+    },
     MakeToken {
         role: Role,
         node: String,
@@ -71,7 +77,7 @@ impl Ask {
     pub(crate) fn writes(&self) -> bool {
         matches!(
             self,
-            Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::MakeToken { .. }
+            Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::Approve { .. } | Ask::MakeToken { .. }
         )
     }
 
@@ -80,6 +86,10 @@ impl Ask {
         Some(match self {
             Ask::RevokeNode(node) => Command::RevokeNode { node: node.clone() },
             Ask::RevokeToken(token) => Command::RevokeToken { token: *token },
+            Ask::Approve { token, fingerprint } => Command::Approve {
+                token: *token,
+                fingerprint: *fingerprint,
+            },
             Ask::MakeToken {
                 role,
                 node,
@@ -104,6 +114,13 @@ impl Ask {
                 escape(node.as_bytes())
             ),
             Ask::RevokeToken(token) => format!("revoke token {}", hex(token)),
+            Ask::Approve { token, fingerprint } => format!(
+                "approve the held core join of token {} whose machine's console shows {}: \
+                 its join then finishes on its next retry. Send this only if you read that \
+                 fingerprint on the machine's own console",
+                hex(token),
+                groups(fingerprint)
+            ),
             Ask::MakeToken {
                 role,
                 node,
@@ -258,7 +275,7 @@ pub(crate) struct Got {
 /// fails after sending is not retried, since the issuer may have done it.
 pub(crate) fn run(link: &mut dyn Link, ask: &Ask) -> Result<Got, Fail> {
     match ask {
-        Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::MakeToken { .. } => {
+        Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::Approve { .. } | Ask::MakeToken { .. } => {
             let command = ask.command().ok_or_else(protocol)?;
             write(link, ask, &command)
         }
@@ -358,6 +375,10 @@ fn write(link: &mut dyn Link, ask: &Ask, command: &Command) -> Result<Got, Fail>
         }
         (Ask::RevokeNode(node), _) => format!("revoked node {}", escape(node.as_bytes())),
         (Ask::RevokeToken(token), _) => format!("revoked token {}", hex(token)),
+        (Ask::Approve { token, .. }, _) => format!(
+            "approved token {}; the machine's join finishes on its next retry",
+            hex(token)
+        ),
         _ => return Err(protocol()),
     };
     Ok(Got {
@@ -451,6 +472,11 @@ fn row_of(row: &Row, table: Table) -> bool {
             | (Row::Node { .. }, Table::Nodes)
             | (Row::Intermediate { .. }, Table::Intermediates)
     )
+}
+
+/// A console fingerprint as the console prints it: eight groups of four.
+fn groups(fingerprint: &[u8; 16]) -> String {
+    fingerprint.chunks(2).map(hex).collect::<Vec<_>>().join(" ")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -752,6 +778,14 @@ pub(crate) fn answered(ask: &Ask, outcome: Outcome) -> String {
         }
         (Ask::RevokeToken(_), Outcome::Refused) => {
             "the issuer refused: the token has been used or is blocked".to_owned()
+        }
+        (Ask::Approve { token, .. }, Outcome::NotFound) => {
+            format!("the issuer has no token {}", hex(token))
+        }
+        (Ask::Approve { .. }, Outcome::Refused) => {
+            "the issuer refused: no join is held for that token with that fingerprint, or the \
+             token is blocked or already approved. Check the fingerprint on the machine's console"
+                .to_owned()
         }
         (_, Outcome::NotFound) => "the issuer answered not found".to_owned(),
         (_, Outcome::Refused) => "the issuer refused the command".to_owned(),

@@ -79,7 +79,7 @@ refused. A path names exactly one stream.
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
-| `fx node replace <id> --role <role> --reason <text>` | Nothing yet: it previews the steps of [replacing a compromised machine](replace-compromised.md) for that role | Nothing | replace-compromised.md slice 2 |
+| `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 

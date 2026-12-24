@@ -384,6 +384,7 @@ impl<D: Disk> Joins<'_, D> {
             nonce,
             time: Duration::from_millis(req.now),
             kinds: kinds.clone(),
+            attest: false,
         };
         Ok(Answer::Challenge(
             Challenged {

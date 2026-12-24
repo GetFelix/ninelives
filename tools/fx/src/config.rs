@@ -55,7 +55,8 @@ pub(crate) enum Command {
         yes: bool,
         conn: Box<crate::issuer::IssuerConn>,
     },
-    /// `fx node replace`, which previews only and needs no settings.
+    /// `fx node replace`: a preview with no settings, or with `--yes` a run
+    /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
     Run {
         /// The component file's path, as given.
@@ -108,6 +109,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--lifetime-mins <n>] [--from <prefix>] [--yes] [issuer settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
+             [--yes [--cut-off] issuer settings [control plane settings]]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -152,9 +154,16 @@ node replace lists, in order, every step that replaces a machine believed
 compromised: cutting it off, revoking it at the issuer and the control plane,
 rotating what it could reach, the wipe and the rejoin under a new id, with the
 extra steps its role needs, the request each makes, who carries it out and the
-grant it needs. This build previews only: it sends nothing and needs no
-settings. --keep-evidence adds a disk snapshot before the wipe; --retire leaves
-out the rejoin.
+grant it needs, and sends nothing. --keep-evidence adds a disk snapshot before
+the wipe; --retire leaves out the rejoin. With --yes it runs the issuer's
+steps for a worker or storage machine: it reads the role from the issuer,
+takes --cut-off as your word that the machine is powered off or unplugged,
+revokes it at the issuer and waits 150 s. With --control-plane host:port
+(FX_CONTROL_PLANE), --tenant, --token-file and --ca-file (and --cert-file and
+--key-file when the control plane asks for a certificate) it then revokes the
+machine's Felix principals there. It stops with exit 2 at the first step fx
+does not run yet. Run it again to go on: what the issuer shows done is
+skipped, and revoking again is harmless.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 
@@ -216,7 +225,7 @@ pub(crate) fn parse(
             if rest.iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
             }
-            return crate::replace::parse(&rest).map(|ask| Command::Replace(Box::new(ask)));
+            return crate::replace::parse(&rest, env).map(|ask| Command::Replace(Box::new(ask)));
         }
         Some(other) => {
             return Err(format!(
@@ -415,7 +424,7 @@ pub(crate) fn parse(
     })
 }
 
-const ISSUER_SETTINGS: [(&str, &str); 5] = [
+pub(crate) const ISSUER_SETTINGS: [(&str, &str); 5] = [
     ("--issuer", "FX_ISSUER"),
     ("--issuer-name", "FX_ISSUER_NAME"),
     ("--issuer-root", "FX_ISSUER_ROOT"),
@@ -425,7 +434,7 @@ const ISSUER_SETTINGS: [(&str, &str); 5] = [
 
 /// `fx issuer`'s words and settings, after the word `issuer`.
 fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Command, String> {
-    use crate::issuer::{Ask, IssuerConn};
+    use crate::issuer::Ask;
     use ninelives_join::wire::admin::Table;
     let mut args = args.iter();
     let mut words: Vec<String> = Vec::new();
@@ -542,6 +551,21 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     if jwks && !matches!(ask, Ask::Keys { .. }) {
         return Err("--jwks is for fx issuer keys".to_owned());
     }
+    let conn = Box::new(issuer_conn(&given, env)?);
+    Ok(Command::Issuer {
+        ask,
+        json,
+        yes,
+        conn,
+    })
+}
+
+/// The issuer settings, from flags given or the environment.
+pub(crate) fn issuer_conn(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<crate::issuer::IssuerConn, String> {
+    use crate::issuer::IssuerConn;
     let need = |flag: &str| -> Result<String, String> {
         let var = ISSUER_SETTINGS
             .iter()
@@ -570,18 +594,12 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     let name = need("--issuer-name")?;
     let root = hex32(&need("--issuer-root")?)
         .ok_or("--issuer-root is the 64 hex digits of the root's SHA-256")?;
-    let conn = Box::new(IssuerConn {
+    Ok(IssuerConn {
         addresses,
         name,
         root,
         cert_file: need("--operator-cert")?.into(),
         key_file: need("--operator-key")?.into(),
-    });
-    Ok(Command::Issuer {
-        ask,
-        json,
-        yes,
-        conn,
     })
 }
 

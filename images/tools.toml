@@ -75,18 +75,19 @@ packages = ["gcc", "libc6-dev"]
 # tools/boot.sh install exactly this set in the bootstrap container.
 #   qemu-system-x86  qemu-system-x86_64
 #   ovmf             the UEFI firmware, /usr/share/OVMF/OVMF_CODE_4M.fd
+#   libc-bin         the container has it, and apt moves it with libc6 (one source package)
 # On aarch64 the machine is qemu's `virt` and the firmware is Debian's AAVMF:
 #   qemu-system-arm  qemu-system-aarch64
 #   qemu-efi-aarch64 /usr/share/AAVMF/AAVMF_CODE.fd
 [boot]
 release = "trixie"
-packages = ["ovmf", "qemu-system-x86"]
+packages = ["libc-bin", "ovmf", "qemu-system-x86"]
 qemu = "qemu-system-x86_64"
 firmware_code = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 firmware_vars = "/usr/share/OVMF/OVMF_VARS_4M.fd"
 
 [boot.aarch64]
-packages = ["qemu-efi-aarch64", "qemu-system-arm"]
+packages = ["libc-bin", "qemu-efi-aarch64", "qemu-system-arm"]
 qemu = "qemu-system-aarch64"
 firmware_code = "/usr/share/AAVMF/AAVMF_CODE.fd"
 firmware_vars = "/usr/share/AAVMF/AAVMF_VARS.fd"
@@ -100,9 +101,10 @@ firmware_vars = "/usr/share/AAVMF/AAVMF_VARS.fd"
 #   fdisk               the GPT disk
 #   erofs-utils         the root filesystem
 #   xxd                 the hex view of what has no reader
+#   libc-bin            the container has it, and apt moves it with libc6 (one source package)
 [compare]
 release = "trixie"
-packages = ["binutils", "diffoscope-minimal", "erofs-utils", "fdisk", "xxd"]
+packages = ["binutils", "diffoscope-minimal", "erofs-utils", "fdisk", "libc-bin", "xxd"]
 
 # libfaketime, for the rebuilds that run at another time (docs/components/image.md,
 # "Reproducibility"). Only the library is used: scripts/faketime_lib.py unpacks

@@ -1603,6 +1603,15 @@ architecture = "arm64"
 source = "bzip2"
 
 [[boot.package]]
+name = "libc-bin"
+version = "2.41-12+deb13u6"
+sha256 = "4974b72a1dbe563e3331c9072a670707773bd4c416cb06d3aad7c1962703e468"
+archive = "debian-security"
+filename = "pool/updates/main/g/glibc/libc-bin_2.41-12+deb13u6_arm64.deb"
+architecture = "arm64"
+source = "glibc"
+
+[[boot.package]]
 name = "libc6"
 version = "2.41-12+deb13u6"
 sha256 = "ebcfd639bfc151e63d4826ea573aebc2a1cda2e0558b544fe712ea0fbd58ac30"
@@ -2393,6 +2402,15 @@ archive = "debian"
 filename = "pool/main/b/bzip2/libbz2-1.0_1.0.8-6_arm64.deb"
 architecture = "arm64"
 source = "bzip2"
+
+[[compare.package]]
+name = "libc-bin"
+version = "2.41-12+deb13u6"
+sha256 = "4974b72a1dbe563e3331c9072a670707773bd4c416cb06d3aad7c1962703e468"
+archive = "debian-security"
+filename = "pool/updates/main/g/glibc/libc-bin_2.41-12+deb13u6_arm64.deb"
+architecture = "arm64"
+source = "glibc"
 
 [[compare.package]]
 name = "libc6"

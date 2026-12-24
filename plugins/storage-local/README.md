@@ -7,13 +7,14 @@ What is here is the target side of the plugin's driver (0013): the store that ch
 | Call | Does |
 |---|---|
 | `Store::open(dir, capacity)` | Locks the state directory (one process at a time) and makes `volumes/` and `state/` in it, mode 0700 |
-| `step(Create { length })` | A sparse file of `length` bytes (a multiple of 4096), if the capacity has room for all of it; nothing is overcommitted |
+| `step(Create { length, owner })` | A sparse file of `length` bytes (a multiple of 4096) for the VM `owner`, if the capacity has room for all of it; nothing is overcommitted. A create for a volume another VM owns is refused |
 | `step(Grow { length })` | Grows the file; shrinking is refused, and so is a file shorter than its record |
-| `step(Delete)` | Records the volume deleted, then removes its file and snapshots; the id is never reused |
+| `step(Delete)` | Records the volume deleted, then removes its file and snapshots; the id is never reused. Refused while a QEMU has the file |
 | `step(Snapshot { name })` | Copies the volume to `snapshots/<id>@<name>.raw`, holes kept as holes, if the capacity has room for its whole length; at most 16 per volume ([#336](https://github.com/GetFelix/ninelives/issues/336)) |
-| `step(RollBack { name })` | Replaces the volume's file with a copy of the snapshot, renamed over it, and sets its length to the snapshot's; the VM is stopped first |
+| `step(RollBack { name })` | Replaces the volume's file with a copy of the snapshot, renamed over it, and sets its length to the snapshot's; the VM is stopped first, and it is refused while a QEMU has the file |
 | `step(DeleteSnapshot { name })` | Records the snapshot gone, then removes its file |
-| `open_volume(id, direct)` | The file opened read-write (with `O_DIRECT` for QEMU's `cache=none`), only if its length is the record's |
+| `attach(id, vm, epoch, version, read_only, direct)` | The file for `vm`'s QEMU ([storage-local.md](../../docs/components/storage-local.md)): only for the VM that owns it, never below the highest epoch an attach or detach carried (recorded first, also when the attach is then refused), only at its record's length and not while rolling back, read-only for a read-only disk, with `O_DIRECT` for QEMU's `cache=none`. The open file carries a `flock` that lasts until its last descriptor is closed, so a file a QEMU can still write is handed to nobody else (`InUse`). Returns the file and its length |
+| `detach(vm, epoch)` | Records `vm`'s volumes as no longer attached and fences what is below `epoch`; closes nothing, since QEMU holds the only descriptors, and is refused while one is open |
 | `probe()`, `facts()` | Every volume's record and file, and `capacity`, `allocated`, `written` and `volumes` for `facts.plg.storage-local.pool` |
 | `sweep()` | Removes volume and snapshot files no live record keeps, and temporary files |
 

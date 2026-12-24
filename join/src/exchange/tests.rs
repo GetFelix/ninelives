@@ -45,6 +45,7 @@ fn a_worker_join_ends_with_the_answer_saved() {
     let join = Message::Join {
         token_id: TOKEN_ID,
         secret: TokenSecret::new(SECRET),
+        version: 1,
     };
     assert_eq!(issuer.sent[0], join.encode().unwrap().to_vec());
 
@@ -178,6 +179,7 @@ fn the_challenge_s_clock_is_checked_before_any_key_is_made() {
             nonce: NONCE,
             time: now() - Duration::from_secs(61),
             kinds: kinds_for(Role::Worker).to_vec(),
+            attest: false,
         }),
     ]);
     assert_eq!(
@@ -201,6 +203,7 @@ fn a_challenge_for_no_role_s_kinds_makes_no_keys() {
                 nonce: NONCE,
                 time: now(),
                 kinds,
+                attest: false,
             }),
         ]);
         assert_eq!(

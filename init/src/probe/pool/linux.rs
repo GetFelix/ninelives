@@ -2,6 +2,7 @@
 
 use std::io::{IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::time::Duration;
 
@@ -9,7 +10,8 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
-    SendAncillaryMessage, SendFlags, SocketFlags, SocketType, recvmsg, sendmsg, socketpair,
+    SendAncillaryMessage, SendFlags, SocketFlags, SocketType, bind, connect, recvmsg, sendmsg,
+    socket_with, socketpair,
 };
 use rustix::pipe::{PipeFlags, pipe_with};
 
@@ -709,6 +711,26 @@ fn check(slot: u16, uid: u32, gid: u32, sibling: i32) -> i32 {
         }
     }
 
+    // No TCP: the pool's Landlock ruleset handles TCP bind and connect and
+    // allows no port (0017), so a child that its filter lets make a socket
+    // still cannot listen or reach Felix, cloud metadata or another
+    // machine. Landlock refuses both with EACCES before any routing, where
+    // a free port would bind and a closed one would answer ECONNREFUSED.
+    for (name, family, ip) in [
+        (
+            "an IPv4 TCP",
+            AddressFamily::INET,
+            IpAddr::from(Ipv4Addr::LOCALHOST),
+        ),
+        (
+            "an IPv6 TCP",
+            AddressFamily::INET6,
+            IpAddr::from(Ipv6Addr::LOCALHOST),
+        ),
+    ] {
+        code |= tcp_refused(name, family, ip);
+    }
+
     // Its slot's directory is its own to write.
     let mark = format!("{}/{MARK}", slot_dir(&data_mount(), SERVICE, slot));
     if let Err(e) = std::fs::write(&mark, b"mark\n") {
@@ -716,5 +738,39 @@ fn check(slot: u16, uid: u32, gid: u32, sibling: i32) -> i32 {
         code |= CHILD_STATE;
     }
     child_line(&format!("slot {slot} done, code {code}"));
+    code
+}
+
+/// [`CHILD_LANDLOCK`] when a TCP socket of `family` binds to `ip` port 0,
+/// or connects to its port 1, with anything but Landlock's `EACCES`; 0 when
+/// both are refused, or the kernel has no such family.
+fn tcp_refused(name: &str, family: AddressFamily, ip: IpAddr) -> i32 {
+    let fresh = || socket_with(family, SocketType::STREAM, SocketFlags::CLOEXEC, None);
+    let mut code = 0;
+    let sock = match fresh() {
+        Ok(s) => s,
+        Err(rustix::io::Errno::AFNOSUPPORT) => return 0,
+        Err(e) => {
+            child_line(&format!("{name} socket: {e}"));
+            return CHILD_LANDLOCK;
+        }
+    };
+    match bind(&sock, &SocketAddr::new(ip, 0)) {
+        Err(rustix::io::Errno::ACCESS) => {}
+        other => {
+            child_line(&format!("{name} bind got {other:?}, not EACCES"));
+            code |= CHILD_LANDLOCK;
+        }
+    }
+    let Ok(sock) = fresh() else {
+        return code | CHILD_LANDLOCK;
+    };
+    match connect(&sock, &SocketAddr::new(ip, 1)) {
+        Err(rustix::io::Errno::ACCESS) => {}
+        other => {
+            child_line(&format!("{name} connect got {other:?}, not EACCES"));
+            code |= CHILD_LANDLOCK;
+        }
+    }
     code
 }

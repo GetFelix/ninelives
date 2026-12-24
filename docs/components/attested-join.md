@@ -478,9 +478,11 @@ manager (`/dev/tpmrm0`) does what the join needs.
    commands.
 6. Renewal signed by the cluster key: the layouts above, then the
    issuer's check (built: `tpm::check_renew_signature` and
-   `issuer/src/renew.rs`), the join's move of the key to `$DATA/tpm`, `nl-tpm`
-   and the init's device and directory for it, and the renewal helpers'
-   request.
+   `issuer/src/renew.rs`), the join's move of the key to `$DATA/tpm` and the
+   init's directory for it (built: `state::finish`, `init/src/data.rs`),
+   `nl-tpm` and the init's device for it, and the renewal helpers' request.
+   The join's Landlock rule for `$DATA/tpm` comes with the join's place in
+   the images.
 
 ## Open questions
 

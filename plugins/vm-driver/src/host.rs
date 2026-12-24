@@ -1,44 +1,63 @@
 //! The host loop: what runs the VM plugin on one compute machine.
 //!
 //! 1. Claims the host for the plugin (`<host>.vm-qemu` in `driver-hosts`)
-//!    and holds it. Its lease token writes the host's action log and event
-//!    stream, so a driver that lost the host writes neither.
+//!    and holds it from that moment. Its lease token writes the host's
+//!    action log and event stream, so a driver that lost the host writes
+//!    neither.
 //! 2. Opens the action log under that claim, and the reporter.
 //! 3. Follows `vm-qemu.host.<host>` in `desired`, the VMs placed here
-//!    ([`wire::host_vms`]). For each VM listed it runs a [`vm_task`]; a VM
-//!    taken off the list is marked not placed, so its loop stops it first
-//!    and then lets its claim go.
+//!    ([`wire::host_vms`]), and runs a [`vm_task`] for each VM listed. A VM
+//!    taken off the list is marked not placed, so its task stops it first
+//!    and then lets its claim go. After each list, every VM that still runs
+//!    here and is not listed gets a task too, not placed: one taken off
+//!    while the driver was down is stopped all the same.
 //!
-//! A VM's task claims `vm-qemu.vm.<id>` (waiting while another host holds
-//! it, as when the VM moves here), holds the claim, and runs felixd-driver's
-//! `Resource::run` with [`VmPlugin`] until the VM is finished here or the
-//! claim is lost.
+//! A VM's task claims `vm-qemu.vm.<id>`, holds the claim, and runs
+//! felixd-driver's `Resource::run` with [`VmPlugin`]. It ends only once the
+//! VM is gone from this host and not listed, or when the host loop stops:
+//! a loop that fails or loses its claim is tried again. A VM that runs here
+//! while another driver holds its claim, or whose storage or port refused
+//! this driver's epoch (`Fenced`), is drained without the claim
+//! (driver-workloads.md, "Losing the lease on a host", step 3): the newer
+//! holder's epoch is the proof that it is not this host's to run.
 //!
 //! Losing the host claim stops every VM's loop but stops no VM: silence
 //! never kills a running VM (driver-workloads.md).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use felix_client::Client;
-use felixd_core::lease::LeaseTiming;
-use felixd_driver::actions::{self, ActionLog};
-use felixd_driver::claim::{self, Claim, Claimer, State, Tokens};
+use felixd_core::lease::{Lease, LeaseTiming};
+use felixd_driver::actions::{self, ActionKey, ActionLog};
+use felixd_driver::claim::{self, Claim, Claimer, State, Store as _, Tokens};
 use felixd_driver::desired::{self, Tracker, Watch};
 use felixd_driver::observed::{self, FelixEvents, Reporter};
-use felixd_driver::reconcile::{Resource, changes};
+use felixd_driver::reconcile::Resource;
 use felixd_driver::{DRIVER_EPOCHS, DRIVER_HOST_EPOCHS, DRIVER_HOSTS, DRIVER_LEASES};
+use nl_vm_qemu::Qemu;
 use tokio::sync::{Mutex, watch};
+use tokio::task::{Id, JoinSet};
 
-use crate::plugin::{Hypervisor, VmPlugin};
+use crate::plugin::{Hypervisor, Seen, VmPlugin};
 use crate::wire;
 
 /// How often a VM's loop looks again with nothing else to wake it.
 pub const EVERY: Duration = Duration::from_secs(30);
-/// How long to wait before claiming again when another holder has a claim.
+/// How long a VM's task waits before trying again: a claim another driver
+/// holds, a loop that failed, Felix out of reach.
 pub const RECLAIM: Duration = Duration::from_secs(5);
+/// How long the host loop waits after its list's watch fails.
+pub const WATCH_RETRY: Duration = Duration::from_secs(1);
+/// How often the action log is checkpointed, so a restart reads only from
+/// the oldest open intent.
+pub const CHECKPOINT: Duration = Duration::from_secs(600);
+/// The intent number of a drain taken without the claim: outside every
+/// action log, whose intents are offsets, so no step's key matches it.
+pub const UNCLAIMED: u64 = u64::MAX;
 
 /// Where the host loop runs and as whom.
 #[derive(Clone, Debug)]
@@ -67,13 +86,189 @@ pub fn placed_keys(entry: &desired::Desired) -> Result<BTreeSet<String>> {
     })
 }
 
-/// What one VM's task needs from the host loop.
-struct Shared<H> {
+/// Whether anything of the VM is on this host: a QEMU that has not exited,
+/// a fenced one, or volumes still open.
+pub fn runs_here(seen: &Seen) -> bool {
+    !matches!(seen.qemu, Qemu::Absent | Qemu::Exited { .. }) || seen.disks_open.is_some()
+}
+
+/// What a VM's task needs of Felix: its claim, who holds it when this
+/// driver does not, and its loop under a held claim. [`FelixVms`] is the
+/// live one; the tests use a fake.
+pub trait Vms: Send + Sync + 'static {
+    type Held: Send;
+    /// Claims `key`: `None` while another holder has it.
+    fn claim(&self, key: &str) -> impl Future<Output = Result<Option<Self::Held>>> + Send;
+    /// The lease on `key` as it is now, if any.
+    fn holder(&self, key: &str) -> impl Future<Output = Result<Option<Lease>>> + Send;
+    /// Holds `held` and runs the VM's loop under it. True when the VM is
+    /// finished here and its claim released.
+    fn run_held(
+        &self,
+        held: Self::Held,
+        placed: watch::Receiver<bool>,
+        stop: watch::Receiver<bool>,
+    ) -> impl Future<Output = Result<bool>> + Send;
+}
+
+/// Waits `d`, or less if `placed` or `stop` changes.
+async fn pause(placed: &mut watch::Receiver<bool>, stop: &mut watch::Receiver<bool>, d: Duration) {
+    tokio::select! {
+        () = tokio::time::sleep(d) => {}
+        Ok(()) = placed.changed() => {}
+        Ok(()) = stop.changed() => {}
+    }
+}
+
+/// One VM on this host. Returns its key once the VM is gone from here and
+/// not placed, or when `stop` is set. `placed` is false while the host's
+/// entry does not list the VM.
+pub async fn vm_task<V: Vms, H: Hypervisor>(
+    vms: Arc<V>,
+    plugin: Arc<VmPlugin<H>>,
+    owner: String,
+    key: String,
+    mut placed: watch::Receiver<bool>,
+    mut stop: watch::Receiver<bool>,
+) -> String {
+    let Some(id) = wire::vm_of(&key) else {
+        tracing::warn!(%key, "not a VM's key: no task");
+        return key;
+    };
+    loop {
+        if *stop.borrow_and_update() {
+            return key;
+        }
+        let listed = *placed.borrow_and_update();
+        let seen = plugin.host.see(&id).await;
+        let here = match &seen {
+            Ok(s) => runs_here(s),
+            Err(error) => {
+                tracing::warn!(%key, error = %format!("{error:#}"), "cannot see the VM; taken as running here");
+                true
+            }
+        };
+        if !listed && !here {
+            return key;
+        }
+        let fenced = seen.as_ref().is_ok_and(|s| s.qemu == Qemu::Fenced);
+        let mut drain_at = fenced.then_some(0);
+        if !fenced {
+            match vms.claim(&key).await {
+                Ok(Some(held)) => {
+                    match vms.run_held(held, placed.clone(), stop.clone()).await {
+                        Ok(true) => {
+                            tracing::info!(%key, "finished here; claim released");
+                            return key;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(%key, error = %format!("{error:#}"), "the VM's loop failed; claiming again");
+                        }
+                    }
+                    if *stop.borrow() {
+                        return key;
+                    }
+                }
+                Ok(None) if here => match vms.holder(&key).await {
+                    // Another driver holds it, at an epoch above any this one
+                    // held: whatever runs here is stale.
+                    Ok(Some(lease)) if lease.owner != owner => drain_at = Some(lease.epoch),
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(%key, error = %format!("{error:#}"), "cannot read the VM's lease");
+                    }
+                },
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%key, error = %format!("{error:#}"), "cannot claim the VM");
+                }
+            }
+        }
+        if let Some(epoch) = drain_at {
+            let step = ActionKey {
+                resource: key.clone(),
+                desired_version: 0,
+                step: "drain".to_owned(),
+                intent: UNCLAIMED,
+            };
+            match plugin.host.drain(&id, epoch, &step).await {
+                Ok(verdict) => {
+                    tracing::warn!(%key, epoch, ?verdict, fenced, "drained a VM another holder has");
+                    // See again at once: drained, it is gone, and the task
+                    // ends unless the VM is still listed here.
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(%key, error = %format!("{error:#}"), "drain failed");
+                }
+            }
+        }
+        pause(&mut placed, &mut stop, RECLAIM).await;
+    }
+}
+
+/// The host loop's tasks, one per VM key, and the list they follow. Pure
+/// bookkeeping, so what starts when is tested without Felix.
+#[derive(Default)]
+pub struct Roster {
+    listed: BTreeSet<String>,
+    tasks: BTreeMap<String, watch::Sender<bool>>,
+}
+
+impl Roster {
+    /// A new list: marks each task placed or not, and returns the keys to
+    /// start a task for, placed.
+    pub fn list(&mut self, now: BTreeSet<String>) -> Vec<(String, bool)> {
+        let mut start = Vec::new();
+        for (key, placed) in &self.tasks {
+            let _ = placed.send(now.contains(key));
+        }
+        for key in &now {
+            if !self.tasks.contains_key(key) {
+                start.push((key.clone(), true));
+            }
+        }
+        self.listed = now;
+        start
+    }
+
+    /// The VMs that run here: each not listed and with no task gets one,
+    /// not placed, so it is stopped.
+    pub fn running(&self, here: impl IntoIterator<Item = String>) -> Vec<(String, bool)> {
+        here.into_iter()
+            .filter(|k| !self.listed.contains(k) && !self.tasks.contains_key(k))
+            .map(|k| (k, false))
+            .collect()
+    }
+
+    /// Records a task started for `key`, and its `placed` channel.
+    pub fn started(&mut self, key: &str, placed: bool) -> watch::Receiver<bool> {
+        let (tx, rx) = watch::channel(placed);
+        self.tasks.insert(key.to_owned(), tx);
+        rx
+    }
+
+    /// A task ended: a key still listed gets a new task, as when the VM was
+    /// listed again while its old task was finishing, or the task panicked.
+    pub fn ended(&mut self, key: &str) -> Option<(String, bool)> {
+        self.tasks.remove(key);
+        self.listed.contains(key).then(|| (key.to_owned(), true))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+}
+
+/// What one VM's loop needs from the host loop, on Felix.
+pub struct FelixVms<H> {
     client: Arc<Client>,
     config: Config,
     plugin: Arc<VmPlugin<H>>,
     log: Arc<Mutex<ActionLog<actions::Felix>>>,
     reporter: Arc<Reporter<FelixEvents>>,
+    claimer: Claimer<claim::Felix>,
 }
 
 fn claimer(
@@ -98,129 +293,6 @@ fn claimer(
     }
 }
 
-fn desired_source(client: &Arc<Client>, config: &Config) -> desired::Felix {
-    desired::Felix {
-        client: client.clone(),
-        tenant: config.tenant.clone(),
-        namespace: config.namespace.clone(),
-    }
-}
-
-/// Claims `key`, trying again every [`RECLAIM`] while another holder has
-/// it, until claimed or `keep_trying` says to stop.
-async fn claim_when_free(
-    claimer: &Claimer<claim::Felix>,
-    key: &str,
-    keep_trying: &mut watch::Receiver<bool>,
-) -> Result<Option<Claim>> {
-    loop {
-        if !*keep_trying.borrow_and_update() {
-            return Ok(None);
-        }
-        match claimer.claim(key).await {
-            Ok(Some(c)) => return Ok(Some(c)),
-            Ok(None) => {}
-            // Felix unreachable: try again, as for a claim held elsewhere.
-            Err(_) => {}
-        }
-        tokio::select! {
-            () = tokio::time::sleep(RECLAIM) => {}
-            Ok(()) = keep_trying.changed() => {}
-        }
-    }
-}
-
-/// One VM on this host, until it is finished here, its claim is lost, or
-/// the host loop stops. `placed` is false once the host's entry no longer
-/// lists it, `stop` true when the host loop stops.
-async fn vm_task<H: Hypervisor + 'static>(
-    s: Arc<Shared<H>>,
-    key: String,
-    placed: watch::Receiver<bool>,
-    stop: watch::Receiver<bool>,
-) -> Result<()> {
-    let claimer = claimer(
-        &s.client,
-        &s.config,
-        &format!("{}.", wire::PLUGIN),
-        DRIVER_LEASES,
-        DRIVER_EPOCHS,
-    );
-    loop {
-        // Claim while placed here and the host loop runs.
-        let (go_on, mut keep) = watch::channel(true);
-        let mut p = placed.clone();
-        let mut st = stop.clone();
-        let watcher = tokio::spawn(async move {
-            loop {
-                let want = *p.borrow_and_update() && !*st.borrow_and_update();
-                if go_on.send(want).is_err() {
-                    return;
-                }
-                tokio::select! {
-                    Ok(()) = p.changed() => {}
-                    Ok(()) = st.changed() => {}
-                    else => return,
-                }
-            }
-        });
-        let claimed = claim_when_free(&claimer, &key, &mut keep).await;
-        watcher.abort();
-        let Some(claim) = claimed? else {
-            return Ok(());
-        };
-        let ran = hold_and_run(&s, &claimer, claim, placed.clone(), stop.clone()).await;
-        if matches!(ran, Ok(true)) || *stop.borrow() || !*placed.borrow() {
-            return Ok(());
-        }
-        // Lost, or the loop failed (Felix unreachable, a write refused):
-        // claim again after a pause. The VM itself was left as it was.
-        tokio::time::sleep(RECLAIM).await;
-    }
-}
-
-/// Holds `claim` and runs the VM's loop under it. True when the VM is
-/// finished here and its claim released.
-async fn hold_and_run<H: Hypervisor + 'static>(
-    s: &Shared<H>,
-    claimer: &Claimer<claim::Felix>,
-    claim: Claim,
-    placed: watch::Receiver<bool>,
-    stop: watch::Receiver<bool>,
-) -> Result<bool> {
-    let key = claim.key.clone();
-    let (state_tx, state_rx) = watch::channel(State::Held);
-    let (stop_hold_tx, mut stop_hold_rx) = watch::channel(false);
-    let entry =
-        observed::Felix::under(&s.client, &s.config.tenant, &s.config.namespace, &claim).await?;
-    let mut resource = Resource::new(
-        s.plugin.clone(),
-        desired_source(&s.client, &s.config),
-        s.log.clone(),
-        entry,
-        s.reporter.clone(),
-        claim.clone(),
-        state_rx,
-    )
-    .await?;
-    let watch = Watch::open(
-        desired_source(&s.client, &s.config),
-        Tracker::from(&key, resource.acted_on),
-    )
-    .await
-    .with_context(|| format!("following {key}"))?;
-    let holder = claimer_clone(claimer);
-    let held = tokio::spawn(async move { holder.hold(claim, &state_tx, &mut stop_hold_rx).await });
-    let ran = resource.run(watch, EVERY, placed, stop).await;
-    let _ = stop_hold_tx.send(true);
-    let (claim, state) = held.await.context("the claim's holder")?;
-    let finished = matches!(ran, Ok(true));
-    if finished && state == State::Held {
-        claimer.release(claim).await?;
-    }
-    ran.map(|_| finished)
-}
-
 fn claimer_clone(c: &Claimer<claim::Felix>) -> Claimer<claim::Felix> {
     Claimer {
         store: claim::Felix {
@@ -237,11 +309,144 @@ fn claimer_clone(c: &Claimer<claim::Felix>) -> Claimer<claim::Felix> {
     }
 }
 
+fn desired_source(client: &Arc<Client>, config: &Config) -> desired::Felix {
+    desired::Felix {
+        client: client.clone(),
+        tenant: config.tenant.clone(),
+        namespace: config.namespace.clone(),
+    }
+}
+
+/// A claim being held: its state, the switch that stops holding it, and
+/// the holder, which hands the claim back.
+type Holding = (
+    watch::Receiver<State>,
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<(Claim, State)>,
+);
+
+/// Starts holding `claim` at once: a claim not renewed lapses, whatever
+/// else is still being set up under it.
+fn start_hold(claimer: &Claimer<claim::Felix>, claim: Claim) -> Holding {
+    let (state_tx, state_rx) = watch::channel(State::Held);
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let holder = claimer_clone(claimer);
+    let held = tokio::spawn(async move { holder.hold(claim, &state_tx, &mut stop_rx).await });
+    (state_rx, stop_tx, held)
+}
+
+type Running<H> = (
+    Resource<VmPlugin<H>, actions::Felix, observed::Felix, FelixEvents, desired::Felix>,
+    Watch,
+);
+
+impl<H: Hypervisor + 'static> FelixVms<H> {
+    async fn under(&self, claim: &Claim, state: watch::Receiver<State>) -> Result<Running<H>> {
+        let entry = observed::Felix::under(
+            &self.client,
+            &self.config.tenant,
+            &self.config.namespace,
+            claim,
+        )
+        .await?;
+        let resource = Resource::new(
+            self.plugin.clone(),
+            desired_source(&self.client, &self.config),
+            self.log.clone(),
+            entry,
+            self.reporter.clone(),
+            claim.clone(),
+            state,
+        )
+        .await?;
+        let watch = Watch::open(
+            desired_source(&self.client, &self.config),
+            Tracker::from(&claim.key, resource.acted_on),
+        )
+        .await
+        .with_context(|| format!("following {}", claim.key))?;
+        Ok((resource, watch))
+    }
+}
+
+impl<H: Hypervisor + 'static> Vms for FelixVms<H> {
+    type Held = Claim;
+
+    async fn claim(&self, key: &str) -> Result<Option<Claim>> {
+        self.claimer.claim(key).await
+    }
+
+    async fn holder(&self, key: &str) -> Result<Option<Lease>> {
+        let Some(found) = self.claimer.store.get(DRIVER_LEASES, key).await? else {
+            return Ok(None);
+        };
+        Lease::decode(&found.value)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("the lease on {key}: {e:?}"))
+    }
+
+    async fn run_held(
+        &self,
+        claim: Claim,
+        placed: watch::Receiver<bool>,
+        stop: watch::Receiver<bool>,
+    ) -> Result<bool> {
+        let (state, stop_hold, held) = start_hold(&self.claimer, claim.clone());
+        let ran = match self.under(&claim, state).await {
+            Ok((mut resource, watch)) => resource.run(watch, EVERY, placed, stop).await,
+            Err(error) => Err(error),
+        };
+        let _ = stop_hold.send(true);
+        let (claim, state) = held.await.context("the claim's holder")?;
+        let finished = matches!(ran, Ok(true));
+        if finished && state == State::Held {
+            self.claimer.release(claim).await?;
+        }
+        ran.map(|_| finished)
+    }
+}
+
+/// Claims `key` for the host, trying again every [`RECLAIM`] while another
+/// driver holds it, until claimed or `stop` is set.
+async fn claim_host(
+    claimer: &Claimer<claim::Felix>,
+    key: &str,
+    stop: &mut watch::Receiver<bool>,
+) -> Option<Claim> {
+    loop {
+        if *stop.borrow_and_update() {
+            return None;
+        }
+        match claimer.claim(key).await {
+            Ok(Some(c)) => return Some(c),
+            Ok(None) => tracing::info!(%key, "another driver holds this host; waiting"),
+            Err(error) => {
+                tracing::warn!(%key, error = %format!("{error:#}"), "cannot claim the host");
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(RECLAIM) => {}
+            Ok(()) = stop.changed() => {}
+        }
+    }
+}
+
+/// The keys of the VMs that run on this host now.
+async fn running_here<H: Hypervisor>(plugin: &VmPlugin<H>) -> Vec<String> {
+    match plugin.host.running().await {
+        Ok(ids) => ids.iter().map(wire::vm_key).collect(),
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "cannot list the VMs that run here");
+            Vec::new()
+        }
+    }
+}
+
 /// Runs the plugin on this host until `stop`: claims the host, opens its
-/// action log, follows its entry and runs a task per VM placed here.
-/// Returns once `stop` is set and every VM's task has ended, or with an
-/// error when the host claim is lost or the log is superseded, after
-/// stopping every VM's loop (and no VM).
+/// action log, follows its entry and runs a task per VM placed here or
+/// still running here. Returns once `stop` is set and every VM's task has
+/// ended, or with an error when the host claim is lost, after stopping
+/// every VM's loop (and no VM).
 pub async fn run<H: Hypervisor + 'static>(
     client: Arc<Client>,
     config: Config,
@@ -249,74 +454,120 @@ pub async fn run<H: Hypervisor + 'static>(
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let hosts = claimer(&client, &config, "", DRIVER_HOSTS, DRIVER_HOST_EPOCHS);
-    let (want, mut wanted) = watch::channel(true);
     let host_key = host_claim_key(&config.host);
-    let Some(host) = claim_when_free(&hosts, &host_key, &mut wanted).await? else {
+    let Some(host) = claim_host(&hosts, &host_key, &mut stop).await else {
         return Ok(());
     };
-    drop(want);
-    let stream = actions::Felix::under(&client, &config.tenant, &config.namespace, &host).await?;
-    let (log, _open) = ActionLog::open(stream, &host, &config.owner).await?;
-    let events = FelixEvents::under(&client, &config.tenant, &config.namespace, &host).await?;
-    let shared = Arc::new(Shared {
+    let (mut host_seen, stop_host, held) = start_hold(&hosts, host.clone());
+    let set_up = async {
+        let stream =
+            actions::Felix::under(&client, &config.tenant, &config.namespace, &host).await?;
+        let (log, _open) = ActionLog::open(stream, &host, &config.owner).await?;
+        let events = FelixEvents::under(&client, &config.tenant, &config.namespace, &host).await?;
+        let index = Watch::open(
+            desired_source(&client, &config),
+            Tracker::new(&wire::host_key(&config.host)),
+        )
+        .await?;
+        anyhow::Ok((log, events, index))
+    };
+    let (log, events, mut index) = match set_up.await {
+        Ok(parts) => parts,
+        Err(error) => {
+            let _ = stop_host.send(true);
+            if let Ok((host, State::Held)) = held.await {
+                let _ = hosts.release(host).await;
+            }
+            return Err(error);
+        }
+    };
+    let log = Arc::new(Mutex::new(log));
+    let vms = Arc::new(FelixVms {
         client: client.clone(),
         config: config.clone(),
-        plugin,
-        log: Arc::new(Mutex::new(log)),
+        plugin: plugin.clone(),
+        log: log.clone(),
         reporter: Arc::new(Reporter {
             host: config.host.clone(),
             events,
         }),
+        claimer: claimer(
+            &client,
+            &config,
+            &format!("{}.", wire::PLUGIN),
+            DRIVER_LEASES,
+            DRIVER_EPOCHS,
+        ),
     });
-
-    // The host claim, held for as long as the loop runs.
-    let (host_state, mut host_seen) = watch::channel(State::Held);
-    let (stop_host, mut stop_host_rx) = watch::channel(false);
-    let holder = claimer_clone(&hosts);
-    let held = tokio::spawn(async move { holder.hold(host, &host_state, &mut stop_host_rx).await });
 
     // VMs' loops stop with this, never their VMs.
     let (stop_vms, stop_vms_rx) = watch::channel(false);
-    let mut placed: BTreeMap<String, watch::Sender<bool>> = BTreeMap::new();
-    let mut tasks = tokio::task::JoinSet::new();
-    let mut index = Watch::open(
-        desired_source(&client, &config),
-        Tracker::new(&wire::host_key(&config.host)),
-    )
-    .await?;
-    let mut listed = BTreeSet::new();
+    let mut roster = Roster::default();
+    let mut tasks: JoinSet<String> = JoinSet::new();
+    let mut ids: BTreeMap<Id, String> = BTreeMap::new();
+    let spawn = |roster: &mut Roster,
+                 tasks: &mut JoinSet<String>,
+                 ids: &mut BTreeMap<Id, String>,
+                 (key, placed): (String, bool)| {
+        let rx = roster.started(&key, placed);
+        tracing::info!(%key, placed, "task started");
+        let handle = tasks.spawn(vm_task(
+            vms.clone(),
+            plugin.clone(),
+            config.owner.clone(),
+            key.clone(),
+            rx,
+            stop_vms_rx.clone(),
+        ));
+        ids.insert(handle.id(), key);
+    };
+    let mut checkpoint = tokio::time::interval(CHECKPOINT);
+    checkpoint.tick().await;
     let ended: Result<()> = loop {
         tokio::select! {
             entry = index.next() => {
                 let entry = match entry {
                     Ok(e) => e,
-                    // The watch carries on after an error.
-                    Err(_) => continue,
-                };
-                // A list this build cannot read changes nothing.
-                let Ok(now) = placed_keys(&entry) else { continue };
-                let (claim, unplace) = changes(&listed, &now);
-                for key in unplace {
-                    if let Some(p) = placed.get(&key) {
-                        let _ = p.send(false);
-                    }
-                }
-                for key in claim {
-                    // Listed again before its task ended: placed again.
-                    if let Some(p) = placed.get(&key)
-                        && !p.is_closed()
-                    {
-                        let _ = p.send(true);
+                    Err(error) => {
+                        tracing::warn!(error = %format!("{error:#}"), "the host's list could not be read");
+                        // A second at most before stop is seen again.
+                        tokio::time::sleep(WATCH_RETRY).await;
                         continue;
                     }
-                    let (tx, rx) = watch::channel(true);
-                    placed.insert(key.clone(), tx);
-                    tasks.spawn(vm_task(shared.clone(), key, rx, stop_vms_rx.clone()));
+                };
+                let now = match placed_keys(&entry) {
+                    Ok(now) => now,
+                    // A list this build cannot read changes nothing.
+                    Err(error) => {
+                        tracing::warn!(error = %format!("{error:#}"), "the host's list is not one this build reads; kept the last");
+                        continue;
+                    }
+                };
+                for order in roster.list(now) {
+                    spawn(&mut roster, &mut tasks, &mut ids, order);
                 }
-                listed = now;
+                for order in roster.running(running_here(&plugin).await) {
+                    spawn(&mut roster, &mut tasks, &mut ids, order);
+                }
             }
-            Some(_) = tasks.join_next() => {
-                placed.retain(|_, p| !p.is_closed());
+            Some(done) = tasks.join_next_with_id() => {
+                let (id, outcome) = match done {
+                    Ok((id, key)) => (id, Ok(key)),
+                    Err(error) => (error.id(), Err(error)),
+                };
+                let Some(key) = ids.remove(&id) else { continue };
+                match outcome {
+                    Ok(_) => tracing::info!(%key, "task ended"),
+                    Err(error) => tracing::error!(%key, %error, "a VM's task ended abnormally"),
+                }
+                if let Some(order) = roster.ended(&key) {
+                    spawn(&mut roster, &mut tasks, &mut ids, order);
+                }
+            }
+            _ = checkpoint.tick() => {
+                if let Err(error) = log.lock().await.checkpoint().await {
+                    tracing::warn!(error = %format!("{error:#}"), "action log checkpoint failed");
+                }
             }
             changed = host_seen.changed() => {
                 if changed.is_err() || *host_seen.borrow() == State::Lost {

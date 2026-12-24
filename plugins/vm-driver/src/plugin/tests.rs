@@ -176,6 +176,9 @@ impl Hypervisor for FakeHost {
     async fn see(&self, _: &VmId) -> Result<Seen> {
         Ok(seen(self.qemu.lock().unwrap().unwrap_or(Qemu::Absent)))
     }
+    async fn running(&self) -> Result<Vec<VmId>> {
+        Ok(Vec::new())
+    }
     async fn open_disks(&self, _: &VmId, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {
         self.calls
             .lock()

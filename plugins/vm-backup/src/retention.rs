@@ -74,24 +74,27 @@ pub struct Plan {
     pub prune: Vec<String>,
 }
 
-const DAY: i64 = 86_400;
+pub(crate) const DAY: i64 = 86_400;
 
-/// Days since 1970-01-01 to (year, month), Howard Hinnant's civil-from-days.
-/// `days` is at most `MAX_TIME / DAY`, so nothing here can overflow.
+/// Days since 1970-01-01 to (year, month, day), Howard Hinnant's
+/// civil-from-days. `days` is at most `MAX_TIME / DAY`, so nothing here can
+/// overflow.
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "days is bounded by MAX_TIME, far inside i64"
 )]
-fn year_month(days: i64) -> (i64, i64) {
+pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
+    let days = days.clamp(0, MAX_TIME / DAY);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month)
+    (year, month, day)
 }
 
 /// The bucket a backup falls in for each rule: its day, the Monday of its
@@ -104,7 +107,7 @@ fn buckets(time: i64) -> [i64; 3] {
     let day = time.div_euclid(DAY);
     // 1970-01-01 was a Thursday: (day + 3) mod 7 is 0 on a Monday.
     let monday = day - (day + 3).rem_euclid(7);
-    let (year, month) = year_month(day);
+    let (year, month, _) = civil(day);
     [day, monday, year * 12 + month]
 }
 

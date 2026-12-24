@@ -9,7 +9,7 @@ The name service keeps the cluster's namespace: a tree of paths, such as
 or one workload. It is a system program on the log, a felixd workload
 called `names` that runs in each namespace beside admission. Its only input
 is a stream of bind and unbind requests, its state is the tree, and each
-change it accepts is a keyed output that a projector folds into a cache.
+change it accepts is a keyed output that felixd folds into a cache.
 fx and mission control resolve a path with a cache read or two, so a name can move to another
 stream without anyone changing how they write it. Every name has a view: the
 root view, which every principal sees, and one view per principal, which
@@ -119,20 +119,31 @@ new entry or, for an unbind, a tombstone. A rejected request writes the
 | Output | Written for | Key | Payload |
 |---|---|---|---|
 | `decision` | Every request | Its `sys.names.in` offset, such as `41` | The decision above |
-| `entry` | An accepted request | `<view>:<path>` | `{"target": ..., "bound_by": "alice", "request": 41}`, or `{"unbound": 42}` |
+| `entry` | An accepted request | `<view>:<path>` | `{"target": ..., "bound_by": "alice", "request": 41}`, or for an unbind an empty payload |
 
 `<view>` is `root` or `u:<segment>`, the principal written as a segment as
 [Paths](#paths) says. Neither a segment nor a path holds `:`, so a key splits
 one way only: `root:` and the path, or `u:`, the segment up to the next `:`,
-and the path. The `names` cache in the workload
-namespace is those `entry` outputs folded by key, the latest winning and a
-tombstone deleting the key. A workload cannot write a cache itself: felixd
-0.2 has a projector for admission's decisions only. So the cache needs one
-thing from felixd, a projector that folds a workload's keyed outputs into a
-cache, which is the materialized view
-[#274](https://github.com/GetFelix/ninelives/issues/274) asks felixd for.
+and the path. An unbind's `entry` has an empty payload, which is how felixd's
+views mark a key deleted; the request offset that unbound it is in its
+`decision`.
 
-Until felixd has it, the spec sets `render` (record level 3), so each snapshot of `names`
+The spec sets `view = "entry"` (felixd's `felixd run --view`, [felixd
+PR 422](https://github.com/GetFelix/felixd/pull/422), in review, the
+materialized view [#274](https://github.com/GetFelix/ninelives/issues/274)
+asked for). The workload's holder then folds its `entry` outputs, after they
+land, into felixd's cache `views` in the workload namespace: key
+`names/entry/<view>:<path>`, the latest output winning, an empty payload marking
+the key deleted. A client reads that key and decodes the value with
+felixd-core's `views::Entry`: a payload, deleted, or a payload too large for
+a cache value, read from the output record at the entry's offset, which an
+entry of at most 1 KiB never is. The entry names the output record it came
+from, so a client that must be sure checks it on `wl.names.out`, which only
+the holder writes, for as long as the stream keeps the record. A `view` spec needs record level 8, so every node must
+run a felixd that has it, and `felixd init` must be run again on a namespace
+made before it, which creates `views` and gives nodes write on it.
+
+Until NineLives ships that felixd, the spec sets `render` (record level 3), so each snapshot of `names`
 carries the tree as text (its `inspect` is the tree as JSON), and a client
 resolves from the latest snapshot's rendering plus the `entry` outputs after
 it, as `fx at` reads a workload's state. felixd leaves a rendering over 4 MiB
@@ -163,9 +174,9 @@ writes as an `entry` output too, at most 1,024 names, once the cache exists.
 | Who | Grants |
 |---|---|
 | `names` (the workload) | Read `sys.names.in`; write `wl.names.out` (felixd's node grants, as for any workload) |
-| The projector | Read `wl.names.out`; write the `names` cache |
+| `names`'s holder, folding its view | Write felixd's `views` cache (felixd's node grants, as `felixd init` sets them) |
 | A principal who binds | Publish on `sys.names.in` |
-| A client that resolves | Read the `names` cache |
+| A client that resolves | `cache.read` on the `names/entry/` prefix of `views`, which reads this view and no other |
 | An operator | As a principal; the program's policy lists operators by principal, as admission's does |
 
 `names` runs as a system program, in the system tenant on control machines
@@ -184,13 +195,13 @@ as a system workload of the namespace, like admission, until then.
    through the same writer, extended by one call (I13 is widened, in that
    slice's design change).
 4. Mission control shows the tree in its resource tree.
-5. Once felixd projects keyed outputs into a cache, clients read the `names`
-   cache instead.
+5. Once NineLives ships a felixd with views (felixd PR 422), the spec sets
+   `view = "entry"` and clients read `views` instead.
 
 ## Invariants
 
-- **N1.** No path under `/proc`, `/stream` or `/sys` is ever in the `names`
-  cache, and a request for one is rejected as `built_in`.
+- **N1.** No path under `/proc`, `/stream` or `/sys` is ever in the
+  `names` view, and a request for one is rejected as `built_in`.
 - **N2.** The root view changes only on requests from a principal the policy
   lists as an operator.
 - **N3.** `/u/<p>/...` changes only on requests published by `p`, where
@@ -213,7 +224,7 @@ as a system workload of the namespace, like admission, until then.
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
 | `names` is not running, or behind | Clients resolve the built-ins as now and say that other names are unavailable, or answer from the cache as it stands | The built-ins are the paths people use today; a stale name is a cache read behind the log, as any felixd cache |
-| The `names` cache is lost or behind | The projector folds `wl.names.out` into it again; until then clients resolve from the rendering | The tree is on the log; the cache is a view of it |
+| The `names` view in `views` is lost or behind | The holder folds `wl.names.out` into it again from its cursor; a new holder folding again from an older cursor ends with the same entries; until then clients resolve from the rendering | The tree is on the log; the cache is a view of it |
 | A bind to a stream that does not exist, or is deleted later | Accepted; resolution says the target is missing | Binding ahead of creating is useful, and checking existence would make the tree depend on state outside its inputs (N4) |
 | A principal floods requests | Each is decided; past its view's limit or the tree's, `over_limit` | Publishing at all needs the grant. A view's limit keeps one principal to a third of the tree; three full views fill it, and the operators then see `over_limit` on their own binds, which the root view's names already bound keep working through |
 | A malformed or oversized request | Rejected as `unreadable`, without being parsed past 4 KiB | The request stream takes any publisher's bytes |
@@ -236,7 +247,7 @@ operator. A client should show where a resolved name came from (`own` or
 `root`, and who bound it), so a person can tell a name someone else chose for
 them.
 
-**Reveals**: whoever can read the `names` cache, or `wl.names.out`, can read every view's names,
+**Reveals**: whoever can read the `names/entry/` keys of `views`, or `wl.names.out`, can read every view's names,
 including other principals' `/u/` subtrees. Names are not secrets, but they
 can say what someone works on. That is the open question below.
 
@@ -261,7 +272,7 @@ is [#273](https://github.com/GetFelix/ninelives/issues/273)'s.
 Decided on 2026-12-23:
 
 - **Views are readable by the tenant.** Anyone who can read `wl.names.out`
-  or the `names` cache sees every principal's names, since names grant
+  or the `names/entry/` keys of `views` sees every principal's names, since names grant
   nothing. Revisited with mission control's sign-in (decision 0016).
 - **No directory binds.** Binding `/svc/` to a prefix of stream names does
   not map every name under it, until a real use needs it.
@@ -272,4 +283,4 @@ Decided on 2026-12-23:
 
 | Question | Who decides | By when |
 |---|---|---|
-| felixd: a projector of a workload's keyed outputs into a cache (the materialized views of #274). The design works without it, from renderings, at the cost of a snapshot read per resolution | felixd | Before slice 5 |
+| A felixd release with views (felixd PR 422) for the image to pin. Until then clients resolve from renderings, at the cost of a snapshot read per resolution | felixd, then the image's pin | Before slice 5 |

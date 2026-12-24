@@ -11,6 +11,7 @@
 #![deny(unsafe_code)]
 
 mod command;
+pub mod qmp;
 mod reconcile;
 mod spec;
 

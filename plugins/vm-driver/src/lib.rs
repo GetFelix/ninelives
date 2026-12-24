@@ -16,4 +16,5 @@
 
 pub mod host;
 pub mod plugin;
+pub mod pool;
 pub mod wire;

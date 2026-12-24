@@ -13,7 +13,9 @@ So far:
 
 | `host` | The host loop: claims the host for the plugin (`<host>.vm-qemu`, whose lease token writes the host's action log and events), opens the log, follows `vm-qemu.host.<host>`, and for each VM listed claims `vm-qemu.vm.<id>` (waiting while another host holds it), holds the claim and runs felixd-driver's `Resource::run`. A VM taken off the list is stopped by its own loop, then its claim released. Losing the host claim stops every VM's loop and no VM |
 
-**Not yet:** the `Hypervisor` over storage-local, the pool's launcher and QMP; the service in the image; a test of the host loop against a broker (felixd's broker tests need `FELIX_BROKERS`); and settling open intents of VMs no longer listed on the host, which only a VM's own loop does today. felixd-driver is pinned to the commit at the tip of its unmerged stack (felixd PRs 424 to 431, at e259c1b), and moves to felixd's main once that stack merges.
+| `pool` | The service's side of its child pool (0017): one task owns the pool socket (stdin); `Pool::start` picks a free slot, sends the start with its fds and waits for `started` (with the child's pidfd) or `refused`; each child's exit comes on its own channel; `Pool::adopt` waits for a child an earlier instance started, as the launcher's `slots` lists it. Requests wait for that first `slots`. A socket that ends or breaks the layout fails everything waiting, and the driver ends with it |
+
+**Not yet:** the `Hypervisor` over storage-local, the pool and QMP; the service in the image; a test of the host loop against a broker (felixd's broker tests need `FELIX_BROKERS`); and settling open intents of VMs no longer listed on the host, which only a VM's own loop does today. felixd-driver is pinned to the commit at the tip of its unmerged stack (felixd PRs 424 to 431, at e259c1b), and moves to felixd's main once that stack merges.
 
 ```
 cargo test

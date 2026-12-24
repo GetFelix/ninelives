@@ -20,7 +20,7 @@ directory.
   machine (`shared = none`). Replicated volumes are
   [storage-replicated](storage-replicated.md)'s.
 - Hand a descriptor to anything but the VM driver, or to the driver for a
-  VM other than the one the volume belongs to.
+  VM other than the one the volume belongs to, as the driver names them.
 - Keep a volume open itself between starts. It opens the file for each
   request and keeps nothing; QEMU's descriptor is the only one held.
 - Make taps or anything network: net-bridge's (#330, #349).
@@ -32,18 +32,23 @@ directory.
 A disk in the VM's desired entry names the volume behind it:
 
 ```json
+"vars": "web-1-vars",
 "disks": [{"serial": "root", "volume": "web-1-root", "boot": true},
           {"serial": "data", "volume": "web-1-data", "read_only": true}]
 ```
 
 `volume` is the volume's id in `ninelives:volume/provider@1`, which on this
-provider is storage-local's `VolumeId` (1 to 64 of `a-z`, `0-9`, `-`). Each
-VM also has a **variable-store volume**, `<vm>-vars`, of OVMF's variable
-store's size (540672 bytes for `OVMF_VARS_4M.fd`), made with the VM. The
-first time it is opened while all zeros, the VM driver writes the
-firmware's template into it before the start; a VM's UEFI variables then
-live with its other volumes, are backed up with them (#336), and survive
+provider is storage-local's `VolumeId` (1 to 64 of `a-z`, `0-9`, `-`). `vars`
+names the VM's **variable-store volume**, of OVMF's variable store's size
+(540672 bytes for `OVMF_VARS_4M.fd`), made with the VM. It is named, not
+derived from the VM's id, which may itself be 64 long. A VM's UEFI variables
+then live with its other volumes, are backed up with them (#336), and survive
 a restart on another machine.
+
+The VM driver fills it from the firmware's template before a start, if its
+first 4096 bytes are zero: it writes everything after them, syncs, then
+writes them and syncs. A driver that stops in between leaves them zero, so
+the next start fills it again, and a half-written store is never booted.
 
 Every volume records the VM it belongs to (`owner`, set at create and never
 changed). A request for a volume names the VM, and a volume whose owner is
@@ -60,31 +65,48 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
 
 | Type | From | Body |
 |---|---|---|
-| `open` (1) | driver | VM id, volume id (each a `u8` length and bytes), epoch (`u64`), mode (`u8`: 0 read-write, 1 read-only), direct (`u8`) |
+| `open` (1) | driver | VM id, volume id (each a `u8` length and bytes), epoch (`u64`), the VM's desired version (`u64`), mode (`u8`: 0 read-write, 1 read-only), direct (`u8`) |
 | `close` (2) | driver | VM id, epoch |
 | `opened` (3) | storage-local | length (`u64`); the file as `SCM_RIGHTS` |
-| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, not ready (a roll back or a length mismatch), the request's layout |
+| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout |
 | `closed` (5) | storage-local | (empty) |
+| `list` (6) | driver | A volume id to go on after, or empty for the start |
+| `attached` (7) | storage-local | Up to 16 volumes attached here, by volume id: VM id, volume id, epoch, version each; and whether there are more (`u8`) |
 
 - **open** checks the epoch against the highest the volume has seen for
   attaching (its own counter, beside the step counter, in the volume's
-  record) and refuses a lower one as `fenced`. An equal or higher one is
-  recorded, then the file is opened (`O_DIRECT` when asked, `O_RDONLY` for
-  a read-only disk, as QEMU's fd sets need the access mode to match) and
-  sent. The length goes with it so the driver checks what it was given.
-- **close** records the VM's volumes as no longer attached at that epoch
-  or above. It closes nothing, since `nl-storage-local` holds no descriptor;
-  QEMU's go when QEMU ends. It is what `opened()` in the VM driver's
-  `Volumes` reads, and what the probe reports.
+  record) and refuses a lower one as `fenced`. A higher one is recorded
+  before anything else is checked, so a newer holder fences the older ones
+  even if it is then refused. Then the file is opened (`O_DIRECT` when
+  asked, `O_RDONLY` for a read-only disk, as QEMU's fd sets need the access
+  mode to match), recorded as attached for that version, and sent. The
+  length goes with it so the driver checks what it was given.
+- **The open file is locked.** Each file sent carries a `flock`, exclusive
+  to write and shared to read. The lock belongs to the open file, not to a
+  process: it goes with the descriptor to the driver, the pool and QEMU, and
+  ends when the last copy is closed, which the kernel does when QEMU ends,
+  however it ends. While one is held, an `open` to write, a `close`, a roll
+  back and a delete are refused `in use`. So no mistake of a driver about
+  what still runs puts two QEMUs on one disk. QEMU's own image locks are
+  `fcntl` locks, which these do not touch.
+- **close** records the VM's volumes as no longer attached and fences lower
+  epochs from then on, those of this host's own older claims included: a VM
+  that moved is closed here at its new holder's epoch. It closes nothing,
+  since `nl-storage-local` holds no descriptor, and is refused `fenced`
+  below the highest epoch, and `in use` while a file is still open.
+- **list** is what the driver's `opened()` and `open_vms()` read: what
+  storage-local has recorded on this machine, never the observed entries in
+  Felix, which may be old, and which a machine cut off cannot read.
 
 The VM driver's `Volumes` (`plugins/vm-driver/src/qemu.rs`, NineLives PR 464)
 maps onto this. Its open-disks step sends `open` for each of the VM's
 volumes at the claim's epoch and drops the descriptors, which records the
 epoch before anything starts. `fds` is the same `open`s for a start, kept
-this time. `close` is `close`. `opened` and `open_vms` read storage-local's
-observed entries for the machine. A `fenced` refusal is the driver's
-`Fenced`. The open-disks step needs the VM's volume ids, so `Volumes::open`
-takes the spec, as `fds` does.
+this time. `close` is `close`. A `fenced` refusal is the driver's `Fenced`;
+`in use` is an ordinary failure, tried again. The open-disks step needs the
+VM's volume ids, so `Volumes::open` takes the spec, as `fds` does. A VM
+counts as open for a version when every volume of its entry is attached at
+it.
 
 ### Steps and observed entries
 
@@ -103,6 +125,9 @@ attached at, or none) and `hosts: [<this machine>]`.
 - **L4.** A volume whose file is not at its record's length, or that is
   being rolled back, is never handed.
 - **L5.** A read-only disk's descriptor is opened `O_RDONLY`.
+- **L6.** While a descriptor that can write a volume is open anywhere on the
+  machine, no other is handed for it, and the volume is neither rolled back
+  nor deleted.
 
 ## Failure modes
 
@@ -110,6 +135,7 @@ attached at, or none) and `hosts: [<this machine>]`.
 |---|---|---|
 | `nl-storage-local` is down | The driver's `open` fails; the start's outcome is a failure and the loop tries again | Nothing starts without its disks |
 | The VM driver restarts while QEMU runs | QEMU keeps its descriptors; the new driver adopts QEMU (NineLives PR 464) and opens nothing | Attachment is QEMU's descriptors, not a session |
+| The VM driver loses track of a QEMU that still runs | A second start's `open` is refused `in use`, and its start fails until that QEMU ends | L6 |
 | An old driver claim tries to open after a new one did | Refused `fenced`; the driver drains | L3 |
 | `nl-storage-local` restarts mid-request | The driver's request fails and is tried again; an `open` recorded but not sent is harmless, since the next one is at the same epoch | Opens are idempotent per epoch |
 
@@ -117,19 +143,20 @@ attached at, or none) and `hosts: [<this machine>]`.
 
 `nl-storage-local` runs as its own user, no capabilities, with Landlock
 read and write on its state directory and the attach socket's directory
-only. The VM driver gets descriptors of its own VMs' volumes and nothing
-that names the state directory; a compromised driver can read and write
-the volumes of VMs it asks for, which it can do anyway through QEMU, and
-no other file. A compromised QEMU holds only its own VM's descriptors
-(T90). `SO_PEERCRED` is checked against the driver's uid from the
-machine's `users.toml`, not a name.
+only. The VM driver gets descriptors and nothing that names the state
+directory. A compromised driver can read and write every VM's volumes on
+its machine, since the VM a request names is the driver's word; it runs
+their QEMUs, so it can do that anyway. It gets no other file. A compromised
+QEMU holds only its own VM's descriptors (T90). `SO_PEERCRED` is checked
+against the driver's uid from the machine's `users.toml`, not a name.
 
 ## Test plan
 
 | Check | Where |
 |---|---|
 | The messages' layouts, and every refusal | Unit, both sides |
-| L2, L3, L4, L5 on a store in a temporary directory | Unit |
+| L2 to L6 on a store in a temporary directory | Unit |
+| L6 with QEMU holding the file through an fd set, killed and gone | The test image |
 | A peer with another uid is dropped (L1) | Integration, two users in the test image |
 | A VM started by the driver with a storage-local volume, its writes in the file | The test image, with QEMU in the pool |
 

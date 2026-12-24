@@ -23,6 +23,12 @@ struct Qemus {
     killed: Mutex<Vec<u16>>,
     busy: Mutex<Vec<u16>>,
     refuse: Mutex<bool>,
+    /// The socket ends once the start is sent.
+    ends: Mutex<bool>,
+    /// The slot the next starts go to, or a new one each.
+    slot: Mutex<Option<u16>>,
+    /// Kills that leave QEMU running.
+    unkillable: Mutex<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -30,6 +36,7 @@ struct FakeLauncher(Arc<Qemus>);
 
 impl FakeLauncher {
     fn exit(&self, slot: u16, exit: Exit) {
+        self.0.busy.lock().unwrap().retain(|s| *s != slot);
         if let Some(tx) = self.0.exits.lock().unwrap().remove(&slot) {
             let _ = tx.send(exit);
         }
@@ -78,11 +85,22 @@ impl Launcher for FakeLauncher {
         &self,
         args: Vec<String>,
         mut fds: Vec<OwnedFd>,
+        note: Note,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
+        let slot = self
+            .0
+            .slot
+            .lock()
+            .unwrap()
+            .unwrap_or(self.0.starts.lock().unwrap().len() as u16);
+        note(slot).map_err(|e| PoolError::Note(e.to_string()))?;
+        if *self.0.ends.lock().unwrap() {
+            self.0.busy.lock().unwrap().push(slot);
+            return Err(PoolError::Closed);
+        }
         if *self.0.refuse.lock().unwrap() {
             return Err(PoolError::Refused(crate::pool::Reason::Setup, 13));
         }
-        let slot = self.0.starts.lock().unwrap().len() as u16;
         self.0.starts.lock().unwrap().push((slot, args, fds.len()));
         let (tx, rx) = oneshot::channel();
         self.0.exits.lock().unwrap().insert(slot, tx);
@@ -98,8 +116,11 @@ impl Launcher for FakeLauncher {
         self.0.exits.lock().unwrap().insert(slot, tx);
         Ok(rx)
     }
-    async fn kill(&self, slot: u16) -> Result<()> {
+    fn kill(&self, slot: u16) -> Result<()> {
         self.0.killed.lock().unwrap().push(slot);
+        if *self.0.unkillable.lock().unwrap() {
+            return Ok(());
+        }
         self.exit(slot, Exit::Signal(9));
         Ok(())
     }
@@ -141,7 +162,12 @@ impl Volumes for FakeVolumes {
         self.check(e)?;
         Ok((null(), spec.disks.iter().map(|_| null()).collect()))
     }
-    async fn close(&self, vm: &VmId, _: u64, _: &ActionKey) -> Result<Verdict> {
+    async fn close(&self, vm: &VmId, e: u64, _: &ActionKey) -> Result<Verdict> {
+        if let Err(refused) = self.check(e) {
+            // A newer holder's now: storage-local took them from this one.
+            self.open.lock().unwrap().remove(vm.as_str());
+            return Err(refused);
+        }
         self.open.lock().unwrap().remove(vm.as_str());
         Ok(Verdict::Done)
     }
@@ -294,14 +320,25 @@ async fn an_exit_nobody_asked_for_is_a_crash() {
 #[tokio::test]
 async fn kill_ends_the_slot() {
     let (h, launcher) = host("kill");
+    // Killed at the end of a power-down: asked. By itself, as for not
+    // answering in time: a crash, or it would start again at once for ever.
     let id = spec().id;
     h.start(&spec(), 3, 5, &key("start")).await.unwrap();
     assert_eq!(h.kill(&id, &key("kill")).await.unwrap(), Verdict::Done);
     assert_eq!(*launcher.0.killed.lock().unwrap(), [0]);
-    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: true, .. })).await;
-    assert_eq!(seen.crashes, 0);
+    let seen = h.see(&id).await.unwrap();
+    assert!(matches!(seen.qemu, Qemu::Exited { asked: false, .. }));
+    assert_eq!(seen.crashes, 1);
     // Nothing to kill: done.
     assert_eq!(h.kill(&id, &key("kill")).await.unwrap(), Verdict::Done);
+    assert_eq!(*launcher.0.killed.lock().unwrap(), [0]);
+
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    h.vms.lock().unwrap().get_mut("web-1").unwrap().stopping = Some(1);
+    assert_eq!(h.kill(&id, &key("kill")).await.unwrap(), Verdict::Done);
+    let seen = h.see(&id).await.unwrap();
+    assert!(matches!(seen.qemu, Qemu::Exited { asked: true, .. }));
+    assert_eq!(seen.crashes, 0);
 }
 
 #[tokio::test]
@@ -318,10 +355,13 @@ async fn a_refused_epoch_is_fenced_and_drained() {
     );
     assert_eq!(h.see(&id).await.unwrap().qemu, Qemu::Fenced);
     assert!(h.running().await.unwrap().contains(&id));
-    assert_eq!(h.drain(&id, 7, &key("drain")).await.unwrap(), Verdict::Done);
+    // The host loop drains it without a claim, at epoch 0: what the newer
+    // holder has is not this host's to close, and that ends the drain.
+    assert_eq!(h.drain(&id, 0, &key("drain")).await.unwrap(), Verdict::Done);
     assert_eq!(*launcher.0.killed.lock().unwrap(), [0]);
-    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { .. })).await;
-    assert_eq!(seen.disks_open, None);
+    let seen = h.see(&id).await.unwrap();
+    assert_eq!((seen.qemu, seen.disks_open), (Qemu::Absent, None));
+    assert!(!h.dir(&id).exists());
     assert!(h.running().await.unwrap().is_empty());
 }
 
@@ -384,6 +424,121 @@ async fn a_restarted_driver_adopts_what_still_runs() {
         Qemu::Exited { asked: false, .. }
     ));
     assert!(!run.join("db-1/record").exists());
+}
+
+fn again(launcher: &FakeLauncher, run: &Path) -> Host {
+    QemuHost::new(
+        launcher.clone(),
+        FakeVolumes::default(),
+        FakeTaps,
+        run.to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn a_driver_that_ends_right_after_a_start_leaves_word_of_it() {
+    let (h, launcher) = host("ends");
+    *launcher.0.ends.lock().unwrap() = true;
+    assert!(h.start(&spec(), 3, 5, &key("start")).await.is_err());
+    let h2 = again(&launcher, &h.run);
+    assert_eq!(h2.adopt().await.unwrap(), [spec().id]);
+    assert!(matches!(
+        h2.see(&spec().id).await.unwrap().qemu,
+        Qemu::Starting { version: 3, .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_busy_slot_no_record_explains_stops_the_driver() {
+    let (h, launcher) = host("unexplained");
+    launcher.0.busy.lock().unwrap().push(4);
+    assert!(h.adopt().await.is_err());
+    launcher.0.busy.lock().unwrap().clear();
+    std::fs::create_dir_all(h.run.join("db-1")).unwrap();
+    std::fs::write(h.run.join("db-1/record"), "slot 1\n").unwrap();
+    assert!(h.adopt().await.is_err());
+    std::fs::write(h.run.join("db-1/record"), record_text(1, 2, 3)).unwrap();
+    assert_eq!(h.adopt().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_slot_used_again_is_the_new_vms_alone() {
+    let (h, launcher) = host("reused");
+    *launcher.0.slot.lock().unwrap() = Some(2);
+    let web = spec().id;
+    let db = VmSpec {
+        id: VmId::new("db-1").unwrap(),
+        ..spec()
+    };
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    // web-1 ends, and before anything looks, db-1 starts in its slot.
+    launcher.exit(2, Exit::Signal(11));
+    h.start(&db, 1, 6, &key("start")).await.unwrap();
+    assert!(!h.dir(&web).join("record").exists());
+    // A driver that starts now takes the slot for db-1's.
+    let h2 = again(&launcher, &h.run);
+    assert_eq!(h2.adopt().await.unwrap(), std::slice::from_ref(&db.id));
+    // Killing web-1 leaves db-1 alone, and seeing web-1's end leaves
+    // db-1's record.
+    assert_eq!(h.kill(&web, &key("kill")).await.unwrap(), Verdict::Done);
+    assert!(launcher.0.killed.lock().unwrap().is_empty());
+    assert!(h.dir(&db.id).join("record").exists());
+}
+
+#[tokio::test]
+async fn a_slot_freed_with_no_exit_is_an_end() {
+    let (h, launcher) = host("freed");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    // The channel ends while the slot is busy: as running still.
+    drop(launcher.0.exits.lock().unwrap().remove(&0));
+    assert!(!matches!(
+        h.see(&id).await.unwrap().qemu,
+        Qemu::Exited { .. }
+    ));
+    launcher.0.busy.lock().unwrap().clear();
+    assert!(matches!(
+        h.see(&id).await.unwrap().qemu,
+        Qemu::Exited { asked: false, .. }
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_closed_under_a_qemu_that_is_still_there() {
+    let (h, launcher) = host("still-there");
+    let id = spec().id;
+    h.open_disks(&id, 3, 5, &key("open-disks")).await.unwrap();
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    *launcher.0.unkillable.lock().unwrap() = true;
+    assert_eq!(
+        h.drain(&id, 5, &key("drain")).await.unwrap(),
+        Verdict::Unknown
+    );
+    assert_eq!(h.volumes.opened(&id).await.unwrap(), Some(3));
+    let intent = Intent {
+        resource: "vm-qemu.vm.web-1".into(),
+        epoch: 5,
+        desired_version: 3,
+        step: "drain".into(),
+    };
+    let probe = async || h.probe(&id, &intent, &key("drain")).await.unwrap();
+    assert_eq!(probe().await, Verdict::Unknown);
+    // Gone, but its volumes are open: the drain is not done.
+    launcher.exit(0, Exit::Signal(9));
+    assert_eq!(probe().await, Verdict::Failed);
+    assert_eq!(h.drain(&id, 5, &key("drain")).await.unwrap(), Verdict::Done);
+    assert_eq!(probe().await, Verdict::Done);
+}
+
+#[tokio::test]
+async fn a_crash_after_a_long_run_is_the_first() {
+    let (mut h, launcher) = host("steady");
+    let id = spec().id;
+    h.crashes.lock().unwrap().insert("web-1".into(), 5);
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    h.clock = h.clock.checked_sub(STEADY).unwrap();
+    launcher.exit(0, Exit::Signal(11));
+    assert_eq!(h.see(&id).await.unwrap().crashes, 1);
 }
 
 #[test]

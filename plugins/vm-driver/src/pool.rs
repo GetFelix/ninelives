@@ -45,6 +45,9 @@ pub enum PoolError {
     /// An argument that is not printable or too long, too many arguments,
     /// or more than [`MAX_FDS`] fds: refused here, never sent.
     Request(&'static str),
+    /// What was to be noted before the start could not be, so it was not
+    /// sent.
+    Note(String),
     /// The slot is not one this pool has, or has no child to wait for.
     NoChild,
     /// The socket ended or failed: the launcher is gone.
@@ -58,6 +61,7 @@ impl fmt::Display for PoolError {
             Self::Refused(reason, errno) => write!(f, "pool refused: {reason} (errno {errno})"),
             Self::Full => f.write_str("no free slot in the pool"),
             Self::Request(why) => write!(f, "start not sent: {why}"),
+            Self::Note(why) => write!(f, "start not sent: {why}"),
             Self::NoChild => f.write_str("no child in that slot"),
             Self::Closed => f.write_str("the pool socket closed"),
         }
@@ -77,10 +81,14 @@ pub struct Child {
     pub exited: oneshot::Receiver<Exit>,
 }
 
+/// Told the slot a start goes to, before it is sent.
+pub type Note = Box<dyn FnOnce(u16) -> io::Result<()> + Send>;
+
 enum Request {
     Start {
         args: Vec<String>,
         fds: Vec<OwnedFd>,
+        note: Note,
         reply: oneshot::Sender<Result<Child, PoolError>>,
     },
     Reset {
@@ -134,10 +142,29 @@ impl Pool {
     /// Starts a child in a free slot with `args` and `fds`, in that order
     /// for the child. Waits for the launcher's answer.
     pub async fn start(&self, args: Vec<String>, fds: Vec<OwnedFd>) -> Result<Child, PoolError> {
+        self.start_noted(args, fds, Box::new(|_| Ok(()))).await
+    }
+
+    /// [`Pool::start`], with `note` run once the slot is picked and before
+    /// the launcher is asked, so what it writes down is there however the
+    /// driver ends from then on. The start is not sent if it fails. It runs
+    /// on the pool's task, so it must not block for long.
+    pub async fn start_noted(
+        &self,
+        args: Vec<String>,
+        fds: Vec<OwnedFd>,
+        note: Note,
+    ) -> Result<Child, PoolError> {
         if fds.len() > MAX_FDS {
             return Err(PoolError::Request("more than 16 fds"));
         }
-        self.ask(|reply| Request::Start { args, fds, reply }).await
+        self.ask(|reply| Request::Start {
+            args,
+            fds,
+            note,
+            reply,
+        })
+        .await
     }
 
     /// Empties a free slot's directory, so the next child starts with none
@@ -277,7 +304,12 @@ fn refuse(request: Request, error: PoolError) {
 /// Acts on one request; `Err` only when the socket failed.
 async fn handle(fd: &UnixDatagram, state: &mut State, request: Request) -> io::Result<()> {
     match request {
-        Request::Start { args, fds, reply } => {
+        Request::Start {
+            args,
+            fds,
+            note,
+            reply,
+        } => {
             let Some(slot) = state.free_slot() else {
                 let _ = reply.send(Err(PoolError::Full));
                 return Ok(());
@@ -291,6 +323,10 @@ async fn handle(fd: &UnixDatagram, state: &mut State, request: Request) -> io::R
                 )));
                 return Ok(());
             };
+            if let Err(e) = note(slot) {
+                let _ = reply.send(Err(PoolError::Note(e.to_string())));
+                return Ok(());
+            }
             let borrowed: Vec<BorrowedFd<'_>> = fds.iter().map(AsFd::as_fd).collect();
             send(fd, &message, &borrowed).await?;
             // The fds went with the message; the launcher holds its copies.

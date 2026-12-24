@@ -188,6 +188,34 @@ async fn starts_wait_for_slots_then_take_the_first_free_slot() {
 }
 
 #[tokio::test]
+async fn a_start_is_noted_before_it_is_sent_or_not_sent() {
+    let (ours, launcher) = pair();
+    let (pool, _task) = Pool::spawn(ours, 2).unwrap();
+    launcher.say(&Reply::Slots { busy: vec![0] }, None);
+    let failed = pool
+        .start_noted(
+            vec!["a".into()],
+            vec![],
+            Box::new(|_| Err(io::Error::other("disk full"))),
+        )
+        .await;
+    assert_eq!(failed.unwrap_err(), PoolError::Note("disk full".into()));
+    assert!(pool.busy().await.unwrap() == [0], "the slot is free still");
+    let (tx, mut noted) = oneshot::channel();
+    let p = pool.clone();
+    let _start = tokio::spawn(async move {
+        let note = Box::new(move |slot| tx.send(slot).map_err(|_| io::Error::other("gone")));
+        p.start_noted(vec!["b".into()], vec![], note).await
+    });
+    // The first message the launcher hears is the second start, noted by
+    // then.
+    let (message, _) = launcher.heard().await;
+    let (_, slot, args) = wire::decode_start(&message).unwrap();
+    assert_eq!((slot, args), (1, vec![b"b".to_vec()]));
+    assert_eq!(noted.try_recv().unwrap(), 1);
+}
+
+#[tokio::test]
 async fn refusals_and_a_full_pool() {
     let (ours, launcher) = pair();
     let (pool, _task) = Pool::spawn(ours, 2).unwrap();

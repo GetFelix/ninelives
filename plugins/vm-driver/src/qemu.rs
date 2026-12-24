@@ -7,11 +7,13 @@
 //! the listening sockets QEMU takes for QMP and its console
 //! ([`nl_vm_qemu::Fd::Control`], [`nl_vm_qemu::Fd::Console`]), which the
 //! driver binds and connects to by path, and a record of the slot, desired
-//! version and epoch it was started with. QEMU accepts a new connection on
+//! version and epoch it was started with, written before the pool is asked
+//! to start it. QEMU accepts a new connection on
 //! each socket once the last one closes, so a driver that restarts finds
 //! its VMs again ([`QemuHost::adopt`]): a record whose slot the pool's
 //! launcher lists as busy is a running VM, whose exit the pool still
-//! reports.
+//! reports. A driver that cannot tell which VM a busy slot runs does not
+//! start: it could start that VM a second time, on the same disks.
 //!
 //! QMP is a short session per question (`query-status`) or step
 //! (`system_powerdown`), on a blocking thread with the session's own
@@ -31,8 +33,8 @@ use std::io::Write as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Intent, Verdict};
@@ -41,7 +43,12 @@ use nl_vm_qemu::{Fd, Qemu, VmId, VmSpec};
 use tokio::sync::oneshot;
 
 use crate::plugin::{Hypervisor, Seen};
-use crate::pool::{Exit, PoolError};
+use crate::pool::{Exit, Note, PoolError};
+
+/// How long a VM runs before a crash counts as the first again.
+pub const STEADY: Duration = Duration::from_secs(600);
+/// How long a kill waits for the slot's launcher to say that QEMU is gone.
+pub const KILL_WAIT: Duration = Duration::from_secs(5);
 
 /// A plugin refused the driver's epoch for a VM: a newer holder has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +85,8 @@ pub trait Volumes: Send + Sync {
         spec: &VmSpec,
         epoch: u64,
     ) -> impl Future<Output = Result<(OwnedFd, Vec<OwnedFd>)>> + Send;
-    /// Closes them, fenced by `epoch`.
+    /// Closes them, fenced by `epoch`. A refusal means that a newer holder
+    /// has them, so there is nothing of this host's left to close.
     fn close(
         &self,
         vm: &VmId,
@@ -99,10 +107,12 @@ pub trait Taps: Send + Sync {
 /// The child pool, as the host needs it: [`PoolLauncher`] is the live one.
 pub trait Launcher: Send + Sync {
     /// Starts QEMU with `args` and `fds`: its slot, and its exit to come.
+    /// `note` is told the slot before anything starts there.
     fn start(
         &self,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
+        note: Note,
     ) -> impl Future<Output = Result<(u16, oneshot::Receiver<Exit>), PoolError>> + Send;
     /// The slots that run a child.
     fn busy(&self) -> impl Future<Output = Result<Vec<u16>, PoolError>> + Send;
@@ -111,8 +121,9 @@ pub trait Launcher: Send + Sync {
         &self,
         slot: u16,
     ) -> impl Future<Output = Result<oneshot::Receiver<Exit>, PoolError>> + Send;
-    /// Kills everything in `slot`.
-    fn kill(&self, slot: u16) -> impl Future<Output = Result<()>> + Send;
+    /// Kills everything in `slot`. Called with a lock held, so it does not
+    /// wait for the children to go.
+    fn kill(&self, slot: u16) -> Result<()>;
 }
 
 /// The pool, and its slots' cgroups.
@@ -128,8 +139,9 @@ impl Launcher for PoolLauncher {
         &self,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
+        note: Note,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
-        let child = self.pool.start(args, fds).await?;
+        let child = self.pool.start_noted(args, fds, note).await?;
         Ok((child.slot, child.exited))
     }
     async fn busy(&self) -> Result<Vec<u16>, PoolError> {
@@ -138,16 +150,13 @@ impl Launcher for PoolLauncher {
     async fn adopt(&self, slot: u16) -> Result<oneshot::Receiver<Exit>, PoolError> {
         self.pool.adopt(slot).await
     }
-    async fn kill(&self, slot: u16) -> Result<()> {
+    fn kill(&self, slot: u16) -> Result<()> {
         let path = self
             .children
             .join(slot.to_string())
             .join("run")
             .join("cgroup.kill");
-        tokio::task::spawn_blocking(move || {
-            std::fs::write(&path, b"1").with_context(|| format!("{}", path.display()))
-        })
-        .await?
+        std::fs::write(&path, b"1").with_context(|| format!("{}", path.display()))
     }
 }
 
@@ -161,9 +170,9 @@ struct Vm {
     since: u64,
     /// Answered QMP once since then.
     answered: bool,
-    /// Asked to stop: power-down at this time, or a kill.
+    /// Asked to stop at this time: a power-down, or a drain. A kill alone is
+    /// not: one for not answering counts as a crash.
     stopping: Option<u64>,
-    killed: bool,
     exit: ExitState,
     spec: Option<VmSpec>,
 }
@@ -185,6 +194,9 @@ pub struct QemuHost<L, V, T> {
     /// Crashes in a row, per VM, across its starts.
     crashes: Mutex<BTreeMap<String, u32>>,
     fenced: Mutex<BTreeMap<String, bool>>,
+    /// The VM each slot was last started for. A slot is used again as soon
+    /// as its child is gone, so a kill looks here first, with the lock held.
+    owners: Arc<Mutex<BTreeMap<u16, String>>>,
     clock: Instant,
 }
 
@@ -207,6 +219,27 @@ fn parse_record(text: &str) -> Option<(u16, u64, u64)> {
         }
     }
     Some((slot?, version?, epoch?))
+}
+
+/// Writes a VM's record whole or not at all.
+fn write_record(dir: &Path, text: &str) -> std::io::Result<()> {
+    let temp = dir.join(".record.tmp");
+    std::fs::write(&temp, text)?;
+    std::fs::rename(&temp, dir.join("record"))
+}
+
+/// Removes `dir`'s record if it names `slot`.
+fn drop_record_of(dir: &Path, slot: u16) -> std::io::Result<()> {
+    let path = dir.join("record");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    match parse_record(&text) {
+        Some((s, _, _)) if s == slot => std::fs::remove_file(&path),
+        _ => Ok(()),
+    }
 }
 
 /// One QMP session: connect, handshake, `then`, close. On a blocking
@@ -269,6 +302,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             vms: Mutex::new(BTreeMap::new()),
             crashes: Mutex::new(BTreeMap::new()),
             fenced: Mutex::new(BTreeMap::new()),
+            owners: Arc::new(Mutex::new(BTreeMap::new())),
             clock: Instant::now(),
         }
     }
@@ -288,7 +322,14 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
     /// Finds the VMs an earlier driver started: each record under the run
     /// directory whose slot still runs a child. A record whose slot does
     /// not is a VM that ended while no driver watched: it counts as
-    /// exited, not asked, and its record goes.
+    /// exited, not asked, and its record goes. Called once, before the host
+    /// loop.
+    ///
+    /// # Errors
+    ///
+    /// A record that does not read, or a busy slot no record names. Which VM
+    /// runs there is not known then, and starting it again would put two
+    /// QEMUs on its disks.
     pub async fn adopt(&self) -> Result<Vec<VmId>> {
         let busy = self.launcher.busy().await.map_err(|e| anyhow!("{e}"))?;
         let mut found = Vec::new();
@@ -302,29 +343,38 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             let Some(id) = entry.file_name().to_str().and_then(|n| VmId::new(n).ok()) else {
                 continue;
             };
-            let Ok(text) = std::fs::read_to_string(entry.path().join("record")) else {
-                continue;
+            let text = match std::fs::read_to_string(entry.path().join("record")) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("{}'s record", id.as_str())),
             };
-            let Some((slot, version, epoch)) = parse_record(&text) else {
-                tracing::warn!(vm = id.as_str(), "unreadable record; left alone");
-                continue;
-            };
+            let (slot, version, epoch) = parse_record(&text)
+                .with_context(|| format!("{}'s record does not read", id.as_str()))?;
             let now = self.now();
             let exit = if busy.contains(&slot) {
                 match self.launcher.adopt(slot).await {
-                    Ok(rx) => ExitState::Waiting(rx),
-                    Err(e) => {
-                        tracing::warn!(vm = id.as_str(), slot, error = %e, "cannot adopt");
-                        continue;
+                    Ok(rx) => {
+                        Self::lock(&self.owners).insert(slot, id.as_str().to_owned());
+                        ExitState::Waiting(rx)
                     }
+                    // It ended since `busy` was asked.
+                    Err(PoolError::NoChild) if !Self::lock(&self.owners).contains_key(&slot) => {
+                        ExitState::Exited {
+                            at: now,
+                            asked: false,
+                        }
+                    }
+                    Err(e) => bail!("{}: slot {slot}: {e}", id.as_str()),
                 }
             } else {
-                let _ = std::fs::remove_file(entry.path().join("record"));
                 ExitState::Exited {
                     at: now,
                     asked: false,
                 }
             };
+            if matches!(exit, ExitState::Exited { .. }) {
+                let _ = std::fs::remove_file(entry.path().join("record"));
+            }
             Self::lock(&self.vms).insert(
                 id.as_str().to_owned(),
                 Vm {
@@ -334,79 +384,128 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     since: now,
                     answered: false,
                     stopping: None,
-                    killed: false,
                     exit,
                     spec: None,
                 },
             );
             found.push(id);
         }
+        let busy = self.launcher.busy().await.map_err(|e| anyhow!("{e}"))?;
+        let owners = Self::lock(&self.owners);
+        if let Some(slot) = busy.iter().find(|s| !owners.contains_key(s)) {
+            bail!("slot {slot} runs a child no VM's record names");
+        }
+        drop(owners);
         Ok(found)
     }
 
-    /// Takes a reported exit, if one came, and counts a crash.
-    fn poll_exit(&self, id: &VmId, vm: &mut Vm) {
+    /// The VM's QEMU is gone: its record goes, and an exit nobody asked for
+    /// counts as a crash.
+    fn ended(&self, id: &VmId, vm: &mut Vm) {
         let now = self.now();
-        if let ExitState::Waiting(rx) = &mut vm.exit {
-            let exited = match rx.try_recv() {
-                Ok(_) => true,
-                Err(oneshot::error::TryRecvError::Empty) => false,
-                // The pool is gone: the driver ends with it, and a new one
-                // adopts. Until then, as running.
-                Err(oneshot::error::TryRecvError::Closed) => false,
+        let asked = vm.stopping.is_some();
+        vm.exit = ExitState::Exited { at: now, asked };
+        let _ = drop_record_of(&self.dir(id), vm.slot);
+        let ran = Duration::from_millis(now.saturating_sub(vm.since));
+        let mut crashes = Self::lock(&self.crashes);
+        if asked {
+            crashes.remove(id.as_str());
+        } else {
+            let n = crashes.entry(id.as_str().to_owned()).or_insert(0);
+            *n = if ran >= STEADY {
+                1
+            } else {
+                n.saturating_add(1)
             };
-            if exited {
-                let asked = vm.stopping.is_some() || vm.killed;
-                vm.exit = ExitState::Exited { at: now, asked };
-                let _ = std::fs::remove_file(self.dir(id).join("record"));
-                let mut crashes = Self::lock(&self.crashes);
-                if asked {
-                    crashes.remove(id.as_str());
-                } else {
-                    let n = crashes.entry(id.as_str().to_owned()).or_insert(0);
-                    *n = n.saturating_add(1);
+        }
+    }
+
+    /// Takes the VM's exit, if one came, and says whether its QEMU is there.
+    /// A channel that ended with no exit is the pool gone, and the driver
+    /// with it, or a slot freed without one ([`crate::pool::Pool::adopt`]):
+    /// the pool says which.
+    async fn settle(&self, id: &VmId) -> bool {
+        let slot = {
+            let mut vms = Self::lock(&self.vms);
+            let Some(vm) = vms.get_mut(id.as_str()) else {
+                return false;
+            };
+            let ExitState::Waiting(rx) = &mut vm.exit else {
+                return false;
+            };
+            match rx.try_recv() {
+                Ok(_) => {
+                    self.ended(id, vm);
+                    return false;
                 }
+                Err(oneshot::error::TryRecvError::Empty) => return true,
+                Err(oneshot::error::TryRecvError::Closed) => vm.slot,
+            }
+        };
+        let Ok(busy) = self.launcher.busy().await else {
+            return true;
+        };
+        let owned = Self::lock(&self.owners)
+            .get(&slot)
+            .is_some_and(|o| o == id.as_str());
+        if busy.contains(&slot) && owned {
+            return true;
+        }
+        if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str())
+            && vm.slot == slot
+            && matches!(vm.exit, ExitState::Waiting(_))
+        {
+            self.ended(id, vm);
+        }
+        false
+    }
+
+    /// Kills the VM's QEMU and waits for it to be gone, up to
+    /// [`KILL_WAIT`]: `Unknown` if it is not by then.
+    async fn end(&self, id: &VmId) -> Result<Verdict> {
+        if !self.settle(id).await {
+            return Ok(Verdict::Done);
+        }
+        let slot = Self::lock(&self.vms).get(id.as_str()).map(|vm| vm.slot);
+        if let Some(slot) = slot {
+            let owners = Self::lock(&self.owners);
+            if owners.get(&slot).is_some_and(|o| o == id.as_str()) {
+                self.launcher.kill(slot)?;
             }
         }
+        let asked = tokio::time::Instant::now();
+        while self.settle(id).await {
+            if asked.elapsed() >= KILL_WAIT {
+                return Ok(Verdict::Unknown);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(Verdict::Done)
+    }
+
+    fn is_fenced(&self, id: &VmId) -> bool {
+        Self::lock(&self.fenced)
+            .get(id.as_str())
+            .copied()
+            .unwrap_or(false)
     }
 }
 
 impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
     async fn see(&self, id: &VmId) -> Result<Seen> {
-        let now = self.now();
         let disks_open = self.volumes.opened(id).await?;
-        let crashes = Self::lock(&self.crashes)
-            .get(id.as_str())
-            .copied()
-            .unwrap_or(0);
-        if Self::lock(&self.fenced)
-            .get(id.as_str())
-            .copied()
-            .unwrap_or(false)
-        {
+        let runs = self.settle(id).await;
+        if self.is_fenced(id) {
             return Ok(Seen {
                 qemu: Qemu::Fenced,
-                crashes,
+                crashes: 0,
                 disks_open,
                 spec: None,
-                now,
+                now: self.now(),
             });
         }
-        let ask = {
-            let mut vms = Self::lock(&self.vms);
-            match vms.get_mut(id.as_str()) {
-                None => None,
-                Some(vm) => {
-                    self.poll_exit(id, vm);
-                    match vm.exit {
-                        ExitState::Exited { .. } => None,
-                        ExitState::Waiting(_) => Some(()),
-                    }
-                }
-            }
-        };
         // Running: does it answer?
-        let answers = if ask.is_some() {
+        let answers = if runs {
             qmp_session(self.dir(id).join("qmp.sock"), |s| s.status())
                 .await
                 .map(|state| state != RunState::Shutdown)
@@ -447,26 +546,20 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             crashes,
             disks_open,
             spec,
-            now,
+            now: self.now(),
         })
     }
 
     async fn running(&self) -> Result<Vec<VmId>> {
-        let mut keys: Vec<String> = {
-            let mut vms = Self::lock(&self.vms);
-            let all: Vec<String> = vms.keys().cloned().collect();
-            let mut out = Vec::new();
-            for key in all {
-                let Ok(id) = VmId::new(&key) else { continue };
-                if let Some(vm) = vms.get_mut(&key) {
-                    self.poll_exit(&id, vm);
-                    if matches!(vm.exit, ExitState::Waiting(_)) {
-                        out.push(key);
-                    }
-                }
+        let known: Vec<String> = Self::lock(&self.vms).keys().cloned().collect();
+        let mut keys = Vec::new();
+        for key in known {
+            if let Ok(id) = VmId::new(&key)
+                && self.settle(&id).await
+            {
+                keys.push(key);
             }
-            out
-        };
+        }
         keys.extend(
             Self::lock(&self.fenced)
                 .iter()
@@ -509,19 +602,14 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         _key: &ActionKey,
     ) -> Result<Verdict> {
         let id = &spec.id;
-        {
-            let mut vms = Self::lock(&self.vms);
-            if let Some(vm) = vms.get_mut(id.as_str()) {
-                self.poll_exit(id, vm);
-                if matches!(vm.exit, ExitState::Waiting(_)) {
-                    // Already runs: the same step again, or a stale one.
-                    return Ok(if vm.version == version {
-                        Verdict::Done
-                    } else {
-                        Verdict::Failed
-                    });
-                }
-            }
+        if self.settle(id).await {
+            // Already runs: the same step again, or a stale one.
+            let runs = Self::lock(&self.vms).get(id.as_str()).map(|vm| vm.version);
+            return Ok(if runs == Some(version) {
+                Verdict::Done
+            } else {
+                Verdict::Failed
+            });
         }
         let args = nl_vm_qemu::args(spec).map_err(|e| anyhow!("spec: {e:?}"))?;
         let (vars, disks) = match self.volumes.fds(spec, epoch).await {
@@ -564,16 +652,42 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             };
             fds.push(next.ok_or_else(|| anyhow!("{}: no fd for {fd:?}", id.as_str()))?);
         }
-        let (slot, exited) = match self.launcher.start(args, fds).await {
+        // Before the start is sent, so a driver that ends right after it
+        // leaves word of the QEMU it started.
+        let note: Note = {
+            let (owners, run, dir) = (self.owners.clone(), self.run.clone(), dir.clone());
+            let id = id.as_str().to_owned();
+            Box::new(move |slot| {
+                let mut owners = Self::lock(&owners);
+                // The slot is free, so whatever VM had it has ended, though
+                // its loop may not have looked since: its record must not
+                // claim the new child.
+                if let Some(old) = owners.remove(&slot)
+                    && old != id
+                {
+                    drop_record_of(&run.join(old), slot)?;
+                }
+                write_record(&dir, &record_text(slot, version, epoch))?;
+                owners.insert(slot, id);
+                Ok(())
+            })
+        };
+        let (slot, exited) = match self.launcher.start(args, fds, note).await {
             Ok(started) => started,
+            // Whether it started is not known: the record stays for the
+            // next driver.
             Err(PoolError::Closed) => bail!("the pool socket closed"),
             Err(refused) => {
                 tracing::warn!(vm = id.as_str(), error = %refused, "start refused");
+                match std::fs::remove_file(dir.join("record")) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(e).with_context(|| format!("{}", dir.display()));
+                    }
+                    _ => {}
+                }
                 return Ok(Verdict::Failed);
             }
         };
-        std::fs::write(dir.join("record"), record_text(slot, version, epoch))
-            .with_context(|| format!("{}", dir.display()))?;
         Self::lock(&self.vms).insert(
             id.as_str().to_owned(),
             Vm {
@@ -583,7 +697,6 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 since: self.now(),
                 answered: false,
                 stopping: None,
-                killed: false,
                 exit: ExitState::Waiting(exited),
                 spec: Some(spec.clone()),
             },
@@ -592,17 +705,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
     }
 
     async fn power_down(&self, id: &VmId, _key: &ActionKey) -> Result<Verdict> {
-        let running = {
-            let mut vms = Self::lock(&self.vms);
-            match vms.get_mut(id.as_str()) {
-                Some(vm) => {
-                    self.poll_exit(id, vm);
-                    matches!(vm.exit, ExitState::Waiting(_))
-                }
-                None => false,
-            }
-        };
-        if !running {
+        if !self.settle(id).await {
             return Ok(Verdict::Done);
         }
         qmp_session(self.dir(id).join("qmp.sock"), |s| {
@@ -617,46 +720,42 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
     }
 
     async fn kill(&self, id: &VmId, _key: &ActionKey) -> Result<Verdict> {
-        let slot = {
-            let mut vms = Self::lock(&self.vms);
-            match vms.get_mut(id.as_str()) {
-                Some(vm) => {
-                    self.poll_exit(id, vm);
-                    if matches!(vm.exit, ExitState::Exited { .. }) {
-                        return Ok(Verdict::Done);
-                    }
-                    vm.killed = true;
-                    vm.slot
-                }
-                None => return Ok(Verdict::Done),
-            }
-        };
-        self.launcher.kill(slot).await?;
-        Ok(Verdict::Done)
+        self.end(id).await
     }
 
     async fn drain(&self, id: &VmId, epoch: u64, key: &ActionKey) -> Result<Verdict> {
-        let _ = self.kill(id, key).await?;
-        let verdict = self.volumes.close(id, epoch, key).await?;
-        self.taps.close(id, epoch).await?;
-        if verdict == Verdict::Done {
-            Self::lock(&self.fenced).remove(id.as_str());
+        let now = self.now();
+        if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str()) {
+            vm.stopping.get_or_insert(now);
         }
-        Ok(verdict)
+        // Nothing is closed under a QEMU that may still write.
+        let ended = self.end(id).await?;
+        if ended != Verdict::Done {
+            return Ok(ended);
+        }
+        // Refused: the newer holder has them, and nothing here does.
+        match self.volumes.close(id, epoch, key).await {
+            Ok(Verdict::Done) => {}
+            Err(e) if is_fenced(&e) => {}
+            other => return other,
+        }
+        match self.taps.close(id, epoch).await {
+            Err(e) if !is_fenced(&e) => return Err(e),
+            _ => {}
+        }
+        // Nothing of it is left here.
+        Self::lock(&self.fenced).remove(id.as_str());
+        Self::lock(&self.vms).remove(id.as_str());
+        Self::lock(&self.crashes).remove(id.as_str());
+        let _ = std::fs::remove_dir_all(self.dir(id));
+        Ok(Verdict::Done)
     }
 
     async fn probe(&self, id: &VmId, intent: &Intent, _key: &ActionKey) -> Result<Verdict> {
-        let state = {
-            let mut vms = Self::lock(&self.vms);
-            vms.get_mut(id.as_str()).map(|vm| {
-                self.poll_exit(id, vm);
-                (
-                    matches!(vm.exit, ExitState::Waiting(_)),
-                    vm.version,
-                    vm.epoch,
-                )
-            })
-        };
+        let runs = self.settle(id).await;
+        let state = Self::lock(&self.vms)
+            .get(id.as_str())
+            .map(|vm| (runs, vm.version, vm.epoch));
         Ok(match intent.step.as_str() {
             "open-disks" => {
                 if self.volumes.opened(id).await? == Some(intent.desired_version) {
@@ -677,6 +776,11 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 Some((true, _, _)) => Verdict::Unknown,
                 _ => Verdict::Failed,
             },
+            "drain"
+                if !runs && (self.is_fenced(id) || self.volumes.opened(id).await?.is_some()) =>
+            {
+                Verdict::Failed
+            }
             "power-down" | "kill" | "drain" => match state {
                 Some((true, _, _)) => Verdict::Unknown,
                 _ => Verdict::Done,

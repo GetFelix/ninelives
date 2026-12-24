@@ -46,12 +46,16 @@ pub(crate) const STATE_NEW: &str = "state.json.new";
 /// would need `CAP_CHOWN`.
 pub(crate) fn nodes(config: &Config) -> Vec<Node> {
     let init = (config.machine.init_uid, config.machine.init_gid);
+    let signer = config
+        .services
+        .iter()
+        .find(|s| s.name == crate::tpm::SIGNER);
     let network = config
         .services
         .iter()
         .find(|s| s.name == NETWORK)
         .map_or((0, 0), |s| (s.uid, s.gid));
-    vec![
+    let mut nodes = vec![
         Node {
             path: "ninelives",
             kind: Kind::Dir,
@@ -80,8 +84,22 @@ pub(crate) fn nodes(config: &Config) -> Vec<Node> {
             gid: network.1,
             mode: 0o755,
         },
-    ]
+    ];
+    // `nl-tpm`'s socket directory (attested-join.md, "Its socket").
+    if let Some(s) = signer {
+        nodes.push(Node {
+            path: TPM_DIR,
+            kind: Kind::Dir,
+            uid: s.uid,
+            gid: s.gid,
+            mode: 0o755,
+        });
+    }
+    nodes
 }
+
+/// `/run/ninelives/tpm`: `nl-tpm`'s socket directory.
+pub(crate) const TPM_DIR: &str = "ninelives/tpm";
 
 /// What a failed node is recorded as. Leaked: it happens at most once a
 /// boot, and the failure lives as long as PID 1.

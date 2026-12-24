@@ -518,7 +518,7 @@ fn a_pool_without_slot_state_adds_no_directory() {
 fn the_tpm_directory_takes_nl_tpm_s_group() {
     let mut c = valid();
     let mut tpm = c.services.iter().find(|s| !s.first_boot).unwrap().clone();
-    tpm.name = TPM_SERVICE.to_owned();
+    tpm.name = crate::tpm::SIGNER.to_owned();
     tpm.uid = 1200;
     tpm.gid = 1200;
     tpm.state_dir = None;

@@ -237,9 +237,6 @@ pub(crate) fn project_id(path: &str) -> u32 {
 /// and `nl-tpm` reads (attested-join.md, "Who opens the TPM").
 pub(crate) const TPM_DIR: &str = "tpm";
 
-/// The service that signs renewals with the cluster key.
-pub(crate) const TPM_SERVICE: &str = "nl-tpm";
-
 /// The group `$DATA/tpm` gives the blob: `nl-tpm`'s, or root's while there
 /// is no `nl-tpm` or no join to write there.
 fn tpm_gid(config: &Config, join_uid: u32) -> u32 {
@@ -249,7 +246,7 @@ fn tpm_gid(config: &Config, join_uid: u32) -> u32 {
     config
         .services
         .iter()
-        .find(|s| s.name == TPM_SERVICE)
+        .find(|s| s.name == crate::tpm::SIGNER)
         .map_or(0, |s| s.gid)
 }
 

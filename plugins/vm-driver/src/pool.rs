@@ -146,8 +146,11 @@ impl Pool {
         self.ask(|reply| Request::Reset { slot, reply }).await
     }
 
-    /// Waits for the exit of a child this instance did not start: one the
-    /// launcher's `slots` listed as running. Once per slot.
+    /// Waits for the exit of a child nobody waits for: one the launcher's
+    /// `slots` listed as running, or one whose [`Child`] was dropped. One
+    /// waiter a slot. The channel ends with no exit if the launcher frees
+    /// the slot without one, as when an earlier instance's start was still
+    /// in flight and then refused.
     pub async fn adopt(&self, slot: u16) -> Result<oneshot::Receiver<Exit>, PoolError> {
         self.ask(|reply| Request::Adopt { slot, reply }).await
     }
@@ -307,7 +310,11 @@ async fn handle(fd: &UnixDatagram, state: &mut State, request: Request) -> io::R
                 let (tx, rx) = oneshot::channel();
                 let _ = tx.send(exit);
                 let _ = reply.send(Ok(rx));
-            } else if state.running.contains(&slot) && !state.exits.contains_key(&slot) {
+            } else if state.running.contains(&slot)
+                // One waiter a slot, but not one that has gone: a VM's loop
+                // that ended leaves its child to the next.
+                && state.exits.get(&slot).is_none_or(oneshot::Sender::is_closed)
+            {
                 let (tx, rx) = oneshot::channel();
                 state.exits.insert(slot, tx);
                 let _ = reply.send(Ok(rx));
@@ -331,6 +338,10 @@ fn heard(state: &mut State, reply: Reply, pidfd: Option<OwnedFd>) {
             // The busy set from now on (init.md): a start in flight keeps
             // its slot until its answer.
             state.running = busy.into_iter().filter(|s| *s < state.slots).collect();
+            // A slot freed with no `exited`: the earlier instance's start in
+            // flight there was refused. Its waiter hears the end of its
+            // channel.
+            state.exits.retain(|slot, _| state.running.contains(slot));
             state.heard_slots = true;
         }
         Reply::Started { id, slot } => {
@@ -393,7 +404,7 @@ fn heard(state: &mut State, reply: Reply, pidfd: Option<OwnedFd>) {
             if state.resetting.get(&slot).is_some_and(Vec::is_empty) {
                 state.resetting.remove(&slot);
             }
-            if let Some((Reason::Reset, _)) = refused {
+            if let Some((Reason::Reset | Reason::Lost, _)) = refused {
                 state.lost.insert(slot);
             }
             if let Some(reply) = reply {

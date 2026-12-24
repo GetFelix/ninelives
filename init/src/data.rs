@@ -233,11 +233,6 @@ pub(crate) fn project_id(path: &str) -> u32 {
     })
 }
 
-/// Every directory step 5 makes or fixes, each parent before its children.
-/// The join is the config's `first_boot` service, `nl-join`; a config with
-/// none still gets the join's directories, owned by root and with no group
-/// write bit, so the layout never depends on the config and nothing but root
-/// could write there.
 /// `$DATA/tpm`: the cluster key's wrapped blob, which the join writes once
 /// and `nl-tpm` reads (attested-join.md, "Who opens the TPM").
 pub(crate) const TPM_DIR: &str = "tpm";
@@ -258,6 +253,11 @@ fn tpm_gid(config: &Config, join_uid: u32) -> u32 {
         .map_or(0, |s| s.gid)
 }
 
+/// Every directory step 5 makes or fixes, each parent before its children.
+/// The join is the config's `first_boot` service, `nl-join`; a config with
+/// none still gets the join's directories, owned by root and with no group
+/// write bit, so the layout never depends on the config and nothing but root
+/// could write there.
 pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
     let init = (config.machine.init_uid, config.machine.init_gid);
     let first_boot = config.services.iter().find(|s| s.first_boot);

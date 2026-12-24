@@ -299,7 +299,7 @@ re-attest.
   digest, ECDSA with SHA-256, 1 to 256 bytes, once, after the entries and
   their signatures (tags 2 and 3).
 - **The issuer** verifies it with the cluster key that the node's Joined
-  recorded (tag 9). A node joined with attestation whose Renew has no tag 3,
+  recorded (tag 9). A node joined with attestation whose Renew has no tag 4,
   or one that does not verify, is refused as `token_refused` with alert 11
   (`attestation`), subject the node, and nothing is signed. A Renew with tag
   4 from a node with no cluster key is a bad request. A node joined without

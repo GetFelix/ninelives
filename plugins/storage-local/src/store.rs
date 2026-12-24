@@ -27,9 +27,10 @@ const MAX_RECORD: u64 = 16 * 1024;
 /// What a step does to its volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Make the volume with this length. Repeating it with the same length
-    /// is not an error; another length is.
-    Create { length: u64 },
+    /// Make the volume with this length, for the VM `owner`. Repeating it
+    /// with the same length and owner is not an error; another length or
+    /// owner is.
+    Create { length: u64, owner: VolumeId },
     /// Grow the volume to this length. Growing to its length is not an
     /// error; shrinking is, since the guest's filesystem may use the end.
     Grow { length: u64 },
@@ -87,6 +88,9 @@ pub enum StepError {
     NoRoom { need: u64, free: u64 },
     /// A create for a volume that exists with another length.
     Exists { length: u64 },
+    /// A create for a volume another VM owns, or an attach for a VM that
+    /// does not own the volume.
+    Owner,
     /// A grow to less than the volume's length.
     Shrink { length: u64 },
     /// A grow on a volume that was never made.
@@ -119,6 +123,7 @@ impl fmt::Display for StepError {
             ),
             Self::NoRoom { need, free } => write!(f, "no room: needs {need} bytes, {free} left"),
             Self::Exists { length } => write!(f, "exists with length {length}"),
+            Self::Owner => f.write_str("the volume belongs to another VM"),
             Self::Shrink { length } => write!(f, "would shrink the volume from {length}"),
             Self::Missing => f.write_str("no such volume"),
             Self::Deleted => f.write_str("the volume was deleted"),
@@ -318,7 +323,7 @@ impl Store {
             }
         }
         match &step.action {
-            Action::Create { length } => self.create(step, record, *length),
+            Action::Create { length, owner } => self.create(step, record, *length, owner),
             Action::Grow { length } => self.grow(step, record, *length),
             Action::Delete => self.delete(step, record),
             Action::Snapshot { name } => self.snapshot(step, record, name),
@@ -347,6 +352,7 @@ impl Store {
         step: &Step,
         record: Option<Record>,
         length: u64,
+        owner: &VolumeId,
     ) -> Result<Outcome, StepError> {
         self.check_length(length)?;
         if let Some(r) = record {
@@ -354,6 +360,9 @@ impl Store {
                 return Err(StepError::Deleted);
             }
             Self::settled(&r)?;
+            if r.owner.as_ref() != Some(owner) {
+                return Err(StepError::Owner);
+            }
             if r.length != length {
                 return Err(StepError::Exists { length: r.length });
             }
@@ -378,7 +387,18 @@ impl Store {
         ftruncate(&fd, length)?;
         fsync(&fd)?;
         fsync(&self.volumes)?;
-        self.commit(step, None, length, false)
+        let fresh = Record {
+            epoch: step.epoch,
+            length,
+            deleted: false,
+            owner: Some(owner.clone()),
+            attach: 0,
+            attached: false,
+            snapshots: Vec::new(),
+            rolling: None,
+            keys: Default::default(),
+        };
+        self.commit(step, Some(fresh), length, false)
     }
 
     fn grow(
@@ -647,6 +667,9 @@ impl Store {
             epoch: step.epoch,
             length,
             deleted,
+            owner: None,
+            attach: 0,
+            attached: false,
             snapshots: Vec::new(),
             rolling: None,
             keys: Default::default(),
@@ -716,8 +739,23 @@ impl Store {
         if r.deleted {
             return Err(StepError::Deleted);
         }
-        Self::settled(&r)?;
-        let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        self.open_file(id, &r, false, direct)
+    }
+
+    fn open_file(
+        &self,
+        id: &VolumeId,
+        r: &Record,
+        read_only: bool,
+        direct: bool,
+    ) -> Result<OwnedFd, StepError> {
+        Self::settled(r)?;
+        let mut flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        flags |= if read_only {
+            OFlags::RDONLY
+        } else {
+            OFlags::RDWR
+        };
         if direct {
             flags |= OFlags::DIRECT;
         }
@@ -734,6 +772,62 @@ impl Store {
             )));
         }
         Ok(fd)
+    }
+
+    /// Opens a volume for `vm`'s QEMU at the claim's `epoch`
+    /// (storage-local.md, "The attach socket"): only for the VM that owns
+    /// it (L2), never below the highest epoch an attach carried (L3), only
+    /// at its record's length and not while rolling back (L4), read-only
+    /// when the disk is (L5). The epoch is recorded before the file is
+    /// opened. Returns the file and its length.
+    pub fn attach(
+        &mut self,
+        id: &VolumeId,
+        vm: &VolumeId,
+        epoch: u64,
+        read_only: bool,
+        direct: bool,
+    ) -> Result<(OwnedFd, u64), StepError> {
+        let mut r = self.read_record(id)?.ok_or(StepError::Missing)?;
+        if r.deleted {
+            return Err(StepError::Deleted);
+        }
+        if r.owner.as_ref() != Some(vm) {
+            return Err(StepError::Owner);
+        }
+        if epoch < r.attach {
+            return Err(StepError::Fenced { held: r.attach });
+        }
+        Self::settled(&r)?;
+        if epoch > r.attach || !r.attached {
+            r.attach = epoch;
+            r.attached = true;
+            self.write_record(id, &r)?;
+        }
+        let fd = self.open_file(id, &r, read_only, direct)?;
+        Ok((fd, r.length))
+    }
+
+    /// Records `vm`'s volumes as no longer attached, for those attached at
+    /// `epoch` or below. It closes nothing: QEMU holds the only
+    /// descriptors. A volume a newer epoch attached is left as it is.
+    /// Returns how many changed.
+    pub fn detach(&mut self, vm: &VolumeId, epoch: u64) -> Result<usize, StepError> {
+        let mut changed = 0usize;
+        for name in Self::names(&self.state)? {
+            let Ok(id) = VolumeId::new(&name) else {
+                continue;
+            };
+            let Some(mut r) = self.read_record(&id)? else {
+                continue;
+            };
+            if r.owner.as_ref() == Some(vm) && r.attached && r.attach <= epoch {
+                r.attached = false;
+                self.write_record(&id, &r)?;
+                changed = changed.saturating_add(1);
+            }
+        }
+        Ok(changed)
     }
 
     fn names(dir: impl AsFd) -> Result<Vec<String>, StepError> {

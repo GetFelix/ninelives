@@ -67,7 +67,15 @@ fn create_grow_delete() {
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
     assert_eq!(
         store
-            .step(&step("d0", 1, 1, Action::Create { length: 8 * MIB }))
+            .step(&step(
+                "d0",
+                1,
+                1,
+                Action::Create {
+                    length: 8 * MIB,
+                    owner: id("web-1"),
+                }
+            ))
             .unwrap(),
         Outcome::Applied
     );
@@ -95,7 +103,15 @@ fn create_grow_delete() {
     assert_eq!(store.facts().unwrap().allocated, 0);
     // The id is not reused.
     assert!(matches!(
-        store.step(&step("d0", 2, 4, Action::Create { length: 8 * MIB })),
+        store.step(&step(
+            "d0",
+            2,
+            4,
+            Action::Create {
+                length: 8 * MIB,
+                owner: id("web-1"),
+            }
+        )),
         Err(StepError::Deleted)
     ));
     assert!(matches!(
@@ -109,7 +125,15 @@ fn a_late_holder_is_fenced() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
     store
-        .step(&step("d0", 3, 1, Action::Create { length: 4 * MIB }))
+        .step(&step(
+            "d0",
+            3,
+            1,
+            Action::Create {
+                length: 4 * MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
     // A new holder raises the epoch with its first step.
     store
@@ -124,7 +148,15 @@ fn a_late_holder_is_fenced() {
     assert!(file(&dir, "d0").exists());
     // Even a key it used before is refused once fenced.
     assert!(matches!(
-        store.step(&step("d0", 3, 1, Action::Create { length: 4 * MIB })),
+        store.step(&step(
+            "d0",
+            3,
+            1,
+            Action::Create {
+                length: 4 * MIB,
+                owner: id("web-1"),
+            }
+        )),
         Err(StepError::Fenced { .. })
     ));
 }
@@ -133,7 +165,10 @@ fn a_late_holder_is_fenced() {
 fn a_new_holder_fences_even_when_its_step_is_replayed_or_refused() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 16 * MIB).unwrap();
-    let create = Action::Create { length: 4 * MIB };
+    let create = Action::Create {
+        length: 4 * MIB,
+        owner: id("web-1"),
+    };
     store.step(&step("d0", 3, 1, create.clone())).unwrap();
     // The new holder repeats the last step, not knowing how it ended.
     assert_eq!(
@@ -160,7 +195,10 @@ fn a_new_holder_fences_even_when_its_step_is_replayed_or_refused() {
 fn a_file_that_is_not_its_records_length() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
-    let create = Action::Create { length: 4 * MIB };
+    let create = Action::Create {
+        length: 4 * MIB,
+        owner: id("web-1"),
+    };
     store.step(&step("d0", 1, 1, create.clone())).unwrap();
     let set_len = |n: u64| {
         fs::OpenOptions::new()
@@ -198,18 +236,37 @@ fn a_file_that_is_not_its_records_length() {
 fn a_repeated_key_is_replayed() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
-    let s = step("d0", 1, 9, Action::Create { length: 4 * MIB });
+    let s = step(
+        "d0",
+        1,
+        9,
+        Action::Create {
+            length: 4 * MIB,
+            owner: id("web-1"),
+        },
+    );
     assert_eq!(store.step(&s).unwrap(), Outcome::Applied);
     assert_eq!(store.step(&s).unwrap(), Outcome::Replayed);
     // A new key for the same create is applied again, idempotently.
     assert_eq!(
         store
-            .step(&step("d0", 1, 10, Action::Create { length: 4 * MIB }))
+            .step(&step(
+                "d0",
+                1,
+                10,
+                Action::Create {
+                    length: 4 * MIB,
+                    owner: id("web-1"),
+                }
+            ))
             .unwrap(),
         Outcome::Applied
     );
     assert!(matches!(
-        store.step(&step("d0", 1, 11, Action::Create { length: 8 * MIB })),
+        store.step(&step("d0", 1, 11, Action::Create {
+                length: 8 * MIB,
+                owner: id("web-1"),
+            })),
         Err(StepError::Exists { length }) if length == 4 * MIB
     ));
 }
@@ -221,16 +278,40 @@ fn lengths_and_room() {
     for length in [0, ALIGN + 1, 32 * MIB] {
         assert!(
             matches!(
-                store.step(&step("d0", 1, 1, Action::Create { length })),
+                store.step(&step(
+                    "d0",
+                    1,
+                    1,
+                    Action::Create {
+                        length,
+                        owner: id("web-1")
+                    }
+                )),
                 Err(StepError::BadLength)
             ),
             "{length}"
         );
     }
     store
-        .step(&step("d0", 1, 1, Action::Create { length: 12 * MIB }))
+        .step(&step(
+            "d0",
+            1,
+            1,
+            Action::Create {
+                length: 12 * MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
-    match store.step(&step("d1", 1, 1, Action::Create { length: 8 * MIB })) {
+    match store.step(&step(
+        "d1",
+        1,
+        1,
+        Action::Create {
+            length: 8 * MIB,
+            owner: id("web-1"),
+        },
+    )) {
         Err(StepError::NoRoom { need, free }) => assert_eq!((need, free), (8 * MIB, 4 * MIB)),
         other => panic!("{other:?}"),
     }
@@ -253,7 +334,15 @@ fn lengths_and_room() {
     // Deleting gives the room back.
     store.step(&step("d0", 1, 4, Action::Delete)).unwrap();
     store
-        .step(&step("d1", 1, 1, Action::Create { length: 16 * MIB }))
+        .step(&step(
+            "d1",
+            1,
+            1,
+            Action::Create {
+                length: 16 * MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
 }
 
@@ -270,10 +359,26 @@ fn crashes_between_acting_and_recording() {
     {
         let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
         store
-            .step(&step("d0", 1, 1, Action::Create { length: 4 * MIB }))
+            .step(&step(
+                "d0",
+                1,
+                1,
+                Action::Create {
+                    length: 4 * MIB,
+                    owner: id("web-1"),
+                },
+            ))
             .unwrap();
         store
-            .step(&step("d1", 1, 1, Action::Create { length: 4 * MIB }))
+            .step(&step(
+                "d1",
+                1,
+                1,
+                Action::Create {
+                    length: 4 * MIB,
+                    owner: id("web-1"),
+                },
+            ))
             .unwrap();
     }
     // A create that made its file and died: an orphan, which a create
@@ -332,7 +437,15 @@ fn crashes_between_acting_and_recording() {
     assert!(!file(&dir, "d1").exists());
     // The orphan's create starts from nothing.
     store
-        .step(&step("d2", 1, 1, Action::Create { length: 4 * MIB }))
+        .step(&step(
+            "d2",
+            1,
+            1,
+            Action::Create {
+                length: 4 * MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
     assert_eq!(fs::read(file(&dir, "d2")).unwrap()[..9], [0u8; 9]);
     store.step(&step("d2", 1, 2, Action::Delete)).unwrap();
@@ -355,7 +468,15 @@ fn nothing_follows_a_link() {
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
     assert!(
         store
-            .step(&step("d0", 1, 1, Action::Create { length: 4 * MIB }))
+            .step(&step(
+                "d0",
+                1,
+                1,
+                Action::Create {
+                    length: 4 * MIB,
+                    owner: id("web-1"),
+                }
+            ))
             .is_err()
     );
     assert_eq!(fs::read(target.0.join("victim")).unwrap(), b"keep");
@@ -375,7 +496,15 @@ fn opened_for_a_guest() {
         Err(StepError::Missing)
     ));
     store
-        .step(&step("d0", 1, 1, Action::Create { length: 4 * MIB }))
+        .step(&step(
+            "d0",
+            1,
+            1,
+            Action::Create {
+                length: 4 * MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
     let fd = store.open_volume(&id("d0"), false).unwrap();
     let f = fs::File::from(fd);
@@ -418,7 +547,15 @@ fn snapshot_and_roll_back() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
     store
-        .step(&step("d0", 1, 1, Action::Create { length: 16 * MIB }))
+        .step(&step(
+            "d0",
+            1,
+            1,
+            Action::Create {
+                length: 16 * MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
     write_at(&file(&dir, "d0"), MIB, b"before");
     write_at(&file(&dir, "d0"), 15 * MIB, b"end");
@@ -485,7 +622,15 @@ fn snapshots_take_room_and_go_with_their_volume() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 40 * MIB).unwrap();
     store
-        .step(&step("d0", 1, 1, Action::Create { length: 16 * MIB }))
+        .step(&step(
+            "d0",
+            1,
+            1,
+            Action::Create {
+                length: 16 * MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
     store
         .step(&step("d0", 1, 2, Action::Snapshot { name: name("a") }))
@@ -507,7 +652,15 @@ fn at_most_so_many_snapshots() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 1 << 30).unwrap();
     store
-        .step(&step("d0", 1, 0, Action::Create { length: MIB }))
+        .step(&step(
+            "d0",
+            1,
+            0,
+            Action::Create {
+                length: MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
     for i in 0..nl_storage_local::MAX_SNAPSHOTS {
         let s = Step {
@@ -538,7 +691,15 @@ fn a_sweep_removes_snapshots_no_record_keeps() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
     store
-        .step(&step("d0", 1, 1, Action::Create { length: MIB }))
+        .step(&step(
+            "d0",
+            1,
+            1,
+            Action::Create {
+                length: MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
     store
         .step(&step("d0", 1, 2, Action::Snapshot { name: name("kept") }))
@@ -560,7 +721,15 @@ fn a_roll_back_that_stopped_halfway_is_finished_first() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
     store
-        .step(&step("d0", 1, 1, Action::Create { length: 4 * MIB }))
+        .step(&step(
+            "d0",
+            1,
+            1,
+            Action::Create {
+                length: 4 * MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
     write_at(&file(&dir, "d0"), 0, b"old");
     let s1 = || Action::Snapshot { name: name("s1") };
@@ -584,7 +753,15 @@ fn a_roll_back_that_stopped_halfway_is_finished_first() {
         Err(StepError::RollingBack(_))
     ));
     refused(store.step(&step("d0", 1, 3, Action::Grow { length: 8 * MIB })));
-    refused(store.step(&step("d0", 1, 4, Action::Create { length: 4 * MIB })));
+    refused(store.step(&step(
+        "d0",
+        1,
+        4,
+        Action::Create {
+            length: 4 * MIB,
+            owner: id("web-1"),
+        },
+    )));
     refused(store.step(&step("d0", 1, 5, Action::Snapshot { name: name("s2") })));
     let gone = Action::DeleteSnapshot { name: name("s1") };
     refused(store.step(&step("d0", 1, 6, gone)));
@@ -608,7 +785,15 @@ fn a_roll_back_says_so_before_it_replaces_the_file() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
     store
-        .step(&step("d0", 1, 1, Action::Create { length: MIB }))
+        .step(&step(
+            "d0",
+            1,
+            1,
+            Action::Create {
+                length: MIB,
+                owner: id("web-1"),
+            },
+        ))
         .unwrap();
     store
         .step(&step("d0", 1, 2, Action::Snapshot { name: name("s1") }))
@@ -626,4 +811,99 @@ fn a_roll_back_says_so_before_it_replaces_the_file() {
     store.step(&step("d0", 1, 3, back())).unwrap();
     assert_eq!(record(&dir, "d0").rolling, None);
     assert_eq!(read_at(&file(&dir, "d0"), 0, 3), [0; 3]);
+}
+
+fn made(dir: &TempDir) -> Store {
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    store
+        .step(&step(
+            "web-1-root",
+            3,
+            1,
+            Action::Create {
+                length: 8 * MIB,
+                owner: id("web-1"),
+            },
+        ))
+        .unwrap();
+    store
+}
+
+#[test]
+fn a_create_for_another_owner_is_refused() {
+    let dir = TempDir::new();
+    let mut store = made(&dir);
+    let again = Action::Create {
+        length: 8 * MIB,
+        owner: id("db-1"),
+    };
+    assert!(matches!(
+        store.step(&step("web-1-root", 3, 2, again)),
+        Err(StepError::Owner)
+    ));
+    assert_eq!(record(&dir, "web-1-root").owner, Some(id("web-1")));
+}
+
+#[test]
+fn attach_hands_the_owner_its_file_at_its_epoch() {
+    let dir = TempDir::new();
+    let mut store = made(&dir);
+    let root = id("web-1-root");
+    // Another VM: refused (L2), nothing recorded.
+    assert!(matches!(
+        store.attach(&root, &id("db-1"), 5, false, false),
+        Err(StepError::Owner)
+    ));
+    assert!(!record(&dir, "web-1-root").attached);
+
+    let (fd, length) = store.attach(&root, &id("web-1"), 5, false, false).unwrap();
+    assert_eq!(length, 8 * MIB);
+    let r = record(&dir, "web-1-root");
+    assert_eq!((r.attach, r.attached), (5, true));
+    let mode = rustix::fs::fcntl_getfl(&fd).unwrap() & rustix::fs::OFlags::RWMODE;
+    assert_eq!(mode, rustix::fs::OFlags::RDWR);
+
+    // Read-only when the disk is (L5).
+    let (ro, _) = store.attach(&root, &id("web-1"), 5, true, false).unwrap();
+    let mode = rustix::fs::fcntl_getfl(&ro).unwrap() & rustix::fs::OFlags::RWMODE;
+    assert_eq!(mode, rustix::fs::OFlags::RDONLY);
+
+    // A later holder attaches at 7: the old one at 5 is fenced (L3).
+    store.attach(&root, &id("web-1"), 7, false, false).unwrap();
+    assert!(matches!(
+        store.attach(&root, &id("web-1"), 5, false, false),
+        Err(StepError::Fenced { held: 7 })
+    ));
+
+    // A detach at 5 leaves the attach at 7; one at 7 detaches.
+    assert_eq!(store.detach(&id("web-1"), 5).unwrap(), 0);
+    assert!(record(&dir, "web-1-root").attached);
+    assert_eq!(store.detach(&id("web-1"), 7).unwrap(), 1);
+    let r = record(&dir, "web-1-root");
+    assert_eq!((r.attach, r.attached), (7, false));
+    // Still fenced below 7 after the detach.
+    assert!(matches!(
+        store.attach(&root, &id("web-1"), 6, false, false),
+        Err(StepError::Fenced { held: 7 })
+    ));
+}
+
+#[test]
+fn attach_refuses_a_volume_not_at_its_length() {
+    let dir = TempDir::new();
+    let mut store = made(&dir);
+    // A grow interrupted before its record: the file is longer (L4).
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .open(file(&dir, "web-1-root"))
+        .unwrap();
+    f.set_len(16 * MIB).unwrap();
+    assert!(matches!(
+        store.attach(&id("web-1-root"), &id("web-1"), 5, false, false),
+        Err(StepError::Mismatch(_))
+    ));
+    assert!(matches!(
+        store.attach(&id("nothing"), &id("web-1"), 5, false, false),
+        Err(StepError::Missing)
+    ));
 }

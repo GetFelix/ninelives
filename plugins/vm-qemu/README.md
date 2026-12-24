@@ -23,7 +23,7 @@ The seed holds a user with SSH public keys only (no password can be given; passw
 
 What the command line holds, and why:
 
-- **Nothing opened by path** but OVMF's code under `/usr` (and `/dev/kvm`, which the pool's Landlock rule allows). Disks and the variable store come in through fd sets (`-add-fd`, `/dev/fdset/N`), the tap as `fd=`, QMP and the console as connected sockets. A read-only disk's fd must be opened read-only, since QEMU takes an fd from a set only if its access mode matches. The option ROMs QEMU would load for a virtio NIC and for the APIC are turned off; the firmware has its own network driver.
+- **Nothing opened by path** but OVMF's code under `/usr` (and `/dev/kvm`, which the pool's Landlock rule allows). Disks and the variable store come in through fd sets (`-add-fd`, `/dev/fdset/N`), the tap as `fd=`, QMP and the console as listening sockets the driver binds under its run directory and passes (`server=on,wait=off`), so a driver that restarts connects to them again. A read-only disk's fd must be opened read-only, since QEMU takes an fd from a set only if its access mode matches. The option ROMs QEMU would load for a virtio NIC and for the APIC are turned off; the firmware has its own network driver.
 - **`-sandbox on`** with every option denied (obsolete calls, privilege changes, `execve`, resource changes), under the pool's own filter (T86).
 - **No defaults** (`-nodefaults -no-user-config`), no display, no USB, no SMM, guest memory not merged with other guests' (`mem-merge=off`) and left out of core dumps.
 - **Disks** are raw with `O_DIRECT` and native AIO, and pass discards through, so a guest's TRIM punches holes in its sparse file ([0021](../../docs/decisions/0021-vm-disks-are-files.md)).

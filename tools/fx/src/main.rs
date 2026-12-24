@@ -10,6 +10,7 @@
 
 mod at;
 mod config;
+mod controlplane;
 mod felix;
 mod intake;
 mod issuer;
@@ -238,6 +239,38 @@ fn main() -> ExitCode {
             })
         }
         Command::Replace(ask) => {
+            if let Some(with) = &ask.run {
+                let mut link = match issuer::Tls::new(&with.conn) {
+                    Ok(link) => link,
+                    Err(error) => return fail(&error),
+                };
+                let mut wait = |delay: std::time::Duration| {
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "fx: step 3, waiting {} s for assertions issued before the revocation to expire",
+                        delay.as_secs()
+                    );
+                    std::thread::sleep(delay);
+                };
+                let mut cp = match with.control_plane.as_ref().map(controlplane::Https::new) {
+                    Some(Ok(cp)) => Some(cp),
+                    Some(Err(error)) => return fail(&error),
+                    None => None,
+                };
+                let control_plane =
+                    cp.as_mut()
+                        .map(|cp| -> (&str, &mut dyn controlplane::ControlPlane) {
+                            (with.conn.name.as_str(), cp)
+                        });
+                let report =
+                    replace::run::run(&ask, with.cut_off, &mut link, control_plane, &mut wait);
+                let text = if ask.json {
+                    replace::run::json(&ask, &report)
+                } else {
+                    replace::run::text(&ask, &report)
+                };
+                return out(&text, ExitCode::from(report.exit));
+            }
             let steps = replace::plan(&ask);
             let text = if ask.json {
                 replace::json(&ask, &steps)

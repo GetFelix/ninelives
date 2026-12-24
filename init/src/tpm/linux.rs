@@ -15,13 +15,13 @@ use rustix::mount::{MountFlags, UnmountFlags, mount, unmount};
 use rustix::process::{Gid, Uid};
 
 use super::{
-    BIOS_LOG, DEVICE, DEVICE_MODE, DEVICE_NUMBER, DEVICE_NUMBER_MAX, Device, EVENT_LOG,
+    Access, BIOS_LOG, DEVICE, DEVICE_MODE, DEVICE_NUMBER, DEVICE_NUMBER_MAX, Device, EVENT_LOG,
     EVENT_LOG_MODE, EVENT_LOG_NEW, Holder, Log, MAX_EVENT_LOG, SECURITYFS, fits,
     parse_device_number,
 };
 
 /// Gives `/dev/tpmrm0` to the holder's group, 0660, when there is one.
-pub(crate) fn give_device(holder: Holder) -> Result<Device, Errno> {
+pub(crate) fn give_device(access: Access) -> Result<Device, Errno> {
     let fd = match open(
         DEVICE,
         OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -47,8 +47,8 @@ pub(crate) fn give_device(holder: Holder) -> Result<Device, Errno> {
     chownat(
         &fd,
         "",
-        Some(Uid::ROOT),
-        Some(Gid::from_raw(holder.gid)),
+        Some(Uid::from_raw(access.uid)),
+        Some(Gid::from_raw(access.gid)),
         AtFlags::EMPTY_PATH,
     )?;
     chmodat(

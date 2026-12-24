@@ -36,7 +36,45 @@ pub(crate) const EVENT_LOG_MODE: u32 = 0o440;
 /// join/src/tpm/eventlog.rs). A longer one is not copied at all.
 pub(crate) const MAX_EVENT_LOG: usize = 256 * 1024;
 
-/// Who the two files are for on this boot.
+/// The service that signs renewals with the cluster key, the one service
+/// that opens the TPM after the join (attested-join.md, "Who opens the
+/// TPM").
+pub(crate) const SIGNER: &str = "nl-tpm";
+
+/// Who may open `/dev/tpmrm0` this boot: its owner and its group, set
+/// together, with mode [`DEVICE_MODE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Access {
+    /// The device's owner.
+    pub(crate) uid: u32,
+    /// The device's group.
+    pub(crate) gid: u32,
+}
+
+/// Who gets the device this boot, if anyone. On a join's first boot
+/// (`first_boot` here also means `$DATA/join` was made), its group is the
+/// join's and its owner `nl-tpm`'s: `nl-tpm` is role-gated and starts once
+/// the join exits 0, in the same boot, after PID 1 has dropped the
+/// privilege to change the device; each gid is one service's and the init
+/// sets no supplementary groups, so the owner is the second slot. On any
+/// other boot it is `nl-tpm`'s, owner and group. With neither, the device
+/// stays `root:root 0600`.
+pub(crate) fn access(config: &Config, first_boot: bool) -> Option<Access> {
+    let signer = config.services.iter().find(|s| s.name == SIGNER);
+    match (holder(config).filter(|_| first_boot), signer) {
+        (Some(join), signer) => Some(Access {
+            uid: signer.map_or(0, |s| s.uid),
+            gid: join.gid,
+        }),
+        (None, Some(s)) => Some(Access {
+            uid: s.uid,
+            gid: s.gid,
+        }),
+        (None, None) => None,
+    }
+}
+
+/// Who the event log is for on this boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Holder {
     /// The join's uid, which owns the copy.
@@ -69,7 +107,7 @@ pub(crate) fn holder(config: &Config) -> Option<Holder> {
 /// What the device step did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Device {
-    /// `/dev/tpmrm0` is now the join's group's, 0660.
+    /// `/dev/tpmrm0` is now [`Access`]'s, 0660.
     Given,
     /// The machine has no `/dev/tpmrm0`: no TPM, or none the kernel drives.
     Absent,

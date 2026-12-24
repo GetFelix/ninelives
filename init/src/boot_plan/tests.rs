@@ -9,7 +9,7 @@ enum Call {
     Absent(String),
     OpenConfigPartition,
     DataDir(String),
-    TpmDevice(tpm::Holder),
+    TpmDevice(tpm::Access),
     EventLog(tpm::Holder),
     RunNode(&'static str),
     Cgroup(cgroups::Step),
@@ -125,7 +125,7 @@ impl BootOps for Fake {
             _ => Ok(()),
         }
     }
-    fn tpm_device(&mut self, holder: tpm::Holder) -> Result<tpm::Device, i32> {
+    fn tpm_device(&mut self, holder: tpm::Access) -> Result<tpm::Device, i32> {
         self.calls.push(Call::TpmDevice(holder));
         self.tpm_device
     }
@@ -1525,7 +1525,9 @@ fn a_first_boot_gives_the_join_the_tpm_after_its_directory() {
         Some(holder)
     );
     let dir = position(&fake.calls, &Call::DataDir("join".to_owned()));
-    let device = position(&fake.calls, &Call::TpmDevice(holder));
+    // No `nl-tpm` in this config: the owner stays root.
+    let access = tpm::Access { uid: 0, gid: 1003 };
+    let device = position(&fake.calls, &Call::TpmDevice(access));
     let log = position(&fake.calls, &Call::EventLog(holder));
     let launcher = fake
         .calls
@@ -1540,6 +1542,55 @@ fn a_first_boot_gives_the_join_the_tpm_after_its_directory() {
     assert_eq!(records[1].step, Some(tpm::EVENT_LOG_STEP));
     assert_eq!(records[1].result, Some("copied"));
     assert!(records.iter().all(|r| r.error.is_none()));
+}
+
+fn with_nl_tpm() -> &'static [u8] {
+    let text = format!(
+        "{}{}",
+        crate::config::tests::VALID,
+        crate::config::tests::NL_TPM
+    );
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+/// With `nl-tpm`: on the join's first boot the device is the join's group
+/// and `nl-tpm`'s owner, since `nl-tpm` starts once the join exits 0 in the
+/// same boot; on a later boot it is `nl-tpm`'s alone and no log is copied.
+/// Either way `/run/ninelives/tpm` is `nl-tpm`'s.
+#[test]
+fn nl_tpm_gets_the_tpm_with_the_join_and_alone_after() {
+    for (absent, access, log) in [
+        (
+            true,
+            tpm::Access {
+                uid: 1200,
+                gid: 1003,
+            },
+            true,
+        ),
+        (
+            false,
+            tpm::Access {
+                uid: 1200,
+                gid: 1200,
+            },
+            false,
+        ),
+    ] {
+        let mut fake = Fake {
+            config: Ok(with_nl_tpm()),
+            absent,
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        assert_eq!((planned.emergency, planned.degraded), (None, None));
+        assert!(fake.calls.contains(&Call::TpmDevice(access)), "{access:?}");
+        assert_eq!(
+            fake.calls.iter().any(|c| matches!(c, Call::EventLog(_))),
+            log
+        );
+        assert!(fake.calls.contains(&Call::RunNode(crate::runtime::TPM_DIR)));
+    }
 }
 
 /// No TPM, or a device that could not be given: no securityfs, no copy,

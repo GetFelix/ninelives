@@ -275,7 +275,12 @@ What each part is for:
 - `connect`, `listen` and `metadata` (true only on the join) are the
   service's lines in the packet filter, and `machine.metadata` the cloud
   metadata addresses only the join may reach. The firewall service builds
-  its ruleset from them ([firewall.md](firewall.md)).
+  its ruleset from them ([firewall.md](firewall.md)). `listen_local` lists
+  ports a service binds for this machine alone, such as a metrics
+  listener on `127.0.0.1`: the packet filter opens nothing for them, since
+  it accepts loopback already. The TCP ports among all four are also the
+  service's Landlock network rules ([Service
+  profiles](#service-profiles)).
 - `on_launcher_loss = "reboot"` marks the services whose lost launcher
   reboots the machine, within I23's limit: Felix, felixd and their renewal
   helpers ([A launcher that dies cannot be
@@ -370,7 +375,7 @@ join's `exec` ends with exactly `--data <data_mount>` and, when any
 service lists `join_env`, `--join-env` with every such name once, in byte
 order, joined by commas, the names the join lets the issuer set
 ([join design](join.md#files-the-join-writes)); and
-ports, `listen`, `metadata` and `machine.metadata` follow the rules in
+ports, `listen`, `listen_local`, `metadata` and `machine.metadata` follow the rules in
 [firewall.md](firewall.md#the-config); and the Felix settings S10 lists
 ([requirements](../requirements.md#s10-settings)) hold in every service's
 `env`: none of the never-set settings appears at any value, in `env` or
@@ -2143,7 +2148,8 @@ What `init check` holds a pool to (`init/src/config/pool.rs`):
 - **The child's program and profile.** `exec` and `seccomp` are plain
   absolute paths; `args_max` is 1 to 512; `env` follows a service's rules
   and nothing of the service's reaches a child; `fds` lists at most 16
-  kinds, each once, from `block`, `char MAJOR:MINOR`, `unix` and `tun`;
+  kinds, each once, from `block`, `char MAJOR:MINOR`, `unix`, `tun` and
+  `file` (a regular file);
   `rlimits.core` is 0; `oom_score_adj` is -999 to 1000. No Landlock rule
   of any kind is at, under or above `/sys/fs/cgroup`, no write rule
   touches `/proc`, and devices are files under `/dev`. There is no
@@ -2561,7 +2567,34 @@ read, they do without: felixd's cgroup memory files (it reads
 `/proc/meminfo`), glibc's `/sys/devices/system/cpu/online` (it falls back
 to `/proc/stat`), mimalloc's transparent huge page setting, and the
 broker's run marks in `/dev/shm`, which the earlier rules already refused.
-No profile has Landlock network rights; that is #272's third item.
+
+**TCP in Landlock ([#272](https://github.com/GetFelix/ninelives/issues/272)).**
+Every service's ruleset handles `LANDLOCK_ACCESS_NET_BIND_TCP` and
+`LANDLOCK_ACCESS_NET_CONNECT_TCP` (ABI 4; the launcher needs 6), and allows
+a TCP `bind` only on a port in `listen` or `listen_local` and a `connect`
+only to a port in `connect`, or to the metadata port for the join. A
+service with no TCP port can do neither. It is a second check behind the
+packet filter, which still decides the addresses: Landlock sees only the
+port. What it adds is that a compromised service cannot bind a listener
+on any port it likes, loopback included, which the filter's loopback rule
+would let through, and that an unlisted connection fails at once with
+`EACCES` instead of waiting at the filter. The bind right does not cover a
+`listen` on a socket that was never bound: the kernel then picks a free
+port itself, and Landlock allows it (tried on 6.18). So the image build
+refuses a service profile that allows `listen` for a service with no TCP
+port in `listen` or `listen_local` (`image_seccomp.py`,
+`listen_problems`); felixd's and the join's profiles leave it out, and
+only the Felix control plane and broker, which listen, have it. MPTCP
+sockets go round both rights and SMC carries TCP in a family of its own,
+so `kernel/policy.toml` requires both off. A child pool lists no port, so its
+children can do neither, whatever the service lists, and its profile may not
+allow `listen`. Landlock has no UDP rights, so
+UDP rests on the packet filter alone. The test image's `probe-escalate`
+lists no port, and a TCP `bind` and `connect` on loopback from it must
+each fail with `EACCES`; it runs under the allow-all program, so its
+unbound `listen` would go through, and `probe-refused`, under
+`felixd.bpf`, shows that call refused with `EKEYREJECTED`. The test image's Felix control plane and broker
+list their metrics listeners in `listen_local`.
 
 **felixd's workers ([felixd#379](https://github.com/GetFelix/felixd/blob/main/docs/proposals/379-credential-free-workers.md)).**
 On NineLives a worker is a child of felixd's pool ([0017](../decisions/0017-jailed-child-pools.md)),
@@ -2904,7 +2937,7 @@ lands at a random point of the shutdown.
 | Power cut during shutdown, then boot: `previous_shutdown: unknown`, Felix starts | fault. *Built so far:* `fault_image.py`'s `power-cut` (`fault-test`, x86_64): the first boot must read `none` with `boot_count` 1, a fresh disk; 40 s after its ready line, so the kernel has written back what the init wrote, and once `probe-deaf` runs, the power button is pressed and qemu is killed 1 s after the stop record (0 to 4 s on the daily run), before the shutdown record, which `probe-deaf`'s 5 s deadline holds back. The second boot must reach the ready line with no failure on the console and read `unknown` with `boot_count` 2. Decided: the cut is qemu killed with `SIGKILL`, which drops what the guest had not written, like a power cut; a cut that lands after the shutdown record, or a machine already off, fails the test as a fault that missed. Still to come: Felix starting, once the image has Felix | power loss row |
 | Power-off by the button, then boot: the shutdown that killed `probe-deaf` reads `forced`, and the count goes on | fault. *Built so far:* `fault_image.py`'s `power-off` (`fault-test`, x86_64): the first boot is held to the power-down boot's checks, and the second must read `forced` with `boot_count` 2, so the shutdown record and its `sync` reached the disk and were read back. Decided: the test image's shutdown is `forced`, not `clean`, because `probe-deaf` is killed at its deadline; a `clean` boot pair waits for an image whose services all stop on `SIGTERM` | I9, I10, `previous_shutdown` |
 | Three machines run Felix and felixd as services; the machine whose felixd agent holds a workload's lease is killed, and another agent takes the workload over with nothing lost or repeated | qemu (test image), three machines. *Built so far:* `scripts/smoke_cluster.py` (CI's `smoke` job, x86_64, #265) boots three copies of the test image on one host bridge, each running `smoke-controlplane`, `smoke-broker` and `smoke-felixd`, the Felix and felixd releases the image ships (images/components.toml), at uids 1931 to 1933. Each starts through `init probe planted`, which adds the per-machine values (node id, advertised addresses, Raft peer token) from a file the host wrote into its state directory before the first boot and execs the program; a missing file leaves it idle. The host forms the control plane's Raft group in a network namespace at the machines' addresses, initializes a development tenant, mints its tokens and copies each member's data onto its machine's disk with a CA and certificates, since Felix mints development tokens only on a loopback listener. It then submits felixd's counter workload with a producer, kills the holder's qemu with `SIGKILL`, and passes once another agent holds the lease, the output has grown by 30 and `felixd check --complete` finds no gap, duplicate or divergence. Decided: no join, and development credentials, as #265 asks: the control-plane API is plain HTTP on the test network and Raft peers authenticate by token alone; the services' names are the smoke test's own, so the base config can take the real ones; the producer runs each batch of 10 as a fresh `felixctl pub`, killed after 15 s, because a long-lived one stops publishing and never exits once the broker that owns its stream dies. The same failover also runs daily, and on a manual run with `felixd_main`, against felixd's main branch (CI's `felixd-main` jobs, #51): felixd and its counter workload are built from main, `tools/image.sh --felixd` puts that felixd in the test image in place of the release's (test variant only, never published, listed in the image's inventory as `main@COMMIT`), and a failure opens or comments on one tracking issue; those jobs are not part of CI ok | felixd and Felix together (#116) |
-| A test-image service with a pool of four slots starts children running `init probe child`; no child can write its slot's or the pool's limit files or another `cgroup.procs`, leave `<slot>/run/`, signal, ptrace or `prlimit` another child or a slot launcher, run outside the range or gain a capability, call `unshare`, `setns`, `mount` or a namespace `clone3`, or open a path outside its rules; a busy slot, a seventeenth fd, an unlisted fd kind and oversized arguments are refused with nothing started; an exit frees the slot; a restarted service finds its children in `slots`; `reset` empties a slot's directory | qemu (test image). *Built so far:* `probe-pool` (`boot_image.py --services`), with four slots at uids 300000 to 300003: a sleeper in slot 3 and `init probe child check` in slots 0 to 2, each checking its ids and capabilities, that its slot's limit files, its launcher's and the pool's `cgroup.procs` and its service's group do not open for writing, that signal 0, `ptrace` and `prlimit` on its slot's launcher and on the sleeper are refused, that `unshare`, `setns` and `mount` fail, that paths outside its rules do not open, that the start's fd is its stdin and it holds nothing past stderr, and that it can write its slot's directory; a busy slot, a slot past the pool, nine arguments, seventeen fds and a pipe are refused for their own reasons; `reset` empties slot 0's directory; the second instance finds the sleeper in `slots` and stops it through its slot's `cgroup.kill`, and `nl-inspect` checks every slot launcher and child against its slot. Not yet: `clone3` with a namespace flag, checked by `unshare` alone, and a service killed in the middle of a start ([0017](../decisions/0017-jailed-child-pools.md), [#344](https://github.com/GetFelix/ninelives/issues/344)) | Child pools |
+| A test-image service with a pool of four slots starts children running `init probe child`; no child can write its slot's or the pool's limit files or another `cgroup.procs`, leave `<slot>/run/`, signal, ptrace or `prlimit` another child or a slot launcher, run outside the range or gain a capability, call `unshare`, `setns`, `mount` or a namespace `clone3`, or open a path outside its rules; a busy slot, a seventeenth fd, an unlisted fd kind and oversized arguments are refused with nothing started; an exit frees the slot; a restarted service finds its children in `slots`; `reset` empties a slot's directory | qemu (test image). *Built so far:* `probe-pool` (`boot_image.py --services`), with four slots at uids 300000 to 300003: a sleeper in slot 3 and `init probe child check` in slots 0 to 2, each checking its ids and capabilities, that its slot's limit files, its launcher's and the pool's `cgroup.procs` and its service's group do not open for writing, that signal 0, `ptrace` and `prlimit` on its slot's launcher and on the sleeper are refused, that `unshare`, `setns` and `mount` fail, that paths outside its rules do not open, that a TCP bind and connect are refused with Landlock's `EACCES`, that the start's fd is its stdin and it holds nothing past stderr, and that it can write its slot's directory; a busy slot, a slot past the pool, nine arguments, seventeen fds and a pipe are refused for their own reasons; `reset` empties slot 0's directory; the second instance finds the sleeper in `slots` and stops it through its slot's `cgroup.kill`, and `nl-inspect` checks every slot launcher and child against its slot. Not yet: `clone3` with a namespace flag, checked by `unshare` alone, and a service killed in the middle of a start ([0017](../decisions/0017-jailed-child-pools.md), [#344](https://github.com/GetFelix/ninelives/issues/344)) | Child pools |
 | A VM's jail without QEMU: a child under the VM child profile (its own uid, Landlock read and execute on `/usr` only, a Unix socket as its one fd, a filter with no socket, namespace, mount or ptrace call, and its slot's `pids.max`) cannot open a path or device outside `/usr`, write a file, make a socket of any family, reach another slot's directory, enter a namespace, mount, or start more processes than its limit | qemu (test image). *Built so far:* `probe-vm` (`boot_image.py --services`), a pool of two slots at uids 300100 and 300101 in its own group, with `images/seccomp/vm-escape.toml` as its program's filter. Its first instance writes 4 to slot 0's `pids.max` and starts `init probe child vm-escape` there with a socket pair's end on its stdin; the child checks its stdin is that socket and its own program opens, then tries `/etc/passwd`, `/proc`, `/sys/fs/cgroup`, `/dev/null`, `/dev/kvm`, `/run`, `/`, the data partition, the pool's and the other pool's slot directories, writes to `/tmp` and `/dev/shm`, `inet`, `inet6`, `unix` and `netlink` sockets and a socket pair, `unshare`, `mount` and `ptrace`, and forks until a fork fails, which must be the third with `EAGAIN`: the slot's launcher and the probe are the other two of the four. Every one must be refused, and a socket, namespace, mount or `ptrace` call by the filter's own `EKEYREJECTED`, and the service exits with the child's verdict. A refused socket is why Felix's ports and the cloud's metadata address are out of reach: no connection can start. Decided: the filter cannot deny `execve` as #345 asks, because a pool's program filter is loaded before the slot launcher's `execve` of the program (0017), so the program's own first call would be refused; a VM's QEMU denies its own later `execve` with `-sandbox spawn=deny`, the inner of #345's two layers. `kill` is not allowed either, so the probe's forks sleep and exit by themselves ([#345](https://github.com/GetFelix/ninelives/issues/345)) | Child pools |
 
 ## Open questions

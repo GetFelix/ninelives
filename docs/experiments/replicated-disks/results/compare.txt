@@ -1,0 +1,6 @@
+ok epoch=2
+compare and repair, 1 GiB written of 4: 2.2 s ok mode=Both dirty=0 copied=6553600 compared=4294967296 held_ms=0 instance=12909699249386844199
+  qemu-img bench, one at a time, file, no service read Run completed in 0.657 seconds.
+  qemu-img bench, one at a time, file, no service write Run completed in 0.805 seconds.
+  qemu-img bench, one at a time, through the service read Run completed in 1.384 seconds.
+  qemu-img bench, one at a time, through the service write Run completed in 2.926 seconds.

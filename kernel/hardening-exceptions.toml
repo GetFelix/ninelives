@@ -84,11 +84,6 @@ profiles = ["base"]
 reason = "Core scheduling only acts on tasks given a cookie, and nothing in the base image sets one; it would add a prctl interface for nothing. The compute profile builds it, where the VM driver gives each VM a cookie (#347). SMT is reopened with bare metal (M5)."
 
 [[exception]]
-option = "CONFIG_HW_RANDOM_TPM"
-arch = ["x86_64", "aarch64"]
-reason = "No TPM driver until M3 (kernel.md open questions); virtio-rng seeds the pool."
-
-[[exception]]
 option = "CONFIG_SLUB_DEBUG"
 arch = ["x86_64", "aarch64"]
 reason = "Only enables the slub_debug= boot parameter's debugging; nothing on the command line uses it, and every slab hardening option is set."

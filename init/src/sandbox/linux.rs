@@ -10,8 +10,8 @@ use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, open, openat2};
 use rustix::io::{Errno, read};
 
 use super::{
-    HANDLED_FS, INSN_BYTES, Insn, MIN_ABI, Rule, SCOPED, WRITE_DIR, instructions, program_insns,
-    relative, rules, stack,
+    HANDLED_FS, HANDLED_NET, INSN_BYTES, Insn, MIN_ABI, Rule, SCOPED, WRITE_DIR, instructions,
+    ports, program_insns, relative, rules, stack,
 };
 use crate::config::pool::Pool;
 use crate::config::{Landlock, Service};
@@ -40,7 +40,13 @@ pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
     } else {
         (filters::LAUNCHER, Program::Launcher)
     };
-    build_from(&service.landlock, &[], &service.seccomp, launcher)
+    build_from(
+        &service.landlock,
+        &[],
+        &ports(service),
+        &service.seccomp,
+        launcher,
+    )
 }
 
 /// A slot's sandbox (0017): the pool's Landlock rules, and read and write
@@ -59,17 +65,20 @@ pub(crate) fn build_slot(pool: &Pool, state: Option<&str>) -> Result<Built, Errn
     build_from(
         &pool.landlock,
         &extra,
+        // A pool lists no port, so its children bind and connect nowhere.
+        &[],
         &pool.seccomp,
         (filters::SLOT_LAUNCHER, Program::SlotLauncher),
     )
 }
 
-/// The sandbox for these Landlock lists and `extra` rules, the program at
-/// `seccomp`, and the launcher prefix `launcher` in front of it: its file, and
+/// The sandbox for these Landlock lists, `extra` rules and TCP `ports`, the
+/// program at `seccomp`, and the launcher prefix `launcher` in front of it: its file, and
 /// which program that file must be.
 fn build_from(
     landlock: &Landlock,
     extra: &[Rule<'_>],
+    ports: &[(u16, u64)],
     seccomp: &str,
     launcher: (&str, Program),
 ) -> Result<Built, Errno> {
@@ -78,7 +87,10 @@ fn build_from(
     if abi < MIN_ABI {
         return Err(Errno::OPNOTSUPP);
     }
-    let ruleset = sys::landlock_ruleset(HANDLED_FS, SCOPED).map_err(io)?;
+    let ruleset = sys::landlock_ruleset(HANDLED_FS, HANDLED_NET, SCOPED).map_err(io)?;
+    for &(port, access) in ports {
+        sys::landlock_add_port(&ruleset, access, port).map_err(io)?;
+    }
     let root = open_root()?;
     for rule in rules(landlock).iter().chain(extra) {
         let path = beneath_root(&root, rule.path, OFlags::PATH)?;

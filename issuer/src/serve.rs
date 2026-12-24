@@ -14,7 +14,7 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
-use ninelives_join::wire::{Message, Refusal};
+use ninelives_join::wire::{Message, PROTOCOL_VERSION, Refusal};
 use ring::rand::SecureRandom;
 
 use crate::admin;
@@ -495,7 +495,12 @@ fn joining<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, St
         return Ok(Done::Dropped(e.kind()));
     }
     let (token_id, secret) = match link.receive(FIRST_MESSAGE) {
-        Ok(Got::Message(Message::Join { token_id, secret })) => (token_id, secret),
+        // The attested exchange (version 2) is not served yet.
+        Ok(Got::Message(Message::Join {
+            version: PROTOCOL_VERSION,
+            token_id,
+            secret,
+        })) => (token_id, secret),
         Ok(Got::Message(_)) => return Ok(turn(link, Refusal::BadRequest, Turned::OutOfTurn)),
         Ok(Got::Unreadable) => return Ok(turn(link, Refusal::BadRequest, Turned::Unreadable)),
         Err(e) => return Ok(Done::Dropped(e.kind())),
@@ -513,7 +518,11 @@ fn joining<D: Disk>(shared: &Shared<D>, link: &mut impl Link) -> Result<Done, St
         }
     };
     let entries = match link.receive(IO_TIMEOUT) {
-        Ok(Got::Message(Message::Proof { entries })) => entries,
+        // Attestation was not asked for, so a Proof that carries it is out of turn.
+        Ok(Got::Message(Message::Proof {
+            entries,
+            attested: None,
+        })) => entries,
         Ok(Got::Message(_)) => return Ok(turn(link, Refusal::BadRequest, Turned::OutOfTurn)),
         Ok(Got::Unreadable) => return Ok(turn(link, Refusal::BadRequest, Turned::Unreadable)),
         Err(e) => return Ok(Done::Dropped(e.kind())),

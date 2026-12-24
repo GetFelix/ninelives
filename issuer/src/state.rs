@@ -50,6 +50,8 @@ pub struct Token {
     pub approved: Option<Id>,
     /// Redeemed: its Joined is written.
     pub joined: bool,
+    /// For an attested core join, the EK's pin (attested-join.md).
+    pub ek: Option<Hash>,
 }
 
 impl Token {
@@ -210,6 +212,9 @@ pub enum Refusal {
     /// An intermediate step out of 0008's order, or a certificate that does
     /// not read or whose key was used before.
     Intermediate,
+    /// An image allowed already with another PCR 11, one more than
+    /// [`MAX_IMAGES`], or a removal of one not allowed.
+    Image,
 }
 
 impl fmt::Display for Refusal {
@@ -234,6 +239,7 @@ impl fmt::Display for Refusal {
             Self::Operator => "no such operator to remove, or the sender's own name",
             Self::BreakGlass => "break-glass authorization not valid, not this cluster's or closed",
             Self::Intermediate => "intermediate step out of order, or its certificate not valid",
+            Self::Image => "image allowed with another PCR 11, too many images, or none to remove",
         };
         f.write_str(s)
     }
@@ -255,6 +261,25 @@ pub struct State {
     active_key: Option<Id>,
     break_glass: Vec<Window>,
     rotations: Rotations,
+    images: BTreeMap<Hash, Image>,
+    /// Every image ever allowed, so a second removal is told from one of
+    /// an image never allowed.
+    images_ever: BTreeSet<Hash>,
+}
+
+/// The most images allowed at once (attested-join.md, "Issuer layouts").
+pub const MAX_IMAGES: usize = 64;
+
+/// An image allowed for attested joins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    /// The kernel's Authenticode SHA-256, when the firmware measures it
+    /// after the UKI.
+    pub kernel: Option<Hash>,
+    /// Its expected PCR 11.
+    pub pcr11: Hash,
+    /// Its name.
+    pub name: String,
 }
 
 /// SHA-256 of a SubjectPublicKeyInfo: how the registry names a key.
@@ -358,6 +383,46 @@ impl State {
     #[must_use]
     pub fn active_key(&self) -> Option<&Id> {
         self.active_key.as_ref()
+    }
+
+    /// An allowed image, by its UKI's hash.
+    #[must_use]
+    pub fn image(&self, uki: &Hash) -> Option<&Image> {
+        self.images.get(uki)
+    }
+
+    /// The allowed image whose boot starts exactly these EFI applications,
+    /// in order (attested-join.md, check 4): its UKI alone, or its UKI then
+    /// its kernel where it has one. A list that only holds the UKI
+    /// somewhere matches nothing, since a loader may have run before it.
+    #[must_use]
+    pub fn image_started(&self, applications: &[Hash]) -> Option<(&Hash, &Image)> {
+        let (uki, kernel) = match applications {
+            [uki] => (uki, None),
+            [uki, kernel] => (uki, Some(*kernel)),
+            _ => return None,
+        };
+        let (uki, image) = self.images.get_key_value(uki)?;
+        (image.kernel == kernel).then_some((uki, image))
+    }
+
+    /// The allowed images after `after`, or from the first, hashes in
+    /// order.
+    pub fn images_after(&self, after: Option<&Hash>) -> impl Iterator<Item = (&Hash, &Image)> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.images.range::<Hash, _>((from, Bound::Unbounded))
+    }
+
+    /// Whether the image was ever allowed, removed since or not.
+    #[must_use]
+    pub fn image_ever(&self, uki: &Hash) -> bool {
+        self.images_ever.contains(uki)
+    }
+
+    /// How many images are allowed.
+    #[must_use]
+    pub fn image_count(&self) -> usize {
+        self.images.len()
     }
 
     /// Who a key belongs to, by its hash.
@@ -478,6 +543,38 @@ impl State {
                 .apply(*ca, certificate, *stage, *time)
                 .map_err(|_| Refusal::Intermediate)?,
             Entry::Alert { .. } => {}
+            Entry::ImageAllowed {
+                uki,
+                kernel,
+                pcr11,
+                name,
+                ..
+            } => match self.images.get(uki) {
+                Some(image) if image.pcr11 == *pcr11 && image.kernel == *kernel => {
+                    // The same image again: its name is the newest given.
+                    if let Some(image) = self.images.get_mut(uki) {
+                        image.name.clone_from(name);
+                    }
+                }
+                Some(_) => return Err(Refusal::Image),
+                None if self.images.len() >= MAX_IMAGES => return Err(Refusal::Image),
+                None => {
+                    self.images_ever.insert(*uki);
+                    self.images.insert(
+                        *uki,
+                        Image {
+                            kernel: *kernel,
+                            pcr11: *pcr11,
+                            name: name.clone(),
+                        },
+                    );
+                }
+            },
+            Entry::ImageRemoved { uki, .. } => {
+                if self.images.remove(uki).is_none() {
+                    return Err(Refusal::Image);
+                }
+            }
         }
         Ok(())
     }
@@ -535,6 +632,9 @@ impl State {
         if self.nodes.get(&t.node).is_some_and(|n| n.revoked) {
             return Err(Refusal::NodeRevoked);
         }
+        if t.ek.is_some() && t.role != Role::Core {
+            return Err(Refusal::TokenMismatch);
+        }
         self.tokens.insert(
             t.token,
             Token {
@@ -548,6 +648,7 @@ impl State {
                 blocked: false,
                 approved: None,
                 joined: false,
+                ek: t.ek,
             },
         );
         Ok(())

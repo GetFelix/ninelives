@@ -146,6 +146,7 @@ impl Lab {
                 source: None,
                 operator: "ana".into(),
                 time: now,
+                ek: None,
             }))
             .unwrap();
         let policy = Policy::new(false, 7000, Vec::new()).unwrap();

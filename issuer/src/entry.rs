@@ -93,6 +93,9 @@ pub struct TokenMade {
     pub operator: String,
     /// When.
     pub time: u64,
+    /// For an attested core join, the SHA-256 of the EK's `TPMT_PUBLIC`
+    /// (attested-join.md). Tag 10, after the time, so older entries read.
+    pub ek: Option<Hash>,
 }
 
 /// One key a held core redemption proved.
@@ -386,6 +389,31 @@ pub enum Entry {
         /// When.
         time: u64,
     },
+    /// Type 17: an image allowed for attested joins (attested-join.md,
+    /// "Allowed images").
+    ImageAllowed {
+        /// The UKI's Authenticode SHA-256.
+        uki: Hash,
+        /// The kernel's, when the firmware measures it after the UKI.
+        kernel: Option<Hash>,
+        /// Its expected PCR 11.
+        pcr11: Hash,
+        /// Its name, as the build's output gives it.
+        name: String,
+        /// Who.
+        operator: String,
+        /// When.
+        time: u64,
+    },
+    /// Type 18: an image no longer allowed.
+    ImageRemoved {
+        /// The UKI's Authenticode SHA-256.
+        uki: Hash,
+        /// Who.
+        operator: String,
+        /// When.
+        time: u64,
+    },
 }
 
 /// Where an Intermediate entry leaves its certificate, in 0008's order.
@@ -447,11 +475,11 @@ impl From<RecordError> for EntryError {
     }
 }
 
-// The highest field tag any entry uses (TokenMade's time) and the tags that
+// The highest field tag any entry uses (TokenMade's EK pin) and the tags that
 // repeat in some entry: Held's and Renewed's keys and certificates (3),
 // Joined's certificates (6). Each type then holds its own tags to its own
 // rules.
-const LAST_TAG: u16 = 9;
+const LAST_TAG: u16 = 10;
 const REPEATED: [u16; 2] = [3, 6];
 
 const HELD_KEY_LEN: usize = 1 + SPKI_LEN;
@@ -479,6 +507,8 @@ impl Entry {
             Entry::Intermediate { .. } => 14,
             Entry::BreakGlass { .. } => 15,
             Entry::Alert { .. } => 16,
+            Entry::ImageAllowed { .. } => 17,
+            Entry::ImageRemoved { .. } => 18,
         }
     }
 
@@ -501,7 +531,9 @@ impl Entry {
             | Entry::KeyActive { time, .. }
             | Entry::Intermediate { time, .. }
             | Entry::BreakGlass { time, .. }
-            | Entry::Alert { time, .. } => *time,
+            | Entry::Alert { time, .. }
+            | Entry::ImageAllowed { time, .. }
+            | Entry::ImageRemoved { time, .. } => *time,
         }
     }
 
@@ -545,6 +577,9 @@ impl Entry {
                 }
                 records::push(&mut out, 8, t.operator.as_bytes())?;
                 records::push(&mut out, 9, &t.time.to_be_bytes())?;
+                if let Some(ek) = &t.ek {
+                    records::push(&mut out, 10, ek)?;
+                }
             }
             Entry::TokenRevoked {
                 token,
@@ -691,6 +726,32 @@ impl Entry {
                 records::push(&mut out, 3, subject)?;
                 records::push(&mut out, 4, &time.to_be_bytes())?;
             }
+            Entry::ImageAllowed {
+                uki,
+                kernel,
+                pcr11,
+                name,
+                operator,
+                time,
+            } => {
+                records::push(&mut out, 2, uki)?;
+                records::push(&mut out, 3, pcr11)?;
+                records::push(&mut out, 4, name.as_bytes())?;
+                records::push(&mut out, 5, operator.as_bytes())?;
+                records::push(&mut out, 6, &time.to_be_bytes())?;
+                if let Some(kernel) = kernel {
+                    records::push(&mut out, 7, kernel)?;
+                }
+            }
+            Entry::ImageRemoved {
+                uki,
+                operator,
+                time,
+            } => {
+                records::push(&mut out, 2, uki)?;
+                records::push(&mut out, 3, operator.as_bytes())?;
+                records::push(&mut out, 4, &time.to_be_bytes())?;
+            }
         }
         // Writing is checked by reading, so the two cannot disagree.
         if Entry::decode(&out)? != *self {
@@ -738,7 +799,7 @@ impl Entry {
                 })
             }
             2 => {
-                f.last(9)?;
+                f.last(10)?;
                 let t = TokenMade {
                     token: exact(2, f.one(2)?)?,
                     secret_hash: exact(3, f.one(3)?)?,
@@ -748,7 +809,12 @@ impl Entry {
                     source: f.opt(7)?.map(|c| decode_source(7, c)).transpose()?,
                     operator: operator(8, f.one(8)?)?,
                     time: time(9, f.one(9)?)?,
+                    ek: f.opt(10)?.map(|c| exact(10, c)).transpose()?,
                 };
+                // Only a core token is attested.
+                if t.ek.is_some() && t.role != Role::Core {
+                    return Err(EntryError::Field(10));
+                }
                 let lifetime = t.expiry.checked_sub(t.time).ok_or(EntryError::Field(6))?;
                 if lifetime == 0 || lifetime > MAX_TOKEN_LIFETIME {
                     return Err(EntryError::Field(6));
@@ -946,6 +1012,29 @@ impl Entry {
                 Entry::Alert {
                     kind: AlertKind::from_code(code).ok_or(EntryError::Field(2))?,
                     subject: subject.to_vec(),
+                    time: time(4, f.one(4)?)?,
+                }
+            }
+            17 => {
+                f.last(7)?;
+                let name = f.one(4)?;
+                if !ninelives_join::wire::admin::valid_image_name(name) {
+                    return Err(EntryError::Field(4));
+                }
+                Entry::ImageAllowed {
+                    uki: exact(2, f.one(2)?)?,
+                    kernel: f.opt(7)?.map(|c| exact(7, c)).transpose()?,
+                    pcr11: exact(3, f.one(3)?)?,
+                    name: String::from_utf8(name.to_vec()).map_err(|_| EntryError::Field(4))?,
+                    operator: operator(5, f.one(5)?)?,
+                    time: time(6, f.one(6)?)?,
+                }
+            }
+            18 => {
+                f.last(4)?;
+                Entry::ImageRemoved {
+                    uki: exact(2, f.one(2)?)?,
+                    operator: operator(3, f.one(3)?)?,
                     time: time(4, f.one(4)?)?,
                 }
             }

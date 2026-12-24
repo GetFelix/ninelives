@@ -24,6 +24,9 @@ pub enum Fd {
     /// read-only disk: QEMU takes an fd from its set only if the access mode
     /// matches.
     Disk(usize),
+    /// The cloud-init seed image, read only: a sealed memfd the driver
+    /// filled with [`crate::CloudInit::image`] and opened again read only.
+    Seed,
     /// The n-th NIC's tap.
     Nic(usize),
 }
@@ -33,6 +36,9 @@ pub enum Fd {
 pub fn fd_order(spec: &VmSpec) -> Vec<Fd> {
     let mut out = vec![Fd::Control, Fd::Console, Fd::FirmwareVars];
     out.extend((0..spec.disks.len()).map(Fd::Disk));
+    if spec.cloud_init.is_some() {
+        out.push(Fd::Seed);
+    }
     out.extend((0..spec.nics.len()).map(Fd::Nic));
     out
 }
@@ -143,6 +149,19 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
             "-device",
             &format!("virtio-blk-pci,drive=disk{i},serial={}{boot}", disk.serial),
         ]);
+    }
+    if spec.cloud_init.is_some() {
+        let fd = n(Fd::Seed);
+        push(&["-add-fd", &format!("fd={fd},set={fd}")]);
+        // A memfd: no O_DIRECT on tmpfs, so QEMU's defaults, and no boot
+        // index, so the firmware never tries it.
+        push(&[
+            "-blockdev",
+            &format!(
+                "driver=raw,node-name=seed,read-only=on,file.driver=file,file.filename=/dev/fdset/{fd},file.read-only=on"
+            ),
+        ]);
+        push(&["-device", "virtio-blk-pci,drive=seed,serial=cidata"]);
     }
     for (i, nic) in spec.nics.iter().enumerate() {
         push(&["-netdev", &format!("tap,id=nic{i},fd={}", n(Fd::Nic(i)))]);

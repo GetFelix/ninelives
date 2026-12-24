@@ -541,3 +541,14 @@ fn roles_are_the_init_s_names() {
     assert_eq!(Role::from_name("core-dev"), None);
     assert_eq!(Role::from_name("Core"), None);
 }
+
+#[test]
+fn finishing_drops_the_ak_and_keeps_the_cluster_key() {
+    let w = installed();
+    w.file(crate::attest::AK, b"ak");
+    w.file(crate::attest::CLUSTER_KEY, b"cluster key");
+    finish_on(&w, true).unwrap();
+    assert!(!w.has(crate::attest::AK));
+    assert!(w.has(crate::attest::CLUSTER_KEY));
+    assert!(w.has(ROLE));
+}

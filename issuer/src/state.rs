@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 
 use crate::break_glass::{Authorization, Window};
 use crate::entry::{
-    Entry, Hash, HeldKey, Id, Joined, OperatorChange, Renewed, Source, Start, TokenMade,
+    AttestedJoin, Entry, Hash, HeldKey, Id, Joined, OperatorChange, Renewed, Source, Start,
+    TokenMade,
 };
 use crate::operators::{self, List};
 use crate::rotation::Rotations;
@@ -50,6 +51,10 @@ pub struct Token {
     pub approved: Option<Id>,
     /// Redeemed: its Joined is written.
     pub joined: bool,
+    /// For an attested core join, the EK's pin (attested-join.md).
+    pub ek: Option<Hash>,
+    /// For a held attested redemption, the cluster key it certified.
+    pub held_cluster_key: Option<Vec<u8>>,
 }
 
 impl Token {
@@ -91,6 +96,8 @@ pub struct Node {
     /// The Raft peer token stored for this incarnation, sealed to its Raft
     /// key. A new incarnation starts without one.
     pub raft_token: Option<Vec<u8>>,
+    /// For an incarnation that joined attested: its EK pin and cluster key.
+    pub attested: Option<AttestedJoin>,
 }
 
 impl Node {
@@ -210,6 +217,12 @@ pub enum Refusal {
     /// An intermediate step out of 0008's order, or a certificate that does
     /// not read or whose key was used before.
     Intermediate,
+    /// An image allowed already with another PCR 11, one more than
+    /// [`MAX_IMAGES`], or a removal of one not allowed.
+    Image,
+    /// A token with an EK pin joined without that EK, an attested join's
+    /// cluster key that is not the held one's, or an EK a live node holds.
+    Attestation,
 }
 
 impl fmt::Display for Refusal {
@@ -234,6 +247,10 @@ impl fmt::Display for Refusal {
             Self::Operator => "no such operator to remove, or the sender's own name",
             Self::BreakGlass => "break-glass authorization not valid, not this cluster's or closed",
             Self::Intermediate => "intermediate step out of order, or its certificate not valid",
+            Self::Image => "image allowed with another PCR 11, too many images, or none to remove",
+            Self::Attestation => {
+                "join without the token's EK, with another cluster key, or with a live node's EK"
+            }
         };
         f.write_str(s)
     }
@@ -255,6 +272,25 @@ pub struct State {
     active_key: Option<Id>,
     break_glass: Vec<Window>,
     rotations: Rotations,
+    images: BTreeMap<Hash, Image>,
+    /// Every image ever allowed, so a second removal is told from one of
+    /// an image never allowed.
+    images_ever: BTreeSet<Hash>,
+}
+
+/// The most images allowed at once (attested-join.md, "Issuer layouts").
+pub const MAX_IMAGES: usize = 64;
+
+/// An image allowed for attested joins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    /// The kernel's Authenticode SHA-256, when the firmware measures it
+    /// after the UKI.
+    pub kernel: Option<Hash>,
+    /// Its expected PCR 11.
+    pub pcr11: Hash,
+    /// Its name.
+    pub name: String,
 }
 
 /// SHA-256 of a SubjectPublicKeyInfo: how the registry names a key.
@@ -268,10 +304,23 @@ pub fn key_hash(spki: &[u8]) -> Hash {
 /// `KeySet::fingerprint`).
 #[must_use]
 pub fn held_fingerprint(keys: &[HeldKey]) -> Hash {
+    held_fingerprint_attested(keys, None)
+}
+
+/// An attested core join's fingerprint (attested-join.md, "Version 2
+/// layouts"): [`held_fingerprint`]'s input, then the byte 7 and the
+/// cluster key's `TPMT_PUBLIC`. Without a cluster key it is
+/// [`held_fingerprint`].
+#[must_use]
+pub fn held_fingerprint_attested(keys: &[HeldKey], cluster_key: Option<&[u8]>) -> Hash {
     let mut h = Sha256::new();
     for k in keys {
         h.update([k.kind.wire()]);
         h.update(k.spki);
+    }
+    if let Some(key) = cluster_key {
+        h.update([7]);
+        h.update(key);
     }
     h.finalize().into()
 }
@@ -360,6 +409,60 @@ impl State {
         self.active_key.as_ref()
     }
 
+    /// An allowed image, by its UKI's hash.
+    #[must_use]
+    pub fn image(&self, uki: &Hash) -> Option<&Image> {
+        self.images.get(uki)
+    }
+
+    /// The allowed image whose boot starts exactly these EFI applications,
+    /// in order (attested-join.md, check 4): its UKI alone, or its UKI then
+    /// its kernel where it has one. A list that only holds the UKI
+    /// somewhere matches nothing, since a loader may have run before it.
+    #[must_use]
+    pub fn image_started(&self, applications: &[Hash]) -> Option<(&Hash, &Image)> {
+        let (uki, kernel) = match applications {
+            [uki] => (uki, None),
+            [uki, kernel] => (uki, Some(*kernel)),
+            _ => return None,
+        };
+        let (uki, image) = self.images.get_key_value(uki)?;
+        (image.kernel == kernel).then_some((uki, image))
+    }
+
+    /// The allowed images after `after`, or from the first, hashes in
+    /// order.
+    pub fn images_after(&self, after: Option<&Hash>) -> impl Iterator<Item = (&Hash, &Image)> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.images.range::<Hash, _>((from, Bound::Unbounded))
+    }
+
+    /// Whether the image was ever allowed, removed since or not.
+    #[must_use]
+    pub fn image_ever(&self, uki: &Hash) -> bool {
+        self.images_ever.contains(uki)
+    }
+
+    /// How many images are allowed.
+    #[must_use]
+    pub fn image_count(&self) -> usize {
+        self.images.len()
+    }
+
+    /// The node, other than `except`, whose current incarnation joined
+    /// with this EK and is not revoked (A5).
+    #[must_use]
+    pub fn ek_holder(&self, pin: &Hash, except: &str) -> Option<&str> {
+        self.nodes
+            .iter()
+            .find(|(id, n)| {
+                id.as_str() != except
+                    && !n.revoked
+                    && n.attested.as_ref().is_some_and(|a| a.ek == *pin)
+            })
+            .map(|(id, _)| id.as_str())
+    }
+
     /// Who a key belongs to, by its hash.
     #[must_use]
     pub fn key(&self, hash: &Hash) -> Option<Owner> {
@@ -397,7 +500,12 @@ impl State {
                 let t = self.open_token(token)?;
                 t.revoked = true;
             }
-            Entry::Held { token, keys, .. } => self.held(token, keys)?,
+            Entry::Held {
+                token,
+                keys,
+                cluster_key,
+                ..
+            } => self.held(token, keys, cluster_key.as_deref())?,
             Entry::Blocked { token, .. } => {
                 let t = self.open_token(token)?;
                 if t.held.is_none() {
@@ -413,7 +521,11 @@ impl State {
                 if t.approved.is_some() {
                     return Err(Refusal::NotHeld);
                 }
-                if shown_fingerprint(&held_fingerprint(held)) != *fingerprint {
+                if shown_fingerprint(&held_fingerprint_attested(
+                    held,
+                    t.held_cluster_key.as_deref(),
+                )) != *fingerprint
+                {
                     return Err(Refusal::Fingerprint);
                 }
                 t.approved = Some(*fingerprint);
@@ -478,6 +590,45 @@ impl State {
                 .apply(*ca, certificate, *stage, *time)
                 .map_err(|_| Refusal::Intermediate)?,
             Entry::Alert { .. } => {}
+            Entry::ImageAllowed {
+                uki,
+                kernel,
+                pcr11,
+                name,
+                ..
+            } => match self.images.get(uki) {
+                Some(image) if image.pcr11 == *pcr11 && image.kernel == *kernel => {
+                    // The same image again: its name is the newest given.
+                    if let Some(image) = self.images.get_mut(uki) {
+                        image.name.clone_from(name);
+                    }
+                }
+                Some(_) => return Err(Refusal::Image),
+                None if self.images.len() >= MAX_IMAGES => return Err(Refusal::Image),
+                None => {
+                    self.images_ever.insert(*uki);
+                    self.images.insert(
+                        *uki,
+                        Image {
+                            kernel: *kernel,
+                            pcr11: *pcr11,
+                            name: name.clone(),
+                        },
+                    );
+                }
+            },
+            Entry::ImageRemoved { uki, .. } => {
+                if self.images.remove(uki).is_none() {
+                    return Err(Refusal::Image);
+                }
+            }
+            Entry::AttestationFailed { token, .. } => {
+                let t = self.open_token(token)?;
+                if t.ek.is_none() {
+                    return Err(Refusal::Attestation);
+                }
+                t.blocked = true;
+            }
         }
         Ok(())
     }
@@ -535,6 +686,9 @@ impl State {
         if self.nodes.get(&t.node).is_some_and(|n| n.revoked) {
             return Err(Refusal::NodeRevoked);
         }
+        if t.ek.is_some() && t.role != Role::Core {
+            return Err(Refusal::TokenMismatch);
+        }
         self.tokens.insert(
             t.token,
             Token {
@@ -548,18 +702,29 @@ impl State {
                 blocked: false,
                 approved: None,
                 joined: false,
+                ek: t.ek,
+                held_cluster_key: None,
             },
         );
         Ok(())
     }
 
-    fn held(&mut self, token: &Id, keys: &[HeldKey]) -> Result<(), Refusal> {
+    fn held(
+        &mut self,
+        token: &Id,
+        keys: &[HeldKey],
+        cluster_key: Option<&[u8]>,
+    ) -> Result<(), Refusal> {
         let t = self.tokens.get(token).ok_or(Refusal::NoToken)?;
         if !t.open() {
             return Err(Refusal::TokenClosed);
         }
         if t.held.is_some() {
             return Err(Refusal::NotHeld);
+        }
+        // An attested token is held only with its cluster key, and only it.
+        if t.ek.is_some() != cluster_key.is_some() {
+            return Err(Refusal::Attestation);
         }
         let kinds: Vec<Kind> = keys.iter().map(|k| k.kind).collect();
         if kinds != kinds_for(t.role) {
@@ -572,6 +737,7 @@ impl State {
         }
         if let Some(t) = self.tokens.get_mut(token) {
             t.held = Some(keys.to_vec());
+            t.held_cluster_key = cluster_key.map(<[u8]>::to_vec);
         }
         Ok(())
     }
@@ -591,6 +757,25 @@ impl State {
             if t.approved.is_none() || held_hashes != joined {
                 return Err(Refusal::NotApproved);
             }
+        }
+        // A1 in the registry too: a pinned token joins only attested, with
+        // its EK, and with the cluster key an operator approved if held.
+        match (&t.ek, &j.attested) {
+            (None, None) => {}
+            (Some(pin), Some(a)) if *pin == a.ek => {
+                if t.held_cluster_key
+                    .as_ref()
+                    .is_some_and(|held| *held != a.cluster_key)
+                {
+                    return Err(Refusal::Attestation);
+                }
+                // A5 again: two joins with one EK can both pass the Endorse
+                // before either is recorded.
+                if self.ek_holder(pin, &j.node).is_some() {
+                    return Err(Refusal::Attestation);
+                }
+            }
+            _ => return Err(Refusal::Attestation),
         }
         let old = self.nodes.get(&j.node);
         if old.is_some_and(|n| n.revoked) {
@@ -653,6 +838,7 @@ impl State {
                 certs,
                 since: j.time,
                 raft_token: None,
+                attested: j.attested.clone(),
             },
         );
         Ok(())

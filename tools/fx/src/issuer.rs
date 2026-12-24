@@ -101,6 +101,8 @@ impl Ask {
                 node: node.clone(),
                 lifetime: *lifetime,
                 source: *source,
+                // The EK pin for an attested core join is not taken yet.
+                ek: None,
             },
             _ => return None,
         })
@@ -471,6 +473,7 @@ fn row_of(row: &Row, table: Table) -> bool {
         (Row::Token { .. }, Table::Tokens)
             | (Row::Node { .. }, Table::Nodes)
             | (Row::Intermediate { .. }, Table::Intermediates)
+            | (Row::Image { .. }, Table::Images)
     )
 }
 
@@ -632,6 +635,18 @@ fn row_text(row: &Row) -> String {
         Row::NextKey { ca: c, spki } => {
             format!("next key {} spki sha256 {}", ca(*c), sha256_hex(spki))
         }
+        Row::Image {
+            uki,
+            kernel,
+            pcr11,
+            name,
+        } => format!(
+            "image {} uki {}{} pcr11 {}",
+            escape(name.as_bytes()),
+            hex(uki),
+            kernel.map_or_else(String::new, |k| format!(" kernel {}", hex(&k))),
+            hex(pcr11)
+        ),
     }
 }
 
@@ -691,6 +706,17 @@ fn row_json(row: &Row) -> Value {
         Row::NextKey { ca: c, spki } => json!({
             "ca": ca(*c),
             "spki_sha256": sha256_hex(spki),
+        }),
+        Row::Image {
+            uki,
+            kernel,
+            pcr11,
+            name,
+        } => json!({
+            "name": name,
+            "uki": hex(uki),
+            "kernel": kernel.map(|k| hex(&k)),
+            "pcr11": hex(pcr11),
         }),
     }
 }

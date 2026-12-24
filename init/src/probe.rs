@@ -32,9 +32,12 @@ mod links;
 mod net;
 mod nosys;
 mod planted;
+mod pool;
 mod process;
+mod refused;
 mod secret;
 mod trace;
+mod vm;
 pub(crate) mod writer;
 
 /// What the probe was asked to do.
@@ -61,6 +64,14 @@ pub(crate) enum Probe {
     /// Exits 0 when all hold, otherwise with a bit for each part that does
     /// not ([`CREDS_IDS`] to [`CREDS_OOM`]).
     Creds { uid: u32, gid: u32 },
+    /// The test image's child pool's service (0017): see [`pool`].
+    Pool,
+    /// A child in one of its slots: see [`pool`].
+    Child(pool::Child),
+    /// `probe vm`: the VM jail pool's service (#345).
+    Vm,
+    /// `probe child vm-escape`: a VM jail's escape probe.
+    VmEscape,
     /// The inspector, run as the one service in `nl-inspect`, which sees
     /// every process: no root-owned file is writable on a writable mount
     /// outside `/proc`, `/sys` and `/dev` (I19); no exited child of PID 1
@@ -133,7 +144,7 @@ pub(crate) enum Probe {
     /// `ptrace` on each, and the request FIFO and the cgroup files that
     /// kill or limit a group do not open for writing. Exits 0 when all
     /// hold, otherwise with a bit for each part that does not
-    /// ([`escalate::ESCALATE_SIGNAL`] to [`escalate::ESCALATE_UNREADABLE`]).
+    /// ([`escalate::ESCALATE_SIGNAL`] to [`escalate::ESCALATE_NET`]).
     Escalate(String),
     /// Check that a symlink planted in its state directory before the boot
     /// changed nothing outside it (init.md, hostile symlink): its state
@@ -172,6 +183,11 @@ pub(crate) enum Probe {
     /// otherwise with a bit for each part that does not
     /// ([`nosys::NOSYS_CALL`] to [`nosys::NOSYS_UNREADABLE`]).
     Nosys,
+    /// Under a real profile (the test image runs it under `felixd.bpf`),
+    /// calls the profile leaves out must fail with `EKEYREJECTED` and one it
+    /// allows must go through (#370). Exits 0 when all hold, otherwise with
+    /// [`refused::REFUSED_PASSED`] or [`refused::REFUSED_ALLOWED`].
+    Refused,
     /// Try to look into a sibling of the same uid and into PID 1, and to
     /// write its own code through `/proc/self/mem` (kernel.md, K7): every
     /// `ptrace` attach, `process_vm_readv`, `/proc/<pid>/mem` open and the
@@ -236,7 +252,8 @@ pub(crate) const CREDS_OOM: i32 = 128;
 pub(crate) const INSPECT_WRITABLE: i32 = 1;
 /// `init probe inspect`: a child of PID 1 stayed a zombie for 100 ms or more.
 pub(crate) const INSPECT_ZOMBIE: i32 = 2;
-/// `init probe inspect`: a launcher's `oom_score_adj` is not -1000.
+/// `init probe inspect`: a launcher's `oom_score_adj` is not -1000 between
+/// starts.
 pub(crate) const INSPECT_LAUNCHER_OOM: i32 = 4;
 /// `init probe inspect`: `/proc/sys` is not a read-only mount.
 pub(crate) const INSPECT_PROC_SYS: i32 = 8;
@@ -301,7 +318,7 @@ pub(crate) const USAGE: &str = "init probe exit <0-255> | init probe deaf | init
      init probe creds <uid> <gid> | init probe inspect | init probe orphans <1-100000> | \
      init probe sysctl | init probe net | init probe planted <file> <NAME,...> <program> [arg ...] | init probe env [NAME=VALUE ...] | init probe cgroup <service> | \
      init probe limits | init probe escalate <service> | init probe links | init probe secret | init probe daemon | \
-     init probe dump | init probe nosys | init probe trace | init probe fill <1-1024> | init probe flood <1-1024> | init probe writer";
+     init probe dump | init probe nosys | init probe refused | init probe trace | init probe fill <1-1024> | init probe flood <1-1024> | init probe writer";
 
 /// The probe the arguments after `probe` ask for, or None for anything
 /// else, which is a usage error.
@@ -338,6 +355,7 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         [what] if what == "daemon" => Some(Probe::Daemon),
         [what] if what == "dump" => Some(Probe::Dump),
         [what] if what == "nosys" => Some(Probe::Nosys),
+        [what] if what == "refused" => Some(Probe::Refused),
         [what] if what == "trace" => Some(Probe::Trace),
         [what, mib] if what == "fill" => {
             let mib = mib.to_str()?;
@@ -361,6 +379,10 @@ pub(crate) fn parse(args: &[std::ffi::OsString]) -> Option<Probe> {
         }
         [what, pairs @ ..] if what == "env" => env::parse(pairs).map(Probe::Env),
         [what, rest @ ..] if what == "planted" => planted::parse(rest).map(Probe::Planted),
+        [what] if what == "pool" => Some(Probe::Pool),
+        [what] if what == "vm" => Some(Probe::Vm),
+        [what, escape] if what == "child" && escape == "vm-escape" => Some(Probe::VmEscape),
+        [what, rest @ ..] if what == "child" => pool::parse_child(rest).map(Probe::Child),
         [what, other] if what == "escalate" => other
             .to_str()
             .filter(|n| crate::config::valid_name(n))
@@ -513,6 +535,35 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// What a launcher's `oom_score_adj` reads as, or None when it is -1000 or
+/// the launcher has exited. A launcher holds its service's score for the
+/// moment around each `clone3` (init.md, "The OOM score"), so another value
+/// is a problem only when `reads` reads in a row, `wait` between them, never
+/// show -1000.
+pub(crate) fn launcher_oom_problem(
+    reads: usize,
+    mut read: impl FnMut() -> std::io::Result<String>,
+    mut wait: impl FnMut(),
+) -> Option<String> {
+    let mut last = None;
+    for n in 0..reads {
+        if n > 0 {
+            wait();
+        }
+        match read() {
+            Ok(v) if v.trim() == "-1000" => return None,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+            {
+                return None;
+            }
+            other => last = Some(format!("{other:?}")),
+        }
+    }
+    last
+}
+
 /// The pids that were zombies in samples at least [`ZOMBIE_MS`] apart.
 /// Each sample is a time in milliseconds and the zombie children of PID 1
 /// seen then.
@@ -588,10 +639,15 @@ pub(crate) fn run(probe: Probe) -> i32 {
         Probe::Daemon => daemon::run(),
         Probe::Dump => dump::run(),
         Probe::Nosys => nosys::run(),
+        Probe::Refused => refused::run(),
         Probe::Trace => trace::run(),
         Probe::Fill(mib) => fill::run(mib),
         Probe::Flood(mib) => flood::run(mib),
         Probe::Writer => writer::run(),
+        Probe::Pool => pool::linux::run_pool(),
+        Probe::Vm => vm::linux::run_service(),
+        Probe::VmEscape => vm::linux::run_escape(),
+        Probe::Child(what) => pool::linux::run_child(&what),
     }
 }
 

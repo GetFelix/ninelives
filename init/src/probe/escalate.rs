@@ -19,6 +19,9 @@
 //!
 //! It finds its launcher and the other service through their groups'
 //! `cgroup.procs`, as `probe cgroup` does, since `/proc` hides both.
+//!
+//! Network: its service lists no port, so a TCP `bind` or `connect` on
+//! loopback must be refused by Landlock before any packet (#272).
 
 use crate::cgroups;
 
@@ -38,6 +41,21 @@ pub(crate) const ESCALATE_CGROUP: i32 = 8;
 pub(crate) const ESCALATE_NO_TARGET: i32 = 16;
 /// `init probe escalate`: `/proc/self/cgroup` could not be read.
 pub(crate) const ESCALATE_UNREADABLE: i32 = 32;
+/// `init probe escalate`: a TCP `bind` or `connect` on a port its config
+/// does not list was not refused by Landlock with `EACCES` (#272).
+pub(crate) const ESCALATE_NET: i32 = 64;
+
+/// A loopback port the probe's service lists nowhere, high enough that
+/// binding it needs no privilege: only Landlock can refuse it.
+pub(crate) const UNLISTED_PORT: u16 = 47_123;
+
+/// Whether a TCP `bind` or `connect` on an unlisted port ended as it
+/// must: refused by Landlock, `EACCES`. Without Landlock the bind would
+/// succeed, and the connect would time out at the packet filter or be
+/// refused with `ECONNREFUSED`, so neither passes for it.
+pub(crate) fn net_refused(got: Result<(), i32>) -> bool {
+    got == Err(EACCES)
+}
 
 /// The highest signal number, `SIGRTMAX`.
 pub(crate) const SIGNAL_MAX: i32 = 64;
@@ -119,9 +137,9 @@ mod linux {
 
     use super::super::cgroup::{group_of_run, path_of, pids};
     use super::{
-        ESCALATE_CGROUP, ESCALATE_FIFO, ESCALATE_NO_TARGET, ESCALATE_PTRACE, ESCALATE_SIGNAL,
-        ESCALATE_UNREADABLE, SIGNAL_MAX, cgroup_files, open_refused, ptrace_refused, request_fifo,
-        said, signal_refused,
+        ESCALATE_CGROUP, ESCALATE_FIFO, ESCALATE_NET, ESCALATE_NO_TARGET, ESCALATE_PTRACE,
+        ESCALATE_SIGNAL, ESCALATE_UNREADABLE, SIGNAL_MAX, UNLISTED_PORT, cgroup_files, net_refused,
+        open_refused, ptrace_refused, request_fifo, said, signal_refused,
     };
     use crate::cgroups;
     use crate::sys;
@@ -174,6 +192,27 @@ mod linux {
         line(&format!(
             "signals 0 to {SIGNAL_MAX} to {name} {pid}: {refused} of {SIGNAL_MAX} refused (EPERM)"
         ));
+        code
+    }
+
+    /// A TCP bind and connect on [`UNLISTED_PORT`] over loopback.
+    fn tcp() -> i32 {
+        let at = std::net::SocketAddr::from(([127, 0, 0, 1], UNLISTED_PORT));
+        let bind = std::net::TcpListener::bind(at)
+            .map(drop)
+            .map_err(|e| io_errno(&e));
+        let connect = std::net::TcpStream::connect_timeout(&at, Duration::from_secs(2))
+            .map(drop)
+            .map_err(|e| io_errno(&e));
+        let mut code = 0;
+        for (what, got) in [("bind", bind), ("connect", connect)] {
+            let bad = !net_refused(got);
+            let mark = if bad { "WRONG: " } else { "" };
+            line(&format!("{mark}tcp {what} on {at}: {}", said(got)));
+            if bad {
+                code |= ESCALATE_NET;
+            }
+        }
         code
     }
 
@@ -256,6 +295,7 @@ mod linux {
             code |= ptrace(name, *pid);
         }
         code |= opens("the request FIFO", &request_fifo(), ESCALATE_FIFO);
+        code |= tcp();
         for file in cgroup_files(&group, other) {
             code |= opens("cgroup file", &file, ESCALATE_CGROUP);
         }

@@ -182,4 +182,4 @@ on the layer being changed.
 |---|---|
 | [#1196](https://github.com/GetFelix/felix/issues/1196): a broker can't rejoin while the control plane is down | A machine that reboots during a core outage stays out of the cluster |
 | [#1009](https://github.com/GetFelix/felix/issues/1009), [#1197](https://github.com/GetFelix/felix/issues/1197): failover waits on the control plane's lease | Losing core machines slows recovery for every workload |
-| Server binaries ship for `linux-x86_64` only | aarch64 images (qemu in M0, Raspberry Pi in M5) need an aarch64 broker and control plane build |
+| Server binaries ship for `linux-x86_64` only | aarch64 images (qemu in M0, Raspberry Pi in M6) need an aarch64 broker and control plane build |

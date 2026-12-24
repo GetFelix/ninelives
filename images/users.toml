@@ -5,6 +5,11 @@
 # numbers are init_uid and init_gid in init.toml and INIT_UID and INIT_GID in
 # init/src/privilege.rs. Service users arrive with the service that needs
 # each one.
+#
+# A service's child pool (decision 0017) reserves its uids as a
+# [[uid_range]] (first, count, gid, service, requirement) instead of named
+# users: they have no lines in /etc/passwd, and its group is <service>-pool.
+# No image has a pool yet.
 
 [[user]]
 name = "root"

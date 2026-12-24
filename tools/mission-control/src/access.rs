@@ -328,6 +328,9 @@ pub(crate) enum Act {
     Assign,
     /// Read the control plane's audit log (cluster scope).
     ControlPlaneAudit,
+    /// A plugin's action: a request on intake that admission checks against
+    /// the grant the plugin declares, on `<noun>:<name>`.
+    Plugin { grant: String, object: String },
 }
 
 impl Act {
@@ -357,6 +360,10 @@ impl Act {
             Act::EditRoles => vec![Need::felix("rbac.policy.manage", scope.tenant_object())],
             Act::Assign => vec![Need::felix("rbac.assignment.manage", scope.tenant_object())],
             Act::ControlPlaneAudit => vec![Need::felix(AUDIT_VIEW, CLUSTER)],
+            Act::Plugin { grant, object } => vec![
+                Need::felix("stream.publish", scope.stream("sys.intake")),
+                Need::admission(grant, object.clone()),
+            ],
         }
     }
 }
@@ -388,7 +395,8 @@ impl Template {
     }
 }
 
-/// The five templates of the design's Roles table, for `scope`.
+/// The five templates of the design's Roles table, for `scope`, and the
+/// sample VM plugin's VM operator.
 pub(crate) fn templates(scope: &Scope) -> Vec<Template> {
     let t = &scope.tenant;
     let f = |action: &str, object: String| Grant::new(Source::Felix, action, object);
@@ -406,6 +414,18 @@ pub(crate) fn templates(scope: &Scope) -> Vec<Template> {
         Grant::new(Source::Admission, "node.poweroff", "node:*"),
         Grant::new(Source::Admission, "node.power", "node:*"),
     ];
+    // The sample's enabled VM plugin declares these grant names; a plugin
+    // adds names, and a tenant admin gives them to a role like any other.
+    let mut vm_operator = operator.clone();
+    for grant in [
+        "vm.create",
+        "vm.start",
+        "vm.stop",
+        "vm.delete",
+        "vm.console",
+    ] {
+        vm_operator.push(Grant::new(Source::Admission, grant, "vm:*"));
+    }
     let tenant_admin = vec![
         f("tenant.manage", scope.tenant_object()),
         f("rbac.view", scope.tenant_object()),
@@ -427,6 +447,12 @@ pub(crate) fn templates(scope: &Scope) -> Vec<Template> {
             name: "Operator",
             about: "Viewer, plus submit and stop work",
             grants: operator,
+        },
+        Template {
+            id: "vm-operator",
+            name: "VM operator",
+            about: "Operator, plus create, start, stop, delete and open the console of VMs (the vm-qemu plugin's grants)",
+            grants: vm_operator,
         },
         Template {
             id: "machine-operator",

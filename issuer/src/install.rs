@@ -61,6 +61,8 @@ const SERVER_KEY: &str = "issuer/keys/server.key";
 const CLUSTER_KEY: &str = "issuer/keys/cluster.key";
 const INTERNAL_KEY: &str = "issuer/keys/internal.key";
 const RAFT_KEY: &str = "issuer/keys/raft.key";
+/// The log key (security-log.md). An issuer provisioned before it has none.
+const LOG_KEY: &str = "issuer/keys/log.key";
 const KEY_LABEL: &str = "PRIVATE KEY";
 const CERT_LABEL: &str = "CERTIFICATE";
 const DIR_MODE: u32 = 0o700;
@@ -342,8 +344,9 @@ pub fn step<D: Disk>(
     data.write(CONFIG, &config.encode()?, FILE_MODE)?;
     data.sync()?;
     let time = now.saturating_mul(1000);
-    let mut reg =
-        Registry::create(registry()?, request.start(time)).map_err(InstallError::Registry)?;
+    let log_key = made.log_spki()?;
+    let mut reg = Registry::create(registry()?, request.start(time, log_key))
+        .map_err(InstallError::Registry)?;
     reg.commit(&Entry::Operators {
         change: OperatorChange::List(answer.operators.clone()),
         operator: CEREMONY.into(),
@@ -398,6 +401,7 @@ fn write_keys(data: &impl Data, made: &Made) -> Result<(), InstallError> {
         (INTERNAL_KEY, &made.internal),
         (RAFT_KEY, &made.raft),
         (assertion.as_str(), &made.assertion),
+        (LOG_KEY, &made.log),
     ] {
         let mut text = Zeroizing::new(Vec::with_capacity(pem::capacity(der.len())));
         pem::push(&mut text, KEY_LABEL, der);
@@ -427,6 +431,7 @@ fn pending(data: &impl Data) -> Result<Option<(Request, Made)>, InstallError> {
         internal: read_key(data, INTERNAL_KEY)?,
         raft: read_key(data, RAFT_KEY)?,
         assertion: read_key(data, &assertion)?,
+        log: read_key(data, LOG_KEY)?,
     };
     Ok(Some((request, made)))
 }
@@ -480,6 +485,8 @@ pub struct Loaded {
     pub config: Config,
     /// The assertion keys, in the config's order, PKCS#8.
     pub assertion_keys: Vec<Zeroizing<Vec<u8>>>,
+    /// The log key, PKCS#8, when Start names one.
+    pub log_key: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl fmt::Debug for Loaded {
@@ -529,6 +536,21 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
         .iter()
         .map(|kid| read_key(data, &assertion_path(kid)))
         .collect::<Result<Vec<_>, InstallError>>()?;
+    // Only the key Start names: a file that holds another would sign
+    // records no reader can check.
+    let log_key = match &start.log_key {
+        None => None,
+        Some(named) => {
+            let key = read_key(data, LOG_KEY)?;
+            if crate::provision::spki(&key, &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING)
+                .as_ref()
+                != Some(named)
+            {
+                return Err(InstallError::Config);
+            }
+            Some(key)
+        }
+    };
     Ok(Loaded {
         server_chain,
         server_key: read_key(data, SERVER_KEY)?,
@@ -536,6 +558,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
         client_roots: vec![cr.clone(), ir.clone(), rr.clone()],
         config,
         assertion_keys,
+        log_key,
     })
 }
 

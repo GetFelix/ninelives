@@ -2,13 +2,15 @@
 
 The `fx` command: asks a NineLives cluster's log why a record exists, what a
 workload's state was after an input, and what a changed module would have
-decided over its history. It is a
+decided over its history, and asks the cluster's admission to run a module.
+It is a
 client a person runs on their own computer, with their own Felix credentials
 ([decision 0011](../../docs/decisions/0011-fx-is-a-client.md)); it is never
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
-`fx why`, `fx at` and `fx what-if` are built. `fx run` is not.
+`fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
+commands but Log.
 
 ## What it does
 
@@ -57,6 +59,52 @@ read, runs each input under the limits its spec set, and is record-only for
 effects: a recorded response reaches the module only when it asked the same
 request, and nothing is ever performed. `--from` and `--to` take offsets or
 RFC 3339 times; by default it compares every input with a recorded decision.
+A `--to` past the last recorded decision stops there and says so, and a range
+with no recorded decision to compare exits 1.
+
+```sh
+fx run stats.wasm --in /stream/orders --in /proc/prices --as /proc/stats
+```
+
+asks the cluster to run `stats.wasm`, a component file on this computer, as
+workload `stats` reading `orders` and `prices`'s output, the way `felixd run`
+asks through intake: it compiles the file first, uploads it to the `modules`
+cache under its sha256, publishes one request on `sys.intake`, and waits up
+to 60 seconds (`--wait-secs`) for admission's decision and the spec record
+for it. Admission decides under the cluster's policy, and the requester is
+you as the broker authenticated you, so only a workload's owner (or an
+operator) can change it. Everything but the module and its inputs is
+felixd's default; other settings stay with `felixd run`. On a workload that
+exists, it refuses before writing anything if the workload has output and the
+module or inputs differ (admission would accept it and the node would park it
+as a spec conflict), or if its spec sets anything fx run would send as the
+default.
+
+```sh
+fx issuer list nodes
+fx issuer alerts --after <hash>
+fx issuer keys --jwks
+```
+
+asks the cluster's issuer, as an operator, through Admin: `list` reads the
+tokens, nodes or intermediates table page by page to its end, `alerts` the
+alerts after the hash the last run printed, and `keys` the assertion keys,
+or with `--jwks` the JWK set for Felix's inline `jwks`. Each is one TLS 1.3
+connection through the join's own client, checked against the issuer root's
+pin, with your operator certificate. They read only, and the issuer logs each
+with your name. These take their own settings (`--issuer`, `--issuer-name`,
+`--issuer-root`, `--operator-cert`, `--operator-key`), not Felix's.
+
+```sh
+fx issuer revoke-node node-7 --yes
+fx issuer make-token storage node-8 --out node-8.cfg --yes
+```
+
+change the registry: revoke a node or a token, or make a join token. Without
+`--yes` each prints what it would send, to which issuer and as whom, and
+sends nothing. With it the command is sent once. `make-token` writes the
+token's config, padded to a config partition, to a new file only you can
+read; the file holds the token's secret, so fx prints only the token's id.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
@@ -65,9 +113,13 @@ and CA file are required.
 
 ## What it promises
 
-- It never writes to Felix (I1): `src/felix.rs` calls only `read`,
-  `cache_get` and `offset_for_time`, and a test fails if it names anything
-  else. A stream's tail is read by asking for a record past its end.
+- `fx why`, `fx at` and `fx what-if` never write to Felix (I1):
+  `src/felix.rs` calls only `read`, `cache_get` and `offset_for_time`, and a
+  test fails if it names anything else. A stream's tail is read by asking for
+  a record past its end.
+- `fx run` writes only the module's hash-named values in `modules` and one
+  request on `sys.intake` (I13), through `src/intake.rs`, which a test holds
+  to those two calls and which no other command's code names.
 - Everything printed from the log is escaped to printable ASCII (I2).
 - A walk is bounded: 64 hops, 65,536 records searched for a claim, no
   record visited twice (I3).
@@ -89,12 +141,17 @@ and CA file are required.
   imports, and run no more inputs than `--max-inputs` (I11).
 - `fx what-if` finds the changes `felixd replay --what-if` finds, with
   felixd-core's own comparison, and performs no effect (I12).
+- `fx run` sends the request `felixd run` sends for the same module and
+  inputs, tested against felixd-core's own admission decision.
 
 Exit status: 0 when the walk reached a source record, a record felixd wrote
-itself or the answer to an effect request, the state was rebuilt, or the
-comparison ran, whatever it found; 1 when any stopped early (the reason is
-printed); 2 for a usage, settings or connection error, or a module file that
-cannot be read.
+itself or the answer to an effect request, the state was rebuilt, the
+comparison ran, whatever it found, or the workload was accepted and recorded;
+1 when any stopped early (the reason is printed), or `fx run`'s request was
+rejected, not settled in time, or may have been published with its answer
+lost (the intake offset it asked at is printed), or admission does not run;
+2 for a usage, settings or connection error, a module file that cannot be
+read or that felixd would refuse, or a write Felix refused.
 
 ## Building and testing
 

@@ -212,9 +212,40 @@ renamed into place and the directory `fsync`ed, with its mode set exactly
 whatever the umask; a link or FIFO at the temporary name is refused, and a
 torn one from a power cut is overwritten.
 
+## TPM structures
+
+`tpm` decodes what the attested join ([attested-join.md](../docs/components/attested-join.md))
+exchanges: `TPM2B_PUBLIC` (ECC and RSA), `TPMS_ATTEST` for quotes and
+certifies, and ECDSA `TPMT_SIGNATURE`, in TPM 2.0 Part 2's layouts. On top
+of them are the issuer's checks: the AK is a restricted, TPM-made P-256
+signing key; a quote or certify is TPM-generated, of the kind asked for,
+signed by the AK and carries this exchange's qualifying data; a quote
+selects exactly PCRs 4, 11, 12 and 13 in the SHA-256 bank with the digest
+of the values sent; a certify names the cluster key, which is a fixed,
+TPM-made signing key. Its tests run on output from swtpm and tpm2-tools,
+kept in `src/tpm/vectors/`.
+
+`tpm::command` sends the join's TPM commands through `/dev/tpmrm0`: it
+makes the EK from the TCG's template L-2, makes and loads the AK under it
+through a PolicySecret session (the EK's policy), makes the cluster key and
+certifies it with the AK, reads PCRs 4, 11, 12 and
+13 and quotes them, and resends a command the TPM asks to retry. Its tests
+replay a transcript recorded from swtpm byte for byte, and run live against
+swtpm when `NINELIVES_SWTPM` names its port. ActivateCredential opens a
+credential made for the AK; the tests use one made by tpm2-tools'
+software `tpm2_makecredential`, until the issuer makes its own.
+
+`tpm::eventlog` replays the firmware's crypto-agile event log to PCR 4's
+SHA-256 value and lists the EFI applications it records, so the issuer can
+check the quoted PCR 4 and that what was started is an allowed UKI and the
+kernel inside it, and nothing before or between. An event it cannot name is
+refused, because the quote does not cover what the log calls an event. Its
+tests agree with the values tpm2-tools' `tpm2_eventlog` computes for the same
+logs, one of them from a real boot of OVMF with swtpm.
+
 ## Fuzzing
 
-`fuzz/` holds three [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)
+`fuzz/` holds four [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)
 targets for the parsers a hostile disk, network or issuer reaches:
 
 | Target | Input | What must hold, besides no panic |
@@ -222,6 +253,8 @@ targets for the parsers a hostile disk, network or issuer reaches:
 | `config` | a config body, sealed with a right header and digest, and the raw start of a partition | an accepted config encodes to the same bytes; parsing holds at most 64 KiB |
 | `frame` | a frame's body, and the raw bytes of a connection | an accepted message, the issuer's or one sent to it, encodes to the same frame; the reader stops at the frame's end; memory is bounded by the body's length, or by the frame limit while reading |
 | `cert` | a certificate in DER | when webpki or x509-cert accepts it too, every field `der` read is the same; memory is bounded by the length |
+| `tpm` | a TPM public area, `TPMS_ATTEST` or signature, or a firmware event log, as the attested join's two sides send them | an accepted public area decodes again from the bytes it kept, which its name and pin hash; memory is bounded by the length |
+| `trustset` | a trust root set, as `nl-trust` reads it from its inbox | an accepted set encodes to the same bytes; memory is bounded by the length |
 
 webpki checks the chains of the same certificates in the join, so a field
 the two read differently would be a check on the wrong certificate. It shows

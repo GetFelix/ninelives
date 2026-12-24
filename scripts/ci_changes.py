@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Which CI jobs a change needs (#276).
+
+  git diff --name-only BASE HEAD | ci_changes.py --event pull_request
+  ci_changes.py --event push < /dev/null
+
+Prints one `name=value` line per output of the `kernel-changes` job, for
+`$GITHUB_OUTPUT`:
+
+- `run`: the x86_64 image jobs (kernel, init binary, image, boot, tests):
+  the change touches what goes into an image or the scripts that build and
+  boot it.
+- `full`: on top of `run`, every aarch64 job and the second build and
+  compare. A push to main, the daily run and a run by hand always set it; a
+  pull request sets it only when it changes a pin (images/components.toml,
+  the Debian locks, the tools, the kernel, a Rust toolchain), anything
+  aarch64, or the workflows themselves. Everything else waits for the next
+  push to main or the daily run.
+- `kernels`: the kernel job's matrix, x86_64 only unless `full`.
+- one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
+  `vm_backup`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  outside it that its tests read, or what every crate job runs.
+
+Anything but a pull request runs everything. `lint` and `python` always
+run and are not listed.
+"""
+import argparse
+import json
+import re
+import sys
+
+# What goes into an image, and the scripts that build, boot and check it.
+IMAGE = re.compile(
+    r"^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|"
+    r"scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|"
+    r"image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|"
+    r"fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)")
+
+# A pin, anything aarch64, or the workflows: the change can break what only
+# the aarch64 jobs or the second build see.
+FULL = re.compile(
+    r"^(images/(components\.toml|tools\.toml|packages\.toml|debian[-a-z0-9]*\.lock)$|kernel/|"
+    r"(.*/)?rust-toolchain\.toml$|scripts/(arch\.sh|pin_toolchain\.py|init_toolchain\.py|image_lock\.py)$|"
+    r".*aarch64.*|\.github/workflows/)")
+
+# Every crate job runs these.
+CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.py)$")
+
+# Each crate job's inputs: its crate, the crates it builds from, and the
+# files outside them its tests read.
+CRATES = {
+    "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
+    "fx": re.compile(r"^(tools/fx/|join/|images/components\.toml$)"),
+    "mission_control": re.compile(r"^tools/mission-control/"),
+    "storage_local": re.compile(r"^plugins/storage-local/"),
+    "ops": re.compile(r"^ops/"),
+    "vm_backup": re.compile(r"^plugins/vm-backup/"),
+    "join": re.compile(r"^join/"),
+    "fuzz": re.compile(r"^join/"),
+    "issuer": re.compile(r"^(issuer/|join/)"),
+}
+
+KERNELS = [
+    {"arch": "x86_64", "image": "arch/x86/boot/bzImage"},
+    {"arch": "aarch64", "image": "arch/arm64/boot/Image"},
+]
+
+
+def outputs(event: str, files: list[str]) -> dict[str, str]:
+    """The kernel-changes job's outputs for a run on `event` that changes
+    `files` (only read for a pull request)."""
+    everything = event != "pull_request"
+
+    def touched(pattern: re.Pattern) -> bool:
+        return everything or any(pattern.match(f) for f in files)
+
+    run = touched(IMAGE)
+    full = run and touched(FULL)
+    out = {
+        "run": run,
+        "full": full,
+        "kernels": json.dumps(KERNELS if full else KERNELS[:1], separators=(",", ":")),
+    }
+    common = touched(CRATES_COMMON)
+    for name, pattern in CRATES.items():
+        out[name] = common or touched(pattern)
+    return {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in out.items()}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--event", required=True, help="GITHUB_EVENT_NAME")
+    args = ap.parse_args()
+    files = [line.strip() for line in sys.stdin if line.strip()]
+    for name, value in outputs(args.event, files).items():
+        print(f"{name}={value}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

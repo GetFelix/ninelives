@@ -19,14 +19,15 @@ use rustix::thread::{
     set_no_new_privs, set_thread_groups, set_thread_res_gid, set_thread_res_uid,
 };
 
-use super::{Ids, LauncherOps, SECUREBITS, Step, gaps, ids, set_up};
+use super::{Ids, LauncherOps, SECUREBITS, Step, gaps, ids, set_up, slot_ids};
 use crate::cgroups;
 use crate::config::Service;
+use crate::config::pool::Pool;
 use crate::launch::{self, Up};
 use crate::machine::Failure;
 use crate::privilege::State;
 use crate::privilege::linux::{every_capability, in_set, read_back};
-use crate::sandbox::linux::{Built, apply_own, build};
+use crate::sandbox::linux::{Built, apply_own, build, build_slot};
 use crate::start::linux::{Launcher, serve};
 use crate::sys;
 
@@ -40,11 +41,70 @@ struct Files {
     run: OwnedFd,
     /// Its own `oom_score_adj`, written around each `clone3`.
     oom: OwnedFd,
+    /// A slot's launcher's own files (0017).
+    slot: Option<SlotFiles>,
+}
+
+/// What a slot's launcher opens while still root, beside [`Files`]: its
+/// slot's `run/cgroup.kill`, which is the service's to write once dropped,
+/// and `run/cgroup.events`, to empty `run/` after each child before the
+/// slot is free again; and its output pipe again, as a description of its
+/// own it can make non-blocking, since the children share fd 1's.
+pub(crate) struct SlotFiles {
+    pub(crate) kill: OwnedFd,
+    pub(crate) events: OwnedFd,
+    pub(crate) out: OwnedFd,
+}
+
+/// What a launcher starts: its service, or the children of one slot of its
+/// service's pool (0017).
+enum Target<'a> {
+    Service(&'a Service),
+    Slot {
+        service: &'a Service,
+        pool: &'a Pool,
+        slot: u32,
+        /// The slot's directory, absolute, if the pool gives it one.
+        state: Option<String>,
+    },
+}
+
+impl Target<'_> {
+    fn ids(&self) -> Result<Ids, &'static str> {
+        match self {
+            Target::Service(service) => ids(service),
+            Target::Slot { pool, slot, .. } => slot_ids(pool, *slot),
+        }
+    }
+
+    fn group(&self) -> String {
+        match self {
+            Target::Service(service) => cgroups::group(&service.name),
+            Target::Slot { service, slot, .. } => cgroups::slot(&service.name, *slot),
+        }
+    }
+
+    fn console(&self) -> bool {
+        match self {
+            Target::Service(service) => service.console,
+            Target::Slot { .. } => false,
+        }
+    }
+
+    fn build(&self) -> Result<Built, Errno> {
+        match self {
+            Target::Service(service) => build(service),
+            Target::Slot { pool, state, .. } => build_slot(pool, state.as_deref()),
+        }
+    }
 }
 
 struct Linux<'a> {
     /// Its end of the socketpair, which it keeps.
     socket: u32,
+    /// Other fds it keeps through `close_fds`: a pool's service's launcher
+    /// holds its slots' sockets.
+    keep: Vec<u32>,
     /// The write end of its service's output pipe, until it is on fds 1
     /// and 2.
     output: u32,
@@ -52,9 +112,9 @@ struct Linux<'a> {
     /// `close_fds` and without close-on-exec, for the join (init.md, "The
     /// join's config partition fd").
     config: bool,
-    /// The service's group under `cgroups::MOUNT`.
+    /// Its group under `cgroups::MOUNT`: the service's, or the slot's.
     group: String,
-    service: &'a Service,
+    target: Target<'a>,
     files: Option<Files>,
     /// Built, then applied to itself, and held for the starts.
     sandbox: Option<Built>,
@@ -71,6 +131,7 @@ pub(crate) fn run(
     socket: OwnedFd,
     output: OwnedFd,
     config: Option<BorrowedFd<'_>>,
+    slots: Vec<OwnedFd>,
     service: &Service,
     data: &str,
     #[cfg(feature = "test-image")] fail: Option<crate::fault::FailAt>,
@@ -104,19 +165,30 @@ pub(crate) fn run(
             sys::exit_now(1);
         }
     }
+    // Its slots' sockets, above the rest, kept for its life.
+    let mut held = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let Ok(high) = fcntl_dupfd_cloexec(&slot, lowest) else {
+            sys::exit_now(1)
+        };
+        held.push(high);
+    }
+    let slots = held;
     let raw = |fd: &OwnedFd| u32::try_from(fd.as_raw_fd()).unwrap_or(u32::MAX);
+    let target = Target::Service(service);
     let mut ops = Linux {
         socket: raw(&socket),
+        keep: slots.iter().map(raw).collect(),
         output: raw(&output),
         config: config.is_some(),
-        group: cgroups::group(&service.name),
-        service,
+        group: target.group(),
+        target,
         files: None,
         sandbox: None,
         #[cfg(feature = "test-image")]
         fail,
     };
-    let started = start(&mut ops, service);
+    let started = start(&mut ops);
     #[cfg(feature = "test-image")]
     let dropped = started.as_ref().ok().copied();
     let up = match started {
@@ -136,6 +208,7 @@ pub(crate) fn run(
         // at once, is gone (I20).
         let attempts = crate::fault::run_launcher();
         let mut held = vec![ops.socket];
+        held.extend(&ops.keep);
         if ops.config {
             held.push(CONFIG_FD.cast_unsigned());
         }
@@ -171,6 +244,22 @@ pub(crate) fn run(
     let (Some(files), Some(sandbox), Ok(ids)) = (&ops.files, &ops.sandbox, ids(service)) else {
         sys::exit_now(1)
     };
+    if let Some(pool) = &service.children {
+        crate::slot::linux::serve_pool(
+            &Launcher {
+                socket: &socket,
+                service,
+                data,
+                run: &files.run,
+                oom: &files.oom,
+                sandbox,
+                capabilities: ids.capabilities,
+                config: ops.config,
+            },
+            pool,
+            slots,
+        )
+    }
     serve(&Launcher {
         socket: &socket,
         service,
@@ -183,14 +272,90 @@ pub(crate) fn run(
     })
 }
 
+/// A slot launcher's whole life (0017), forked by PID 1 before its drop
+/// like a service's launcher: into the slot's `launcher/` group, the same
+/// drop to the slot's uid and the pool's group with no capability, the
+/// pool's sandbox for itself, then `up` on its socket and the slot's
+/// starts until the socket closes. Its stdio is the service's output pipe,
+/// which every child it starts inherits. Never returns.
+pub(crate) fn run_slot(
+    socket: OwnedFd,
+    output: OwnedFd,
+    service: &Service,
+    pool: &Pool,
+    slot: u32,
+    data: &str,
+) -> ! {
+    std::panic::set_hook(Box::new(|_| {}));
+    let (Ok(socket), Ok(output)) = (
+        fcntl_dupfd_cloexec(&socket, 3),
+        fcntl_dupfd_cloexec(&output, 3),
+    ) else {
+        sys::exit_now(1)
+    };
+    let state = pool
+        .state_quota
+        .map(|_| format!("{data}/{}/{}/{slot}", crate::data::CHILDREN, service.name));
+    let raw = |fd: &OwnedFd| u32::try_from(fd.as_raw_fd()).unwrap_or(u32::MAX);
+    let target = Target::Slot {
+        service,
+        pool,
+        slot,
+        state: state.clone(),
+    };
+    let mut ops = Linux {
+        socket: raw(&socket),
+        keep: Vec::new(),
+        output: raw(&output),
+        config: false,
+        group: target.group(),
+        target,
+        files: None,
+        sandbox: None,
+        #[cfg(feature = "test-image")]
+        fail: None,
+    };
+    let up = match start(&mut ops) {
+        Ok(_) => Up::Up,
+        Err(Failure { step, errno }) => Up::Failed { step, errno },
+    };
+    drop(output);
+    let message = launch::encode_up(up);
+    let sent = sendmsg(
+        &socket,
+        &[IoSlice::new(&message)],
+        &mut SendAncillaryBuffer::default(),
+        SendFlags::empty(),
+    );
+    if up != Up::Up || sent.is_err() {
+        sys::exit_now(1);
+    }
+    let (Some(files), Some(sandbox)) = (&ops.files, &ops.sandbox) else {
+        sys::exit_now(1)
+    };
+    let Some(own) = &files.slot else {
+        sys::exit_now(1)
+    };
+    crate::slot::linux::serve_slot(&crate::slot::linux::SlotLauncher {
+        socket: &socket,
+        pool,
+        slot,
+        run: &files.run,
+        oom: &files.oom,
+        files: own,
+        sandbox,
+        state: state.as_deref(),
+    })
+}
+
 /// The config partition's fd in the join's launcher and in the join.
 const CONFIG_FD: i32 = 3;
 /// The lowest fd the join's launcher moves its socket and pipe to.
 const ABOVE_CONFIG: i32 = 4;
 
-fn start(ops: &mut Linux<'_>, service: &Service) -> Result<State, Failure> {
+fn start(ops: &mut Linux<'_>) -> Result<State, Failure> {
     // EINVAL: the config asked for what a launcher never does.
-    let ids = ids(service).map_err(|step| Failure {
+    let ids = ops.target.ids().map_err(|step| Failure {
         step,
         errno: Errno::INVAL.raw_os_error(),
     })?;
@@ -288,7 +453,7 @@ impl Linux<'_> {
             Step::Dumpable => set_dumpable_behavior(DumpableBehavior::NotDumpable),
             Step::NoNewPrivs => set_no_new_privs(true),
             Step::BuildSandbox => {
-                self.sandbox = Some(build(self.service)?);
+                self.sandbox = Some(self.target.build()?);
                 Ok(())
             }
             Step::OwnSandbox => apply_own(self.sandbox.as_ref().ok_or(Errno::BADF)?),
@@ -302,6 +467,7 @@ impl Linux<'_> {
     fn close_fds(&self) -> Result<(), Errno> {
         let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
         let mut kept = vec![self.socket, self.output];
+        kept.extend(&self.keep);
         if self.config {
             kept.push(CONFIG_FD.cast_unsigned());
         }
@@ -321,7 +487,7 @@ impl Linux<'_> {
         // the launcher is still root; `O_NOCTTY`, so the launcher itself
         // never takes it as a controlling terminal. Its output pipe stays
         // held above 2, unused.
-        let (stdin, out) = if self.service.console {
+        let (stdin, out) = if self.target.console() {
             ("/dev/console", None)
         } else {
             ("/dev/null", Some(self.output))
@@ -352,6 +518,29 @@ impl Linux<'_> {
             OFlags::WRONLY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        Ok(Files { run, oom })
+        let slot = match self.target {
+            Target::Slot { .. } => {
+                let file = |name: &str, flags: OFlags| {
+                    open(
+                        format!("{}/{}/run/{name}", cgroups::MOUNT, self.group),
+                        flags | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                        Mode::empty(),
+                    )
+                };
+                Some(SlotFiles {
+                    kill: file("cgroup.kill", OFlags::WRONLY)?,
+                    events: file("cgroup.events", OFlags::RDONLY)?,
+                    // A pipe opened through /proc is a new open file
+                    // description, so O_NONBLOCK here is not the children's.
+                    out: open(
+                        "/proc/self/fd/1",
+                        OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                        Mode::empty(),
+                    )?,
+                })
+            }
+            Target::Service(_) => None,
+        };
+        Ok(Files { run, oom, slot })
     }
 }

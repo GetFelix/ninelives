@@ -47,7 +47,32 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    /// `fx issuer ...`: an Admin command at the issuer.
+    Issuer {
+        ask: crate::issuer::Ask,
+        json: bool,
+        /// Send a command that changes the registry, not just preview it.
+        yes: bool,
+        conn: Box<crate::issuer::IssuerConn>,
+    },
+    /// `fx node replace`, which previews only and needs no settings.
+    Replace(Box<crate::replace::Ask>),
+    Run {
+        /// The component file's path, as given.
+        module: String,
+        /// The workload to run it as, `/proc/<id>`.
+        path: String,
+        /// The paths of the streams it reads, in the order given.
+        inputs: Vec<String>,
+        /// How long to wait for admission's decision and its spec record.
+        wait: Duration,
+        json: bool,
+        conn: Box<Conn>,
+    },
 }
+
+/// How long `fx run` waits for admission unless `--wait-secs` says otherwise.
+pub(crate) const WAIT_SECS: u64 = 60;
 
 /// Inputs `fx at` and `fx what-if` run at most unless `--max-inputs` says otherwise (I11).
 pub(crate) const MAX_INPUTS: u64 = 1_000_000;
@@ -71,6 +96,18 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--max-inputs <n>] [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
+       fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
+             [--json] [settings]
+       fx issuer list tokens|nodes|intermediates [--json] [issuer settings]
+       fx issuer alerts [--after <hash>] [--json] [issuer settings]
+       fx issuer keys [--jwks] [--json] [issuer settings]
+       fx issuer revoke-node <id> [--yes] [issuer settings]
+       fx issuer revoke-token <token> [--yes] [issuer settings]
+       fx issuer approve <token> <fingerprint> [--yes] [issuer settings]
+       fx issuer make-token core|storage|worker <node> --out <path>
+             [--lifetime-mins <n>] [--from <prefix>] [--yes] [issuer settings]
+       fx node replace <id> --role <core|storage|worker> --reason <text>
+             [--keep-evidence] [--retire] [--json]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -87,8 +124,37 @@ modules cache, over a workload's recorded inputs and lists every decision
 record-only: a recorded response reaches the module only when it asked the
 same request, and nothing is ever performed. It compares from --from (the
 first input by default) to --to or the last input with a recorded decision,
-starting from the nearest snapshot the module can read. It reads only, and
+whichever is first, starting from the nearest snapshot the module can read. It
+exits 1 when no input in that range has a recorded decision. It reads only, and
 runs at most 1000000 inputs unless --max-inputs says more.
+
+run asks the cluster to run <module>, a component file, as workload <id>,
+reading the streams the --in paths name, and waits up to 60 seconds (or
+--wait-secs) for admission to decide and record it. Admission decides under
+the cluster's policy, as you: a workload is changed only by its owner. It
+writes the module to the modules cache and one request to sys.intake, and
+nothing else. Everything but the module and its inputs is felixd's default,
+so it refuses a workload whose spec sets more, or that has output from
+another module or inputs.
+
+issuer asks the cluster's issuer, as an operator: list reads a registry
+table to its end, alerts the alerts after --after (the hash the last run
+printed), and keys the assertion keys, or with --jwks the JWK set for
+Felix's inline jwks. revoke-node, revoke-token, approve and make-token
+change the registry: without --yes each prints what it would send and sends
+nothing. approve takes the fingerprint a held core machine shows on its
+console, eight groups of four hex digits, as you read it there.
+make-token writes the new token's config, padded to a config partition, to
+--out, a new file only you can read; it holds the token's secret. The issuer
+logs every command with your name.
+
+node replace lists, in order, every step that replaces a machine believed
+compromised: cutting it off, revoking it at the issuer and the control plane,
+rotating what it could reach, the wipe and the rejoin under a new id, with the
+extra steps its role needs, the request each makes, who carries it out and the
+grant it needs. This build previews only: it sends nothing and needs no
+settings. --keep-evidence adds a disk snapshot before the wipe; --retire leaves
+out the rejoin.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
 
@@ -103,9 +169,20 @@ Settings, each a flag or the environment variable beside it:
   --key-file <path>          FX_KEY_FILE      its key, private to you
   --timeout-secs <n>         FX_TIMEOUT_SECS  default 30
 
-Exit status: 0 when the walk reached its end, the state was rebuilt or the
-comparison ran, whatever it found; 1 when any stopped early; 2 for a usage,
-settings or connection error.
+Issuer settings, for fx issuer only, each required:
+  --issuer <host:port,...>   FX_ISSUER        the issuer's addresses
+  --issuer-name <name>       FX_ISSUER_NAME   the name on its certificate
+  --issuer-root <hex>        FX_ISSUER_ROOT   SHA-256 of its root's public key
+  --operator-cert <path>     FX_OPERATOR_CERT your operator certificate, PEM
+  --operator-key <path>      FX_OPERATOR_KEY  its PKCS#8 key, private to you
+
+Exit status: 0 when the walk reached its end, the state was rebuilt, the
+comparison ran, whatever it found, or the workload was accepted and
+recorded; 1 when any stopped early, or the request was rejected, not
+settled in time or may have been published with its answer lost, or
+admission does not run, or the issuer answered refused or not found; 2 for a
+usage, settings or connection error, a module refused before anything was
+written, a write Felix refused, or an issuer answer that breaks the protocol.
 ";
 
 const SETTINGS: [(&str, &str); 9] = [
@@ -132,6 +209,15 @@ pub(crate) fn parse(
         Some("why") => "why",
         Some("at") => "at",
         Some("what-if") => "what-if",
+        Some("run") => "run",
+        Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("node") => {
+            let rest: Vec<String> = args.cloned().collect();
+            if rest.iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::replace::parse(&rest).map(|ask| Command::Replace(Box::new(ask)));
+        }
         Some(other) => {
             return Err(format!(
                 "unknown command {:?}",
@@ -145,6 +231,9 @@ pub(crate) fn parse(
     let mut max_inputs = None;
     let mut from = None;
     let mut to = None;
+    let mut inputs: Vec<String> = Vec::new();
+    let mut run_as = None;
+    let mut wait_secs = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
@@ -158,6 +247,27 @@ pub(crate) fn parse(
                 return Err(format!("{arg} given twice"));
             }
             *slot = Some(value.clone());
+        } else if command == "run" && arg == "--in" {
+            let value = args.next().ok_or("--in needs a path")?;
+            inputs.push(value.clone());
+        } else if command == "run" && arg == "--as" {
+            let value = args.next().ok_or("--as needs a path")?;
+            if run_as.is_some() {
+                return Err("--as given twice".to_owned());
+            }
+            run_as = Some(value.clone());
+        } else if command == "run" && arg == "--wait-secs" {
+            let value = args.next().ok_or("--wait-secs needs a value")?;
+            if wait_secs.is_some() {
+                return Err("--wait-secs given twice".to_owned());
+            }
+            wait_secs = Some(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|t| (1..=3600).contains(t))
+                    .ok_or("--wait-secs is 1 to 3600")?,
+            );
         } else if (command == "at" || command == "what-if") && arg == "--max-inputs" {
             let value = args.next().ok_or("--max-inputs needs a value")?;
             if max_inputs.is_some() {
@@ -195,6 +305,20 @@ pub(crate) fn parse(
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
+        ("run", [module]) => match run_as.take() {
+            Some(path) if !inputs.is_empty() => Shape::Run(module.clone(), path),
+            Some(_) => {
+                return Err("give each stream the workload reads with --in <path>".to_owned());
+            }
+            None => return Err("give the workload with --as /proc/<id>".to_owned()),
+        },
+        ("run", _) => {
+            return Err(
+                "give fx run <module> --in <path>... --as /proc/<id>, such as \
+                 fx run stats.wasm --in /stream/orders --as /proc/stats"
+                    .to_owned(),
+            );
+        }
         ("what-if", _) => {
             return Err(
                 "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm /proc/scheduler"
@@ -280,7 +404,242 @@ pub(crate) fn parse(
             json,
             conn,
         },
+        Shape::Run(module, path) => Command::Run {
+            module,
+            path,
+            inputs,
+            wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
+            json,
+            conn,
+        },
     })
+}
+
+const ISSUER_SETTINGS: [(&str, &str); 5] = [
+    ("--issuer", "FX_ISSUER"),
+    ("--issuer-name", "FX_ISSUER_NAME"),
+    ("--issuer-root", "FX_ISSUER_ROOT"),
+    ("--operator-cert", "FX_OPERATOR_CERT"),
+    ("--operator-key", "FX_OPERATOR_KEY"),
+];
+
+/// `fx issuer`'s words and settings, after the word `issuer`.
+fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Command, String> {
+    use crate::issuer::{Ask, IssuerConn};
+    use ninelives_join::wire::admin::Table;
+    let mut args = args.iter();
+    let mut words: Vec<String> = Vec::new();
+    let mut json = false;
+    let mut jwks = false;
+    let mut yes = false;
+    let mut after = None;
+    let mut out = None;
+    let mut lifetime = None;
+    let mut source = None;
+    let mut given: Vec<(&str, String)> = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--json" {
+            json = true;
+        } else if arg == "--jwks" {
+            jwks = true;
+        } else if arg == "--yes" {
+            yes = true;
+        } else if arg == "--out" {
+            let value = args.next().ok_or("--out needs a path")?;
+            if out.replace(PathBuf::from(value)).is_some() {
+                return Err("--out given twice".to_owned());
+            }
+        } else if arg == "--lifetime-mins" {
+            let value = args.next().ok_or("--lifetime-mins needs a value")?;
+            let minutes = value
+                .parse::<u8>()
+                .ok()
+                .filter(|m| (1..=60).contains(m))
+                .ok_or("--lifetime-mins is 1 to 60")?;
+            if lifetime.replace(minutes).is_some() {
+                return Err("--lifetime-mins given twice".to_owned());
+            }
+        } else if arg == "--from" {
+            let value = args.next().ok_or("--from needs a prefix")?;
+            let prefix = source_prefix(value).ok_or_else(|| {
+                format!(
+                    "--from {:?} is not an address prefix with no host bits, such as 10.0.4.0/24",
+                    crate::render::escape(value.as_bytes())
+                )
+            })?;
+            if source.replace(prefix).is_some() {
+                return Err("--from given twice".to_owned());
+            }
+        } else if arg == "--after" {
+            let value = args.next().ok_or("--after needs a hash")?;
+            if after.is_some() {
+                return Err("--after given twice".to_owned());
+            }
+            after = Some(hex32(value).ok_or("--after is the 64 hex digits fx printed")?);
+        } else if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        } else if let Some((flag, _)) = ISSUER_SETTINGS.iter().find(|(f, _)| f == arg) {
+            let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
+            if given.iter().any(|(f, _)| f == flag) {
+                return Err(format!("{flag} given twice"));
+            }
+            given.push((flag, value.clone()));
+        } else if arg.starts_with('-') {
+            return Err(format!(
+                "unknown flag {:?}",
+                crate::render::escape(arg.as_bytes())
+            ));
+        } else {
+            words.push(arg.clone());
+        }
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let ask = match words.as_slice() {
+        ["list", "tokens"] => Ask::List(Table::Tokens),
+        ["list", "nodes"] => Ask::List(Table::Nodes),
+        ["list", "intermediates"] => Ask::List(Table::Intermediates),
+        ["alerts"] => Ask::Alerts { after },
+        ["keys"] => Ask::Keys { jwks },
+        ["revoke-node", node] => Ask::RevokeNode(node_id(node)?),
+        ["revoke-token", token] => Ask::RevokeToken(
+            hex16(token).ok_or("a token id is the 32 hex digits fx issuer list tokens prints")?,
+        ),
+        ["approve", token, groups @ ..] if !groups.is_empty() => Ask::Approve {
+            token: hex16(token)
+                .ok_or("a token id is the 32 hex digits fx issuer list tokens prints")?,
+            fingerprint: console_fingerprint(groups).ok_or(
+                "the fingerprint is the eight groups of four hex digits the machine's console shows",
+            )?,
+        },
+        ["make-token", role, node] => Ask::MakeToken {
+            role: ninelives_join::state::Role::from_name(role)
+                .ok_or("the role is core, storage or worker")?,
+            node: node_id(node)?,
+            lifetime: lifetime.take(),
+            source: source.take(),
+            out: out
+                .take()
+                .ok_or("give the file for the config with --out <path>")?,
+        },
+        _ => {
+            return Err(
+                "give fx issuer list tokens|nodes|intermediates, alerts, keys, revoke-node <id>, \
+                 revoke-token <token>, approve <token> <fingerprint> or make-token <role> <node> \
+                 --out <path>"
+                    .to_owned(),
+            );
+        }
+    };
+    if lifetime.is_some() || source.is_some() || out.is_some() {
+        return Err("--out, --lifetime-mins and --from are for fx issuer make-token".to_owned());
+    }
+    if yes && !ask.writes() {
+        return Err("--yes is for the commands that change the registry".to_owned());
+    }
+    if after.is_some() && !matches!(ask, Ask::Alerts { .. }) {
+        return Err("--after is for fx issuer alerts".to_owned());
+    }
+    if jwks && !matches!(ask, Ask::Keys { .. }) {
+        return Err("--jwks is for fx issuer keys".to_owned());
+    }
+    let need = |flag: &str| -> Result<String, String> {
+        let var = ISSUER_SETTINGS
+            .iter()
+            .find(|(f, _)| *f == flag)
+            .map_or("", |(_, v)| *v);
+        given
+            .iter()
+            .find(|(f, _)| *f == flag)
+            .map(|(_, v)| v.clone())
+            .or_else(|| env(var))
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("{flag} or {var} is required"))
+    };
+    let addresses: Vec<String> = need("--issuer")?
+        .split(',')
+        .map(|a| a.trim().to_owned())
+        .collect();
+    for a in &addresses {
+        broker(a).map_err(|_| {
+            format!(
+                "issuer address {:?} is not host:port",
+                crate::render::escape(a.as_bytes())
+            )
+        })?;
+    }
+    let name = need("--issuer-name")?;
+    let root = hex32(&need("--issuer-root")?)
+        .ok_or("--issuer-root is the 64 hex digits of the root's SHA-256")?;
+    let conn = Box::new(IssuerConn {
+        addresses,
+        name,
+        root,
+        cert_file: need("--operator-cert")?.into(),
+        key_file: need("--operator-key")?.into(),
+    });
+    Ok(Command::Issuer {
+        ask,
+        json,
+        yes,
+        conn,
+    })
+}
+
+/// A node id, as the join checks one.
+fn node_id(text: &str) -> Result<String, String> {
+    if ninelives_join::wire::valid_node_id(text) {
+        Ok(text.to_owned())
+    } else {
+        Err(format!(
+            "{:?} is not a node id: one lowercase label of a-z, 0-9 and -",
+            crate::render::escape(text.as_bytes())
+        ))
+    }
+}
+
+/// An address prefix with no host bits, such as `10.0.4.0/24`.
+fn source_prefix(text: &str) -> Option<ninelives_join::wire::admin::Source> {
+    use ninelives_join::wire::admin::Source;
+    let (addr, len) = text.split_once('/')?;
+    let len: u8 = len.parse().ok()?;
+    let source = match addr.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(a) => Source::V4(a.octets(), len),
+        std::net::IpAddr::V6(a) => Source::V6(a.octets(), len),
+    };
+    source.valid().then_some(source)
+}
+
+/// 32 hex digits as 16 bytes.
+fn hex16(text: &str) -> Option<[u8; 16]> {
+    hex_bytes(text)
+}
+
+/// The fingerprint as the console shows it and the operator reads it: eight
+/// groups of four hex digits, given as eight words or as one with spaces.
+/// Either case. No other spelling.
+fn console_fingerprint(words: &[&str]) -> Option<[u8; 16]> {
+    let groups: Vec<&str> = words.iter().flat_map(|w| w.split(' ')).collect();
+    if groups.len() != 8 || groups.iter().any(|g| g.len() != 4) {
+        return None;
+    }
+    hex_bytes(&groups.concat())
+}
+
+/// `2 * N` hex digits, either case, as `N` bytes.
+fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N.checked_mul(2)? || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (byte, pair) in out.iter_mut().zip(text.as_bytes().chunks(2)) {
+        let pair = std::str::from_utf8(pair).ok()?;
+        *byte = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn hex32(text: &str) -> Option<[u8; 32]> {
+    hex_bytes(text)
 }
 
 /// The words a command was given.
@@ -288,6 +647,7 @@ enum Shape {
     Why(String),
     At(String, String),
     WhatIf(String, String),
+    Run(String, String),
 }
 
 fn broker(text: &str) -> Result<Broker, String> {
@@ -378,6 +738,252 @@ mod tests {
 
     fn none(_: &str) -> Option<String> {
         None
+    }
+
+    fn issuer_args(words: &[&str]) -> Vec<String> {
+        let mut a = args(&["issuer"]);
+        a.extend(args(words));
+        a.extend(args(&[
+            "--issuer",
+            "10.0.0.9:7443,issuer.example:7443",
+            "--issuer-name",
+            "issuer.example",
+            "--issuer-root",
+            &"ab".repeat(32),
+            "--operator-cert",
+            "/tmp/op.pem",
+            "--operator-key",
+            "/tmp/op.key",
+        ]));
+        a
+    }
+
+    #[test]
+    fn fx_issuer_reads_its_own_settings() {
+        use crate::issuer::Ask;
+        use ninelives_join::wire::admin::Table;
+        let Command::Issuer {
+            ask, json, conn, ..
+        } = parse(&issuer_args(&["list", "nodes", "--json"]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::List(Table::Nodes));
+        assert!(json);
+        assert_eq!(conn.addresses, ["10.0.0.9:7443", "issuer.example:7443"]);
+        assert_eq!(conn.root, [0xab; 32]);
+        let hash = "0f".repeat(32);
+        let Command::Issuer { ask, .. } =
+            parse(&issuer_args(&["alerts", "--after", &hash]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            ask,
+            Ask::Alerts {
+                after: Some([0x0f; 32])
+            }
+        );
+        let Command::Issuer { ask, .. } = parse(&issuer_args(&["keys", "--jwks"]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::Keys { jwks: true });
+        // The environment fills a setting, and the Felix settings are not needed.
+        let mut a = issuer_args(&["keys"]);
+        let i = a.iter().position(|x| x == "--issuer-name").unwrap();
+        a.drain(i..i + 2);
+        let env = |var: &str| (var == "FX_ISSUER_NAME").then(|| "from.env".to_owned());
+        let Command::Issuer { conn, .. } = parse(&a, &env).unwrap() else {
+            panic!()
+        };
+        assert_eq!(conn.name, "from.env");
+    }
+
+    #[test]
+    fn fx_issuer_reads_the_writes_and_their_options() {
+        use crate::issuer::Ask;
+        use ninelives_join::state::Role;
+        use ninelives_join::wire::admin::Source;
+        let Command::Issuer { ask, yes, .. } =
+            parse(&issuer_args(&["revoke-node", "node-7", "--yes"]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::RevokeNode("node-7".to_owned()));
+        assert!(yes);
+        let token = "0a".repeat(16);
+        let Command::Issuer { ask, yes, .. } =
+            parse(&issuer_args(&["revoke-token", &token]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::RevokeToken([0x0a; 16]));
+        assert!(!yes);
+        // The fingerprint as eight words, or as the console's one line,
+        // either case.
+        let want = Ask::Approve {
+            token: [0x0a; 16],
+            fingerprint: [
+                0xab, 0x12, 0xcd, 0x34, 0x00, 0x01, 0xfe, 0xdc, 0x9a, 0x0b, 0x77, 0x66, 0x01, 0x02,
+                0x0f, 0xf0,
+            ],
+        };
+        let groups = [
+            "ab12", "CD34", "0001", "fedc", "9a0b", "7766", "0102", "0ff0",
+        ];
+        let mut words = vec!["approve", token.as_str()];
+        words.extend(groups);
+        words.push("--yes");
+        let Command::Issuer { ask, yes, .. } = parse(&issuer_args(&words), &none).unwrap() else {
+            panic!()
+        };
+        assert_eq!(ask, want);
+        assert!(yes);
+        let line = groups.join(" ");
+        let Command::Issuer { ask, .. } =
+            parse(&issuer_args(&["approve", &token, &line]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, want);
+        let Command::Issuer { ask, .. } = parse(
+            &issuer_args(&[
+                "make-token",
+                "core",
+                "core-1",
+                "--out",
+                "/tmp/c.cfg",
+                "--lifetime-mins",
+                "45",
+                "--from",
+                "2001:db8::/32",
+            ]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let mut v6 = [0u8; 16];
+        v6[..4].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8]);
+        assert_eq!(
+            ask,
+            Ask::MakeToken {
+                role: Role::Core,
+                node: "core-1".to_owned(),
+                lifetime: Some(45),
+                source: Some(Source::V6(v6, 32)),
+                out: PathBuf::from("/tmp/c.cfg"),
+            }
+        );
+    }
+
+    #[test]
+    fn fx_issuer_refuses_writes_it_cannot_send() {
+        for (words, needle) in [
+            (&["revoke-node", "Node_7"][..], "not a node id"),
+            (&["revoke-token", "abc"], "32 hex digits"),
+            (&["revoke-token", &"+a".repeat(16)], "32 hex digits"),
+            (&["approve", &"0a".repeat(16)], "give fx issuer"),
+            (
+                &[
+                    "approve",
+                    &"0a".repeat(16),
+                    "ab12 cd34 0001 fedc 9a0b 7766 0102",
+                ],
+                "eight groups",
+            ),
+            (
+                &[
+                    "approve",
+                    &"0a".repeat(16),
+                    "ab12cd340001fedc9a0b776601020ff0",
+                ],
+                "eight groups",
+            ),
+            (
+                &[
+                    "approve",
+                    &"0a".repeat(16),
+                    "ab12 cd34 0001 fedc 9a0b 7766 0102 0ffg",
+                ],
+                "eight groups",
+            ),
+            (
+                &[
+                    "approve",
+                    &"0a".repeat(16),
+                    "ab12  cd34 0001 fedc 9a0b 7766 0102 0ff0",
+                ],
+                "eight groups",
+            ),
+            (&["make-token", "core", "core-1"], "--out"),
+            (
+                &["make-token", "admin", "core-1", "--out", "x"],
+                "core, storage or worker",
+            ),
+            (
+                &[
+                    "make-token",
+                    "worker",
+                    "w-1",
+                    "--out",
+                    "x",
+                    "--from",
+                    "10.0.4.1/24",
+                ],
+                "no host bits",
+            ),
+            (
+                &[
+                    "make-token",
+                    "worker",
+                    "w-1",
+                    "--out",
+                    "x",
+                    "--lifetime-mins",
+                    "61",
+                ],
+                "1 to 60",
+            ),
+            (&["list", "nodes", "--yes"], "--yes is for"),
+            (&["keys", "--out", "x"], "for fx issuer make-token"),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn fx_issuer_refuses_what_it_does_not_take() {
+        for (words, needle) in [
+            (&["list"][..], "give fx issuer"),
+            (&["list", "operators"], "give fx issuer"),
+            (&["alerts", "--after", "abc"], "64 hex digits"),
+            (&["keys", "--after", &"00".repeat(32)], "--after is for"),
+            (&["alerts", "--jwks"], "--jwks is for"),
+            (&["keys", "--brokers", "x:1"], "unknown flag"),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
+        for drop in [
+            "--issuer",
+            "--issuer-name",
+            "--issuer-root",
+            "--operator-cert",
+            "--operator-key",
+        ] {
+            let mut a = issuer_args(&["keys"]);
+            let i = a.iter().position(|x| x == drop).unwrap();
+            a.drain(i..i + 2);
+            let error = parse(&a, &none).unwrap_err();
+            assert!(error.contains(drop), "{drop}: {error}");
+        }
+        let mut a = issuer_args(&["keys"]);
+        let i = a.iter().position(|x| x == "--issuer-root").unwrap();
+        a[i + 1] = "zz".repeat(32);
+        assert!(parse(&a, &none).unwrap_err().contains("--issuer-root"));
     }
 
     #[test]
@@ -639,6 +1245,102 @@ mod tests {
         // --from and --to are what-if's alone.
         let mut a = full();
         a.extend(args(&["--from", "1"]));
+        assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
+    fn reads_fx_run() {
+        let run = |extra: &[&str]| {
+            let mut a = args(&["run"]);
+            a.extend(args(extra));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        let Command::Run {
+            module,
+            path,
+            inputs,
+            wait,
+            json,
+            ..
+        } = run(&[
+            "stats.wasm",
+            "--in",
+            "/stream/orders",
+            "--as",
+            "/proc/stats",
+        ])
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (module.as_str(), path.as_str()),
+            ("stats.wasm", "/proc/stats")
+        );
+        assert_eq!(inputs, ["/stream/orders"]);
+        assert_eq!(wait, Duration::from_secs(WAIT_SECS));
+        assert!(!json);
+        let Command::Run {
+            inputs, wait, json, ..
+        } = run(&[
+            "--in",
+            "/stream/orders",
+            "--as",
+            "/proc/stats",
+            "stats.wasm",
+            "--in",
+            "/proc/prices",
+            "--wait-secs",
+            "5",
+            "--json",
+        ])
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(inputs, ["/stream/orders", "/proc/prices"]);
+        assert_eq!(wait, Duration::from_secs(5));
+        assert!(json);
+        for bad in [
+            &["stats.wasm", "--as", "/proc/stats"][..],
+            &["stats.wasm", "--in", "/stream/orders"],
+            &["--in", "/stream/orders", "--as", "/proc/stats"],
+            &["a.wasm", "b.wasm", "--in", "/stream/o", "--as", "/proc/s"],
+            &[
+                "a.wasm",
+                "--in",
+                "/stream/o",
+                "--as",
+                "/proc/s",
+                "--as",
+                "/proc/t",
+            ],
+            &[
+                "a.wasm",
+                "--in",
+                "/stream/o",
+                "--as",
+                "/proc/s",
+                "--wait-secs",
+                "0",
+            ],
+            &[
+                "a.wasm",
+                "--in",
+                "/stream/o",
+                "--as",
+                "/proc/s",
+                "--max-inputs",
+                "5",
+            ],
+            &["a.wasm", "--in"],
+        ] {
+            assert!(run(bad).is_err(), "{bad:?}");
+        }
+        // --in and --as are run's alone.
+        let mut a = full();
+        a.extend(args(&["--in", "/stream/orders"]));
         assert!(parse(&a, &none).is_err());
     }
 }

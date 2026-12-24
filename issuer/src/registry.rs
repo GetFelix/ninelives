@@ -340,6 +340,24 @@ impl<D: Disk> Registry<D> {
         self.alerts.get(from..)
     }
 
+    /// Every entry, read back from the file, each with its chain hash, for
+    /// Admin's Log. The registry keeps only what entries fold to, so this
+    /// reads the whole file; a relay asks about once a minute.
+    ///
+    /// # Errors
+    ///
+    /// The file does not read, or no longer reads as whole entries.
+    pub fn entries(&mut self) -> io::Result<Vec<(Entry, Hash)>> {
+        let bytes = self.disk.read_all()?;
+        let read = log::read(&bytes).map_err(|e| io::Error::other(e.to_string()))?;
+        if read.torn || read.last != self.last {
+            return Err(io::Error::other(
+                "the registry file changed under the issuer",
+            ));
+        }
+        Ok(read.entries)
+    }
+
     /// The last entry's hash: the cursor after it.
     #[must_use]
     pub fn last(&self) -> Hash {

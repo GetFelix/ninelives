@@ -27,8 +27,13 @@ the latest artifact with that name: any pull request's run can upload one.
   in this order: `common.config`, `<arch>.config`, `<target>.config`,
   `<target>-<arch>.config`. Every option line sits under a
   `# <who>: <why>` comment.
-- `resolved/`: the full resolved config per target and architecture. CI
-  regenerates it and fails on any byte of difference.
+- `resolved/`: the full resolved config per target and architecture, and
+  per deployment profile (`qemu-compute-<arch>.config`). CI regenerates
+  each and fails on any byte of difference.
+- `profiles/<name>.toml`: what a deployment profile (decision 0015) changes
+  in `policy.toml` for its machines, and its fragments are
+  `fragments/profile-<name>[-<arch>].config`, applied after the target's
+  (kernel.md, "Deployment profiles").
 - `policy.toml`: options that must be set or unset, upstream
   `hardening.config` lines that cannot apply and why, the expected
   sysctls, the command line words the kernel policy requires, and the
@@ -80,6 +85,10 @@ branch's: the version may not go down or leave the 6.18.y series, and
 
 Every stable release of the pinned line is taken (kernel.md, "Point
 releases").
+
+`.github/workflows/advisories.yml` does steps 1 and 2 every six hours and
+opens the pull request as a draft, with the release date and S9's 72-hour
+deadline in its text (#57). By hand:
 
 1. Find the release: the `longterm` entry for 6.18 in
    <https://www.kernel.org/releases.json>.

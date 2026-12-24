@@ -977,7 +977,7 @@ fn a_write_rule_above_proc_is_refused() {
 
 #[test]
 fn state_dirs_of_the_init_and_join_are_reserved() {
-    for dir in ["init", "join", "credentials", "trust"] {
+    for dir in ["init", "join", "credentials", "trust", "children"] {
         refused(
             &with("state_dir = \"time\"", &format!("state_dir = \"{dir}\"")),
             "belongs to the init or the join",
@@ -1254,7 +1254,7 @@ fn phase_0_has_no_network_rules() {
             "run_timeout_s = 30\n",
             "run_timeout_s = 30\nconnect = [\"tcp/443\"]\n",
         ),
-        "a phase 0 service has no `connect`, `listen` or `metadata`",
+        "a phase 0 service has no `connect`, `listen`, `listen_local` or `metadata`",
     );
 }
 
@@ -1265,11 +1265,53 @@ fn only_long_running_services_listen_and_never_two_on_one_port() {
             "connect = [\"tcp/443\"]",
             "connect = [\"tcp/443\"]\nlisten = [\"tcp/9000\"]",
         ),
-        "only a long-running service may `listen`",
+        "only a long-running service may `listen` or `listen_local`",
     );
     refused(
         &with("listen = [\"tcp/8443\"]", "listen = [\"tcp/7000\"]"),
         "listens on tcp/7000 as service felix-controlplane does",
+    );
+}
+
+#[test]
+fn a_local_listen_is_a_listener_like_any_other() {
+    let local = with(
+        "listen = [\"tcp/8443\"]",
+        "listen = [\"tcp/8443\"]\nlisten_local = [\"tcp/8080\"]",
+    );
+    let c = load(local.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let cp = c
+        .services
+        .iter()
+        .find(|s| s.name == "felix-controlplane")
+        .unwrap();
+    assert_eq!(
+        cp.listen_local,
+        [Port {
+            proto: Proto::Tcp,
+            number: 8080
+        }]
+    );
+    refused(
+        &with(
+            "listen = [\"tcp/8443\"]",
+            "listen = [\"tcp/8443\"]\nlisten_local = [\"tcp/8443\"]",
+        ),
+        "listens on tcp/8443 in both `listen` and `listen_local`",
+    );
+    refused(
+        &with(
+            "listen = [\"tcp/8443\"]",
+            "listen = [\"tcp/8443\"]\nlisten_local = [\"tcp/7000\"]",
+        ),
+        "listens on tcp/7000 as service felix-controlplane does",
+    );
+    refused(
+        &with(
+            "connect = [\"tcp/443\"]",
+            "connect = [\"tcp/443\"]\nlisten_local = [\"tcp/9000\"]",
+        ),
+        "only a long-running service may `listen` or `listen_local`",
     );
 }
 

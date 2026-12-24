@@ -6,11 +6,12 @@
 //! Each list grants a fixed set of rights, and every right the kernel's
 //! Landlock ABI 6 knows is handled, so anything not granted by a rule is
 //! denied. A directory rule covers everything below it; a rule on a file
-//! may only carry the rights that apply to files.
+//! may only carry the rights that apply to files. TCP `bind` and `connect`
+//! are handled too, and allowed only on the ports the service lists.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
-use crate::config::Landlock;
+use crate::config::{Landlock, METADATA_PORT, Port, Proto, Service};
 
 /// The Landlock ABI the launcher needs: 6 (Linux 6.12) adds the signal and
 /// abstract unix socket scopes, without which a service could signal its
@@ -67,8 +68,44 @@ const WRITE: u64 = READ
     | MAKE_SOCK
     | MAKE_FIFO
     | REFER;
+/// What a `write` rule grants, for a rule the init adds itself: a slot's
+/// own directory (0017).
+pub(crate) const WRITE_DIR: u64 = WRITE;
 /// `devices`: read, write and ioctl the listed device files, nothing else.
 const DEVICE: u64 = READ_FILE | WRITE_FILE | IOCTL_DEV;
+
+/// `LANDLOCK_ACCESS_NET_BIND_TCP` and `LANDLOCK_ACCESS_NET_CONNECT_TCP`
+/// (ABI 4): every service's ruleset handles both, so a TCP `bind` or
+/// `connect` goes through only on a port its config lists (#272). Landlock
+/// has no UDP rights; UDP rests on the packet filter alone.
+pub(crate) const BIND_TCP: u64 = 1 << 0;
+pub(crate) const CONNECT_TCP: u64 = 1 << 1;
+pub(crate) const HANDLED_NET: u64 = BIND_TCP | CONNECT_TCP;
+
+/// The TCP ports a service may bind and connect to, each once, in port
+/// order: `listen` and `listen_local` bind, `connect` connects, and
+/// `metadata` connects to [`METADATA_PORT`]. Landlock checks the port and
+/// not the address, so the packet filter still decides where a connection
+/// may go and who may reach a listener.
+pub(crate) fn ports(service: &Service) -> Vec<(u16, u64)> {
+    let mut out: std::collections::BTreeMap<u16, u64> = std::collections::BTreeMap::new();
+    let tcp = |p: &&Port| p.proto == Proto::Tcp;
+    for p in service
+        .listen
+        .iter()
+        .chain(&service.listen_local)
+        .filter(tcp)
+    {
+        *out.entry(p.number).or_default() |= BIND_TCP;
+    }
+    for p in service.connect.iter().filter(tcp) {
+        *out.entry(p.number).or_default() |= CONNECT_TCP;
+    }
+    if service.metadata {
+        *out.entry(METADATA_PORT.number).or_default() |= CONNECT_TCP;
+    }
+    out.into_iter().collect()
+}
 
 /// One rule: a path and the rights it grants beneath it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,7 +257,7 @@ pub(crate) const AUDIT_ARCH: u32 = 0xc000_00b7;
 /// What starting a service takes beyond the service's own profile
 /// (init.md, "Launchers", step 9): the launcher's loop, then its child up
 /// to `execve`. `prlimit64` is allowed only on pid 0, below.
-fn start_calls() -> [libc::c_long; 22] {
+pub(crate) fn start_calls() -> [libc::c_long; 22] {
     [
         // The launcher's loop.
         libc::SYS_recvmsg,
@@ -257,10 +294,80 @@ fn start_calls() -> [libc::c_long; 22] {
 /// answer wins, so the launcher can do what a start takes, and the
 /// service, which runs under both filters, ends with exactly its own.
 pub(crate) fn launcher_prefix() -> Option<Vec<Insn>> {
-    let calls = start_calls();
-    // ld arch, jeq arch, ld nr, one jeq per call, then the prlimit64 check
-    // (jeq nr, ld low, jeq 0, ld high, jeq 0), then ret allow.
-    let allow = calls.len().checked_add(8)?;
+    prefix_for(&start_calls())
+}
+
+/// What a pool's service's launcher takes beyond [`start_calls`] (0017):
+/// waiting on its service's pool socket and its slots' sockets, a new
+/// pool socket for each start, and `fstat` and `SO_DOMAIN` to check the
+/// kind of each fd a start passes.
+fn pool_calls() -> Vec<libc::c_long> {
+    let mut calls = vec![
+        libc::SYS_ppoll,
+        libc::SYS_socketpair,
+        libc::SYS_getsockopt,
+        libc::SYS_fstat,
+        libc::SYS_newfstatat,
+        libc::SYS_statx,
+        libc::SYS_fcntl,
+    ];
+    #[cfg(target_arch = "x86_64")]
+    calls.push(libc::SYS_poll);
+    calls
+}
+
+/// What a slot's launcher takes beyond [`pool_calls`]: reaping its child
+/// through the pidfd, and emptying its slot's directory on `reset`.
+fn slot_calls() -> Vec<libc::c_long> {
+    let mut calls = pool_calls();
+    calls.extend([
+        libc::SYS_waitid,
+        libc::SYS_getdents64,
+        libc::SYS_openat,
+        libc::SYS_unlinkat,
+        libc::SYS_lseek,
+        // Making each directory 0700 before it is emptied, and reading its
+        // slot's `run/cgroup.events`.
+        libc::SYS_fchmodat,
+        libc::SYS_pread64,
+    ]);
+    calls
+}
+
+/// Every call `pool-launcher.bpf` tests by number: a launcher's and
+/// [`pool_calls`].
+pub(crate) fn pool_launcher_calls() -> Vec<libc::c_long> {
+    let mut calls = start_calls().to_vec();
+    calls.extend(pool_calls());
+    calls
+}
+
+/// Every call `slot-launcher.bpf` tests by number: a launcher's and
+/// [`slot_calls`].
+pub(crate) fn slot_launcher_calls() -> Vec<libc::c_long> {
+    let mut calls = start_calls().to_vec();
+    calls.extend(slot_calls());
+    calls
+}
+
+/// The prefix of a pool service's launcher's own filter: a launcher's,
+/// with [`pool_calls`].
+pub(crate) fn pool_launcher_prefix() -> Option<Vec<Insn>> {
+    prefix_for(&pool_launcher_calls())
+}
+
+/// The prefix of a slot's launcher's own filter, in front of the pool's
+/// program: a launcher's, with [`slot_calls`].
+pub(crate) fn slot_launcher_prefix() -> Option<Vec<Insn>> {
+    prefix_for(&slot_launcher_calls())
+}
+
+fn prefix_for(calls: &[libc::c_long]) -> Option<Vec<Insn>> {
+    // ld arch, jeq arch, ret deny, ld nr, one jeq per call, then the
+    // prlimit64 check (jeq nr, ld low, jeq 0, ld high, jeq 0), then ret
+    // allow. Another architecture is denied here: the service's program
+    // after it starts from the call's number and checks no architecture.
+    let allow = calls.len().checked_add(9)?;
     let ld = |k| Insn {
         code: LD_ABS,
         jt: 0,
@@ -290,9 +397,20 @@ pub(crate) fn launcher_prefix() -> Option<Vec<Insn>> {
     let nr = |call: libc::c_long| u32::try_from(call).ok();
     let mut out = Vec::with_capacity(allow.checked_add(1)?);
     out.push(ld(ARCH));
-    out.push(jeq(out.len(), AUDIT_ARCH, false)?);
+    out.push(Insn {
+        code: JEQ,
+        jt: 1,
+        jf: 0,
+        k: AUDIT_ARCH,
+    });
+    out.push(Insn {
+        code: RET,
+        jt: 0,
+        jf: 0,
+        k: crate::own_filter::DENY,
+    });
     out.push(ld(NR));
-    for call in calls {
+    for &call in calls {
         out.push(jeq(out.len(), nr(call)?, true)?);
     }
     out.push(jeq(out.len(), nr(libc::SYS_prlimit64)?, false)?);

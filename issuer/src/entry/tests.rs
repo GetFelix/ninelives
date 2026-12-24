@@ -10,8 +10,15 @@ fn every_entry() -> Vec<Entry> {
         [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         32,
     ));
+    let mut logged = match testutil::start() {
+        Entry::Start(s) => s,
+        _ => panic!(),
+    };
+    logged.log_key = Some(spki(9));
     vec![
         testutil::start(),
+        // A registry provisioned with a log key names it in Start.
+        Entry::Start(logged),
         Entry::TokenMade(made),
         testutil::token_made(2, Role::Core, "c1"),
         Entry::TokenRevoked {
@@ -26,7 +33,7 @@ fn every_entry() -> Vec<Entry> {
         },
         Entry::Approved {
             token: id(2),
-            fingerprint: [5; 32],
+            fingerprint: [5; 16],
             operator: "ana".into(),
             time: NOW,
         },

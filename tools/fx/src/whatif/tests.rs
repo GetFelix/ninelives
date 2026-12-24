@@ -214,6 +214,62 @@ fn it_stops_at_the_last_input_with_a_recorded_decision() {
 }
 
 #[test]
+fn a_to_past_the_last_recorded_decision_says_where_it_stopped() {
+    let log = counter_log(10);
+    let mut past = options();
+    past.to = Some(Target::Offset(13));
+    let c = compare(&log, COUNTER_CHANGED, past).unwrap();
+    assert_eq!((c.report.end, c.asked_end), (10, Some(14)));
+    let text = render::whatif_text(&c, "counter-changed.wasm");
+    assert!(
+        text.contains(
+            "stopped at input 9, the last with a recorded decision; --to asked for input 13"
+        ),
+        "{text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&render::whatif_json(&c, "counter-changed.wasm")).unwrap();
+    assert_eq!(json["to_asked"], 13);
+
+    // A --to inside the recorded decisions, or none at all, says nothing.
+    let mut inside = options();
+    inside.to = Some(Target::Offset(5));
+    let c = compare(&log, COUNTER_CHANGED, inside).unwrap();
+    assert_eq!(c.asked_end, None);
+    assert!(!render::whatif_text(&c, "x").contains("stopped at"));
+    let c = compare(&log, COUNTER_CHANGED, options()).unwrap();
+    assert_eq!(c.asked_end, None);
+    let json: serde_json::Value = serde_json::from_str(&render::whatif_json(&c, "x")).unwrap();
+    assert_eq!(json["to_asked"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_what_if_that_compares_nothing_fails() {
+    let error =
+        |log: &MemLog, o: Options| format!("{:#}", compare(log, COUNTER_CHANGED, o).unwrap_err());
+    // --from past the end of the input stream.
+    let log = counter_log(15);
+    let mut past = options();
+    past.from = Target::Offset(40);
+    assert!(error(&log, past).contains("no input at or after --from 40"));
+    // --from past the last recorded decision.
+    let decided = counter_log(10);
+    let mut after = options();
+    after.from = Target::Offset(12);
+    assert!(
+        error(&decided, after).contains("last recorded decision is for input 9, below --from 12")
+    );
+    // --to before --from.
+    let mut backwards = options();
+    backwards.from = Target::Offset(8);
+    backwards.to = Some(Target::Offset(3));
+    assert!(error(&log, backwards).contains("--to ends the comparison at or before --from 8"));
+    // A workload that has decided nothing yet.
+    let none = counter_log(0);
+    assert!(error(&none, options()).contains("no decision is recorded"));
+}
+
+#[test]
 fn it_starts_from_a_snapshot_the_module_can_read() {
     let mut log = counter_log(15);
     let inputs = vec![Vec::new(); 15];

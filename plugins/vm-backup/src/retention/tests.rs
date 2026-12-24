@@ -193,13 +193,13 @@ fn refusals() {
 #[test]
 fn calendar() {
     // Days since 1970 for dates the calculation must get right.
-    assert_eq!(year_month(0), (1970, 1));
-    assert_eq!(year_month(11_017), (2000, 3));
-    assert_eq!(year_month(11_016), (2000, 2));
-    assert_eq!(year_month(19_782), (2024, 2));
-    assert_eq!(year_month(19_783), (2024, 3));
-    assert_eq!(year_month(20_810), (2026, 12));
-    assert_eq!(year_month(2_932_896), (9999, 12));
+    assert_eq!(civil(0), (1970, 1, 1));
+    assert_eq!(civil(11_017), (2000, 3, 1));
+    assert_eq!(civil(11_016), (2000, 2, 29));
+    assert_eq!(civil(19_782), (2024, 2, 29));
+    assert_eq!(civil(19_783), (2024, 3, 1));
+    assert_eq!(civil(20_810), (2026, 12, 23));
+    assert_eq!(civil(2_932_896), (9999, 12, 31));
     // 1970-01-05 was a Monday, and the Monday of its own week.
     assert_eq!(buckets(4 * DAY)[1], 4);
     assert_eq!(buckets(10 * DAY)[1], 4);

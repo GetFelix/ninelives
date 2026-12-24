@@ -26,6 +26,7 @@ mod linux {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use ninelives_join::attest::Tpm;
     use ninelives_join::clock::{self, ClockWait};
     use ninelives_join::config::JoinConfig;
     use ninelives_join::data::DataDir;
@@ -33,6 +34,7 @@ mod linux {
     use ninelives_join::state::{Exit, Reason, Stop, classify};
     use ninelives_join::sys::{self, ConfigFd};
     use ninelives_join::tls::{self, Session};
+    use ninelives_join::tpm::command::Device;
 
     /// This machine.
     struct System {
@@ -40,6 +42,8 @@ mod linux {
         /// fd 3, taken before anything else is opened, so no other file
         /// can land on the number when the init passed none.
         config: Option<io::Result<ConfigFd>>,
+        /// `--data`, where the init copied the firmware's event log.
+        data: Option<std::path::PathBuf>,
     }
 
     impl Machine for System {
@@ -89,7 +93,30 @@ mod linux {
         fn say(&mut self, line: &str) {
             say(line);
         }
+
+        fn tpm(&mut self) -> Option<Box<dyn ninelives_join::attest::Attester>> {
+            // No TPM, or none this join may open (the init gives it the
+            // join's group on a first boot, and Landlock): the join is
+            // version 1, and a token with an EK pin is refused with an alert
+            // at the issuer.
+            let device = match Device::open(std::path::Path::new(TPM)) {
+                Ok(device) => device,
+                Err(e) => {
+                    // Said, since such a machine's token may be refused
+                    // for it.
+                    if e.kind() != io::ErrorKind::NotFound {
+                        say(&format!("joining without attestation: {TPM}: {e}"));
+                    }
+                    return None;
+                }
+            };
+            let log = self.data.as_ref()?.join(ninelives_join::attest::EVENT_LOG);
+            Some(Box::new(Tpm::new(device, log)))
+        }
     }
+
+    /// The kernel's TPM resource manager (attested-join.md, "The TPM code").
+    const TPM: &str = "/dev/tpmrm0";
 
     fn say(line: &str) {
         // Nothing else to do if the output pipe is gone.
@@ -101,6 +128,7 @@ mod linux {
         let mut machine = System {
             started: Instant::now(),
             config: Some(ConfigFd::take()),
+            data: None,
         };
         // A wrong argument is an image that `init check` should have
         // refused: stop for good. `join/failed` is not written, since
@@ -122,6 +150,7 @@ mod linux {
                 };
             }
         };
+        machine.data = Some(args.data.clone());
         let join_env: Vec<&str> = args.join_env.iter().map(String::as_str).collect();
         run::run(&data, &mut machine, &join_env)
     }

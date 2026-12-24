@@ -101,6 +101,8 @@ impl Ask {
                 node: node.clone(),
                 lifetime: *lifetime,
                 source: *source,
+                // The EK pin for an attested core join is not taken yet.
+                ek: None,
             },
             _ => return None,
         })
@@ -471,6 +473,7 @@ fn row_of(row: &Row, table: Table) -> bool {
         (Row::Token { .. }, Table::Tokens)
             | (Row::Node { .. }, Table::Nodes)
             | (Row::Intermediate { .. }, Table::Intermediates)
+            | (Row::Image { .. }, Table::Images)
     )
 }
 
@@ -479,7 +482,7 @@ fn groups(fingerprint: &[u8; 16]) -> String {
     fingerprint.chunks(2).map(hex).collect::<Vec<_>>().join(" ")
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for b in bytes {
         let _ = write!(out, "{b:02x}");
@@ -488,7 +491,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Milliseconds since 1970, as RFC 3339.
-fn millis(ms: u64) -> String {
+pub(crate) fn millis(ms: u64) -> String {
     time(ms.saturating_mul(1000))
 }
 
@@ -544,7 +547,7 @@ fn point(spki: &[u8; SPKI_LEN]) -> Option<(&[u8], &[u8])> {
     Some((x, y))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
 }
 
@@ -632,6 +635,18 @@ fn row_text(row: &Row) -> String {
         Row::NextKey { ca: c, spki } => {
             format!("next key {} spki sha256 {}", ca(*c), sha256_hex(spki))
         }
+        Row::Image {
+            uki,
+            kernel,
+            pcr11,
+            name,
+        } => format!(
+            "image {} uki {}{} pcr11 {}",
+            escape(name.as_bytes()),
+            hex(uki),
+            kernel.map_or_else(String::new, |k| format!(" kernel {}", hex(&k))),
+            hex(pcr11)
+        ),
     }
 }
 
@@ -691,6 +706,17 @@ fn row_json(row: &Row) -> Value {
         Row::NextKey { ca: c, spki } => json!({
             "ca": ca(*c),
             "spki_sha256": sha256_hex(spki),
+        }),
+        Row::Image {
+            uki,
+            kernel,
+            pcr11,
+            name,
+        } => json!({
+            "name": name,
+            "uki": hex(uki),
+            "kernel": kernel.map(|k| hex(&k)),
+            "pcr11": hex(pcr11),
         }),
     }
 }

@@ -79,7 +79,7 @@ refused. A path names exactly one stream.
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
-| `fx node replace <id> --role <role> --reason <text>` | Nothing yet: it previews the steps of [replacing a compromised machine](replace-compromised.md) for that role | Nothing | replace-compromised.md slice 2 |
+| `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 
@@ -361,7 +361,7 @@ The read-only ones come first:
 
 | Command | Admin command | Prints |
 |---|---|---|
-| `fx issuer list tokens\|nodes\|intermediates` | List, page after page until the table ends | One row per line: a token's id, role, node, expiry and state; a node's id, role, incarnation, last `notAfter` and whether it was revoked; an intermediate's CA, SHA-256 and `notAfter` |
+| `fx issuer list tokens\|nodes\|intermediates\|images` | List, page after page until the table ends | One row per line: a token's id, role, node, expiry and state; a node's id, role, incarnation, last `notAfter` and whether it was revoked; an intermediate's CA, SHA-256 and `notAfter`; an allowed image's name, UKI hash, kernel hash where it has one, and PCR 11 |
 | `fx issuer alerts [--after <hash>]` | Alerts, one page | Each alert's entry hash, code, subject and time, then the cursor to give `--after` next |
 | `fx issuer keys [--jwks]` | Export keys | Each assertion key's id, whether it is active and its SHA-256; with `--jwks`, the JWK set for Felix's inline `jwks` |
 
@@ -408,6 +408,19 @@ Decided:
   command fails after the file was made, the file is removed; if the answer
   was lost, a token may exist with its config gone, and it runs out within
   its lifetime.
+- **A storage or core token's grant.** Such a machine's broker manages its
+  own node, through `node.manage` over `node:<id>` granted to
+  `group:<iss>#node-<id>`, which the operator's tool writes and the issuer
+  does not (issuer.md, Make token). `fx issuer make-token core|storage`
+  writes it at the control plane before it asks for the token, with
+  `--control-plane host:port` and the tenant, token file and CA it already
+  takes for Felix: it reads the tenant's policies first and adds the rule
+  only if it is missing, since Felix keeps every rule it is given. A grant
+  that fails stops the command with no token made: a grant without a token
+  is of use to no one, and a token without its grant joins a machine whose
+  broker cannot manage its node. Without the control plane settings, the
+  preview names the grant and a run refuses. The operator needs `rbac.view`
+  and `rbac.policy.manage` over the node.
 - **Approve** takes the fingerprint exactly as the held machine's console
   shows it, eight groups of four hex digits, as eight words or one quoted
   line, either case: the first 16 bytes of the key set's SHA-256, which the

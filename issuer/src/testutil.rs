@@ -60,6 +60,7 @@ pub(crate) fn token_made(token: u32, role: Role, node: &str) -> Entry {
         source: None,
         operator: "ana".into(),
         time: NOW,
+        ek: None,
     })
 }
 
@@ -75,6 +76,7 @@ pub(crate) fn held(token: u32, role: Role, key_base: u32) -> Entry {
             })
             .collect(),
         time: NOW,
+        cluster_key: None,
     }
 }
 
@@ -97,6 +99,7 @@ pub(crate) fn joined(token: u32, role: Role, node: &str, serial_base: u32, key_b
             })
             .collect(),
         time: NOW,
+        attested: None,
     })
 }
 

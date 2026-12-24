@@ -11,12 +11,14 @@ quote and certify checks are `join/src/tpm.rs`; the join's TPM commands
 `join/src/tpm/command.rs`; MakeCredential for an ECC EK is
 `issuer/src/credential.rs`; the event log's replay to PCR 4 is
 `join/src/tpm/eventlog.rs`; the kernel's TPM drivers are built in
-(`kernel/fragments/common.config`). The version 2 messages are
-`join/src/wire.rs`, and the join's steps (Endorse, Activate, the Proof's
-evidence, the AK and cluster key kept for retries) are `join/src/attest.rs`
-and the exchange. The join sends version 1 until the issuer serves version
-2, which with the EK pin, the allowed images and swtpm in CI's boots is not
-built. It pulls part of M4's measured boot
+(`kernel/fragments/common.config`). The version 2 messages are `join/src/wire.rs`,
+and the join's steps (Endorse, Activate, the Proof's evidence, the AK and
+cluster key kept for retries) are `join/src/attest.rs` and the exchange;
+the join sends version 2 when `/dev/tpmrm0` opens. The issuer's side is
+`issuer/src/join.rs` (the Endorse, the credential, step 6's checks), with
+the EK pin and the allowed images in its registry and Admin commands. Not
+built: swtpm in CI's boots, the kernel and image changes, the EK
+certificate from NV, an RSA EK, and renewal by the cluster key. It pulls part of M4's measured boot
 ([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
 forward for the core role, and adds the steps below to the
 [join](join.md#the-exchange-with-the-issuer) and the
@@ -177,6 +179,31 @@ are the bytes the TPM gives, without their `TPM2B` length.
 A version 1 Join is never answered with `attest`, and a Proof carries tags 3
 to 10 only after an Activate.
 
+- **An older issuer.** An issuer that only knows version 1 answers a
+  version 2 Join with `bad_request`. A join that sent version 2 and gets
+  `bad_request` before any Challenge takes it as that older issuer: the
+  token is untouched, so the run says on the console to upgrade the issuer,
+  waits a minute and exits 75, and the machine joins once the issuer is
+  upgraded. It does not fall back to version 1, which would join a machine
+  built to attest without attestation. A `bad_request` after the Challenge
+  stays permanent, as in version 1.
+- **The event log** is the firmware's log with only its Spec ID event and
+  PCR 4's events, so the Proof fits a frame. The join drops the other
+  PCRs' events, which nothing checks; the replay to the quoted PCR 4 still
+  holds the kept events to the TPM.
+- **Qualifying data** for the quote and the certify is
+  `SHA-256("ninelives-attest-v1" ‖ exporter ‖ nonce ‖ token id)`, with the
+  Proof's 32 bytes of exporter output, the Challenge's nonce and the token
+  id, 99 bytes in all.
+- **The approval fingerprint** for an attested core join is SHA-256 over
+  the kinds and public keys as join.md has it, then the byte `7` and the
+  cluster key's `TPMT_PUBLIC`; Approve takes its first 16 bytes, as the
+  console shows them.
+
+A message out of this order, or a version 2 field in a version 1 exchange,
+is the other side breaking the protocol: permanent on the join's side,
+`bad_request` on the issuer's.
+
 ## Allowed images
 
 The issuer keeps a list of allowed images, each the Authenticode hashes of the
@@ -206,26 +233,49 @@ Admin wire and the registry's entry encoding:
   another role the command is refused. TokenMade keeps it as tag 10, after
   its time, so entries written before it still read.
 - **Allow image**, Admin command 16: tag 3 the UKI's Authenticode SHA-256,
-  tag 4 its expected PCR 11, 32 bytes each, and tag 5 a name for it, 1 to
-  64 bytes of visible ASCII, which the build's output names. Done, also if
-  the same image is allowed already with the same PCR 11; refused if it is
-  allowed with another PCR 11, or if 64 images are allowed already. Written
-  as ImageAllowed, entry type 17: the three fields, the operator and the
-  time.
+  tag 4 its expected PCR 11, 32 bytes each, tag 5 a name for it, 1 to
+  64 bytes of visible ASCII, which the build's output names, and tag 6,
+  optional, the Authenticode SHA-256 of the kernel in its `.linux`
+  section, where the stub loads it through the firmware, which measures it
+  as a second application. Done, also if the same image is allowed already
+  with the same PCR 11 and kernel; refused if it is allowed with another
+  PCR 11 or another kernel (or none), or if 64 images are allowed already.
+  Written as ImageAllowed, entry type 17: the UKI, PCR 11 and name, the
+  operator, the time, and tag 7 the kernel where there is one. An image
+  matches a join only when the log's applications are exactly its UKI, or
+  its UKI then its kernel where it has one.
 - **Remove image**, Admin command 17: tag 3 the UKI's hash. Done, also if
   it was removed already; not found if it was never allowed. Written as
   ImageRemoved, entry type 18: the hash, the operator and the time.
 - **List** gains table 4, images, keyed by the UKI's hash. Its rows are of
-  kind 7, since kind 4 is an alert's, and hold the hash, PCR 11 and the
-  name.
+  kind 7, since kind 4 is an alert's, and hold the hash, PCR 11, the
+  name and, as tag 4, the kernel's hash where there is one.
 - **Joined** for an attested join gains tag 8, the EK's pin, and tag 9, the
   cluster key's `TPMT_PUBLIC`, so renewal (slice 6) can check the cluster
   key's signature, and A5 can find a live node holding the same EK.
-- **A failed check** after the EK matched spends the token as a second key
-  set does: a Blocked entry, then alert 11, `attestation`, whose subject is
-  the token id in hex, a space and the check's number from step 6. An EK
-  that differs from the pin writes only alert 12, `ek_mismatch`, with the
-  token id as its subject, and the token stays open.
+- **Held** for an attested core join gains tag 5, after its time, the
+  cluster key's `TPMT_PUBLIC`, so the fingerprint an operator approves is
+  the attested one, and a retry with another cluster key is a second key
+  set, which blocks the token as another service key would.
+- **A failed check** after the EK matched spends the token: an
+  AttestationFailed entry, type 19, holds the token, the check's number
+  (0 for the AK at the Endorse, then 1 to 6 from step 6) and the time, and
+  closes the token as Blocked does, without needing a held redemption.
+  Alert 11, `attestation`, follows, with the token id in hex as its
+  subject. An EK that differs from the pin writes only alert 12,
+  `ek_mismatch`, with the token id, and the token stays open; so does a
+  version 1 Join for a token that holds a pin, which alert 12 also names.
+- **Timing.** The Endorse is read within the connection's 60 seconds
+  per message, since a slow TPM may take many seconds to make the AK and
+  the cluster key on the first run. The Proof's 30-second window (check 7)
+  starts again at the Activate.
+- **An EK the issuer cannot use.** MakeCredential is built for an ECC
+  P-256 EK, TCG template L-2. An EK of another shape that matches its pin
+  is answered `bad_request` and the token stays open, since the machine is
+  the right one and the issuer is what lacks.
+- **A5** is checked at the Endorse: an EK pin in the Joined of a node
+  that is not revoked, other than this token's node, refuses the join with
+  alert 12, and the token stays open.
 
 ## Renewal
 

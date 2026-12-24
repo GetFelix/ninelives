@@ -13,6 +13,7 @@
 mod command;
 pub mod qmp;
 mod reconcile;
+mod seed;
 mod spec;
 
 pub use command::{FIRMWARE_CODE, Fd, MAX_ARG_BYTES, MAX_ARGS, args, fd_order};
@@ -20,4 +21,5 @@ pub use reconcile::{
     Claim, Desired, FIRST_BACKOFF_MS, History, MAX_BACKOFF_MS, Power, Qemu, START_TIMEOUT_MS,
     STOP_GRACE_MS, Step, Why, backoff_ms, next,
 };
+pub use seed::{Addressing, CloudInit, MAX_DNS, MAX_KEY_LEN, MAX_KEYS, MAX_KEYS_LEN, SeedError};
 pub use spec::{Disk, MAX_DISKS, MAX_NICS, Mac, Nic, SpecError, VmId, VmSpec};

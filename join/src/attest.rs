@@ -36,8 +36,10 @@ const KEY_FILE_MAX: usize = 2 * (2 + 1024);
 /// The quote's and the certify's qualifying data's label.
 const LABEL: &[u8] = b"ninelives-attest-v1";
 
-/// Where Linux shows the firmware's event log.
-pub const EVENT_LOG: &str = "/sys/kernel/security/tpm0/binary_bios_measurements";
+/// Where the init copies the firmware's event log on a first boot, beneath
+/// `$DATA` (attested-join.md, "How the join reaches the TPM"): securityfs
+/// stays unmounted, and its file is root's alone.
+pub const EVENT_LOG: &str = "join/eventlog";
 
 /// The qualifying data for the quote and the certify:
 /// `SHA-256("ninelives-attest-v1" || exporter || nonce || token id)`, which
@@ -139,9 +141,9 @@ impl<T: Transport> fmt::Debug for Tpm<T> {
 
 impl<T: Transport> Tpm<T> {
     /// The TPM at `tpm`, with nonces from the system's randomness and the
-    /// event log from [`EVENT_LOG`].
+    /// event log from `event_log`, [`EVENT_LOG`] beneath `$DATA`.
     #[must_use]
-    pub fn new(tpm: T) -> Self {
+    pub fn new(tpm: T, event_log: std::path::PathBuf) -> Self {
         let rng = SystemRandom::new();
         Self::with(
             tpm,
@@ -150,7 +152,7 @@ impl<T: Transport> Tpm<T> {
                 rng.fill(&mut n).map_err(|_| Stop::Retry)?;
                 Ok(n)
             }),
-            Box::new(|| read_event_log(std::path::Path::new(EVENT_LOG))),
+            Box::new(move || read_event_log(&event_log)),
         )
     }
 
@@ -293,11 +295,13 @@ impl<T: Transport> Drop for Tpm<T> {
     }
 }
 
-/// TPM response codes worth a retry: `TPM_RC_RETRY`, `TPM_RC_YIELDED`,
-/// `TPM_RC_TESTING` and their kind, `TPM_RC_MEMORY` and the object and
-/// session memory a busy resource manager runs out of.
+/// TPM response codes worth a retry, the warnings that pass by themselves:
+/// out of object memory, session memory, memory, session handles or object
+/// handles (`0x902` to `0x906`), `TPM_RC_YIELDED`, `TPM_RC_CANCELED`,
+/// `TPM_RC_TESTING`, `TPM_RC_NV_RATE`, `TPM_RC_RETRY` and
+/// `TPM_RC_NV_UNAVAILABLE`.
 fn retryable(rc: u32) -> bool {
-    matches!(rc, 0x922 | 0x908 | 0x90a | 0x904 | 0x902 | 0x903)
+    matches!(rc, 0x902..=0x906 | 0x908..=0x90a | 0x920 | 0x922 | 0x923)
 }
 
 fn stop(e: Error) -> Stop {
@@ -335,7 +339,7 @@ pub fn read_event_log(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let file = std::fs::File::open(path)?;
     let mut log = Vec::new();
-    // securityfs gives no size, so read one byte past the bound to see it.
+    // Read one byte past the bound to see a copy that is too long.
     let limit = u64::try_from(eventlog::MAX_LOG)
         .unwrap_or(u64::MAX)
         .saturating_add(1);

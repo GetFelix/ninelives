@@ -119,6 +119,28 @@ fn token_file(dir: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn an_address_nothing_listens_on_does_not_hide_the_next() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let live = listener.local_addr().unwrap();
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = gone.local_addr().unwrap();
+    drop(gone);
+    let timeout = Duration::from_secs(10);
+    let tcp = connect([dead, live], timeout).unwrap();
+    assert_eq!(tcp.peer_addr().unwrap(), live);
+    assert!(
+        connect([dead], timeout)
+            .unwrap_err()
+            .starts_with("could not reach the control plane")
+    );
+    assert!(
+        connect([], timeout)
+            .unwrap_err()
+            .contains("resolves to nothing")
+    );
+}
+
+#[test]
 fn a_revoke_is_one_post_with_the_bearer_token_over_verified_tls() {
     let (port, server) = serve_once(
         b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"revoked\":2}",

@@ -11,7 +11,7 @@
 //! certificate when one is given. Nothing else is sent.
 
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -190,15 +190,12 @@ impl Https {
         let token = crate::config::read_token(&self.conn.token_file)?;
         let name = ServerName::try_from(self.host.clone())
             .map_err(|_| "the control plane's host is not a DNS name".to_owned())?;
-        let address = self
+        let addresses = self
             .conn
             .address
             .to_socket_addrs()
-            .map_err(|e| format!("{}: {e}", escape(self.conn.address.as_bytes())))?
-            .next()
-            .ok_or("the control plane's address resolves to nothing")?;
-        let tcp = TcpStream::connect_timeout(&address, self.conn.timeout)
-            .map_err(|e| format!("could not reach the control plane: {e}"))?;
+            .map_err(|e| format!("{}: {e}", escape(self.conn.address.as_bytes())))?;
+        let tcp = connect(addresses, self.conn.timeout)?;
         tcp.set_read_timeout(Some(self.conn.timeout))
             .and_then(|()| tcp.set_write_timeout(Some(self.conn.timeout)))
             .map_err(|e| e.to_string())?;
@@ -233,6 +230,25 @@ impl Https {
         }
         parse_answer(&answer)
     }
+}
+
+/// Connects to the first of `addresses` that answers: a name can resolve to
+/// one nothing listens on, such as `localhost` to `::1`.
+fn connect(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    timeout: Duration,
+) -> Result<TcpStream, String> {
+    let mut last = None;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(tcp) => return Ok(tcp),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.map_or_else(
+        || "the control plane's address resolves to nothing".to_owned(),
+        |e| format!("could not reach the control plane: {e}"),
+    ))
 }
 
 /// The status and body of an HTTP/1.1 answer read to the connection's end.

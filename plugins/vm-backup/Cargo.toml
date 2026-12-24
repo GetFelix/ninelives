@@ -1,0 +1,54 @@
+[package]
+name = "nl-vm-backup"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "VM backups: which backups a retention policy keeps (#336)"
+publish = false
+
+# Retention is pure, so the controller can run it deterministically, and
+# needs nothing. The `host` feature adds what nl-backup needs on a machine
+# (vm-backup.md): ring for HKDF, HMAC-SHA256 and ChaCha20-Poly1305, the
+# library the join and the issuer already carry and rustls's provider for
+# the S3 connection, and rustix to read a snapshot's extents.
+[features]
+host = ["dep:ring", "dep:rustix", "dep:getrandom"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ring = { version = "0.17.14", default-features = false, optional = true }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"], optional = true }
+# Not used directly: ring's randomness for manifest nonces, with its
+# /dev/urandom fallback off, as in the join.
+getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"], optional = true }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

@@ -190,8 +190,11 @@ export against the cluster again later.
 
 ## Reopen when
 
-- The browser credential decision (#274) chooses a gateway: sessions may then
-  move into it.
+- The browser decision ([0020](0020-browser-read-path.md)) is reopened and
+  chooses a gateway (its option B): sessions may then move into it. Until
+  then the browser build has no sign-in, and what this record says about
+  the browser build's sign-in and script defence applies only if B is
+  built.
 - Felix gains per-tenant audit reads, SAML, or step-up authentication
   (`acr`/`max_age` checked at exchange), any of which changes what the Access
   and Audit pages can offer.

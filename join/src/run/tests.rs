@@ -192,7 +192,7 @@ fn saved(cas: &Rc<Cas>, partition: &Rc<Partition>, disk: &Disk) {
         join_env: JOIN_ENV,
         now: &now,
     };
-    let outcome = exchange::exchange(&mut issuer, disk, &config, &local);
+    let outcome = exchange::exchange(&mut issuer, disk, &config, &local, None);
     assert_eq!(outcome, Ok(Outcome::Saved));
 }
 

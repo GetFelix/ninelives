@@ -11,9 +11,12 @@ quote and certify checks are `join/src/tpm.rs`; the join's TPM commands
 `join/src/tpm/command.rs`; MakeCredential for an ECC EK is
 `issuer/src/credential.rs`; the event log's replay to PCR 4 is
 `join/src/tpm/eventlog.rs`; the kernel's TPM drivers are built in
-(`kernel/fragments/common.config`); the version 2 messages are in
-`join/src/wire.rs`, and neither side sends them yet. The version 2 exchange, the EK pin, the
-allowed images and swtpm in CI's boots are not built. It pulls part of M4's measured boot
+(`kernel/fragments/common.config`). The version 2 messages are
+`join/src/wire.rs`, and the join's steps (Endorse, Activate, the Proof's
+evidence, the AK and cluster key kept for retries) are `join/src/attest.rs`
+and the exchange. The join sends version 1 until the issuer serves version
+2, which with the EK pin, the allowed images and swtpm in CI's boots is not
+built. It pulls part of M4's measured boot
 ([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
 forward for the core role, and adds the steps below to the
 [join](join.md#the-exchange-with-the-issuer) and the
@@ -149,7 +152,8 @@ cluster key are created once, on the first run, and their public and
 private areas (wrapped by the TPM, useless off it) are kept under
 `$DATA/join/pending` beside the service keys. A retry loads them and
 runs the whole exchange again: the same AK, a fresh secret to activate, and
-a new quote over the new nonce. The fingerprint the operator compares at approval
+a new quote over the new nonce. Once the join succeeds the AK's file goes;
+the cluster key's stays for renewals (slice 6). The fingerprint the operator compares at approval
 covers the cluster key as well as the service keys.
 
 The core role's operator approval ([join.md](join.md#the-exchange-with-the-issuer))
@@ -193,6 +197,35 @@ checks the signature instead of a list.
 An image update changes PCR 11. A machine already joined does not attest
 again until it renews (below), so an operator adds the new image's value
 before rolling it out, and removes old values once no machine runs them.
+
+**Issuer layouts.** Decided, in [issuer.md](issuer.md#admin-commands)'s
+Admin wire and the registry's entry encoding:
+
+- **The EK pin.** Make token takes tag 7, optional, the EK's pin: 32
+  bytes, the SHA-256 of its `TPMT_PUBLIC`. Only a core token takes one; on
+  another role the command is refused. TokenMade keeps it as tag 10, after
+  its time, so entries written before it still read.
+- **Allow image**, Admin command 16: tag 3 the UKI's Authenticode SHA-256,
+  tag 4 its expected PCR 11, 32 bytes each, and tag 5 a name for it, 1 to
+  64 bytes of visible ASCII, which the build's output names. Done, also if
+  the same image is allowed already with the same PCR 11; refused if it is
+  allowed with another PCR 11, or if 64 images are allowed already. Written
+  as ImageAllowed, entry type 17: the three fields, the operator and the
+  time.
+- **Remove image**, Admin command 17: tag 3 the UKI's hash. Done, also if
+  it was removed already; not found if it was never allowed. Written as
+  ImageRemoved, entry type 18: the hash, the operator and the time.
+- **List** gains table 4, images, keyed by the UKI's hash. Its rows are of
+  kind 7, since kind 4 is an alert's, and hold the hash, PCR 11 and the
+  name.
+- **Joined** for an attested join gains tag 8, the EK's pin, and tag 9, the
+  cluster key's `TPMT_PUBLIC`, so renewal (slice 6) can check the cluster
+  key's signature, and A5 can find a live node holding the same EK.
+- **A failed check** after the EK matched spends the token as a second key
+  set does: a Blocked entry, then alert 11, `attestation`, whose subject is
+  the token id in hex, a space and the check's number from step 6. An EK
+  that differs from the pin writes only alert 12, `ek_mismatch`, with the
+  token id as its subject, and the token stays open.
 
 ## Renewal
 

@@ -10,7 +10,7 @@ in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
 `fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
-commands but Approve.
+commands but Log.
 
 ## What it does
 
@@ -87,7 +87,7 @@ fx issuer keys --jwks
 ```
 
 asks the cluster's issuer, as an operator, through Admin: `list` reads the
-tokens, nodes or intermediates table page by page to its end, `alerts` the
+tokens, nodes, intermediates or images table page by page to its end, `alerts` the
 alerts after the hash the last run printed, and `keys` the assertion keys,
 or with `--jwks` the JWK set for Felix's inline `jwks`. Each is one TLS 1.3
 connection through the join's own client, checked against the issuer root's

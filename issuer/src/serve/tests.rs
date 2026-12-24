@@ -156,6 +156,7 @@ impl Lab {
                 source: None,
                 operator: "ana".into(),
                 time: NOW,
+                ek: None,
             }))
             .unwrap();
     }
@@ -393,6 +394,7 @@ fn felixd_renewal(keys: &KeySet, issued: &Issued, exporter: &[u8; 32]) -> (Vec<u
         cert.leaf.clone(),
         Message::Renew {
             entries: vec![entry],
+            tpm_signature: None,
         },
     )
 }
@@ -548,15 +550,6 @@ fn messages_out_of_turn_or_unreadable_are_bad_requests() {
         ),
         (
             vec![join_msg(1, secret(1)), join_msg(1, secret(1))],
-            Turned::OutOfTurn,
-        ),
-        // The attested exchange is not served yet.
-        (
-            vec![message(&Message::Join {
-                version: ninelives_join::wire::ATTESTED_VERSION,
-                token_id: token_id(1),
-                secret: TokenSecret::new(secret(1)),
-            })],
             Turned::OutOfTurn,
         ),
     ];

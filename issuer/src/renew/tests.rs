@@ -146,6 +146,7 @@ impl Lab {
                 source: None,
                 operator: "ana".into(),
                 time: now,
+                ek: None,
             }))
             .unwrap();
         let policy = Policy::new(false, 7000, Vec::new()).unwrap();
@@ -161,7 +162,7 @@ impl Lab {
             rng: &self.rng,
         };
         let Answer::Challenge(ch, Message::Challenge { nonce, .. }) =
-            joins.join(&[n; 16], &[n; 32], &req).unwrap()
+            joins.join(&[n; 16], &[n; 32], &req, 1).unwrap()
         else {
             panic!("no challenge")
         };
@@ -175,7 +176,7 @@ impl Lab {
                 signature: keys.sign(k, &EXPORTER, &nonce, &[n; 16]).unwrap(),
             })
             .collect();
-        let (Message::Issued(issued), _) = joins.proof(&ch, &entries, &req).unwrap() else {
+        let (Message::Issued(issued), _) = joins.proof(&ch, &entries, None, &req).unwrap() else {
             panic!("not issued")
         };
         let issued: Issued = *issued;
@@ -203,7 +204,7 @@ impl Lab {
         exporter: [u8; 32],
     ) -> (Message, Note) {
         let req = Request { now, exporter };
-        self.renewals().renew(client, entries, &req).unwrap()
+        self.renewals().renew(client, entries, None, &req).unwrap()
     }
 
     fn renew(&mut self, client: &[u8], entries: &[RenewEntry], now: u64) -> (Message, Note) {
@@ -651,4 +652,155 @@ fn break_glass_renews_only_current_serials_of_members() {
             .iter()
             .all(|(k, _)| *k == AlertKind::SerialRefused)
     );
+}
+
+/// A cluster key in software, as a TPM would show it: its `TPMT_PUBLIC`,
+/// and `TPMT_SIGNATURE`s over what it is given.
+struct ClusterKey {
+    pair: ring::signature::EcdsaKeyPair,
+    public: Vec<u8>,
+}
+
+impl ClusterKey {
+    fn new() -> Self {
+        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+        let rng = SystemRandom::new();
+        let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap();
+        let point = pair.public_key().as_ref().to_vec();
+        // The template the join makes it from, with its point in `unique`.
+        let mut public = ninelives_join::tpm::command::cluster_key_template();
+        public.truncate(public.len() - 4);
+        for half in [&point[1..33], &point[33..]] {
+            public.extend_from_slice(&32u16.to_be_bytes());
+            public.extend_from_slice(half);
+        }
+        Self { pair, public }
+    }
+
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        use ninelives_join::tpm::{ALG_ECDSA, ALG_SHA256};
+        let sig = self.pair.sign(&SystemRandom::new(), message).unwrap();
+        let sig = sig.as_ref();
+        let mut s = Vec::new();
+        s.extend_from_slice(&ALG_ECDSA.to_be_bytes());
+        s.extend_from_slice(&ALG_SHA256.to_be_bytes());
+        for half in [&sig[..32], &sig[32..]] {
+            s.extend_from_slice(&32u16.to_be_bytes());
+            s.extend_from_slice(half);
+        }
+        s
+    }
+
+    /// What `nl-tpm` gives a renewal helper for this connection.
+    fn renewal(&self, exporter: &[u8; 32]) -> Vec<u8> {
+        self.sign(&ninelives_join::tpm::renew_tpm_message(exporter))
+    }
+}
+
+impl Lab {
+    /// Joins `node` as `join` does, then writes the same registry again with
+    /// the token pinned to an EK and the Joined attested with `key`, as an
+    /// attested join leaves it.
+    fn join_attested(&mut self, n: u8, node: &str, now: u64, key: &ClusterKey) -> Machine {
+        let m = self.join(n, node, now);
+        let pin = [0xe4; 32];
+        let entries = log::read(&self.disk.bytes.borrow()).unwrap().entries;
+        let disk = MemDisk::default();
+        let mut reg = Registry::create(disk.clone(), self.w.start.clone()).unwrap();
+        for (entry, _) in entries.into_iter().skip(1) {
+            let entry = match entry {
+                Entry::TokenMade(t) => Entry::TokenMade(TokenMade { ek: Some(pin), ..t }),
+                Entry::Joined(j) => Entry::Joined(crate::entry::Joined {
+                    attested: Some(crate::entry::AttestedJoin {
+                        ek: pin,
+                        cluster_key: key.public.clone(),
+                    }),
+                    ..j
+                }),
+                other => other,
+            };
+            reg.commit(&entry).unwrap();
+        }
+        self.disk = disk;
+        self.reg = reg;
+        m
+    }
+
+    fn renew_tpm(
+        &mut self,
+        client: &[u8],
+        entries: &[RenewEntry],
+        signature: Option<&[u8]>,
+        now: u64,
+    ) -> (Message, Note) {
+        let req = Request {
+            now,
+            exporter: EXPORTER,
+        };
+        self.renewals()
+            .renew(client, entries, signature, &req)
+            .unwrap()
+    }
+}
+
+#[test]
+fn an_attested_node_renews_only_with_its_cluster_key_over_this_connection() {
+    let mut lab = Lab::new();
+    let key = ClusterKey::new();
+    let m = lab.join_attested(1, "core-1", NOW, &key);
+    let at = NOW + HALF_LIFE;
+    let client = m.client(Service::Felixd);
+    let new = KeySet::generate(Service::Felixd.kinds()).unwrap();
+    let entries = m.entries(&new, &EXPORTER);
+    let alerts = |lab: &Lab| {
+        lab.alerts()
+            .into_iter()
+            .filter(|(k, _)| *k == AlertKind::Attestation)
+            .count()
+    };
+    // No signature; one over another connection's exporter; one by another
+    // key; one that does not read: refused, alerted, nothing renewed.
+    let other_key = ClusterKey::new();
+    let wrong: [Option<Vec<u8>>; 4] = [
+        None,
+        Some(key.renewal(&OTHER)),
+        Some(other_key.renewal(&EXPORTER)),
+        Some(vec![0; 8]),
+    ];
+    for (i, signature) in wrong.iter().enumerate() {
+        let written = lab.written();
+        assert_eq!(
+            refused(lab.renew_tpm(client, &entries, signature.as_deref(), at)),
+            token_refused(Why::Tpm),
+            "{i}"
+        );
+        assert_eq!(alerts(&lab), i + 1);
+        assert_eq!(lab.written(), written + 1, "only the alert");
+    }
+    let alert = lab.alerts().pop().unwrap();
+    assert_eq!(alert, (AlertKind::Attestation, b"core-1".to_vec()));
+    // The cluster key over this connection's exporter: renewed.
+    renewed(
+        lab.renew_tpm(client, &entries, Some(&key.renewal(&EXPORTER)), at),
+        Note::Renewed,
+    );
+}
+
+#[test]
+fn a_node_that_joined_without_attestation_sends_no_tpm_signature() {
+    let mut lab = Lab::new();
+    let key = ClusterKey::new();
+    let m = lab.join(1, "worker-1", NOW);
+    let at = NOW + HALF_LIFE;
+    let new = KeySet::generate(Service::Felixd.kinds()).unwrap();
+    let entries = m.entries(&new, &EXPORTER);
+    let client = m.client(Service::Felixd);
+    assert_eq!(
+        refused(lab.renew_tpm(client, &entries, Some(&key.renewal(&EXPORTER)), at)),
+        (Refusal::BadRequest, Why::NotAttested)
+    );
+    assert!(lab.alerts().is_empty());
+    renewed(lab.renew_tpm(client, &entries, None, at), Note::Renewed);
 }

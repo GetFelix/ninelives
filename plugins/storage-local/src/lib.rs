@@ -17,6 +17,8 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(target_os = "linux")]
+pub mod attach;
 mod id;
 mod state;
 #[cfg(target_os = "linux")]

@@ -2,8 +2,9 @@ use std::ffi::OsString;
 
 use super::{
     NET_ADMIN, Opened, Probe, SYSCTL_CAPABILITY, SYSCTL_NET_NOT_EROFS, SYSCTL_NO_NET,
-    SYSCTL_OPENED, SYSCTL_OTHER_ERROR, SYSCTL_UNREADABLE, effective, in_run_leaf, lingering,
-    mounts, parse, root_writable, stat_state_ppid, status_problems, sysctl_problem,
+    SYSCTL_OPENED, SYSCTL_OTHER_ERROR, SYSCTL_UNREADABLE, effective, in_run_leaf,
+    launcher_oom_problem, lingering, mounts, parse, root_writable, stat_state_ppid,
+    status_problems, sysctl_problem,
 };
 
 fn args(words: &[&str]) -> Vec<OsString> {
@@ -238,6 +239,37 @@ fn proc_sys_read_write_or_missing_is_caught() {
         .map(|l| format!("{l}\n"))
         .collect();
     assert!(!mounts(&missing).1);
+}
+
+/// A read that lands between a launcher's two writes around a `clone3` shows
+/// the service's score, and is no problem once the launcher is back at -1000
+/// or gone.
+#[test]
+fn a_launchers_score_counts_only_once_it_stays() {
+    let problem = |answers: Vec<std::io::Result<String>>| {
+        let (reads, waits) = (answers.len(), std::cell::Cell::new(0));
+        let mut answers = answers.into_iter();
+        let got = launcher_oom_problem(
+            reads,
+            || answers.next().expect("a read too many"),
+            || waits.set(waits.get() + 1),
+        );
+        (got, waits.get())
+    };
+    let score = |v: &str| Ok(format!("{v}\n"));
+    let errno = |e: rustix::io::Errno| Err(e.into());
+    assert_eq!(problem(vec![score("-1000")]), (None, 0));
+    assert_eq!(
+        problem(vec![score("500"), score("-1000"), score("500")]),
+        (None, 1)
+    );
+    for gone in [rustix::io::Errno::NOENT, rustix::io::Errno::SRCH] {
+        assert_eq!(problem(vec![score("500"), errno(gone)]), (None, 1));
+    }
+    let (stays, waits) = problem(vec![score("0"), score("0"), score("0")]);
+    assert!(stays.is_some_and(|p| p.contains('0')));
+    assert_eq!(waits, 2);
+    assert!(problem(vec![errno(rustix::io::Errno::ACCESS)]).0.is_some());
 }
 
 #[test]

@@ -322,3 +322,57 @@ async fn a_broken_layout_ends_the_pool() {
     task.await.unwrap();
     assert_eq!(pool.busy().await.unwrap_err(), PoolError::Closed);
 }
+
+#[tokio::test]
+async fn a_child_whose_waiter_went_is_adopted_again() {
+    let (ours, launcher) = pair();
+    let (pool, _task) = Pool::spawn(ours, 2).unwrap();
+    launcher.say(&Reply::Slots { busy: vec![1] }, None);
+    drop(pool.adopt(1).await.unwrap());
+    let exited = pool.adopt(1).await.unwrap();
+    launcher.say(
+        &Reply::Exited {
+            slot: 1,
+            exit: Exit::Code(0),
+        },
+        None,
+    );
+    assert_eq!(exited.await.unwrap(), Exit::Code(0));
+}
+
+#[tokio::test]
+async fn a_slot_freed_with_no_exit_ends_its_waiter() {
+    let (ours, launcher) = pair();
+    let (pool, _task) = Pool::spawn(ours, 2).unwrap();
+    // Slot 0: an earlier instance's start, still in flight, then refused.
+    launcher.say(&Reply::Slots { busy: vec![0] }, None);
+    let exited = pool.adopt(0).await.unwrap();
+    launcher.say(&Reply::Slots { busy: vec![] }, None);
+    assert!(exited.await.is_err());
+    assert!(pool.busy().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_slot_whose_reset_finds_its_launcher_gone_is_not_used() {
+    let (ours, launcher) = pair();
+    let (pool, _task) = Pool::spawn(ours, 2).unwrap();
+    launcher.say(&Reply::Slots { busy: vec![] }, None);
+    let p = pool.clone();
+    let reset = tokio::spawn(async move { p.reset(0).await });
+    let _ = launcher.heard().await;
+    launcher.say(
+        &Reply::Reset {
+            slot: 0,
+            refused: Some((Reason::Lost, 0)),
+        },
+        None,
+    );
+    assert_eq!(
+        reset.await.unwrap(),
+        Err(PoolError::Refused(Reason::Lost, 0))
+    );
+    let p = pool.clone();
+    let _start = tokio::spawn(async move { p.start(vec!["a".into()], vec![]).await });
+    let (message, _) = launcher.heard().await;
+    assert_eq!(wire::decode_start(&message).unwrap().1, 1);
+}

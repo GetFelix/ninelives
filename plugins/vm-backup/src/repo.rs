@@ -305,6 +305,24 @@ impl<'a, S: Store> Repo<'a, S> {
         Ok(Self { store, prefix, key })
     }
 
+    /// Opens the repository under `prefix` if there is one, and writes
+    /// nothing: for the steps that only read or delete, so a prefix spelled
+    /// wrong is not made into a repository.
+    pub fn existing(
+        store: &'a S,
+        prefix: &str,
+        key: &'a RepoKey,
+    ) -> Result<Option<Self>, RepoError> {
+        let prefix = prefix.trim_end_matches('/').to_owned();
+        match store.get(&format!("{prefix}/config"), MAX_CONFIG)? {
+            None => Ok(None),
+            Some(held) if held == config_text(key).as_bytes() => {
+                Ok(Some(Self { store, prefix, key }))
+            }
+            Some(_) => Err(RepoError::Config),
+        }
+    }
+
     /// Backs `disks` up as backup `backup` of `vm`, taken at `time` with
     /// `spec`. Chunks the bucket already holds are not sent again. The
     /// manifest goes last, and only if every chunk went and `deadline` has

@@ -310,8 +310,9 @@ installed on any machine. In this build it has no credentials and makes no
 network request except loading its own files. When it reads a cluster it
 follows [0011](../decisions/0011-fx-is-a-client.md): the person's own token
 and client certificate (S10), reads limited by their grants, and its only
-writes recorded requests that admission decides. Holding a client
-certificate in a browser is an open question below.
+writes recorded requests that admission decides. The browser build never
+holds a certificate: it shows the sample only
+([0020](../decisions/0020-browser-read-path.md)).
 
 Everything it shows from the log is rendered as text, never as markup, so a
 record cannot inject a page element. The Why page and the record views show
@@ -371,15 +372,10 @@ not cover yet:
 
 ## Open questions
 
-- How a browser holds a Felix client certificate and token: proposed in
-  [0020](../decisions/0020-browser-read-path.md), desktop and mobile only for
-  now. Gabriel decides.
 - Where machine figures come from: the collector's reports need a read path
   over mutual TLS.
 - Whether the decoders move from fx into a shared crate now or when mission
   control first reads.
-- Whether a gateway holds browser sessions instead of the page (0016, with
-  #274): 0020 proposes no gateway for now and says what one would need.
 - Per-tenant audit reads need a Felix change: until then only an operator can
   read the control-plane audit log.
 - Step-up sign-in (asking the IdP for a fresh login before a reimage or a

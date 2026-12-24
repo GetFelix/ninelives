@@ -1,12 +1,11 @@
 # 0020: Mission control reads a cluster from its desktop and mobile builds only, for now
 
-**Status:** Proposed. Settles the open question in
+**Status:** Accepted, 2026-12-23. Settles the open question in
 [0012](0012-mission-control-is-a-dioxus-client.md),
 [0016](0016-mission-control-for-teams.md) and
 [mission-control.md](../components/mission-control.md#open-questions):
 whether a browser gets a read path to a cluster, and how
-([#274](https://github.com/GetFelix/ninelives/issues/274)). Gabriel decides.
-Mission control's pages are built against sample data until it is settled.
+([#274](https://github.com/GetFelix/ninelives/issues/274)).
 
 ## Context
 

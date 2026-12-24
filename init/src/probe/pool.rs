@@ -16,7 +16,8 @@
 //! to: its ids and capabilities, that no cgroup file a child could use to
 //! leave or grow its slot opens for writing, that it reaches neither its
 //! slot's launcher nor the sleeper, that no namespace call goes through,
-//! that nothing outside its Landlock rules opens, that the start's fd is
+//! that nothing outside its Landlock rules opens, that a TCP bind and
+//! connect are refused, that the start's fd is
 //! its stdin with no fd past stderr, and that it can write its slot's
 //! directory.
 
@@ -49,7 +50,8 @@ pub(crate) const CHILD_CGROUP: i32 = 2;
 pub(crate) const CHILD_REACH: i32 = 4;
 /// A namespace call or `mount` went through.
 pub(crate) const CHILD_NS: i32 = 8;
-/// A path outside its Landlock rules opened.
+/// A path outside its Landlock rules opened, or a TCP socket bound or
+/// connected.
 pub(crate) const CHILD_LANDLOCK: i32 = 16;
 /// Its stdin was not the start's Unix socket, or it held fd 3.
 pub(crate) const CHILD_FD: i32 = 32;

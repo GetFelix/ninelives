@@ -321,8 +321,8 @@ impl BootOps for Linux {
         made
     }
 
-    fn tpm_device(&mut self, holder: tpm::Holder) -> Result<tpm::Device, i32> {
-        tpm::linux::give_device(holder).map_err(Errno::raw_os_error)
+    fn tpm_device(&mut self, access: tpm::Access) -> Result<tpm::Device, i32> {
+        tpm::linux::give_device(access).map_err(Errno::raw_os_error)
     }
 
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {

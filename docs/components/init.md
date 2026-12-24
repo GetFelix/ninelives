@@ -517,13 +517,16 @@ and reads only the kernel, the read-only root and directory entries on
    cannot be made, opened or changed is recorded and the machine is
    `degraded`, as for a missing data partition, and the rest are not tried.
    `/run/ninelives/init` (init, 0755) with the request FIFO in it (init,
-   group `nl-stop`, 0620), and `/run/resolv` (the network service, 0755), are
-   created the same way. The FIFO gets its group here because `fchown` to a
+   group `nl-stop`, 0620), `/run/resolv` (the network service, 0755), and,
+   with an `nl-tpm` in the config, `/run/ninelives/tpm` (`nl-tpm`, 0755,
+   for its socket), are created the same way. The FIFO gets its group here because `fchown` to a
    group PID 1 is not in needs `CAP_CHOWN`, which it gives up.
-   On a first boot with a join, once `$DATA/join` is made, `/dev/tpmrm0`
-   goes to the join's gid, 0660, and the firmware's event log is copied to
-   `$DATA/join/eventlog`, each recorded (`tpm device`, `event log`) and
-   neither stopping boot or making it `degraded`
+   Once `$DATA/join` is made, `/dev/tpmrm0` goes, 0660, on a first boot
+   with a join to the join's gid with `nl-tpm`'s uid as owner (root's with
+   no `nl-tpm`), and on any other boot to `nl-tpm`'s gid; on a
+   first boot the firmware's event log is copied to `$DATA/join/eventlog`;
+   each is recorded (`tpm device`, `event log`) and neither stops boot or
+   makes it `degraded`
    ([attested-join.md](attested-join.md#how-the-join-reaches-the-tpm)).
 6. The cgroup tree, every limit written, ownership set
    ([cgroups](#cgroups)), and the init moved into `ninelives/init`. Before

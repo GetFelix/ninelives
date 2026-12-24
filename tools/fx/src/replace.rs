@@ -61,73 +61,6 @@ pub(crate) struct RunWith {
     pub(crate) control_plane: Option<crate::controlplane::CpConn>,
 }
 
-/// The settings for step 4: the control plane's address, then fx's own
-/// Felix settings, which the control plane takes too.
-pub(crate) const CONTROL_PLANE_SETTINGS: [(&str, &str); 6] = [
-    ("--control-plane", "FX_CONTROL_PLANE"),
-    ("--tenant", "FX_TENANT"),
-    ("--token-file", "FX_TOKEN_FILE"),
-    ("--ca-file", "FX_CA_FILE"),
-    ("--cert-file", "FX_CERT_FILE"),
-    ("--key-file", "FX_KEY_FILE"),
-];
-
-fn control_plane(
-    given: &[(&str, String)],
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Result<Option<crate::controlplane::CpConn>, String> {
-    let get = |flag: &str| -> Option<String> {
-        let var = CONTROL_PLANE_SETTINGS
-            .iter()
-            .find(|(f, _)| *f == flag)
-            .map_or("", |(_, v)| *v);
-        given
-            .iter()
-            .find(|(f, _)| *f == flag)
-            .map(|(_, v)| v.clone())
-            .or_else(|| env(var))
-            .filter(|v| !v.is_empty())
-    };
-    let Some(address) = get("--control-plane") else {
-        return Ok(None);
-    };
-    match address.rsplit_once(':') {
-        Some((host, port))
-            if !host.is_empty()
-                && host.parse::<std::net::IpAddr>().is_err()
-                && port.parse::<u16>().is_ok() => {}
-        _ => {
-            return Err(
-                "--control-plane is host:port, the host the name on its certificate".to_owned(),
-            );
-        }
-    }
-    let need =
-        |flag: &str| get(flag).ok_or_else(|| format!("{flag} is required with --control-plane"));
-    // It goes into the request's path as it is.
-    let tenant = need("--tenant")?;
-    if tenant.starts_with('.')
-        || !tenant
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    {
-        return Err("--tenant may hold only letters, digits, '-', '_' and '.'".to_owned());
-    }
-    let identity = match (get("--cert-file"), get("--key-file")) {
-        (Some(c), Some(k)) => Some((c.into(), k.into())),
-        (None, None) => None,
-        _ => return Err("--cert-file and --key-file go together".to_owned()),
-    };
-    Ok(Some(crate::controlplane::CpConn {
-        address,
-        tenant,
-        token_file: need("--token-file")?.into(),
-        ca_file: need("--ca-file")?.into(),
-        identity,
-        timeout: std::time::Duration::from_secs(30),
-    }))
-}
-
 /// Who carries a step out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {
@@ -226,7 +159,7 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
             "--cut-off" => cut_off = true,
             flag if crate::config::ISSUER_SETTINGS
                 .iter()
-                .chain(CONTROL_PLANE_SETTINGS.iter())
+                .chain(crate::controlplane::SETTINGS.iter())
                 .any(|(f, _)| *f == flag) =>
             {
                 let v = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -235,7 +168,7 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
                 }
                 let flag = crate::config::ISSUER_SETTINGS
                     .iter()
-                    .chain(CONTROL_PLANE_SETTINGS.iter())
+                    .chain(crate::controlplane::SETTINGS.iter())
                     .map(|(f, _)| *f)
                     .find(|f| *f == flag)
                     .unwrap_or_default();
@@ -262,22 +195,12 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
     }
     let run = if yes {
         let conn = crate::config::issuer_conn(&given, env)?;
-        let control_plane = control_plane(&given, env)?;
-        // Step 4 hashes the name into each principal's id. TLS takes it in
-        // any case, and another spelling would name principals that don't
-        // exist, which the control plane revokes without complaint.
-        if control_plane.is_some()
-            && (conn.name.ends_with('.')
-                || !conn
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b)))
-        {
-            return Err(
-                "--issuer-name must be spelled as on the issuer's certificate, in lower case, \
-                 for step 4"
-                    .to_owned(),
-            );
+        let control_plane = crate::controlplane::settings(&given, env)?;
+        // Step 4 hashes the name into each principal's id: another spelling
+        // would name principals that don't exist, which the control plane
+        // revokes without complaint.
+        if control_plane.is_some() {
+            crate::controlplane::spelled(&conn.name)?;
         }
         Some(Box::new(RunWith {
             conn,

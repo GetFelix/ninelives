@@ -54,6 +54,9 @@ pub(crate) enum Command {
         /// Send a command that changes the registry, not just preview it.
         yes: bool,
         conn: Box<crate::issuer::IssuerConn>,
+        /// The control plane, for the node grant a storage or core token
+        /// needs.
+        control_plane: Option<Box<crate::controlplane::CpConn>>,
     },
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
@@ -178,12 +181,19 @@ Settings, each a flag or the environment variable beside it:
   --key-file <path>          FX_KEY_FILE      its key, private to you
   --timeout-secs <n>         FX_TIMEOUT_SECS  default 30
 
-Issuer settings, for fx issuer only, each required:
+Issuer settings, for fx issuer and fx node replace --yes, each required:
   --issuer <host:port,...>   FX_ISSUER        the issuer's addresses
   --issuer-name <name>       FX_ISSUER_NAME   the name on its certificate
   --issuer-root <hex>        FX_ISSUER_ROOT   SHA-256 of its root's public key
   --operator-cert <path>     FX_OPERATOR_CERT your operator certificate, PEM
   --operator-key <path>      FX_OPERATOR_KEY  its PKCS#8 key, private to you
+
+Control plane settings, for fx issuer make-token core|storage, which grants
+the new node's group node.manage over it before making the token, and for
+fx node replace --yes: --control-plane <host:port> (FX_CONTROL_PLANE), whose
+host is the name on its certificate, with --tenant, --token-file and
+--ca-file above, and --cert-file and --key-file when it asks for a
+certificate.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
 comparison ran, whatever it found, or the workload was accepted and
@@ -487,7 +497,11 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
             after = Some(hex32(value).ok_or("--after is the 64 hex digits fx printed")?);
         } else if arg == "-h" || arg == "--help" {
             return Ok(Command::Help);
-        } else if let Some((flag, _)) = ISSUER_SETTINGS.iter().find(|(f, _)| f == arg) {
+        } else if let Some((flag, _)) = ISSUER_SETTINGS
+            .iter()
+            .chain(crate::controlplane::SETTINGS.iter())
+            .find(|(f, _)| f == arg)
+        {
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
             if given.iter().any(|(f, _)| f == flag) {
                 return Err(format!("{flag} given twice"));
@@ -551,13 +565,40 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     if jwks && !matches!(ask, Ask::Keys { .. }) {
         return Err("--jwks is for fx issuer keys".to_owned());
     }
+    let grants = matches!(&ask, Ask::MakeToken { role, .. } if needs_grant(*role));
+    if !grants
+        && given
+            .iter()
+            .any(|(f, _)| crate::controlplane::SETTINGS.iter().any(|(c, _)| c == f))
+    {
+        return Err(
+            "the control plane settings are for fx issuer make-token core|storage".to_owned(),
+        );
+    }
     let conn = Box::new(issuer_conn(&given, env)?);
+    // Only where they are used: half of them in the environment is no reason
+    // to refuse another command.
+    let control_plane = if grants {
+        crate::controlplane::spelled(&conn.name)?;
+        crate::controlplane::settings(&given, env)?.map(Box::new)
+    } else {
+        None
+    };
     Ok(Command::Issuer {
         ask,
         json,
         yes,
         conn,
+        control_plane,
     })
+}
+
+/// Whether a token for `role` needs its node's grant at the control plane:
+/// a storage or core machine's broker manages its own node (issuer.md, Make
+/// token).
+pub(crate) fn needs_grant(role: ninelives_join::state::Role) -> bool {
+    use ninelives_join::state::Role;
+    !matches!(role, Role::Worker)
 }
 
 /// The issuer settings, from flags given or the environment.
@@ -894,6 +935,75 @@ mod tests {
                 out: PathBuf::from("/tmp/c.cfg"),
             }
         );
+    }
+
+    #[test]
+    fn a_storage_or_core_token_takes_the_control_plane_and_no_other_command_does() {
+        let cp = [
+            "--control-plane",
+            "cp.cluster.example:8443",
+            "--tenant",
+            "cluster",
+            "--token-file",
+            "/tmp/t",
+            "--ca-file",
+            "/tmp/ca.pem",
+        ];
+        let mut words = vec!["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"];
+        words.extend_from_slice(&cp);
+        let Command::Issuer { control_plane, .. } = parse(&issuer_args(&words), &none).unwrap()
+        else {
+            panic!()
+        };
+        let c = control_plane.unwrap();
+        assert_eq!(
+            (c.address.as_str(), c.tenant.as_str()),
+            ("cp.cluster.example:8443", "cluster")
+        );
+        // Without the settings it parses: the preview says what a run needs.
+        let Command::Issuer { control_plane, .. } = parse(
+            &issuer_args(&["make-token", "core", "core-1", "--out", "/tmp/c.cfg"]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert!(control_plane.is_none());
+        // A worker's token, or any other command, refuses them.
+        for w in [
+            &["make-token", "worker", "w-1", "--out", "/tmp/w.cfg"][..],
+            &["list", "nodes"][..],
+        ] {
+            let mut words = w.to_vec();
+            words.extend_from_slice(&cp);
+            assert!(
+                parse(&issuer_args(&words), &none)
+                    .unwrap_err()
+                    .contains("make-token core|storage")
+            );
+        }
+        // In the environment they are for the commands that take them: set,
+        // whole or not, they stop no other.
+        let half = |v: &str| (v == "FX_CONTROL_PLANE").then(|| "cp.example:8443".to_owned());
+        assert!(parse(&issuer_args(&["list", "nodes"]), &half).is_ok());
+        assert!(
+            parse(
+                &issuer_args(&["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"]),
+                &half
+            )
+            .unwrap_err()
+            .contains("--tenant is required")
+        );
+        // The group granted holds the issuer's name as its certificate has
+        // it.
+        let mut words = issuer_args(&["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"]);
+        let at = words.iter().position(|w| w == "--issuer-name").unwrap();
+        words[at + 1] = words[at + 1].to_uppercase();
+        assert!(parse(&words, &none).unwrap_err().contains("lower case"));
+        // The address names its certificate's host.
+        let mut words = vec!["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"];
+        words.extend_from_slice(&["--control-plane", "10.0.0.5:8443"]);
+        assert!(parse(&issuer_args(&words), &none).is_err());
     }
 
     #[test]

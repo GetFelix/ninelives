@@ -4,10 +4,14 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "ninelives:vm-qemu's host part: QEMU command lines for jailed VMs (#264)"
+description = "ninelives:vm-qemu's host part: QEMU command lines for jailed VMs and the driver's next step (#264)"
 publish = false
 
-# No dependencies: the crate builds argument lists from a checked spec.
+[dependencies]
+# QMP's messages are JSON from QEMU, which a guest that escaped could write:
+# parsed by serde_json, the version fx and mission control pin, rather than
+# by hand.
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

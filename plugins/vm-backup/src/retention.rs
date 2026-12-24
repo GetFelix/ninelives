@@ -97,6 +97,29 @@ pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// (year, month, day) to days since 1970-01-01, Howard Hinnant's
+/// days-from-civil: the inverse of [`civil`]. `None` outside 1970 to 9999
+/// or for a day the month does not have.
+#[cfg(all(feature = "host", target_os = "linux"))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "every input is range-checked first, so values stay small"
+)]
+pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || day < 1 {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    // A day past the month's end lands in the next month.
+    (civil(days) == (year, month, day)).then_some(days)
+}
+
 /// The bucket a backup falls in for each rule: its day, the Monday of its
 /// ISO week, its month.
 #[expect(

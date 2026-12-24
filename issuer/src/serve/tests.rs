@@ -156,6 +156,7 @@ impl Lab {
                 source: None,
                 operator: "ana".into(),
                 time: NOW,
+                ek: None,
             }))
             .unwrap();
     }
@@ -246,6 +247,7 @@ fn join_msg(n: u8, s: [u8; 32]) -> Reply {
         Ok(Got::Message(Message::Join {
             token_id: token_id(n),
             secret: TokenSecret::new(s),
+            version: 1,
         }))
     })
 }
@@ -264,7 +266,10 @@ fn proof(n: u8, keys: Arc<KeySet>) -> Reply {
                 signature: keys.sign(k, &EXPORTER, nonce, &token_id(n)).unwrap(),
             })
             .collect();
-        Ok(Got::Message(Message::Proof { entries }))
+        Ok(Got::Message(Message::Proof {
+            entries,
+            attested: None,
+        }))
     })
 }
 

@@ -3,7 +3,7 @@
 # The build checks the tarball against sha256 first, then the .tar.sign
 # signature over the decompressed tarball with gpgv against kernel/keys/.
 # kernel/README.md says how to bump this.
-version = "6.18.64"
-url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.64.tar.xz"
-signature = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.64.tar.sign"
-sha256 = "020d45510c539972e6f14c5c71566878d3b7ef56fb082b3e09134f2ebaade562"
+version = "6.18.71"
+url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.71.tar.xz"
+signature = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.71.tar.sign"
+sha256 = "d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536"

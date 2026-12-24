@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crate::seed::{CloudInit, SeedError};
+
 /// Most disks a VM may have.
 pub const MAX_DISKS: usize = 8;
 /// Most NICs a VM may have.
@@ -27,6 +29,8 @@ pub enum SpecError {
     Serial,
     Nics,
     Mac,
+    /// The cloud-init seed, and what is wrong with it.
+    Seed(SeedError),
 }
 
 impl fmt::Display for SpecError {
@@ -38,10 +42,11 @@ impl fmt::Display for SpecError {
             Self::Disks => "not 1 to 8 disks",
             Self::Boot => "not exactly one boot disk",
             Self::Serial => {
-                "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same"
+                "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same, or one is the seed's"
             }
             Self::Nics => "more than 4 NICs, or two with one MAC",
             Self::Mac => "a MAC is multicast or all zeros",
+            Self::Seed(e) => return write!(f, "cloud-init: {e}"),
         })
     }
 }
@@ -115,6 +120,9 @@ pub struct VmSpec {
     pub memory_mib: u32,
     pub disks: Vec<Disk>,
     pub nics: Vec<Nic>,
+    /// What a cloud image's cloud-init is told. Its seed is one more
+    /// read-only disk, so it counts against [`MAX_DISKS`].
+    pub cloud_init: Option<CloudInit>,
 }
 
 impl VmSpec {
@@ -128,7 +136,8 @@ impl VmSpec {
         {
             return Err(SpecError::Memory);
         }
-        if self.disks.is_empty() || self.disks.len() > MAX_DISKS {
+        let seed = usize::from(self.cloud_init.is_some());
+        if self.disks.is_empty() || self.disks.len().saturating_add(seed) > MAX_DISKS {
             return Err(SpecError::Disks);
         }
         if self.disks.iter().filter(|d| d.boot).count() != 1 {
@@ -145,7 +154,9 @@ impl VmSpec {
                 .iter()
                 .skip(i.saturating_add(1))
                 .any(|e| e.serial == d.serial);
-            if !serial_ok(&d.serial) || repeated {
+            // The seed's own serial, which a guest finds it by.
+            let seeds = self.cloud_init.is_some() && d.serial == "cidata";
+            if !serial_ok(&d.serial) || repeated || seeds {
                 return Err(SpecError::Serial);
             }
         }
@@ -161,6 +172,9 @@ impl VmSpec {
             {
                 return Err(SpecError::Nics);
             }
+        }
+        if let Some(c) = &self.cloud_init {
+            c.check(&self.nics).map_err(SpecError::Seed)?;
         }
         Ok(())
     }

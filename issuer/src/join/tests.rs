@@ -110,6 +110,7 @@ impl Lab {
                 source,
                 operator: "ana".into(),
                 time,
+                ek: None,
             }))
             .unwrap();
     }
@@ -128,7 +129,7 @@ impl Lab {
 
     fn join(&mut self, n: u8, secret: [u8; 32], now: u64) -> Answer {
         let req = self.req(now);
-        self.joins().join(&token_id(n), &secret, &req).unwrap()
+        self.joins().join(&token_id(n), &secret, &req, 1).unwrap()
     }
 
     fn challenge(&mut self, n: u8, now: u64) -> Challenged {
@@ -140,7 +141,7 @@ impl Lab {
 
     fn submit(&mut self, ch: &Challenged, entries: &[ProofEntry], now: u64) -> (Message, Note) {
         let req = self.req(now);
-        self.joins().proof(ch, entries, &req).unwrap()
+        self.joins().proof(ch, entries, None, &req).unwrap()
     }
 
     fn prove(&mut self, ch: &Challenged, keys: &KeySet, now: u64) -> (Message, Note) {
@@ -249,8 +250,15 @@ fn with_storage(lab: &mut Lab) -> KeySet {
 fn the_challenge_names_the_role_s_kinds() {
     let mut lab = Lab::new(false);
     lab.token(1, Role::Storage, "store-1");
-    let Answer::Challenge(ch, Message::Challenge { nonce, time, kinds }) =
-        lab.join(1, secret(1), NOW)
+    let Answer::Challenge(
+        ch,
+        Message::Challenge {
+            nonce,
+            time,
+            kinds,
+            attest: _,
+        },
+    ) = lab.join(1, secret(1), NOW)
     else {
         panic!("no challenge")
     };

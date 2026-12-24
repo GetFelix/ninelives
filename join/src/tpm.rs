@@ -99,12 +99,12 @@ impl fmt::Display for Malformed {
 impl std::error::Error for Malformed {}
 
 /// Reads TPM wire format, never past its input.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     rest: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self { rest: bytes }
     }
 
@@ -136,7 +136,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A `TPM2B_*`: a 2-byte size and at most `max` bytes.
-    fn sized(&mut self, max: usize) -> Result<&'a [u8], Malformed> {
+    pub(crate) fn sized(&mut self, max: usize) -> Result<&'a [u8], Malformed> {
         let len = usize::from(self.u16()?);
         if len > max {
             return Err(Malformed::TooLong);
@@ -144,7 +144,7 @@ impl<'a> Reader<'a> {
         self.take(len)
     }
 
-    fn end(&self) -> Result<(), Malformed> {
+    pub(crate) fn end(&self) -> Result<(), Malformed> {
         if self.rest.is_empty() {
             Ok(())
         } else {
@@ -702,6 +702,8 @@ pub fn check_certify(
 
 pub mod command;
 pub mod eventlog;
+#[cfg(test)]
+pub(crate) mod testing;
 
 #[cfg(test)]
 mod tests;

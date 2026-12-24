@@ -91,6 +91,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
             Message::Join {
                 token_id: [0x11; 16],
                 secret: TokenSecret::new([0x22; 32]),
+                version: 1,
             },
         ),
         (
@@ -99,6 +100,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                 nonce: [0x33; 32],
                 time,
                 kinds: vec![Kind::FelixdClient, Kind::BrokerTls],
+                attest: false,
             },
         ),
         (
@@ -109,6 +111,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                     spki: spki(4),
                     signature: [5; SIGNATURE_LEN],
                 }],
+                attested: None,
             },
         ),
         (
@@ -181,6 +184,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                 node: node(),
                 lifetime: Some(15),
                 source: Some(Source::V4([192, 0, 2, 0], 24)),
+                ek: None,
             }),
         ),
         (

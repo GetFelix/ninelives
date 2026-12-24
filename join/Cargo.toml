@@ -18,6 +18,11 @@ path = "src/lib.rs"
 name = "nl-join"
 path = "src/main.rs"
 
+# The service that signs renewals with the cluster key: nl-tpm --data PATH --callers UID[,UID...].
+[[bin]]
+name = "nl-tpm"
+path = "src/tpmd.rs"
+
 [dependencies]
 # The config's digest (join.md, "The config partition"). RustCrypto, no std needed.
 sha2 = { version = "0.11.3", default-features = false }
@@ -39,7 +44,7 @@ zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 # As the init's: libc for adjtimex, rustix for the rest.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2.191", default-features = false }
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "time"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "time"] }
 # Not used directly: ring's source of randomness. The feature turns off its /dev/urandom fallback
 # (taken when getrandom(2) gives ENOSYS or EPERM), so keys only ever come from getrandom(2) with
 # flags 0 (join.md, "Machine keys").

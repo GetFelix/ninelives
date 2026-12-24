@@ -316,7 +316,7 @@ impl Public {
     }
 
     /// The uncompressed P-256 point, `04 || x || y`, for an ECC P-256 key.
-    fn p256_point(&self) -> Option<[u8; 65]> {
+    pub(crate) fn p256_point(&self) -> Option<[u8; 65]> {
         let Key::Ecc { curve, x, y, .. } = &self.key else {
             return None;
         };

@@ -330,7 +330,7 @@ fn encode_key(created: &Created) -> Result<Vec<u8>, Stop> {
     Ok(out)
 }
 
-fn decode_key(bytes: &[u8]) -> Option<Created> {
+pub(crate) fn decode_key(bytes: &[u8]) -> Option<Created> {
     let mut r = Reader::new(bytes);
     let private = r.sized(1024).ok()?.to_vec();
     let public = r.sized(1024).ok()?.to_vec();

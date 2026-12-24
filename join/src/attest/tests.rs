@@ -68,12 +68,6 @@ fn flow<T: Transport>(live: bool, tpm: &mut T) {
     assert_eq!(ev.cluster_key, first.1, "the same cluster key on a retry");
 }
 
-impl<T: Transport> Transport for &mut T {
-    fn exchange(&mut self, command: &[u8]) -> std::io::Result<Vec<u8>> {
-        (**self).exchange(command)
-    }
-}
-
 #[test]
 fn the_attested_steps_replay_byte_for_byte() {
     let mut replay = Replay { rest: TRANSCRIPT };

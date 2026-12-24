@@ -329,8 +329,9 @@ to the join's on a first boot ([How the join reaches the TPM](#how-the-join-reac
   caller's uid, read with `SO_PEERCRED`: only the uids of the config's
   renewal helpers (`renews`) are answered, since each helper runs at its own
   service's uid and no group can hold them all (the init sets no
-  supplementary groups). The list comes from the init's config, read at
-  start.
+  supplementary groups). The list is `nl-tpm`'s `--callers` argument in its
+  service entry, which `init check` holds to exactly the renewal helpers'
+  uids, so the init's config stays the one place it is written.
 - **Its one request.** The caller sends the 32 bytes of exporter output and
   nothing else; `nl-tpm` builds the digest itself and answers with a 2-byte
   length and the `TPMT_SIGNATURE`, or a single zero byte for a refusal. It
@@ -480,7 +481,9 @@ manager (`/dev/tpmrm0`) does what the join needs.
    issuer's check (built: `tpm::check_renew_signature` and
    `issuer/src/renew.rs`), the join's move of the key to `$DATA/tpm` and the
    init's directory for it (built: `state::finish`, `init/src/data.rs`),
-   `nl-tpm` and the init's device for it, and the renewal helpers' request.
+   `nl-tpm` (built: `tpmsign`, the `nl-tpm` binary and `command::sign`,
+   checked against swtpm), the init's device, socket directory and
+   `--callers` check for it, and the renewal helpers' request.
    The join's Landlock rule for `$DATA/tpm` comes with the join's place in
    the images.
 

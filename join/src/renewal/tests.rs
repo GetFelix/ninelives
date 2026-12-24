@@ -1,0 +1,379 @@
+//! The helper's steps on a fake disk, with certificates made here as the
+//! issuer makes them: 16-byte serials, under an intermediate per CA.
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
+use std::io;
+
+use super::*;
+use crate::answer::ekus_for;
+use crate::keys::renew_message;
+use crate::testcert::{self, NOW, Signer, Spec};
+use crate::testissuer::Disk;
+
+/// A CA: its root and an intermediate under it.
+struct TestCa {
+    root: Vec<u8>,
+    inter: Signer,
+    inter_der: Vec<u8>,
+}
+
+impl TestCa {
+    fn new(name: &str) -> Self {
+        let root = Signer::new(&format!("{name} root"));
+        let root_der = testcert::sign(&Spec::ca(&root.name, root.spki()), &root);
+        let inter = Signer::new(&format!("{name} intermediate"));
+        let inter_der = testcert::sign(&Spec::ca(&inter.name, inter.spki()), &root);
+        Self {
+            root: root_der,
+            inter,
+            inter_der,
+        }
+    }
+}
+
+struct World {
+    cluster: TestCa,
+    internal: TestCa,
+    raft: TestCa,
+    keys: KeySet,
+}
+
+impl World {
+    fn new(service: Service) -> (Self, Disk) {
+        let w = Self {
+            cluster: TestCa::new("cluster"),
+            internal: TestCa::new("internal"),
+            raft: TestCa::new("raft"),
+            keys: KeySet::generate(service.kinds()).unwrap(),
+        };
+        let disk = Disk::default();
+        for (name, ca) in [
+            ("cluster", &w.cluster),
+            ("internal", &w.internal),
+            ("raft", &w.raft),
+        ] {
+            let mut text = Vec::new();
+            pem::push(&mut text, pem::CERTIFICATE, &ca.root);
+            disk.write(&format!("trust/{name}.pem"), &text, 0o644)
+                .unwrap();
+        }
+        let certs = w.certs(&w.keys, 0x10, "node-7");
+        for (cert, key) in certs.iter().zip(w.keys.keys()) {
+            let mut chain = Vec::new();
+            pem::push(&mut chain, pem::CERTIFICATE, &cert.leaf);
+            pem::push(&mut chain, pem::CERTIFICATE, &cert.intermediate);
+            disk.write(&path(cert.kind, "pem"), &chain, 0o640).unwrap();
+            let mut text = Vec::new();
+            pem::push(&mut text, pem::PRIVATE_KEY, key.pkcs8());
+            disk.write(&path(cert.kind, "key"), &text, 0o640).unwrap();
+        }
+        (w, disk)
+    }
+
+    fn ca(&self, kind: Kind) -> &TestCa {
+        match answer::ca_for(kind) {
+            Ca::Cluster => &self.cluster,
+            Ca::Internal => &self.internal,
+            Ca::Raft => &self.raft,
+        }
+    }
+
+    /// One leaf per key, as the issuer signs them.
+    fn certs(&self, keys: &KeySet, serial: u8, subject: &str) -> Vec<IssuedCert> {
+        keys.keys()
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let mut spec = Spec::leaf(subject, k.spki().to_vec(), ekus_for(k.kind()));
+                spec.long_serial = Some([serial + i as u8; 16]);
+                let ca = self.ca(k.kind());
+                IssuedCert {
+                    kind: k.kind(),
+                    leaf: testcert::sign(&spec, &ca.inter),
+                    intermediate: ca.inter_der.clone(),
+                }
+            })
+            .collect()
+    }
+}
+
+fn now() -> Duration {
+    Duration::from_secs(NOW)
+}
+
+#[test]
+fn each_service_renews_its_own_kinds_and_connects_with_a_client_certificate() {
+    for (name, service, kinds, connects) in [
+        ("felixd", Service::Felixd, 1, Kind::FelixdClient),
+        ("broker", Service::Broker, 3, Kind::BrokerInternal),
+        (
+            "control-plane",
+            Service::ControlPlane,
+            2,
+            Kind::ControlPlaneRaft,
+        ),
+    ] {
+        assert_eq!(Service::from_name(name), Some(service));
+        assert_eq!(service.name(), name);
+        assert_eq!(service.kinds().len(), kinds);
+        assert_eq!(service.connects_with(), connects);
+        assert!(service.kinds().contains(&connects));
+        assert!(ekus_for(connects).contains(&crate::der::EKU_CLIENT));
+        // Each kind's files are in this service's directory.
+        for &k in service.kinds() {
+            assert!(path(k, "pem").starts_with(&format!("credentials/{name}/")));
+        }
+    }
+    for bad in ["", "Felixd", "controlplane", "join", "felixd/"] {
+        assert_eq!(Service::from_name(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn the_installed_certificates_and_keys_read_with_their_serials() {
+    let (w, disk) = World::new(Service::Broker);
+    let (current, keys) = read_current(&disk, Service::Broker).unwrap();
+    assert_eq!(keys.kinds(), Service::Broker.kinds());
+    for (i, c) in current.iter().enumerate() {
+        assert_eq!(c.serial, [0x10 + i as u8; 16]);
+        assert_eq!(c.spki, w.keys.keys()[i].spki());
+        assert_eq!(keys.keys()[i].spki(), c.spki);
+    }
+}
+
+#[test]
+fn a_chain_or_key_that_is_not_the_leaf_s_does_not_read() {
+    let (w, disk) = World::new(Service::Felixd);
+    let kind = Kind::FelixdClient;
+    // Another key in the key file.
+    let other = KeySet::generate(&[kind]).unwrap();
+    let mut text = Vec::new();
+    pem::push(&mut text, pem::PRIVATE_KEY, other.keys()[0].pkcs8());
+    disk.write(&path(kind, "key"), &text, 0o640).unwrap();
+    assert_eq!(
+        read_current(&disk, Service::Felixd).unwrap_err(),
+        Error::Installed(kind)
+    );
+    // A chain of one certificate.
+    let (_, disk) = World::new(Service::Felixd);
+    let certs = w.certs(&w.keys, 0x10, "node-7");
+    let mut chain = Vec::new();
+    pem::push(&mut chain, pem::CERTIFICATE, &certs[0].leaf);
+    disk.write(&path(kind, "pem"), &chain, 0o640).unwrap();
+    assert_eq!(
+        read_current(&disk, Service::Felixd).unwrap_err(),
+        Error::Installed(kind)
+    );
+}
+
+#[test]
+fn a_renewal_is_due_at_half_life_of_the_first_kind_plus_the_jitter() {
+    let (_, disk) = World::new(Service::Felixd);
+    let (current, _) = read_current(&disk, Service::Felixd).unwrap();
+    let c = &current[0];
+    let half = (c.not_after - c.not_before) / 2;
+    assert_eq!(due(&current, Duration::ZERO), c.not_before + half);
+    assert_eq!(
+        due(&current, Duration::from_secs(1800)),
+        c.not_before + half + 1800
+    );
+    assert!(!expired(&current, Service::Felixd, c.not_after));
+    assert!(expired(&current, Service::Felixd, c.not_after + 1));
+}
+
+#[test]
+fn the_pending_keys_are_made_once_and_kept_until_installed() {
+    let disk = Disk::default();
+    let first = pending(&disk, Service::Broker).unwrap();
+    assert_eq!(first.kinds(), Service::Broker.kinds());
+    let again = pending(&disk, Service::Broker).unwrap();
+    let spkis = |s: &KeySet| s.keys().iter().map(Key::spki).collect::<Vec<_>>();
+    assert_eq!(spkis(&again), spkis(&first));
+    // Another service's set in the file is not used.
+    let felixd = KeySet::generate(Service::Felixd.kinds()).unwrap();
+    disk.write(
+        &Service::Broker.pending_path(),
+        &felixd.encode().unwrap(),
+        0o600,
+    )
+    .unwrap();
+    assert_eq!(pending(&disk, Service::Broker).unwrap_err(), Error::Pending);
+    disk.write(&Service::Broker.pending_path(), b"garbage", 0o600)
+        .unwrap();
+    assert_eq!(pending(&disk, Service::Broker).unwrap_err(), Error::Pending);
+}
+
+#[test]
+fn each_entry_is_signed_by_the_new_key_and_the_current_one_over_the_same_bytes() {
+    let (_, disk) = World::new(Service::ControlPlane);
+    let (current, keys) = read_current(&disk, Service::ControlPlane).unwrap();
+    let new = pending(&disk, Service::ControlPlane).unwrap();
+    let exporter = [0x42; 32];
+    let entries = entries(&current, &keys, &new, &exporter).unwrap();
+    assert_eq!(entries.len(), 2);
+    for ((e, c), n) in entries.iter().zip(&current).zip(new.keys()) {
+        assert_eq!(
+            (e.kind, e.serial, e.current_spki),
+            (c.kind, c.serial, c.spki)
+        );
+        assert_eq!(e.spki, n.spki());
+        let message = renew_message(&exporter, e.kind, &e.serial, &e.spki);
+        for (spki, sig) in [
+            (&e.spki, &e.new_signature),
+            (&e.current_spki, &e.current_signature),
+        ] {
+            let point = spki.strip_prefix(&crate::keys::SPKI_PREFIX).unwrap();
+            ring::signature::UnparsedPublicKey::new(
+                &ring::signature::ECDSA_P256_SHA256_FIXED,
+                point,
+            )
+            .verify(&message, sig)
+            .unwrap();
+        }
+    }
+    let other = KeySet::generate(Service::Felixd.kinds()).unwrap();
+    assert_eq!(entries_err(&current, &keys, &other), Error::Pending);
+}
+
+fn entries_err(current: &[Current], keys: &KeySet, new: &KeySet) -> Error {
+    entries(current, keys, new, &[0; 32]).unwrap_err()
+}
+
+#[test]
+fn renewed_is_checked_against_the_pending_keys_the_names_and_the_roots() {
+    let (w, disk) = World::new(Service::Broker);
+    let (current, _) = read_current(&disk, Service::Broker).unwrap();
+    let new = pending(&disk, Service::Broker).unwrap();
+    let good = w.certs(&new, 0x20, "node-7");
+    check_renewed(&disk, &good, now(), &current, &new).unwrap();
+
+    // The old keys, another subject, one kind missing, not started yet.
+    let old = w.certs(&w.keys, 0x20, "node-7");
+    assert_eq!(
+        check_renewed(&disk, &old, now(), &current, &new).unwrap_err(),
+        Error::Renewed(Kind::BrokerTls)
+    );
+    let renamed = w.certs(&new, 0x20, "node-8");
+    assert!(matches!(
+        check_renewed(&disk, &renamed, now(), &current, &new),
+        Err(Error::Renewed(_))
+    ));
+    assert_eq!(
+        check_renewed(&disk, &good[..2], now(), &current, &new).unwrap_err(),
+        Error::RenewedKinds
+    );
+    let early = now() - Duration::from_secs(3600);
+    assert!(matches!(
+        check_renewed(&disk, &good, early, &current, &new),
+        Err(Error::Renewed(_))
+    ));
+    // A leaf under another CA's intermediate than its kind's.
+    let mut crossed = good.clone();
+    crossed[1].intermediate = w.cluster.inter_der.clone();
+    assert!(matches!(
+        check_renewed(&disk, &crossed, now(), &current, &new),
+        Err(Error::Renewed(Kind::BrokerInternal))
+    ));
+    // A missing root.
+    disk.remove("trust/internal.pem").unwrap();
+    assert_eq!(
+        check_renewed(&disk, &good, now(), &current, &new).unwrap_err(),
+        Error::Root(Kind::BrokerInternal)
+    );
+}
+
+#[test]
+fn renewed_is_saved_then_installed_chain_first_and_the_pending_state_removed() {
+    let (w, disk) = World::new(Service::Broker);
+    let new = pending(&disk, Service::Broker).unwrap();
+    let certs = w.certs(&new, 0x20, "node-7");
+    save_renewed(&disk, Service::Broker, &certs, now()).unwrap();
+    let saved = saved_renewed(&disk, Service::Broker).unwrap().unwrap();
+    assert_eq!(saved, certs);
+    install(&disk, Service::Broker, &saved, &new).unwrap();
+    assert!(disk.file(&Service::Broker.renewed_path()).is_none());
+    assert!(disk.file(&Service::Broker.pending_path()).is_none());
+    // What is installed now reads as current, with the new serials.
+    let (current, keys) = read_current(&disk, Service::Broker).unwrap();
+    for (i, c) in current.iter().enumerate() {
+        assert_eq!(c.serial, [0x20 + i as u8; 16]);
+        assert_eq!(keys.keys()[i].spki(), new.keys()[i].spki());
+    }
+    assert_eq!(saved_renewed(&disk, Service::Broker), Ok(None));
+}
+
+/// A disk that fails every write after a number of them: a stop in the
+/// middle of the install.
+struct Stopping<'a> {
+    disk: &'a Disk,
+    left: std::cell::Cell<usize>,
+}
+
+impl Data for Stopping<'_> {
+    fn exists(&self, path: &str) -> io::Result<bool> {
+        self.disk.exists(path)
+    }
+    fn read(&self, path: &str, limit: usize) -> io::Result<Zeroizing<Vec<u8>>> {
+        self.disk.read(path, limit)
+    }
+    fn write(&self, path: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+        let left = self.left.get();
+        if left == 0 {
+            return Err(io::Error::other("stopped"));
+        }
+        self.left.set(left - 1);
+        self.disk.write(path, bytes, mode)
+    }
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.disk.remove(path)
+    }
+    fn make_dir(&self, path: &str, mode: u32) -> io::Result<()> {
+        self.disk.make_dir(path, mode)
+    }
+    fn remove_dir(&self, path: &str) -> io::Result<()> {
+        self.disk.remove_dir(path)
+    }
+    fn list(&self, path: &str) -> io::Result<Vec<String>> {
+        self.disk.list(path)
+    }
+    fn sync(&self) -> io::Result<()> {
+        self.disk.sync()
+    }
+}
+
+/// Stopped after any number of the six writes, the install is finished
+/// from the saved answer and ends as an uninterrupted one does.
+#[test]
+fn a_stop_while_installing_is_finished_from_the_saved_answer() {
+    for writes in 0..6 {
+        let (w, disk) = World::new(Service::Broker);
+        let new = pending(&disk, Service::Broker).unwrap();
+        let certs = w.certs(&new, 0x20, "node-7");
+        save_renewed(&disk, Service::Broker, &certs, now()).unwrap();
+        let stopping = Stopping {
+            disk: &disk,
+            left: std::cell::Cell::new(writes),
+        };
+        assert!(install(&stopping, Service::Broker, &certs, &new).is_err());
+        // The next start: the pending keys and the saved answer are there.
+        let new = pending(&disk, Service::Broker).unwrap();
+        let saved = saved_renewed(&disk, Service::Broker).unwrap().unwrap();
+        install(&disk, Service::Broker, &saved, &new).unwrap();
+        let (current, _) = read_current(&disk, Service::Broker).unwrap();
+        assert!(
+            current.iter().all(|c| c.serial[0] >= 0x20),
+            "after {writes} writes"
+        );
+    }
+}
+
+#[test]
+fn a_saved_answer_that_is_not_one_renewed_frame_is_refused() {
+    let disk = Disk::default();
+    disk.write(&Service::Felixd.renewed_path(), b"garbage", 0o600)
+        .unwrap();
+    assert_eq!(
+        saved_renewed(&disk, Service::Felixd),
+        Err(Error::RenewedKinds)
+    );
+}

@@ -238,6 +238,28 @@ impl KeySet {
         Ok(set)
     }
 
+    /// A set from installed key files' PKCS#8 documents, in kind order: the
+    /// current keys a renewal signs with.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::BadFile`] if one is not a P-256 PKCS#8 document, or the
+    /// kinds are empty or out of order.
+    pub fn from_pkcs8(parts: Vec<(Kind, Zeroizing<Vec<u8>>)>) -> Result<Self, KeyError> {
+        let rng = SystemRandom::new();
+        let mut keys = Vec::with_capacity(parts.len());
+        for (kind, pkcs8) in parts {
+            let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8, &rng)
+                .map_err(|_| KeyError::BadFile)?;
+            keys.push(Key { kind, pair, pkcs8 });
+        }
+        let set = Self { keys, rng };
+        if !ordered(&set.kinds()) {
+            return Err(KeyError::BadFile);
+        }
+        Ok(set)
+    }
+
     /// SHA-256 over each key's kind byte and SubjectPublicKeyInfo, in kind
     /// order: what AwaitingApproval carries and the console shows.
     #[must_use]

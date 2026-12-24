@@ -185,7 +185,7 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<(), ()> {
 }
 
 /// A root that passed: its DER, kept for webpki to anchor on.
-struct Anchor<'a> {
+pub(crate) struct Anchor<'a> {
     der: CertificateDer<'a>,
 }
 
@@ -230,7 +230,19 @@ pub(crate) fn valid_at(cert: &Cert<'_>, now: Duration) -> bool {
     cert.not_before <= now && now <= cert.not_after
 }
 
-fn check_leaf(
+/// A root already installed on the machine, as an anchor: a self-signed
+/// P-256 CA that webpki reads. No pin: it is the machine's own trust.
+pub(crate) fn installed_anchor(der_bytes: &[u8]) -> Option<Anchor<'_>> {
+    let cert = der::parse(der_bytes).ok()?;
+    if !self_signed_p256_ca(&cert) {
+        return None;
+    }
+    let der = CertificateDer::from(der_bytes);
+    webpki::anchor_from_trusted_cert(&der).ok()?;
+    Some(Anchor { der })
+}
+
+pub(crate) fn check_leaf(
     cert: &wire::IssuedCert,
     spki: &[u8; SPKI_LEN],
     anchor: &Anchor<'_>,

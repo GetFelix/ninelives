@@ -33,6 +33,8 @@ struct MoveHost {
     qemu: StdMutex<Qemu>,
     disks_open: StdMutex<Option<u64>>,
     calls: StdMutex<Vec<String>>,
+    /// Whether a drain stops the VM, or fails.
+    drains: StdMutex<bool>,
 }
 
 impl MoveHost {
@@ -41,6 +43,7 @@ impl MoveHost {
             qemu: StdMutex::new(Qemu::Running { version: 3 }),
             disks_open: StdMutex::new(Some(3)),
             calls: StdMutex::new(Vec::new()),
+            drains: StdMutex::new(true),
         }
     }
     fn gone(&self) {
@@ -82,6 +85,9 @@ impl Hypervisor for MoveHost {
             .lock()
             .unwrap()
             .push(format!("drain e{epoch} {key}"));
+        if !*self.drains.lock().unwrap() {
+            return Ok(Verdict::Failed);
+        }
         self.gone();
         Ok(Verdict::Done)
     }
@@ -134,7 +140,7 @@ impl Vms for FakeVms {
         if lease.is_some() {
             return Ok(None);
         }
-        *lease = Some(Lease::held("this-driver", 4));
+        *lease = Some(Lease::held("node-1/driver-2", 4));
         Ok(Some(4))
     }
 
@@ -203,7 +209,7 @@ async fn task(
     let handle = tokio::spawn(vm_task(
         vms.clone(),
         vms.host.clone(),
-        "this-driver".to_owned(),
+        "node-1".to_owned(),
         KEY.to_owned(),
         placed_rx,
         stop_rx,
@@ -237,7 +243,7 @@ async fn a_failed_loop_is_tried_again_until_the_vm_is_stopped() {
 #[tokio::test(start_paused = true)]
 async fn a_vm_another_driver_claimed_is_drained_without_the_claim() {
     // Cut off: the claim went to the VM's new host, at a higher epoch.
-    let (vms, host) = fake(Some(Lease::held("node-2-driver", 9)), 0);
+    let (vms, host) = fake(Some(Lease::held("node-2/driver-1", 9)), 0);
     let (_placed, handle) = task(&vms, false).await;
     assert_eq!(handle.await.unwrap(), KEY);
     assert_eq!(
@@ -249,7 +255,7 @@ async fn a_vm_another_driver_claimed_is_drained_without_the_claim() {
 
 #[tokio::test(start_paused = true)]
 async fn still_listed_here_but_claimed_elsewhere_is_drained_and_waits() {
-    let (vms, host) = fake(Some(Lease::held("node-2-driver", 9)), 0);
+    let (vms, host) = fake(Some(Lease::held("node-2/driver-1", 9)), 0);
     let (placed, handle) = task(&vms, true).await;
     tokio::time::sleep(RECLAIM * 3).await;
     assert_eq!(
@@ -278,14 +284,56 @@ async fn a_fenced_vm_is_drained_whatever_the_claim() {
 
 #[tokio::test(start_paused = true)]
 async fn its_own_lapsing_claim_is_waited_out_not_drained() {
-    let (vms, host) = fake(Some(Lease::held("this-driver", 4)), 0);
-    let (_placed, handle) = task(&vms, false).await;
+    // Its own, or one an earlier run of the driver on this host left.
+    for owner in ["node-1/driver-2", "node-1/driver-1"] {
+        let (vms, host) = fake(Some(Lease::held(owner, 4)), 0);
+        let (_placed, handle) = task(&vms, false).await;
+        tokio::time::sleep(RECLAIM * 2).await;
+        assert!(host.calls().is_empty(), "{owner}");
+        // The lease lapses: claimed, stopped, released.
+        *vms.lease.lock().unwrap() = None;
+        assert_eq!(handle.await.unwrap(), KEY);
+        assert_eq!(host.calls(), ["power-down"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_driver_that_restarts_leaves_its_running_vms_alone() {
+    // Listed, running, and the lease the last run held has not lapsed.
+    let (vms, host) = fake(Some(Lease::held("node-1/driver-1", 4)), 0);
+    let (_placed, handle) = task(&vms, true).await;
     tokio::time::sleep(RECLAIM * 2).await;
-    assert!(host.calls().is_empty());
-    // The lease lapses: claimed, stopped, released.
     *vms.lease.lock().unwrap() = None;
-    assert_eq!(handle.await.unwrap(), KEY);
-    assert_eq!(host.calls(), ["power-down"]);
+    tokio::time::sleep(RECLAIM * 2).await;
+    assert_eq!(*vms.runs.lock().unwrap(), 1);
+    assert!(host.calls().is_empty());
+    assert_eq!(*host.qemu.lock().unwrap(), Qemu::Running { version: 3 });
+    assert!(!handle.is_finished());
+}
+
+#[test]
+fn only_a_claim_with_an_epoch_on_another_host_says_what_runs_here_is_stale() {
+    assert!(held_elsewhere(&Lease::held("node-2/driver-1", 9), "node-1"));
+    // Still being made.
+    assert!(!held_elsewhere(&Lease::claim("node-2/driver-1"), "node-1"));
+    assert!(!held_elsewhere(
+        &Lease::held("node-1/driver-1", 9),
+        "node-1"
+    ));
+    // A host's name that starts with this one's is another host.
+    assert!(held_elsewhere(
+        &Lease::held("node-12/driver-1", 9),
+        "node-1"
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_that_does_nothing_is_tried_again_after_a_while() {
+    let (vms, host) = fake(Some(Lease::held("node-2/driver-1", 9)), 0);
+    *host.drains.lock().unwrap() = false;
+    let (_placed, _handle) = task(&vms, false).await;
+    tokio::time::sleep(RECLAIM * 3 + RECLAIM / 2).await;
+    assert_eq!(host.calls().len(), 4);
 }
 
 #[test]

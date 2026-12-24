@@ -10,7 +10,8 @@
 //!    taken off the list is marked not placed, so its task stops it first
 //!    and then lets its claim go. After each list, every VM that still runs
 //!    here and is not listed gets a task too, not placed: one taken off
-//!    while the driver was down is stopped all the same.
+//!    while the driver was down is stopped all the same. It looks again
+//!    every [`LOOK`], for a look that failed or a task that panicked.
 //!
 //! A VM's task claims `vm-qemu.vm.<id>`, holds the claim, and runs
 //! felixd-driver's `Resource::run` with [`VmPlugin`]. It ends only once the
@@ -19,7 +20,9 @@
 //! while another driver holds its claim, or whose storage or port refused
 //! this driver's epoch (`Fenced`), is drained without the claim
 //! (driver-workloads.md, "Losing the lease on a host", step 3): the newer
-//! holder's epoch is the proof that it is not this host's to run.
+//! holder's epoch is the proof that it is not this host's to run. A claim an
+//! earlier run of this driver left on this host proves no such thing: it is
+//! waited out, and the VM runs on.
 //!
 //! Losing the host claim stops every VM's loop but stops no VM: silence
 //! never kills a running VM (driver-workloads.md).
@@ -52,6 +55,9 @@ pub const EVERY: Duration = Duration::from_secs(30);
 pub const RECLAIM: Duration = Duration::from_secs(5);
 /// How long the host loop waits after its list's watch fails.
 pub const WATCH_RETRY: Duration = Duration::from_secs(1);
+/// How often the host loop looks for VMs that run here with no task, once it
+/// has read its list.
+pub const LOOK: Duration = Duration::from_secs(60);
 /// How often the action log is checkpointed, so a restart reads only from
 /// the oldest open intent.
 pub const CHECKPOINT: Duration = Duration::from_secs(600);
@@ -64,11 +70,30 @@ pub const UNCLAIMED: u64 = u64::MAX;
 pub struct Config {
     /// The machine's name, as the placement controller uses it.
     pub host: String,
-    /// This driver process's own id, written into its claims.
+    /// This driver process's own id, new each time it starts. Its claims
+    /// name the host too ([`Config::holder`]).
     pub owner: String,
     pub tenant: String,
     pub namespace: String,
     pub timing: LeaseTiming,
+}
+
+impl Config {
+    /// Who this driver's claims say holds them: `<host>/<owner>`, so a lease
+    /// tells a driver on another machine from an earlier run on this one,
+    /// whose claims stand until they lapse.
+    pub fn holder(&self) -> String {
+        format!("{}/{}", self.host, self.owner)
+    }
+}
+
+/// Whether `lease` is held on another host than `host`, under an epoch: what
+/// runs here is stale then. One held from this host is an earlier run of
+/// this driver, whose VMs are this one's to take over. One without an epoch
+/// is a claim still being made, which proves nothing yet.
+fn held_elsewhere(lease: &Lease, host: &str) -> bool {
+    let from = lease.owner.split_once('/').map(|(from, _)| from);
+    lease.epoch > 0 && from != Some(host)
 }
 
 /// The claim key of the host for the plugin.
@@ -126,7 +151,7 @@ async fn pause(placed: &mut watch::Receiver<bool>, stop: &mut watch::Receiver<bo
 pub async fn vm_task<V: Vms, H: Hypervisor>(
     vms: Arc<V>,
     plugin: Arc<VmPlugin<H>>,
-    owner: String,
+    host: String,
     key: String,
     mut placed: watch::Receiver<bool>,
     mut stop: watch::Receiver<bool>,
@@ -171,9 +196,11 @@ pub async fn vm_task<V: Vms, H: Hypervisor>(
                     }
                 }
                 Ok(None) if here => match vms.holder(&key).await {
-                    // Another driver holds it, at an epoch above any this one
-                    // held: whatever runs here is stale.
-                    Ok(Some(lease)) if lease.owner != owner => drain_at = Some(lease.epoch),
+                    // A driver on another host holds it, at an epoch above
+                    // any held here: whatever runs here is stale.
+                    Ok(Some(lease)) if held_elsewhere(&lease, &host) => {
+                        drain_at = Some(lease.epoch);
+                    }
                     Ok(_) => {}
                     Err(error) => {
                         tracing::warn!(%key, error = %format!("{error:#}"), "cannot read the VM's lease");
@@ -194,10 +221,7 @@ pub async fn vm_task<V: Vms, H: Hypervisor>(
             };
             match plugin.host.drain(&id, epoch, &step).await {
                 Ok(verdict) => {
-                    tracing::warn!(%key, epoch, ?verdict, fenced, "drained a VM another holder has");
-                    // See again at once: drained, it is gone, and the task
-                    // ends unless the VM is still listed here.
-                    continue;
+                    tracing::warn!(%key, epoch, ?verdict, fenced, "drain of a VM another holder has");
                 }
                 Err(error) => {
                     tracing::warn!(%key, error = %format!("{error:#}"), "drain failed");
@@ -284,7 +308,7 @@ fn claimer(
             tenant: config.tenant.clone(),
             namespace: config.namespace.clone(),
         },
-        owner: config.owner.clone(),
+        owner: config.holder(),
         prefix: prefix.to_owned(),
         leases: leases.to_owned(),
         epochs: epochs.to_owned(),
@@ -462,7 +486,7 @@ pub async fn run<H: Hypervisor + 'static>(
     let set_up = async {
         let stream =
             actions::Felix::under(&client, &config.tenant, &config.namespace, &host).await?;
-        let (log, _open) = ActionLog::open(stream, &host, &config.owner).await?;
+        let (log, _open) = ActionLog::open(stream, &host, &config.holder()).await?;
         let events = FelixEvents::under(&client, &config.tenant, &config.namespace, &host).await?;
         let index = Watch::open(
             desired_source(&client, &config),
@@ -514,7 +538,7 @@ pub async fn run<H: Hypervisor + 'static>(
         let handle = tasks.spawn(vm_task(
             vms.clone(),
             plugin.clone(),
-            config.owner.clone(),
+            config.host.clone(),
             key.clone(),
             rx,
             stop_vms_rx.clone(),
@@ -523,17 +547,32 @@ pub async fn run<H: Hypervisor + 'static>(
     };
     let mut checkpoint = tokio::time::interval(CHECKPOINT);
     checkpoint.tick().await;
+    let mut look = tokio::time::interval(LOOK);
+    // Nothing runs here unlisted until a list was read.
+    let mut have_list = false;
+    // The list's watch runs on a task of its own: what it waits for between
+    // two reads is not started over each time something else happens here.
+    let (send, mut lists) = tokio::sync::mpsc::channel(16);
+    let watching = tokio::spawn(async move {
+        loop {
+            match index.next().await {
+                Ok(entry) => {
+                    if send.send(entry).await.is_err() {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(error = %format!("{error:#}"), "the host's list could not be read");
+                    tokio::time::sleep(WATCH_RETRY).await;
+                }
+            }
+        }
+    });
     let ended: Result<()> = loop {
         tokio::select! {
-            entry = index.next() => {
-                let entry = match entry {
-                    Ok(e) => e,
-                    Err(error) => {
-                        tracing::warn!(error = %format!("{error:#}"), "the host's list could not be read");
-                        // A second at most before stop is seen again.
-                        tokio::time::sleep(WATCH_RETRY).await;
-                        continue;
-                    }
+            entry = lists.recv() => {
+                let Some(entry) = entry else {
+                    break Err(anyhow::anyhow!("the watch on the host's list ended"));
                 };
                 let now = match placed_keys(&entry) {
                     Ok(now) => now,
@@ -546,6 +585,10 @@ pub async fn run<H: Hypervisor + 'static>(
                 for order in roster.list(now) {
                     spawn(&mut roster, &mut tasks, &mut ids, order);
                 }
+                have_list = true;
+                look.reset_immediately();
+            }
+            _ = look.tick(), if have_list => {
                 for order in roster.running(running_here(&plugin).await) {
                     spawn(&mut roster, &mut tasks, &mut ids, order);
                 }
@@ -577,6 +620,7 @@ pub async fn run<H: Hypervisor + 'static>(
             _ = stop.wait_for(|s| *s) => break Ok(()),
         }
     };
+    watching.abort();
     let _ = stop_vms.send(true);
     while tasks.join_next().await.is_some() {}
     let _ = stop_host.send(true);

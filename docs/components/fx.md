@@ -7,7 +7,7 @@ inputs produced a record. It is a client on the user's own computer
 [#12](https://github.com/GetFelix/ninelives/issues/12).
 
 Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/),
-and `fx issuer`'s commands but Approve.
+and `fx issuer`'s commands but Log.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)).
 
@@ -78,7 +78,7 @@ refused. A path names exactly one stream.
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
-| `fx issuer revoke-node\|revoke-token\|make-token` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
+| `fx issuer revoke-node\|revoke-token\|approve\|make-token` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
 | `fx node replace <id> --role <role> --reason <text>` | Nothing yet: it previews the steps of [replacing a compromised machine](replace-compromised.md) for that role | Nothing | replace-compromised.md slice 2 |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
@@ -392,8 +392,9 @@ Decided:
   for a usage, settings or connection error, or an answer that breaks the
   protocol.
 - **Commands that change the registry.** `fx issuer revoke-node <id>`,
-  `fx issuer revoke-token <token>` and `fx issuer make-token <role> <node>
-  --out <path> [--lifetime-mins <n>] [--from <prefix>]`. Without `--yes`
+  `fx issuer revoke-token <token>`, `fx issuer approve <token>
+  <fingerprint>` and `fx issuer make-token <role> <node> --out <path>
+  [--lifetime-mins <n>] [--from <prefix>]`. Without `--yes`
   each prints the issuer it would ask, what it would ask and as which
   operator, sends nothing and exits 0. With `--yes` it sends the command
   once: a connection that fails after sending is not retried, since the
@@ -407,10 +408,15 @@ Decided:
   command fails after the file was made, the file is removed; if the answer
   was lost, a token may exist with its config gone, and it runs out within
   its lifetime.
-- **Not yet.** Approve: the console shows eight groups of four hex digits,
-  the first 16 bytes of the fingerprint, and Approve takes all 32, so fx
-  has nothing the operator read to send (Open questions). Then Log (#269)
-  once the issuer serves it.
+- **Approve** takes the fingerprint exactly as the held machine's console
+  shows it, eight groups of four hex digits, as eight words or one quoted
+  line, either case: the first 16 bytes of the key set's SHA-256, which the
+  issuer compares with the first 16 of the held keys' fingerprint. The
+  preview prints it back in the console's own form, so the operator
+  compares the two lines by eye before `--yes`. fx never fills it in from
+  the issuer's own records, since the check is that the console vouches for
+  the keys and not the issuer.
+- **Not yet.** Log (#269).
 
 ### Output
 
@@ -653,7 +659,6 @@ answered by I2.
 
 | Question | Who decides | By when |
 |---|---|---|
-| How an operator approves a held core join from what the console shows: Approve takes the 32-byte fingerprint and the console shows its first 16 bytes. Either Approve takes the 16 the console shows, or List's token row carries a held token's full fingerprint for fx to compare | issuer.md, with the join's console form | Before `fx issuer approve` |
 | Who issues users' tokens and client certificates | The operator tooling design (not written, [join.md](join.md)) | Before fx is used against a production cluster |
 | A read-only role in felixd for the grants above | felixd | Slice 2 |
 | Whether `fx why` moves to felixd-core's decoders once fx links it | This page | After `fx at` |

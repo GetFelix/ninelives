@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use nl_vm_backup::http::Response;
 use nl_vm_backup::https::{Tls, TransportError, send};
+use nl_vm_backup::repo::{S3Store, Store as _, StoreError};
 use nl_vm_backup::s3::{Credentials, Endpoint, Request};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -121,10 +122,28 @@ fn pki(name: &str) -> Pki {
     Pki { dir }
 }
 
-/// Accepts one connection and hands it, with TLS on it, to `with`.
+/// Serves one connection: reads a request head and its body, then writes
+/// what `answer` makes of the request and closes.
+fn serve(pki: &Pki, answer: impl FnOnce(&[u8]) -> Vec<u8> + Send + 'static) -> u16 {
+    let mut answer = Some(answer);
+    serve_many(pki, 1, move |req| answer.take().unwrap()(req))
+}
+
+/// Serves `count` connections in turn, one request each.
+fn serve_many(
+    pki: &Pki,
+    count: usize,
+    mut answer: impl FnMut(&[u8]) -> Vec<u8> + Send + 'static,
+) -> u16 {
+    accept(pki, count, move |s| exchange(s, &mut answer))
+}
+
+/// Accepts `count` connections in turn and hands each, with TLS on it, to
+/// `with`.
 fn accept(
     pki: &Pki,
-    with: impl FnOnce(StreamOwned<ServerConnection, TcpStream>) + Send + 'static,
+    count: usize,
+    mut with: impl FnMut(StreamOwned<ServerConnection, TcpStream>) + Send + 'static,
 ) -> u16 {
     let chain: Vec<CertificateDer<'static>> =
         CertificateDer::pem_file_iter(pki.dir.join("server.pem"))
@@ -142,44 +161,46 @@ fn accept(
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    let config = Arc::new(config);
     std::thread::spawn(move || {
-        let (tcp, _) = listener.accept().unwrap();
-        let conn = ServerConnection::new(Arc::new(config)).unwrap();
-        with(StreamOwned::new(conn, tcp));
+        for _ in 0..count {
+            let (tcp, _) = listener.accept().unwrap();
+            let conn = ServerConnection::new(Arc::clone(&config)).unwrap();
+            with(StreamOwned::new(conn, tcp));
+        }
     });
     port
 }
 
-/// Serves one connection: reads a request head and its body, then writes
-/// `answer` (or what `answer` makes of the request) and closes.
-fn serve(pki: &Pki, answer: impl FnOnce(&[u8]) -> Vec<u8> + Send + 'static) -> u16 {
-    accept(pki, move |mut s| {
-        let mut got = Vec::new();
-        let mut buf = [0u8; 8192];
-        loop {
-            let Ok(n) = s.read(&mut buf) else { return };
-            if n == 0 {
-                return;
-            }
-            got.extend_from_slice(&buf[..n]);
-            let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
-                continue;
-            };
-            let head = String::from_utf8_lossy(&got[..end]).to_lowercase();
-            let length = head
-                .lines()
-                .find_map(|l| l.strip_prefix("content-length: "))
-                .map_or(0, |v| v.trim().parse::<usize>().unwrap());
-            if got.len() >= end + 4 + length {
-                break;
-            }
+fn exchange(
+    mut s: StreamOwned<ServerConnection, TcpStream>,
+    answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
+) {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let Ok(n) = s.read(&mut buf) else { return };
+        if n == 0 {
+            return;
         }
-        let out = answer(&got);
-        let _ = s.write_all(&out);
-        let _ = s.flush();
-        s.conn.send_close_notify();
-        let _ = s.flush();
-    })
+        got.extend_from_slice(&buf[..n]);
+        let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&got[..end]).to_lowercase();
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "))
+            .map_or(0, |v| v.trim().parse::<usize>().unwrap());
+        if got.len() >= end + 4 + length {
+            break;
+        }
+    }
+    let out = answer(&got);
+    let _ = s.write_all(&out);
+    let _ = s.flush();
+    s.conn.send_close_notify();
+    let _ = s.flush();
 }
 
 fn soon() -> Instant {
@@ -340,7 +361,7 @@ fn a_pem_without_certificates_is_refused() {
 #[test]
 fn a_slow_answer_ends_at_the_deadline() {
     let pki = pki("slow");
-    let port = accept(&pki, |mut s| {
+    let port = accept(&pki, 1, |mut s| {
         let mut buf = [0u8; 1024];
         let _ = s.read(&mut buf);
         let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
@@ -368,7 +389,7 @@ fn a_slow_answer_ends_at_the_deadline() {
 #[test]
 fn padded_chunks_are_cut_off() {
     let pki = pki("padded");
-    let port = accept(&pki, |mut s| {
+    let port = accept(&pki, 1, |mut s| {
         let mut buf = [0u8; 1024];
         let _ = s.read(&mut buf);
         let _ = s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
@@ -388,4 +409,83 @@ fn padded_chunks_are_cut_off() {
         Err(TransportError::Http(_)) => {}
         other => panic!("{other:?}"),
     }
+}
+
+fn reply(status: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+fn store(pki: &Pki, port: u16) -> S3Store {
+    S3Store {
+        endpoint: endpoint("localhost", port),
+        credentials: Credentials::new("AKIA", "secret"),
+        tls: tls(pki, "ca.pem"),
+        now: || 1_766_534_400,
+    }
+}
+
+#[test]
+fn store_maps_statuses() {
+    let pki = pki("statuses");
+    let answers = [
+        reply("404 Not Found", "<Error><Code>NoSuchKey</Code></Error>"),
+        reply("404 Not Found", ""),
+        reply(
+            "412 Precondition Failed",
+            "<Error><Code>PreconditionFailed</Code></Error>",
+        ),
+        reply("204 No Content", ""),
+        reply("403 Forbidden", "<Error><Code>AccessDenied</Code></Error>"),
+    ];
+    let mut queue = answers.into_iter();
+    let port = serve_many(&pki, 5, move |_| queue.next().unwrap());
+    let s = store(&pki, port);
+    assert_eq!(s.get("nl/config", 10).unwrap(), None);
+    assert!(!s.exists("nl/chunks/ab/ab").unwrap());
+    assert!(!s.put_new("nl/config", b"x").unwrap());
+    s.delete("nl/backups/vm/b").unwrap();
+    match s.put("nl/x", b"x") {
+        Err(StoreError::S3(e)) => assert_eq!(e.to_string(), "S3 answered 403 AccessDenied"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn store_lists_every_page() {
+    let pki = pki("pages");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pages = [
+        "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>nl/a</Key></Contents><NextContinuationToken>t+1</NextContinuationToken></ListBucketResult>",
+        "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>nl/b</Key></Contents></ListBucketResult>",
+    ];
+    let mut queue = pages.into_iter();
+    let port = serve_many(&pki, 2, move |req| {
+        tx.send(
+            String::from_utf8_lossy(req)
+                .lines()
+                .next()
+                .unwrap()
+                .to_owned(),
+        )
+        .unwrap();
+        reply("200 OK", queue.next().unwrap())
+    });
+    let s = store(&pki, port);
+    assert_eq!(s.list("nl/").unwrap(), ["nl/a", "nl/b"]);
+    let first = rx.recv().unwrap();
+    let second = rx.recv().unwrap();
+    assert!(!first.contains("continuation-token"), "{first}");
+    assert!(second.contains("continuation-token=t%2B1&"), "{second}");
+}
+
+#[test]
+fn store_refuses_a_repeated_token() {
+    let pki = pki("loop");
+    let page = "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>same</NextContinuationToken></ListBucketResult>";
+    let port = serve_many(&pki, 2, move |_| reply("200 OK", page));
+    assert!(store(&pki, port).list("nl/").is_err());
 }

@@ -18,6 +18,8 @@ pub mod http;
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod https;
 #[cfg(all(feature = "host", target_os = "linux"))]
+pub mod repo;
+#[cfg(all(feature = "host", target_os = "linux"))]
 pub mod s3;
 
 pub use retention::{Backup, MAX_TIME, Plan, Policy, PolicyError, Reason, plan};

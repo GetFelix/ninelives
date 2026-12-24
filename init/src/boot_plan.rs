@@ -35,9 +35,9 @@ pub(crate) trait BootOps {
     /// Step 5: makes or fixes one directory beneath `$DATA`, then sets its
     /// project and that project's quota; a failure says which.
     fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)>;
-    /// Step 5 on a first boot with a join: gives `/dev/tpmrm0` to the
-    /// join's group (`tpm`).
-    fn tpm_device(&mut self, holder: tpm::Holder) -> Result<tpm::Device, i32>;
+    /// Step 5: gives `/dev/tpmrm0` to the join and `nl-tpm`, or `nl-tpm`
+    /// alone (`tpm::access`).
+    fn tpm_device(&mut self, access: tpm::Access) -> Result<tpm::Device, i32>;
     /// Step 5 after it, where the device was given: copies the firmware's
     /// event log to `$DATA/join/eventlog` (`tpm`).
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32>;
@@ -203,25 +203,29 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             }
         }
     }
-    // Step 5 on a first boot with a join, once `$DATA/join` is made: the
-    // TPM's two root-only files for the join (attested-join.md, "How the
-    // join reaches the TPM"). Neither stops boot or makes it `degraded`: a
-    // join without them sends version 1, and an attested join stops with
-    // its own reason. The log is copied only where the device was given,
-    // so securityfs is never mounted on a machine with no TPM.
-    if first_boot
-        && degraded.is_none()
-        && let Some(c) = config
-        && let Some(holder) = tpm::holder(c)
+    // Step 5, once `$DATA/join` is made: the TPM's two root-only files
+    // (attested-join.md, "How the join reaches the TPM"). The device goes
+    // to the join and `nl-tpm` on a join's first boot and to `nl-tpm` on
+    // any other; the log is for the join alone. Neither stops boot or makes
+    // it `degraded`: a join without them sends version 1, an attested join
+    // stops with its own reason, and `nl-tpm` exits. The log is copied only
+    // where the device was given, so securityfs is never mounted on a
+    // machine with no TPM.
+    let join_boot = first_boot && degraded.is_none();
+    if let Some(c) = config
+        && let Some(access) = tpm::access(c, join_boot)
     {
-        let given = ops.tpm_device(holder);
+        let given = ops.tpm_device(access);
         ops.record(&Record {
             step: Some(tpm::DEVICE_STEP),
             result: given.ok().map(tpm::Device::result),
             error: given.err(),
             ..Record::new(MachineState::Booting)
         });
-        if given == Ok(tpm::Device::Given) {
+        if join_boot
+            && given == Ok(tpm::Device::Given)
+            && let Some(holder) = tpm::holder(c)
+        {
             let copied = ops.event_log(holder);
             ops.record(&Record {
                 step: Some(tpm::EVENT_LOG_STEP),

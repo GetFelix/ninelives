@@ -369,20 +369,27 @@ current image on this machine can use it.
 Two things on a booted machine belong to root and nothing else, and the
 join runs at its own uid after the privilege drop:
 
-- **`/dev/tpmrm0`**, which devtmpfs makes `root:root 0600`. On a first
-  boot only (no `$DATA/join/role`), and only when the config runs a join,
-  the init in boot step 5 opens it with `O_PATH | O_NOFOLLOW`, checks that
-  it is a character device whose number matches
-  `/sys/class/tpmrm/tpmrm0/dev`, and sets its group to the join's own gid
-  and then its mode to 0660, through the fd: the group with `fchownat` and
-  `AT_EMPTY_PATH`, and the mode through the fd's `/proc/self/fd` link,
-  since `fchown` and `fchmod` refuse an `O_PATH` fd. The device is never
-  opened for reading or writing, so the init holds no TPM session. On any
-  other boot nothing needs it yet, and it stays `root:root 0600`; once
-  `nl-tpm` exists, later boots give it to `nl-tpm`'s gid the same way.
+- **`/dev/tpmrm0`**, which devtmpfs makes `root:root 0600`. In boot step
+  5 the init opens it with `O_PATH | O_NOFOLLOW`, checks that it is a
+  character device whose number matches `/sys/class/tpmrm/tpmrm0/dev`, and
+  sets its owner and group and then its mode to 0660, through the fd: the
+  owner and group with `fchownat` and `AT_EMPTY_PATH`, and the mode through
+  the fd's `/proc/self/fd` link, since `fchown` and `fchmod` refuse an
+  `O_PATH` fd. The device is never opened for reading or writing, so the
+  init holds no TPM session. Who gets it (`tpm::access`):
+  - On a first boot (no `$DATA/join/role`) with a join: group the join's
+    own gid, owner `nl-tpm`'s uid, or root's with no `nl-tpm`. `nl-tpm` is
+    role-gated, so on a first boot it starts once the join exits 0, in the
+    same boot, when PID 1 has already dropped the privilege to change the
+    device; the owner is the second slot that lets both reach it.
+  - On any other boot, with `nl-tpm`: group `nl-tpm`'s, and root stays the
+    owner, who alone could open the device to others.
+  - Otherwise it stays `root:root 0600`.
+
   There is no shared `tss` group: the init sets no supplementary groups
-  and `init check` gives every gid to one service, and the join and
-  `nl-tpm` never run on the same boot, so each gets the device alone.
+  and `init check` gives every gid to one service, so the device's owner
+  and group are the only two slots, and the join, which never runs again
+  after it succeeds (T71), holds one only on its own boot.
   `/dev/tpm0`, the raw device without the resource manager, stays
   `root:root 0600`: nothing uses it. A machine with no TPM has no
   `/dev/tpmrm0`, and the join sends version 1 (above).
@@ -412,7 +419,7 @@ join `CAP_DAC_READ_SEARCH`, which reaches every file on the machine.
 |---|---|---|
 | Kernel | `CONFIG_TCG_TPM`, `CONFIG_TCG_CRB` and `CONFIG_TCG_TIS` (x86_64), `CONFIG_TCG_TIS` over the platform's interface (aarch64), built in, no modules (S2) | kernel policy and fragments |
 | Image | The UKI's Authenticode hash and expected PCR 11 as outputs; no new group: the device goes to the join's or `nl-tpm`'s own gid | image build |
-| Init | Built: on a first boot, in step 5, `/dev/tpmrm0` to the join's gid, 0660, and the event log copied to `$DATA/join/eventlog` ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)), each recorded (`tpm device`, `event log`) and neither stopping boot (`init/src/tpm.rs`). Not built: on later boots, the device to `nl-tpm`'s gid; `/dev/tpmrm0` in the join's and `nl-tpm`'s Landlock rules only; `nl-tpm` as a core service | init, init config |
+| Init | Built: in step 5, `/dev/tpmrm0` to the join and `nl-tpm` on a first boot and to `nl-tpm` after, 0660, and on a first boot the event log copied to `$DATA/join/eventlog` ([How the join reaches the TPM](#how-the-join-reaches-the-tpm)), each recorded (`tpm device`, `event log`) and neither stopping boot (`init/src/tpm.rs`); `/run/ninelives/tpm` for `nl-tpm` (`runtime.rs`); `init check` holds `nl-tpm` to a long-running core service whose `--callers` are exactly the renewal helpers' uids. Not built: `/dev/tpmrm0` in the join's and `nl-tpm`'s Landlock rules only; `nl-tpm` in the image's config | init, init config |
 | Join | The TPM steps above, behind a small TPM 2.0 command encoder (below); messages version 2; the AK and cluster key kept under `join/pending`; the event log read from `$DATA/join/eventlog` | join |
 | `nl-tpm` | Signs `SHA-256("ninelives-renew-tpm-v1" ‖ exporter)` with the cluster key for the renewal helpers' uids, nothing else ([Renewal](#renewal)) | new, small |
 | Issuer | The checks above, the EK pin on Make token, the allowed-images list and its Admin commands, the registry columns | issuer |

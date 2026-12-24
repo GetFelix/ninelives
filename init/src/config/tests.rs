@@ -201,6 +201,48 @@ fn the_valid_config_loads() {
     assert_eq!(broker.cgroup.memory_max, Memory::Max);
 }
 
+/// `nl-tpm`, signing for VALID's one renewal helper, `renew-felixd`.
+pub(crate) const NL_TPM: &str = r#"
+[[service]]
+name = "nl-tpm"
+roles = ["core"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-tpm", "--data", "/var/lib/ninelives", "--callers", "1105"]
+uid = 1200
+gid = 1200
+seccomp = "/usr/lib/ninelives/seccomp/tpm.bpf"
+landlock = {}
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 16 }
+"#;
+
+#[test]
+fn nl_tpm_signs_for_exactly_the_renewal_helpers() {
+    let text = format!("{VALID}{NL_TPM}");
+    load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let callers = |list: &str| text.replacen("\"--callers\", \"1105\"", list, 1);
+    for list in [
+        "\"--callers\", \"1104\"",
+        "\"--callers\", \"1105,1106\"",
+        "\"--callers\", \"\"",
+        "\"--callers\", \"x\"",
+        "\"--callers\"",
+        "\"--other\", \"1105\"",
+    ] {
+        refused(&callers(list), "nl-tpm");
+    }
+    let worker = text.replacen(
+        "roles = [\"core\"]\nphase = 3\nkind = \"long-running\"\nexec = [\"/usr/lib/ninelives/nl-tpm\"",
+        "roles = [\"core\", \"worker\"]\nphase = 3\nkind = \"long-running\"\nexec = [\"/usr/lib/ninelives/nl-tpm\"",
+        1,
+    );
+    refused(&worker, "core machines only");
+    // With no renewal helper there is nothing to sign for.
+    let alone = text.replacen("renews = \"felixd\"", "", 1);
+    refused(&alone, "renewal helpers' uids");
+}
+
 /// The example in init.md is the design's own. It shows felixd alone, whose
 /// `join_env` needs a join, so the test adds the smallest join.
 const JOIN: &str = r#"

@@ -11,10 +11,10 @@ publish = false
 anyhow = "1.0.104"
 # felixd's driver runtime: claims, the action log, observed entries, the
 # desired tracker and the reconcile loop (felixd docs/driver-workloads.md).
-# felixd PRs 424, 425, 427, 428, 429 and 431, not merged yet: the commit at
-# the tip of that stack. Moves to felixd's main, then a tag, once they merge.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "e259c1bf48166330b1d4aceedca3ac838e1717ab" }
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "e259c1bf48166330b1d4aceedca3ac838e1717ab" }
+# The commit on felixd's main that added the reconcile loop (felixd #440).
+# Moves to a tag once a release has it.
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912" }
 # The client felixd-driver links, for the host loop's connection.
 felix-client = "0.8.0-preview.4"
 nl-vm-qemu = { path = "../vm-qemu" }
@@ -26,7 +26,7 @@ tracing = "0.1.44"
 [dev-dependencies]
 # Paused time, for the host loop's waits.
 tokio = { version = "1.54.1", features = ["test-util"] }
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "e259c1bf48166330b1d4aceedca3ac838e1717ab", features = ["test-util"] }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912", features = ["test-util"] }
 
 [lints]
 workspace = true

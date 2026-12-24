@@ -10,8 +10,12 @@ Status: designed here, partly built. The issuer's mirror records, the
 redaction and the signed head are `issuer/src/mirror.rs`; the log key, named
 in Start, and the Log Admin command are in the issuer. Until the operator
 list names each operator's allowed commands, Log is a command any listed
-operator may send, as it only reads. The relay, the boot reporter and the
-Audit page are not built.
+operator may send, as it only reads. The relay's rounds are
+[`security-relay/`](../../security-relay/): it publishes each record at the
+`security.registry` offset equal to its registry index, so Felix refuses a
+second write of any record, and it checks each record and head against the
+log key before publishing. The service that runs it, the boot reporter and
+the Audit page are not built.
 
 ## Why
 
@@ -173,6 +177,9 @@ Admin read of the issuer.
 
 - **L1.** Every registry entry appears on `security.registry` at least
   once, with the registry's chain hash; readers keep the first by index.
+  The relay publishes each at the offset equal to its index, so from the
+  relay it appears exactly once, at that offset. That holds while nothing
+  but a relay publishes there: only the relays' principals are granted it.
 - **L2.** No record on `security.registry` holds a token secret, its hash, or a
   Raft token ciphertext. A reader checks it too: the removed tags must be
   exactly the entry type's secret fields.
@@ -190,6 +197,7 @@ Admin read of the issuer.
 | The relay withholds entries | The signed head names an index readers have not seen | The head is the issuer's word, which the relay cannot change |
 | The relay publishes a record twice | Readers keep the first by index | Felix publishes are at least once |
 | A record does not verify | The reader stops at it and raises it | A forged or damaged history is the finding |
+| Something other than the relay published to `security.registry` | Its record sits at the offset of a registry entry, which is then missing: readers stop there, and the relay reports the stream ahead when it holds more than the registry. Take the publish grant away, make the stream again, and the relay fills it from index 0 | The issuer's registry is the source, and the stream a copy of it |
 | A machine's boot record is missing | The Audit page shows the machine with no record for its current boot | A machine that does not report is worth a look |
 | A boot record's previous hash does not match | Shown as a break for that node | A wiped and rejoined machine starts at zeros; anything else is a finding |
 

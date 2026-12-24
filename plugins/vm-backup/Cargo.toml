@@ -7,8 +7,20 @@ license = "MIT"
 description = "VM backups: which backups a retention policy keeps (#336)"
 publish = false
 
-# No dependencies: pure functions over backup times, so a controller can
-# run them deterministically.
+# Retention is pure, so the controller can run it deterministically, and
+# needs nothing. The `host` feature adds what nl-backup needs on a machine
+# (vm-backup.md): ring for HKDF, HMAC-SHA256 and ChaCha20-Poly1305, the
+# library the join and the issuer already carry and rustls's provider for
+# the S3 connection, and rustix to read a snapshot's extents.
+[features]
+host = ["dep:ring", "dep:rustix", "dep:getrandom"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ring = { version = "0.17.14", default-features = false, optional = true }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"], optional = true }
+# Not used directly: ring's randomness for manifest nonces, with its
+# /dev/urandom fallback off, as in the join.
+getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"], optional = true }
 
 [lints]
 workspace = true

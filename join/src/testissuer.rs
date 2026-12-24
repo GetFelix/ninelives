@@ -208,7 +208,11 @@ impl Channel for Issuer {
     }
 
     fn send(&mut self, message: &Message) -> Result<(), Stop> {
-        if let Message::Proof { entries } = message {
+        if let Message::Proof {
+            entries,
+            attested: _,
+        } = message
+        {
             self.proof.clone_from(entries);
         }
         self.sent.push(message.encode().unwrap().to_vec());
@@ -239,6 +243,7 @@ pub(crate) fn challenge(role: Role) -> Step {
         nonce: NONCE,
         time: now(),
         kinds: kinds_for(role).to_vec(),
+        attest: false,
     })
 }
 

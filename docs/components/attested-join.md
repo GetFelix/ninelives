@@ -11,7 +11,8 @@ quote and certify checks are `join/src/tpm.rs`; the join's TPM commands
 `join/src/tpm/command.rs`; MakeCredential for an ECC EK is
 `issuer/src/credential.rs`; the event log's replay to PCR 4 is
 `join/src/tpm/eventlog.rs`; the kernel's TPM drivers are built in
-(`kernel/fragments/common.config`). The version 2 exchange, the EK pin, the
+(`kernel/fragments/common.config`); the version 2 messages are in
+`join/src/wire.rs`, and neither side sends them yet. The version 2 exchange, the EK pin, the
 allowed images and swtpm in CI's boots are not built. It pulls part of M4's measured boot
 ([image.md](image.md#rollback), [#9](https://github.com/GetFelix/ninelives/issues/9))
 forward for the core role, and adds the steps below to the
@@ -137,9 +138,10 @@ exchange as it is.
    the issuer raises an alert with the step that failed. On success the
    registry records the EK hash, the AK and the cluster key with the node.
 
-The exchange's messages are version 2 with these layouts: version 1 refuses
-unknown tags, so the new steps cannot be added to it. A join with a token
-that holds no EK may use either version.
+The exchange's messages are version 2 with the layouts
+[below](#version-2-layouts): version 1 refuses unknown tags, so the new steps
+cannot be added to it. A join with a token that holds no EK may use either
+version.
 
 **Retries.** A core join retries while it waits for approval, and a
 different key set on a retry blocks the token (join.md). So the AK and the
@@ -153,6 +155,23 @@ covers the cluster key as well as the service keys.
 The core role's operator approval ([join.md](join.md#the-exchange-with-the-issuer))
 still applies after these checks, and shows the PCR 11 value and which
 allowed image it matched.
+
+## Version 2 layouts
+
+Frames and records are [join.md's](join.md#the-exchange-with-the-issuer). Hello stays at
+version 1; the machine picks the exchange with Join's version. TPM structures
+are the bytes the TPM gives, without their `TPM2B` length.
+
+| Message | Type | Version 2 adds or carries |
+|---|---|---|
+| Join | 2 | Tag 2, the version, is `2` |
+| Challenge | 3 | Tag 5: `attest`, the byte `1`, or absent |
+| Proof | 4 | Tag 3: the activated secret, 32. Tag 4: the quote's `TPMS_ATTEST`, up to 2048. Tag 5: its `TPMT_SIGNATURE`, up to 256. Tag 6: PCRs 4, 11, 12 and 13 in that order, 128. Tag 7: the event log's Spec ID event and PCR 4's events, up to 32 KiB. Tag 8: the cluster key's `TPMT_PUBLIC`, up to 1024. Tag 9: its certify's `TPMS_ATTEST`, up to 2048. Tag 10: that `TPMT_SIGNATURE`, up to 256. All of 3 to 10, or none |
+| Endorse | 16 | Tag 2: the EK's `TPMT_PUBLIC`, up to 1024. Tag 3: the AK's, up to 1024. Tag 4: the EK's certificate, up to 4096, or absent |
+| Activate | 17 | Tag 2: the credential (`TPM2B_ID_OBJECT`), up to 1024. Tag 3: the encrypted secret (`TPM2B_ENCRYPTED_SECRET`), up to 1024 |
+
+A version 1 Join is never answered with `attest`, and a Proof carries tags 3
+to 10 only after an Activate.
 
 ## Allowed images
 

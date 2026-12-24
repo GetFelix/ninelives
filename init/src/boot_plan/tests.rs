@@ -1568,14 +1568,7 @@ fn nl_tpm_gets_the_tpm_with_the_join_and_alone_after() {
             },
             true,
         ),
-        (
-            false,
-            tpm::Access {
-                uid: 1200,
-                gid: 1200,
-            },
-            false,
-        ),
+        (false, tpm::Access { uid: 0, gid: 1200 }, false),
     ] {
         let mut fake = Fake {
             config: Ok(with_nl_tpm()),

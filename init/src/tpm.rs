@@ -57,8 +57,9 @@ pub(crate) struct Access {
 /// the join exits 0, in the same boot, after PID 1 has dropped the
 /// privilege to change the device; each gid is one service's and the init
 /// sets no supplementary groups, so the owner is the second slot. On any
-/// other boot it is `nl-tpm`'s, owner and group. With neither, the device
-/// stays `root:root 0600`.
+/// other boot it is `nl-tpm`'s group and root stays the owner, since a
+/// device's owner may open it to everyone. With neither, the device stays
+/// `root:root 0600`.
 pub(crate) fn access(config: &Config, first_boot: bool) -> Option<Access> {
     let signer = config.services.iter().find(|s| s.name == SIGNER);
     match (holder(config).filter(|_| first_boot), signer) {
@@ -66,10 +67,7 @@ pub(crate) fn access(config: &Config, first_boot: bool) -> Option<Access> {
             uid: signer.map_or(0, |s| s.uid),
             gid: join.gid,
         }),
-        (None, Some(s)) => Some(Access {
-            uid: s.uid,
-            gid: s.gid,
-        }),
+        (None, Some(s)) => Some(Access { uid: 0, gid: s.gid }),
         (None, None) => None,
     }
 }

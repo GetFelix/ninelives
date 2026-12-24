@@ -74,23 +74,14 @@ fn the_device_is_the_join_s_and_nl_tpm_s_on_a_first_boot_and_nl_tpm_s_after() {
             gid: 1003
         })
     );
-    assert_eq!(
-        access(&both, false),
-        Some(Access {
-            uid: 1200,
-            gid: 1200
-        })
-    );
+    assert_eq!(access(&both, false), Some(Access { uid: 0, gid: 1200 }));
     let join_only = image_with(false, true);
     assert_eq!(access(&join_only, true), Some(Access { uid: 0, gid: 1003 }));
     assert_eq!(access(&join_only, false), None);
     let signer_only = image_with(true, false);
     assert_eq!(
         access(&signer_only, true),
-        Some(Access {
-            uid: 1200,
-            gid: 1200
-        })
+        Some(Access { uid: 0, gid: 1200 })
     );
     assert_eq!(access(&image_with(false, false), true), None);
 }

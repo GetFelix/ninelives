@@ -521,7 +521,7 @@ and reads only the kernel, the read-only root and directory entries on
    group PID 1 is not in needs `CAP_CHOWN`, which it gives up.
    Once `$DATA/join` is made, `/dev/tpmrm0` goes, 0660, on a first boot
    with a join to the join's gid with `nl-tpm`'s uid as owner (root's with
-   no `nl-tpm`), and on any other boot to `nl-tpm`'s uid and gid; on a
+   no `nl-tpm`), and on any other boot to `nl-tpm`'s gid; on a
    first boot the firmware's event log is copied to `$DATA/join/eventlog`;
    each is recorded (`tpm device`, `event log`) and neither stops boot or
    makes it `degraded`

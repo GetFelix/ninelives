@@ -237,7 +237,8 @@ join runs at its own uid after the privilege drop:
     role-gated, so on a first boot it starts once the join exits 0, in the
     same boot, when PID 1 has already dropped the privilege to change the
     device; the owner is the second slot that lets both reach it.
-  - On any other boot, with `nl-tpm`: owner and group `nl-tpm`'s.
+  - On any other boot, with `nl-tpm`: group `nl-tpm`'s, and root stays the
+    owner, who alone could open the device to others.
   - Otherwise it stays `root:root 0600`.
 
   There is no shared `tss` group: the init sets no supplementary groups

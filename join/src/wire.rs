@@ -29,6 +29,21 @@ pub mod admin;
 
 /// The protocol version in Hello and Join.
 pub const PROTOCOL_VERSION: u16 = 1;
+/// The Join version that picks the attested exchange (attested-join.md,
+/// "Version 2 layouts"). Hello stays at [`PROTOCOL_VERSION`].
+pub const ATTESTED_VERSION: u16 = 2;
+/// The longest TPM public area an Endorse or Proof carries.
+pub const MAX_TPM_PUBLIC: usize = 1024;
+/// The longest EK certificate an Endorse carries.
+pub const MAX_EK_CERT: usize = 4096;
+/// The longest credential or encrypted secret an Activate carries.
+pub const MAX_CREDENTIAL_PART: usize = 1024;
+/// The longest `TPMS_ATTEST` a Proof carries.
+pub const MAX_TPM_ATTEST: usize = 2048;
+/// The longest `TPMT_SIGNATURE` a Proof carries.
+pub const MAX_TPM_SIGNATURE: usize = 256;
+/// The longest event log a Proof carries: the Spec ID event and PCR 4's.
+pub const MAX_EVENT_LOG: usize = 32 * 1024;
 /// The largest frame body.
 pub const MAX_FRAME: usize = 64 * 1024;
 
@@ -75,6 +90,8 @@ const TYPE_FETCH: u8 = 12;
 const TYPE_FETCHED: u8 = 13;
 const TYPE_ADMIN: u8 = 14;
 const TYPE_ADMIN_ANSWER: u8 = 15;
+const TYPE_ENDORSE: u8 = 16;
+const TYPE_ACTIVATE: u8 = 17;
 
 const FETCH_RAFT_TOKEN: u8 = 1;
 
@@ -145,6 +162,28 @@ pub enum Refusal {
     TokenRefused,
     /// The issuer could not read what the join sent. Permanent.
     BadRequest,
+}
+
+/// What a Proof adds in the attested exchange (attested-join.md, "Version 2
+/// layouts").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attested {
+    /// Tag 3: the secret ActivateCredential returned.
+    pub secret: [u8; 32],
+    /// Tag 4: the quote's `TPMS_ATTEST`.
+    pub quote: Vec<u8>,
+    /// Tag 5: its `TPMT_SIGNATURE`.
+    pub quote_signature: Vec<u8>,
+    /// Tag 6: PCRs 4, 11, 12 and 13, in that order.
+    pub pcrs: [[u8; 32]; 4],
+    /// Tag 7: the event log, its Spec ID event and PCR 4's.
+    pub event_log: Vec<u8>,
+    /// Tag 8: the cluster key's `TPMT_PUBLIC`.
+    pub cluster_key: Vec<u8>,
+    /// Tag 9: its certify's `TPMS_ATTEST`.
+    pub certify: Vec<u8>,
+    /// Tag 10: that `TPMT_SIGNATURE`.
+    pub certify_signature: Vec<u8>,
 }
 
 /// One kind's proof in a Proof message.
@@ -237,6 +276,9 @@ pub enum Message {
     },
     /// Machine to issuer: the token.
     Join {
+        /// The exchange: [`PROTOCOL_VERSION`], or [`ATTESTED_VERSION`] for
+        /// the attested one.
+        version: u16,
         /// The token id.
         token_id: [u8; 16],
         /// The token secret, zeroed when the message is dropped.
@@ -250,11 +292,31 @@ pub enum Message {
         time: Duration,
         /// The kinds the token's role needs, in wire order, none twice.
         kinds: Vec<Kind>,
+        /// Tag 5: the token holds an EK, so Endorse comes next.
+        attest: bool,
     },
     /// Machine to issuer: a public key and its proof for each kind.
     Proof {
         /// One per kind the Challenge asked for, in kind order.
         entries: Vec<ProofEntry>,
+        /// Tags 3 to 10, after an Activate.
+        attested: Option<Box<Attested>>,
+    },
+    /// Machine to issuer, after a Challenge with `attest`: the TPM's keys.
+    Endorse {
+        /// The EK's `TPMT_PUBLIC`.
+        ek: Vec<u8>,
+        /// The AK's `TPMT_PUBLIC`.
+        ak: Vec<u8>,
+        /// The EK's certificate from the TPM's NV index, if it has one.
+        ek_certificate: Option<Vec<u8>>,
+    },
+    /// Issuer to machine, after an Endorse: a credential for the AK.
+    Activate {
+        /// `TPM2B_ID_OBJECT`'s content.
+        credential: Vec<u8>,
+        /// `TPM2B_ENCRYPTED_SECRET`'s content.
+        secret: Vec<u8>,
     },
     /// Issuer to machine: the certificates and values, once signed.
     Issued(Box<Issued>),
@@ -514,6 +576,8 @@ impl Message {
             Message::Join { .. } => TYPE_JOIN,
             Message::Challenge { .. } => TYPE_CHALLENGE,
             Message::Proof { .. } => TYPE_PROOF,
+            Message::Endorse { .. } => TYPE_ENDORSE,
+            Message::Activate { .. } => TYPE_ACTIVATE,
             Message::Issued(_) => TYPE_ISSUED,
             Message::AwaitingApproval { .. } => TYPE_AWAITING_APPROVAL,
             Message::Refused(_) => TYPE_REFUSED,
@@ -554,12 +618,24 @@ impl Message {
                 records::push(&mut body, 2, &PROTOCOL_VERSION.to_be_bytes())?;
                 records::push(&mut body, 3, &time_bytes(*time)?)?;
             }
-            Message::Join { token_id, secret } => {
-                records::push(&mut body, 2, &PROTOCOL_VERSION.to_be_bytes())?;
+            Message::Join {
+                version,
+                token_id,
+                secret,
+            } => {
+                if ![PROTOCOL_VERSION, ATTESTED_VERSION].contains(version) {
+                    return Err(MessageError::BadVersion(*version));
+                }
+                records::push(&mut body, 2, &version.to_be_bytes())?;
                 records::push(&mut body, 3, token_id)?;
                 records::push(&mut body, 4, secret.expose())?;
             }
-            Message::Challenge { nonce, time, kinds } => {
+            Message::Challenge {
+                nonce,
+                time,
+                kinds,
+                attest,
+            } => {
                 let wire: Vec<u8> = kinds.iter().map(|k| k.wire()).collect();
                 if wire.is_empty() {
                     return Err(MessageError::Unencodable);
@@ -568,8 +644,37 @@ impl Message {
                 records::push(&mut body, 2, nonce)?;
                 records::push(&mut body, 3, &time_bytes(*time)?)?;
                 records::push(&mut body, 4, &wire)?;
+                if *attest {
+                    records::push(&mut body, 5, &[1])?;
+                }
             }
-            Message::Proof { entries } => {
+            Message::Endorse {
+                ek,
+                ak,
+                ek_certificate,
+            } => {
+                for (tag, part) in [(2, ek), (3, ak)] {
+                    if !(1..=MAX_TPM_PUBLIC).contains(&part.len()) {
+                        return Err(MessageError::Unencodable);
+                    }
+                    records::push(&mut body, tag, part)?;
+                }
+                if let Some(cert) = ek_certificate {
+                    if !(1..=MAX_EK_CERT).contains(&cert.len()) {
+                        return Err(MessageError::Unencodable);
+                    }
+                    records::push(&mut body, 4, cert)?;
+                }
+            }
+            Message::Activate { credential, secret } => {
+                for (tag, part) in [(2, credential), (3, secret)] {
+                    if !(1..=MAX_CREDENTIAL_PART).contains(&part.len()) {
+                        return Err(MessageError::Unencodable);
+                    }
+                    records::push(&mut body, tag, part)?;
+                }
+            }
+            Message::Proof { entries, attested } => {
                 let wire: Vec<u8> = entries.iter().map(|e| e.kind.wire()).collect();
                 if wire.is_empty() {
                     return Err(MessageError::Unencodable);
@@ -585,6 +690,9 @@ impl Message {
                     content.extend_from_slice(&e.signature);
                 }
                 records::push(&mut body, 2, &content)?;
+                if let Some(a) = attested {
+                    encode_attested(&mut body, a)?;
+                }
             }
             Message::Issued(issued) => encode_issued(&mut body, issued)?,
             Message::AwaitingApproval { fingerprint } => {
@@ -647,7 +755,7 @@ impl Message {
     /// See [`MessageError`].
     pub fn decode(body: &[u8]) -> Result<Message, MessageError> {
         let records = records::split(body, LAST_TAG, &[TAG_RENEWED_CERTS, TAG_CERTS, TAG_ENV])?;
-        let mut fields: [Option<&[u8]>; 8] = [None; 8];
+        let mut fields: [Option<&[u8]>; 11] = [None; 11];
         for r in &records {
             if let Some(slot) = fields.get_mut(usize::from(r.tag)) {
                 *slot = Some(r.content);
@@ -667,8 +775,11 @@ impl Message {
         };
         let allowed: &[u16] = match ty {
             TYPE_HELLO => &[2, 3],
-            TYPE_JOIN | TYPE_CHALLENGE => &[2, 3, 4],
-            TYPE_PROOF | TYPE_AWAITING_APPROVAL => &[2],
+            TYPE_JOIN | TYPE_ENDORSE => &[2, 3, 4],
+            TYPE_CHALLENGE => &[2, 3, 4, 5],
+            TYPE_PROOF => &[2, 3, 4, 5, 6, 7, 8, 9, 10],
+            TYPE_AWAITING_APPROVAL => &[2],
+            TYPE_ACTIVATE => &[2, 3],
             TYPE_REFUSED => &[2, 3],
             TYPE_ISSUED => &[2, 3, 4, 5, 6, 7, 8, 9, 10],
             TYPE_RENEW | TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
@@ -687,6 +798,14 @@ impl Message {
             return Err(MessageError::Record(RecordError::Duplicate(
                 TAG_RENEWED_CERTS,
             )));
+        }
+        // Issued's tags 9 and 10 repeat; nowhere else does either.
+        if ty != TYPE_ISSUED
+            && records.windows(2).any(|w| {
+                matches!(w, [a, b] if a.tag == b.tag && (a.tag == TAG_CERTS || a.tag == TAG_ENV))
+            })
+        {
+            return Err(MessageError::Record(RecordError::Duplicate(TAG_CERTS)));
         }
         if let Some(r) = records.iter().skip(1).find(|r| !allowed.contains(&r.tag)) {
             return Err(MessageError::UnexpectedTag {
@@ -716,10 +835,14 @@ impl Message {
                 })
             }
             TYPE_JOIN => {
-                version(exact::<2>(2, get(2)?)?)?;
                 let token_id = exact::<16>(3, get(3)?)?;
                 let secret = Zeroizing::new(exact::<32>(4, get(4)?)?);
+                let version = u16::from_be_bytes(exact::<2>(2, get(2)?)?);
+                if ![PROTOCOL_VERSION, ATTESTED_VERSION].contains(&version) {
+                    return Err(MessageError::BadVersion(version));
+                }
                 Ok(Message::Join {
+                    version,
                     token_id,
                     secret: TokenSecret::new(*secret),
                 })
@@ -739,9 +862,68 @@ impl Message {
                     .iter()
                     .map(|&b| Kind::from_wire(b).ok_or(MessageError::BadKind(b)))
                     .collect::<Result<_, _>>()?;
-                Ok(Message::Challenge { nonce, time, kinds })
+                let attest = match fields.get(5).copied().flatten() {
+                    None => false,
+                    Some([1]) => true,
+                    Some(other) => {
+                        return Err(MessageError::WrongLength {
+                            tag: 5,
+                            length: other.len(),
+                        });
+                    }
+                };
+                Ok(Message::Challenge {
+                    nonce,
+                    time,
+                    kinds,
+                    attest,
+                })
             }
-            TYPE_PROOF => decode_proof(get(2)?),
+            TYPE_PROOF => {
+                let Message::Proof { entries, .. } = decode_proof(get(2)?)? else {
+                    return Err(MessageError::NoType);
+                };
+                Ok(Message::Proof {
+                    entries,
+                    attested: decode_attested(&fields)?,
+                })
+            }
+            TYPE_ENDORSE => {
+                let part = |tag: u16, max: usize| -> Result<Vec<u8>, MessageError> {
+                    let bytes = get(tag)?;
+                    if !(1..=max).contains(&bytes.len()) {
+                        return Err(MessageError::WrongLength {
+                            tag,
+                            length: bytes.len(),
+                        });
+                    }
+                    Ok(bytes.to_vec())
+                };
+                Ok(Message::Endorse {
+                    ek: part(2, MAX_TPM_PUBLIC)?,
+                    ak: part(3, MAX_TPM_PUBLIC)?,
+                    ek_certificate: match fields.get(4).copied().flatten() {
+                        Some(_) => Some(part(4, MAX_EK_CERT)?),
+                        None => None,
+                    },
+                })
+            }
+            TYPE_ACTIVATE => {
+                let part = |tag: u16| -> Result<Vec<u8>, MessageError> {
+                    let bytes = get(tag)?;
+                    if !(1..=MAX_CREDENTIAL_PART).contains(&bytes.len()) {
+                        return Err(MessageError::WrongLength {
+                            tag,
+                            length: bytes.len(),
+                        });
+                    }
+                    Ok(bytes.to_vec())
+                };
+                Ok(Message::Activate {
+                    credential: part(2)?,
+                    secret: part(3)?,
+                })
+            }
             TYPE_AWAITING_APPROVAL => Ok(Message::AwaitingApproval {
                 fingerprint: exact::<32>(2, get(2)?)?,
             }),
@@ -829,7 +1011,10 @@ fn decode_proof(content: &[u8]) -> Result<Message, MessageError> {
         });
     }
     check_kinds(&kinds)?;
-    Ok(Message::Proof { entries })
+    Ok(Message::Proof {
+        entries,
+        attested: None,
+    })
 }
 
 fn role_wire(role: Role) -> u8 {
@@ -1134,6 +1319,66 @@ fn exact<const N: usize>(tag: u16, content: &[u8]) -> Result<[u8; N], MessageErr
         tag,
         length: content.len(),
     })
+}
+
+fn encode_attested(body: &mut Vec<u8>, a: &Attested) -> Result<(), MessageError> {
+    let bounded = |bytes: &[u8], max: usize| (1..=max).contains(&bytes.len());
+    if !bounded(&a.quote, MAX_TPM_ATTEST)
+        || !bounded(&a.certify, MAX_TPM_ATTEST)
+        || !bounded(&a.quote_signature, MAX_TPM_SIGNATURE)
+        || !bounded(&a.certify_signature, MAX_TPM_SIGNATURE)
+        || !bounded(&a.event_log, MAX_EVENT_LOG)
+        || !bounded(&a.cluster_key, MAX_TPM_PUBLIC)
+    {
+        return Err(MessageError::Unencodable);
+    }
+    let pcrs = a.pcrs.concat();
+    records::push(body, 3, &a.secret)?;
+    records::push(body, 4, &a.quote)?;
+    records::push(body, 5, &a.quote_signature)?;
+    records::push(body, 6, &pcrs)?;
+    records::push(body, 7, &a.event_log)?;
+    records::push(body, 8, &a.cluster_key)?;
+    records::push(body, 9, &a.certify)?;
+    records::push(body, 10, &a.certify_signature)?;
+    Ok(())
+}
+
+/// A Proof's tags 3 to 10: all of them, or none.
+fn decode_attested(fields: &[Option<&[u8]>]) -> Result<Option<Box<Attested>>, MessageError> {
+    let field = |tag: u16| fields.get(usize::from(tag)).copied().flatten();
+    if (3..=10).all(|t| field(t).is_none()) {
+        return Ok(None);
+    }
+    let get = |tag: u16, max: usize| -> Result<Vec<u8>, MessageError> {
+        let bytes = field(tag).ok_or(MessageError::Missing(tag))?;
+        if !(1..=max).contains(&bytes.len()) {
+            return Err(MessageError::WrongLength {
+                tag,
+                length: bytes.len(),
+            });
+        }
+        Ok(bytes.to_vec())
+    };
+    // Read in tag order, so the first missing tag is the one named.
+    let secret = exact::<32>(3, field(3).ok_or(MessageError::Missing(3))?)?;
+    let quote = get(4, MAX_TPM_ATTEST)?;
+    let quote_signature = get(5, MAX_TPM_SIGNATURE)?;
+    let pcr_bytes = exact::<128>(6, field(6).ok_or(MessageError::Missing(6))?)?;
+    let mut pcrs = [[0u8; 32]; 4];
+    for (out, chunk) in pcrs.iter_mut().zip(pcr_bytes.as_chunks::<32>().0) {
+        *out = *chunk;
+    }
+    Ok(Some(Box::new(Attested {
+        secret,
+        quote,
+        quote_signature,
+        pcrs,
+        event_log: get(7, MAX_EVENT_LOG)?,
+        cluster_key: get(8, MAX_TPM_PUBLIC)?,
+        certify: get(9, MAX_TPM_ATTEST)?,
+        certify_signature: get(10, MAX_TPM_SIGNATURE)?,
+    })))
 }
 
 fn version(bytes: [u8; 2]) -> Result<(), MessageError> {

@@ -28,6 +28,10 @@ pub const KEYS: &str = "join/pending/keys";
 pub const ISSUER_ROOT: &str = "join/pending/issuer-root";
 /// `join/pending/issued`: the issuer's answer, verbatim.
 pub const ISSUED: &str = "join/pending/issued";
+/// `join/pending/issuers`: the issuer's addresses and name from the config
+/// as `join/env` lines, for the renewal helpers (renew.md), saved at step 8
+/// since the config partition is zeroed before the run ends.
+pub const ISSUERS: &str = "join/pending/issuers";
 /// `join/env`: `NAME=value` lines from the answer.
 pub const ENV: &str = "join/env";
 /// `join/role`: the role name, written last.
@@ -504,6 +508,7 @@ pub fn finish(data: &impl Data, config: Option<&impl Device>, role: Role) -> Res
     line.push('\n');
     data.write(ROLE, line.as_bytes(), MODE_SHARED)
         .map_err(|e| classify(&e))?;
+    let _ = data.remove(ISSUERS);
     if data.remove(ISSUED).is_ok() {
         let _ = data.remove_dir(PENDING);
     }

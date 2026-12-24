@@ -37,6 +37,15 @@ pub const ENV_FILE_MAX: usize = 4096;
 /// The env name that must equal the node id.
 pub const NODE_ID_ENV: &str = "FELIXD_NODE_ID";
 
+/// The config's issuer addresses, comma-separated in the config's order,
+/// which the join writes to `join/env` for the renewal helpers (renew.md).
+pub const ISSUERS_ENV: &str = "NINELIVES_ISSUERS";
+/// The name on the issuer's server certificate, from the config.
+pub const ISSUER_NAME_ENV: &str = "NINELIVES_ISSUER_NAME";
+
+/// The `join/env` names the join itself fills, never the issuer.
+pub const JOIN_OWN_ENV: [&str; 2] = [ISSUERS_ENV, ISSUER_NAME_ENV];
+
 static ALGS: &[&dyn SignatureVerificationAlgorithm] = &[webpki::ring::ECDSA_P256_SHA256];
 
 /// What the answer is checked against.
@@ -146,6 +155,7 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<(), ()> {
         if !wire::valid_env_name(name)
             || !wire::valid_env_value(value)
             || !expected.join_env.contains(&name.as_str())
+            || JOIN_OWN_ENV.contains(&name.as_str())
             || name.starts_with("LD_")
             || name == "GLIBC_TUNABLES"
         {

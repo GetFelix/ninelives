@@ -338,3 +338,57 @@ fn a_dropped_connection_is_retried() {
         );
     }
 }
+
+fn config_with(addresses: &[&str], cas: &Cas) -> Box<JoinConfig> {
+    JoinConfig::new(
+        TOKEN_ID,
+        TokenSecret::new(SECRET),
+        addresses.iter().map(|a| a.parse().unwrap()).collect(),
+        "issuer.cluster.example".to_owned(),
+        cas.roots(),
+    )
+    .unwrap()
+}
+
+/// The issuer's addresses and name, for the renewal helpers, only under
+/// the names the image's services take: the init refuses a `join/env`
+/// naming any other.
+#[test]
+fn the_issuer_lines_are_the_config_s_and_only_the_listed_ones() {
+    let cas = Cas::new();
+    let config = config_with(&["192.0.2.1:7443", "[2001:db8::1]:7443"], &cas);
+    assert_eq!(
+        issuer_lines(&config, &["FELIXD_NODE_ID", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]),
+        b"NINELIVES_ISSUERS=192.0.2.1:7443,[2001:db8::1]:7443\nNINELIVES_ISSUER_NAME=issuer.cluster.example\n"
+    );
+    assert_eq!(
+        issuer_lines(&config, &["NINELIVES_ISSUER_NAME"]),
+        b"NINELIVES_ISSUER_NAME=issuer.cluster.example\n"
+    );
+    assert!(issuer_lines(&config, JOIN_ENV).is_empty());
+}
+
+#[test]
+fn step_8_saves_the_issuer_lines() {
+    let cas = Cas::new();
+    let disk = Disk::default();
+    let mut issuer = Issuer::new(vec![
+        hello(),
+        challenge(Role::Worker),
+        issued(&cas, Role::Worker, "node-7"),
+    ]);
+    let config = config_with(&["192.0.2.1:7443"], &cas);
+    let join_env: &[&str] = &["FELIXD_NODE_ID", "FELIX_BROKERS", "NINELIVES_ISSUERS"];
+    let local = Local {
+        join_env,
+        now: &now,
+    };
+    assert_eq!(
+        exchange(&mut issuer, &disk, &config, &local),
+        Ok(Outcome::Saved)
+    );
+    assert_eq!(
+        disk.file(crate::state::ISSUERS).unwrap(),
+        b"NINELIVES_ISSUERS=192.0.2.1:7443\n"
+    );
+}

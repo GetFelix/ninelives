@@ -13,6 +13,7 @@ const JOIN_ENV: &[&str] = &[
     "FELIX_SERVER_NAME",
     "FELIXD_NODE_ID",
     "LD_PRELOAD",
+    "NINELIVES_ISSUERS",
 ];
 
 /// A root and an intermediate under it.
@@ -174,6 +175,11 @@ fn values_are_checked() {
         Box::new(|i| i.role = Role::Storage),
         // A name no service lists.
         Box::new(|i| i.env.push(("HOME".to_owned(), "/".to_owned()))),
+        // One the join fills itself, even where an image lists it.
+        Box::new(|i| {
+            i.env
+                .push(("NINELIVES_ISSUERS".to_owned(), "10.0.0.9:7443".to_owned()))
+        }),
         // One glibc trusts, even where an image lists it.
         Box::new(|i| i.env.push(("LD_PRELOAD".to_owned(), "x".to_owned()))),
         // No node id, or another one.

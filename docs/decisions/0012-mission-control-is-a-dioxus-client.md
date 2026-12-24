@@ -56,7 +56,8 @@ widgets. Turned down: the design language is CSS, and each of these would
 need it redrawn by hand, so NineLives and KBL would drift apart. A GPUI
 prototype for KBL reached the same verdict: stay on web technology. None of
 them run in a plain browser tab, which is where most people will first open
-mission control.
+mission control. Under [0020](0020-browser-read-path.md) a browser tab shows
+the sample only; a live cluster is opened in the desktop or mobile app.
 
 **Tauri, or a Rust web framework (Leptos, Yew) for the browser.** Tauri wraps
 a web front end in a native shell and would serve the desktop well, but the

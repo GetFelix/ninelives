@@ -25,6 +25,17 @@ pub struct Record {
     pub length: u64,
     /// Deleted volumes keep their record, so a late step on the id is refused.
     pub deleted: bool,
+    /// The VM the volume belongs to, set when it is made: it is handed to
+    /// that VM's QEMU only (storage-local.md, L2).
+    pub owner: Option<VolumeId>,
+    /// The highest epoch an attach or a detach carried, 0 if none ever did.
+    /// Either below it is refused (L3).
+    pub attach: u64,
+    /// The VM's desired version the volume was last attached for, given back
+    /// to a driver that asks what is attached.
+    pub version: u64,
+    /// Attached at `attach` and not closed since.
+    pub attached: bool,
     /// The volume's snapshots, oldest first: each name and the length the
     /// volume had when it was taken. None once deleted.
     pub snapshots: Vec<(VolumeId, u64)>,
@@ -68,6 +79,17 @@ impl Record {
             self.length,
             if self.deleted { "yes" } else { "no" }
         );
+        if let Some(owner) = &self.owner {
+            s.push_str(&format!("owner {owner}\n"));
+        }
+        if self.attach > 0 || self.attached {
+            s.push_str(&format!(
+                "attach {} {} {}\n",
+                self.attach,
+                self.version,
+                if self.attached { "yes" } else { "no" }
+            ));
+        }
         for (name, length) in &self.snapshots {
             s.push_str(&format!("snapshot {name} {length}\n"));
         }
@@ -108,7 +130,41 @@ impl Record {
         let mut snapshots: Vec<(VolumeId, u64)> = Vec::new();
         let mut rolling = None;
         let mut keys = VecDeque::new();
+        let mut owner = None;
+        let mut attach = None;
         for line in lines {
+            let later = !snapshots.is_empty() || rolling.is_some() || !keys.is_empty();
+            if let Some(name) = line.strip_prefix("owner ") {
+                if owner.is_some() || attach.is_some() || later {
+                    return Err(bad("a second or late owner"));
+                }
+                owner = Some(VolumeId::new(name).map_err(|e| bad(&format!("owner: {e}")))?);
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("attach ") {
+                if attach.is_some() || later {
+                    return Err(bad("a second or late attach"));
+                }
+                let mut fields = rest.splitn(3, ' ');
+                let (Some(epoch), Some(version), Some(now)) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
+                    return Err(bad("expected attach epoch, version and yes or no"));
+                };
+                let epoch: u64 = epoch
+                    .parse()
+                    .map_err(|_| bad("attach epoch is not a number"))?;
+                let version: u64 = version
+                    .parse()
+                    .map_err(|_| bad("attach version is not a number"))?;
+                let now = match now {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return Err(bad("attached is not yes or no")),
+                };
+                attach = Some((epoch, version, now));
+                continue;
+            }
             if let Some(name) = line.strip_prefix("rolling ") {
                 if rolling.is_some() || !keys.is_empty() {
                     return Err(bad("a second or late rolling"));
@@ -157,10 +213,15 @@ impl Record {
         if !text.is_empty() && !text.ends_with('\n') {
             return Err(bad("no final newline"));
         }
+        let (attach, version, attached) = attach.unwrap_or((0, 0, false));
         let record = Self {
             epoch,
             length,
             deleted,
+            owner,
+            attach,
+            version,
+            attached,
             snapshots,
             rolling,
             keys,

@@ -1,7 +1,7 @@
 /mkosi.output/
 /mkosi.cache/
 /mkosi.builddir/
-/target/
+target/
 *.raw
 *.qcow2
 __pycache__/

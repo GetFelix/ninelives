@@ -110,6 +110,7 @@ impl Lab {
                 source,
                 operator: "ana".into(),
                 time,
+                ek: None,
             }))
             .unwrap();
     }
@@ -249,8 +250,15 @@ fn with_storage(lab: &mut Lab) -> KeySet {
 fn the_challenge_names_the_role_s_kinds() {
     let mut lab = Lab::new(false);
     lab.token(1, Role::Storage, "store-1");
-    let Answer::Challenge(ch, Message::Challenge { nonce, time, kinds }) =
-        lab.join(1, secret(1), NOW)
+    let Answer::Challenge(
+        ch,
+        Message::Challenge {
+            nonce,
+            time,
+            kinds,
+            attest: _,
+        },
+    ) = lab.join(1, secret(1), NOW)
     else {
         panic!("no challenge")
     };

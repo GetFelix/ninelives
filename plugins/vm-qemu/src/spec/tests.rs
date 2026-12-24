@@ -13,6 +13,7 @@ fn good() -> VmSpec {
         nics: vec![Nic {
             mac: Mac::new([0x00, 0x50, 0x56, 1, 2, 3]).unwrap(),
         }],
+        cloud_init: None,
     }
 }
 

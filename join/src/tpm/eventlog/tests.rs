@@ -160,3 +160,21 @@ fn a_log_that_is_not_crypto_agile_or_has_no_sha256_is_refused() {
     no256[spec_banks] = 0x0c;
     assert_eq!(replay(&no256), Err(Invalid::NoSha256));
 }
+
+#[test]
+fn a_trimmed_log_keeps_pcr4_and_replays_the_same() {
+    for log in [ONE, TWO] {
+        let trimmed = trim(log, MAX_LOG).unwrap();
+        assert!(trimmed.len() < log.len(), "other PCRs' events are dropped");
+        assert_eq!(replay(&trimmed).unwrap(), replay(log).unwrap());
+        // Every event kept is PCR 4's.
+        let (_, events) = walk(&trimmed).unwrap();
+        assert!(events.iter().all(|e| e.pcr == 4));
+        // Trimming again changes nothing.
+        assert_eq!(trim(&trimmed, MAX_LOG).unwrap(), trimmed);
+    }
+    let trimmed = trim(ONE, MAX_LOG).unwrap();
+    assert_eq!(trim(ONE, trimmed.len()).unwrap(), trimmed);
+    assert_eq!(trim(ONE, trimmed.len() - 1), Err(Invalid::TooLong));
+    assert!(trim(&ONE[..ONE.len() - 1], MAX_LOG).is_err());
+}

@@ -9,6 +9,7 @@ with docker, on a Linux host, submits work through admission, and follows the
 cluster with a token that may only read. Then it checks what the reader says
 while the cluster is broken:
 
+  - names bound through the name service show, and one that is unbound goes;
   - killing the node that holds a workload shows that node gone within the
     lease time and a few seconds, and then the workload on another node;
   - stopping every broker shows the cluster as lost, and starting them again
@@ -45,6 +46,8 @@ WORKDIR /home/felixd
 ENTRYPOINT ["felixd"]
 """
 WASM = "/usr/local/share/felixd"
+# Where the name service's requests go here.
+NAMES_IN = "names.in"
 # The nodes in deploy/compose.yaml run with a lease of four seconds.
 LEASE_S = 4
 # Two looks, and felixd's clocks not all being the same.
@@ -140,6 +143,21 @@ def viewer(stack, path):
     new.replace(path)
 
 
+def ask(stack, *requests):
+    """Sends requests to the name service as the operator its module names."""
+    lines = "\n".join(json.dumps(r, separators=(",", ":")) for r in requests)
+    stack(
+        "--profile", "producer", "run", "--rm", "-T", "-e", "TOKEN", "-e", "LINES", "producer",
+        'umask 077; printf %s "$TOKEN" > /tmp/token; '
+        f'printf "%s\\n" "$LINES" | FELIX_AUTH_TOKEN_FILE=/tmp/token felixctl pub {NAMES_IN}',
+        env=os.environ | {"TOKEN": stack.token("p:operator", "felix-broker"), "LINES": lines},
+    )
+
+
+def bind(path, **target):
+    return {"format": 1, "op": "bind", "view": "root", "path": path, "target": target}
+
+
 def main():
     cli = argparse.ArgumentParser()
     for name in ("felixd-src", "felixd", "wasm", "follow", "out"):
@@ -177,10 +195,17 @@ def check(a, stack, work, processes):
     stack("run", "--rm", "-T", "felix-fleet")
     stack("up", "-d", "--no-build", "felixd-1", "felixd-2", "felixd-3")
     print(stack.cli("init", "--grant-wide-publish", f"{WASM}/admission.wasm"), flush=True)
-    for id, module, source in (("counter", "counter", "in"), ("windows", "window", "wl.counter.out")):
+    # felixd does not let the name service read sys.names.in yet (felixd#465), so
+    # its requests come on a stream it may read. What it writes is the same.
+    for id, module, source, *more in (
+        ("counter", "counter", "in"),
+        ("windows", "window", "wl.counter.out"),
+        ("names", "names", NAMES_IN, "--render"),
+    ):
+        every = "2" if id == "names" else "25"
         print(stack.cli(
             "run", "--id", id, "--input", source, "--replication-factor", "3",
-            "--snapshot-every", "25", f"{WASM}/{module}.wasm",
+            "--snapshot-every", every, *more, f"{WASM}/{module}.wasm",
         ), flush=True)
     stack("--profile", "producer", "up", "-d", "producer")
 
@@ -188,6 +213,8 @@ def check(a, stack, work, processes):
     for thing, action in (("stream", "stream.subscribe"), ("cache", "cache.read")):
         rule = {"subject": "p:viewer", "object": f"{thing}:dev/*/*", "action": action}
         stack.post(8443, "/v1/tenants/dev/rbac/policies", rule, admin)
+    rule = {"subject": "p:operator", "object": f"stream:dev/*/{NAMES_IN}", "action": "stream.publish"}
+    stack.post(8443, "/v1/tenants/dev/rbac/policies", rule, admin)
     token = work / "viewer.jwt"
     viewer(stack, token)
     ca = work / "ca.pem"
@@ -205,12 +232,25 @@ def check(a, stack, work, processes):
     }
     follow = Follow(a.follow, env, a.out / "follow.txt")
     processes.append(follow.process)
-    follow.wait("both workloads run on three nodes",
+    follow.wait("the workloads run on three nodes",
                 r"nodes=\[node-1,node-2,node-3\].*counter@node-\d:running.*windows@node-\d:running", 90)
-    follow.wait("both requests are accepted", r"^requests windows:Accepted:p:dev counter:Accepted:p:dev", 30)
+    follow.wait("every request is accepted",
+                r"^requests names:Accepted:p:dev windows:Accepted:p:dev counter:Accepted:p:dev", 30)
+    follow.wait("the name service runs and holds nothing", r"^names \[\]", 60)
+    ask(stack, bind("/svc/counts", workload="counter"), bind("/svc/raw", stream="in"),
+        bind("/plant/windows", workload="windows"))
+    follow.wait("three names are bound",
+                r"^names \[/plant/windows=workload:windows /svc/counts=workload:counter /svc/raw=stream:in\]", 60)
 
     shot = screens(a, env, processes)
     shot("1-overview")
+    shot("1a-names", "/svc/", "/svc/")
+    ask(stack, {"format": 1, "op": "unbind", "view": "root", "path": "/svc/raw"},
+        bind("/plant/numbers", cache="views", key="n"))
+    follow.wait("one is unbound and another bound",
+                r"^names \[/plant/numbers=cache:views/n /plant/windows=workload:windows /svc/counts=workload:counter\]", 60)
+    shot("1b-names-later")
+    shot("1c-name", "/plant/windows", "/plant/windows")
     shot("2-workloads", "counter", "Workloads")
     # "Why its last output" on the workload's page, then Run in the menu.
     shot("2a-why", (1317, 610), "Why")

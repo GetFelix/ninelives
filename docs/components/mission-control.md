@@ -74,7 +74,8 @@ tokens, at every width from a phone to a wall screen.
 - **Resource tree** on the left, the first column of every page. Datacenter
   (cluster scope, only for people with `cluster:*` grants), then tenants, then
   machines and what runs on each, then the resource types enabled plugins
-  declare (VMs under their host, volumes, networks). Four groupings, like Proxmox's: by machine,
+  declare (VMs under their host, volumes, networks). It opens as the tree of
+  names, as `fx ls` lists it, and can be grouped, like Proxmox's, by machine,
   by tenant, by tag and by state (needs you, degraded, healthy). Each row shows
   the object's state as a dot and a word, never colour alone. Below the tree,
   the cluster-wide pages that are not one object: Overview, Capacity, Run,
@@ -118,7 +119,7 @@ plugin never changes a role by itself.
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Workloads, the resource tree and the request strip;
+  cluster on Overview, Workloads, Names, the resource tree and the request strip;
   every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
@@ -207,8 +208,20 @@ page says when the workload has written more since, and reads again when asked.
 **Paths.** A page writes a record and a workload the way fx takes them:
 `/proc/stats@41`, `/sys/intake@12`, `/stream/sensors.temp@7`, and `/proc/stats`
 for the workload. The search box takes the same: a record opens in Why, a
-workload on Workloads. Machines, drains and grants have no path until the name
-service serves the tree ([names.md](names.md)).
+workload on Workloads, and any other path on Names. Drains and grants have no
+path yet.
+
+**Names.** `/names` and the paths under it show the tree of names
+([names.md](names.md)): a directory's entries, or what a name is bound to, in
+whose view, who bound it and by which request. `/node`, `/vm` and `/proc` are
+made from the same records as the machines, virtual machines and workloads
+elsewhere. Each page gives the `fx` command that shows the same. The tree is
+read as the person the token names, their own view over the root view, through
+the same code as `fx ls` (the reader's `names`), and only what changed is read
+again. A machine that stopped reporting has no path, as in `fx ls /node`; the
+tree counts it as lost and the Machines grouping still lists it. Not built
+yet: the tree at a past moment, and binding a name. Without the name service
+the page says it is not running and shows the rest.
 
 **Run on a cluster** lists the last 50 requests with admission's answers. It
 starts nothing yet.
@@ -218,9 +231,9 @@ happen when the machine stops renewing it. It stays listed as lost for an
 hour, unless it was drained first. Mission control keeps nothing between
 starts, so after a start it finds only the lost machines a lease still names.
 
-The pages read a `Feed` (`src/feed.rs`): the machines, the workloads and the
-requests, each with how much is known of it: being read, current, out of date,
-refused or failed. `src/follow.rs` fills it from a cluster. A page that a
+The pages read a `Feed` (`src/feed.rs`): the machines, the workloads, the
+requests, the names and the virtual machines, each with how much is known of
+it: being read, current, out of date, refused or failed. `src/follow.rs` fills it from a cluster. A page that a
 cluster does not fill says "not available yet" and what it waits for (`waits`
 in `src/pages.rs`). To see this without a
 cluster, add `?state=` and one of `ready`, `empty`, `loading`, `stale`,

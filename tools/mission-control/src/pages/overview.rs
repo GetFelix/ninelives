@@ -58,15 +58,7 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
             q: "Is each workload keeping up?",
             kv: [
                 ("Workloads", known(|t| t.all.to_string())),
-                (
-                    "Most behind",
-                    known(|t| {
-                        t.most_behind.as_ref().map_or_else(
-                            || "none".to_string(),
-                            |(name, lag)| format!("{name}, {lag}"),
-                        )
-                    }),
-                ),
+                ("Most behind", known(data::Tally::furthest)),
                 ("Effects in flight", "2".to_string()),
             ],
         },

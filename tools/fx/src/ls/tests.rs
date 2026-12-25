@@ -90,8 +90,9 @@ fn with_no_name_service_the_root_lists_the_built_ins_and_other_paths_say_so() {
     assert!(shown.contains("\nproc/  fx's own path\n"), "{shown}");
     assert!(shown.contains("\nvm/  computed (#505)\n"), "{shown}");
     assert!(shown.contains("\nnode/  computed (#505)\n"), "{shown}");
+    assert!(shown.contains("\nvol/  computed (#505)\n"), "{shown}");
     assert!(
-        shown.contains("\nvol/  computed, not built yet (#505)\n"),
+        shown.contains("\nnet/  computed, not built yet (#505)\n"),
         "{shown}"
     );
     assert!(shown.ends_with("the name service isn't running, so only the built-ins are listed\n"));

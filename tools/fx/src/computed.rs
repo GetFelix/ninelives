@@ -1,6 +1,6 @@
-//! #505's computed paths that are built: `/vm` and `/node` (names.md,
-//! "Computed paths"). They are computed from felixd's caches and streams,
-//! never bound, and need no name service.
+//! #505's computed paths that are built: `/vm`, `/vol` and `/node`
+//! (names.md, "Computed paths"). They are computed from felixd's caches and
+//! streams, never bound, and need no name service.
 //!
 //! A resource kind's paths come from its plugin's declaration: the
 //! directory its resources appear in and the key they have in `desired` and
@@ -13,11 +13,15 @@
 //! | `/vm/<name>/state` | `observed`, key `vm-qemu.vm.<name>`: what vm-qemu's driver last saw |
 //! | `/vm/<name>/spec` | `desired`, key `vm-qemu.vm.<name>`: what `vm-placement` wants, written from its `desired` outputs |
 //! | `/vm/<name>/log` | `obs.<host>.vm-qemu`, the events about that key, on the host its observed entry names |
+//! | `/vol/<id>/…` | The same, for storage-local's volume `<id>`: key `storage-local.volume.<id>` |
 //! | `/node/<id>/state` | `nodes`, key `<id>`, with its mark in `drains` |
 //! | `/node/<id>/log` | `sys.facts`, the facts that node wrote |
 //!
-//! None takes a command. The listings read the same records mission
-//! control's machines and resources are read from, through
+//! A kind's `desired` cache and its controller's output stream are read in
+//! the kind's control namespace (`system`, 0019), through a second reader
+//! the caller makes ([`Path::control`]); everything else in the namespace
+//! connected to. None takes a command. The listings read the same records
+//! mission control's machines and resources are read from, through
 //! [`ninelives_reader::cluster::machines`] and [`resources::list`].
 
 use std::fmt::Write as _;
@@ -121,6 +125,15 @@ pub(crate) struct Path {
 }
 
 impl Path {
+    /// The namespace its `desired` entries and their history are read in,
+    /// when it is not the one connected to: a kind's control namespace.
+    pub(crate) fn control(&self) -> Option<&'static str> {
+        match self.dir {
+            Dir::Kind(kind) => Some(kind.control),
+            Dir::Node => None,
+        }
+    }
+
     /// The resource's directory, `/vm/<name>/`.
     fn resource_dir(&self, name: &str) -> String {
         format!("/{}/{name}/", self.dir.top())
@@ -129,7 +142,7 @@ impl Path {
 
 /// Parses `text` if it is under a built computed directory: `/vm`, `/vm/`,
 /// `/vm/<name>`, `/vm/<name>/` or `/vm/<name>/<state|spec|log>`, and the
-/// same under `/node`. `None` for any other path.
+/// same under `/vol` and `/node`. `None` for any other path.
 pub(crate) fn parse(text: &str) -> Option<Result<Path, String>> {
     let rest = text.strip_prefix('/')?;
     let (top, below) = rest.split_once('/').unwrap_or((rest, ""));
@@ -155,10 +168,11 @@ fn parse_below(text: &str, dir: Dir, below: &str) -> Result<Path, String> {
     let top = dir.top();
     if !segment(dir, name) {
         return Err(match dir {
-            Dir::Kind(_) => format!(
-                "/{top}/{}: a {} is named by 1 to 64 characters of a-z, 0-9 and '-'",
+            Dir::Kind(kind) => format!(
+                "/{top}/{}: a {} is named by its {}, 1 to 64 characters of a-z, 0-9 and '-'",
                 escape(name.as_bytes()),
-                dir.what()
+                dir.what(),
+                if kind.noun == VOLUME { "id" } else { "name" }
             ),
             Dir::Node => format!(
                 "/{top}/{}: a machine's id is a path segment: 1 to 64 bytes of a-z, 0-9, '-', \
@@ -181,7 +195,8 @@ fn parse_below(text: &str, dir: Dir, below: &str) -> Result<Path, String> {
 }
 
 /// Whether `name` names a resource in `dir`: a VM by felixd's id rule, as
-/// vm-qemu names it; a machine by the path segment rule.
+/// vm-qemu names it, and a volume by its id, which storage-local's id rule
+/// keeps inside the same; a machine by the path segment rule.
 fn segment(dir: Dir, name: &str) -> bool {
     match dir {
         Dir::Kind(_) => ninelives_reader::path::valid_id(name),
@@ -320,15 +335,41 @@ pub(crate) fn observed(bytes: &[u8]) -> Result<Observed, String> {
     })
 }
 
-/// A VM's line: what is wanted, and what its driver last saw.
-fn vm_says(resource: &resources::Resource) -> String {
-    let wants = serde_json::from_slice::<Value>(&resource.desired)
-        .ok()
-        .and_then(|v| v.get("power").and_then(Value::as_str).map(str::to_owned))
-        .map_or_else(
-            || "a desired entry fx does not read".to_owned(),
-            |p| format!("wants {}", escape(p.as_bytes())),
-        );
+/// storage-local's noun, whose resources are named by id.
+const VOLUME: &str = "volume";
+
+/// What a desired entry wants, in a few words: a VM's power; a volume's
+/// owner, length and machine (vm-placement.md, "Outputs").
+fn wants(kind: &Kind, desired: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<Value>(desired).ok()?;
+    if kind.noun == VOLUME {
+        let owner = value.get("owner").and_then(Value::as_str)?;
+        let length = value.get("length").and_then(Value::as_u64)?;
+        let host = value.get("host").and_then(Value::as_str)?;
+        return Some(format!(
+            "of {}, {}, on {}",
+            escape(owner.as_bytes()),
+            size(length),
+            escape(host.as_bytes())
+        ));
+    }
+    let power = value.get("power").and_then(Value::as_str)?;
+    Some(format!("wants {}", escape(power.as_bytes())))
+}
+
+/// A length in GiB when it is a whole number of them, else in bytes.
+fn size(bytes: u64) -> String {
+    const GIB: u64 = 1 << 30;
+    match (bytes.checked_rem(GIB), bytes.checked_div(GIB)) {
+        (Some(0), Some(gib)) if gib > 0 => format!("{gib} GiB"),
+        _ => format!("{bytes} bytes"),
+    }
+}
+
+/// A resource's line: what is wanted, and what its driver last saw.
+fn says(kind: &Kind, resource: &resources::Resource) -> String {
+    let wants = wants(kind, &resource.desired)
+        .unwrap_or_else(|| "a desired entry fx does not read".to_owned());
     let seen = match resource.observed.as_deref().map(observed) {
         None => "not observed yet".to_owned(),
         Some(Err(why)) => format!("observed entry unreadable: {}", escape(why.as_bytes())),
@@ -422,10 +463,11 @@ fn files(dir: Dir, name: &str, observed_host: Option<&str>, there: (bool, bool))
 fn missing(dir: Dir, name: &str) -> String {
     match dir {
         Dir::Kind(kind) => format!(
-            "no {} {name}: {} has no entry for {} (never made, or deleted); fx at <time> \
-             /{}/{name} shows it as it was",
+            "no {} {name}: {} in {} has no entry for {} (never made, or deleted); fx at \
+             <time> /{}/{name} shows it as it was",
             dir.what(),
             names::DESIRED,
+            kind.control,
             kind.key(name),
             kind.dir
         ),
@@ -437,14 +479,19 @@ fn missing(dir: Dir, name: &str) -> String {
     }
 }
 
-/// `fx ls` on a computed path.
-pub(crate) async fn ls<L: Log + Caches>(log: &L, path: &Path) -> Result<Listing, String> {
+/// `fx ls` on a computed path. `control` reads the kind's control
+/// namespace ([`Path::control`]); `log` the namespace connected to.
+pub(crate) async fn ls<L: Log + Caches, C: Log + Caches>(
+    log: &L,
+    control: &C,
+    path: &Path,
+) -> Result<Listing, String> {
     let top = path.dir.top();
     let Some(name) = &path.name else {
-        return list_dir(log, path).await;
+        return list_dir(log, control, path).await;
     };
     let (host, there) = match path.dir {
-        Dir::Kind(kind) => match resources::one(log, kind, name).await {
+        Dir::Kind(kind) => match resources::one(control, log, kind, name).await {
             Ok(Some(r)) => {
                 let host = r.observed.as_deref().and_then(|o| observed(o).ok());
                 (host.map(|o| o.host), (r.observed.is_some(), true))
@@ -472,21 +519,25 @@ pub(crate) async fn ls<L: Log + Caches>(log: &L, path: &Path) -> Result<Listing,
         directory,
         heading: format!("computed: {} {name}", path.dir.what()),
         items,
-        from: format!(
-            "/{top}: computed from {}",
-            match path.dir {
-                Dir::Kind(_) => "the desired and observed caches",
-                Dir::Node => "the nodes cache",
-            }
-        ),
+        from: match path.dir {
+            Dir::Kind(kind) => format!(
+                "/{top}: computed from the desired cache in {} and the observed cache here",
+                kind.control
+            ),
+            Dir::Node => format!("/{top}: computed from the nodes cache"),
+        },
     })
 }
 
-async fn list_dir<L: Caches>(log: &L, path: &Path) -> Result<Listing, String> {
+async fn list_dir<L: Caches, C: Caches>(
+    log: &L,
+    control: &C,
+    path: &Path,
+) -> Result<Listing, String> {
     let top = path.dir.top();
     let (items, unnamed, heading, from) = match path.dir {
         Dir::Kind(kind) => {
-            let listed = resources::list(log, kind)
+            let listed = resources::list(control, log, kind)
                 .await
                 .map_err(|e| read_error("desired and observed", e))?;
             let items = listed
@@ -494,15 +545,16 @@ async fn list_dir<L: Caches>(log: &L, path: &Path) -> Result<Listing, String> {
                 .iter()
                 .map(|(name, r)| Item::Resource {
                     name: name.clone(),
-                    says: vm_says(r),
+                    says: says(kind, r),
                 })
                 .collect::<Vec<_>>();
             let heading = format!("computed: {}'s {}s", kind.plugin, kind.noun);
             let from = format!(
-                "{top}: {} from {} keys {}*, each with its {} entry",
+                "{top}: {} from {} keys {}* in {}, each with its {} entry here",
                 items.len(),
                 names::DESIRED,
                 kind.key(""),
+                kind.control,
                 names::OBSERVED
             );
             (items, listed.unnamed, heading, from)
@@ -615,8 +667,14 @@ pub(crate) fn json(listing: &Listing) -> String {
 }
 
 /// `fx cat` on a computed path: a `state` or `spec` entry's value, or the
-/// last `last` records of a `log` about the resource.
-pub(crate) async fn cat<L: Log>(log: &L, path: &Path, last: u64) -> Result<Catted, String> {
+/// last `last` records of a `log` about the resource. A `spec` is read in
+/// `control`, everything else in `log`.
+pub(crate) async fn cat<L: Log, C: Log>(
+    log: &L,
+    control: &C,
+    path: &Path,
+    last: u64,
+) -> Result<Catted, String> {
     let (Some(name), Some(file)) = (&path.name, path.file) else {
         let dir = path
             .name
@@ -628,7 +686,7 @@ pub(crate) async fn cat<L: Log>(log: &L, path: &Path, last: u64) -> Result<Catte
         ));
     };
     let (host, there) = match path.dir {
-        Dir::Kind(kind) => match resources::one(log, kind, name).await {
+        Dir::Kind(kind) => match resources::one(control, log, kind, name).await {
             Ok(Some(r)) => {
                 let o = r.observed.as_deref().and_then(|o| observed(o).ok());
                 (o.map(|o| o.host), (r.observed.is_some(), true))
@@ -649,7 +707,7 @@ pub(crate) async fn cat<L: Log>(log: &L, path: &Path, last: u64) -> Result<Catte
         points: points.about(),
     };
     let shown = match (&points, path.dir) {
-        (Points::Cache { cache, key, .. }, _) => match log.cache_get(cache, key).await {
+        (Points::Cache { cache, key, .. }, _) => match cached(log, control, cache, key).await {
             Ok(Some(value)) => cat::Shown::Value {
                 cache: (*cache).to_owned(),
                 key: key.clone(),
@@ -702,6 +760,21 @@ pub(crate) async fn cat<L: Log>(log: &L, path: &Path, last: u64) -> Result<Catte
         through,
         shown,
     })
+}
+
+/// A cache entry, read in the namespace that cache is kept in for computed
+/// paths: `desired` in the control namespace, any other here.
+async fn cached<L: Log, C: Log>(
+    log: &L,
+    control: &C,
+    cache: &str,
+    key: &str,
+) -> Result<Option<Vec<u8>>, ReadError> {
+    if cache == names::DESIRED {
+        control.cache_get(cache, key).await
+    } else {
+        log.cache_get(cache, key).await
+    }
 }
 
 /// Whether a record on a driver's event stream is about `key`: felixd-driver's
@@ -810,6 +883,8 @@ pub(crate) struct Then {
     /// The stream read, and the offset reading stopped below.
     pub(crate) stream: StreamRef,
     pub(crate) end: u64,
+    /// The namespace `stream` is in, when it is not the one connected to.
+    pub(crate) namespace: Option<&'static str>,
     /// What `stream` says it is, in a few words.
     pub(crate) what: String,
     pub(crate) found: Found,
@@ -881,26 +956,45 @@ fn source(path: &Path, command: &str) -> Result<Source, String> {
 
 /// `fx at <position> <path>`: the record that set what `path` shows, as of
 /// `target` on the stream it is read from: a resource's spec on its
-/// controller's output stream, a machine's latest fact on `sys.facts`.
-pub(crate) async fn at<L: Log>(log: &L, path: &Path, target: Target) -> Result<Then> {
-    let (stream, what, pick): (StreamRef, String, Box<Pick<'static>>) =
-        match source(path, "at").map_err(|e| anyhow!(e))? {
-            Source::Desired { kind, key } => (
-                StreamRef::named(&names::output_stream(kind.desired_by)),
-                format!("{}'s {DESIRED_OUTPUT} outputs for {key}", kind.desired_by),
-                Box::new(move |rec: &Rec| desired_output(&rec.payload, &key)),
+/// controller's output stream, in `control`; a machine's latest fact on
+/// `sys.facts`, in `log`.
+pub(crate) async fn at<L: Log, C: Log>(
+    log: &L,
+    control: &C,
+    path: &Path,
+    target: Target,
+) -> Result<Then> {
+    match source(path, "at").map_err(|e| anyhow!(e))? {
+        source @ Source::Desired { kind, .. } => {
+            let mut then = at_in(control, path, source, target).await?;
+            then.namespace = Some(kind.control);
+            Ok(then)
+        }
+        source @ Source::Facts { .. } => at_in(log, path, source, target).await,
+    }
+}
+
+async fn at_in<L: Log>(log: &L, path: &Path, source: Source, target: Target) -> Result<Then> {
+    let (stream, what, pick): (StreamRef, String, Box<Pick<'static>>) = match source {
+        Source::Desired { kind, key } => (
+            StreamRef::named(&names::output_stream(kind.desired_by)),
+            format!(
+                "{}'s {DESIRED_OUTPUT} outputs for {key}, in {}",
+                kind.desired_by, kind.control
             ),
-            Source::Facts { id } => (
-                parse_path("/sys/facts").map_err(|e| anyhow!("{e}"))?,
-                format!("the facts of node {id}"),
-                Box::new(move |rec: &Rec| {
-                    fact_of(&rec.payload, &id).then(|| Picked {
-                        step: None,
-                        payload: rec.payload.clone(),
-                    })
-                }),
-            ),
-        };
+            Box::new(move |rec: &Rec| desired_output(&rec.payload, &key)),
+        ),
+        Source::Facts { id } => (
+            parse_path("/sys/facts").map_err(|e| anyhow!("{e}"))?,
+            format!("the facts of node {id}"),
+            Box::new(move |rec: &Rec| {
+                fact_of(&rec.payload, &id).then(|| Picked {
+                    step: None,
+                    payload: rec.payload.clone(),
+                })
+            }),
+        ),
+    };
     let tail = replay::tail(log, &stream).await?;
     let end = replay::end_of(log, &stream, target, tail).await?;
     let found = last_picked(log, &stream, end, &pick).await?;
@@ -908,6 +1002,7 @@ pub(crate) async fn at<L: Log>(log: &L, path: &Path, target: Target) -> Result<T
         path: path.text.clone(),
         stream,
         end,
+        namespace: None,
         what,
         found,
     })
@@ -1025,7 +1120,10 @@ pub(crate) fn at_text(then: &Then) -> String {
                 offset: *offset,
             }
             .path();
-            let _ = writeln!(out, "fx why {path} says where it came from");
+            let settings = then
+                .namespace
+                .map_or_else(String::new, |ns| format!(" --namespace {ns}"));
+            let _ = writeln!(out, "fx why {path}{settings} says where it came from");
         }
     }
     out
@@ -1055,6 +1153,7 @@ pub(crate) fn at_json(then: &Then) -> String {
     json!({
         "path": escape(then.path.as_bytes()),
         "stream": escape(then.stream.name.as_bytes()),
+        "namespace": then.namespace,
         "end": then.end,
         "what": escape(then.what.as_bytes()),
         "found": found,
@@ -1065,30 +1164,36 @@ pub(crate) fn at_json(then: &Then) -> String {
 
 /// `fx why <path>` on a computed path: the record that set a resource's
 /// spec now, to walk back from. A path with `@<offset>` is refused, since a
-/// computed path names the latest entry.
-pub(crate) async fn why_from<L: Log>(log: &L, path: &Path) -> Result<(String, At), String> {
+/// computed path names the latest entry. The record is on a stream of the
+/// control namespace, so the walk from it reads `control` too.
+pub(crate) async fn why_from<L: Log, C: Log>(
+    log: &L,
+    control: &C,
+    path: &Path,
+) -> Result<(String, At), String> {
     let Source::Desired { kind, key } = source(path, "why")? else {
         return Err("fx why walks back from a workload's record".to_owned());
     };
     let name = path.name.as_deref().unwrap_or_default();
-    match resources::one(log, kind, name).await {
+    match resources::one(control, log, kind, name).await {
         Ok(Some(_)) => {}
         Ok(None) => return Err(missing(path.dir, name)),
         Err(e) => return Err(read_error(names::DESIRED, e)),
     }
     let stream = StreamRef::named(&names::output_stream(kind.desired_by));
-    let tail = replay::tail(log, &stream)
+    let tail = replay::tail(control, &stream)
         .await
         .map_err(|e| format!("{e:#}"))?;
     let pick = |rec: &Rec| desired_output(&rec.payload, &key);
-    match last_picked(log, &stream, tail, &pick).await {
+    match last_picked(control, &stream, tail, &pick).await {
         Ok(Found::Record { offset, .. }) => {
             let at = At { stream, offset };
             let lead = format!(
-                "{}  its spec, {} key {}, was last written by {}: {}",
+                "{}  its spec, {} key {} in {}, was last written by {}: {}",
                 escape(path.text.as_bytes()),
                 names::DESIRED,
                 escape(key.as_bytes()),
+                kind.control,
                 kind.desired_by,
                 at.path()
             );

@@ -594,6 +594,13 @@ where
     })
 }
 
+/// A reader of the namespace a computed path's `desired` entries and their
+/// history are kept in (names.md, "Where a kind's records are"), over the
+/// same connection.
+fn control(felix: &felix::Felix, path: &computed::Path) -> felix::Felix {
+    felix.beside(path.control().unwrap_or(felix.namespace()))
+}
+
 /// `fx ls` on one of #505's computed paths.
 fn computed_ls(asked: Result<computed::Path, String>, json: bool, conn: &conn::Conn) -> ExitCode {
     let path = match asked {
@@ -601,7 +608,8 @@ fn computed_ls(asked: Result<computed::Path, String>, json: bool, conn: &conn::C
         Err(error) => return fail(&format!("fx ls: {error}")),
     };
     connected(conn, |felix| async move {
-        match computed::ls(&felix, &path).await {
+        let control = control(&felix, &path);
+        match computed::ls(&felix, &control, &path).await {
             Ok(listing) => {
                 let text = if json {
                     let mut j = computed::json(&listing);
@@ -640,7 +648,8 @@ fn computed_cat(
         Err(error) => return fail(&format!("fx cat: {error}")),
     };
     connected(conn, |felix| async move {
-        match computed::cat(&felix, &path, last).await {
+        let control = control(&felix, &path);
+        match computed::cat(&felix, &control, &path, last).await {
             Ok(catted) => {
                 let text = if json {
                     let mut j = cat::json(&catted);
@@ -668,7 +677,8 @@ fn computed_at(
         Err(error) => return fail(&format!("fx at: {error}")),
     };
     connected(conn, |felix| async move {
-        match computed::at(&felix, &path, target).await {
+        let control = control(&felix, &path);
+        match computed::at(&felix, &control, &path, target).await {
             Ok(then) => {
                 let text = if json {
                     let mut j = computed::at_json(&then);
@@ -692,11 +702,14 @@ fn computed_why(asked: Result<computed::Path, String>, json: bool, conn: &conn::
         Err(error) => return fail(&format!("fx why: {error}")),
     };
     connected(conn, |felix| async move {
-        let (lead, start) = match computed::why_from(&felix, &path).await {
+        let control = control(&felix, &path);
+        let (lead, start) = match computed::why_from(&felix, &control, &path).await {
             Ok(found) => found,
             Err(why) => return stopped("why", &why, json),
         };
-        let walk = walk::why(&felix, start, walk::Limits::default()).await;
+        // The record is on the control namespace's stream, and so is all it
+        // came from.
+        let walk = walk::why(&control, start, walk::Limits::default()).await;
         let text = if json {
             let mut j = render::json(&walk);
             if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&j) {

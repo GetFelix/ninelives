@@ -598,7 +598,7 @@ fn run(command: Command) -> ExitCode {
             }
             // Read and compiled before connecting, so nothing is written for
             // a module felixd would refuse.
-            let file = match run::read_module(&module) {
+            let file = match run::read_plain_module(&module) {
                 Ok(file) => file,
                 Err(error) => return fail(&format!("{error:#}")),
             };

@@ -28,7 +28,7 @@ fn cluster() -> MemLog {
     log.put("wl.stats.out", 0, claim(1, None, "node-a"));
     log.put("wl.stats.out", 1, output(1, 7, b"warm"));
     held(&mut log, "stats", "node-a", 1);
-    let node = br#"{"version":"0.2.0-preview.3","max_workloads":8,"held":1}"#;
+    let node = br#"{"version":"0.2.0-preview.4","max_workloads":8,"held":1}"#;
     cached(&mut log, "nodes", "node-a", node.to_vec());
     log
 }
@@ -197,8 +197,11 @@ fn a_snapshot_is_read_once_until_the_stream_moves() {
     };
     let first = cost(&log);
     assert_eq!(cost(&log), first - 1);
+    // A stamp is no snapshot, and the one before it still counts.
+    log.put("wl.stats.snap", 1, snapshot::encode_stamp(1, 7, 1));
+    assert_eq!(behind(&log), range(0, 1));
     // It took input 8 and wrote nothing, which only the snapshot shows.
-    log.put("wl.stats.snap", 1, snap(8));
+    log.put("wl.stats.snap", 2, snap(8));
     assert_eq!(behind(&log), range(0, 0));
 }
 
@@ -225,4 +228,13 @@ fn a_workload_whose_stream_is_not_served_does_not_hold_up_the_rest() {
     assert_eq!(took, ROW_WITHIN);
     assert!(matches!(row(&log, "idle").found, Err(Unread::Read(_))));
     assert_eq!(standing_of(&log, "stats").state, State::Running);
+}
+
+#[test]
+fn the_name_service_is_the_systems_own() {
+    let mut log = cluster();
+    let names = spec("names", &["sys.names.in"]);
+    log.cache.insert("names".into(), names);
+    assert!(row(&log, "names").system);
+    assert!(!row(&log, "stats").system);
 }

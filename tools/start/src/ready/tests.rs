@@ -1,11 +1,16 @@
-#![allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use ninelives_reader::testing::{MemLog, claim, run};
 use serde_json::json;
 
 use super::*;
 use crate::start::tests::{
-    Admission, Cluster, NEW, OLD, alert, asked, decided_record, given, node, put, wasm,
+    Admission, Cluster, NEW, OLD, alert, asked, decided_record, given, node, put, put_keyed, wasm,
 };
 
 /// A look at a cluster that can start the alert, with `change` made.
@@ -211,9 +216,75 @@ fn an_older_machine_beside_a_newer_one_is_no_reason() {
 fn a_module_in_chunks_is_as_long_as_its_manifest_says() {
     let bytes = vec![7; module::MAX_WHOLE_BYTES + 1];
     let hash = module::hash(&bytes);
-    let head = module::split(&bytes).head.into_owned();
-    assert_eq!(length(&hash, &head), Ok(bytes.len() as u64));
+    let length = |value: &[u8]| head(&hash, value).map(|(bytes, _)| bytes);
+    let plain = module::split(&bytes).head.into_owned();
+    assert_eq!(length(&plain), Ok(bytes.len() as u64));
+    let secret = felixd_core::keyed::Secret::new([7; 32]);
+    let keyed = module::split_keyed(&bytes, &secret).head.into_owned();
+    assert_eq!(length(&keyed), Ok(bytes.len() as u64));
     // A form of a newer felixd is said, and not taken for a length.
-    let newer = br#"{"format":2,"bytes":9,"chunks":[]}"#;
-    assert!(length(&hash, newer).unwrap_err().contains("format 2"));
+    let newer = br#"{"format":3,"bytes":9,"chunks":[]}"#;
+    assert!(length(newer).unwrap_err().contains("format 3"));
+}
+
+/// A look at a cluster with a module of more than one cache value under keyed
+/// addresses, with `change` made; it is given its log and the addresses.
+fn look_keyed(change: impl FnOnce(&mut MemLog, &[String]), give: bool) -> Ready {
+    let module = Module::new(vec![7; module::MAX_WHOLE_BYTES + 1]);
+    let cluster = Cluster::new(Admission::Decides);
+    let mut log = cluster.log.borrow_mut();
+    for name in ["node-a", "node-b"] {
+        put(&mut log, "nodes", name, node(module::KEYED_READS));
+    }
+    let keys = put_keyed(&mut log, &module);
+    change(&mut log, &keys);
+    drop(log);
+    let (mut entry, given) = (alert(), given(Stream::New));
+    entry.programs[0].module.clone_from(&module.hash);
+    let module = give.then_some(&module);
+    run(ready(&cluster, &asked(&entry, &given), module)).unwrap()
+}
+
+#[test]
+fn a_module_with_keyed_chunks_is_there_without_the_secret() {
+    let found = look_keyed(|log, _| log.refused = vec!["secrets".to_owned()], false);
+    let whole = Ready {
+        module_bytes: Some(module::MAX_WHOLE_BYTES as u64 + 1),
+        keyed: true,
+        ..Ready::default()
+    };
+    assert_eq!(found, whole);
+}
+
+/// The person may not see the chunks, which says nothing of whether they are
+/// there: the machine reads them with its own grant.
+#[test]
+fn chunks_nobody_let_the_person_read_are_not_a_missing_module() {
+    let found = look_keyed(|log, _| log.refused = vec!["chunks".to_owned()], false);
+    assert_eq!(found.reasons, []);
+    assert!(found.module_bytes.is_some());
+    let [unchecked] = found.unchecked.as_slice() else {
+        panic!("{:?}", found.unchecked)
+    };
+    assert!(
+        unchecked.contains("may not read the chunks cache") && unchecked.contains("cache.read"),
+        "{unchecked}"
+    );
+}
+
+#[test]
+fn a_module_whose_chunks_are_gone_is_said_or_uploaded() {
+    let gone = |log: &mut MemLog, keys: &[String]| {
+        let last = ("chunks".to_owned(), keys.last().unwrap().clone());
+        log.caches.remove(&last).unwrap();
+    };
+    let found = look_keyed(gone, false);
+    let [Reason::BadModule { why }] = found.reasons.as_slice() else {
+        panic!("{:?}", found.reasons)
+    };
+    assert!(why.ends_with("is not in the chunks cache"), "{why}");
+    // With the module in hand it is stored again, whole or under plain keys,
+    // which needs no higher level.
+    let found = look_keyed(gone, true);
+    assert_eq!(found, Ready::default());
 }

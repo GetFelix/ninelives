@@ -5,14 +5,15 @@
 //! with more programs waits for that: started one by one, it could stop
 //! halfway.
 //!
-//! The felixd-core this links is older than specs with settings (felixd
-//! #459) and would drop them. So the request is sent, and the accepted spec
-//! compared, as JSON.
+//! felixd-core reads past the fields of a newer felixd than the one linked
+//! here. So the request is sent, and the accepted spec compared, as JSON.
 
 use std::time::Duration;
 
 use anyhow::{Error, Result, anyhow, bail};
+use felixd_core::module::KEYED_READS;
 use felixd_core::names;
+use felixd_core::spec::WorkloadSpec;
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::walk::Log;
 use nl_library::entry::Source;
@@ -21,7 +22,7 @@ use nl_library::{Entry, Problem};
 use serde_json::Value;
 
 use crate::ask::{Accepted, Module, Settled, Stopped, ask};
-use crate::ready::{Reason, never, ready};
+use crate::ready::{Chunks, Reason, look, never};
 use crate::writes::Intake;
 
 /// What to start, as a person filled it in.
@@ -42,18 +43,30 @@ pub struct Start<'a> {
 impl Start<'_> {
     /// Everything wrong with what was filled in, by its place in the entry.
     pub fn problems(&self) -> Vec<Problem> {
-        self.request(1).err().unwrap_or_default()
+        self.request(1, false).err().unwrap_or_default()
     }
 
     /// What keeps the entry from starting on any cluster, such as a module
-    /// that is not published. [`ready()`] says these too.
+    /// that is not published. [`ready()`](crate::ready()) says these too.
     pub fn never(&self, module: Option<&Module>) -> Vec<Reason> {
         never(self.entry, module)
     }
 
-    /// The request, for a module of `module_bytes` bytes: what felixd's
-    /// admission reads on `sys.intake`.
-    fn request(&self, module_bytes: u64) -> Result<Value, Vec<Problem>> {
+    /// The spec it asks for, for a caller that can run the module on its
+    /// settings and limits before asking.
+    pub fn spec(&self) -> Result<WorkloadSpec, Vec<Problem>> {
+        let spec = self.request(1, false)?.get("spec").cloned();
+        serde_json::from_value(spec.unwrap_or_default()).map_err(|why| {
+            let at = "program".to_owned();
+            let what = format!("makes a spec felixd does not read: {why}");
+            vec![Problem { at, what }]
+        })
+    }
+
+    /// The request, for a module of `module_bytes` bytes, whose chunks are
+    /// under keyed addresses when `keyed`: what felixd's admission reads on
+    /// `sys.intake`.
+    fn request(&self, module_bytes: u64, keyed: bool) -> Result<Value, Vec<Problem>> {
         // With several programs what was filled in has no one place, and
         // `never` refuses the entry.
         let given = self.entry.programs.first().map(|program| {
@@ -66,7 +79,14 @@ impl Start<'_> {
         let given = given.into_iter().collect();
         let mut body = body(self.entry, self.manifest, self.app, &given, self.copies)?;
         let workload = body.pointer_mut("/items/0/workload").map(Value::take);
-        Ok(workload.unwrap_or_default())
+        let mut workload = workload.unwrap_or_default();
+        // A machine below this level would take the workload and fail on its
+        // module, so felixd's own submit asks for it too.
+        if keyed && let Some(reads) = workload.pointer_mut("/spec/reads") {
+            let level = reads.as_u64().unwrap_or(0).max(u64::from(KEYED_READS));
+            *reads = level.into();
+        }
+        Ok(workload)
     }
 }
 
@@ -110,10 +130,11 @@ pub enum NotStarted {
 
 /// Starts `start.entry` as `start.app`, and waits up to `wait` for admission's
 /// decision and the spec record. `module` is uploaded first when the cluster
-/// does not have it; the caller has made sure that it compiles.
+/// does not have all of it; the caller has made sure that it compiles and
+/// takes the settings of [`Start::spec`].
 ///
-/// It checks the form and [`ready()`] itself, and writes nothing when either
-/// says no.
+/// It checks the form and all that [`ready()`](crate::ready()) does itself, and
+/// every chunk of the module, and writes nothing when either says no.
 pub async fn start<L: Log + Caches, I: Intake>(
     log: &L,
     intake: &I,
@@ -130,7 +151,9 @@ pub async fn start<L: Log + Caches, I: Intake>(
     if !problems.is_empty() {
         return Err(NotStarted::Form(problems));
     }
-    let found = ready(log, start, module).await.map_err(unasked)?;
+    let found = look(log, start, module, Chunks::All)
+        .await
+        .map_err(unasked)?;
     if !found.reasons.is_empty() {
         return Err(NotStarted::NotReady(found.reasons));
     }
@@ -141,7 +164,9 @@ pub async fn start<L: Log + Caches, I: Intake>(
     ) else {
         return Err(unasked(anyhow!("the entry's module was not found")));
     };
-    let request = start.request(bytes).map_err(NotStarted::Form)?;
+    let request = start
+        .request(bytes, found.keyed)
+        .map_err(NotStarted::Form)?;
     let sent = request.get("spec").cloned().unwrap_or_default();
     let id = id(start.app, &program.name);
     let payload = serde_json::to_vec(&request).map_err(|e| unasked(e.into()))?;

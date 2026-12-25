@@ -13,16 +13,17 @@ use crate::path::{valid_id, valid_stream};
 
 /// The felixd releases whose records this reads, oldest first. CI checks that
 /// `images/components.toml` pins one of them. 0.1.1 writes what 0.1.0 does.
-pub const FELIXD: [&str; 5] = [
+pub const FELIXD: [&str; 6] = [
     "0.1.0",
     "0.1.1",
     "0.2.0-preview.1",
     "0.2.0-preview.2",
     "0.2.0-preview.3",
+    "0.2.0-preview.4",
 ];
 
 /// The newest of [`FELIXD`], and the felixd-core this links.
-pub const NEWEST: &str = "0.2.0-preview.3";
+pub const NEWEST: &str = "0.2.0-preview.4";
 
 /// [`FELIXD`] as people read a list: "a, b and c".
 pub fn releases() -> String {

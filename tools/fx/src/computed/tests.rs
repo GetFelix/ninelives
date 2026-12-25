@@ -178,7 +178,7 @@ fn cluster() -> Cluster {
     log.put(EVENTS, 2, event("vm-qemu.vm.web-1", "running"));
     log.put(EVENTS, 3, b"not json".to_vec());
 
-    let node = br#"{"version":"0.2.0-preview.3","max_workloads":8,"held":1}"#;
+    let node = br#"{"version":"0.2.0-preview.4","max_workloads":8,"held":1}"#;
     put(&mut log, "nodes", "node-a", node);
     put(&mut log, "nodes", "node-b", node);
     put(&mut log, "nodes", "Node C", node);
@@ -419,11 +419,11 @@ fn ls_node_lists_the_machines_in_the_nodes_cache() {
     assert_eq!(names_of(&listing), ["node-a", "node-b"]);
     let shown = text(&listing);
     assert!(
-        shown.contains("\nnode-a/  felixd 0.2.0-preview.3, holds 1 of 8, 1 lease\n"),
+        shown.contains("\nnode-a/  felixd 0.2.0-preview.4, holds 1 of 8, 1 lease\n"),
         "{shown}"
     );
     assert!(
-        shown.contains("\nnode-b/  felixd 0.2.0-preview.3, holds 1 of 8, 0 leases, draining\n"),
+        shown.contains("\nnode-b/  felixd 0.2.0-preview.4, holds 1 of 8, 0 leases, draining\n"),
         "{shown}"
     );
     assert!(

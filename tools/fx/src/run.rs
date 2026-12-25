@@ -28,6 +28,25 @@ pub(crate) const REPLICATION_FACTOR: u32 = 3;
 /// Reads `path` and compiles it as felixd would, before anything is
 /// written: a module felixd would refuse is refused here.
 pub(crate) fn read_module(path: &str) -> Result<Module> {
+    read(path).map(|(module, _)| module)
+}
+
+/// As [`read_module`], for `fx run`, which refuses a module that takes
+/// settings: it has none to give, and does not ask for the record level that
+/// keeps an older node from taking the workload and failing on its module.
+pub(crate) fn read_plain_module(path: &str) -> Result<Module> {
+    let (module, contract) = read(path)?;
+    if !["0.2.0", "0.3.0", "0.4.0"].contains(&contract) {
+        bail!(
+            "{path} is on workload contract {contract}, which takes settings, and fx run gives \
+             none; run it with felixd run"
+        );
+    }
+    Ok(module)
+}
+
+/// The module at `path` and the workload contract version it implements.
+fn read(path: &str) -> Result<(Module, &'static str)> {
     let len = std::fs::metadata(path)
         .with_context(|| format!("read {path}"))?
         .len();
@@ -35,15 +54,16 @@ pub(crate) fn read_module(path: &str) -> Result<Module> {
         bail!("{path}: {why}");
     }
     let bytes = std::fs::read(path).with_context(|| format!("read {path}"))?;
-    check(&bytes).with_context(|| format!("{path} is not a module felixd runs"))?;
-    Ok(Module::new(bytes))
+    let contract = check(&bytes).with_context(|| format!("{path} is not a module felixd runs"))?;
+    Ok((Module::new(bytes), contract))
 }
 
-/// Compiles `bytes` as felixd-runtime does before it runs them.
-pub(crate) fn check(bytes: &[u8]) -> Result<()> {
+/// Compiles `bytes` as felixd-runtime does before it runs them, and returns
+/// the workload contract version they implement.
+pub(crate) fn check(bytes: &[u8]) -> Result<&'static str> {
     let runtime = Runtime::new().map_err(|e| anyhow::anyhow!("start the Wasm host: {e}"))?;
-    runtime.compile(bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(())
+    let compiled = runtime.compile(bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(compiled.contract())
 }
 
 /// What to run, and as what.
@@ -108,8 +128,11 @@ pub(crate) fn spec_of(id: &str, module: &str, inputs: Vec<String>) -> WorkloadSp
         snapshot_every_ms: None,
         snapshot_every_fuel: None,
         keep_snapshots: None,
+        archive_every: None,
+        keep_archive: None,
         restart_intensity: None,
         upgrades: Vec::new(),
+        settings: Default::default(),
         state: WorkloadState::Running,
         group: None,
         limits: spec::Limits::default(),

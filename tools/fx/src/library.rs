@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use anyhow::{Result, anyhow};
+use felixd_runtime::Runtime;
 use nl_library::entry::{Entry, Kind, Program, Setting, Source};
 use nl_library::start::{Given, Stream};
 use nl_library::view::{self, State};
@@ -25,6 +27,7 @@ use ninelives_start::{Module, Reason, Settled, Start, Started};
 
 pub(crate) use ninelives_start::{NotStarted, Stopped};
 
+use crate::at;
 use crate::config::{Command, WAIT_SECS, conn};
 use crate::render::{escape, escaped};
 use crate::run::{REPLICATION_FACTOR, read_module};
@@ -345,11 +348,30 @@ pub(crate) fn prepare(ask: &StartAsk) -> Result<Prepared, Vec<String>> {
     }
     let mut all: Vec<String> = reasons.iter().map(ToString::to_string).collect();
     all.append(&mut wrong);
+    if all.is_empty()
+        && let Some(module) = &prepared.module
+        && let Err(why) = configured(module, &start)
+    {
+        all.push(format!("--module: {why:#}"));
+    }
     if all.is_empty() {
         Ok(prepared)
     } else {
         Err(all)
     }
+}
+
+/// Runs `module` on the settings `start` gives it, as each node will and as
+/// felixd's own submit does. The form knows each setting alone, and a module
+/// may refuse them together: the workload would then fail on every node.
+fn configured(module: &Module, start: &Start<'_>) -> Result<()> {
+    let spec = start.spec().map_err(|wrong| {
+        let wrong: Vec<String> = wrong.iter().map(by_flag).collect();
+        anyhow!("{}", wrong.join("; "))
+    })?;
+    let runtime = Runtime::new().map_err(|e| anyhow!("start the Wasm host: {e}"))?;
+    let Module { hash, bytes } = module;
+    at::instance(&runtime, hash, bytes, spec.limits, &spec.settings).map(drop)
 }
 
 /// A problem with what was filled in, by the flag that fills it in.

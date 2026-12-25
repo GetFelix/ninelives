@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::at::tests::{COUNTER, FAULTY};
+use crate::at::tests::{COUNTER, FAULTY, THRESHOLD};
 use crate::config::parse;
 
 const ALERT: &str = "getfelix/threshold-alert";
@@ -190,17 +190,17 @@ fn every_problem_is_said_at_once_by_its_flag() {
 
 #[test]
 fn an_entry_and_its_module_come_from_files() {
-    let entry = file("entry.toml", manifest_of(COUNTER).as_bytes());
-    let module = file("counter.wasm", COUNTER);
+    let entry = file("entry.toml", manifest_of(THRESHOLD).as_bytes());
+    let module = file("threshold.wasm", THRESHOLD);
     let mut ask = starting(&["--set", "above=80"]);
     ask.entry = Some(entry.display().to_string());
     ask.module = Some(module.display().to_string());
     let prepared = prepare(&ask).unwrap();
     assert_eq!(prepared.given.streams["in"], Stream::New);
-    assert_eq!(prepared.module.unwrap().bytes, COUNTER);
+    assert_eq!(prepared.module.unwrap().bytes, THRESHOLD);
     assert_eq!(
         prepared.kept.manifest,
-        felixd_core::module::hash(manifest_of(COUNTER).as_bytes())
+        felixd_core::module::hash(manifest_of(THRESHOLD).as_bytes())
     );
 
     // A module the entry does not name, and one felixd would refuse.
@@ -225,6 +225,35 @@ fn an_entry_and_its_module_come_from_files() {
     std::fs::remove_file(&entry).unwrap();
     assert!(prepare(&ask).is_err());
     std::fs::remove_file(&module).unwrap();
+}
+
+/// Each setting is right by itself, so only the module knows, and every node
+/// would find out in turn.
+#[test]
+fn settings_the_module_refuses_are_refused_before_connecting() {
+    let asking = |name: &str, module: &[u8], set: &[&str]| {
+        let entry = file(&format!("{name}.toml"), manifest_of(module).as_bytes());
+        let wasm = file(&format!("{name}.wasm"), module);
+        let mut ask = starting(set);
+        ask.entry = Some(entry.display().to_string());
+        ask.module = Some(wasm.display().to_string());
+        let prepared = prepare(&ask);
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::remove_file(&wasm).unwrap();
+        prepared.map(drop)
+    };
+    let crossed = ["--set", "above=10", "--set", "below=90"];
+    let wrong = asking("crossed", THRESHOLD, &crossed).unwrap_err();
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert!(
+        wrong[0].starts_with("--module: ") && wrong[0].contains("every reading is an alert"),
+        "{wrong:?}"
+    );
+    let apart = ["--set", "above=90", "--set", "below=10"];
+    assert_eq!(asking("apart", THRESHOLD, &apart), Ok(()));
+    // A module on a contract without settings.
+    let wrong = asking("plain", COUNTER, &apart).unwrap_err();
+    assert!(wrong[0].contains("takes none"), "{wrong:?}");
 }
 
 #[test]

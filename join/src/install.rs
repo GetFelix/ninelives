@@ -1,5 +1,6 @@
 //! Step 9 of a run (join.md, "Order of a run"): from the saved answer,
-//! write every credential file, the four roots in `trust/` and `join/env`.
+//! write every credential file, a founding core member's bootstrap seed,
+//! the four roots in `trust/` and `join/env`.
 //!
 //! A fresh run and a resumed one take the same path: [`load`] reads what
 //! step 8 saved under `join/pending/`, and [`install`] writes the files.
@@ -30,9 +31,12 @@ const ISSUED_MAX: usize = MAX_FRAME + 4;
 /// The most `join/pending/issuer-root` may hold. A P-256 root is well under
 /// 1 KiB.
 const ROOT_MAX: usize = 4096;
-/// The most the join's own env lines can be: three lines of a name and a
+/// The most the join's own env lines can be: four lines of a name and a
 /// value of at most 1023 bytes.
-const ISSUERS_MAX: usize = 3 * (64 + 1 + 1023 + 1);
+const ISSUERS_MAX: usize = 4 * (64 + 1 + 1023 + 1);
+/// Where a founding core member's bootstrap seed goes (formation.md):
+/// beside the control plane's certificates, at their mode.
+pub const SEED: &str = "credentials/control-plane/seed.json";
 /// The most an installed key file may hold.
 const KEY_FILE_MAX: usize = 4096;
 
@@ -156,6 +160,14 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
     {
         return Err(saved_answer());
     }
+    // Only a core machine runs the control plane the seed is for.
+    if issued
+        .seed
+        .as_deref()
+        .is_some_and(|seed| issued.role != Role::Core || !wire::valid_seed(seed))
+    {
+        return Err(saved_answer());
+    }
 
     // Every key is matched to its certificate before anything is written.
     for cert in &issued.certs {
@@ -196,6 +208,10 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         pem::push(&mut chain, pem::CERTIFICATE, &cert.leaf);
         pem::push(&mut chain, pem::CERTIFICATE, &cert.intermediate);
         data.write(&path(cert.kind, "pem"), &chain, MODE_CREDENTIAL)
+            .map_err(|e| classify(&e))?;
+    }
+    if let Some(seed) = &issued.seed {
+        data.write(SEED, seed, MODE_CREDENTIAL)
             .map_err(|e| classify(&e))?;
     }
 

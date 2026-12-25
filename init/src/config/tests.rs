@@ -243,6 +243,86 @@ fn nl_tpm_signs_for_exactly_the_renewal_helpers() {
     refused(&alone, "renewal helpers' uids");
 }
 
+/// The network service's two halves (network.md): the applier, and the
+/// parser answering it alone.
+pub(crate) const NETWORK_SERVICES: &str = r#"
+[[service]]
+name = "network"
+roles = ["core", "storage", "worker"]
+phase = 1
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-network", "apply", "--nic", "any", "--parser", "/run/ninelives/network/parse", "--resolv", "/run/resolv/resolv.conf"]
+uid = 911
+gid = 911
+ambient = ["CAP_NET_ADMIN", "CAP_NET_RAW"]
+seccomp = "/usr/lib/ninelives/seccomp/network.bpf"
+landlock = { write = ["/run/resolv"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+[[service]]
+name = "network-parse"
+roles = ["core", "storage", "worker"]
+phase = 1
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-network", "parse", "--listen", "/run/ninelives/network/parse", "--caller", "911"]
+uid = 912
+gid = 912
+seccomp = "/usr/lib/ninelives/seccomp/network-parse.bpf"
+landlock = { write = ["/run/ninelives/network"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+"#;
+
+#[test]
+fn the_network_parser_answers_exactly_the_applier() {
+    let text = format!("{VALID}{NETWORK_SERVICES}");
+    load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let caller = |args: &str| text.replacen("\"--caller\", \"911\"", args, 1);
+    for args in [
+        "\"--caller\", \"912\"",
+        "\"--caller\", \"x\"",
+        "\"--caller\"",
+        "\"--other\", \"911\"",
+        "\"--caller\", \"911\", \"--caller\", \"911\"",
+    ] {
+        refused(&caller(args), "network-parse's `--caller`");
+    }
+    // Sharing the applier's uid would let the parser's code act as it.
+    let shared = text.replacen("uid = 912\ngid = 912", "uid = 911\ngid = 911", 1);
+    refused(&shared, "a uid of its own");
+    let once = text.replacen(
+        "kind = \"long-running\"\nexec = [\"/usr/lib/ninelives/nl-network\", \"parse\"",
+        "kind = \"once\"\nrun_timeout_s = 30\nexec = [\"/usr/lib/ninelives/nl-network\", \"parse\"",
+        1,
+    );
+    refused(&once, "network-parse is a long-running service");
+    // Without the applier there is no one to answer.
+    let start = text.find("[[service]]\nname = \"network\"\n").unwrap();
+    let end = text.find("[[service]]\nname = \"network-parse\"").unwrap();
+    let alone = format!("{}{}", &text[..start], &text[end..]);
+    refused(&alone, "needs the `network` service");
+}
+
+/// The parser holds no capability, and the applier none past
+/// `CAP_NET_ADMIN` and `CAP_NET_RAW`: no port to bind (network.md).
+#[test]
+fn the_network_services_hold_only_their_capabilities() {
+    let text = format!("{VALID}{NETWORK_SERVICES}");
+    let bind = text.replacen(
+        "ambient = [\"CAP_NET_ADMIN\", \"CAP_NET_RAW\"]",
+        "ambient = [\"CAP_NET_ADMIN\", \"CAP_NET_RAW\", \"CAP_NET_BIND_SERVICE\"]",
+        1,
+    );
+    refused(&bind, "CAP_NET_BIND_SERVICE");
+    let parser = text.replacen(
+        "uid = 912\ngid = 912\n",
+        "uid = 912\ngid = 912\nambient = [\"CAP_NET_RAW\"]\n",
+        1,
+    );
+    refused(&parser, "only the firewall, time and network services");
+}
+
 /// The example in init.md is the design's own. It shows felixd alone, whose
 /// `join_env` needs a join, so the test adds the smallest join.
 const JOIN: &str = r#"

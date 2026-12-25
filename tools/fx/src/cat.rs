@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::ls::{self, Viewer};
 use crate::render::{TEXT_BYTES, appended, bytes_json, escape, escaped, preview, time};
 use crate::run::read;
-use crate::tree::{self, Bound, Names};
+use ninelives_reader::names::{self as tree, Bound, Names};
 use ninelives_reader::path::{Space, StreamRef};
 use ninelives_reader::walk::{self, Bytes, Log, Meta, ReadError};
 use nl_names::Target;
@@ -131,7 +131,7 @@ async fn resolve<L: Log>(log: &L, viewer: Viewer, path: &str) -> Result<(Through
         return Ok((Through::BuiltIn, stream_target(&stream)));
     }
     let text = path;
-    let names = tree::read(log).await.map_err(|e| format!("{e:#}"))?;
+    let names = tree::read(log).await.map_err(|e| e.to_string())?;
     let Names::Read(read) = &names else {
         return Err(format!(
             "the name service isn't running in this namespace (no workload {} in the \
@@ -275,7 +275,7 @@ async fn records<L: Log>(
 }
 
 /// An output stream's record, decoded with felixd-core's decoder.
-fn decoded(payload: &[u8]) -> What {
+pub(crate) fn decoded(payload: &[u8]) -> What {
     let record = match output::decode(payload) {
         Ok(record) => record,
         Err(error) => return What::Undecoded(format!("{error:?}")),

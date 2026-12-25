@@ -15,7 +15,7 @@ install (docs/components/image.md, "Building the root", steps 2 to 5):
      the test variant adds images/test/'s services and users and the
      seccomp program they name, and the issuer variant images/issuer/'s and
      the nl-issuer binary; every variant gets the join's programs
-     (nl-join, nl-tpm, nl-renew), which no service runs yet
+     (nl-join, nl-tpm, nl-renew) and the network service's (nl-network)
   4. normalise: owner 0:0 when run as root (an unprivileged build leaves it to
      mkfs.erofs --all-root), no write bits, no setuid or setgid, no extended
      attributes, timestamps at SOURCE_DATE_EPOCH
@@ -31,7 +31,8 @@ copyright file in its verified .deb, for the inventory and the SBOM.
 
 --join DIR (every variant needs it) installs DIR/nl-join, DIR/nl-tpm and
 DIR/nl-renew, built from this commit (scripts/init-build.sh build --join),
-in /usr/lib/ninelives, as the init is installed.
+and DIR/nl-network (scripts/init-build.sh build --network), in
+/usr/lib/ninelives, as the init is installed.
 
 --issuer (the issuer variant, which needs it) installs FILE, nl-issuer built
 from this commit (scripts/init-build.sh build --issuer), at
@@ -87,6 +88,11 @@ RESIDUE = [
 ]
 # Links into /run, the init's tmpfs, that base-files makes in its postinst.
 RUN_LINKS = {"/var/run": "/run", "/var/lock": "/run/lock"}
+# The resolver's config: the network service writes the DNS servers of its
+# lease to /run/resolv/resolv.conf (network.md), in the init's directory on
+# its tmpfs; the root links to it (images/symlinks.toml). The package's own
+# file is pruned above.
+RESOLV_LINK = ("/etc/resolv.conf", "/run/resolv/resolv.conf")
 # Name lookups: local files, then DNS. libnss_files and libnss_dns are the two NSS modules the image keeps.
 NSSWITCH = "passwd: files\ngroup: files\nhosts: files dns\n"
 LD_SO_CONF = "include /etc/ld.so.conf.d/*.conf\n"
@@ -254,7 +260,7 @@ def main() -> int:
     ap.add_argument("--felixd-commit", help="the felixd commit --felixd was built from")
     ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, which it needs")
     ap.add_argument("--join", type=pathlib.Path, required=True,
-                    help="the directory with nl-join, nl-tpm and nl-renew, which every variant installs")
+                    help="the directory with nl-join, nl-tpm, nl-renew and nl-network, which every variant installs")
     args = ap.parse_args()
     if args.felixd is not None and (args.variant != "test" or not args.felixd_commit):
         raise SystemExit("--felixd is for the test variant and needs --felixd-commit")
@@ -350,6 +356,12 @@ def main() -> int:
         write_file(root, path, data, INSTALL_MODE)
         origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
                          "origin": "generated", "package": "ninelives-join"}
+    for name in ic.NETWORK_BINS:
+        data = (args.join / name).read_bytes()
+        path = f"{ic.JOIN_DIR}/{name}"
+        write_file(root, path, data, INSTALL_MODE)
+        origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
+                         "origin": "generated", "package": "ninelives-network"}
     # The init's config (docs/components/init.md, "The config"). The init
     # refuses to boot without it. The test variant's services follow the
     # image's own (images/test/).
@@ -383,6 +395,10 @@ def main() -> int:
         osr.unlink(missing_ok=True)
         osr.symlink_to("../usr/lib/os-release")
     origins["/etc/os-release"] = {"type": "symlink", "mode": 0o777, "link": "../usr/lib/os-release", "origin": "generated", "package": "ninelives-image"}
+    resolv, resolv_target = RESOLV_LINK
+    (root / resolv.lstrip("/")).unlink(missing_ok=True)
+    (root / resolv.lstrip("/")).symlink_to(resolv_target)
+    origins[resolv] = {"type": "symlink", "mode": 0o777, "link": resolv_target, "origin": "generated", "package": "ninelives-image"}
     for link, target in RUN_LINKS.items():
         if os.readlink(root / link.lstrip("/")) != target:
             raise SystemExit(f"{link} does not point to {target}")

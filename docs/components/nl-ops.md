@@ -8,8 +8,17 @@ request into a byte on the init's request FIFO
 Status: designed here. The request's text, the checks, the journal and the
 write to the FIFO are built in [`ops/`](../../ops/), tested against files
 and a FIFO in a temporary directory. Nothing feeds it requests yet: reading
-`sys.nodeops` and admission's answers waits on admission deciding `node.*`
-grants (Open questions), and no image runs it.
+admission's decisions waits on admission deciding `node.*` requests (Open
+questions), and no image runs it.
+
+**What changes with admission's typed requests**
+([0031](../decisions/0031-one-intake.md)). There is no `sys.nodeops`. `nl-ops`
+reads admission's decisions and nothing else, and an accepted
+`ninelives:node/reboot@1` or `poweroff@1` for this machine is what this page calls
+a request with its answer: the key is the machine, the body has the boot id and the
+deadline, who asked is what the broker recorded, and the decision's offset takes
+the place of the request id. The checks, the journal and the FIFO stay. The rest
+of this page describes the text form that is built, until the code changes.
 
 ## What it does
 
@@ -190,6 +199,6 @@ process but the kernel, the init and `nl-stop`'s members can request a stop.
 
 | Question | Proposal | Decides | Needed by |
 |---|---|---|---|
-| Where admission's answers for `sys.nodeops` are, and their form | Admission decides node requests as it decides workload requests, and writes each answer with the request's text in it; `nl-ops` subscribes to that output too. Needs admission to know the `node.*` grants | felixd's admission, with NineLives | Before `nl-ops` reads the log |
-| `nl-ops`'s credentials | The join writes an `ops` credential directory per machine, its principal granted `stream.subscribe` on `sys.nodeops` and on admission's answers only | [join.md](join.md), [#73](https://github.com/GetFelix/ninelives/issues/73) | Before an image runs it |
+| Admission deciding `node.*` | Settled by [0031](../decisions/0031-one-intake.md): typed requests on `sys.intake`, decided like every other. To be built ([#504](https://github.com/GetFelix/ninelives/issues/504)) | | Before `nl-ops` reads the log |
+| `nl-ops`'s credentials | The join writes an `ops` credential directory per machine, its principal granted `stream.subscribe` on admission's decisions only | [join.md](join.md), [#73](https://github.com/GetFelix/ninelives/issues/73) | Before an image runs it |
 | `init check` lets only `console` have gid 901 | Allow `nl-ops` too, by name, and no other | init | Before an image runs it |

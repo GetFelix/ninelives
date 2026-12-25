@@ -1,7 +1,8 @@
 //! What step 5 makes on `/run` (init.md, "Boot, as root", step 5): the
 //! init's directory with the request FIFO, and the network service's
-//! directory for `resolv.conf`. `/run` is the tmpfs PID 1 mounted in step 1,
-//! so it starts empty on every boot.
+//! directory for `resolv.conf`, and the sockets' directories of `nl-tpm`
+//! and the network service's parser. `/run` is the tmpfs PID 1 mounted in
+//! step 1, so it starts empty on every boot.
 
 use crate::config::Config;
 use crate::privilege::STOP_GID;
@@ -29,6 +30,10 @@ pub(crate) struct Node {
 /// the directory, owned by root, so nothing but root could write there.
 pub(crate) const NETWORK: &str = "network";
 
+/// The network service's parser (network.md, "Two services, one socket"),
+/// whose socket directory is `/run/ninelives/network`.
+pub(crate) const NETWORK_PARSER: &str = "network-parse";
+
 /// The init's directory beneath `/run`.
 pub(crate) const INIT_DIR: &str = "ninelives/init";
 
@@ -55,6 +60,7 @@ pub(crate) fn nodes(config: &Config) -> Vec<Node> {
         .iter()
         .find(|s| s.name == NETWORK)
         .map_or((0, 0), |s| (s.uid, s.gid));
+    let parser = config.services.iter().find(|s| s.name == NETWORK_PARSER);
     let mut nodes = vec![
         Node {
             path: "ninelives",
@@ -95,11 +101,25 @@ pub(crate) fn nodes(config: &Config) -> Vec<Node> {
             mode: 0o755,
         });
     }
+    // The network parser's socket directory (network.md, "Two services,
+    // one socket"), made as `nl-tpm`'s is.
+    if let Some(s) = parser {
+        nodes.push(Node {
+            path: NETWORK_DIR,
+            kind: Kind::Dir,
+            uid: s.uid,
+            gid: s.gid,
+            mode: 0o755,
+        });
+    }
     nodes
 }
 
 /// `/run/ninelives/tpm`: `nl-tpm`'s socket directory.
 pub(crate) const TPM_DIR: &str = "ninelives/tpm";
+
+/// `/run/ninelives/network`: the network parser's socket directory.
+pub(crate) const NETWORK_DIR: &str = "ninelives/network";
 
 /// What a failed node is recorded as. Leaked: it happens at most once a
 /// boot, and the failure lives as long as PID 1.

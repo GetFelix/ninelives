@@ -1,0 +1,64 @@
+# The network service's parser, `nl-network parse` (docs/components/network.md,
+# "Two services, one socket"; docs/components/init.md, "Service profiles").
+# scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/network-parse.bpf for each architecture; a call
+# not listed here is refused with EKEYREJECTED.
+#
+# Recorded from nl-network under strace on glibc 2.39 (x86_64), as root in a
+# network namespace beside the applier's run (network.toml): start, its
+# socket made after an old one was removed, a connection whose message was
+# malformed and was dropped, then the applier's connection, each frame
+# read and answered with an offer, an ack or a NAK. Calls only aarch64 has
+# are listed beside their x86_64 forms.
+#
+# It reads every byte that came off the network, so it may make no socket
+# but its one Unix listener and open no file: the only paths it touches are
+# its socket's, in the directory the init makes for it, and the loader's
+# libraries. Not allowed, as for the applier: sched_getaffinity (no /proc
+# in its Landlock rules).
+
+program = "/usr/lib/ninelives/nl-network"
+
+[[allow]]
+why = "Its socket, /run/ninelives/network/parse: one Unix seqpacket listener, made after a socket an earlier run left is removed, then set 0666 (service.rs, listen_at)"
+calls = ["socket"]
+args = [{ arg = 0, in = [1] }, { arg = 1, mask = 0xf, in = [5] }]   # AF_UNIX, SOCK_SEQPACKET
+
+[[allow]]
+why = "Binding, listening on and accepting the socket; the old socket's removal, its mode"
+calls = ["bind", "listen", "accept4", "unlink", "unlinkat", "chmod", "fchmodat"]
+
+[[allow]]
+why = "The caller's uid, which decides whether it is answered"
+calls = ["getsockopt"]
+args = [{ arg = 1, in = [1] }, { arg = 2, in = [17] }]   # SOL_SOCKET; SO_PEERCRED
+
+[[allow]]
+why = "One frame in and one answer out per message on the applier's connection"
+calls = ["recvfrom", "sendto"]
+
+[[allow]]
+why = "The dynamic loader's libraries; write is also the one stdout line per refusal"
+calls = ["open", "openat", "close", "read", "write", "fstat", "newfstatat"]
+
+[[allow]]
+why = "The dynamic loader reads its libraries with pread64"
+calls = ["pread64"]
+
+[[allow]]
+why = "std's hash seed at start"
+calls = ["getrandom"]
+
+[[allow]]
+why = "std's start checks fds 0 to 2 with poll"
+calls = ["poll", "ppoll"]
+
+[[allow]]
+why = "Memory: glibc's allocator; madvise and mremap were not seen in the runs, but a long-running process's allocator makes them for large or freed blocks"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup (stack guard, SIGPIPE), the launcher's execve; a panic aborts through glibc's abort (blocked signals, SIGABRT to itself)"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "rt_sigaction",
+         "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "access", "faccessat", "faccessat2", "getpid", "gettid",
+         "tgkill", "exit", "exit_group"]

@@ -145,6 +145,7 @@ look at one machine as a failure domain in
 | `rootfs/` | The image definition: read-only root, data partition, A/B partitions (proposed) |
 | `join/` | `nl-join`, the first-boot join, in Rust. So far the join config partition, the clock rules, the run's steps around the exchange with the issuer, the exchange's messages, the machine's keys, the checks on the issuer's answer, the TLS connection to the issuer, the order of the exchange, the credential writes, and the `nl-join` binary that runs them; no image runs it yet. See [join/README.md](join/README.md) |
 | `system/` | Programs that run on the log: scheduler and name service (M5) |
+| `library/` | The workload library's entries, and the crate that reads and checks one ([library.md](docs/components/library.md)) |
 | `tools/` | Image build and qemu boot wrappers (`image.sh`, `boot.sh`), the `fx` client in `tools/fx/` ([0011](docs/decisions/0011-fx-is-a-client.md)) and the crate it reads the log through in `tools/reader/`, and later flashing |
 | `images/` | Build targets (qemu x86_64 and aarch64, later clouds and Raspberry Pi) and `components.toml`, the pinned Felix and felixd releases |
 | `docs/` | The design, [decision records](docs/decisions/), [security and networking requirements](docs/requirements.md), [component designs](docs/components/), the [workload library](docs/workload-library.md) and the [felixd contract](docs/felixd-contract.md) |

@@ -3,8 +3,8 @@
 //!
 //! The chain and its signatures are rustls-webpki's work. This reads what
 //! webpki does not hand back: the validity window, the public key, the
-//! extended key usages and the CA flag, and for a root the signed bytes and
-//! signature so the join can check that it signed itself. It reads only
+//! extended key usages, the CA flag and the subjectAltName, and for a root
+//! the signed bytes and signature so the join can check that it signed itself. It reads only
 //! version 3 certificates in DER: definite lengths in their shortest form,
 //! one-byte tags, nothing left over at any level, no extension twice. A
 //! certificate it cannot read is refused, never skipped.
@@ -26,6 +26,14 @@ const EXTENSIONS: u8 = 0xa3;
 const OID_EKU: &[u8] = &[0x55, 0x1d, 0x25];
 /// `id-ce-basicConstraints`, 2.5.29.19.
 const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+/// `id-ce-subjectAltName`, 2.5.29.17.
+const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
+/// A GeneralName's `dNSName`, `[2]` primitive.
+const SAN_DNS: u8 = 0x82;
+/// A GeneralName's `uniformResourceIdentifier`, `[6]` primitive.
+const SAN_URI: u8 = 0x86;
+/// A GeneralName's `iPAddress`, `[7]` primitive.
+const SAN_IP: u8 = 0x87;
 /// `id-kp-serverAuth`, 1.3.6.1.5.5.7.3.1.
 pub const EKU_SERVER: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 /// `id-kp-clientAuth`, 1.3.6.1.5.5.7.3.2.
@@ -73,6 +81,59 @@ pub struct Cert<'a> {
     pub ekus: Option<Vec<&'a [u8]>>,
     /// basicConstraints' `cA`, if the extension is there.
     pub ca: Option<bool>,
+    /// The subjectAltName extension's value, the GeneralNames, if the
+    /// extension is there. Read with [`sans`] when a check needs it.
+    pub san: Option<&'a [u8]>,
+}
+
+/// One subjectAltName entry of the kinds the issuer writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum San<'a> {
+    /// A dNSName.
+    Dns(&'a [u8]),
+    /// A uniformResourceIdentifier.
+    Uri(&'a [u8]),
+    /// An iPAddress: 4 or 16 bytes.
+    Ip(std::net::IpAddr),
+}
+
+/// Reads a certificate's subjectAltName: its names in order, or none when
+/// it has no such extension.
+///
+/// # Errors
+///
+/// GeneralNames that do not read, are empty, or hold a name of another
+/// kind than these three, or an address of another length.
+pub fn sans<'a>(cert: &Cert<'a>) -> Result<Vec<San<'a>>, DerError> {
+    let Some(value) = cert.san else {
+        return Ok(Vec::new());
+    };
+    let mut list = only(value, SEQUENCE)?;
+    let mut out = Vec::new();
+    while !list.is_empty() {
+        let name = tlv(list)?;
+        list = name.rest;
+        out.push(match name.tag {
+            SAN_DNS => San::Dns(name.content),
+            SAN_URI => San::Uri(name.content),
+            SAN_IP => match name.content.len() {
+                4 => {
+                    let a: [u8; 4] = name.content.try_into().map_err(|_| DerError)?;
+                    San::Ip(std::net::IpAddr::from(a))
+                }
+                16 => {
+                    let a: [u8; 16] = name.content.try_into().map_err(|_| DerError)?;
+                    San::Ip(std::net::IpAddr::from(a))
+                }
+                _ => return Err(DerError),
+            },
+            _ => return Err(DerError),
+        });
+    }
+    if out.is_empty() {
+        return Err(DerError);
+    }
+    Ok(out)
 }
 
 /// One element: its tag, its content, the whole element, and what follows.
@@ -186,6 +247,7 @@ pub fn parse(der: &[u8]) -> Result<Cert<'_>, DerError> {
         spki: spki.whole,
         ekus: None,
         ca: None,
+        san: None,
     };
     if spki.rest.is_empty() {
         return Ok(cert);
@@ -219,6 +281,8 @@ pub fn parse(der: &[u8]) -> Result<Cert<'_>, DerError> {
             cert.ekus = Some(ekus(value)?);
         } else if oid.content == OID_BASIC_CONSTRAINTS {
             cert.ca = Some(basic_constraints(value)?);
+        } else if oid.content == OID_SAN {
+            cert.san = Some(value);
         }
     }
     Ok(cert)

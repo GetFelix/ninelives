@@ -3,9 +3,12 @@
 //!
 //! `nl-renew <service> --data PATH`, a long-running service at that
 //! service's uid, with `NINELIVES_ISSUERS`, `NINELIVES_ISSUER_NAME` and
-//! `NINELIVES_ATTESTED` from the join. Its output, one line per event, goes to stderr. It exits 64
-//! for bad arguments or a missing issuer address, and otherwise runs until
-//! stopped.
+//! `NINELIVES_ATTESTED` from the join. For `broker` and `felixd` it also
+//! keeps the service's Felix token chain alive (felix-tokens.md), with
+//! `FELIX_CONTROLPLANE_URL` and `FELIX_AUTH_TENANT`; without them it says so
+//! once and renews certificates only. Both schedules run in one thread. Its
+//! output, one line per event, goes to stderr. It exits 64 for bad arguments
+//! or a missing issuer address, and otherwise runs until stopped.
 #![deny(unsafe_code)]
 
 use std::process::ExitCode;
@@ -29,10 +32,13 @@ mod linux {
     use std::process::ExitCode;
     use std::sync::Arc;
     use std::thread::sleep;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use ninelives_join::answer::{ATTESTED_ENV, ISSUER_NAME_ENV, ISSUERS_ENV};
     use ninelives_join::data::DataDir;
+    use ninelives_join::felixtoken::{
+        self, Asserted, ControlPlane, Due, TokenService, Waits, Watch,
+    };
     use ninelives_join::renewal::{
         self, Attempt, RETRY_SLOW, RETRY_SOON, RenewSession, Service, TpmSocket,
     };
@@ -120,6 +126,27 @@ mod linux {
                 return ExitCode::from(1);
             }
         };
+        // The broker's and felixd's Felix tokens (felix-tokens.md), checked
+        // in the same loop as the certificates: one thread, so the seccomp
+        // profile needs no thread calls.
+        let mut tokens =
+            TokenService::from_name(service.name()).and_then(
+                |token_service| match token_settings() {
+                    Ok((control_plane, tenant)) => Some(TokenLoop {
+                        service: token_service,
+                        control_plane,
+                        tenant,
+                        watch: Watch::default(),
+                        waits: Waits::default(),
+                        due: Due::default(),
+                        said: String::new(),
+                    }),
+                    Err(e) => {
+                        say(service, &format!("no Felix tokens: {e}"));
+                        None
+                    }
+                },
+            );
         // Up to an hour, picked once per start (0008).
         let mut b = [0u8; 2];
         let jitter = if SystemRandom::new().fill(&mut b).is_ok() {
@@ -131,9 +158,14 @@ mod linux {
             path: Path::new(TPM_SOCKET).to_path_buf(),
         };
         let mut said_clock = false;
+        // What is due next is kept on a clock that no time server moves.
+        let started = Instant::now();
+        let up = || started.elapsed().as_secs();
+        let mut certificates_due = Due::default();
         loop {
             // Neither the schedule nor the check of the issuer's
-            // certificate means anything on an unsynchronized clock.
+            // certificate means anything on an unsynchronized clock, and a
+            // token's `exp` is read against it too.
             if !ninelives_join::sys::clock_state().is_ok_and(|s| s.synchronized) {
                 if !said_clock {
                     say(service, "waiting for the clock to be synchronized");
@@ -143,60 +175,90 @@ mod linux {
                 continue;
             }
             said_clock = false;
-            match renewal::resume(&data, service, Duration::from_secs(unix_now())) {
-                Ok(true) => say(service, "installed the renewal saved before a stop"),
-                Ok(false) => {}
-                Err(e) => {
-                    say(service, &format!("finishing a saved renewal: {e}"));
-                    sleep(RETRY_SLOW);
-                    continue;
-                }
-            }
-            let (current, keys) = match renewal::read_current(&data, service) {
-                Ok(c) => c,
-                Err(e) => {
-                    say(service, &format!("reading the installed certificates: {e}"));
-                    sleep(RETRY_SLOW);
-                    continue;
-                }
+            let issuer = Issuer {
+                addresses: &addresses,
+                name: &issuer_name,
             };
-            let now = unix_now();
-            // Expired: the issuer renews it only in a break-glass window
-            // (0008), so keep trying once an hour after saying so.
-            let expired = renewal::expired(&current, service, now);
-            if expired {
-                say(service, "the certificate it connects with has expired");
+            if let Some(t) = tokens.as_mut().filter(|t| t.due.is(up())) {
+                let wait = t.step(&data, service, &issuer, unix_now());
+                t.due.after(up(), wait);
             }
-            let due = renewal::due(&current, jitter);
-            if !expired && now < due {
-                sleep(Duration::from_secs(due.saturating_sub(now)).min(MAX_SLEEP));
-                continue;
+            if certificates_due.is(up()) {
+                let wait = certificates(&data, service, &issuer, jitter, attested, &mut tpm);
+                certificates_due.after(up(), wait);
             }
-            let wait = match connect_and_renew(
-                &data,
-                service,
-                &addresses,
-                &issuer_name,
-                &current,
-                &keys,
-                attested.then_some(&mut tpm),
-            ) {
-                Ok(Attempt::Renewed) => {
-                    say(service, "renewed");
-                    Duration::ZERO
-                }
-                Ok(Attempt::Retry(d)) if expired => d.max(RETRY_SLOW),
-                Ok(Attempt::Retry(d)) => d,
-                Ok(Attempt::Refused(why)) => {
-                    say(service, &format!("refused: {why}"));
-                    RETRY_SLOW
-                }
-                Err(e) => {
-                    say(service, &e);
-                    RETRY_SLOW
-                }
-            };
+            let now = up();
+            let wait = certificates_due.wait(now);
+            let wait = tokens.as_ref().map_or(wait, |t| wait.min(t.due.wait(now)));
             sleep(wait);
+        }
+    }
+
+    /// The issuer as a renewal and an assertion reach it.
+    struct Issuer<'a> {
+        addresses: &'a [SocketAddr],
+        name: &'a str,
+    }
+
+    /// One pass of the certificate schedule: renews when due, and returns
+    /// how long to wait before the next pass.
+    fn certificates(
+        data: &DataDir,
+        service: Service,
+        issuer: &Issuer<'_>,
+        jitter: Duration,
+        attested: bool,
+        tpm: &mut TpmSocket,
+    ) -> Duration {
+        match renewal::resume(data, service, Duration::from_secs(unix_now())) {
+            Ok(true) => say(service, "installed the renewal saved before a stop"),
+            Ok(false) => {}
+            Err(e) => {
+                say(service, &format!("finishing a saved renewal: {e}"));
+                return RETRY_SLOW;
+            }
+        }
+        let (current, keys) = match renewal::read_current(data, service) {
+            Ok(c) => c,
+            Err(e) => {
+                say(service, &format!("reading the installed certificates: {e}"));
+                return RETRY_SLOW;
+            }
+        };
+        let now = unix_now();
+        // Expired: the issuer renews it only in a break-glass window
+        // (0008), so keep trying once an hour after saying so.
+        let expired = renewal::expired(&current, service, now);
+        if expired {
+            say(service, "the certificate it connects with has expired");
+        }
+        let due = renewal::due(&current, jitter);
+        if !expired && now < due {
+            return Duration::from_secs(due.saturating_sub(now)).min(MAX_SLEEP);
+        }
+        match connect_and_renew(
+            data,
+            service,
+            issuer.addresses,
+            issuer.name,
+            &current,
+            &keys,
+            attested.then_some(tpm),
+        ) {
+            Ok(Attempt::Renewed) => {
+                say(service, "renewed");
+                Duration::ZERO
+            }
+            Ok(Attempt::Retry(d)) if expired => d.max(RETRY_SLOW),
+            Ok(Attempt::Retry(d)) => d,
+            Ok(Attempt::Refused(why)) => {
+                say(service, &format!("refused: {why}"));
+                RETRY_SLOW
+            }
+            Err(e) => {
+                say(service, &e);
+                RETRY_SLOW
+            }
         }
     }
 
@@ -227,5 +289,219 @@ mod linux {
             return renewal::attempt(data, service, &mut conn, tpm).map_err(|e| format!("{e}"));
         }
         Ok(Attempt::Retry(RETRY_SOON))
+    }
+
+    /// The control plane and the tenant, from the join's values.
+    fn token_settings() -> Result<(ControlPlane, String), String> {
+        let url = std::env::var(felixtoken::CONTROLPLANE_URL_ENV)
+            .map_err(|_| format!("{} is not set", felixtoken::CONTROLPLANE_URL_ENV))?;
+        let control_plane = felixtoken::control_plane(&url).map_err(|e| e.to_string())?;
+        let tenant = std::env::var(felixtoken::TENANT_ENV)
+            .map_err(|_| format!("{} is not set", felixtoken::TENANT_ENV))?;
+        Ok((control_plane, tenant))
+    }
+
+    /// The service's Felix token chain (felix-tokens.md, "When it
+    /// exchanges"): checked every minute, replaced when it is dead.
+    struct TokenLoop {
+        service: TokenService,
+        control_plane: ControlPlane,
+        tenant: String,
+        watch: Watch,
+        waits: Waits,
+        due: Due,
+        /// The last failure said, so one that lasts is said once.
+        said: String,
+    }
+
+    impl TokenLoop {
+        /// One check, and an exchange if the chain is dead; returns how long
+        /// until the next check.
+        fn step(
+            &mut self,
+            data: &DataDir,
+            service: Service,
+            issuer: &Issuer<'_>,
+            now: u64,
+        ) -> Duration {
+            match felixtoken::dead(
+                data,
+                self.service,
+                &mut self.watch,
+                Duration::from_secs(now),
+            ) {
+                Ok(false) => {
+                    self.waits.done();
+                    self.said.clear();
+                    return felixtoken::CHECK_EVERY;
+                }
+                Ok(true) => {}
+                Err(e) => {
+                    return self.failed(service, None, format!("reading the Felix tokens: {e}"));
+                }
+            }
+            match exchange(
+                data,
+                service,
+                self.service,
+                issuer.addresses,
+                issuer.name,
+                &self.control_plane,
+                &self.tenant,
+            ) {
+                Ok(()) => {
+                    say(service, "exchanged an assertion for new Felix tokens");
+                    self.waits.done();
+                    self.said.clear();
+                    self.watch = Watch::default();
+                    felixtoken::CHECK_EVERY
+                }
+                Err((wait, why)) => self.failed(service, wait, why),
+            }
+        }
+
+        /// Says why, once while it stays the same, and returns the wait.
+        fn failed(&mut self, service: Service, wait: Option<Duration>, why: String) -> Duration {
+            if why != self.said {
+                say(service, &why);
+                self.said = why;
+            }
+            self.waits.failed(wait)
+        }
+    }
+
+    /// One exchange: the tenant's keys, Assert, the exchange and the
+    /// writes. A failure says how long to wait, when the issuer said, and
+    /// why.
+    fn exchange(
+        data: &DataDir,
+        service: Service,
+        token_service: TokenService,
+        addresses: &[SocketAddr],
+        issuer_name: &str,
+        control_plane: &ControlPlane,
+        tenant: &str,
+    ) -> Result<(), (Option<Duration>, String)> {
+        let fail = |why: String| (None, why);
+        let (current, keys) = renewal::read_current(data, service)
+            .map_err(|e| fail(format!("reading the installed certificates: {e}")))?;
+        let (chain, pkcs8) = renewal::identity_of(&current, &keys, token_service.presents())
+            .map_err(|e| fail(format!("{e}")))?;
+        let roots =
+            renewal::cluster_roots(data).map_err(|e| fail(format!("the cluster root: {e}")))?;
+        let config = tls::control_plane_config(
+            &roots,
+            chain.iter().cloned().map(CertificateDer::from).collect(),
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec())),
+        )
+        .map_err(|_| {
+            fail("the client certificate or the cluster root is not one TLS can use".to_owned())
+        })?;
+        let config = Arc::new(config);
+        // 1. Is the tenant there? Not yet: no assertion is spent, and it is
+        // looked for again at the next check, so a machine that waited long
+        // for its cluster to form still starts within a minute of it.
+        let request = felixtoken::jwks_request(&control_plane.host, tenant)
+            .map_err(|e| fail(e.to_string()))?;
+        http(control_plane, &config, &request)
+            .and_then(|answer| felixtoken::tenant_ready(&answer).map_err(|e| e.to_string()))
+            .map_err(|e| {
+                (
+                    Some(felixtoken::CHECK_EVERY),
+                    format!("waiting for the cluster tenant: {e}"),
+                )
+            })?;
+        // 2. Assert, with the same certificate.
+        let assertion = assert(data, addresses, issuer_name, &chain, &pkcs8)
+            .map_err(|(d, why)| (Some(d), why))?;
+        // 3. Exchange.
+        let request =
+            felixtoken::exchange_request(&control_plane.host, tenant, &assertion, token_service)
+                .map_err(|e| fail(e.to_string()))?;
+        let answer = http(control_plane, &config, &request).map_err(fail)?;
+        let tokens = felixtoken::exchange_answer(&answer).map_err(|e| fail(e.to_string()))?;
+        // 4. Write.
+        felixtoken::save(data, token_service, &tokens).map_err(|e| fail(e.to_string()))
+    }
+
+    fn assert(
+        data: &DataDir,
+        addresses: &[SocketAddr],
+        issuer_name: &str,
+        chain: &[Vec<u8>],
+        pkcs8: &[u8],
+    ) -> Result<Vec<u8>, (Duration, String)> {
+        let pins = renewal::issuer_pins(data)
+            .map_err(|e| (felixtoken::CHECK_EVERY, format!("the issuer root: {e}")))?;
+        for pin in pins {
+            let config = tls::client_config_with_chain(
+                issuer_name,
+                pin,
+                chain.iter().cloned().map(CertificateDer::from).collect(),
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec())),
+            )
+            .map_err(|_| {
+                (
+                    RETRY_SLOW,
+                    "the client certificate is not one TLS can use".to_owned(),
+                )
+            })?;
+            let Ok(session) = tls::connect(addresses, Arc::new(config), issuer_name) else {
+                continue;
+            };
+            return match felixtoken::assert(&mut RenewSession(session)) {
+                Asserted::Assertion(jwt) => Ok(jwt),
+                Asserted::Retry(d) => {
+                    Err((d, "the issuer asked to wait before an assertion".to_owned()))
+                }
+                Asserted::Refused(why) => Err((RETRY_SLOW, format!("assertion refused: {why}"))),
+            };
+        }
+        Err((RETRY_SOON, "no issuer answered".to_owned()))
+    }
+
+    /// One request to the control plane over TLS, its answer read whole: up
+    /// to the end of the connection or the length its head gives.
+    fn http(
+        control_plane: &ControlPlane,
+        config: &Arc<rustls::ClientConfig>,
+        request: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let unreachable = || format!("the control plane at {} did not answer", control_plane.host);
+        // The certificates wait behind this, so the whole of it has an end.
+        let tcp = tls::Until::connect(&control_plane.address, tls::IO_TIMEOUT)
+            .map_err(|_| unreachable())?;
+        let name = rustls::pki_types::ServerName::try_from(control_plane.server_name.clone())
+            .map_err(|_| unreachable())?;
+        let conn =
+            rustls::ClientConnection::new(Arc::clone(config), name).map_err(|_| unreachable())?;
+        let mut stream = rustls::StreamOwned::new(conn, tcp);
+        stream
+            .write_all(request)
+            .and_then(|()| stream.flush())
+            .map_err(|e| format!("the control plane at {}: {e}", control_plane.host))?;
+        let limit = felixtoken::TOKEN_MAX.saturating_mul(2);
+        let mut answer = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    answer.extend_from_slice(buf.get(..n).unwrap_or_default());
+                    if answer.len() > limit {
+                        return Err("the control plane's answer is too long".to_owned());
+                    }
+                    if felixtoken::answer_whole(&answer) {
+                        break;
+                    }
+                }
+                // Without a close_notify: the length in the head still
+                // says whether the body is whole.
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(format!("the control plane at {}: {e}", control_plane.host)),
+            }
+        }
+        Ok(answer)
     }
 }

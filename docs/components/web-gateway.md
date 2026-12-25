@@ -90,7 +90,7 @@ For a request under a `calls` path the gateway publishes to the program's input
 
 ```json
 {"call": 1, "id": "01JG…", "what": "receipts:desk/web@1",
- "by": 1798190400000000, "as": "p:okta|ana",
+ "by": 1798190400000000, "as": "p:okta|ana", "as_groups": ["accounting"],
  "web": {"method": "POST", "path": "/api/receipts", "query": "draft=1",
          "headers": [["content-type", "application/json"]]}}
 ```
@@ -99,6 +99,8 @@ For a request under a `calls` path the gateway publishes to the program's input
   them ([#338](https://github.com/GetFelix/ninelives/issues/338)), or
   `anyone`. The program believes it because its settings name the gateway's
   principal, and from no other publisher. What a browser sends can't set it.
+- **`as_groups`** is those of the person's groups that the address or the
+  program's settings name, and no others.
 - **`id`** is new for each request. If the page sent `Idempotency-Key`, it is the
   SHA-256 of the person, the host and that key instead, each with its length in
   front, so a page that tries

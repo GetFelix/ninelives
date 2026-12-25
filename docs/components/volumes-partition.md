@@ -1,6 +1,10 @@
 # The volumes partition: an empty XFS with no tool on the machine
 
-Status: **Proposed.** Not built. It answers what
+Status: **Proposed.** Partly built: the templates' build (`scripts/volumes_templates.py`)
+and PID 1's side as decisions tested on a file (`init/src/volumes.rs`): what the first
+block is, what to do, which template, and the writes in order. The partitions in the
+image, the image check, and PID 1 doing it at boot (with `made`, the mount and the grow)
+come with the compute image. It answers what
 [0033](../decisions/0033-vm-volumes-on-xfs.md) left to the image's design, for
 [#584](https://github.com/GetFelix/ninelives/issues/584). The probe is
 [empty-xfs](../experiments/empty-xfs/README.md).
@@ -36,7 +40,11 @@ doubling to 4 TiB:
   `disk_seed`.
 
 Inode times come from `SOURCE_DATE_EPOCH` and generation numbers are 0, with each
-inode's checksum made again, so two builds give the same bytes. The result is a list of
+inode's checksum made again, so two builds give the same bytes. Each size is a file on the root,
+`/usr/lib/ninelives/volumes/<power>.tpl`, little-endian: `NLXFS1` and two zero bytes,
+the size, the counts of zeroed ranges and of blocks, each range's first block and
+length, each block's number, then the blocks. PID 1 reads it whole and refuses one whose
+blocks aren't ascending from 0, inside the size and outside every zeroed range. The result is a list of
 zeroed ranges and 49 blocks for each size, 2.7 MiB for all, on the root and so under
 dm-verity.
 

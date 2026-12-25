@@ -16,8 +16,9 @@ update path is a signed single-purpose updater, built in M4
 
 ## Why
 
-Every machine holds four roots in `$DATA/trust/`: issuer, cluster, internal
-and Raft, one file each, written by the join and writable by nothing
+Every machine holds five roots in `$DATA/trust/`: issuer, cluster, internal,
+Raft and storage
+([0029](../decisions/0029-storage-peer-certificates.md)), one file each, written by the join and writable by nothing
 afterwards (0008 step 5). That keeps a network-facing renewal helper from
 widening what its service trusts, but it makes replacing a root a cluster
 rebuild. A machine on a new root and one still on the old reject each other
@@ -36,7 +37,7 @@ that fails the one time it is needed.
   seccomp filter has no `socket`, and its Landlock rule set gives it
   reading and removing files in its inbox (below) and writing only under
   `$DATA/trust/`.
-- **Signed by the offline issuer root.** A root set is the four roots, each
+- **Signed by the offline issuer root.** A root set is the five roots, each
   file holding one or two certificates, with a generation number. It is
   installed only if it is signed by the issuer root that the installed set
   names as the signer of the next one. The issuer root has no online
@@ -110,8 +111,9 @@ authorizations are:
 | 5 | Cluster roots, one or two |
 | 6 | Internal roots, one or two |
 | 7 | Raft roots, one or two |
-| 8 | The SubjectPublicKeyInfo of the issuer root that must sign the next generation |
-| 9 | The 64-byte P-256 signature, by the key tag 8 of the installed set names, over `ninelives trust-set v1\0` and every byte before it |
+| 8 | Storage roots, one or two ([0029](../decisions/0029-storage-peer-certificates.md)) |
+| 9 | The SubjectPublicKeyInfo of the issuer root that must sign the next generation |
+| 10 | The 64-byte P-256 signature, by the key tag 9 of the installed set names, over `ninelives trust-set v1\0` and every byte before it |
 
 A set is 1 to 16 KiB on the wire. The domain string keeps a signed set from
 reading as an operator list or a break-glass authorization, and the other
@@ -121,28 +123,28 @@ issuer's current set from Issued, as signed, with its own generation, after
 checking that tag 4 holds the issuer root its token pinned and that the
 answer's certificates chain to the set's roots. A cluster made before this
 design has no signed set: its machines' join writes one from the roots it
-received, unsigned, as generation 1, naming the pinned issuer root in tag 8.
+received, unsigned, as generation 1, naming the pinned issuer root in tag 9.
 
 ### Checks before an install
 
 In order, each refusing the set and leaving the installed one current:
 
 1. It parses within the bounds above, with each tag once and in order. If
-   its signed part (everything but tag 9) is the installed set's, it is the
+   its signed part (everything but tag 10) is the installed set's, it is the
    installed set again: a no-op, with no further checks. The installed
    bytes are trusted, and an ECDSA signature has a second valid form, so
    the signed part is what is compared.
 2. Tag 2 is this cluster's issuer name.
-3. Tag 9 verifies against the key the installed set's tag 8 names.
+3. Tag 10 verifies against the key the installed set's tag 9 names.
 4. Tag 3 is exactly the installed generation plus one.
 5. Every certificate is a self-signed P-256 CA certificate, and each root
    file holds one or two. A root new to this machine must be valid now; a
    root it already holds is kept even after it expires, so a late rotation
    can still overlap it.
-6. Each of tags 4 to 7 keeps at least one root that the installed set
+6. Each of tags 4 to 8 keeps at least one root that the installed set
    holds for the same CA, so no CA's roots are all new. A step that
    replaces a root outright, with no overlap, would cut the machine off its
-   peers, so the updater refuses it. And tag 8 names the key of one of the
+   peers, so the updater refuses it. And tag 9 names the key of one of the
    set's own issuer roots, so a set cannot hand the next signature to a key
    it does not trust.
 

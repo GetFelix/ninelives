@@ -71,14 +71,24 @@ pub struct Expected<'a> {
 #[must_use]
 pub fn kinds_for(role: Role) -> &'static [Kind] {
     match role {
-        Role::Core => &Kind::ALL,
+        // Core machines run no VMs, so they hold no storage peer (0029).
+        Role::Core => &[
+            Kind::FelixdClient,
+            Kind::BrokerTls,
+            Kind::BrokerInternal,
+            Kind::BrokerControlPlaneClient,
+            Kind::ControlPlaneApi,
+            Kind::ControlPlaneRaft,
+        ],
         Role::Storage => &[
             Kind::FelixdClient,
             Kind::BrokerTls,
             Kind::BrokerInternal,
             Kind::BrokerControlPlaneClient,
         ],
-        Role::Worker => &[Kind::FelixdClient],
+        // A worker keeps VM disks' copies (0029): every worker image
+        // carries the storage-replicated plugin, so the role decides.
+        Role::Worker => &[Kind::FelixdClient, Kind::StoragePeer],
     }
 }
 
@@ -88,11 +98,13 @@ pub fn ekus_for(kind: Kind) -> &'static [&'static [u8]] {
     match kind {
         Kind::FelixdClient | Kind::BrokerControlPlaneClient => &[EKU_CLIENT],
         Kind::BrokerTls | Kind::ControlPlaneApi => &[EKU_SERVER],
-        Kind::BrokerInternal | Kind::ControlPlaneRaft => &[EKU_SERVER, EKU_CLIENT],
+        Kind::BrokerInternal | Kind::ControlPlaneRaft | Kind::StoragePeer => {
+            &[EKU_SERVER, EKU_CLIENT]
+        }
     }
 }
 
-/// Which of the three roots a kind chains to (0008).
+/// Which of the four roots a kind chains to (0008, 0029).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ca {
     /// The cluster CA.
@@ -101,6 +113,8 @@ pub enum Ca {
     Internal,
     /// The Raft CA.
     Raft,
+    /// The storage CA (0029).
+    Storage,
 }
 
 /// The CA a kind's leaf chains to.
@@ -109,6 +123,7 @@ pub fn ca_for(kind: Kind) -> Ca {
     match kind {
         Kind::BrokerInternal => Ca::Internal,
         Kind::ControlPlaneRaft => Ca::Raft,
+        Kind::StoragePeer => Ca::Storage,
         _ => Ca::Cluster,
     }
 }
@@ -131,6 +146,7 @@ pub fn check(issued: &Issued, expected: &Expected<'_>) -> Result<(), Stop> {
         expected.now,
     )?;
     let raft = check_root(&issued.raft_root, &expected.roots.raft, expected.now)?;
+    let storage = check_root(&issued.storage_root, &expected.roots.storage, expected.now)?;
 
     let kinds: Vec<Kind> = issued.certs.iter().map(|c| c.kind).collect();
     if kinds != expected.keys.kinds() {
@@ -142,6 +158,7 @@ pub fn check(issued: &Issued, expected: &Expected<'_>) -> Result<(), Stop> {
             Ca::Cluster => &cluster,
             Ca::Internal => &internal,
             Ca::Raft => &raft,
+            Ca::Storage => &storage,
         };
         check_leaf(cert, &key.spki(), anchor, now).map_err(|()| fail(Reason::Certificates))?;
     }

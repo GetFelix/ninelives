@@ -16,6 +16,7 @@ pub(crate) struct Ceremony {
     cluster: Key,
     internal: Key,
     raft: Key,
+    storage: Key,
     pub(crate) request: Request,
 }
 
@@ -44,6 +45,7 @@ impl Ceremony {
     pub(crate) fn new() -> Self {
         let issuer = Root::new();
         let (cluster, internal, raft) = (Key::new(), Key::new(), Key::new());
+        let storage = Key::new();
         let request = Request {
             issuer: NAME.into(),
             broker: "broker.lab.example".into(),
@@ -53,6 +55,7 @@ impl Ceremony {
                 cluster: cluster.fingerprint(),
                 internal: internal.fingerprint(),
                 raft: raft.fingerprint(),
+                storage: storage.fingerprint(),
             },
             code: [0xc0; 16],
             broker_port: 7000,
@@ -68,6 +71,7 @@ impl Ceremony {
             cluster,
             internal,
             raft,
+            storage,
             request,
         }
     }
@@ -111,6 +115,7 @@ impl Ceremony {
             cluster: self.intermediate("cluster", &self.cluster, &block.cluster, year),
             internal: self.intermediate("internal", &self.internal, &block.internal, year),
             raft: self.intermediate("raft", &self.raft, &block.raft, year),
+            storage: self.intermediate("storage", &self.storage, &block.storage, year),
             operators: self
                 .issuer
                 .list(1, (NOW + 300 * DAY) * 1000, &[("ana", [5; 32])]),

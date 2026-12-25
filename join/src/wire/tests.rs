@@ -115,6 +115,7 @@ fn issued() -> Issued {
         cluster_root: vec![0x30, 1, 2],
         internal_root: vec![0x30, 3],
         raft_root: vec![0x30],
+        storage_root: vec![0x30, 5],
         certs: vec![
             IssuedCert {
                 kind: Kind::FelixdClient,
@@ -261,8 +262,8 @@ fn the_type_comes_first_and_must_be_known() {
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
     assert_eq!(
-        err(&records(&[(1, &[1]), (11, &[])])),
-        MessageError::Record(RecordError::UnknownTag(11))
+        err(&records(&[(1, &[1]), (12, &[])])),
+        MessageError::Record(RecordError::UnknownTag(12))
     );
     assert_eq!(
         err(&records(&[(1, &[1]), (5, &[])])),
@@ -320,15 +321,15 @@ fn kinds_are_known_increasing_and_not_empty() {
             (4, kinds),
         ]))
     };
-    assert!(challenge(&[1, 2, 3, 4, 5, 6]).is_ok());
+    assert!(challenge(&[1, 2, 3, 4, 5, 6, 7]).is_ok());
     assert!(challenge(&[2, 5]).is_ok());
     assert_eq!(
         challenge(&[]).unwrap_err(),
         MessageError::WrongLength { tag: 4, length: 0 }
     );
     assert_eq!(
-        challenge(&[1, 2, 3, 4, 5, 6, 6]).unwrap_err(),
-        MessageError::WrongLength { tag: 4, length: 7 }
+        challenge(&[1, 2, 3, 4, 5, 6, 7, 7]).unwrap_err(),
+        MessageError::WrongLength { tag: 4, length: 8 }
     );
     assert_eq!(
         challenge(&[2, 1]).unwrap_err(),
@@ -339,7 +340,7 @@ fn kinds_are_known_increasing_and_not_empty() {
         MessageError::KindsOutOfOrder
     );
     assert_eq!(challenge(&[0]).unwrap_err(), MessageError::BadKind(0));
-    assert_eq!(challenge(&[1, 7]).unwrap_err(), MessageError::BadKind(7));
+    assert_eq!(challenge(&[1, 8]).unwrap_err(), MessageError::BadKind(8));
     assert!(matches!(
         Message::Challenge {
             nonce: [0; 32],
@@ -560,9 +561,9 @@ fn a_proof_with_bad_entries_is_refused_both_ways() {
         err(&records(&[(1, &[4]), (2, &short)])),
         MessageError::WrongLength { tag: 2, .. }
     ));
-    let seven: Vec<u8> = (0..7).flat_map(|_| proof_content(&[a])).collect();
+    let eight: Vec<u8> = (0..8).flat_map(|_| proof_content(&[a])).collect();
     assert!(matches!(
-        err(&records(&[(1, &[4]), (2, &seven)])),
+        err(&records(&[(1, &[4]), (2, &eight)])),
         MessageError::WrongLength { tag: 2, .. }
     ));
     assert_eq!(err(&records(&[(1, &[4])])), MessageError::Missing(2));
@@ -577,7 +578,8 @@ fn a_proof_for_every_kind_fits_a_frame() {
     }
     .encode()
     .unwrap();
-    assert!(frame.len() < 1024);
+    // Seven entries of 156 bytes, with the frame's headers.
+    assert!(frame.len() < 1200);
 }
 
 fn issued_body(i: &Issued) -> Vec<u8> {
@@ -611,6 +613,7 @@ fn issued_matches_the_hand_written_layout() {
         (9, &cert3),
         (10, b"FELIXD_NODE_ID=node-7"),
         (10, b"FELIX_BROKERS=a=b, c"),
+        (11, &[0x30, 5]),
     ]);
     assert_eq!(issued_body(&i), expected);
     assert_eq!(decode_issued_ok(&expected), i);
@@ -714,6 +717,9 @@ fn issued_certificates_split_and_are_bounded() {
     let mut i = issued();
     i.raft_root.clear();
     assert!(Message::Issued(Box::new(i)).encode().is_err());
+    let mut i = issued();
+    i.storage_root.clear();
+    assert!(Message::Issued(Box::new(i)).encode().is_err());
 
     // A leaf length past the record, or leaving no intermediate.
     for bad in [
@@ -740,8 +746,8 @@ fn issued_certificates_split_and_are_bounded() {
 #[test]
 fn issued_needs_every_single_field_once() {
     let good = issued_body(&issued());
-    let recs = records::split(&good, 10, &[9, 10]).unwrap();
-    for tag in 2..=9u16 {
+    let recs = records::split(&good, 11, &[9, 10]).unwrap();
+    for tag in (2..=9u16).chain([11]) {
         let kept: Vec<(u16, &[u8])> = recs
             .iter()
             .filter(|r| r.tag != tag)
@@ -749,7 +755,7 @@ fn issued_needs_every_single_field_once() {
             .collect();
         assert_eq!(err(&records(&kept)), MessageError::Missing(tag), "{tag}");
     }
-    for tag in 2..=8u16 {
+    for tag in (2..=8u16).chain([11]) {
         let mut doubled: Vec<(u16, &[u8])> = Vec::new();
         for r in &recs {
             doubled.push((r.tag, r.content));

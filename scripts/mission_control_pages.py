@@ -122,13 +122,24 @@ if (over > 0) {
 // it. Text that ends in an ellipsis, and text only a screen reader gets, are
 // meant to be cut, and a field scrolls with its cursor. What CSS draws around
 // the content, such as a glow, is not content.
-// scrollWidth leaves out what an inner box scrolls to, and counts what CSS
-// draws; the range over the content does the opposite. Cut off is both.
+// scrollWidth counts what CSS draws too, so the content is measured as well:
+// every box and text inside, down to the next box that clips or scrolls.
 const cutBy = (e) => {
-  const inside = document.createRange();
-  inside.selectNodeContents(e);
-  const past = inside.getBoundingClientRect().right - e.getBoundingClientRect().right;
-  return Math.min(past, e.scrollWidth - e.clientWidth);
+  const line = document.createRange();
+  let right = -Infinity;
+  const measure = (box) => {
+    for (const n of box.childNodes) {
+      if (n.nodeType === Node.TEXT_NODE && n.data.trim()) {
+        line.selectNodeContents(n);
+        right = Math.max(right, line.getBoundingClientRect().right);
+      } else if (n.nodeType === Node.ELEMENT_NODE) {
+        right = Math.max(right, n.getBoundingClientRect().right);
+        if (getComputedStyle(n).overflowX === 'visible') measure(n);
+      }
+    }
+  };
+  measure(e);
+  return Math.min(right - e.getBoundingClientRect().right, e.scrollWidth - e.clientWidth);
 };
 const cut = [...document.querySelectorAll('body *')].filter((e) => {
   if (!(e instanceof HTMLElement) || e.closest('.sr') || e.matches('input, textarea, select')) return false;

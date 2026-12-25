@@ -18,50 +18,74 @@ fn pct(s: u32) -> f64 {
     f64::from(s) / f64::from(SPAN_S) * 100.0
 }
 
-/// Where a marker's line and label sit: label to the right of the line, or
-/// to the left of it in the last third, so it stays inside the panel.
-fn marker_side(at: u32) -> String {
-    let p = pct(at);
-    if p > 66.0 {
-        format!(
-            "right:calc({:.2}% - 1px);border-right:2px solid var(--muted)",
-            100.0 - p
-        )
-    } else {
-        format!("left:calc({p:.2}% - 1px);border-left:2px solid var(--muted)")
-    }
-}
-
 /// Events closer than this share one marker: on a phone their markers would
 /// be too close to press one and not the other.
 const NEAR_S: u32 = 180;
 
-/// A marker over the timeline. Its line and label sit at the last of its
-/// events, so the label does not run over another event's line.
+/// A marker over the timeline: one event, or several close together.
 #[derive(Clone, Debug, PartialEq)]
 struct Marker {
-    /// Where pressing it goes: its first event.
-    at: u32,
-    line: u32,
-    /// The lines of its other events.
-    others: Vec<u32>,
+    events: Vec<u32>,
     short: &'static str,
     title: String,
 }
 
-fn markers(events: &'static [data::Event]) -> Vec<Marker> {
+impl Marker {
+    fn first(&self) -> u32 {
+        self.events.first().copied().unwrap_or_default()
+    }
+
+    fn last(&self) -> u32 {
+        self.events.last().copied().unwrap_or_default()
+    }
+
+    /// Where pressing it goes from `now`: its first event, and from one of
+    /// its events the next, so every event can be reached.
+    fn press(&self, now: u32) -> u32 {
+        let here = self.events.iter().position(|at| *at == now);
+        here.and_then(|i| self.events.get(i.saturating_add(1)))
+            .copied()
+            .unwrap_or_else(|| self.first())
+    }
+
+    /// The label is right of the line, or left of it in the last third so it
+    /// stays inside the panel.
+    fn label_left(&self) -> bool {
+        pct(self.last()) > 66.0
+    }
+
+    /// The event the label sits at, so it runs over none of the others.
+    fn line(&self) -> u32 {
+        if self.label_left() {
+            self.first()
+        } else {
+            self.last()
+        }
+    }
+
+    fn style(&self) -> String {
+        let p = pct(self.line());
+        if self.label_left() {
+            format!(
+                "right:calc({:.2}% - 1px);border-right:2px solid var(--muted)",
+                100.0 - p
+            )
+        } else {
+            format!("left:calc({p:.2}% - 1px);border-left:2px solid var(--muted)")
+        }
+    }
+}
+
+fn markers(events: &[data::Event]) -> Vec<Marker> {
     let mut out: Vec<Marker> = Vec::new();
     for ev in events {
         match out.last_mut() {
-            Some(m) if ev.at.abs_diff(m.line) < NEAR_S => {
-                m.others.push(m.line);
-                m.line = ev.at;
+            Some(m) if ev.at.abs_diff(m.last()) < NEAR_S => {
+                m.events.push(ev.at);
                 m.title = format!("{}\n{}", m.title, ev.label);
             }
             _ => out.push(Marker {
-                at: ev.at,
-                line: ev.at,
-                others: Vec::new(),
+                events: vec![ev.at],
                 short: ev.short,
                 title: ev.label.to_string(),
             }),
@@ -245,21 +269,27 @@ pub(crate) fn Cluster() -> Element {
             meta: "13:40:00 to 14:05:00 · one cell per 30 s · shade = workloads held".to_string(),
             div { style: "position:relative",
                 div { style: "position:relative;height:24px;margin-left:96px",
-                    for x in markers(&EVENTS).into_iter().flat_map(|m| m.others) {
+                    for x in markers(&EVENTS).into_iter().flat_map(|m| { let line = m.line(); m.events.into_iter().filter(move |x| *x != line) }) {
                         span {
                             key: "line-{x}",
                             "aria-hidden": "true",
                             style: "position:absolute;top:0;height:24px;left:calc({pct(x):.2}% - 1px);border-left:2px solid var(--muted)",
                         }
                     }
-                    for ev in markers(&EVENTS) {
+                    for m in markers(&EVENTS) {
                         button {
-                            key: "{ev.at}",
+                            key: "{m.first()}",
                             class: "marker",
-                            title: ev.title.clone(),
-                            style: "position:absolute;top:0;height:24px;border:0;{marker_side(ev.line)};background:none;color:var(--muted);font:var(--text-xs)/16px var(--font-mono);padding:0 4px;cursor:pointer;white-space:nowrap",
-                            onclick: move |_| moment.at.set(ev.at),
-                            {ev.short}
+                            title: m.title.clone(),
+                            style: "position:absolute;top:0;height:24px;border:0;{m.style()};background:none;color:var(--muted);font:var(--text-xs)/16px var(--font-mono);padding:0 4px;cursor:pointer;white-space:nowrap",
+                            onclick: {
+                                let m = m.clone();
+                                move |_| {
+                                    let now = (moment.at)();
+                                    moment.at.set(m.press(now));
+                                }
+                            },
+                            {m.short}
                         }
                     }
                 }
@@ -512,18 +542,43 @@ fn MachineBox(m: Machine, at: u32, sel: Signal<Option<String>>) -> Element {
 mod tests {
     use super::*;
 
+    fn marker(events: &[u32]) -> Marker {
+        Marker {
+            events: events.to_vec(),
+            short: "",
+            title: String::new(),
+        }
+    }
+
     #[test]
     fn events_too_close_to_press_apart_share_a_marker() {
         let found = markers(&EVENTS);
         assert_eq!(found.len(), 2);
-        let lost = found.first().expect("a marker");
-        assert_eq!((lost.at, lost.line), (LOST_S, MOVED_S));
-        assert_eq!(lost.others, [LOST_S]);
-        assert!(lost.title.contains("stops reporting") && lost.title.contains("epoch 5"));
-        for pair in found.windows(2) {
-            if let [a, b] = pair {
-                assert!(b.line.abs_diff(a.line) >= NEAR_S);
-            }
-        }
+        assert_eq!(found[0].events, [LOST_S, MOVED_S]);
+        assert!(found[0].title.contains("stops reporting"));
+        assert!(found[0].title.contains("epoch 5"));
+        assert!(found[1].first() - found[0].last() >= NEAR_S);
+    }
+
+    #[test]
+    fn pressing_a_marker_reaches_each_of_its_events() {
+        let shared = marker(&[700, 720, 760]);
+        assert_eq!(shared.press(SPAN_S), 700);
+        assert_eq!(shared.press(710), 700);
+        assert_eq!(shared.press(700), 720);
+        assert_eq!(shared.press(720), 760);
+        assert_eq!(shared.press(760), 700);
+        assert_eq!(marker(&[700]).press(700), 700);
+    }
+
+    #[test]
+    fn a_label_runs_over_none_of_its_markers_lines() {
+        // Right of the last line, or left of the first near the right edge.
+        assert_eq!(marker(&[700, 740]).line(), 740);
+        assert_eq!(marker(&[1200, 1240]).line(), 1200);
+        let across = marker(&[960, 1010]);
+        assert!(across.label_left());
+        assert_eq!(across.line(), 960);
+        assert!(across.style().starts_with("right:"));
     }
 }

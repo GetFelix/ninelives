@@ -684,11 +684,7 @@ pub type Identity = (Vec<Vec<u8>>, Zeroizing<Vec<u8>>);
 /// # Errors
 ///
 /// As [`read_current`].
-pub fn identity(
-    current: &[Current],
-    keys: &KeySet,
-    service: Service,
-) -> Result<Identity, Error> {
+pub fn identity(current: &[Current], keys: &KeySet, service: Service) -> Result<Identity, Error> {
     let kind = service.connects_with();
     let cert = current
         .iter()

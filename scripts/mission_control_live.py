@@ -226,12 +226,15 @@ def check(a, stack, work, processes):
     shot("3-node-lost", "home")
     follow.wait("another node runs the counter", rf"counter@node-{others}:running", 60, since)
     shot("4-moved")
+    # Its claims on both nodes, below the workload.
+    shot("4a-records", "counter", "Workloads")
+    shot("4a-records", "down")
 
     since = time.time()
     stack("stop", "-t", "2", "broker-1", "broker-2", "broker-3")
     follow.wait("the brokers' stop is said", r"^cluster (lost|unread|slow)", 45, since)
     time.sleep(3)
-    shot("5-brokers-stopped")
+    shot("5-brokers-stopped", "home")
     since = time.time()
     stack("start", "broker-1", "broker-2", "broker-3")
     follow.wait("the cluster is back", r"counter@node-\d:running", 180, since)
@@ -275,6 +278,8 @@ def screens(a, env, processes):
         if go == "home":
             # The logo, at the top left.
             run("xdotool", "mousemove", "60", "25", "click", "1", env=env)
+        elif go == "down":
+            run("xdotool", "mousemove", "830", "600", "click", "--repeat", "8", "5", env=env)
         elif isinstance(go, tuple):
             # A page in the menu, by where it is.
             run("xdotool", "mousemove", *go, "click", "1", env=env)

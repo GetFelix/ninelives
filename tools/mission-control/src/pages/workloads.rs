@@ -4,6 +4,7 @@
 use dioxus::prelude::*;
 
 use super::PageHead;
+use super::records::Records;
 use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Tally};
 use crate::feed::Feed;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
@@ -283,13 +284,20 @@ pub(crate) fn Workloads() -> Element {
             }
             if !whole {
                 p { class: "note",
-                    "Its records, lease history, effects, spec and state are not available here yet."
+                    "Its effects, spec and state are not available here yet."
                 }
             }
             if whole && !is_ta && !is_cam {
                 p { class: "note",
                     "The sample has records for temp-alerts only. Open temp-alerts to see the records, lease history, effects, spec and state views."
                 }
+            }
+        }
+
+        if !whole {
+            // Its key starts it afresh for another workload.
+            for name in [w.name.clone()] {
+                Records { key: "{name}", workload: name.clone(), written: w.written.clone() }
             }
         }
 

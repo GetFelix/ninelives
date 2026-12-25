@@ -210,14 +210,14 @@ mod linux {
         tpm: Option<&mut TpmSocket>,
     ) -> Result<Attempt, String> {
         let pins = renewal::issuer_pins(data).map_err(|e| format!("the issuer root: {e}"))?;
-        let (leaf, pkcs8) =
+        let (chain, pkcs8) =
             renewal::identity(current, keys, service).map_err(|e| format!("{e}"))?;
         // While the issuer's root is being rotated there are two, and its
         // certificate chains to one of them.
         for pin in pins {
-            let leaf = CertificateDer::from(leaf.clone());
+            let chain = chain.iter().cloned().map(CertificateDer::from).collect();
             let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec()));
-            let config = tls::client_config_as(issuer_name, pin, leaf, key)
+            let config = tls::client_config_with_chain(issuer_name, pin, chain, key)
                 .map_err(|_| "the client certificate is not one TLS can use".to_owned())?;
             let Ok(session) = tls::connect(addresses, Arc::new(config), issuer_name) else {
                 continue;

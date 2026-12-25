@@ -18,11 +18,13 @@ use std::io;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use rustls::client::WebPkiServerVerifier;
-use rustls::server::WebPkiClientVerifier;
+use rustls::client::{Resumption, WebPkiServerVerifier};
+use rustls::server::{NoServerSessionStorage, WebPkiClientVerifier};
 use rustls::{
-    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+    ClientConfig, ClientConnection, ConnectionCommon, RootCertStore, ServerConfig,
+    ServerConnection, StreamOwned,
 };
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -30,6 +32,10 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 /// The largest file read here: a chain of two certificates, a key, or one
 /// or two roots.
 const MAX_FILE: u64 = 16 * 1024;
+
+/// How long a handshake takes at most, and how long the holder waits on one
+/// read or write after it (storage-replicated.md: 3 s).
+pub const WITHIN: Duration = Duration::from_secs(3);
 
 /// `credentials/storage-replicated/` under the data directory, where the
 /// join and the renewal helper write `peer.pem` and `peer.key`.
@@ -170,10 +176,13 @@ impl Credentials {
             WebPkiClientVerifier::builder_with_provider(self.roots.clone(), provider.clone())
                 .build()
                 .map_err(|e| LinkError::Tls(rustls::Error::General(e.to_string())))?;
-        let config = ServerConfig::builder_with_provider(provider)
+        let mut config = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(verifier)
             .with_single_cert(self.chain.clone(), self.key.clone_key())?;
+        // A resumed session would stand on a certificate checked earlier.
+        config.session_storage = Arc::new(NoServerSessionStorage {});
+        config.send_tls13_tickets = 0;
         Ok(Arc::new(config))
     }
 
@@ -189,10 +198,11 @@ impl Credentials {
             WebPkiServerVerifier::builder_with_provider(self.roots.clone(), provider.clone())
                 .build()
                 .map_err(|e| LinkError::Tls(rustls::Error::General(e.to_string())))?;
-        let config = ClientConfig::builder_with_provider(provider)
+        let mut config = ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_webpki_verifier(verifier)
             .with_client_auth_cert(self.chain.clone(), self.key.clone_key())?;
+        config.resumption = Resumption::disabled();
         Ok(Arc::new(config))
     }
 }
@@ -202,8 +212,43 @@ pub type ToKeeper = StreamOwned<ClientConnection, TcpStream>;
 /// A session's stream from the holder.
 pub type FromHolder = StreamOwned<ServerConnection, TcpStream>;
 
+/// Finishes the handshake on `tcp`, all of it within `within`: the other end
+/// is nobody yet, and may send nothing, or a byte at a time.
+fn handshake<D: rustls::SideData>(
+    tls: &mut ConnectionCommon<D>,
+    tcp: &mut TcpStream,
+    within: Duration,
+) -> io::Result<()> {
+    let until = Instant::now().checked_add(within);
+    while tls.is_handshaking() || tls.wants_write() {
+        let left = until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            .filter(|left| !left.is_zero())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        if tls.wants_write() {
+            tcp.set_write_timeout(Some(left))?;
+            tls.write_tls(tcp)?;
+            continue;
+        }
+        tcp.set_read_timeout(Some(left))?;
+        match tls.read_tls(tcp) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+        if let Err(error) = tls.process_new_packets() {
+            // The alert that says why, if it can still be sent.
+            let _ = tls.write_tls(tcp);
+            return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+        }
+    }
+    Ok(())
+}
+
 /// Opens TLS to the keeper on `keeper`, a machine whose node id is
-/// `node`, and finishes the handshake before the hello goes out.
+/// `node`, and finishes the handshake before the hello goes out. Every read
+/// and write after it is limited to [`WITHIN`].
 ///
 /// # Errors
 ///
@@ -216,28 +261,30 @@ pub fn connect(
 ) -> Result<ToKeeper, LinkError> {
     let name = ServerName::try_from(node.to_owned()).map_err(|_| LinkError::Name)?;
     let mut tls = ClientConnection::new(config, name)?;
-    while tls.is_handshaking() {
-        tls.complete_io(&mut keeper)?;
-    }
+    handshake(&mut tls, &mut keeper, WITHIN)?;
+    keeper.set_read_timeout(Some(WITHIN))?;
+    keeper.set_write_timeout(Some(WITHIN))?;
     Ok(StreamOwned::new(tls, keeper))
 }
 
 /// Takes a holder's connection: finishes the handshake, which checks the
 /// caller's certificate against the storage roots, and gives the caller
-/// whose node the record then has to name.
+/// whose node the record then has to name. A write after it is limited to
+/// [`WITHIN`]; a read is not, since a holder is silent while its VM writes
+/// nothing.
 ///
 /// # Errors
 ///
-/// The handshake failed: no certificate, or one that is not a storage
-/// peer's.
+/// The handshake failed or took longer than [`WITHIN`]: no certificate, or
+/// one that is not a storage peer's.
 pub fn accept(
     config: Arc<ServerConfig>,
     mut holder: TcpStream,
 ) -> Result<(FromHolder, Caller), LinkError> {
     let mut tls = ServerConnection::new(config)?;
-    while tls.is_handshaking() {
-        tls.complete_io(&mut holder)?;
-    }
+    handshake(&mut tls, &mut holder, WITHIN)?;
+    holder.set_read_timeout(None)?;
+    holder.set_write_timeout(Some(WITHIN))?;
     let leaf = tls
         .peer_certificates()
         .and_then(|c| c.first())

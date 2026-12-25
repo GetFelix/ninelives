@@ -152,6 +152,38 @@ fn the_holder_refuses_a_keeper_whose_certificate_names_another_machine() {
     assert!(ended.is_none());
 }
 
+/// Whoever connects is nobody until its certificate is checked, so neither
+/// silence nor a byte at a time holds the keeper for longer than the limit.
+#[test]
+fn a_caller_that_does_not_finish_the_handshake_is_let_go() {
+    let config = credentials("link-b5", "node-b", "storage")
+        .keeper()
+        .unwrap();
+    for drips in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut tcp, _) = listener.accept().unwrap();
+        let mut tls = ServerConnection::new(config.clone()).unwrap();
+        let dripping = thread::spawn(move || {
+            // A handshake record of 512 bytes, which never comes whole.
+            let record = [22, 3, 1, 2, 0].into_iter().chain([0; 512]);
+            for byte in record.take(if drips { 517 } else { 0 }) {
+                if io::Write::write_all(&mut caller, &[byte]).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            thread::sleep(Duration::from_secs(2));
+        });
+        let began = Instant::now();
+        let ended = handshake(&mut tls, &mut tcp, Duration::from_millis(300));
+        assert!(ended.is_err());
+        assert!(began.elapsed() < Duration::from_secs(2), "{drips}");
+        drop(tcp);
+        dripping.join().unwrap();
+    }
+}
+
 #[test]
 fn a_caller_is_the_name_its_certificate_carries() {
     let chain = fs::read(testdata().join("node-a.pem")).unwrap();

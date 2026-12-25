@@ -14,7 +14,7 @@ use crate::at::tests::{
     put_whole, spec, stepped,
 };
 use crate::render;
-use crate::walk::tests::{MemLog, run};
+use ninelives_reader::testing::{MemLog, run};
 
 /// The record the output stream holds for `decision` at `header`.
 fn record(header: OutputHeader, decision: &Produced) -> Vec<u8> {

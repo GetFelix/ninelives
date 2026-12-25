@@ -23,8 +23,8 @@ use felixd_core::whatif::{Decisions, Tracker, WhatIf};
 use felixd_runtime::{Emit, Runtime, Stepped, Workload};
 
 use crate::at::{self, Fed, Feed, Target, Trimmed};
-use crate::path::StreamRef;
-use crate::walk::{Log, Rec};
+use ninelives_reader::path::StreamRef;
+use ninelives_reader::walk::{Log, Rec};
 
 /// The module a what-if runs: its hash and its bytes.
 pub(crate) struct Candidate {

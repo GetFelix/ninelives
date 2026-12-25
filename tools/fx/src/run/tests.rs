@@ -14,8 +14,8 @@ use felixd_core::output::{Addressed, OutputHeader};
 
 use super::*;
 use crate::at::tests::{COUNTER, FAULTY};
-use crate::walk::tests::{MemLog, run as on_paused_clock};
-use crate::walk::{Page, ReadError};
+use ninelives_reader::testing::{MemLog, run as on_paused_clock};
+use ninelives_reader::walk::{Page, ReadError};
 
 const ID: &str = "stats";
 const ME: &str = "alice";

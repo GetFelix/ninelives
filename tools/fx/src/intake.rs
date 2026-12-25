@@ -12,9 +12,9 @@ use std::time::Duration;
 use felix_client::{Client, ConditionalWrite};
 use felixd_core::names;
 
-use crate::config::Conn;
-use crate::felix::read_error;
-use crate::walk::ReadError;
+use ninelives_reader::conn::Conn;
+use ninelives_reader::felix::read_error;
+use ninelives_reader::walk::ReadError;
 
 /// What a conditional publish on `sys.intake` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub(crate) struct Submitter {
 }
 
 impl Submitter {
-    /// Writes through `client`, a connection [`crate::felix::connect`] made.
+    /// Writes through `client`, a connection [`ninelives_reader::felix::connect`] made.
     pub(crate) fn over(client: Arc<Client>, conn: &Conn) -> Submitter {
         Submitter {
             client,

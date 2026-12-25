@@ -16,8 +16,8 @@ use felixd_runtime::Runtime;
 use tokio::time::Instant;
 
 use crate::intake::{Intake, Published, WriteError};
-use crate::path::StreamRef;
-use crate::walk::{self, Log, ReadError};
+use ninelives_reader::path::StreamRef;
+use ninelives_reader::walk::{self, Log, ReadError};
 
 /// Replicas of the workload's output and snapshot streams, as `felixd run`
 /// asks by default.

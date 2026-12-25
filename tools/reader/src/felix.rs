@@ -15,7 +15,7 @@ use felix_client::{
     quic_client_config_with_identity, root_store_from_pem_file,
 };
 
-use crate::config::{Broker, Conn, read_token};
+use crate::conn::{Broker, Conn, read_token};
 use crate::path::{Space, StreamRef};
 use crate::walk::{Log, Page, ReadError, Rec};
 
@@ -33,7 +33,7 @@ impl TokenProvider for TokenFile {
 }
 
 /// A read-only connection to one tenant's namespace and its system namespace.
-pub(crate) struct Felix {
+pub struct Felix {
     client: Arc<Client>,
     tenant: String,
     namespace: String,
@@ -43,7 +43,7 @@ pub(crate) struct Felix {
 
 /// A connection to the brokers as the user. [`Felix`] reads through it, and
 /// `fx run` alone also writes through it ([`crate::intake`], I13).
-pub(crate) async fn connect(conn: &Conn) -> Result<Arc<Client>> {
+pub async fn connect(conn: &Conn) -> Result<Arc<Client>> {
     // The CA file is the only trust root: fx never passes `None`, which
     // would mean the platform's roots.
     let roots = Arc::new(root_store_from_pem_file(&conn.ca_file)?);
@@ -84,12 +84,12 @@ pub(crate) async fn connect(conn: &Conn) -> Result<Arc<Client>> {
 }
 
 impl Felix {
-    pub(crate) async fn connect(conn: &Conn) -> Result<Felix> {
+    pub async fn connect(conn: &Conn) -> Result<Felix> {
         Ok(Felix::over(connect(conn).await?, conn))
     }
 
     /// Reads through `client`, a connection [`connect`] made.
-    pub(crate) fn over(client: Arc<Client>, conn: &Conn) -> Felix {
+    pub fn over(client: Arc<Client>, conn: &Conn) -> Felix {
         Felix {
             client,
             tenant: conn.tenant.clone(),
@@ -111,7 +111,7 @@ impl Felix {
     }
 }
 
-pub(crate) fn read_error(error: &anyhow::Error) -> ReadError {
+pub fn read_error(error: &anyhow::Error) -> ReadError {
     if let Some(cursor) = error.downcast_ref::<SubscribeCursorError>() {
         return match cursor.reason {
             CursorErrorReason::TooOld => ReadError::Trimmed {

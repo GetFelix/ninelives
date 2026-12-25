@@ -11,9 +11,11 @@ use serde_json::{Value, json};
 
 use crate::at::Replayed;
 use crate::run::{Settled, Submitted};
-use crate::walk::{Bytes, Claim, End, Hop, Meta, SpecFrom, Step, StepResult, Via, Walk, What};
 use crate::whatif::Compared;
 use felixd_core::whatif::{ChangeKind, Tally, show};
+use ninelives_reader::walk::{
+    Bytes, Claim, End, Hop, Meta, SpecFrom, Step, StepResult, Via, Walk, What,
+};
 
 /// Payload bytes shown in text. JSON shows all the walk kept.
 pub(crate) const TEXT_BYTES: usize = 64;
@@ -165,7 +167,7 @@ fn hop_text(out: &mut String, hop: &Hop) {
             let _ = writeln!(
                 out,
                 "  it answers the effect request of step {step}, output {index}, epoch {request_epoch}, on {}",
-                crate::path::output_stream(workload)
+                ninelives_reader::path::output_stream(workload)
             );
             let _ = writeln!(out, "  {}", appended(&hop.meta));
         }
@@ -203,6 +205,8 @@ fn step_text(out: &mut String, at: &str, meta: &Meta, step: &Step) {
             index,
             kind,
             credential,
+            target,
+            key,
             held,
             body,
         } => {
@@ -210,13 +214,21 @@ fn step_text(out: &mut String, at: &str, meta: &Meta, step: &Step) {
                 .as_ref()
                 .map(|c| format!(" with credential {c}"))
                 .unwrap_or_default();
+            let target = target
+                .as_ref()
+                .map(|t| format!(" on {}", name(t)))
+                .unwrap_or_default();
+            let key = key
+                .as_ref()
+                .map(|k| format!(" under key {}", name(k)))
+                .unwrap_or_default();
             let held = if *held {
                 ", held at the bound on outstanding requests"
             } else {
                 ""
             };
             format!(
-                "effect request {index} {kind}{credential}{held} of step {} by workload {}, {} bytes: {}",
+                "effect request {index} {kind}{target}{key}{credential}{held} of step {} by workload {}, {} bytes: {}",
                 step.step,
                 step.workload,
                 body.len,
@@ -372,11 +384,13 @@ fn step_json(step: &Step) -> Value {
             index,
             kind,
             credential,
+            target,
+            key,
             held,
             body,
         } => json!({ "request": {
             "index": index, "kind": kind, "credential": credential,
-            "held": held, "body": bytes_json(body),
+            "target": target, "key": key, "held": held, "body": bytes_json(body),
         }}),
     };
     let claim = step.claim.as_ref().map(|c| {
@@ -754,9 +768,9 @@ pub(crate) fn stopped_json(why: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::path::parse_at;
-    use crate::walk::tests::{pipeline, run};
-    use crate::walk::{Limits, why};
+    use ninelives_reader::path::parse_at;
+    use ninelives_reader::testing::{effects_pipeline, entry, fixture, pipeline, run};
+    use ninelives_reader::walk::{Limits, why};
 
     #[test]
     fn fx_run_prints_admissions_words_escaped() {
@@ -841,6 +855,48 @@ mod tests {
         let parsed: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["complete"], true);
         assert_eq!(parsed["hops"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn effects_are_shown_with_what_they_asked_and_what_came_back() {
+        let log = effects_pipeline();
+        let walked = |at: &str| run(why(&log, parse_at(at).unwrap(), Limits::default()));
+        let answer = walked("/proc/weather@2");
+        let out = text(&answer);
+        assert!(out.contains("response ok"), "{out}");
+        assert!(
+            out.contains("effect request of step 30, output 1, epoch 6, on wl.weather.out"),
+            "{out}"
+        );
+        let parsed: Value = serde_json::from_str(&json(&answer)).unwrap();
+        assert_eq!(parsed["end"]["reached"], "effect-response");
+        assert_eq!(parsed["hops"][1]["is"]["response"]["request"]["step"], 30);
+        let out = text(&walked("/proc/weather@1"));
+        assert!(
+            out.contains("effect request 1 felixd:http/fetch@0.1.0 with credential weather-api"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_request_is_shown_with_its_target_and_key() {
+        let mut log = effects_pipeline();
+        log.put("wl.weather.merge", 32, entry(6, 0, 7));
+        log.put("wl.weather.out", 3, fixture("effect-request-addressed"));
+        let w = run(why(
+            &log,
+            parse_at("/proc/weather@3").unwrap(),
+            Limits::default(),
+        ));
+        let out = text(&w);
+        assert!(
+            out.contains(
+                "effect request 0 acme:vm/start@0.1.0 on vm/7f3c under key vm/7f3c/start/4"
+            ),
+            "{out}"
+        );
+        let parsed: Value = serde_json::from_str(&json(&w)).unwrap();
+        assert!(json(&w).contains(r#""target":"vm/7f3c""#), "{parsed}");
     }
 
     #[test]

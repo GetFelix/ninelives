@@ -23,13 +23,13 @@ use felixd_core::{merge, names};
 use felixd_runtime::{Input, Runtime, Workload};
 use tokio::time::Instant;
 
-use crate::path::StreamRef;
-use crate::walk::{self, Log, READY_WITHIN, ReadError, Rec};
+use ninelives_reader::path::{BadPath, StreamRef, rfc3339_micros, valid_id};
+use ninelives_reader::walk::{self, Log, READY_WITHIN, ReadError, Rec};
 
 /// The felixd release whose felixd-core and felixd-runtime fx links, by its
 /// tag (Cargo.toml). A test checks it against Cargo.lock and against the
 /// releases fx decodes records of.
-pub(crate) const LINKED: &str = "0.2.0-preview.2";
+pub(crate) const LINKED: &str = "0.2.0-preview.3";
 
 /// Where a replay stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,35 @@ pub(crate) enum Target {
     /// The state after every input appended before this time, in
     /// microseconds since the Unix epoch.
     Time(u64),
+}
+
+/// Parses the workload path `fx at` takes, `/proc/<id>`, to the id.
+pub(crate) fn parse_workload(path: &str) -> Result<String, BadPath> {
+    let Some(id) = path.strip_prefix("/proc/") else {
+        return Err(BadPath(
+            "fx at rebuilds a workload's state, so give /proc/<id>",
+        ));
+    };
+    if !valid_id(id) {
+        return Err(BadPath(
+            "a workload id is 1 to 64 characters of a-z, 0-9 and '-'",
+        ));
+    }
+    Ok(id.to_owned())
+}
+
+/// Parses where `fx at` stops: a decimal input offset, or an RFC 3339 time
+/// such as `2026-10-24T14:02:00Z` or `2026-10-24T07:02:00.5-07:00`.
+pub(crate) fn parse_position(text: &str) -> Result<Target, BadPath> {
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return text
+            .parse::<u64>()
+            .map(Target::Offset)
+            .map_err(|_| BadPath("the offset is too large"));
+    }
+    rfc3339_micros(text).map(Target::Time).ok_or(BadPath(
+        "give an input offset, such as 41, or a time in RFC 3339, such as 2026-10-24T14:02:00Z",
+    ))
 }
 
 /// How a replay runs.

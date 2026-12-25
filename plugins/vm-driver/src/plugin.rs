@@ -165,6 +165,9 @@ pub fn decide(
         // Deleted while still listed: the index will drop it; until then
         // there is nothing to do, and the claim stays.
         Step::Release if placed => Next::Wait,
+        // Stopped, but its volumes are open here still: closed first, as a
+        // drain does, or the claim goes while this host holds them.
+        Step::Release if seen.disks_open.is_some() => Next::Step(Step::Drain.name().to_owned()),
         Step::Release => Next::Release,
         other => Next::Step(other.name().to_owned()),
     };
@@ -197,8 +200,8 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
     /// Stopping a VM can't be taken back for its guest, so the loop reads
     /// the desired entry again before a power-down or a kill and takes it
     /// only if both reads agree (driver-workloads.md, "When the cache is
-    /// behind"). Draining is not: it follows a newer holder's fence, not
-    /// the desired entry.
+    /// behind"). Draining is not: it follows a newer holder's fence, or
+    /// closes the volumes of a VM that has stopped.
     fn destructive(&self, step: &str) -> bool {
         matches!(step, "power-down" | "kill")
     }

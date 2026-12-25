@@ -234,14 +234,14 @@ mod linux {
         tpm: Option<&mut TpmSocket>,
     ) -> Result<Attempt, String> {
         let pins = renewal::issuer_pins(data).map_err(|e| format!("the issuer root: {e}"))?;
-        let (leaf, pkcs8) =
+        let (chain, pkcs8) =
             renewal::identity(current, keys, service).map_err(|e| format!("{e}"))?;
         // While the issuer's root is being rotated there are two, and its
         // certificate chains to one of them.
         for pin in pins {
-            let leaf = CertificateDer::from(leaf.clone());
+            let chain = chain.iter().cloned().map(CertificateDer::from).collect();
             let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec()));
-            let config = tls::client_config_as(issuer_name, pin, leaf, key)
+            let config = tls::client_config_with_chain(issuer_name, pin, chain, key)
                 .map_err(|_| "the client certificate is not one TLS can use".to_owned())?;
             let Ok(session) = tls::connect(addresses, Arc::new(config), issuer_name) else {
                 continue;
@@ -348,13 +348,13 @@ mod linux {
         let fail = |why: String| (None, why);
         let (current, keys) = renewal::read_current(data, service)
             .map_err(|e| fail(format!("reading the installed certificates: {e}")))?;
-        let (leaf, pkcs8) = renewal::identity_of(&current, &keys, token_service.presents())
+        let (chain, pkcs8) = renewal::identity_of(&current, &keys, token_service.presents())
             .map_err(|e| fail(format!("{e}")))?;
         let roots =
             renewal::cluster_roots(data).map_err(|e| fail(format!("the cluster root: {e}")))?;
         let config = tls::control_plane_config(
             &roots,
-            CertificateDer::from(leaf.clone()),
+            chain.iter().cloned().map(CertificateDer::from).collect(),
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec())),
         )
         .map_err(|_| {
@@ -368,7 +368,7 @@ mod linux {
         felixtoken::tenant_ready(&answer)
             .map_err(|e| fail(format!("waiting for the cluster tenant: {e}")))?;
         // 2. Assert, with the same certificate.
-        let assertion = assert(data, addresses, issuer_name, leaf, &pkcs8)
+        let assertion = assert(data, addresses, issuer_name, &chain, &pkcs8)
             .map_err(|(d, why)| (Some(d), why))?;
         // 3. Exchange.
         let request =
@@ -384,16 +384,16 @@ mod linux {
         data: &DataDir,
         addresses: &[SocketAddr],
         issuer_name: &str,
-        leaf: Vec<u8>,
+        chain: &[Vec<u8>],
         pkcs8: &[u8],
     ) -> Result<Vec<u8>, (Duration, String)> {
         let pins = renewal::issuer_pins(data)
             .map_err(|e| (felixtoken::CHECK_EVERY, format!("the issuer root: {e}")))?;
         for pin in pins {
-            let config = tls::client_config_as(
+            let config = tls::client_config_with_chain(
                 issuer_name,
                 pin,
-                CertificateDer::from(leaf.clone()),
+                chain.iter().cloned().map(CertificateDer::from).collect(),
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec())),
             )
             .map_err(|_| {

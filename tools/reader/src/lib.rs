@@ -10,6 +10,9 @@
 //! - [`settings`]: the settings a connection takes, for fx and mission control.
 //! - [`felix`]: the connection to the brokers.
 //! - [`check`]: which setting to look at when a connection does not work.
+//! - [`cluster`]: every workload and node, as `felixd ps` shows them.
+//! - [`follow`]: a cluster looked at again and again, for a page that is live.
+//! - [`requests`]: the latest requests, and what admission answered.
 //! - [`path`]: the paths people type, and the streams they name.
 //! - [`formats`]: felixd's records, through felixd's own decoders.
 //! - [`walk`]: the walk from a record back to its source.
@@ -21,11 +24,22 @@
 #![deny(unsafe_code)]
 
 pub mod check;
+pub mod cluster;
 pub mod conn;
 pub mod felix;
+pub mod follow;
 pub mod formats;
 pub mod path;
+pub mod requests;
 pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod walk;
+
+/// felixd's own types in what [`cluster`] returns.
+pub mod status {
+    pub use felixd_core::class::{ErrorClass, Failure};
+    pub use felixd_core::lease::Lease;
+    pub use felixd_core::node::NodeInfo;
+    pub use felixd_core::status::{Degraded, Parked, State};
+}

@@ -9,8 +9,9 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
+use crate::cluster::Caches;
 use crate::path::StreamRef;
 use crate::walk::{Log, Page, ReadError, Rec};
 
@@ -74,6 +75,12 @@ pub struct MemLog {
     pub cache: HashMap<String, Vec<u8>>,
     /// Other caches than `workloads`, by cache and key.
     pub caches: HashMap<(String, String), Vec<u8>>,
+    /// The versions of cache values, by cache and key.
+    pub versions: HashMap<(String, String), u64>,
+    /// How long listing a cache takes.
+    pub delay: std::time::Duration,
+    /// What listing a cache fails with.
+    pub broken: Option<ReadError>,
     pub reads: std::cell::Cell<u64>,
     /// The most offsets each next page of a stream covers: 0 for a page
     /// with no progress. Whole pages once used up.
@@ -178,6 +185,25 @@ impl Log for MemLog {
             .filter(|r| r.timestamp_micros >= micros)
             .map(|r| r.offset)
             .min())
+    }
+}
+
+impl Caches for MemLog {
+    async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+        tokio::time::sleep(self.delay).await;
+        if let Some(error) = &self.broken {
+            return Err(error.clone());
+        }
+        if cache == "workloads" {
+            return Ok(self.cache.clone().into_iter().collect());
+        }
+        let of = self.caches.iter().filter(|((c, _), _)| c == cache);
+        Ok(of.map(|((_, k), v)| (k.clone(), v.clone())).collect())
+    }
+
+    async fn version(&self, cache: &str, key: &str) -> Result<Option<u64>, ReadError> {
+        let at = (cache.to_owned(), key.to_owned());
+        Ok(self.versions.get(&at).copied())
     }
 }
 

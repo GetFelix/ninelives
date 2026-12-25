@@ -21,7 +21,9 @@
 # issuer (image.md, "Variants"); the test variant needs the test image's init
 # (init-build.sh build --test-image), the development and issuer variants the
 # production one, and the issuer variant also --issuer FILE, nl-issuer
-# (init-build.sh build --issuer).
+# (init-build.sh build --issuer). Every variant's build phase needs --join
+# DIR, the directory with nl-join, nl-tpm and nl-renew (init-build.sh build
+# --join).
 # COMMIT and SOURCE_DATE_EPOCH come from the environment (the container has no git).
 # NL_FAKETIME_DAYS=N runs the build phase N days ahead of the real clock.
 # NL_BUILD_UID=N is the unprivileged user's id (default 1000).
@@ -34,7 +36,7 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 export PYTHONDONTWRITEBYTECODE=1
 # shellcheck source=scripts/arch.sh
 . "$repo/scripts/arch.sh"
-kernel_dir="" init_bin="" out="" work=/work felixd_args=() issuer_args=()
+kernel_dir="" init_bin="" out="" work=/work felixd_args=() issuer_args=() join_args=()
 variant=${NL_VARIANT:-production}
 [[ $variant == production || $variant == test || $variant == development || $variant == issuer ]] || { echo "NL_VARIANT must be production, test, development or issuer, not $variant" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
@@ -48,10 +50,12 @@ while [[ $# -gt 0 ]]; do
     --felixd-commit) felixd_args+=(--felixd-commit "$2"); shift 2 ;;
     # nl-issuer, for the issuer variant (tools/image.sh).
     --issuer) issuer_args=(--issuer "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"); shift 2 ;;
+    # nl-join, nl-tpm and nl-renew, for every variant (tools/image.sh).
+    --join) join_args=(--join "$(cd "$2" && pwd)"); shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $kernel_dir && -n $init_bin && -n $out ]] || { echo "usage: image-build.sh --kernel DIR --init FILE --out DIR [--issuer FILE]" >&2; exit 2; }
+[[ -n $kernel_dir && -n $init_bin && -n $out ]] || { echo "usage: image-build.sh --kernel DIR --init FILE --out DIR [--join DIR] [--issuer FILE]" >&2; exit 2; }
 if [[ $variant == issuer ]]; then
   [[ ${#issuer_args[@]} -gt 0 ]] || { echo "the issuer variant needs --issuer FILE" >&2; exit 2; }
 elif [[ ${#issuer_args[@]} -gt 0 ]]; then
@@ -265,7 +269,7 @@ PYTHONPATH=$mkosi_dir python3 -B -m mkosi \
 root=$work/mkosi-out/ninelives
 
 python3 -I "$repo/scripts/image_stage.py" --root "$root" --store "$store" --init "$init_bin" \
-  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --meta "$meta" --variant "$variant" "${felixd_args[@]}" "${issuer_args[@]}"
+  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --meta "$meta" --variant "$variant" "${felixd_args[@]}" "${issuer_args[@]}" "${join_args[@]}"
 
 name=ninelives-dev-${COMMIT:0:12}-$variant-$NL_ARCH
 kernel_version=$(toml "$repo/kernel/VERSION" version)
@@ -273,7 +277,7 @@ python3 -I "$repo/scripts/image_assemble.py" --root "$root" --kernel "$kernel_di
   --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --out "$out" --name "$name" --variant "$variant"
 
 python3 -I "$repo/scripts/image_inventory.py" --meta "$meta" --store "$store" --kernel-dir "$kernel_dir" \
-  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --init "$init_bin" "${issuer_args[@]}" --output "$out/$name.inventory.json"
+  --commit "$COMMIT" --source-date-epoch "$SOURCE_DATE_EPOCH" --init "$init_bin" "${issuer_args[@]}" "${join_args[@]}" --output "$out/$name.inventory.json"
 cp "$meta/origins.json" "$out/$name.origins.json"
 if ! python3 -I "$repo/scripts/check_image.py" --image "$out/$name.raw" --meta "$meta" --commit "$COMMIT" --kernel "$kernel_dir" --source-date-epoch "$SOURCE_DATE_EPOCH" --variant "$variant"; then
   # A starting point for images/executables.toml, to review by hand.

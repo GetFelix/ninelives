@@ -515,7 +515,8 @@ Anything else is refused, never guessed.
 
 - **I1.** `fx why`, `fx at` and `fx what-if` make no Felix call that writes. The interface
   they read through has no write method, and the Felix adapter calls only
-  `read`, `offset_for_time` and `cache_get`.
+  `read`, `offset_for_time`, `cache_get` and, for mission control,
+  `cache_get_versioned` and `watch_cache_retained`.
 - **I2.** Text output is printable ASCII and line feeds. Every byte that came
   from the log is escaped: printable ASCII other than `\` as itself, anything
   else as `\xNN`. A payload is shown up to 64 bytes in text and 4096 bytes in

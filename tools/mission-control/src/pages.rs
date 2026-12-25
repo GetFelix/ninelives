@@ -32,6 +32,7 @@ pub(crate) use workloads::Workloads;
 use dioxus::prelude::*;
 
 use crate::Route;
+use crate::feed::Place;
 use crate::teams::Session;
 use crate::ui::Panel;
 
@@ -107,13 +108,15 @@ fn PageHead(
     #[props(default = VNode::empty())] actions: Element,
 ) -> Element {
     let is_overview = title == "Mission control";
-    let tenant = use_context::<Signal<Session>>().read().tenant.clone();
+    let session = use_context::<Signal<Session>>();
+    let place = use_context::<Place>();
+    let tenant = place.tenant(&session.read()).to_string();
     rsx! {
         div { class: "page-head",
             div {
                 div { class: "crumbs",
                     if is_overview {
-                        "lab-west"
+                        {place.name()}
                     } else {
                         Link { to: Route::Overview {}, "Overview" }
                         " / {title}"
@@ -121,7 +124,9 @@ fn PageHead(
                     // A phone's top bar has no room for these.
                     span { class: "crumbs-ctx",
                         " · {tenant} "
-                        span { class: "chip new", "Sample data" }
+                        if place.sample() {
+                            span { class: "chip new", "Sample data" }
+                        }
                     }
                 }
                 h1 { class: "page-title", {title.clone()} }

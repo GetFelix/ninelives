@@ -16,3 +16,4 @@ pub mod keeper;
 pub mod peer;
 pub mod region;
 pub mod state;
+pub mod volume;

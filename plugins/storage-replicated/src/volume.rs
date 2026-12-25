@@ -1,0 +1,366 @@
+//! The holder's write path for one volume: its own copy through its gate,
+//! the peer's through a session, the map of what the peer lacks, and the
+//! state that says which of them a write goes to (`holder`).
+//!
+//! Writes are taken one at a time, so writes that overlap reach both copies
+//! in the same order (V6). A write is answered only when every copy the
+//! record may call current has it (V1): in `Both` that is both; once the
+//! peer fails, nothing is answered until the record has dropped it.
+
+use std::io::{Read, Write};
+
+use crate::copy::CopyFile;
+use crate::frame::{Frame, MAX_HASH_REGIONS, REGION};
+use crate::gate::{Gate, Refused, Ticket};
+use crate::holder::{Event, State, Writes};
+use crate::peer::{PeerError, PeerSession};
+use crate::region::Regions;
+
+/// What became of a write or flush.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Every copy that may count has it: answer the guest.
+    Answered,
+    /// Not answered: the peer failed, and the record must drop it first.
+    /// The service asks `drop` and calls `dropped` once it is accepted.
+    AskDrop,
+    /// Not answered: the volume is catching up or holds for an `add`.
+    Wait,
+    /// Refused: the volume is over here. The VM driver stops this QEMU.
+    Over,
+}
+
+/// What a step of catching up did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    /// Sent or compared some regions; call again.
+    More,
+    /// Nothing is left: writes are held, both copies flushed. The service
+    /// asks `add` naming the generation from before catching up began.
+    AskAdd,
+    /// The peer failed again; writes go on here.
+    PeerFailed,
+    /// Not catching up.
+    Idle,
+}
+
+pub struct Volume<S> {
+    gate: Gate,
+    ticket: Ticket,
+    copy: CopyFile,
+    state: State,
+    regions: Regions,
+    peer: Option<PeerSession<S>>,
+    /// While comparing, the regions below this have been compared.
+    compared: u64,
+}
+
+impl<S: Read + Write> Volume<S> {
+    /// A volume opened at `ticket` with a session to the peer: both copies
+    /// count. `equal` says the copies are known equal (the last holder
+    /// closed cleanly); otherwise the map isn't trusted until a flush.
+    pub fn both(
+        gate: Gate,
+        ticket: Ticket,
+        copy: CopyFile,
+        peer: PeerSession<S>,
+        equal: bool,
+    ) -> Self {
+        let mut regions = Regions::new();
+        if equal {
+            regions.equal();
+        }
+        Volume {
+            gate,
+            ticket,
+            copy,
+            state: State::Both,
+            regions,
+            peer: Some(peer),
+            compared: 0,
+        }
+    }
+
+    /// A volume opened with only its own copy current.
+    pub fn one(gate: Gate, ticket: Ticket, copy: CopyFile) -> Self {
+        Volume {
+            gate,
+            ticket,
+            copy,
+            state: State::One,
+            regions: Regions::new(),
+            peer: None,
+            compared: 0,
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    fn event(&mut self, event: Event) {
+        self.state = self.state.after(event);
+        if matches!(self.state, State::Hold | State::One | State::Over) {
+            self.peer = None;
+        }
+    }
+
+    /// The peer failed one way or another.
+    fn peer_failed(&mut self, e: &PeerError) {
+        match e {
+            PeerError::Fenced(_) => self.event(Event::Replaced),
+            PeerError::Failed | PeerError::Io(_) | PeerError::Bad(_) => {
+                self.event(Event::PeerFailed)
+            }
+        }
+    }
+
+    /// Writes to this copy through the gate; a failure here is over.
+    fn here(
+        &mut self,
+        apply: impl FnOnce(&CopyFile) -> std::io::Result<()>,
+    ) -> Result<(), Outcome> {
+        let done = match self.gate.enter(self.ticket) {
+            Ok(pass) => {
+                let done = apply(&self.copy);
+                drop(pass);
+                Some(done)
+            }
+            Err(Refused::Fenced(_) | Refused::Failed | Refused::Persist(_)) => None,
+        };
+        match done {
+            None => {
+                self.event(Event::Replaced);
+                Err(Outcome::Over)
+            }
+            Some(Err(_)) => {
+                self.gate.fail();
+                self.event(Event::DiskFailed);
+                Err(Outcome::Over)
+            }
+            Some(Ok(())) => Ok(()),
+        }
+    }
+
+    fn up_to_date(&self, offset: u64, length: u64) -> bool {
+        let first = offset / REGION;
+        let last = offset.saturating_add(length.saturating_sub(1)) / REGION;
+        let noted = self.regions.noted();
+        (first..=last).all(|r| match noted {
+            Some(noted) => !noted.contains(&r),
+            None => r < self.compared && !self.compared_noted(r),
+        })
+    }
+
+    fn compared_noted(&self, region: u64) -> bool {
+        self.regions.written().contains(&region)
+    }
+
+    /// Takes one write or zero from the guest.
+    pub fn write(&mut self, frame: Frame) -> Outcome {
+        let (offset, length) = match &frame {
+            Frame::Write { offset, data } => (*offset, data.len() as u64),
+            Frame::Zero { offset, length } => (*offset, *length),
+            _ => return Outcome::Over,
+        };
+        match self.state.writes() {
+            Writes::Refused => return Outcome::Over,
+            Writes::Wait => return self.waiting(),
+            Writes::Both | Writes::Here | Writes::HereAndCaughtUp => {}
+        }
+        let to_peer = match self.state.writes() {
+            Writes::Both => true,
+            Writes::HereAndCaughtUp => self.up_to_date(offset, length),
+            _ => false,
+        };
+        if let Err(o) = self.here(|c| match &frame {
+            Frame::Write { offset, data } => c.write(*offset, data),
+            Frame::Zero { offset, length } => c.zero(*offset, *length),
+            _ => Ok(()),
+        }) {
+            return o;
+        }
+        // Noted in every state: in Both, until the next flush of both, since
+        // a power cut may take what the peer answered and didn't flush.
+        self.regions.note(offset, length);
+        if to_peer
+            && let Some(peer) = self.peer.as_mut()
+            && let Err(e) = peer.send(&frame)
+        {
+            self.peer_failed(&e);
+            return self.waiting();
+        }
+        Outcome::Answered
+    }
+
+    fn waiting(&self) -> Outcome {
+        match self.state {
+            State::Hold => Outcome::AskDrop,
+            State::Over => Outcome::Over,
+            _ => Outcome::Wait,
+        }
+    }
+
+    /// Takes a flush from the guest.
+    pub fn flush(&mut self) -> Outcome {
+        match self.state.writes() {
+            Writes::Refused => return Outcome::Over,
+            Writes::Wait => return self.waiting(),
+            _ => {}
+        }
+        if let Err(o) = self.here(CopyFile::flush) {
+            return o;
+        }
+        if self.state == State::Both
+            && let Some(peer) = self.peer.as_mut()
+        {
+            if let Err(e) = peer.send(&Frame::Flush) {
+                self.peer_failed(&e);
+                return self.waiting();
+            }
+            // Both flushed: the copies are equal, and the map is trusted.
+            self.regions.equal();
+        }
+        Outcome::Answered
+    }
+
+    /// The record dropped the peer: what was held is answered, from this
+    /// copy alone.
+    pub fn dropped(&mut self) {
+        self.event(Event::Dropped);
+    }
+
+    /// The record names another holder, or a higher epoch.
+    pub fn replaced(&mut self) {
+        self.event(Event::Replaced);
+    }
+
+    /// The peer answers again, on a new session.
+    pub fn peer_back(&mut self, peer: PeerSession<S>) {
+        if self.state == State::One {
+            self.peer = Some(peer);
+            self.compared = 0;
+            self.event(Event::PeerBack);
+        }
+    }
+
+    /// The record accepted the `add`.
+    pub fn added(&mut self) {
+        self.event(Event::Added);
+        if self.state == State::Both {
+            self.regions.equal();
+        }
+    }
+
+    /// The `add` was refused: the generation moved.
+    pub fn add_refused(&mut self) {
+        self.event(Event::AddRefused);
+    }
+
+    /// Sends the peer what it lacks, a batch at a time: the noted regions if
+    /// the map is trusted, else every region that hashes differently.
+    pub fn catch_up(&mut self) -> Progress {
+        if self.state != State::CatchingUp {
+            return Progress::Idle;
+        }
+        let batch: Vec<u64> = match self.regions.noted() {
+            Some(noted) => noted.iter().take(64).copied().collect(),
+            None => match self.compare_batch() {
+                Ok(differ) => differ,
+                Err(e) => {
+                    self.peer_failed(&e);
+                    return self.failed_progress();
+                }
+            },
+        };
+        for region in &batch {
+            if let Err(e) = self.send_region(*region) {
+                self.peer_failed(&e);
+                return self.failed_progress();
+            }
+            self.regions.sent(*region);
+        }
+        let done = match self.regions.noted() {
+            Some(noted) => noted.is_empty(),
+            None => {
+                self.compared.saturating_mul(REGION) >= self.copy.length()
+                    && self.regions.written().is_empty()
+            }
+        };
+        if !done {
+            return Progress::More;
+        }
+        // Hold writes for the peer, then flush both, then ask to add.
+        self.event(Event::NothingLeft);
+        let flushed = self.here(CopyFile::flush).is_ok();
+        let peer_flushed = self.peer.as_mut().map(|p| p.send(&Frame::Flush));
+        match (flushed, peer_flushed) {
+            (true, Some(Ok(()))) => Progress::AskAdd,
+            (false, _) => Progress::Idle,
+            (true, Some(Err(e))) => {
+                self.peer_failed(&e);
+                self.failed_progress()
+            }
+            (true, None) => self.failed_progress(),
+        }
+    }
+
+    fn failed_progress(&mut self) -> Progress {
+        if self.state == State::Adding {
+            self.event(Event::PeerFailed);
+        }
+        Progress::PeerFailed
+    }
+
+    /// Compares the next batch of regions by hash, and returns those that
+    /// differ, plus those written meanwhile.
+    fn compare_batch(&mut self) -> Result<Vec<u64>, PeerError> {
+        let regions = self.copy.length().div_ceil(REGION);
+        let mut differ: Vec<u64> = self
+            .regions
+            .written()
+            .iter()
+            .copied()
+            .filter(|r| *r < self.compared)
+            .collect();
+        if self.compared < regions {
+            let count = u32::try_from(
+                (regions.saturating_sub(self.compared)).min(u64::from(MAX_HASH_REGIONS)),
+            )
+            .unwrap_or(MAX_HASH_REGIONS);
+            let theirs = self
+                .peer
+                .as_mut()
+                .ok_or(PeerError::Failed)?
+                .digests(self.compared, count)?;
+            let ours = self
+                .copy
+                .digests(self.compared, count)
+                .map_err(PeerError::Io)?;
+            for (i, (a, b)) in ours.iter().zip(theirs.iter()).enumerate() {
+                if a != b {
+                    differ.push(self.compared.saturating_add(i as u64));
+                }
+            }
+            if ours.len() != theirs.len() {
+                return Err(PeerError::Failed);
+            }
+            self.compared = self.compared.saturating_add(u64::from(count));
+        }
+        Ok(differ)
+    }
+
+    fn send_region(&mut self, region: u64) -> Result<(), PeerError> {
+        let offset = region.saturating_mul(REGION);
+        let n = self.copy.length().saturating_sub(offset).min(REGION);
+        let mut data = vec![0u8; usize::try_from(n).map_err(|_| PeerError::Failed)?];
+        self.copy.read(offset, &mut data).map_err(PeerError::Io)?;
+        self.peer
+            .as_mut()
+            .ok_or(PeerError::Failed)?
+            .send(&Frame::Write { offset, data })
+    }
+}
+
+#[cfg(test)]
+mod tests;

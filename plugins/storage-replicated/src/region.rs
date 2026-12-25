@@ -56,6 +56,12 @@ impl Regions {
         self.unbroken.then_some(&self.noted)
     }
 
+    /// The regions written since the copies were last equal, trusted or not.
+    /// While the copies are compared, these are the ones written meanwhile.
+    pub fn written(&self) -> &BTreeSet<u64> {
+        &self.noted
+    }
+
     /// One region sent: it is equal again, until written.
     pub fn sent(&mut self, region: u64) {
         self.noted.remove(&region);

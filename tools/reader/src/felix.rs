@@ -53,14 +53,20 @@ pub async fn client(conn: &Conn) -> Result<Arc<Client>> {
     open(conn).await
 }
 
+/// The message on top alone. The reason under a file that does not parse can
+/// quote the file, which may be a key.
+fn outer(error: anyhow::Error) -> anyhow::Error {
+    anyhow::Error::msg(error.to_string())
+}
+
 async fn open(conn: &Conn) -> Result<Arc<Client>> {
     // The CA file is the only trust root: fx never passes `None`, which
     // would mean the platform's roots.
-    let roots = Arc::new(root_store_from_pem_file(&conn.ca_file)?);
+    let roots = Arc::new(root_store_from_pem_file(&conn.ca_file).map_err(outer)?);
     let quinn = match &conn.identity {
         Some((cert, key)) => quic_client_config_with_identity(
             Some(roots),
-            ClientIdentity::from_pem_files(cert, key)?,
+            ClientIdentity::from_pem_files(cert, key).map_err(outer)?,
             true,
         )?,
         None => quic_client_config(Some(roots), true)?,
@@ -107,8 +113,7 @@ impl Felix {
             return Err(faults);
         }
         let one = |setting, why: String| vec![(setting, why)];
-        // The reason under a file that does not parse can quote the file, so
-        // only the outer message is passed on.
+        // As in `outer`, a file that does not parse is not quoted.
         let roots = root_store_from_pem_file(&conn.ca_file)
             .map_err(|e| one(Setting::CaFile, e.to_string()))?;
         if let Some((cert, key)) = &conn.identity {

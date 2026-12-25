@@ -62,6 +62,12 @@ fn samples() -> Vec<Message> {
         Message::Fetched {
             ciphertext: vec![0x77; 200],
         },
+        Message::Certify,
+        Message::Certified {
+            leaf: vec![0x30; 300],
+            intermediate: vec![0x31; MAX_CERT],
+            time: Duration::from_millis(1_765_779_205_000),
+        },
         Message::Join {
             version: ATTESTED_VERSION,
             token_id: [0x12; 16],
@@ -258,7 +264,7 @@ fn the_type_comes_first_and_must_be_known() {
         err(&records(&[(1, &[1, 1])])),
         MessageError::WrongLength { tag: 1, length: 2 }
     );
-    for ty in [0u8, 18, 255] {
+    for ty in [0u8, 20, 255] {
         assert_eq!(err(&records(&[(1, &[ty])])), MessageError::UnknownType(ty));
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
@@ -1249,4 +1255,52 @@ fn a_renew_s_tpm_signature_is_tag_4_of_1_to_256_bytes() {
         ])),
         MessageError::UnexpectedTag { tag: 5, .. }
     ));
+}
+
+#[test]
+fn certify_has_no_fields_and_certified_its_three() {
+    assert_eq!(body(&Message::Certify), records(&[(1, &[18])]));
+    assert_eq!(
+        err(&records(&[(1, &[18]), (2, &[0x30])])),
+        MessageError::UnexpectedTag {
+            message: 18,
+            tag: 2
+        }
+    );
+    let time = 1_765_779_205_000u64.to_be_bytes();
+    let good = |leaf: &[u8], intermediate: &[u8]| {
+        records(&[(1, &[19]), (2, leaf), (3, intermediate), (4, &time)])
+    };
+    assert_eq!(
+        body(&Message::Certified {
+            leaf: vec![0x30, 1],
+            intermediate: vec![0x30, 2],
+            time: Duration::from_millis(1_765_779_205_000),
+        }),
+        good(&[0x30, 1], &[0x30, 2])
+    );
+    assert_eq!(
+        err(&good(&[], &[0x30])),
+        MessageError::WrongLength { tag: 2, length: 0 }
+    );
+    assert_eq!(
+        err(&good(&[0x30], &vec![0x30; MAX_CERT + 1])),
+        MessageError::WrongLength {
+            tag: 3,
+            length: MAX_CERT + 1
+        }
+    );
+    assert_eq!(
+        err(&records(&[(1, &[19]), (2, &[0x30]), (4, &time)])),
+        MessageError::Missing(3)
+    );
+    assert!(
+        Message::Certified {
+            leaf: Vec::new(),
+            intermediate: vec![0x30],
+            time: Duration::ZERO,
+        }
+        .encode()
+        .is_err()
+    );
 }

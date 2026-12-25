@@ -8,7 +8,9 @@ mod tests;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
-use crate::{Network, NetworkError};
+use std::ops::RangeInclusive;
+
+use crate::{Kind, LAN_VLAN, Network, NetworkError};
 
 /// The input record a decision came from, which `fx why` follows (I4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,20 +31,42 @@ pub struct NicAsk {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
-    /// A request admission let through to make, change or delete a
-    /// network, whatever its public shape turns out to be: the controller
-    /// is the one writer of `network/<name>`, so a VLAN is never two
-    /// networks' and a network in use keeps its shape.
-    Request {
-        name: String,
-        /// The new entry, or `None` to delete.
-        network: Option<Network>,
-    },
+    /// A `network/*` request that admission let through: the controller is
+    /// the one writer of `network/<name>`, so a VLAN is never two networks',
+    /// no two ranges overlap and a network in use keeps its shape.
+    Request { name: String, ask: NetworkRequest },
     /// A VM's NICs, or its deletion.
     Vm {
         vm: String,
         nics: Option<Vec<NicAsk>>,
     },
+}
+
+/// What a request does. Admission checks a different grant for each, so none
+/// does another's work: a create never changes a network that is there, and
+/// a change never makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkRequest {
+    Create(Kind, NetworkAsk),
+    /// The network whole, of the kind it has.
+    Change(NetworkAsk),
+    Delete,
+}
+
+/// A request's body (volumes-and-networks.md, "Networks"). The responder's
+/// address is the pool's last: the pool is the range set aside for
+/// NineLives, so on a LAN nothing else hands it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkAsk {
+    pub subnet: Ipv4Addr,
+    pub prefix: u8,
+    pub pool: (Ipv4Addr, Ipv4Addr),
+    pub gateway: Option<Ipv4Addr>,
+    pub dns: Vec<Ipv4Addr>,
+    /// A VLAN named, which needs `network.vlan` and a private network;
+    /// without one a private network keeps the one it has, or gets the
+    /// lowest free one of the cluster's range.
+    pub vlan: Option<u16>,
 }
 
 /// One input, with the log's time of it and where it came from.
@@ -79,8 +103,18 @@ pub enum NetworkRefusal {
     Name,
     /// The entry does not check.
     Check(NetworkError),
+    /// A create, and the name is taken.
+    Exists,
+    /// A VLAN named for a LAN, which has none.
+    LanVlan,
     /// Another network has the VLAN.
     VlanTaken { network: String },
+    /// No VLAN of the cluster's range is free.
+    NoVlan,
+    /// Another network's range overlaps this one's.
+    Overlap { network: String },
+    /// The cluster has a LAN already.
+    LanTaken { network: String },
     /// A NIC holds a lease on it: it can't be deleted, and its VLAN,
     /// subnet and responder can't change, until no NIC does.
     InUse { vm: String, nic: u8 },
@@ -130,6 +164,10 @@ pub enum Outcome {
     },
 }
 
+/// The cluster's VLANs for private networks unless its settings say
+/// otherwise (volumes-and-networks.md).
+pub const DEFAULT_VLANS: RangeInclusive<u16> = 3000..=3999;
+
 type NicKey = (String, u8);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,9 +189,11 @@ struct Waiting {
 
 /// The controller's state: networks, leases, quarantined addresses and the
 /// NICs still waiting for a lease.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Ipam {
     quarantine_ms: u64,
+    /// The VLANs a private network gets when none is named.
+    vlans: RangeInclusive<u16>,
     networks: BTreeMap<String, Network>,
     leases: BTreeMap<NicKey, Held>,
     holders: BTreeMap<(String, Ipv4Addr), NicKey>,
@@ -167,9 +207,19 @@ impl Ipam {
     /// A controller that holds a released address for `quarantine_ms` of
     /// the log's time: twice the responder's lease time.
     pub fn new(quarantine_ms: u64) -> Self {
+        Self::with_vlans(quarantine_ms, DEFAULT_VLANS)
+    }
+
+    /// As [`Ipam::new`], with the cluster's range of VLANs to pick from.
+    pub fn with_vlans(quarantine_ms: u64, vlans: RangeInclusive<u16>) -> Self {
         Self {
             quarantine_ms,
-            ..Self::default()
+            vlans,
+            networks: BTreeMap::new(),
+            leases: BTreeMap::new(),
+            holders: BTreeMap::new(),
+            quarantined: BTreeMap::new(),
+            waiting: BTreeMap::new(),
         }
     }
 
@@ -178,18 +228,18 @@ impl Ipam {
         let mut out = Vec::new();
         let freed = self.expire(rec.at_ms);
         match &rec.input {
-            Input::Request { name, network } => match self.request(name, network.as_ref()) {
-                Ok(()) => {
+            Input::Request { name, ask } => match self.request(name, ask) {
+                Ok(network) => {
                     out.push(Outcome::NetworkEntry {
                         name: name.clone(),
                         network: network.clone(),
                         cause: rec.cause.clone(),
                     });
-                    let old = match network {
+                    let old = match &network {
                         Some(n) => self.networks.insert(name.clone(), n.clone()),
                         None => self.networks.remove(name),
                     };
-                    if let (Some(old), Some(new)) = (old, network)
+                    if let (Some(old), Some(new)) = (old, network.as_ref())
                         && (old.gateway != new.gateway || old.dns != new.dns)
                     {
                         self.renew(name, new, rec, &mut out);
@@ -240,8 +290,8 @@ impl Ipam {
         out
     }
 
-    /// Whether a network request may be written.
-    fn request(&self, name: &str, network: Option<&Network>) -> Result<(), NetworkRefusal> {
+    /// The entry a network request writes, or why it is refused.
+    fn request(&self, name: &str, ask: &NetworkRequest) -> Result<Option<Network>, NetworkRefusal> {
         let name_ok = (1..=32).contains(&name.len())
             && name
                 .bytes()
@@ -260,19 +310,59 @@ impl Ipam {
                 nic: *nic,
             });
         let old = self.networks.get(name);
-        let Some(n) = network else {
-            if old.is_none() {
+        let (kind, ask) = match (ask, old) {
+            (NetworkRequest::Create(..), Some(_)) => return Err(NetworkRefusal::Exists),
+            (NetworkRequest::Create(kind, ask), None) => (*kind, ask),
+            (NetworkRequest::Change(ask), Some(o)) => (o.kind, ask),
+            (NetworkRequest::Delete, Some(_)) => return in_use.map_or(Ok(None), Err),
+            (NetworkRequest::Change(_) | NetworkRequest::Delete, None) => {
                 return Err(NetworkRefusal::NoNetwork);
             }
-            return in_use.map_or(Ok(()), Err);
         };
+        let others = || {
+            self.networks
+                .iter()
+                .filter(|(other, _)| other.as_str() != name)
+        };
+        let vlan = match (kind, ask.vlan, old) {
+            (Kind::Lan, None, _) => LAN_VLAN,
+            (Kind::Lan, Some(_), _) => return Err(NetworkRefusal::LanVlan),
+            (Kind::Private, Some(v), _) => v,
+            (Kind::Private, None, Some(o)) => o.vlan,
+            (Kind::Private, None, None) => self
+                .vlans
+                .clone()
+                .find(|v| !others().any(|(_, o)| o.vlan == *v))
+                .ok_or(NetworkRefusal::NoVlan)?,
+        };
+        let (first, last) = ask.pool;
+        let n = Network {
+            kind,
+            vlan,
+            subnet: ask.subnet,
+            prefix: ask.prefix,
+            gateway: ask.gateway,
+            dns: ask.dns.clone(),
+            pool: (first, Ipv4Addr::from(u32::from(last).saturating_sub(1))),
+            responder: last,
+        };
+        if u32::from(first) >= u32::from(last) {
+            return Err(NetworkRefusal::Check(NetworkError::Pool));
+        }
         n.check().map_err(NetworkRefusal::Check)?;
-        if let Some((other, _)) = self
-            .networks
-            .iter()
-            .find(|(other, o)| other.as_str() != name && o.vlan == n.vlan)
+        if let Some((other, _)) = others().find(|(_, o)| o.kind == Kind::Lan && n.kind == Kind::Lan)
         {
+            return Err(NetworkRefusal::LanTaken {
+                network: other.clone(),
+            });
+        }
+        if let Some((other, _)) = others().find(|(_, o)| o.vlan == n.vlan) {
             return Err(NetworkRefusal::VlanTaken {
+                network: other.clone(),
+            });
+        }
+        if let Some((other, _)) = others().find(|(_, o)| o.overlaps(&n)) {
+            return Err(NetworkRefusal::Overlap {
                 network: other.clone(),
             });
         }
@@ -282,8 +372,8 @@ impl Ipam {
                 || o.prefix != n.prefix
                 || o.responder != n.responder
         });
-        if reshaped {
-            return in_use.map_or(Ok(()), Err);
+        if reshaped && let Some(r) = in_use {
+            return Err(r);
         }
         // A pool or gateway that no longer holds a leased address would
         // leave a lease outside I2.
@@ -299,7 +389,7 @@ impl Ipam {
                 nic: *nic,
             });
         }
-        Ok(())
+        Ok(Some(n))
     }
 
     /// Ends the quarantines that are over at `now`; whether any did.

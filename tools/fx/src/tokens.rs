@@ -145,6 +145,27 @@ impl Store {
         self.dir.join(format!("{}.jwt", audience.word()))
     }
 
+    /// Another file of the tenant's, such as the operator's certificate
+    /// ([`crate::people`]).
+    pub(crate) fn file_path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// A file's text, ending in one newline, or `None` when it is not
+    /// there; checked as a token file is.
+    pub(crate) fn read_file(&self, path: &Path) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.read(path)?.map(|text| {
+            let mut text = text.to_vec();
+            text.push(b'\n');
+            text
+        }))
+    }
+
+    /// Replaces `path` whole with `text`, ending in one newline, mode 0600.
+    pub(crate) fn write_file(&self, path: &Path, text: &[u8]) -> Result<(), String> {
+        self.write(path, text.trim_ascii_end())
+    }
+
     fn refresh_path(&self, audience: Audience) -> PathBuf {
         self.dir.join(format!("{}.refresh", audience.word()))
     }

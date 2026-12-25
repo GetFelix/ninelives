@@ -712,7 +712,7 @@ impl Answer {
 }
 
 /// A root: self-signed, a CA, with the pinned key.
-fn check_root(der: &[u8], pin: &Hash, tag: u16) -> Result<(), ProvisionError> {
+pub(crate) fn check_root(der: &[u8], pin: &Hash, tag: u16) -> Result<(), ProvisionError> {
     let bad = ProvisionError::Certificate(tag);
     let r = join_der::parse(der).map_err(|_| bad)?;
     let fingerprint: Hash = Sha256::digest(r.spki).into();
@@ -745,13 +745,26 @@ fn check_server(
     name: &str,
     now: u64,
 ) -> Result<(), ProvisionError> {
-    use answer_tag as t;
-    let bad = ProvisionError::Certificate(t::SERVER);
+    check_server_leaf(der, root, key, name, now, answer_tag::SERVER)
+}
+
+/// A server leaf under the issuer root: for `key`, signed by the root
+/// directly, a server certificate for `name`, valid now; `tag` names it in
+/// the error. `nl-people`'s provisioning checks its own leaf with it.
+pub(crate) fn check_server_leaf(
+    der: &[u8],
+    root: &[u8],
+    key: &[u8; SPKI_LEN],
+    name: &str,
+    now: u64,
+    tag: u16,
+) -> Result<(), ProvisionError> {
+    let bad = ProvisionError::Certificate(tag);
     let c = join_der::parse(der).map_err(|_| bad)?;
     if c.spki != key.as_slice() || c.ca == Some(true) {
         return Err(bad);
     }
-    check_dates(der, now, t::SERVER)?;
+    check_dates(der, now, tag)?;
     let root = CertificateDer::from(root);
     let anchors = [webpki::anchor_from_trusted_cert(&root).map_err(|_| bad)?];
     let leaf = CertificateDer::from(der);

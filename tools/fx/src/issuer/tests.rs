@@ -269,6 +269,7 @@ fn the_operator_s_files_are_checked_before_anything_is_dialled() {
         root: [0; 32],
         cert_file: cert.clone(),
         key_file: key.clone(),
+        people: vec!["127.0.0.1:7444".to_owned()],
     };
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
     let error = Tls::new(&conn).err().unwrap();
@@ -389,6 +390,7 @@ fn approve_is_previewed_in_the_consoles_own_form() {
         root: [0; 32],
         cert_file: PathBuf::from("/home/ana/op.pem"),
         key_file: PathBuf::from("/home/ana/op.key"),
+        people: vec!["10.0.0.9:7444".to_owned()],
     };
     let ask = Ask::Approve {
         token: [0xaa; 16],
@@ -413,6 +415,7 @@ fn a_write_is_previewed_with_where_and_as_whom() {
         root: [0; 32],
         cert_file: PathBuf::from("/home/ana/op.pem"),
         key_file: PathBuf::from("/home/ana/op.key"),
+        people: vec!["10.0.0.9:7444".to_owned()],
     };
     let text = preview(&make(PathBuf::from("/tmp/node-7.cfg")), &conn);
     assert_eq!(

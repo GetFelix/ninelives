@@ -1,0 +1,447 @@
+//! The controller's step (guest-leases.md, "The controller"). State in,
+//! one input record, records out; nothing else, so a replay of the inputs
+//! gives the same records (I3).
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+
+use crate::{Network, NetworkError};
+
+/// The input record a decision came from, which `fx why` follows (I4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cause {
+    pub stream: String,
+    pub offset: u64,
+}
+
+/// What one NIC of a VM's entry asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NicAsk {
+    pub nic: u8,
+    pub mac: [u8; 6],
+    pub network: String,
+    /// A fixed address, if the NIC asks for one.
+    pub address: Option<Ipv4Addr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// A request admission let through to make, change or delete a
+    /// network, whatever its public shape turns out to be: the controller
+    /// is the one writer of `network/<name>`, so a VLAN is never two
+    /// networks' and a network in use keeps its shape.
+    Request {
+        name: String,
+        /// The new entry, or `None` to delete.
+        network: Option<Network>,
+    },
+    /// A VM's NICs, or its deletion.
+    Vm {
+        vm: String,
+        nics: Option<Vec<NicAsk>>,
+    },
+}
+
+/// One input, with the log's time of it and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub at_ms: u64,
+    pub cause: Cause,
+    pub input: Input,
+}
+
+/// Why a NIC has no lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// No such network, or its entry did not check.
+    NoNetwork,
+    /// The fixed address asked for is not a host of the subnet.
+    NotInSubnet,
+    /// The fixed address is the gateway's or the responder's.
+    Infrastructure,
+    /// Another NIC holds the address.
+    Taken { vm: String, nic: u8 },
+    /// The address was released lately and is not anyone's yet (I1).
+    Quarantined,
+    /// Another NIC on the network has the MAC.
+    MacTaken { vm: String, nic: u8 },
+    /// No free address left in the pool.
+    PoolFull,
+}
+
+/// Why a network request was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkRefusal {
+    /// A name not of a-z, 0-9 and -, 1 to 32.
+    Name,
+    /// The entry does not check.
+    Check(NetworkError),
+    /// Another network has the VLAN.
+    VlanTaken { network: String },
+    /// A NIC holds a lease on it: it can't be deleted, and its VLAN,
+    /// subnet and responder can't change, until no NIC does.
+    InUse { vm: String, nic: u8 },
+    /// No such network to delete.
+    NoNetwork,
+}
+
+/// A record the step writes to `ipam.leases`, or, for a network, the
+/// `network/<name>` entry it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// `network/<name>` is written as `network`, or deleted.
+    NetworkEntry {
+        name: String,
+        network: Option<Network>,
+        cause: Cause,
+    },
+    NetworkRefused {
+        name: String,
+        reason: NetworkRefusal,
+        cause: Cause,
+    },
+    Leased {
+        vm: String,
+        nic: u8,
+        network: String,
+        mac: [u8; 6],
+        address: Ipv4Addr,
+        prefix: u8,
+        gateway: Option<Ipv4Addr>,
+        dns: Vec<Ipv4Addr>,
+        cause: Cause,
+    },
+    Refused {
+        vm: String,
+        nic: u8,
+        network: String,
+        reason: Refusal,
+        cause: Cause,
+    },
+    Released {
+        vm: String,
+        nic: u8,
+        network: String,
+        address: Ipv4Addr,
+        cause: Cause,
+    },
+}
+
+type NicKey = (String, u8);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    network: String,
+    vlan: u16,
+    mac: [u8; 6],
+    address: Ipv4Addr,
+    asked: Option<Ipv4Addr>,
+}
+
+/// A NIC with no lease, and why, so a retry that changes nothing writes
+/// nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Waiting {
+    ask: NicAsk,
+    reason: Refusal,
+}
+
+/// The controller's state: networks, leases, quarantined addresses and the
+/// NICs still waiting for a lease.
+#[derive(Debug, Clone, Default)]
+pub struct Ipam {
+    quarantine_ms: u64,
+    networks: BTreeMap<String, Network>,
+    leases: BTreeMap<NicKey, Held>,
+    holders: BTreeMap<(String, Ipv4Addr), NicKey>,
+    /// By VLAN and not by name: a guest's old pin is on the wire, which the
+    /// next network on the VLAN has too.
+    quarantined: BTreeMap<(u16, Ipv4Addr), u64>,
+    waiting: BTreeMap<NicKey, Waiting>,
+}
+
+impl Ipam {
+    /// A controller that holds a released address for `quarantine_ms` of
+    /// the log's time: twice the responder's lease time.
+    pub fn new(quarantine_ms: u64) -> Self {
+        Self {
+            quarantine_ms,
+            ..Self::default()
+        }
+    }
+
+    /// The step: the records `rec` causes, in order.
+    pub fn step(&mut self, rec: &Record) -> Vec<Outcome> {
+        let mut out = Vec::new();
+        let freed = self.expire(rec.at_ms);
+        match &rec.input {
+            Input::Request { name, network } => match self.request(name, network.as_ref()) {
+                Ok(()) => {
+                    out.push(Outcome::NetworkEntry {
+                        name: name.clone(),
+                        network: network.clone(),
+                        cause: rec.cause.clone(),
+                    });
+                    let old = match network {
+                        Some(n) => self.networks.insert(name.clone(), n.clone()),
+                        None => self.networks.remove(name),
+                    };
+                    if let (Some(old), Some(new)) = (old, network)
+                        && (old.gateway != new.gateway || old.dns != new.dns)
+                    {
+                        self.renew(name, new, rec, &mut out);
+                    }
+                    self.retry(rec, &mut out, |ask| ask.network == *name);
+                }
+                Err(reason) => out.push(Outcome::NetworkRefused {
+                    name: name.clone(),
+                    reason,
+                    cause: rec.cause.clone(),
+                }),
+            },
+            Input::Vm { vm, nics } => {
+                let nics = nics.clone().unwrap_or_default();
+                let held: Vec<NicKey> = self
+                    .leases
+                    .keys()
+                    .filter(|(v, _)| v == vm)
+                    .cloned()
+                    .collect();
+                for key in held {
+                    let ask = nics.iter().find(|a| a.nic == key.1);
+                    let still = self.leases.get(&key).is_some_and(|h| {
+                        ask.is_some_and(|a| {
+                            a.network == h.network && a.mac == h.mac && a.address == h.asked
+                        })
+                    });
+                    if !still {
+                        self.release(&key, rec, &mut out);
+                    }
+                }
+                self.waiting.retain(|(v, _), _| v != vm);
+                let mut asks: Vec<&NicAsk> = nics.iter().collect();
+                asks.sort_by_key(|a| a.nic);
+                for ask in asks {
+                    let key = (vm.clone(), ask.nic);
+                    // An entry that has a NIC twice gives it one lease, the
+                    // first's.
+                    if !self.leases.contains_key(&key) && !self.waiting.contains_key(&key) {
+                        self.allocate(&key, ask, None, rec, &mut out);
+                    }
+                }
+            }
+        }
+        if freed {
+            self.retry(rec, &mut out, |_| true);
+        }
+        out
+    }
+
+    /// Whether a network request may be written.
+    fn request(&self, name: &str, network: Option<&Network>) -> Result<(), NetworkRefusal> {
+        let name_ok = (1..=32).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !name.starts_with('-')
+            && !name.ends_with('-');
+        if !name_ok {
+            return Err(NetworkRefusal::Name);
+        }
+        let in_use = self
+            .leases
+            .iter()
+            .find(|(_, h)| h.network == name)
+            .map(|((vm, nic), _)| NetworkRefusal::InUse {
+                vm: vm.clone(),
+                nic: *nic,
+            });
+        let old = self.networks.get(name);
+        let Some(n) = network else {
+            if old.is_none() {
+                return Err(NetworkRefusal::NoNetwork);
+            }
+            return in_use.map_or(Ok(()), Err);
+        };
+        n.check().map_err(NetworkRefusal::Check)?;
+        if let Some((other, _)) = self
+            .networks
+            .iter()
+            .find(|(other, o)| other.as_str() != name && o.vlan == n.vlan)
+        {
+            return Err(NetworkRefusal::VlanTaken {
+                network: other.clone(),
+            });
+        }
+        let reshaped = old.is_some_and(|o| {
+            o.vlan != n.vlan
+                || o.subnet != n.subnet
+                || o.prefix != n.prefix
+                || o.responder != n.responder
+        });
+        if reshaped {
+            return in_use.map_or(Ok(()), Err);
+        }
+        // A pool or gateway that no longer holds a leased address would
+        // leave a lease outside I2.
+        if let Some(((vm, nic), _)) = self.leases.iter().find(|(_, h)| {
+            h.network == name
+                && (n.is_infrastructure(h.address)
+                    || (h.asked.is_none()
+                        && !(u32::from(n.pool.0)..=u32::from(n.pool.1))
+                            .contains(&u32::from(h.address))))
+        }) {
+            return Err(NetworkRefusal::InUse {
+                vm: vm.clone(),
+                nic: *nic,
+            });
+        }
+        Ok(())
+    }
+
+    /// Ends the quarantines that are over at `now`; whether any did.
+    fn expire(&mut self, now: u64) -> bool {
+        let before = self.quarantined.len();
+        self.quarantined.retain(|_, until| *until > now);
+        self.quarantined.len() != before
+    }
+
+    /// Tries again every waiting NIC that `which` picks, in key order.
+    fn retry(&mut self, rec: &Record, out: &mut Vec<Outcome>, which: impl Fn(&NicAsk) -> bool) {
+        let picked: Vec<NicKey> = self
+            .waiting
+            .iter()
+            .filter(|(_, w)| which(&w.ask))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in picked {
+            if let Some(w) = self.waiting.remove(&key) {
+                self.allocate(&key, &w.ask, Some(&w.reason), rec, out);
+            }
+        }
+    }
+
+    /// Writes the leases on network `name` again, whose gateway or DNS
+    /// servers changed: the responder answers with what the lease says.
+    fn renew(&self, name: &str, n: &Network, rec: &Record, out: &mut Vec<Outcome>) {
+        let held = self.leases.iter().filter(|(_, h)| h.network == name);
+        out.extend(held.map(|(key, h)| leased(key, h, n, rec)));
+    }
+
+    fn release(&mut self, key: &NicKey, rec: &Record, out: &mut Vec<Outcome>) {
+        let Some(h) = self.leases.remove(key) else {
+            return;
+        };
+        self.holders.remove(&(h.network.clone(), h.address));
+        let until = rec.at_ms.saturating_add(self.quarantine_ms);
+        self.quarantined.insert((h.vlan, h.address), until);
+        out.push(Outcome::Released {
+            vm: key.0.clone(),
+            nic: key.1,
+            network: h.network,
+            address: h.address,
+            cause: rec.cause.clone(),
+        });
+    }
+
+    /// Leases `ask` an address, or has it wait. `was` is why it waited until
+    /// now, which isn't written again.
+    fn allocate(
+        &mut self,
+        key: &NicKey,
+        ask: &NicAsk,
+        was: Option<&Refusal>,
+        rec: &Record,
+        out: &mut Vec<Outcome>,
+    ) {
+        match self.pick(ask) {
+            Ok((address, n)) => {
+                self.holders
+                    .insert((ask.network.clone(), address), key.clone());
+                let held = Held {
+                    network: ask.network.clone(),
+                    vlan: n.vlan,
+                    mac: ask.mac,
+                    address,
+                    asked: ask.address,
+                };
+                out.push(leased(key, &held, &n, rec));
+                self.leases.insert(key.clone(), held);
+            }
+            Err(reason) => {
+                if was != Some(&reason) {
+                    out.push(Outcome::Refused {
+                        vm: key.0.clone(),
+                        nic: key.1,
+                        network: ask.network.clone(),
+                        reason: reason.clone(),
+                        cause: rec.cause.clone(),
+                    });
+                }
+                let ask = ask.clone();
+                self.waiting.insert(key.clone(), Waiting { ask, reason });
+            }
+        }
+    }
+
+    /// The address for `ask`, by the controller's rule: the fixed one if it
+    /// is free, or else the lowest free address of the pool.
+    fn pick(&self, ask: &NicAsk) -> Result<(Ipv4Addr, Network), Refusal> {
+        let n = self.networks.get(&ask.network).ok_or(Refusal::NoNetwork)?;
+        if let Some((key, _)) = self
+            .leases
+            .iter()
+            .find(|(_, h)| h.network == ask.network && h.mac == ask.mac)
+        {
+            return Err(Refusal::MacTaken {
+                vm: key.0.clone(),
+                nic: key.1,
+            });
+        }
+        let free = |a: Ipv4Addr| -> Result<(), Refusal> {
+            if let Some((vm, nic)) = self.holders.get(&(ask.network.clone(), a)) {
+                return Err(Refusal::Taken {
+                    vm: vm.clone(),
+                    nic: *nic,
+                });
+            }
+            if self.quarantined.contains_key(&(n.vlan, a)) {
+                return Err(Refusal::Quarantined);
+            }
+            Ok(())
+        };
+        if let Some(a) = ask.address {
+            if !n.is_host(a) {
+                return Err(Refusal::NotInSubnet);
+            }
+            if n.is_infrastructure(a) {
+                return Err(Refusal::Infrastructure);
+            }
+            free(a)?;
+            return Ok((a, n.clone()));
+        }
+        let (lo, hi) = (u32::from(n.pool.0), u32::from(n.pool.1));
+        (lo..=hi)
+            .map(Ipv4Addr::from)
+            .find(|a| free(*a).is_ok())
+            .map(|a| (a, n.clone()))
+            .ok_or(Refusal::PoolFull)
+    }
+}
+
+fn leased(key: &NicKey, h: &Held, n: &Network, rec: &Record) -> Outcome {
+    Outcome::Leased {
+        vm: key.0.clone(),
+        nic: key.1,
+        network: h.network.clone(),
+        mac: h.mac,
+        address: h.address,
+        prefix: n.prefix,
+        gateway: n.gateway,
+        dns: n.dns.clone(),
+        cause: rec.cause.clone(),
+    }
+}

@@ -107,6 +107,8 @@ plugin, a missing label, memory, vCPUs or pool, in that order.
 
 ## Not yet
 
+- **Volumes by themselves**, and VMs that use an existing one:
+  [volumes-and-networks.md](volumes-and-networks.md), Proposed.
 - **The workload.** The step is a pure Rust crate. Running it needs
   felixd's Rust SDK ([felixd#458](https://github.com/GetFelix/felixd/issues/458)),
   the readers of each input's records, and its snapshot.

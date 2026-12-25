@@ -57,7 +57,7 @@ PAGES = [
     ("/cluster", "/cluster", "cluster"),
     ("/capacity", "/capacity", "capacity"),
     ("/workloads", "/workloads", "workloads"),
-    ("/why", "/why", "why"),
+    ("/why?:from", "/why", "why"),
     ("/run", "/run", "run"),
     ("/run/:noun", "/run/vm", "run-vm"),
     ("/stats", "/stats", "stats"),
@@ -83,6 +83,11 @@ PAGES = [
     ("/workloads", "/workloads?state=stale", "workloads-stale"),
     ("/workloads", "/workloads?state=failed", "workloads-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
+    ("/run", "/run?state=ready", "run-ready"),
+    ("/run", "/run?state=refused", "run-refused"),
+    ("/why?:from", "/why?state=ready", "why-start"),
+    ("/why?:from", "/why?from=/proc/temp-alerts@9412&state=ready", "why-ready"),
+    ("/why?:from", "/why?from=/proc/no-such@1&state=ready", "why-unknown"),
     # The desktop app's first screen, with two settings at fault.
     ("/", "/?state=connect", "connect"),
 ]
@@ -260,7 +265,7 @@ class Browser:
 
     def press(self, key: str, code: str, ctrl: bool = False):
         """Presses and releases a key, as the keyboard does."""
-        text = {} if ctrl else {"text": key}
+        text = {} if ctrl else {"text": "\r" if key == "Enter" else key}
         self.cdp("Input.dispatchKeyEvent", type="keyDown", key=key, code=code, modifiers=2 if ctrl else 0, **text)
         self.cdp("Input.dispatchKeyEvent", type="keyUp", key=key, code=code, modifiers=2 if ctrl else 0)
 
@@ -333,7 +338,7 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
     """What a page shown in one state of its reads (`?state=`) gives away of
     the sample, or claims to be current when it is not. `text` is all there is
     on the page, `moment` what a person sees on the top bar's button."""
-    _, asked, state = address.partition("?state=")
+    _, asked, state = re.split(r"([?&]state=|$)", address, maxsplit=1)
     # The first screen is not a view of a cluster.
     if not asked or state == "connect":
         return []
@@ -413,6 +418,7 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     expect("[ steps back 30 seconds", browser.until(SHOWS, "14:04:30", seconds=5))
     browser.press("l", "KeyL")
     expect("L returns to live", browser.until(SHOWS, "LIVE", seconds=5))
+    expect("the tab is named after the page", browser.run("return document.title.startsWith('Cluster ');"))
     # The timeline runs from 13:40:00 to 14:05:00; its middle is 13:52:30.
     browser.click(*browser.run(MIDDLE))
     expect("a press on the timeline moves there", browser.until(SHOWS, "13:52:", seconds=5))
@@ -422,6 +428,13 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     time.sleep(0.5)
     expect("a key typed in the search box is only typed", browser.run(SHOWS, "13:52:")
            and browser.run("return document.getElementById('jump').value === 'l';"))
+    # Ctrl K also selects what is there, so this replaces it.
+    browser.press("k", "KeyK", ctrl=True)
+    for key in "counter":
+        browser.press(key, f"Key{key.upper()}")
+    browser.press("Enter", "Enter")
+    expect("the search box is empty after it goes to a page, and keeps the focus", browser.until(
+        "return document.title.startsWith('Workloads ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
 
     saved = out / "saved"
     shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's

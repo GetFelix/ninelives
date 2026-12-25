@@ -501,6 +501,8 @@ pub(crate) struct Workload {
     /// The input records it has not read yet, once it has started.
     pub(crate) behind: Option<Lag>,
     pub(crate) last: String,
+    /// Its last output as a path, for Why. `last` can be a claim.
+    pub(crate) written: Option<String>,
     pub(crate) system: bool,
 }
 
@@ -553,6 +555,9 @@ fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -
             .and_then(|n| n.parse().ok())
             .map(Lag::exact),
         last: last.to_string(),
+        written: last
+            .strip_prefix('@')
+            .map(|at| format!("/proc/{name}@{}", at.replace(',', ""))),
         system: false,
     }
 }
@@ -891,6 +896,13 @@ mod tests {
         assert_eq!(Tally::of(&[]), Tally::default());
         assert_eq!(t.needing("you"), "1 needs you");
         assert_eq!(Tally::default().needing("you"), "0 need you");
+    }
+
+    #[test]
+    fn a_workloads_last_record_has_a_path() {
+        let row = |last| w("a", "node-1", 1, "running", "0", last);
+        assert_eq!(row("@1,234").written.as_deref(), Some("/proc/a@1234"));
+        assert_eq!(row("none").written, None);
     }
 
     #[test]

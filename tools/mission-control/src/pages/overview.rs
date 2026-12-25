@@ -72,7 +72,7 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
         },
         Section {
             name: "Why",
-            to: Route::Why {},
+            to: Route::why(),
             q: "What caused this record?",
             kv: [
                 ("Start from", "any record".to_string()),

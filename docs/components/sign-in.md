@@ -293,10 +293,14 @@ Meets S10 for people. Adds an S7 row (7444 on the issuer role).
    input, so the grant has to be decided from what admission already reads.
    Pick: `nl-people`, when it certifies a person's device, publishes a typed
    request `ninelives:people/groups@1` on `sys.intake`, keyed by the person's
-   principal, with the groups from the ID token; admission accepts that type
-   only from `nl-people`'s own principal, folds the newest per person, and
-   maps groups to its grants in its policy. **End sessions** publishes the
-   same request with no groups. Why: no Felix change and no second input;
+   principal, with the groups from the ID token and the certificate's end;
+   admission accepts that type only from `nl-people`'s own principal, folds
+   the newest per person, passes over one past its end, and maps groups to
+   its grants in its policy. `nl-people` answers with the certificate only
+   once the record is on the log, so a group taken away at the IdP can't
+   outlive the next sign-in. **End sessions** publishes the same type with no
+   groups, the one form admission also takes from a principal its policy lets
+   end sessions: it can only take away. Why: no Felix change and no second input;
    admission decides from data on its one stream, and `fx why` shows which
    record gave someone a grant. Cost: a person's groups in admission are as
    old as their last sign-in (12 hours at most, as Felix's own are for an

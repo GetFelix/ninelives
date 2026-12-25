@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn an_answer_that_was_lost_is_never_said_to_be_nothing() {
-        let lost = || anyhow::anyhow!("no answer within 5 seconds");
+        let lost = || std::io::Error::other("no answer within 5 seconds").into();
         let maybe = Stopped::MayHaveAsked {
             asked_at: 7,
             why: lost(),

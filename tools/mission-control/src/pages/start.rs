@@ -420,12 +420,12 @@ fn StreamField(
                     span { class: "hint", "It reads every record there, from the oldest that is kept." }
                 }
             }
-            if let Some(stream) = named {
+            if let Some(stream) = &named {
                 Input {
-                    place,
+                    place: place.clone(),
                     label: "Stream",
                     hint: "Its name, such as plant.temperature.",
-                    value: stream,
+                    value: stream.clone(),
                     fault,
                     needed: true,
                     onchange: move |text: String| {

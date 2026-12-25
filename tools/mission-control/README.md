@@ -28,10 +28,11 @@ The web build has no network client and shows the sample only
 
 An admin console in four parts (design: "Layout"): a top bar with the cluster,
 the tenant (switching signs in to that tenant), search, the replay position
-and the signed-in person; a resource tree on the left, by name as `fx ls`
-lists it, or grouped by machine, state or tenant, with the pages below it; the
-page, under a row of tabs where a few pages share an entry; and a strip of the
-tenant's latest requests and admission's answers at the bottom. On a phone the tree is a drawer.
+and the signed-in person; a sidebar on the left with the pages and, below them,
+the resource tree, by name as `fx ls` lists it, or grouped by machine, state or
+tenant; the page, under a row of tabs where a few pages share an entry; and a strip of the
+tenant's latest requests and admission's answers at the bottom, on every page but
+Activity's list of them. On a phone the sidebar is a drawer.
 
 The sample signs in as gabriel@getfelix.dev. The role menu under the name
 previews what each role template sees (decision 0016); a real build reads

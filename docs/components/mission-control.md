@@ -74,14 +74,18 @@ tokens, at every width from a phone to a wall screen.
   tenant), global search with `type:`, `state:`, `tag:` and `tenant:` terms,
   the replay position (LIVE or a past moment), a count of requests waiting on
   you, and the person's name, roles and sign-out.
-- **Resource tree** on the left, the first column of every page. Datacenter
+- **Resource tree** on the left, in the first column of every page, below the
+  pages. Datacenter
   (cluster scope, only for people with `cluster:*` grants), then tenants, then
   machines and what runs on each, then the resource types enabled plugins
   declare (VMs under their host, volumes, networks). It opens as the tree of
   names, as `fx ls` lists it, and can be grouped, like Proxmox's, by machine,
   by tenant, by tag and by state (needs you, degraded, healthy). Each row shows
-  the object's state as a dot and a word, never colour alone.
-- **Pages**, below the tree in the same column: Overview first, then four
+  the object's state as a dot and a word, never colour alone. The tree takes
+  the height the pages leave and scrolls in it, with the mouse or, once the
+  focus is on it, with the arrow keys. It is never lower than four rows: in a
+  window too short for that, the whole column scrolls.
+- **Pages**, at the top of the same column: Overview first, then four
   groups with a line between them. Each group has a name for a screen reader.
 
   | Group | Entries |
@@ -107,12 +111,13 @@ tokens, at every width from a phone to a wall screen.
 - **Request strip** at the bottom: every request made in the tenant, newest
   first, live, with who asked, what, admission's answer and the time. One
   click opens its Why, and a link opens them all under Activity. It can be collapsed to one line that still counts
-  waiting and refused requests.
+  waiting and refused requests. Activity's Requests page lists the same
+  requests in full, so it has no strip and uses the whole height.
 
 Lists are dense tables: 32-pixel rows, a sticky header, sortable columns, a
 column chooser, a filter box, and a checkbox column. Selecting rows (click,
 shift-click, `Ctrl A`) shows a bulk bar with the actions every selected row
-allows. On a phone the tree becomes a drawer and tables drop to the columns
+allows. On a phone the pages and the tree become a drawer and tables drop to the columns
 marked essential, but every action stays available.
 
 ### Roles
@@ -546,6 +551,8 @@ not cover yet:
   and a name the search finds. The same script checks at each width that the right
   tab and entry are marked, and presses each tab: it opens its page, the row does
   not move, the back button returns, and `/workloads` opens Programs.
+  At 1440 and 1024 px, and in the open drawer at 390, every entry has to be inside
+  the window without scrolling.
 - I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
   the web build's crates and fails if the reader or a network client is among
   them. In the desktop build a unit test reads the app's source: only

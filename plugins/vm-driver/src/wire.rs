@@ -83,6 +83,7 @@ enum PowerWire {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiskWire {
+    volume: String,
     serial: String,
     #[serde(default)]
     read_only: bool,
@@ -94,6 +95,7 @@ struct DiskWire {
 #[serde(deny_unknown_fields)]
 struct NicWire {
     mac: String,
+    vlan: u16,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +129,7 @@ struct CloudInitWire {
 struct SpecWire {
     vcpus: u16,
     memory_mib: u32,
+    vars: String,
     disks: Vec<DiskWire>,
     #[serde(default)]
     nics: Vec<NicWire>,
@@ -212,6 +215,7 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .disks
             .into_iter()
             .map(|d| Disk {
+                volume: d.volume,
                 serial: d.serial,
                 read_only: d.read_only,
                 boot: d.boot,
@@ -221,8 +225,9 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .spec
             .nics
             .iter()
-            .map(|n| mac(&n.mac).map(|mac| Nic { mac }))
+            .map(|n| mac(&n.mac).map(|mac| Nic { mac, vlan: n.vlan }))
             .collect::<Result<_>>()?,
+        vars: e.spec.vars,
         cloud_init,
     };
     spec.check()

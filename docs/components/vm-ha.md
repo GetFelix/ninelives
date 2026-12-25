@@ -1,6 +1,6 @@
 # Restarting a VM on another machine (`vm-ha`)
 
-Status: design draft for [#333](https://github.com/GetFelix/ninelives/issues/333), not accepted and not built. It needs a disk that another machine can open, which today means [storage-replicated](storage-replicated.md) ([0022](../decisions/0022-vm-disks-on-two-machines.md), accepted, not built).
+Status: design draft for [#333](https://github.com/GetFelix/ninelives/issues/333). The step is built in [`plugins/vm-ha/`](../../plugins/vm-ha/); the workload around it is not. It needs a disk that another machine can open, which today means [storage-replicated](storage-replicated.md) ([0022](../decisions/0022-vm-disks-on-two-machines.md), accepted, not built).
 
 ## What it does
 

@@ -141,7 +141,9 @@ the names of those that are missing.
 
 **A core machine that was off, or is new,** takes over the books of the others. It
 believes an entry when more than half of the core machines state it, each with a
-certificate valid now. Until it has done that it gives nothing. So a request that is
+certificate valid now. Each statement carries a random number that the newcomer chose, so
+a storage machine can't show it an old one from before an end, and a version that any of
+them calls ended is ended. Until it has done that it gives nothing. So a request that is
 older than its signer's certificate needs no second check.
 
 **A value that is made.** `make` has no hash in it, because nobody has drawn the value
@@ -330,7 +332,7 @@ For a core machine the list is every credential.
 | Every rule of an ask, each failing alone; an ask for work that moved away a moment ago; the same name in two namespaces | C3, C11 | Unit |
 | Every rule of the book, each failing alone: no signature, another person's, a certificate that ran out, no grant, a version that is taken, `set` for a cluster's key | C7, C8 | Unit |
 | Two core machines draw for one `make`, in every order of arrival, with one of three down | C8 | Model, every order |
-| A broker of ours writes an accepted `set` with its own value under the backups' key; puts an old value back after an end; answers an ask itself | C7, C9, C10: none is ever used | qemu |
+| A broker of ours writes an accepted `set` with its own value under the backups' key; puts an old value back after an end; answers an ask itself; shows a new core machine a statement from before an end | C7, C9, C10: none is ever used | qemu |
 | A marked value set, used for a volume and replaced; then a search of every stream, log line, metric, process list and disk of the test cluster | C1, C2 | qemu |
 | An iSCSI target that asks for a password: open, wrong password, a change while open, the box away for ten minutes | The table above | CI, with a real target |
 | Ceph's smallest cluster with a user limited to one pool | The same | CI |

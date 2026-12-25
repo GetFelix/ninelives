@@ -19,6 +19,10 @@ pub mod http;
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod https;
 #[cfg(all(feature = "host", target_os = "linux"))]
+pub mod image;
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub mod links;
+#[cfg(all(feature = "host", target_os = "linux"))]
 pub mod repo;
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod s3;
@@ -27,6 +31,8 @@ pub mod service;
 #[allow(unsafe_code)]
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod sys;
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub mod upload;
 
 pub use retention::{Backup, MAX_TIME, Plan, Policy, PolicyError, Reason, plan};
 

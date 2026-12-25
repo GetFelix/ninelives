@@ -190,6 +190,11 @@ fn messages_round_trip() {
         Request::List {
             after: Some(id("web-1-root")),
         },
+        Request::OpenImage {
+            vm: id("web-1"),
+            image: nl_vm_images::ImageId::from_digest([7; 32]),
+            namespace: id("acme"),
+        },
     ];
     for r in requests {
         assert_eq!(Request::decode(&r.encode()), Ok(r));
@@ -222,6 +227,8 @@ fn messages_round_trip() {
             Reason::NotReady,
             Reason::Layout,
             Reason::Failed,
+            Reason::NoImage,
+            Reason::ImageNamespace,
         ]
         .map(Reply::Refused),
     );
@@ -299,12 +306,17 @@ fn bad_messages_are_layout_errors() {
     for b in &bad {
         assert!(Request::decode(b).is_err(), "{b:?}");
     }
-    for b in [vec![4, 7], vec![7, 17], vec![7, 0], vec![5, 0], vec![3, 0]] {
+    for b in [vec![4, 9], vec![7, 17], vec![7, 0], vec![5, 0], vec![3, 0]] {
         assert!(Reply::decode(&b).is_err(), "{b:?}");
     }
     assert_eq!(
-        Request::decode(&[8]),
+        Request::decode(&[9]),
         Err(LayoutError("unknown request type"))
+    );
+    // An image id is 32 bytes.
+    assert_eq!(
+        Request::decode(&[8, 1, b'a', 0, 0]),
+        Err(LayoutError("short message"))
     );
 }
 

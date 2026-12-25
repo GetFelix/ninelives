@@ -41,6 +41,7 @@ nl-backup --config PATH [--timeout SECS] STEP
   list
   delete --vm VM --backup ID
   collect
+  image-fetch --record-fd FD --link-fd FD --out-fd FD   a VM image by a signed link
 ```
 
 The config is `name value` lines: `endpoint`, `port` (optional), `region`, `bucket`, `prefix`, `ca`, and the paths of three secret files, `access-key-file`, `secret-key-file` and `repository-key-file` (64 hex digits). The config holds no secret itself, so the files can come from whichever secret source the cluster settles on (vm-backup.md, "Keys and credentials").
@@ -50,3 +51,42 @@ Not yet: the init service entry and user, and the host side that runs it (storag
 ```
 cargo test --features host
 ```
+
+### Images
+
+`image-fetch` puts a VM image into a descriptor storage-local made
+([vm-images.md](../../docs/components/vm-images.md), "Fetching onto a
+machine"). The image's record (`nl_vm_images::record::Record`, as text)
+comes on one descriptor, and `nl-links`'s opened answer to the read (one
+`link GET <url>` line and a `key <base64>` line) on another; the link must name this machine's
+endpoint and bucket, or nothing is sent. It reads the encrypted object 8
+blocks at a time, opens each block with the key, which checks it, writes it
+at its place so absent blocks stay holes, and reads a range once more when
+a block does not open. It checks the object's parts as they end and the
+image's SHA-256 last. It reads no key from the machine. `Request::presign`
+in the S3 module gives the links `nl-links` hands out.
+
+`links::Signer::answer` is `nl-links`'s decision: given a request, who sent
+it (its principal and grants on the namespace) and the image's record and
+state, it signs the links that request may have, valid for 15 minutes, or
+refuses with one word (`grant`, `state`, `record`, `failed`). A compute
+machine reads an image that is uploaded or ready and gets its key; a
+principal with `image.upload` creates an upload, which makes the image's
+key and its wrapped form for the record, then gets the part links of an
+upload it wrote, 1000 at a time, each signing that part's
+`x-amz-checksum-sha256` from the record, with the list and complete links;
+the same principal may abort it; `image.delete` deletes an object whose
+record is gone. An image's object is `<prefix>/images/<namespace>/<id>`.
+The service around it (Felix's request and reply streams, sealing) comes
+next.
+
+`upload` is the part of `fx image upload` that reads the raw image and
+talks to the store. `object_parts` reads the image a second time, encrypts
+it block by block and gives the object's part checksums for the record,
+refusing an image that changed since the first read. `send_batch` takes one
+of `nl-links`'s `upload` answers (up to 1000 part links, the list link and
+the complete link), lists what the store already holds, refuses a part held
+with another checksum, and sends the rest four at a time, each part
+encrypted again on the fly from the image file; `complete_body` is the
+completion's XML. `upload::Linked` is the same over HTTPS, for links that
+name the configured endpoint.

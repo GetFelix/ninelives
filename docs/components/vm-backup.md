@@ -82,19 +82,31 @@ manifest over several objects would lift this and needs a new format.
 
 ### Keys and credentials
 
-The repository key (32 bytes) and the S3 access key come from the
-cluster's secret source, which plugins.md leaves open (shared with
-`nl-sandbox`'s credentials, plugins.md "Open questions"). Backups run
-nowhere but a test cluster until that is decided. Losing the repository key
-loses every backup; mission control shows its fingerprint, and the operator
-keeps a copy off the cluster.
+**Decided 2026-12-25** ([vm-images.md](vm-images.md)): `nl-links`, on the
+storage machines, is the one service that holds the bucket's key, for
+backups and images alike. It signs a link for each request (SigV4's query
+form, 15 minutes) and sends it sealed to the asker over Felix, so no
+machine that runs VMs holds a bucket key. `nl-backup` asks it for the
+links a step needs: a batch of up to 1000 objects per request for chunks
+(`HEAD` and `PUT` for a backup, `GET` for a restore), the manifest's, and
+list and delete links for a collection.
+
+Proposed: the repository key (32 bytes) is `nl-links`'s too, and reaches
+`nl-backup` inside the same sealed answer for each step, held in memory for
+that step only, so a compute machine keeps no key of the repository's
+either. Both keys come from the cluster's secret source, which plugins.md
+leaves open (shared with `nl-sandbox`'s credentials, plugins.md "Open
+questions"). Backups run nowhere but a test cluster until that is decided.
+Losing the repository key loses every backup; mission control shows its
+fingerprint, and the operator keeps a copy off the cluster.
 
 ### Services and steps
 
 | Part | Where | Does |
 |---|---|---|
 | Controller | felixd, deterministic | Schedules backups per policy, asks for them, plans retention ([retention](../../plugins/vm-backup/)), asks for prunes and collections, plans restores |
-| `nl-backup` | Each compute machine, its own user, no capabilities | Reads a snapshot from a descriptor `storage-local` passes it, uploads chunks and the manifest; for a restore, writes chunks into a descriptor of a new volume; outbound only to the S3 endpoint (S18) |
+| `nl-backup` | Each compute machine, its own user, no capabilities | Reads a snapshot from a descriptor `storage-local` passes it, uploads chunks and the manifest; for a restore, writes chunks into a descriptor of a new volume; fetches VM images ([vm-images.md](vm-images.md)); outbound only to the S3 endpoint (S18), by links from `nl-links`, holding no bucket key |
+| `nl-links` | Storage machines, its own user, no capabilities | Holds the bucket's key and signs links for backups and images; Felix only |
 | VM driver | `ninelives:vm-qemu` | Stops or pauses the VM's disk writes for the snapshot, then resumes |
 | `storage-local` | Its store | Takes and deletes the snapshot; creates the restore's volumes; passes descriptors |
 

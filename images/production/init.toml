@@ -129,7 +129,8 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "3
 # certificate, which names the member (felix#2802), so there is no peer
 # token. The API takes TLS with the cluster's client CA and binds each
 # token to its caller's certificate (S10). The bootstrap listener is on
-# loopback only, with the token the join made on this machine, for nl-form.
+# loopback only, with the token the join made on this machine, for nl-form
+# (the service `form` below).
 # FELIX_CONTROLPLANE_STORAGE_BACKEND = raft makes a member without the Raft
 # values refuse to start, rather than run on an empty store in memory.
 [[service]]
@@ -154,6 +155,37 @@ connect = ["tcp/9444"]
 stop_timeout_s = 30
 rlimits = { nofile = 65536 }
 cgroup = { cpu_weight = 1000, memory_min = "0", memory_low = "256M", memory_max = "1G", io_weight = 1000, pids_max = 512 }
+
+# nl-form (formation.md, "The cluster tenant"): once on every core machine,
+# after the control plane, it sends the issuer's seed to its own control
+# plane's bootstrap listener with the token the join made, and records in
+# its state directory that the tenant exists; every later start sees that
+# and exits 0. A core machine joined after formation has no seed and exits
+# 0 at once. It runs at a uid of its own, not the control plane's: the
+# token comes in its env from join/env (join_env), and the seed is in its
+# own credential directory, so it can read neither the control plane's keys
+# nor its Raft store, and the control plane cannot change its record.
+# connect_local lets it reach tcp/9095 on loopback and nowhere else: its
+# line in the packet filter names the interface lo. A run waits up to 270 s for a leader
+# and exits 75 to be started again; felixd's phase on a core machine waits
+# for it.
+[[service]]
+name = "form"
+roles = ["core"]
+phase = 4
+kind = "once"
+exec = ["/usr/lib/ninelives/nl-form", "--data", "/var/lib/ninelives"]
+uid = 1106
+gid = 1106
+state_dir = "form"
+quota = "1M"
+join_env = ["FELIX_AUTH_TENANT", "FELIX_BOOTSTRAP_TOKEN", "FELIX_RAFT_INITIAL_CLUSTER_STATE"]
+seccomp = "/usr/lib/ninelives/seccomp/form.bpf"
+landlock = { read = ["/var/lib/ninelives/credentials/form"], execute = ["/usr"], write = ["/var/lib/ninelives/form"] }
+connect_local = ["tcp/9095"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
 # The broker, on core and storage machines (join.md, "Core machines are
 # internal-only"). It cannot start yet: Felix needs FELIX_NODE_ADVERTISE_ADDR,

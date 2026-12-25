@@ -1160,7 +1160,7 @@ class Unprovisioned(unittest.TestCase):
 
     def test_a_service_that_needs_the_join_starting_still_fails(self):
         self.assertEqual(bi.AFTER_JOIN, {"nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
-                                         "control-plane", "broker", "felixd"})
+                                         "control-plane", "form", "broker", "felixd"})
         for name in sorted(bi.AFTER_JOIN):
             log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, rec("degraded", service=name, state="starting")])
             self.assertFalse(bi.unprovisioned(log), name)

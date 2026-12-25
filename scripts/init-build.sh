@@ -19,7 +19,7 @@
 #                                      from a copy of issuer/ and join/ at
 #                                      /build, so as root, as in the container
 #   init-build.sh build --work DIR --join
-#                                      nl-join, nl-tpm and nl-renew from
+#                                      nl-join, nl-tpm, nl-renew and nl-form from
 #                                      join/, with the same toolchain and
 #                                      the crates of its own Cargo.lock, for
 #                                      every image, leaving each in DIR/out
@@ -53,7 +53,7 @@ case ${4:-} in
     crate=issuer bins=(nl-issuer) out_name=nl-issuer bin_args=(--bin nl-issuer) ;;
   --join)
     [[ $cmd == build ]] || { echo "usage: --join is for build" >&2; exit 2; }
-    crate=join bins=(nl-join nl-tpm nl-renew) out_name="" bin_args=(--bin nl-join --bin nl-tpm --bin nl-renew) ;;
+    crate=join bins=(nl-join nl-tpm nl-renew nl-form) out_name="" bin_args=(--bin nl-join --bin nl-tpm --bin nl-renew --bin nl-form) ;;
   --network)
     [[ $cmd == build ]] || { echo "usage: --network is for build" >&2; exit 2; }
     crate=network bins=(nl-network) out_name="" bin_args=(--bin nl-network) ;;

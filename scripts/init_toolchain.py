@@ -12,7 +12,7 @@ The archives are pinned by SHA-256 in images/tools.toml ([rust]) because rustup
 does not enforce signatures; scripts/pin_toolchain.py checks the published
 signatures once, when a bump writes the pins. The crates are the ones in
 init/Cargo.lock, issuer/Cargo.lock (nl-issuer, built with the same pins
-for the issuer image), join/Cargo.lock (nl-join, nl-tpm and nl-renew, for
+for the issuer image), join/Cargo.lock (nl-join, nl-tpm, nl-renew and nl-form, for
 every image) and network/Cargo.lock (nl-network, the network service, for
 every image), each checked against the checksum there and laid
 out as one cargo directory source, so each build runs with `--locked

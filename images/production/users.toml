@@ -52,6 +52,21 @@ requirement = "S24: felixd, and its renewal helper, under a uid of their own (#6
 name = "felixd"
 gid = 1105
 
+# nl-form (formation.md, "The cluster tenant"): a uid of its own rather
+# than the control plane's, so the one process that holds the bootstrap
+# token besides the control plane holds nothing else of it.
+[[user]]
+name = "form"
+uid = 1106
+gid = 1106
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: nl-form makes the cluster tenant under a uid of its own (#6)"
+
+[[group]]
+name = "form"
+gid = 1106
+
 # nl-tpm (attested-join.md, "Who opens the TPM"), the only process that
 # opens the TPM after the join.
 [[user]]

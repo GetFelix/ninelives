@@ -146,6 +146,7 @@ landlock.read = ["/usr/lib", "/proc", "/var/lib/ninelives/credentials/felixd"]
 landlock.execute = ["/usr/lib/felixd/felixd"]
 landlock.devices = ["/dev/null", "/dev/urandom"]
 connect = ["udp/7000", "tcp/8443"]
+connect_local = ["tcp/9095"]
 stop_timeout_s = 135
 rlimits = { nofile = 65536 }
 oom_score_adj = 0
@@ -1376,7 +1377,14 @@ fn phase_0_has_no_network_rules() {
             "run_timeout_s = 30\n",
             "run_timeout_s = 30\nconnect = [\"tcp/443\"]\n",
         ),
-        "a phase 0 service has no `connect`, `listen`, `listen_local` or `metadata`",
+        "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local` or `metadata`",
+    );
+    refused(
+        &with(
+            "run_timeout_s = 30\n",
+            "run_timeout_s = 30\nconnect_local = [\"tcp/9095\"]\n",
+        ),
+        "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local` or `metadata`",
     );
 }
 
@@ -1434,6 +1442,38 @@ fn a_local_listen_is_a_listener_like_any_other() {
             "connect = [\"tcp/443\"]\nlisten_local = [\"tcp/9000\"]",
         ),
         "only a long-running service may `listen` or `listen_local`",
+    );
+}
+
+#[test]
+fn a_local_connect_is_tcp_on_loopback_alone() {
+    let local = with(
+        "connect = [\"tcp/443\"]",
+        "connect = [\"tcp/443\"]\nconnect_local = [\"tcp/9095\"]",
+    );
+    let c = load(local.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let s = c.services.iter().find(|s| s.name == "join").unwrap();
+    assert_eq!(
+        s.connect_local,
+        [Port {
+            proto: Proto::Tcp,
+            number: 9095
+        }]
+    );
+    // Landlock has no UDP right, and the packet filter accepts loopback.
+    refused(
+        &with(
+            "connect = [\"tcp/443\"]",
+            "connect = [\"tcp/443\"]\nconnect_local = [\"udp/9095\"]",
+        ),
+        "`connect_local` takes TCP ports only",
+    );
+    refused(
+        &with(
+            "connect = [\"tcp/443\"]",
+            "connect = [\"tcp/443\"]\nconnect_local = [\"tcp/443\"]",
+        ),
+        "connects to tcp/443 in both `connect` and `connect_local`",
     );
 }
 

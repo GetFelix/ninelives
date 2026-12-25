@@ -279,6 +279,11 @@ pub(crate) struct Service {
     /// rules let it bind them, and the packet filter opens nothing for
     /// them, since it accepts loopback already (#272).
     pub(crate) listen_local: Vec<Port>,
+    /// TCP ports it connects to on this machine alone, on loopback: its
+    /// Landlock rules let it connect to them, and the packet filter's line
+    /// for them names the output interface `lo`, so it can reach no other
+    /// machine on them (the formation's `nl-form`, formation.md).
+    pub(crate) connect_local: Vec<Port>,
     /// Whether it may reach `machine.metadata`.
     pub(crate) metadata: bool,
     /// `on_launcher_loss = "reboot"`: a lost launcher reboots the machine,
@@ -586,7 +591,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 30] = [
+const SERVICE_KEYS: [&str; 31] = [
     "name",
     "roles",
     "phase",
@@ -613,6 +618,7 @@ const SERVICE_KEYS: [&str; 30] = [
     "connect",
     "listen",
     "listen_local",
+    "connect_local",
     "metadata",
     "on_launcher_loss",
     "console",
@@ -672,6 +678,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let connect = parse_ports(&f, "connect", p);
     let listen = parse_ports(&f, "listen", p);
     let listen_local = parse_ports(&f, "listen_local", p);
+    let connect_local = parse_ports(&f, "connect_local", p);
     let metadata = f.boolean("metadata", p).unwrap_or(false);
     let console = f.boolean("console", p).unwrap_or(false);
     let children = f
@@ -716,6 +723,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         connect: connect?,
         listen: listen?,
         listen_local: listen_local?,
+        connect_local: connect_local?,
         metadata,
         reboot_on_loss,
         console,
@@ -996,11 +1004,29 @@ fn check_network(c: &Config, p: &mut Problems) {
         // Phase 0 runs before any interface is configured, and the packet
         // filter itself is phase 0: nothing there has a network to use.
         let listens = !s.listen.is_empty() || !s.listen_local.is_empty();
-        if s.phase == 0 && (!s.connect.is_empty() || listens || s.metadata) {
+        let connects = !s.connect.is_empty() || !s.connect_local.is_empty();
+        if s.phase == 0 && (connects || listens || s.metadata) {
             p.add(
                 &at,
-                "a phase 0 service has no `connect`, `listen`, `listen_local` or `metadata`",
+                "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local` or `metadata`",
             );
+        }
+        // Landlock's connect right is TCP's alone, so it could not hold a
+        // service to a UDP port here.
+        if s.connect_local.iter().any(|port| port.proto != Proto::Tcp) {
+            p.add(&at, "`connect_local` takes TCP ports only");
+        }
+        // One port is reached either from anywhere or on loopback alone.
+        for port in &s.connect_local {
+            if s.connect.contains(port) {
+                p.add(
+                    &at,
+                    format!(
+                        "connects to {} in both `connect` and `connect_local`",
+                        show_port(*port)
+                    ),
+                );
+            }
         }
         if listens && s.kind == Kind::Once {
             p.add(

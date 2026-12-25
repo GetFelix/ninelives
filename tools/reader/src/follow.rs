@@ -12,9 +12,8 @@ use tokio::time::{sleep, timeout};
 use crate::cluster::{self, Caches, Look, Memory, Unread};
 use crate::conn::{self, Conn};
 use crate::felix::Felix;
-use crate::path::At;
 use crate::requests::{self, Asked};
-use crate::walk::{Limits, Log, ReadError, Walk, why};
+use crate::walk::{Log, ReadError};
 
 /// Between two looks.
 const EVERY: Duration = Duration::from_secs(2);
@@ -55,23 +54,6 @@ pub async fn follow(conn: &Conn, mut tell: impl FnMut(News)) -> ! {
         }
         sleep(AGAIN).await;
     }
-}
-
-/// Connects and walks back from `start` once, giving up after `within`.
-pub async fn walk_back(
-    conn: &Conn,
-    start: At,
-    limits: Limits,
-    within: Duration,
-) -> Result<Walk, String> {
-    let walked = async {
-        let felix = Felix::connect(conn).await.map_err(|e| format!("{e:#}"))?;
-        Ok(why(&felix, start, limits).await)
-    };
-    timeout(within, walked).await.unwrap_or_else(|_| {
-        let within = within.as_secs();
-        Err(format!("no answer within {within} seconds"))
-    })
 }
 
 /// Whether the token may not read something a look reads.

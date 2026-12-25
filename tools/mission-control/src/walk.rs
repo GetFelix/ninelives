@@ -3,11 +3,11 @@
 
 use std::time::Duration;
 
-use ninelives_reader::follow::walk_back;
 use ninelives_reader::path::{output_stream, parse_at};
 use ninelives_reader::walk::{
     self, Bytes, Claim, End, Limits, Meta, Said, SpecFrom, Step, StepResult, Via, What,
 };
+use ninelives_reader::walk_back::walk_back;
 
 use crate::connect::Form;
 use crate::data::{hex, thousands};
@@ -43,10 +43,11 @@ fn trail(walk: &walk::Walk) -> Trail {
     let start = walk.start.path();
     let foot = match &walk.end {
         End::Source => "It ends at a record no workload wrote.".to_string(),
-        End::Marker => "It ends at a record felixd wrote itself.".to_string(),
+        End::Marker => {
+            "It ends at a kind of record felixd writes itself, which no input causes.".to_string()
+        }
         End::Response => {
-            "It ends at an effect's answer, which felixd brought in from outside the log."
-                .to_string()
+            "It ends at an effect's answer, which comes from outside the log.".to_string()
         }
         End::Stopped { at, why } => {
             let at = at
@@ -97,9 +98,9 @@ fn hop(found: &walk::Hop, depth: u8) -> Hop {
             body: text,
         } => {
             hop.kind = clean(kind);
-            hop.by = format!("felixd for {}, epoch {epoch}", clean(workload));
+            hop.by = format!("it says felixd, for {}, epoch {epoch}", clean(workload));
             hop.holder = "not looked up".to_string();
-            hop.held = Held::Unchecked("felixd wrote it itself".to_string());
+            hop.held = Held::Unchecked("it is not a step's record".to_string());
             hop.more = says
                 .iter()
                 .map(|(name, value)| (crate::ui::capitalize(name), said(value)))
@@ -117,9 +118,12 @@ fn hop(found: &walk::Hop, depth: u8) -> Hop {
         } => {
             let code = code.map_or(String::new(), |c| format!(" {c}"));
             hop.kind = format!("an effect's answer: {}{code}", clean(outcome));
-            hop.by = format!("felixd's executor for {}, epoch {epoch}", clean(workload));
+            hop.by = format!(
+                "it says felixd's executor, for {}, epoch {epoch}",
+                clean(workload)
+            );
             hop.holder = "not looked up".to_string();
-            hop.held = Held::Unchecked("felixd's executor wrote it".to_string());
+            hop.held = Held::Unchecked("it is not a step's record".to_string());
             hop.more = vec![(
                 "Answers".to_string(),
                 format!(
@@ -258,7 +262,8 @@ fn body(bytes: &Bytes) -> String {
         Err(_) => None,
     };
     let breaks = |c: char| matches!(c, '\n' | '\t');
-    let readable = |t: &&str| !t.chars().any(|c| c.is_control() && !breaks(c) && c != '\r');
+    let text = text.map(|t| t.replace("\r\n", "\n"));
+    let readable = |t: &String| !t.chars().any(|c| c.is_control() && !breaks(c));
     let mut out = match text.filter(readable) {
         Some(text) => text
             .chars()
@@ -347,6 +352,7 @@ mod tests {
         let shown = body(&b);
         assert!(shown.starts_with("éé"), "{}", shown.get(..20).unwrap_or(""));
         assert!(shown.ends_with("… and 3,952 bytes more"), "{shown}");
-        assert_eq!(body(&Bytes::of(b"a\nb\tc")), "a\nb\tc");
+        assert_eq!(body(&Bytes::of(b"a\r\nb\tc")), "a\nb\tc");
+        assert_eq!(body(&Bytes::of("a\u{61c}b".as_bytes())), "a\u{fffd}b");
     }
 }

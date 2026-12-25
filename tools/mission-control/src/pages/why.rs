@@ -177,7 +177,7 @@ fn OnCluster(from: String) -> Element {
         .value()
         .into_iter()
         .flatten()
-        .filter_map(|w| Some((w.name.clone(), w.last_path()?)))
+        .filter_map(|w| Some((w.name.clone(), w.written.clone()?)))
         .take(8)
         .collect();
     let answer = found.read().clone().flatten().filter(|_| !reading);

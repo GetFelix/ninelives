@@ -35,6 +35,7 @@ pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod walk;
+pub mod walk_back;
 
 /// felixd's own types in what [`cluster`] returns.
 pub mod status {

@@ -500,6 +500,8 @@ pub(crate) struct Workload {
     /// The input records it has not read yet, once it has started.
     pub(crate) behind: Option<Lag>,
     pub(crate) last: String,
+    /// Its last output as a path, for Why. `last` can be a claim.
+    pub(crate) written: Option<String>,
     pub(crate) system: bool,
 }
 
@@ -523,15 +525,6 @@ pub(crate) enum Stand {
 impl Workload {
     pub(crate) fn needs_operator(&self) -> bool {
         self.stand == Stand::NeedsYou
-    }
-
-    /// Its last output record, as Why takes it.
-    pub(crate) fn last_path(&self) -> Option<String> {
-        let digits = self.last.strip_prefix('@')?.replace(',', "");
-        digits
-            .chars()
-            .all(|c| c.is_ascii_digit())
-            .then(|| format!("/proc/{}@{digits}", self.name))
     }
 
     /// It runs and does not keep up with its input.
@@ -561,6 +554,9 @@ fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -
             .and_then(|n| n.parse().ok())
             .map(Lag::exact),
         last: last.to_string(),
+        written: last
+            .strip_prefix('@')
+            .map(|at| format!("/proc/{name}@{}", at.replace(',', ""))),
         system: false,
     }
 }
@@ -904,8 +900,8 @@ mod tests {
     #[test]
     fn a_workloads_last_record_has_a_path() {
         let row = |last| w("a", "node-1", 1, "running", "0", last);
-        assert_eq!(row("@1,234").last_path().as_deref(), Some("/proc/a@1234"));
-        assert_eq!(row("none").last_path(), None);
+        assert_eq!(row("@1,234").written.as_deref(), Some("/proc/a@1234"));
+        assert_eq!(row("none").written, None);
     }
 
     #[test]

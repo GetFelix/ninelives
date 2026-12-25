@@ -116,7 +116,7 @@ fn said(error: &ReadError) -> String {
 /// Whether `c` moves, turns or hides the text around it.
 pub(crate) fn hides(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 /// Text from a record or a peer, safe to show in a line: no control
@@ -145,7 +145,7 @@ fn rows(found: Vec<Found>) -> Vec<Workload> {
 }
 
 fn row(found: Found) -> Workload {
-    let (stand, state, behind, last) = match &found.found {
+    let (stand, state, behind, last, written) = match &found.found {
         Ok(at) => {
             let (stand, state) = match &at.state {
                 State::Running => (Stand::Runs, "running".to_string()),
@@ -158,18 +158,26 @@ fn row(found: Found) -> Workload {
                 }
             };
             let last = at.outputs.checked_sub(1);
+            // The id is good, or there would be no standing.
+            let written = at.last_written.map(|n| format!("/proc/{}@{n}", found.id));
             let behind = at.behind.map(|b| Lag {
                 at_least: b.at_least,
                 at_most: b.at_most,
             });
-            (stand, state, behind, last)
+            (stand, state, behind, last, written)
         }
         Err(why) => {
             let why = match why {
                 Unread::Records(why) => clean(why),
                 Unread::Read(error) => said(error),
             };
-            (Stand::Unknown, format!("not known: {why}"), None, None)
+            (
+                Stand::Unknown,
+                format!("not known: {why}"),
+                None,
+                None,
+                None,
+            )
         }
     };
     let known = stand != Stand::Unknown;
@@ -191,6 +199,7 @@ fn row(found: Found) -> Workload {
             None if known => "none".to_string(),
             None => "not known".to_string(),
         },
+        written,
         system: found.system,
     }
 }

@@ -13,6 +13,7 @@ fn found(id: &str, holder: Option<&str>, state: State) -> Found {
         found: Ok(Standing {
             state,
             outputs: 1_235,
+            last_written: Some(1_233),
             last_micros: None,
             behind: Some(Behind {
                 at_least: 12,

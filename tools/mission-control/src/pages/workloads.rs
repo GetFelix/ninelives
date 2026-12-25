@@ -219,7 +219,7 @@ pub(crate) fn Workloads() -> Element {
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
                 if !whole {
-                    if let Some(from) = w.last_path() {
+                    if let Some(from) = w.written.clone() {
                         div { class: "actions",
                             Link { class: "btn", to: Route::Why { from }, "Why its last output" }
                         }

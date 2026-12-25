@@ -189,7 +189,9 @@ request link there. The walk reads when the page is opened, on a connection of
 its own. It is shorter than `fx why`: 32 records, a claim no more than 8,192
 records back, and one minute in all. A walk that stops keeps what it read and
 says where it stopped and why. "Publisher is the holder" compares who the
-broker recorded for the record and for the claim it was written under. A
+broker recorded for the record and for the claim it was written under. For a
+record of felixd's own, such as a claim, there is no such check, so the page
+says what the record says of itself and who published it. A
 payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
 
 **Run on a cluster** lists the last 50 requests with admission's answers. It

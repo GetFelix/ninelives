@@ -78,7 +78,8 @@ user and still without a capability. The data partition stays ext4.**
   weakness.
 - No file system tool is in the image. The build has to write an empty XFS that the init
   can grow, as it does for ext4, and one grown from very small ends up in too many parts.
-  Whether the build can write one large enough is an open question for the image's design.
+  So the build makes one for each of 14 sizes, and the init writes the largest that fits
+  at first boot: [volumes-partition.md](../components/volumes-partition.md).
 - A snapshot makes the disk's later writes land elsewhere, so a disk with many snapshots
   gets into more pieces. `nl-storage-local` reports the count, and what to do about it is
   to be found out.

@@ -1,6 +1,6 @@
 # VM console (`nl-vm-console`)
 
-Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). Nothing here is built.
+Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). Nothing here is built. The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
 
 ## What it does
 
@@ -16,8 +16,9 @@ of the console flows.
 
 - Listen. Machines have no shell or remote login (S1), and this adds no
   port: not QEMU's VNC port, and not the port 5901 that
-  [plugins.md](../plugins.md) set aside for a TLS proxy (see the open
-  questions).
+  [plugins.md](../plugins.md) set aside for a TLS proxy. That way would
+  open a port on every compute machine to people's networks, need a
+  certificate per person, and check the grant itself.
 - Record what was typed or shown. A session's record is who, which VM,
   which console, and when it opened and closed.
 - Copy files or a clipboard, or attach a USB device or a CD.
@@ -168,13 +169,6 @@ computer (screen). `Ctrl-]` closes a serial session.
 
 ## Open questions
 
-- **How the bytes travel (Gabriel).** This page proposes Felix streams,
-  which adds no listener and makes the grant Felix's own. The other way is
-  [plugins.md](../plugins.md)'s: `nl-vm-console` on port 5901 with mutual
-  TLS as the person, which reaches a console in one hop but opens a port
-  on every compute machine to people's networks, needs a certificate per
-  person that the machines verify, and checks the grant itself. If this
-  page is taken, plugins.md's port row goes.
 - Whether mission control's RFB viewer is built in Dioxus or taken from an
   existing viewer compiled to WebAssembly.
 - Whether a screen session should be view-only unless asked, so a second

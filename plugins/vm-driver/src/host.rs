@@ -13,6 +13,14 @@
 //!    while the driver was down is stopped all the same. It looks again
 //!    every [`LOOK`], for a look that failed or a task that panicked.
 //!
+//! The list is never followed back: the newest version acted on is kept on
+//! the machine ([`Config::state`], `host-list`) and the list's tracker
+//! starts from it, so a cache that lags behind after a restart cannot hand
+//! out an older list. And no VM is stopped for being off the list until the
+//! list was read again at no lower version and still leaves it off
+//! ([`Stops`]), so a list that lags behind the VMs placed here stops none
+//! of them (#478).
+//!
 //! A VM's task claims `vm-qemu.vm.<id>`, holds the claim, and runs
 //! felixd-driver's `Resource::run` with [`VmPlugin`]. It ends only once the
 //! VM is gone from this host and not listed, or when the host loop stops:
@@ -29,6 +37,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -76,6 +85,9 @@ pub struct Config {
     pub tenant: String,
     pub namespace: String,
     pub timing: LeaseTiming,
+    /// A directory the driver keeps across restarts, on the machine's own
+    /// disk: what it must not forget, such as the newest host list acted on.
+    pub state: std::path::PathBuf,
 }
 
 impl Config {
@@ -109,6 +121,124 @@ pub fn placed_keys(entry: &desired::Desired) -> Result<BTreeSet<String>> {
         }
         desired::Desired::Deleted => BTreeSet::new(),
     })
+}
+
+/// The newest host list version acted on, kept in `path`: 0 with none.
+///
+/// # Errors
+///
+/// A file that does not read or holds no number: the driver does not start
+/// with a floor it cannot trust.
+pub fn read_floor(path: &std::path::Path) -> Result<u64> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text
+            .trim()
+            .parse()
+            .with_context(|| format!("{}: not a version", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e).with_context(|| format!("{}", path.display())),
+    }
+}
+
+/// Keeps `version` in `path` if it is newer than what is there, whole or not
+/// at all.
+pub fn raise_floor(path: &std::path::Path, version: u64) -> Result<()> {
+    if read_floor(path).unwrap_or(0) >= version {
+        return Ok(());
+    }
+    let temp = path.with_extension("tmp");
+    let write = || {
+        let mut file = std::fs::File::create(&temp)?;
+        writeln!(file, "{version}")?;
+        // On disk before it takes the name: an empty file after a power
+        // loss would read as no version, and the driver would not start.
+        file.sync_all()?;
+        std::fs::rename(&temp, path)
+    };
+    write().with_context(|| format!("{}", path.display()))
+}
+
+/// Which VMs off the host's list may be stopped. One is stopped only once a
+/// read of the list made after it went off, at no lower version than the
+/// list the loop follows, leaves it off too (#478): a list from a cache that
+/// lags behind stops nothing, and a VM placed here again meanwhile runs on.
+/// Until then it counts as listed, and stays running. Pure bookkeeping, so
+/// it is tested without Felix.
+#[derive(Default)]
+pub struct Stops {
+    /// Off the list, and confirmed off: stopped, and not asked about again
+    /// while the list leaves it off.
+    confirmed: BTreeSet<String>,
+}
+
+impl Stops {
+    /// What is off `list` and not confirmed yet: listed before, or running
+    /// here. Empty means nothing needs a second read.
+    pub fn doubtful<'a>(
+        &self,
+        list: &BTreeSet<String>,
+        listed: impl IntoIterator<Item = &'a String>,
+        here: &'a [String],
+    ) -> BTreeSet<String> {
+        listed
+            .into_iter()
+            .chain(here)
+            .filter(|k| !list.contains(*k) && !self.confirmed.contains(*k))
+            .cloned()
+            .collect()
+    }
+
+    /// The list the roster follows: `list`, and each doubtful key that
+    /// `fresh` (the keys a second read found, `None` with no such read)
+    /// does not leave off.
+    pub fn follow(
+        &mut self,
+        list: &BTreeSet<String>,
+        doubtful: BTreeSet<String>,
+        fresh: Option<&BTreeSet<String>>,
+    ) -> BTreeSet<String> {
+        self.confirmed.retain(|k| !list.contains(k));
+        let mut follow = list.clone();
+        for key in doubtful {
+            match fresh {
+                Some(keys) if !keys.contains(&key) => {
+                    self.confirmed.insert(key);
+                }
+                _ => {
+                    follow.insert(key);
+                }
+            }
+        }
+        follow
+    }
+
+    /// A key's task ended: asked about afresh if it shows up again.
+    pub fn ended(&mut self, key: &str) {
+        self.confirmed.remove(key);
+    }
+}
+
+/// The host's list read again, for [`Stops`]: its keys if the read found it
+/// at `at_least` or newer, the empty list if it found none and the list
+/// followed is a delete, `None` otherwise (an error, an older version, or no
+/// entry where there should be one).
+async fn read_again(
+    source: &impl desired::Source,
+    key: &str,
+    at_least: u64,
+    deleted: bool,
+) -> Option<BTreeSet<String>> {
+    match source.get(key).await {
+        Ok(Some((version, value))) if version >= at_least => {
+            placed_keys(&desired::Desired::Set { version, value }).ok()
+        }
+        Ok(None) if deleted => Some(BTreeSet::new()),
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "the host's list could not be read again");
+            None
+        }
+    }
 }
 
 /// Whether anything of the VM is on this host: a QEMU that has not exited,
@@ -255,6 +385,11 @@ impl Roster {
         }
         self.listed = now;
         start
+    }
+
+    /// The keys the last list named.
+    pub fn listed(&self) -> &BTreeSet<String> {
+        &self.listed
     }
 
     /// The VMs that run here: each not listed and with no task gets one,
@@ -483,16 +618,23 @@ pub async fn run<H: Hypervisor + 'static>(
         return Ok(());
     };
     let (mut host_seen, stop_host, held) = start_hold(&hosts, host.clone());
+    let floor_path = config.state.join("host-list");
     let set_up = async {
         let stream =
             actions::Felix::under(&client, &config.tenant, &config.namespace, &host).await?;
         let (log, _open) = ActionLog::open(stream, &host, &config.holder()).await?;
         let events = FelixEvents::under(&client, &config.tenant, &config.namespace, &host).await?;
-        let index = Watch::open(
-            desired_source(&client, &config),
-            Tracker::new(&wire::host_key(&config.host)),
-        )
-        .await?;
+        std::fs::create_dir_all(&config.state)
+            .with_context(|| format!("{}", config.state.display()))?;
+        let floor = read_floor(&floor_path)?;
+        let list_key = wire::host_key(&config.host);
+        // Nothing below the newest list acted on, from a cache behind it.
+        let tracker = if floor == 0 {
+            Tracker::new(&list_key)
+        } else {
+            Tracker::from(&list_key, floor)
+        };
+        let index = Watch::open(desired_source(&client, &config), tracker).await?;
         anyhow::Ok((log, events, index))
     };
     let (log, events, mut index) = match set_up.await {
@@ -548,8 +690,12 @@ pub async fn run<H: Hypervisor + 'static>(
     let mut checkpoint = tokio::time::interval(CHECKPOINT);
     checkpoint.tick().await;
     let mut look = tokio::time::interval(LOOK);
-    // Nothing runs here unlisted until a list was read.
-    let mut have_list = false;
+    // Nothing runs here unlisted until a list was read: the newest one read,
+    // its version (the delete's offset for a delete), and whether it is one.
+    let mut list: Option<(BTreeSet<String>, u64, bool)> = None;
+    let mut stops = Stops::default();
+    let list_key = wire::host_key(&config.host);
+    let source = desired_source(&client, &config);
     // The list's watch runs on a task of its own: what it waits for between
     // two reads is not started over each time something else happens here.
     let (send, mut lists) = tokio::sync::mpsc::channel(16);
@@ -557,7 +703,8 @@ pub async fn run<H: Hypervisor + 'static>(
         loop {
             match index.next().await {
                 Ok(entry) => {
-                    if send.send(entry).await.is_err() {
+                    let version = index.tracker().last();
+                    if send.send((entry, version)).await.is_err() {
                         return;
                     }
                 }
@@ -571,7 +718,7 @@ pub async fn run<H: Hypervisor + 'static>(
     let ended: Result<()> = loop {
         tokio::select! {
             entry = lists.recv() => {
-                let Some(entry) = entry else {
+                let Some((entry, version)) = entry else {
                     break Err(anyhow::anyhow!("the watch on the host's list ended"));
                 };
                 let now = match placed_keys(&entry) {
@@ -582,14 +729,32 @@ pub async fn run<H: Hypervisor + 'static>(
                         continue;
                     }
                 };
-                for order in roster.list(now) {
+                if let Err(error) = raise_floor(&floor_path, version) {
+                    tracing::warn!(error = %format!("{error:#}"), "the host's list version was not kept");
+                }
+                let deleted = matches!(entry, desired::Desired::Deleted);
+                // VMs taken off wait for the look, which reads the list
+                // again before it stops one; new ones start now.
+                let doubtful = stops.doubtful(&now, roster.listed(), &[]);
+                for order in roster.list(stops.follow(&now, doubtful, None)) {
                     spawn(&mut roster, &mut tasks, &mut ids, order);
                 }
-                have_list = true;
+                list = Some((now, version, deleted));
                 look.reset_immediately();
             }
-            _ = look.tick(), if have_list => {
-                for order in roster.running(running_here(&plugin).await) {
+            _ = look.tick(), if list.is_some() => {
+                let Some((now, version, deleted)) = list.as_ref() else { continue };
+                let here = running_here(&plugin).await;
+                let doubtful = stops.doubtful(now, roster.listed(), &here);
+                let fresh = if doubtful.is_empty() {
+                    None
+                } else {
+                    read_again(&source, &list_key, *version, *deleted).await
+                };
+                for order in roster.list(stops.follow(now, doubtful, fresh.as_ref())) {
+                    spawn(&mut roster, &mut tasks, &mut ids, order);
+                }
+                for order in roster.running(here) {
                     spawn(&mut roster, &mut tasks, &mut ids, order);
                 }
             }
@@ -603,6 +768,7 @@ pub async fn run<H: Hypervisor + 'static>(
                     Ok(_) => tracing::info!(%key, "task ended"),
                     Err(error) => tracing::error!(%key, %error, "a VM's task ended abnormally"),
                 }
+                stops.ended(&key);
                 if let Some(order) = roster.ended(&key) {
                     spawn(&mut roster, &mut tasks, &mut ids, order);
                 }

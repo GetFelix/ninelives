@@ -6,13 +6,16 @@ and [0016](../decisions/0016-mission-control-for-teams.md) (proposed). Code: [to
 ## What it does
 
 Mission control shows a NineLives cluster on one screen, in a browser, as a
-desktop app or on a phone. Seven pages answer seven questions: Overview (where
-the cluster stands and what needs you), Cluster (which machines are up and
+desktop app or on a phone. Its main pages each answer a question: Overview
+(where the cluster stands and what needs you), Programs (is each program keeping
+up, with its records, lease history, effects, spec and state), Run (start new
+work: plan it against admission, then submit), Cluster (which machines are up and
 what each runs, at any past moment), Capacity (how much room is left and what
-happens if a machine is lost), Workloads (is each workload keeping up, with
-its records, lease history, effects, spec and state), Why (what caused this
-record, the same walk as `fx why`), Run (start new work: plan it against
-admission, then submit) and Stats (how the last hour, day or week went). One
+happens if a machine is lost), Requests (what was asked for, and admission's
+answers), Why (what caused this record, the same walk as `fx why`) and Stats (how
+the last hour, day or week went). A program is what felixd calls a workload. The
+pages say program; ids, stream names, `fx` commands, record fields and grants keep
+felixd's word, and so does this document where it is about them. One
 moment is shared by every page: live by default, or a past moment picked on
 Cluster's timeline or in Why, with `[` and `]` stepping 30 seconds and `L`
 returning to live.
@@ -77,16 +80,33 @@ tokens, at every width from a phone to a wall screen.
   declare (VMs under their host, volumes, networks). It opens as the tree of
   names, as `fx ls` lists it, and can be grouped, like Proxmox's, by machine,
   by tenant, by tag and by state (needs you, degraded, healthy). Each row shows
-  the object's state as a dot and a word, never colour alone. Below the tree,
-  the cluster-wide pages that are not one object: Overview, Capacity, Run,
-  Stats, Access and Audit.
+  the object's state as a dot and a word, never colour alone.
+- **Pages**, below the tree in the same column: Overview first, then a few
+  under each heading.
+
+  | Heading | Entries |
+  |---|---|
+  | Programs | Programs, Library, Run |
+  | Machines | Machines, then each resource type an enabled plugin declares (virtual machines, volumes, networks) |
+  | Activity | Activity, Stats |
+  | Access | Access |
+
+  Two entries hold three pages each, as one row of tabs above the page's heading:
+  Machines, Cluster and Capacity under Machines; Requests, Why and Audit under
+  Activity. A tab is a link to a page with an address of its own, so the back
+  button, a middle click and a copied address work. The row stays when the page
+  has nothing from a cluster yet. The entry stays marked on each of its tabs and
+  on the pages opened from them, such as one machine's. `src/nav.rs` holds the
+  entries, the tabs and the names the search box knows a page by. `workloads`
+  finds Programs, and the address `/workloads` opens it.
 - **Object pane.** A header with the object's name, kind, state and the
   actions the person may take on it, then one row of tabs chosen by the kind
-  (a machine: Summary, Workloads, Drains, Hardware, Requests; a workload:
-  Summary, Records, Leases, Effects, Spec, Why). One level of tabs, never two.
+  (a machine: Summary, Programs, Drains, Hardware, Requests; a program:
+  Summary, Records, Leases, Effects, Spec, Why). One level of tabs, never two, so
+  one machine's page does not show the row that Machines is in.
 - **Request strip** at the bottom: every request made in the tenant, newest
   first, live, with who asked, what, admission's answer and the time. One
-  click opens its Why. It can be collapsed to one line that still counts
+  click opens its Why, and a link opens them all under Activity. It can be collapsed to one line that still counts
   waiting and refused requests.
 
 Lists are dense tables: 32-pixel rows, a sticky header, sortable columns, a
@@ -103,7 +123,7 @@ page, which shows the lines first; after that it is an ordinary Felix role.
 
 | Template | What it can do | Felix grants (summary) |
 |---|---|---|
-| Viewer | See every workload, record and request in the tenant | `stream.subscribe` and `cache.read` on `T/*/*` |
+| Viewer | See every program, record and request in the tenant | `stream.subscribe` and `cache.read` on `T/*/*` |
 | Operator | Viewer, plus submit and stop work | Viewer, plus `stream.publish` on the tenant's intake stream |
 | Machine operator | Drain, reboot and power machines (0014), in the operator tenant | `node.view:cluster:*`, `cache.write` on felixd's `drains` cache, `stream.publish` on `sys.intake`, and admission's `node.*` grants; never Felix's `node.manage`, which changes broker membership |
 | VM operator | Operator, plus create, start, stop, delete and open the console of VMs | Operator, plus admission's `vm.*` grants from `vm-qemu` on `vm:*` |
@@ -119,7 +139,7 @@ plugin never changes a role by itself.
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Workloads, Names, Why, Run, the resource tree and the
+  cluster on Overview, Programs, Names, Requests, Why, the resource tree and the
   request strip, and starts entries from the Library;
   every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
@@ -257,7 +277,7 @@ page says when the workload has written more since, and reads again when asked.
 **Paths.** A page writes a record and a workload the way fx takes them:
 `/proc/stats@41`, `/sys/intake@12`, `/stream/sensors.temp@7`, and `/proc/stats`
 for the workload. The search box takes the same: a record opens in Why, a
-workload on Workloads, and any other path on Names. Drains and grants have no
+workload on Programs, and any other path on Names. It also takes a page's name. Drains and grants have no
 path yet.
 
 **Names.** `/names` and the paths under it show the tree of names
@@ -272,8 +292,10 @@ tree counts it as lost and the Machine grouping still lists it. Not built
 yet: the tree at a past moment, and binding a name. Without the name service
 the page says it is not running and shows the rest.
 
-**Run on a cluster** lists the last 50 requests with admission's answers. It
-starts nothing yet.
+**Requests** (`/activity`) lists the last 50 requests with admission's answers.
+
+**Run on a cluster** starts nothing itself yet. It leads to the Library, gives the
+`fx run` command for a module of one's own, and links to Requests.
 
 A machine is lost when its entry in `nodes` goes away, which felixd lets
 happen when the machine stops renewing it. It stays listed as lost for an
@@ -464,12 +486,12 @@ until the reader can check who may read a file there.
   names the missing range; the export is never presented as complete.
 - **The answer to a start is lost, or does not come in 30 seconds.** The page
   says that the request may have arrived, or that it stands and may still be
-  accepted, and to look on Run before trying again. It is never sent again by
+  accepted, and to look under Activity before trying again. It is never sent again by
   itself. The answer is kept while the app is open, also when the person goes to
   another page or back to the connection settings, and the next start form
   shows it.
 - **It panics, or is closed, while a start waits.** The request is one record,
-  so it is there or it is not, and nothing is left half done. Run shows it, and
+  so it is there or it is not, and nothing is left half done. Requests shows it, and
   admission's answer, when the app is open again. The lints that deny `unwrap`, `expect`,
   indexing and unchecked integer arithmetic keep the known causes out.
 
@@ -520,6 +542,10 @@ not cover yet:
   `csp.txt`, and anything it refuses fails the page; the keys, the timeline
   and the saved export are used under it too. A fault that has to wait is
   listed in the script with its issue.
+- The pages' places: unit tests in `src/nav.rs` hold every entry and tab to a page
+  and a name the search finds. The same script checks at each width that the right
+  tab and entry are marked, and presses each tab: it opens its page, the row does
+  not move, the back button returns, and `/workloads` opens Programs.
 - I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
   the web build's crates and fails if the reader or a network client is among
   them. In the desktop build a unit test reads the app's source: only

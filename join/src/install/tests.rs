@@ -469,8 +469,8 @@ fn saved_issuer_lines_must_be_the_join_s_own() {
     assert!(load(&disk).unwrap().issuers.is_empty());
 }
 
-/// A founding core member's seed goes beside the control plane's
-/// certificates, at their mode; the bootstrap token from step 8 ends
+/// A founding core member's seed goes to `nl-form`'s credential
+/// directory, at the certificates' mode; the bootstrap token from step 8 ends
 /// `join/env` with the join's other lines.
 #[test]
 fn a_founding_member_s_seed_and_bootstrap_token_are_installed() {
@@ -483,13 +483,10 @@ fn a_founding_member_s_seed_and_bootstrap_token_are_installed() {
     let saved = load(&disk).unwrap();
     assert_eq!(install(&disk, &saved), Ok(Role::Core));
     assert_eq!(
-        disk.file("credentials/control-plane/seed.json").unwrap(),
+        disk.file("credentials/form/seed.json").unwrap(),
         br#"{"display_name":"lab"}"#
     );
-    assert_eq!(
-        disk.mode("credentials/control-plane/seed.json"),
-        Some(0o640)
-    );
+    assert_eq!(disk.mode("credentials/form/seed.json"), Some(0o640));
     let env = String::from_utf8(disk.file(ENV).unwrap()).unwrap();
     assert!(env.ends_with(&token), "{env}");
     // No seed, no file.
@@ -497,7 +494,7 @@ fn a_founding_member_s_seed_and_bootstrap_token_are_installed() {
     let disk = Disk::default();
     let saved = w.saved(&disk);
     assert_eq!(install(&disk, &saved), Ok(Role::Core));
-    assert_eq!(disk.file("credentials/control-plane/seed.json"), None);
+    assert_eq!(disk.file("credentials/form/seed.json"), None);
 }
 
 #[test]

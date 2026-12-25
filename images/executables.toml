@@ -33,7 +33,8 @@ needed = ["libm.so.6", "libnettle.so.8", "libgnutls.so.30", "libcap.so.2", "libs
 
 # The join's programs (scripts/init-build.sh build --join), in every
 # variant: nl-join, the first-boot join (#5); nl-tpm, which signs with the
-# cluster key (#268); nl-renew, the renewal helper (#63). Only the
+# cluster key (#268); nl-renew, the renewal helper (#63); nl-form, which
+# makes the cluster tenant (#6). Only the
 # production image runs them (images/production/init.toml). As for nl-issuer, the loader is a DT_NEEDED entry on x86_64 only.
 [[executable]]
 path = "/usr/lib/ninelives/nl-join"
@@ -72,6 +73,20 @@ needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
 
 [[executable]]
 path = "/usr/lib/ninelives/nl-renew"
+origin = "ninelives-join (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-form"
+origin = "ninelives-join (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-form"
 origin = "ninelives-join (this commit)"
 arches = ["aarch64"]
 requirement = "S1, S4"

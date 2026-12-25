@@ -1,8 +1,9 @@
 # Cluster formation
 
-Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Slice 2 is built
-(the issuer, the join's checks and `fx issuer form`), and slice 4's control plane is in the
-production image; `nl-form` is not built yet, so a formed cluster has no tenant. Part of
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Slices 2 and 3
+are built (the issuer, the join's checks, `fx issuer form` and `nl-form`), and slice 4's
+services are in the production image, `nl-form` among them; only a qemu formation (slice 5)
+shows them working together. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).
@@ -134,18 +135,55 @@ so the first wins and the others get 409. The init passes it only to the
 services that list it in `join_env`: the control plane and `nl-form`.
 
 **`nl-form`.** A `once` service on the core role, phase 4, after the
-control plane, at the control plane's uid. It waits until its control
-plane answers on loopback, then sends the seed below with the token:
+control plane, at a uid of its own, `form` (below). It waits until its
+control plane answers on `127.0.0.1:9095`, then sends the seed below with
+the token in `X-Felix-Bootstrap-Token`, as the whole body of one
+bootstrap call. That one call is every step: Felix 0.8.1 creates the
+tenant and its signing keys, registers the issuer with its inline keys,
+writes the seed's rules and groupings, the cluster-scope ones included,
+and makes `group:<issuer>#operators` tenant admin in one atomic store
+operation (felix-controlplane-service, `api/bootstrap.rs`), so there is no
+half-formed tenant to finish and nothing a second call could add.
 
-- 200 or 409: the tenant exists. It writes
-  `credentials/control-plane/formed` and exits 0; on every later boot it
-  sees the file and exits 0 at once.
-- Anything else: it exits 75 and the init starts it again after the usual
+- 200, or 409 with Felix's code `already_initialized`: the tenant exists.
+  It writes `form/formed` in its state directory and exits 0; on every
+  later boot it sees the file and exits 0 without a connection. A call
+  whose answer was lost, after a timeout or Felix's 503 "may still have
+  committed", settles as 409 on the next one. If the file cannot be
+  written it exits 75, and the next run gets 409 and writes it.
+- 400, 401, 404, 405, 415 or 422: a wrong token, seed or listener, which
+  no retry changes. It exits 78 and writes nothing.
+- Anything else, a refused connection or a 409 with another code included:
+  it tries again every 5 seconds for as long as another call (at most 35
+  seconds) still ends within 270 seconds, then exits 75 under its
+  `run_timeout_s` of 300, and the init starts it again after the usual
   backoff. Before the founding set has all started, the control plane has
   no leader and answers 503, which is this case.
 
+A core machine joined after formation has `existing` and no seed: it says
+so and exits 0. A seed beside any state but `new`, `new` without a seed,
+or a seed and no token, means the join's files disagree, and it exits 78.
+It checks the tenant, the token (64 lowercase hex digits) and the seed
+(printable ASCII from `{` to `}`, at most Issued's 16 KiB) before
+anything is sent, and never prints the token.
+
+Why a uid of its own. `nl-form` needs the token and the seed, and the
+design first put it at the control plane's uid for them, which `init check`
+allows only a renewal helper. It needs neither of the control plane's
+files: the init gives it the token from `join/env` in its environment
+(`join_env`), as it gives the control plane, and the join installs the
+seed in `credentials/form`, which only `form`'s group reads, since the
+control plane never reads the seed itself. So it runs as `form`, with
+Landlock reading only that directory and writing only its state
+directory, and `connect_local = ["tcp/9095"]`: the packet filter lets its
+uid out on loopback to that port and nowhere else
+([firewall](firewall.md#the-ruleset)), and Landlock lets it connect to
+that port alone. The address is fixed in the program. At the control
+plane's uid it would also have held the control plane's keys and Raft
+store, and the control plane could have rewritten its record.
+
 **The seed.** Built by the issuer and delivered in a founding member's
-Issued answer as `credentials/control-plane/seed.json`, so it is the same
+Issued answer as `credentials/form/seed.json`, so it is the same
 on every member and no machine composes it:
 
 | Field | Value |
@@ -245,9 +283,9 @@ New assets and where they sit:
 
 | Asset | Where | Who can use it |
 |---|---|---|
-| Bootstrap token | `join/env` on each core machine, passed to the control plane and `nl-form` | Root, init and the control plane's uid on that machine |
+| Bootstrap token | `join/env` on each core machine, passed to the control plane and `nl-form` | Root, init, the control plane's uid and `form`'s on that machine |
 | Founding set, member numbers, addresses | Issuer registry | Operators, through Form and token commands |
-| Seed | `credentials/control-plane/` on founding members | The control plane's uid |
+| Seed | `credentials/form/` on founding members | `form`'s group; the join writes it, and `nl-form`'s Landlock rules only read it |
 | Operator assertions | The issuer, per Admin connection | Listed operators |
 
 | Threat | What stops it |
@@ -256,7 +294,9 @@ New assets and where they sit:
 | A member speaks for another in Raft | The member name in its Raft certificate, which only the issuer signs, checked on every message by Felix |
 | A forged peer list or address | The list comes in the Issued answer over the pinned issuer connection; a man in the middle cannot change it, and a wrong address only fails the handshake, since the certificate names the address |
 | Two groups formed (split brain) | Felix's first-boot rule: every member must answer empty; the forming mark is on disk before a vote |
-| A second bootstrap with another identity provider | Felix's bootstrap is once per tenant: 409. A new tenant could be created with the token, so the token never leaves the machine and is readable only by the control plane's uid, init and root. Code running as that uid already holds the store, so the token adds no power there |
+| A second bootstrap with another identity provider | Felix's bootstrap is once per tenant: 409. A new tenant could be created with the token, so the token never leaves the machine and is readable only by the control plane's uid, `form`'s, init and root. Code running as the control plane's uid already holds the store, so the token adds no power there. `form`'s uid runs only `nl-form`, once a boot, which sends the issuer's seed and nothing else |
+| `nl-form` sends the token somewhere else | The address is fixed in the program, `127.0.0.1:9095`; its uid's only packet filter line is out on loopback to tcp/9095, its Landlock rules connect to that port alone, and its seccomp profile allows IPv4 TCP sockets only |
+| A tampered seed | The issuer builds it and the join installs it from the pinned connection, in `credentials/form`, which `nl-form`'s Landlock rules only read; `nl-form` sends it verbatim and composes nothing |
 | Bootstrap reached from the network | It listens on 127.0.0.1 only |
 | The issuer is compromised | It already yields every machine identity (0008, 0009). Formation adds the founding set and the seed, which are the same power: it could name its own machines as founders of a new cluster, but not take over a formed one, whose Raft group refuses unknown members |
 | An operator key is stolen | Removing the operator at the issuer stops new assertions; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default |
@@ -269,8 +309,11 @@ New assets and where they sit:
    values, the Raft and API certificates' new SANs, the seed, retiring
    Fetch; the join writes `FELIX_BOOTSTRAP_TOKEN` on core machines.
 3. `nl-form`, in `join/` beside `nl-renew`, and its seccomp profile.
+   *Built.*
 4. The image: control plane, broker and felixd services in
-   `images/production/init.toml` with these settings, `nl-form`.
+   `images/production/init.toml` with these settings, `nl-form`. *Built,*
+   with the init's `connect_local` for `nl-form`; the broker waits on the
+   two open points above.
 5. A qemu test: one founding core machine and a test issuer, formed,
    bootstrapped, a token exchanged; then three.
 6. Operator assertions at the issuer and `fx cluster init`.

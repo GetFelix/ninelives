@@ -101,6 +101,7 @@ design. Every one runs under its own non-zero uid from its first instruction
 | join | the join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | all | 2, first boot only | The join's uid never runs again after it succeeds (T71). PID 1 starts it only when `$DATA/join/role` does not exist; the join writes that file last, after everything else it writes is synced. A machine with a broken join state is wiped and rejoins. |
 | nl-tpm | `nl-tpm` ([attested-join.md](attested-join.md#renewal)) | core | 3 | Signs renewals with the cluster key for the renewal helpers' uids; the only process that opens the TPM after the join. |
 | control-plane | Felix release | core | 3 | Raft over mutual TLS with the member's certificate, the API over TLS with the cluster's client CA, the bootstrap listener on loopback ([formation.md](formation.md)). |
+| form | `nl-form` ([formation.md](formation.md#the-cluster-tenant)) | core | 4, once each boot | Makes the cluster tenant through its own control plane's bootstrap listener, once, and records that it has; every later boot it reads the record and exits 0 at once. Its own uid, `form`, not the control plane's (below). |
 | broker | Felix release | core, storage | 4 | Needs the control plane. Cannot start until a design gives it the address it advertises (`FELIX_NODE_ADVERTISE_ADDR`); runs as a core broker on both roles until the core and storage settings can differ (images/production/init.toml). |
 | felixd | felixd release | all | 5 | Needs Felix ([felixd-contract.md](../felixd-contract.md#starting)). |
 
@@ -110,6 +111,19 @@ certificates into, `credentials/control-plane`, `credentials/broker` and
 each service in the config and nothing else; a role whose credential
 directory had no service would fail its join. The production image's entries are in
 `images/production/init.toml` (#6).
+
+`nl-form` needs two things that are the control plane's on paper: the
+bootstrap token and the seed. It runs at a uid of its own anyway, with no
+exception to the rules that let only a renewal helper and a `state_of`
+service share another service's uid ([The config](#the-config)). The token
+comes in its environment from `join/env`, as the control plane's does
+(`join_env`), so it needs no file of the control plane's; the join
+installs the seed in `credentials/form`, which only `form`'s group reads,
+because the control plane itself never reads it. Sharing the control
+plane's uid would have given the one process that sends the bootstrap call
+the control plane's keys and its Raft store as well, and let the control
+plane rewrite `nl-form`'s record. Its `connect_local` reaches the
+bootstrap port on loopback and nowhere else.
 
 Phase 0 is part of early boot ([Boot, as root](#boot-as-root) step 10): its
 services are `once`, run before the drop, and any result but exit 0 is
@@ -287,7 +301,10 @@ What each part is for:
   its ruleset from them ([firewall.md](firewall.md)). `listen_local` lists
   ports a service binds for this machine alone, such as a metrics
   listener on `127.0.0.1`: the packet filter opens nothing for them, since
-  it accepts loopback already. The TCP ports among all four are also the
+  it accepts loopback already. `connect_local` lists TCP ports a service
+  connects to on this machine alone: its packet filter line names the
+  output interface `lo`, so no other machine is reached on them, as
+  `nl-form` reaches the control plane's bootstrap listener. The TCP ports among all four are also the
   service's Landlock network rules ([Service
   profiles](#service-profiles)).
 - `on_launcher_loss = "reboot"` marks the services whose lost launcher
@@ -310,8 +327,9 @@ What each part is for:
   image build refuses it in production and test images.
 - `quota` is an ext4 project quota on the state directory, so one service
   filling the disk cannot starve Felix or the init's records.
-- `kind = "once"` is for the firewall (phase 0) and the join: each must
-  exit 0 before the next phase starts. The join also has
+- `kind = "once"` is for the firewall (phase 0), the join and `nl-form`:
+  each must exit 0 before the next phase starts, and any other exit starts
+  it again after the usual backoff. The join also has
   `first_boot = true`, which makes PID 1 skip it once `$DATA/join/role`
   exists. The join's exit 78 means a permanent failure: PID 1 marks it
   `failed` and does not restart it.
@@ -384,7 +402,7 @@ join's `exec` ends with exactly `--data <data_mount>` and, when any
 service lists `join_env`, `--join-env` with every such name once, in byte
 order, joined by commas, the names the join lets the issuer set
 ([join design](join.md#files-the-join-writes)); and
-ports, `listen`, `listen_local`, `metadata` and `machine.metadata` follow the rules in
+ports, `connect`, `connect_local`, `listen`, `listen_local`, `metadata` and `machine.metadata` follow the rules in
 [firewall.md](firewall.md#the-config); and the Felix settings S10 lists
 ([requirements](../requirements.md#s10-settings)) hold in every service's
 `env`: none of the never-set settings appears at any value, in `env` or
@@ -2502,7 +2520,7 @@ file and no file capabilities, and the image build fails if one appears
 
 Each program a service runs has its own seccomp profile in
 [`images/seccomp/`](../../images/seccomp/): `felix-controlplane`,
-`felix-broker`, `felixd`, `join`, `renew` and `tpm` so far
+`felix-broker`, `felixd`, `join`, `renew`, `tpm` and `form` so far
 ([#272](https://github.com/GetFelix/ninelives/issues/272)). A profile lists
 the calls the program may make by name, a few with conditions on their
 arguments, and says for each group where the calls come from.
@@ -2571,6 +2589,13 @@ compiled program, loaded by a small loader in front of `execve`: the join
 joined, the helper renewed, `nl-tpm` signed, and the only call refused was
 `sched_getaffinity` (below).
 
+`nl-form` was recorded the same way, against a fake bootstrap listener on
+loopback that checks the token and answers as Felix 0.8.1 does: two 503s
+then a 200, a start that finds its record, a 409, a 401, nothing listening
+(cut short in its wait), a member that is not founding, a missing `$DATA`
+and bad arguments. Each then ran again under the compiled program with the
+same results, and again the only call refused was `sched_getaffinity`.
+
 | Program | Calls, x86_64 / aarch64 | With conditions |
 |---|---|---|
 | felix-controlplane | 82 / 74 | `socket` IPv4 and IPv6 only; `socketpair` Unix only; `ioctl` `FIONBIO` only; `prctl` `PR_SET_NAME` and `PR_SET_VMA` |
@@ -2579,6 +2604,7 @@ joined, the helper renewed, `nl-tpm` signed, and the only call refused was
 | join | 62 / 58 | `socket` IPv4 or IPv6 and `SOCK_STREAM` only; `pwrite64` and `fdatasync` on fd 3 only; `ioctl` `FIONBIO` only; `prctl` `PR_GET_AUXV` only; `clock_adjtime` on `CLOCK_REALTIME` only |
 | renew | 57 / 53 | `socket` Unix, IPv4 or IPv6 and `SOCK_STREAM` only; `setsockopt` the two timeouts and `TCP_NODELAY` only; `getsockopt` `SO_ERROR` only; `ioctl` `FIONBIO` only; `clock_adjtime` on `CLOCK_REALTIME` only |
 | tpm | 53 / 47 | `socket` Unix and `SOCK_STREAM` only; `getsockopt` `SO_PEERCRED` only; `setsockopt` the two timeouts only; `ioctl` `FIONBIO` only; `futex` `FUTEX_WAIT_BITSET_PRIVATE` only (`thread::park`) |
+| form | 52 / 48 | `socket` IPv4 and `SOCK_STREAM` only; `setsockopt` the two timeouts only; `getsockopt` `SO_ERROR` only; `ioctl` `FIONBIO` only |
 
 Decided:
 
@@ -2643,7 +2669,7 @@ broker's run marks in `/dev/shm`, which the earlier rules already refused.
 Every service's ruleset handles `LANDLOCK_ACCESS_NET_BIND_TCP` and
 `LANDLOCK_ACCESS_NET_CONNECT_TCP` (ABI 4; the launcher needs 6), and allows
 a TCP `bind` only on a port in `listen` or `listen_local` and a `connect`
-only to a port in `connect`, or to the metadata port for the join. A
+only to a port in `connect` or `connect_local`, or to the metadata port for the join. A
 service with no TCP port can do neither. It is a second check behind the
 packet filter, which still decides the addresses: Landlock sees only the
 port. What it adds is that a compromised service cannot bind a listener

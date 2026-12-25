@@ -97,6 +97,7 @@ table inet ninelives {
 \t\tmeta skuid 1102 tcp dport 8443 accept
 \t\tmeta skuid 1105 tcp dport 8443 accept
 \t\tmeta skuid 1105 udp dport 7000 accept
+\t\tmeta skuid 1105 oif \"lo\" tcp dport 9095 accept
 \t}
 }
 ";
@@ -104,6 +105,28 @@ table inet ninelives {
 #[test]
 fn the_first_boot_ruleset() {
     assert_eq!(render(&compile(&valid(), Scope::FirstBoot)), FIRST_BOOT);
+}
+
+/// A `connect_local` port is reached on loopback alone: the rule names
+/// the output interface, and comes after every `connect` rule.
+#[test]
+fn a_local_connect_goes_out_on_loopback_only() {
+    let r = compile(&valid(), Scope::Role(Role::Core));
+    let last = r.output.last().unwrap();
+    assert_eq!(
+        last.matches,
+        [
+            Match::SkUid(1105),
+            Match::LoopbackOut,
+            Match::Port(tcp(9095))
+        ]
+    );
+    assert_eq!(last.verdict, Verdict::Accept);
+    // No rule lets tcp/9095 out anywhere else.
+    assert!(r.output.iter().all(|rule| {
+        !rule.matches.contains(&Match::Port(tcp(9095)))
+            || rule.matches.contains(&Match::LoopbackOut)
+    }));
 }
 
 #[test]

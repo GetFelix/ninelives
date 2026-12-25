@@ -616,7 +616,7 @@ letter then uppercase letters, digits and underscores, and a value of 0 to
 1023 printable ASCII bytes. Tags 9 and 10 are the only fields that repeat.
 Tag 12, optional, after the storage root, is a founding core member's
 bootstrap seed, 1 to 16384 bytes of printable ASCII JSON, installed as
-`credentials/control-plane/seed.json`
+`credentials/form/seed.json`, where only `nl-form` reads it
 ([formation](formation.md#the-cluster-tenant)).
 
 Following [formation](formation.md#what-a-core-machine-is-given), the join also checks, beside
@@ -896,7 +896,7 @@ All under `$DATA`, through directories the init made
 | `join/pending/issued` | 0600 | The issuer's Issued answer, verbatim | Right after the checks pass |
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |
 | `credentials/<service>/*.key`, `*.pem` | 0640, group service (setgid directory) | As in the table above | After `issued` is saved |
-| `credentials/control-plane/seed.json` | 0640, group control-plane | A founding core member's bootstrap seed, the answer's tag 12, verbatim ([formation](formation.md#the-cluster-tenant)) | After the certificates |
+| `credentials/form/seed.json` | 0640, group form | A founding core member's bootstrap seed, the answer's tag 12, verbatim ([formation](formation.md#the-cluster-tenant)) | After the certificates |
 | `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem`, `storage.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
 | `join/env` | 0640, group init | `NAME=value` lines from the answer, then those in `join/pending/issuers`. An answer that sets either of the join's own names is refused | After the credentials |
 | `join/role` | 0640, group init | The role name | Last |

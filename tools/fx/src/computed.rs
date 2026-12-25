@@ -934,7 +934,7 @@ async fn matching<L: Log>(
 ) -> Result<cat::Shown, String> {
     let tail = match log.tail(&stream).await {
         Ok(tail) => tail,
-        Err(ReadError::NoStream) => {
+        Err(ReadError::NoStream | ReadError::Unassigned) => {
             return Err(format!(
                 "Felix knows no stream {}: nothing has been written to it yet, or no broker \
                  serves it",

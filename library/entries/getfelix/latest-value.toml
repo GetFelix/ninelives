@@ -1,4 +1,4 @@
-# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+# The module is latest.wasm of felixd 0.2.0-preview.4, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/latest-value"
 version = "1.0.0"
@@ -15,7 +15,7 @@ level = 12
 [[program]]
 name = "latest"
 kind = "stream"
-module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+module = "sha256:ca96b6e72a04f3503f08849c7ee89c54ef69ca12736bfa8e8625e578494be975"
 view = "latest"
 
 [program.names]

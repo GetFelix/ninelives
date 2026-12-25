@@ -76,7 +76,8 @@ to 60 seconds (`--wait-secs`) for admission's decision and the spec record
 for it. Admission decides under the cluster's policy, and the requester is
 you as the broker authenticated you, so only a workload's owner (or an
 operator) can change it. Everything but the module and its inputs is
-felixd's default; other settings stay with `felixd run`. On a workload that
+felixd's default; other settings stay with `felixd run`. Each `--in` has to
+name a stream that exists, or nothing is written. On a workload that
 exists, it refuses before writing anything if the workload has output and the
 module or inputs differ (admission would accept it and the node would park it
 as a spec conflict), or if its spec sets anything fx run would send as the
@@ -95,7 +96,8 @@ would read stream `readings`; without it the app gets a new stream, which
 `start` prints, since records go there. An operator has to grant whoever sends
 them publish on it. `start` first checks that the cluster can run the entry,
 says everything that is missing at once, and writes nothing if anything is.
-No entry's module is published yet, so `start` refuses them all for now.
+Four entries have a published module: threshold alert, rolling summary, latest
+value, and filter and route. `start` refuses the other four for now.
 `--entry` reads an entry from a file, and `--module` uploads its module from
 one.
 

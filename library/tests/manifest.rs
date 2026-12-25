@@ -30,8 +30,7 @@ fn good() -> Entry {
 /// Each change is refused, for one reason, at the place it was made.
 #[test]
 fn each_change_is_refused_where_it_is() {
-    let zeros = "0".repeat(64);
-    let module = format!("module = \"sha256:{zeros}\"");
+    let module = format!("module = \"sha256:{}\"", good().programs[0].module);
     let cases: &[(&str, &str, &str)] = &[
         ("format = 1", "format = 2", "format 2 is not 1"),
         ("format = 1\n", "", "format = 1 is missing"),
@@ -145,6 +144,31 @@ fn each_change_is_refused_where_it_is() {
             "[[\"above\", \"below\"]]",
             "[\"above\"]",
             "program.alert.one-of: ",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[\"below\", \"above\"]",
+            "program.alert.ordered: holds something that is not two settings",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[[\"above\", \"above\"]]",
+            "program.alert.ordered: holds something that is not two settings",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[[\"below\", \"over\"]]",
+            "program.alert.ordered: \"over\" is not a setting",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[[\"for\", \"above\"]]",
+            "program.alert.ordered: \"for\" is not a number",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[[\"below\", \"above\"]]\norder = 1",
+            "program.alert.order: is not a field",
         ),
         (
             "read = \"?\"",
@@ -352,6 +376,7 @@ fn clients_read_the_envelope_and_the_state() {
     let program = &shown["programs"][0];
     assert_eq!(program["names"][0]["read"], "?");
     assert_eq!(program["one-of"][0][1], "below");
+    assert_eq!(program["ordered"][0][1], "above");
     assert_eq!(program["settings"][5]["max"], 10_000.0);
     assert_eq!(shown["watch"]["figures"][0]["bad"]["op"], ">");
     assert_eq!(

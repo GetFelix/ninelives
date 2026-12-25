@@ -6,7 +6,7 @@
 //! are. What a bound leaves out is said to be unknown, never guessed.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use felixd_core::lease::Lease;
@@ -16,12 +16,13 @@ use felixd_core::snapshot::{self, SnapshotHeader};
 use felixd_core::spec::WorkloadSpec;
 use felixd_core::status::{self, Found, State};
 use felixd_core::{merge, names};
+use futures_util::future::{try_join, try_join_all};
 use futures_util::{StreamExt, stream};
 use tokio::time::timeout;
 
 use crate::formats::workloads_value;
 use crate::path::{StreamRef, valid_id};
-use crate::walk::{Log, ReadError, Rec, read};
+use crate::walk::{Log, ReadError, Rec, known_tail, read};
 
 /// Workloads read at the same time.
 const AT_ONCE: usize = 8;
@@ -114,7 +115,8 @@ pub struct Standing {
     /// When the last record there was written, in microseconds since 1970.
     pub last_micros: Option<u64>,
     /// Input records it has not taken yet, over all its inputs. `None` when
-    /// nothing within the bounds of a look shows how far it is.
+    /// nothing within the bounds of a look shows how far it is, or a stream it
+    /// takes them from is gone.
     pub behind: Option<Behind>,
 }
 
@@ -132,6 +134,8 @@ pub struct Behind {
 #[derive(Debug, Default)]
 pub struct Memory {
     snapshots: RefCell<HashMap<String, (u64, Option<SnapshotHeader>)>>,
+    /// The streams a look found records on.
+    written: RefCell<HashSet<String>>,
 }
 
 /// Reads the cluster once. Pass the same `memory` each time.
@@ -217,7 +221,9 @@ async fn standing<L: Log + Caches>(
         return Err(Unread::Records("its id is not a workload id".to_owned()));
     }
     let spec = workloads_value(spec).map_err(|e| Unread::Records(format!("its spec: {e}")))?;
-    let (outputs, recent) = end_of(log, &spec.output, 1).await?;
+    let made = seen(log, memory, &spec.output).await?;
+    let outputs = made.unwrap_or(0);
+    let recent = held(log, &spec.output, outputs.saturating_sub(1), outputs).await?;
     let last = recent.last();
     let spec_version = match last {
         // Only a failure record names a version.
@@ -231,6 +237,12 @@ async fn standing<L: Log + Caches>(
     })
     .await?;
     let (last_written, written) = written.unzip();
+    let behind = match behind(log, memory, id, &spec, lease, made, written).await {
+        // A stream it was seen to use, and Felix says there is none. An input
+        // can be deleted, and the rest of the row still holds.
+        Err(Unread::Read(ReadError::Unassigned)) => None,
+        behind => behind?,
+    };
     Ok(Standing {
         state: status::state(Found {
             spec: &spec,
@@ -241,7 +253,7 @@ async fn standing<L: Log + Caches>(
         outputs,
         last_written,
         last_micros: last.map(|r| r.timestamp_micros),
-        behind: behind(log, memory, id, &spec, outputs, written).await?,
+        behind,
         spec,
     })
 }
@@ -251,10 +263,23 @@ async fn behind<L: Log>(
     memory: &Memory,
     id: &str,
     spec: &WorkloadSpec,
-    outputs: u64,
+    lease: Option<&Lease>,
+    made: Option<u64>,
     written: Option<OutputHeader>,
 ) -> Result<Option<Behind>, Unread> {
-    let (snaps, taken) = snapshot(log, memory, id).await?;
+    // A machine has it, so it may have written there, and a broker that just
+    // came up may know no such stream.
+    if lease.is_some() && made.is_none() {
+        return Ok(None);
+    }
+    let outputs = made.unwrap_or(0);
+    // A node claims a workload on its output stream before it takes a
+    // snapshot, so with no such stream there is none. Asking for a stream that
+    // does not exist takes a second or more, and a row has ROW_WITHIN.
+    let (snaps, taken) = match made {
+        Some(_) => snapshot(log, memory, id).await?,
+        None => (0, None),
+    };
     // With none on a stream it starts at the first input, unless the bound
     // hid one.
     if (written.is_none() && outputs > LOOK_BACK) || (taken.is_none() && snaps > LOOK_BACK) {
@@ -270,24 +295,38 @@ async fn behind<L: Log>(
     };
     let sources = spec.sources();
     if let ([only], false) = (sources.as_slice(), spec.merged()) {
-        let (tail, _) = end_of(log, only, 0).await?;
+        let tail = used(seen(log, memory, only).await?, next)?;
         return Ok(Some(range(tail.saturating_sub(next))));
     }
     // Its steps are entries of its merge log, which says what was taken from
     // each input. The entries it has not stepped through are left to do too.
-    let (steps, recent) = end_of(log, &names::merge_stream(id), 1).await?;
+    let merged = names::merge_stream(id);
+    let tails = try_join_all(sources.iter().map(|input| seen(log, memory, input)));
+    let (steps, tails) = try_join(seen(log, memory, &merged), tails).await?;
+    let steps = used(steps, next)?;
+    let recent = held(log, &merged, steps.saturating_sub(1), steps).await?;
     let unread = |e: String| Unread::Records(format!("its merge log: {e}"));
     let last = recent.last().map(|r| merge::decode(&r.payload));
     let last = last.transpose().map_err(|e| unread(e.to_string()))?;
     let cursor = merge::cursor(last.as_ref(), sources.len()).map_err(|e| unread(e.to_string()))?;
     let mut left = range(steps.saturating_sub(next));
-    for (input, next) in sources.iter().zip(cursor) {
-        let (tail, _) = end_of(log, input, 0).await?;
-        let unmerged = tail.saturating_sub(next);
+    for (tail, next) in tails.into_iter().zip(cursor) {
+        let unmerged = used(tail, next)?.saturating_sub(next);
         left.at_least = left.at_least.saturating_add(unmerged);
         left.at_most = left.at_most.saturating_add(unmerged);
     }
     Ok(Some(left))
+}
+
+/// Where a stream ends of which a workload has taken every offset below
+/// `next`. If it took any, the stream is or was there, and an answer that it is
+/// not says nothing about how far behind the workload is.
+fn used(tail: Option<u64>, next: u64) -> Result<u64, ReadError> {
+    match tail {
+        Some(tail) => Ok(tail),
+        None if next > 0 => Err(ReadError::Unassigned),
+        None => Ok(0),
+    }
 }
 
 /// The snapshot stream's next offset and its latest snapshot.
@@ -297,7 +336,7 @@ async fn snapshot<L: Log>(
     id: &str,
 ) -> Result<(u64, Option<SnapshotHeader>), ReadError> {
     let stream = names::snapshot_stream(id);
-    let (tail, _) = end_of(log, &stream, 0).await?;
+    let tail = seen(log, memory, &stream).await?.unwrap_or(0);
     let known = memory.snapshots.borrow().get(id).copied();
     if let Some((_, taken)) = known.filter(|(at, _)| *at == tail) {
         return Ok((tail, taken));
@@ -344,6 +383,24 @@ fn taken(record: &[u8]) -> Option<SnapshotHeader> {
     }
 }
 
+/// Where stream `name` ends, or `None` when nobody made it yet, as for a
+/// workload that was just started. Asked once, as the next look asks again. A
+/// stream an earlier look found records on is not one that does not exist,
+/// whatever a broker that just came up says of it.
+async fn seen<L: Log>(log: &L, memory: &Memory, name: &str) -> Result<Option<u64>, ReadError> {
+    match log.tail(&StreamRef::named(name)).await {
+        Ok(tail) => {
+            if tail > 0 {
+                memory.written.borrow_mut().insert(name.to_owned());
+            }
+            Ok(Some(tail))
+        }
+        Err(ReadError::NoStream) => Ok(None),
+        Err(ReadError::Unassigned) if !memory.written.borrow().contains(name) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// A stream's next offset and its last records, up to `back` of them. A stream
 /// nobody wrote yet has none.
 pub(crate) async fn end_of<L: Log>(
@@ -352,11 +409,7 @@ pub(crate) async fn end_of<L: Log>(
     back: u64,
 ) -> Result<(u64, Vec<Rec>), ReadError> {
     let stream = StreamRef::named(name);
-    let tail = match log.tail(&stream).await {
-        Ok(tail) => tail,
-        Err(ReadError::NoStream) => return Ok((0, Vec::new())),
-        Err(e) => return Err(e),
-    };
+    let tail = known_tail(log, &stream).await?.unwrap_or(0);
     let records = held(log, name, tail.saturating_sub(back), tail).await?;
     Ok((tail, records))
 }

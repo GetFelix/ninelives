@@ -22,11 +22,14 @@ time, never read. On success it prints the platform manifest's digest and the co
 digest, one per line: the engine reports one of them as the loaded image's id.
 """
 import argparse
+import email.utils
 import hashlib
+import http.client
 import json
 import pathlib
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,6 +48,14 @@ DIGEST = re.compile(r"sha256:([0-9a-f]{64})")
 # Manifests are small; a layer of the slim image is about 30 MB.
 MAX_MANIFEST = 4 << 20
 MAX_BLOB = 1 << 30
+# A refusal the registry may lift on its own (#480): Docker Hub's rate limit,
+# its 5xx answers, and a connection dropped or timed out. Each is retried
+# with a growing wait, or a longer one the answer's Retry-After asks for, up to
+# RETRY_WAIT_MAX per wait and RETRY_TOTAL in all; then the job fails as before.
+RETRY_CODES = frozenset({408, 429, 500, 502, 503, 504})
+RETRY_FIRST = 2.0
+RETRY_WAIT_MAX = 60.0
+RETRY_TOTAL = 300.0
 # The name tools/image.sh finds the loaded image under, besides its id.
 REF = "docker.io/library/ninelives-base:kept"
 
@@ -63,11 +74,71 @@ def pinned(tools: dict) -> tuple[str, str]:
     return (name if "/" in name else f"library/{name}"), m.group(2)
 
 
-class Registry:
-    """Anonymous pulls from a v2 registry, with its bearer token if it asks."""
+def retry_after(value: str | None, now: float) -> float | None:
+    """Seconds from a Retry-After header: a number of seconds or an HTTP
+    date, `None` if it is neither."""
+    if not value:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, when.timestamp() - now)
 
-    def __init__(self, base: str, repo: str):
+
+class Retry:
+    """The waits between tries of one request: growing from RETRY_FIRST, or
+    longer when the server asks for it, each at most RETRY_WAIT_MAX, all of
+    them together at most RETRY_TOTAL. A server that asks for no wait at all
+    still gets the growing one, so the tries end."""
+
+    def __init__(self, sleep=time.sleep, clock=time.time):
+        self.sleep, self.clock = sleep, clock
+        self.next, self.waited = RETRY_FIRST, 0.0
+
+    def wait(self, what: str, asked: float | None) -> bool:
+        """Sleeps before the next try and says so; False once the budget
+        would be passed, when the caller gives up."""
+        wait = min(RETRY_WAIT_MAX, max(self.next, asked or 0.0))
+        if self.waited + wait > RETRY_TOTAL:
+            return False
+        print(f"base_image: {what}; trying again in {wait:.0f} s", file=sys.stderr, flush=True)
+        self.sleep(wait)
+        self.waited += wait
+        self.next = min(RETRY_WAIT_MAX, self.next * 2)
+        return True
+
+
+def retried(what: str, call, retry: Retry):
+    """call(), tried again on a refusal the registry may lift (RETRY_CODES,
+    a dropped or timed-out connection). Any other HTTP error is raised to
+    the caller as it came."""
+    while True:
+        try:
+            return call()
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRY_CODES:
+                raise
+            reason, asked = f"{what}: HTTP {e.code}", retry_after(e.headers.get("Retry-After") if e.headers else None,
+                                                                  retry.clock())
+            if not retry.wait(reason, asked):
+                raise Bad(f"{reason}, still after {retry.waited:.0f} s of retries") from None
+        except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as e:
+            reason = f"{what}: {getattr(e, 'reason', None) or e.__class__.__name__}"
+            if not retry.wait(reason, None):
+                raise Bad(f"{reason}, still after {retry.waited:.0f} s of retries") from None
+
+
+class Registry:
+    """Anonymous pulls from a v2 registry, with its bearer token if it asks.
+    Each request is retried on a refusal the registry may lift (#480)."""
+
+    def __init__(self, base: str, repo: str, sleep=time.sleep, clock=time.time):
         self.base, self.repo, self.token = base, repo, None
+        self.sleep, self.clock = sleep, clock
 
     def _open(self, url: str, accept: str | None):
         req = urllib.request.Request(url)
@@ -87,18 +158,23 @@ class Registry:
         if not realm.startswith("https://"):
             raise Bad(f"token realm {realm!r} is not https")
         query = urllib.parse.urlencode({k: v for k, v in fields.items() if k in ("service", "scope")})
-        with urllib.request.urlopen(f"{realm}?{query}", timeout=60) as r:
-            body = json.load(r)
+        def fetch():
+            with urllib.request.urlopen(f"{realm}?{query}", timeout=60) as r:
+                return json.load(r)
+        body = retried(realm, fetch, Retry(self.sleep, self.clock))
         self.token = body.get("token") or body.get("access_token")
         if not self.token:
             raise Bad("token endpoint returned no token")
 
     def get(self, kind: str, digest: str, limit: int, accept: str | None = None) -> bytes:
         url = f"{self.base}/v2/{self.repo}/{kind}/{digest}"
+        def fetch():
+            with self._open(url, accept) as r:
+                return r.read(limit + 1)
+        retry = Retry(self.sleep, self.clock)
         for attempt in range(2):
             try:
-                with self._open(url, accept) as r:
-                    data = r.read(limit + 1)
+                data = retried(url, fetch, retry)
                 break
             except urllib.error.HTTPError as e:
                 if e.code == 401 and attempt == 0:

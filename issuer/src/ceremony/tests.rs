@@ -1,6 +1,6 @@
 //! The test ceremony against the issuer's own code: its block reader
 //! against the issuer's text, its answer against provisioning's checks, and
-//! a whole provisioning and Make token over TLS on loopback.
+//! a whole provisioning, Make token, Form and Approve over TLS on loopback.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -286,6 +286,30 @@ fn serve(root: &std::path::Path, listener: TcpListener, now: u64) {
 }
 
 #[test]
+fn a_request_carries_the_port_and_env_it_is_given_in_name_order() {
+    let keys = new_keys();
+    let env = vec![
+        ("FELIX_SERVER_NAME".to_owned(), format!("broker.{NAME}")),
+        ("FELIX_AUTH_TENANT".to_owned(), "lab".to_owned()),
+    ];
+    let request = request_with(
+        &keys,
+        NAME,
+        vec!["10.77.0.2:7443".parse().unwrap()],
+        false,
+        5000,
+        env,
+        &SystemRandom::new(),
+    )
+    .unwrap();
+    assert_eq!(request.broker_port, 5000);
+    let names: Vec<&str> = request.env.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["FELIX_AUTH_TENANT", "FELIX_SERVER_NAME"]);
+    assert_eq!(Request::read(&request.write().unwrap()).unwrap(), request);
+    assert_eq!(lab_request(&keys).broker_port, BROKER_PORT);
+}
+
+#[test]
 fn a_test_ceremony_provisions_an_issuer_and_its_operator_makes_a_token() {
     // The clock the issuer serves with is the host's, since the ceremony
     // dates its certificates from it.
@@ -348,6 +372,29 @@ fn a_test_ceremony_provisions_an_issuer_and_its_operator_makes_a_token() {
     assert_eq!(pins.internal, keys.internal.fingerprint());
     assert_eq!(pins.raft, keys.raft.fingerprint());
     assert_eq!(pins.storage, keys.storage.fingerprint());
+
+    // A founding core machine: its token with its address, then Form,
+    // which the issuer takes once.
+    let (core, _) = make_token(
+        &keys,
+        &request,
+        &certificate,
+        Role::Core,
+        "core-1",
+        Some("192.0.2.11".parse().unwrap()),
+    )
+    .unwrap();
+    let founders = ["core-1".to_owned()];
+    form(&keys, &request, &certificate, &founders).unwrap();
+    assert_eq!(
+        form(&keys, &request, &certificate, &founders).unwrap_err(),
+        CeremonyError::Answered(Outcome::Refused)
+    );
+    // No join is held for the token yet, so there is nothing to approve.
+    assert!(matches!(
+        approve(&keys, &request, &certificate, core, [0; 16]).unwrap_err(),
+        CeremonyError::Answered(Outcome::Refused | Outcome::NotFound)
+    ));
 
     // An operator the list does not name is refused before its command.
     let mut stranger = new_keys();

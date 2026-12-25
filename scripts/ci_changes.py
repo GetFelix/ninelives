@@ -7,9 +7,9 @@
 Prints one `name=value` line per output of the `kernel-changes` job, for
 `$GITHUB_OUTPUT`:
 
-- `run`: the x86_64 image jobs (kernel, init binary, image, boot, tests):
-  the change touches what goes into an image or the scripts that build and
-  boot it.
+- `run`: the x86_64 image jobs (kernel, init binary, image, boot, tests,
+  formation): the change touches what goes into an image or the scripts
+  that build and boot it.
 - `full`: on top of `run`, every aarch64 job and the second build and
   compare. A push to main, the daily run and a run by hand always set it; a
   pull request sets it only when it changes a pin (images/components.toml,
@@ -34,12 +34,16 @@ import sys
 
 # What goes into an image, and the scripts that build, boot and check it.
 # join/ is in every image since #5 (nl-join, nl-tpm, nl-renew, nl-form), and
-# network/ since the network service (nl-network).
+# network/ since the network service (nl-network). issuer/ is the issuer
+# image's nl-issuer, and the formation test's ceremony, which boots it
+# beside the production image (scripts/formation_test.py, with the DHCP
+# server and the join test's pieces it uses).
 IMAGE = re.compile(
-    r"^(kernel/|images/|rootfs/|init/|join/|network/|boot/|tools/(image|boot)\.sh$|"
+    r"^(kernel/|images/|rootfs/|init/|join/|network/|issuer/|boot/|tools/(image|boot)\.sh$|"
     r"scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|"
     r"image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|"
-    r"fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)")
+    r"fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh)|"
+    r"formation_test\.py|join_test\.py|dhcp_server\.py)$|\.github/workflows/ci\.yml$)")
 
 # A pin, anything aarch64, or the workflows: the change can break what only
 # the aarch64 jobs or the second build see.

@@ -1426,10 +1426,13 @@ broker's advertised addresses among it
 ([#6](https://github.com/GetFelix/ninelives/issues/6)). Until it did, its join
 refused every such answer, as the join refuses one with a name no service
 lists ([What the join checks in the answer](#the-exchange-with-the-issuer)).
-The test that boots it against this issuer is not built yet. `write_config`
-(the config onto a disk image's `ninelives-config` partition) and
-`join_errors` (the init's records of the join) in `join_test.py` are pieces
-of it.
+The test that boots it against the issuer image is the formation test
+(`scripts/formation_test.py`, CI's `formation` job; [formation](formation.md#slices),
+slice 5): the issuer image provisioned through its config partition, a
+storage machine and one or three core machines joining it over a bridge,
+each core join approved with the fingerprint its console shows, every join
+exiting 0 and every config partition zeroed. It uses `write_config` and
+`join_errors` from `join_test.py`.
 
 | Test | Where | Proves |
 |---|---|---|

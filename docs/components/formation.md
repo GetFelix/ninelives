@@ -364,7 +364,19 @@ New assets and where they sit:
    address](#a-brokers-own-address)); the storage node grant waits on the
    open point above.
 5. A qemu test: one founding core machine and a test issuer, formed,
-   bootstrapped, a token exchanged; then three.
+   bootstrapped, a token exchanged; then three. *Built,* not yet seen
+   passing: `scripts/formation_test.py`, CI's `formation` job, with one and
+   three founders and a storage machine. The issuer image is provisioned
+   through its config partition, the operator's steps go over its port,
+   and the machines join, are approved from their consoles, form, make the
+   tenant, exchange assertions, and the founders' brokers register at
+   their tokens' addresses. What Felix does with the storage broker's
+   registration is reported, not checked, since it is the open point
+   above. felixd's registration and a client's record through a storage
+   broker wait for slice 6, which gives operators the admin token
+   `felixd init` and a client's grants need, and for felixd's seed brokers
+   to be addresses: `FELIX_BROKERS` names storage brokers by node id, which
+   nothing resolves before Felix runs.
 6. Operator assertions at the issuer and `fx cluster init`.
 7. Adding a core member after formation.
 

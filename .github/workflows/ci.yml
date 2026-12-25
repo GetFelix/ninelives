@@ -1506,6 +1506,10 @@ jobs:
       # fetched too, for every image (#5).
       - name: Build nl-join, nl-tpm and nl-renew
         run: scripts/init-build.sh build --work /__w/_temp/init --join
+      # nl-network from network/Cargo.lock, the same way, for every image
+      # (network.md); it goes in the join's artifact.
+      - name: Build nl-network
+        run: scripts/init-build.sh build --work /__w/_temp/init --network
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1531,6 +1535,7 @@ jobs:
             /__w/_temp/init/out/nl-join
             /__w/_temp/init/out/nl-tpm
             /__w/_temp/init/out/nl-renew
+            /__w/_temp/init/out/nl-network
           if-no-files-found: error
 
   # Build B of the kernel (image.md, "Reproducibility"): the x86_64 kernel again
@@ -1673,6 +1678,13 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --join
+      - name: Build nl-network, one job, cargo 400 days ahead
+        timeout-minutes: 20
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --network
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1693,6 +1705,7 @@ jobs:
             /__w/_temp/init-other/out/nl-join
             /__w/_temp/init-other/out/nl-tpm
             /__w/_temp/init-other/out/nl-renew
+            /__w/_temp/init-other/out/nl-network
           if-no-files-found: error
 
   # Builds the x86_64 qemu production image from this commit: fetch and
@@ -1723,7 +1736,7 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -1739,7 +1752,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -1862,7 +1875,7 @@ jobs:
         with:
           name: init-x86_64-rebuild
           path: ${{ runner.temp }}/rebuild-in/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64-rebuild
@@ -1881,7 +1894,7 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-network"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
@@ -2102,7 +2115,7 @@ jobs:
         with:
           name: init-test-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -2115,7 +2128,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -2367,7 +2380,7 @@ jobs:
         with:
           name: init-test-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -2385,7 +2398,7 @@ jobs:
           NL_VARIANT: test
           FELIXD_COMMIT: ${{ needs.felixd-main.outputs.commit }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --felixd "$RUNNER_TEMP/image/felixd/felixd" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -2504,7 +2517,7 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -2517,7 +2530,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -2597,7 +2610,7 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -2614,7 +2627,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -2723,6 +2736,10 @@ jobs:
       # fetched too, for every image (#5).
       - name: Build nl-join, nl-tpm and nl-renew
         run: scripts/init-build.sh build --work /__w/_temp/init --join
+      # nl-network from network/Cargo.lock, the same way, for every image
+      # (network.md); it goes in the join's artifact.
+      - name: Build nl-network
+        run: scripts/init-build.sh build --work /__w/_temp/init --network
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2748,6 +2765,7 @@ jobs:
             /__w/_temp/init/out/nl-join
             /__w/_temp/init/out/nl-tpm
             /__w/_temp/init/out/nl-renew
+            /__w/_temp/init/out/nl-network
           if-no-files-found: error
 
   kernel-rebuild-aarch64:
@@ -2880,6 +2898,13 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --join
+      - name: Build nl-network, one job, cargo 400 days ahead
+        timeout-minutes: 20
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --network
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2900,6 +2925,7 @@ jobs:
             /__w/_temp/init-other/out/nl-join
             /__w/_temp/init-other/out/nl-tpm
             /__w/_temp/init-other/out/nl-renew
+            /__w/_temp/init-other/out/nl-network
           if-no-files-found: error
 
   image-aarch64:
@@ -2928,7 +2954,7 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -2944,7 +2970,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -3060,7 +3086,7 @@ jobs:
         with:
           name: init-aarch64-rebuild
           path: ${{ runner.temp }}/rebuild-in/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64-rebuild
@@ -3079,7 +3105,7 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-network"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
@@ -3278,7 +3304,7 @@ jobs:
         with:
           name: init-test-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -3291,7 +3317,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -3383,7 +3409,7 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -3396,7 +3422,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -3480,7 +3506,7 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -3497,7 +3523,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"

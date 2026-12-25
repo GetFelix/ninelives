@@ -15,7 +15,7 @@ NineLives' network service, `nl-network` ([network.md](../docs/components/networ
 | `resolv` | `/run/resolv/resolv.conf`, written whole by a rename |
 | `service` | The applier's loop and the parser's server |
 
-**Not yet:** the services in the images (network.md, "Changes elsewhere").
+Every image runs both: `images/init.toml` has the `network` and `network-parse` services, `images/seccomp/network.toml` and `network-parse.toml` their profiles.
 
 ```
 cargo test                       # as a user: the namespace test is skipped

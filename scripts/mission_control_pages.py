@@ -433,8 +433,8 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     for key in "counter":
         browser.press(key, f"Key{key.upper()}")
     browser.press("Enter", "Enter")
-    expect("the search box is empty after it goes to a page", browser.until(
-        "return document.title.startsWith('Workloads ') && document.getElementById('jump').value === '';", seconds=5))
+    expect("the search box is empty after it goes to a page, and keeps the focus", browser.until(
+        "return document.title.startsWith('Workloads ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
 
     saved = out / "saved"
     shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's

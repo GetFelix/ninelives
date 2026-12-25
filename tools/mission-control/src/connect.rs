@@ -296,6 +296,7 @@ pub(crate) fn Connect(form: Form) -> Element {
         task.set(Some(running));
     };
     use_hook(|| {
+        crate::page::name("Connect to a cluster");
         let now = form.peek().begin;
         if now {
             begin();

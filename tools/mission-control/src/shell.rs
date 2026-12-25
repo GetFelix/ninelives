@@ -498,6 +498,12 @@ pub(crate) fn Shell() -> Element {
                             key: "{n}",
                             id: "jump",
                             r#type: "search",
+                            // Focus stays in the field after a jump.
+                            onmounted: move |e| async move {
+                                if n > 0 {
+                                    let _ = e.set_focus(true).await;
+                                }
+                            },
                             placeholder: "Jump to a workload, machine or record",
                             "aria-label": "Jump to a workload, machine or record",
                             oninput: move |e| {

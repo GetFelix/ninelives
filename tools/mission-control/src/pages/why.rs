@@ -165,15 +165,21 @@ fn OnCluster(from: String) -> Element {
         }
     });
     let reading = !found.finished();
-    let mut go = move || match trail::place(&text.peek()) {
-        Some(start) if start == *asked.peek() => {
-            bad.set(false);
-            found.restart();
+    let mut go = move || {
+        let place = trail::place(&text.peek());
+        match place {
+            Some(start) if start == *asked.peek() => {
+                bad.set(false);
+                found.restart();
+            }
+            Some(from) => {
+                // As the address will have it, so the field is not replaced
+                // under the cursor.
+                text.set(from.clone());
+                nav.push(Route::Why { from });
+            }
+            None => bad.set(true),
         }
-        Some(from) => {
-            nav.push(Route::Why { from });
-        }
-        None => bad.set(true),
     };
     // Something to start from: what each workload wrote last.
     let latest: Vec<(String, String)> = feed

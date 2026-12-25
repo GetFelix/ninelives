@@ -14,7 +14,8 @@ install (docs/components/image.md, "Building the root", steps 2 to 5):
      /etc/group from images/users.toml, and os-release with the variant;
      the test variant adds images/test/'s services and users and the
      seccomp program they name, and the issuer variant images/issuer/'s and
-     the nl-issuer binary
+     the nl-issuer binary; every variant gets the join's programs
+     (nl-join, nl-tpm, nl-renew), which no service runs yet
   4. normalise: owner 0:0 when run as root (an unprivileged build leaves it to
      mkfs.erofs --all-root), no write bits, no setuid or setgid, no extended
      attributes, timestamps at SOURCE_DATE_EPOCH
@@ -26,7 +27,11 @@ copyright file in its verified .deb, for the inventory and the SBOM.
 
   image_stage.py --root DIR --store DIR --init FILE --commit SHA \
       --source-date-epoch N --meta DIR [--variant production|test|development|issuer]
-      [--felixd FILE --felixd-commit SHA] [--issuer FILE]
+      --join DIR [--felixd FILE --felixd-commit SHA] [--issuer FILE]
+
+--join DIR (every variant needs it) installs DIR/nl-join, DIR/nl-tpm and
+DIR/nl-renew, built from this commit (scripts/init-build.sh build --join),
+in /usr/lib/ninelives, as the init is installed.
 
 --issuer (the issuer variant, which needs it) installs FILE, nl-issuer built
 from this commit (scripts/init-build.sh build --issuer), at
@@ -240,6 +245,8 @@ def main() -> int:
     ap.add_argument("--felixd", type=pathlib.Path, help="test variant only: this felixd instead of the release's")
     ap.add_argument("--felixd-commit", help="the felixd commit --felixd was built from")
     ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, which it needs")
+    ap.add_argument("--join", type=pathlib.Path, required=True,
+                    help="the directory with nl-join, nl-tpm and nl-renew, which every variant installs")
     args = ap.parse_args()
     if args.felixd is not None and (args.variant != "test" or not args.felixd_commit):
         raise SystemExit("--felixd is for the test variant and needs --felixd-commit")
@@ -329,6 +336,12 @@ def main() -> int:
         write_file(root, ic.ISSUER_BIN, issuer_data, INSTALL_MODE)
         origins[ic.ISSUER_BIN] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(issuer_data).hexdigest(),
                                   "origin": "generated", "package": "ninelives-issuer"}
+    for name in ic.JOIN_BINS:
+        data = (args.join / name).read_bytes()
+        path = f"{ic.JOIN_DIR}/{name}"
+        write_file(root, path, data, INSTALL_MODE)
+        origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
+                         "origin": "generated", "package": "ninelives-join"}
     # The init's config (docs/components/init.md, "The config"). The init
     # refuses to boot without it. The test variant's services follow the
     # image's own (images/test/).

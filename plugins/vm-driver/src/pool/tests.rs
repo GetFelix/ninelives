@@ -38,6 +38,16 @@ impl Launcher {
         .unwrap();
     }
 
+    /// A start to a slot that passes to a new child: the `reset` of that
+    /// slot, then the start, and how many fds came with it.
+    async fn heard_start(&self) -> (Vec<u8>, usize) {
+        let (reset, _) = self.heard().await;
+        let (start, fds) = self.heard().await;
+        let slot = wire::decode_start(&start).unwrap().1;
+        assert_eq!(reset, wire::encode_reset(slot), "emptied first");
+        (start, fds)
+    }
+
     /// The next message the service sent, and how many fds came with it.
     async fn heard(&self) -> (Vec<u8>, usize) {
         let fd = self.0.try_clone().unwrap();
@@ -166,7 +176,7 @@ async fn starts_wait_for_slots_then_take_the_first_free_slot() {
     };
     // Held until the launcher's slots: slot 0 still runs a child.
     launcher.say(&Reply::Slots { busy: vec![0] }, None);
-    let (message, fds) = launcher.heard().await;
+    let (message, fds) = launcher.heard_start().await;
     let (id, slot, args) = wire::decode_start(&message).unwrap();
     assert_eq!((slot, fds), (1, 2));
     assert_eq!(args, [b"-name".to_vec(), b"vm-a".to_vec()]);
@@ -209,7 +219,7 @@ async fn a_start_is_noted_before_it_is_sent_or_not_sent() {
     });
     // The first message the launcher hears is the second start, noted by
     // then.
-    let (message, _) = launcher.heard().await;
+    let (message, _) = launcher.heard_start().await;
     let (_, slot, args) = wire::decode_start(&message).unwrap();
     assert_eq!((slot, args), (1, vec![b"b".to_vec()]));
     assert_eq!(noted.try_recv().unwrap(), 1);
@@ -223,7 +233,7 @@ async fn refusals_and_a_full_pool() {
 
     let p = pool.clone();
     let first = tokio::spawn(async move { p.start(vec!["a".into()], vec![]).await });
-    let (message, _) = launcher.heard().await;
+    let (message, _) = launcher.heard_start().await;
     let (id, slot, _) = wire::decode_start(&message).unwrap();
     assert_eq!(slot, 0);
     launcher.say(
@@ -242,7 +252,7 @@ async fn refusals_and_a_full_pool() {
     // Slot 0 is lost: the next start goes to 1, then none is left.
     let p = pool.clone();
     let second = tokio::spawn(async move { p.start(vec!["b".into()], vec![]).await });
-    let (message, _) = launcher.heard().await;
+    let (message, _) = launcher.heard_start().await;
     let (id, slot, _) = wire::decode_start(&message).unwrap();
     assert_eq!(slot, 1);
     launcher.say(&Reply::Started { id, slot }, Some(&some_fd()));
@@ -326,7 +336,7 @@ async fn the_socket_closing_fails_what_waits() {
     launcher.say(&Reply::Slots { busy: vec![] }, None);
     let p = pool.clone();
     let start = tokio::spawn(async move { p.start(vec!["a".into()], vec![]).await });
-    let _ = launcher.heard().await;
+    let _ = launcher.heard_start().await;
     drop(launcher);
     assert_eq!(start.await.unwrap().unwrap_err(), PoolError::Closed);
     task.await.unwrap();
@@ -399,8 +409,59 @@ async fn a_slot_whose_reset_finds_its_launcher_gone_is_not_used() {
         reset.await.unwrap(),
         Err(PoolError::Refused(Reason::Lost, 0))
     );
+    // A VM that kept it is told so, and not that every slot is taken.
+    assert_eq!(
+        pool.start_picked(vec![], vec![], Box::new(|_| Ok(())), Pick::Slot(0))
+            .await
+            .unwrap_err(),
+        PoolError::Refused(Reason::Lost, 0)
+    );
     let p = pool.clone();
     let _start = tokio::spawn(async move { p.start(vec!["a".into()], vec![]).await });
-    let (message, _) = launcher.heard().await;
+    let (message, _) = launcher.heard_start().await;
     assert_eq!(wire::decode_start(&message).unwrap().1, 1);
+}
+
+#[tokio::test]
+async fn a_slot_kept_by_its_vm_is_not_emptied_and_others_are_passed_over() {
+    let (ours, launcher) = pair();
+    let (pool, _task) = Pool::spawn(ours, 3).unwrap();
+    launcher.say(&Reply::Slots { busy: vec![] }, None);
+    // Its own slot, as it was: no reset.
+    let p = pool.clone();
+    let own = tokio::spawn(async move {
+        p.start_picked(
+            vec!["a".into()],
+            vec![],
+            Box::new(|_| Ok(())),
+            Pick::Slot(1),
+        )
+        .await
+    });
+    let (message, _) = launcher.heard().await;
+    let (id, slot, _) = wire::decode_start(&message).unwrap();
+    assert_eq!(slot, 1);
+    launcher.say(&Reply::Started { id, slot }, None);
+    assert_eq!(own.await.unwrap().unwrap().slot, 1);
+    // That slot taken: no other is.
+    assert_eq!(
+        pool.start_picked(vec![], vec![], Box::new(|_| Ok(())), Pick::Slot(1))
+            .await
+            .unwrap_err(),
+        PoolError::Full
+    );
+    // Slot 0 is another VM's: a new VM gets slot 2, emptied first.
+    let p = pool.clone();
+    let except = [0].into_iter().collect();
+    let _new = tokio::spawn(async move {
+        p.start_picked(
+            vec!["b".into()],
+            vec![],
+            Box::new(|_| Ok(())),
+            Pick::Any { except },
+        )
+        .await
+    });
+    let (message, _) = launcher.heard_start().await;
+    assert_eq!(wire::decode_start(&message).unwrap().1, 2);
 }

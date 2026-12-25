@@ -8,13 +8,13 @@
 //! - [`session`]: the messages on a VM's `in` and `out` streams and the
 //!   session records.
 //! - [`proxy`]: the sessions as a state machine with no I/O.
-//!
-//! The service around [`proxy::Proxy`], which reads and writes the Felix
-//! streams, comes with felixd's workload runtime on compute machines.
+//! - [`service`]: the proxy with its I/O, over a [`service::Bus`] (Felix)
+//!   and [`service::Consoles`] (the driver's socket).
 
 #![deny(unsafe_code)]
 
 pub mod driver;
 pub mod proxy;
+pub mod service;
 pub mod session;
 pub mod wire;

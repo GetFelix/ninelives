@@ -11,6 +11,12 @@ publish = false
 # The driver's console socket: SOCK_SEQPACKET, SCM_RIGHTS and SO_PEERCRED,
 # without unsafe.
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"] }
+# The service's loop: the console descriptors as async sockets, its timers
+# and channels. The version vm-driver already links.
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "sync", "time", "io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", default-features = false, features = ["test-util", "rt-multi-thread"] }
 
 [lints]
 workspace = true

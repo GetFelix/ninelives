@@ -317,3 +317,14 @@ is vm-backup's S3 module, which `nl-backup` already uses.
   issuer machines, which already hold the cluster's other keys.
 - Where the cluster's secret source keeps the bucket's key and the images
   key; plugins.md leaves the secret source open for every plugin.
+- How `nl-links` learns what a requester may do. Felix stamps the
+  principal on each request but has no call that lists a principal's
+  grants. Proposed: one request stream per purpose, so Felix's publish
+  grant is the check, as the console's `in` streams are:
+  `plg.vm.images.links.read` for compute machines' services, and
+  `plg.vm.images.links.upload.<namespace>` and `.delete.<namespace>`,
+  where `image.upload` and `image.delete` are exactly the publish grant.
+  `nl-links` then follows each namespace's two streams, which needs the
+  cluster's list of namespaces; nothing it reads lists them yet. The
+  decision code (`vm-backup`'s `links`) takes the requester's rights as
+  given, so either way fits it.

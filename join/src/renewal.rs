@@ -22,8 +22,6 @@ use crate::wire::{self, IssuedCert, Kind, Message, RenewEntry};
 
 /// The most a certificate chain or key file may be.
 const FILE_MAX: usize = 16 * 1024;
-/// The most a saved Renewed may be.
-const FRAME_MAX: usize = 64 * 1024;
 
 /// The pending keys' directory's mode: the helper's alone.
 pub const MODE_RENEW_DIR: u32 = 0o700;
@@ -95,12 +93,12 @@ impl Service {
         format!("{CREDENTIALS}/{}/renew", self.name())
     }
 
-    /// `credentials/<service>/renew/renewed`: Renewed, saved once checked
-    /// and before anything is installed, so a stop in the install is
-    /// finished from it without the issuer.
+    /// `credentials/<service>/renew/renewed.pem`: the new certificates,
+    /// saved once checked and before anything is installed, so a stop in
+    /// the install is finished from them without the issuer.
     #[must_use]
     pub fn renewed_path(self) -> String {
-        format!("{}/renewed", self.renew_dir())
+        format!("{}/renewed.pem", self.renew_dir())
     }
 
     /// `credentials/<service>/renew/pending.key`.
@@ -313,46 +311,54 @@ pub fn entries(
     Ok(out)
 }
 
-/// The file name of a kind's CA root under `trust/`.
-fn root_file(kind: Kind) -> String {
+/// A kind's CA root: in the generation `trust/current` names once
+/// `nl-trust` has installed one, else where the join wrote it.
+fn root_file(data: &impl Data, kind: Kind) -> String {
     let name = match answer::ca_for(kind) {
         Ca::Cluster => "cluster",
         Ca::Internal => "internal",
         Ca::Raft => "raft",
     };
-    format!("{TRUST}/{name}.pem")
+    match data.pointed(crate::trustdir::CURRENT) {
+        Ok(Some(generation)) => format!("{TRUST}/{generation}/{name}.pem"),
+        _ => format!("{TRUST}/{name}.pem"),
+    }
 }
 
-/// Checks Renewed before anything is written (renew.md, "One renewal",
-/// step 6): the service's kinds in order; each leaf holds that kind's
-/// pending key and the current leaf's subject, has the kind's usages and
-/// chains through its intermediate to the root installed for its CA; and
-/// its validity has started by the issuer's time.
+/// Checks new certificates before anything is written (renew.md, "One
+/// renewal", step 6): the service's kinds in order; each leaf holds that
+/// kind's pending key, has the kind's usages, chains through its
+/// intermediate to the root installed for its CA, and has started by
+/// `time`; and, given the current leaves' subjects, names the same.
 ///
 /// # Errors
 ///
-/// [`Error::RenewedKinds`], [`Error::Renewed`], [`Error::Root`], or
-/// [`Error::Io`] reading a root.
-pub fn check_renewed(
+/// [`Error::RenewedKinds`], [`Error::Renewed`], [`Error::Root`].
+pub fn check_new(
     data: &impl Data,
+    service: Service,
     certs: &[IssuedCert],
     time: Duration,
-    current: &[Current],
+    subjects: Option<&[Vec<u8>]>,
     pending: &KeySet,
 ) -> Result<(), Error> {
     let kinds: Vec<Kind> = certs.iter().map(|c| c.kind).collect();
-    let want: Vec<Kind> = current.iter().map(|c| c.kind).collect();
-    if kinds != want || pending.kinds() != want {
+    if kinds != service.kinds() || pending.kinds() != service.kinds() {
         return Err(Error::RenewedKinds);
     }
     let now = UnixTime::since_unix_epoch(time);
-    for ((cert, c), key) in certs.iter().zip(current).zip(pending.keys()) {
+    for (i, (cert, key)) in certs.iter().zip(pending.keys()).enumerate() {
         let bad = Error::Renewed(cert.kind);
         let leaf = der::parse(&cert.leaf).map_err(|_| bad)?;
-        if leaf.subject != c.subject.as_slice() || leaf.not_before > time.as_secs() {
+        if leaf.not_before > time.as_secs() {
             return Err(bad);
         }
-        let mut roots = read_pem(data, &root_file(cert.kind), pem::CERTIFICATE)
+        if let Some(subjects) = subjects
+            && subjects.get(i).map(Vec::as_slice) != Some(leaf.subject)
+        {
+            return Err(bad);
+        }
+        let mut roots = read_pem(data, &root_file(data, cert.kind), pem::CERTIFICATE)
             .map_err(|_| Error::Root(cert.kind))?;
         if roots.len() != 1 {
             return Err(Error::Root(cert.kind));
@@ -364,59 +370,80 @@ pub fn check_renewed(
     Ok(())
 }
 
-/// Saves Renewed, which [`check_renewed`] passed, before anything is
-/// installed (renew.md, "One renewal", step 7).
+/// [`check_new`] for an answer to this renewal: against the current
+/// certificates' subjects and the issuer's time.
 ///
 /// # Errors
 ///
-/// [`Error::Io`]; [`Error::RenewedKinds`] if it does not encode.
-pub fn save_renewed(
+/// As [`check_new`].
+pub fn check_renewed(
     data: &impl Data,
     service: Service,
     certs: &[IssuedCert],
     time: Duration,
+    current: &[Current],
+    pending: &KeySet,
 ) -> Result<(), Error> {
-    let frame = Message::Renewed {
-        certs: certs.to_vec(),
-        time,
+    let subjects: Vec<Vec<u8>> = current.iter().map(|c| c.subject.clone()).collect();
+    check_new(data, service, certs, time, Some(&subjects), pending)
+}
+
+/// Saves the checked certificates as `renew/renewed.pem`, each kind's leaf
+/// then its intermediate in kind order, before any installed file is
+/// touched (renew.md, "One renewal", step 7).
+///
+/// # Errors
+///
+/// [`Error::Io`].
+pub fn save_renewed(data: &impl Data, service: Service, certs: &[IssuedCert]) -> Result<(), Error> {
+    let mut text = Vec::new();
+    for cert in certs {
+        pem::push(&mut text, pem::CERTIFICATE, &cert.leaf);
+        pem::push(&mut text, pem::CERTIFICATE, &cert.intermediate);
     }
-    .encode()
-    .map_err(|_| Error::RenewedKinds)?;
-    data.write(&service.renewed_path(), &frame, MODE_PENDING_KEYS)
+    data.write(&service.renewed_path(), &text, MODE_PENDING_KEYS)
         .map_err(|e| io(&e))?;
     data.sync().map_err(|e| io(&e))
 }
 
-/// Renewed as [`save_renewed`] left it, if a renewal stopped while
-/// installing it.
+/// The certificates [`save_renewed`] left, if an install was cut short.
 ///
 /// # Errors
 ///
-/// [`Error::Io`]; [`Error::RenewedKinds`] for a file that is not one
-/// Renewed frame.
+/// [`Error::Io`]; [`Error::RenewedKinds`] for a file that is not one leaf
+/// and intermediate per kind of the service.
 pub fn saved_renewed(data: &impl Data, service: Service) -> Result<Option<Vec<IssuedCert>>, Error> {
     let file = service.renewed_path();
     if !data.exists(&file).map_err(|e| io(&e))? {
         return Ok(None);
     }
-    let bytes = data.read(&file, FRAME_MAX).map_err(|e| io(&e))?;
-    let mut rest = bytes.as_slice();
-    let body = wire::read_frame(&mut rest).map_err(|_| Error::RenewedKinds)?;
-    match Message::decode(&body) {
-        Ok(Message::Renewed { certs, .. }) if rest.is_empty() => Ok(Some(certs)),
-        _ => Err(Error::RenewedKinds),
+    let ders = read_pem(data, &file, pem::CERTIFICATE).map_err(|_| Error::RenewedKinds)?;
+    if ders.len() != service.kinds().len().saturating_mul(2) {
+        return Err(Error::RenewedKinds);
     }
+    let certs = ders
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(service.kinds())
+        .map(|([leaf, intermediate], &kind)| IssuedCert {
+            kind,
+            leaf: leaf.clone(),
+            intermediate: intermediate.clone(),
+        })
+        .collect();
+    Ok(Some(certs))
 }
 
-/// Installs saved Renewed: per kind, the chain then the key, each written
-/// and renamed whole, so a stop between them leaves a new certificate
-/// beside the old key and the next start installs again from the saved
-/// answer. Then syncs and removes the saved answer and the pending keys.
+/// Installs checked certificates with the pending keys (renew.md, "One
+/// renewal", step 8): per kind, the key then the chain, each written and
+/// renamed whole; then the pending keys are removed and, last,
+/// `renewed.pem`. Running it again gives the same files.
 ///
 /// # Errors
 ///
 /// [`Error::Io`] for a write that failed; [`Error::Pending`] if the
-/// pending keys are not the answer's.
+/// pending keys are not the certificates'.
 pub fn install(
     data: &impl Data,
     service: Service,
@@ -431,19 +458,23 @@ pub fn install(
         if leaf.spki != key.spki().as_slice() {
             return Err(Error::Pending);
         }
+        let mut text = Zeroizing::new(Vec::with_capacity(pem::capacity(key.pkcs8().len())));
+        pem::push(&mut text, pem::PRIVATE_KEY, key.pkcs8());
+        data.write(&path(cert.kind, "key"), &text, MODE_CREDENTIAL)
+            .map_err(|e| io(&e))?;
         let mut chain = Vec::new();
         pem::push(&mut chain, pem::CERTIFICATE, &cert.leaf);
         pem::push(&mut chain, pem::CERTIFICATE, &cert.intermediate);
         data.write(&path(cert.kind, "pem"), &chain, MODE_CREDENTIAL)
             .map_err(|e| io(&e))?;
-        let mut text = Zeroizing::new(Vec::with_capacity(pem::capacity(key.pkcs8().len())));
-        pem::push(&mut text, pem::PRIVATE_KEY, key.pkcs8());
-        data.write(&path(cert.kind, "key"), &text, MODE_CREDENTIAL)
-            .map_err(|e| io(&e))?;
     }
     data.sync().map_err(|e| io(&e))?;
-    data.remove(&service.renewed_path()).map_err(|e| io(&e))?;
+    // The keys first: the other order could leave pending keys beside
+    // certificates that already use them, and a Renew naming a current
+    // key as new is refused.
     data.remove(&service.pending_path()).map_err(|e| io(&e))?;
+    data.sync().map_err(|e| io(&e))?;
+    data.remove(&service.renewed_path()).map_err(|e| io(&e))?;
     data.sync().map_err(|e| io(&e))
 }
 
@@ -485,18 +516,26 @@ pub enum Attempt {
     Refused(&'static str),
 }
 
-/// Finishes a renewal that stopped while installing, from the saved
-/// answer and without the issuer. Answers whether there was one. Run at
-/// every start, before anything is read or sent.
+/// Finishes an install that was cut short, from `renewed.pem` and without
+/// the issuer, before anything else at a start (renew.md, "A crash"):
+/// with no pending keys every kind is installed and the file is removed;
+/// otherwise the certificates are checked again by `now` and installed.
+/// Answers whether there was one.
 ///
 /// # Errors
 ///
-/// As [`saved_renewed`], [`pending`] and [`install`].
-pub fn resume(data: &impl Data, service: Service) -> Result<bool, Error> {
+/// As [`saved_renewed`], [`check_new`] and [`install`].
+pub fn resume(data: &impl Data, service: Service, now: Duration) -> Result<bool, Error> {
     let Some(certs) = saved_renewed(data, service)? else {
         return Ok(false);
     };
+    if !data.exists(&service.pending_path()).map_err(|e| io(&e))? {
+        data.remove(&service.renewed_path()).map_err(|e| io(&e))?;
+        data.sync().map_err(|e| io(&e))?;
+        return Ok(true);
+    }
     let keys = pending(data, service)?;
+    check_new(data, service, &certs, now, None, &keys)?;
     install(data, service, &certs, &keys)?;
     Ok(true)
 }
@@ -514,7 +553,7 @@ pub fn attempt(
     data: &impl Data,
     service: Service,
     conn: &mut impl crate::exchange::Channel,
-    tpm: &mut impl Tpm,
+    tpm: Option<&mut dyn Tpm>,
 ) -> Result<Attempt, Error> {
     let (current, current_keys) = read_current(data, service)?;
     let new = pending(data, service)?;
@@ -522,13 +561,16 @@ pub fn attempt(
         return Ok(Attempt::Retry(RETRY_SOON));
     };
     let entries = entries(&current, &current_keys, &new, &exporter)?;
-    // Asked whenever the socket is there, and sent as Renew's tag 4
-    // (attested-join.md, "Renewal"); a refusal holds the Renew back so a
-    // busy machine raises no alert at the issuer.
-    let tpm_signature = match tpm.sign(&exporter) {
-        TpmAnswer::NoSocket => None,
-        TpmAnswer::Signature(s) => Some(s),
-        TpmAnswer::Refused => return Ok(Attempt::Retry(RETRY_SOON)),
+    // Only a machine that joined with attestation asks nl-tpm, and sends
+    // no Renew without its signature: one without would be refused and
+    // raise an alert at the issuer for a machine that is only busy or still
+    // starting (renew.md, "The cluster key's signature").
+    let tpm_signature = match tpm {
+        None => None,
+        Some(tpm) => match tpm.sign(&exporter) {
+            TpmAnswer::Signature(s) => Some(s),
+            TpmAnswer::NoSocket | TpmAnswer::Refused => return Ok(Attempt::Retry(RETRY_SOON)),
+        },
     };
     if conn
         .send(&Message::Renew {
@@ -541,10 +583,10 @@ pub fn attempt(
     }
     match conn.receive() {
         Ok(Message::Renewed { certs, time }) => {
-            if check_renewed(data, &certs, time, &current, &new).is_err() {
+            if check_renewed(data, service, &certs, time, &current, &new).is_err() {
                 return Ok(Attempt::Refused("the answer is not what was asked"));
             }
-            save_renewed(data, service, &certs, time)?;
+            save_renewed(data, service, &certs)?;
             install(data, service, &certs, &new)?;
             Ok(Attempt::Renewed)
         }
@@ -582,7 +624,8 @@ impl<S: std::io::Read + std::io::Write> crate::exchange::Channel for RenewSessio
 }
 
 /// The SHA-256 of the issuer root's public key, the pin the connection
-/// checks, from `trust/issuer.pem`.
+/// checks: `issuer.pem` in the generation `trust/current` names, or the
+/// join's `trust/issuer.pem` before `nl-trust` has installed one.
 ///
 /// # Errors
 ///
@@ -590,7 +633,11 @@ impl<S: std::io::Read + std::io::Write> crate::exchange::Channel for RenewSessio
 pub fn issuer_pin(data: &impl Data) -> Result<[u8; 32], Error> {
     use sha2::{Digest, Sha256};
     let bad = Error::Io(std::io::ErrorKind::InvalidData);
-    let roots = read_pem(data, &format!("{TRUST}/issuer.pem"), pem::CERTIFICATE)?;
+    let file = match data.pointed(crate::trustdir::CURRENT) {
+        Ok(Some(generation)) => format!("{TRUST}/{generation}/issuer.pem"),
+        _ => format!("{TRUST}/issuer.pem"),
+    };
+    let roots = read_pem(data, &file, pem::CERTIFICATE)?;
     let [root] = <[Vec<u8>; 1]>::try_from(roots).map_err(|_| bad)?;
     let cert = der::parse(&root).map_err(|_| bad)?;
     Ok(Sha256::digest(cert.spki).into())

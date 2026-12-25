@@ -30,9 +30,9 @@ const ISSUED_MAX: usize = MAX_FRAME + 4;
 /// The most `join/pending/issuer-root` may hold. A P-256 root is well under
 /// 1 KiB.
 const ROOT_MAX: usize = 4096;
-/// The most the join's own env lines can be: two lines of a name and a
+/// The most the join's own env lines can be: three lines of a name and a
 /// value of at most 1023 bytes.
-const ISSUERS_MAX: usize = 2 * (64 + 1 + 1023 + 1);
+const ISSUERS_MAX: usize = 3 * (64 + 1 + 1023 + 1);
 /// The most an installed key file may hold.
 const KEY_FILE_MAX: usize = 4096;
 

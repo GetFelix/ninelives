@@ -43,8 +43,12 @@ pub const ISSUERS_ENV: &str = "NINELIVES_ISSUERS";
 /// The name on the issuer's server certificate, from the config.
 pub const ISSUER_NAME_ENV: &str = "NINELIVES_ISSUER_NAME";
 
+/// `1` if the machine joined with attestation, else `0`: whether its
+/// renewals carry the cluster key's signature (renew.md).
+pub const ATTESTED_ENV: &str = "NINELIVES_ATTESTED";
+
 /// The `join/env` names the join itself fills, never the issuer.
-pub const JOIN_OWN_ENV: [&str; 2] = [ISSUERS_ENV, ISSUER_NAME_ENV];
+pub const JOIN_OWN_ENV: [&str; 3] = [ISSUERS_ENV, ISSUER_NAME_ENV, ATTESTED_ENV];
 
 static ALGS: &[&dyn SignatureVerificationAlgorithm] = &[webpki::ring::ECDSA_P256_SHA256];
 

@@ -121,9 +121,10 @@ impl std::fmt::Debug for Local<'_> {
 /// The `join/env` lines the join itself writes, for the names the image's
 /// services list in `join_env` and no others, since the init refuses a
 /// `join/env` naming one no service takes: the config's issuer addresses,
-/// in its order, and the issuer's name (renew.md).
+/// in its order, the issuer's name, and whether this join attested
+/// (renew.md).
 #[must_use]
-pub fn issuer_lines(config: &JoinConfig, join_env: &[&str]) -> Vec<u8> {
+pub fn issuer_lines(config: &JoinConfig, join_env: &[&str], attested: bool) -> Vec<u8> {
     let addresses: Vec<String> = config
         .issuer_addresses()
         .iter()
@@ -135,6 +136,10 @@ pub fn issuer_lines(config: &JoinConfig, join_env: &[&str]) -> Vec<u8> {
         (
             crate::answer::ISSUER_NAME_ENV,
             config.issuer_name().to_owned(),
+        ),
+        (
+            crate::answer::ATTESTED_ENV,
+            if attested { "1" } else { "0" }.to_owned(),
         ),
     ] {
         if join_env.contains(&name) {
@@ -249,6 +254,7 @@ pub fn exchange(
         Some(a) => keys.fingerprint_attested(&a.cluster_key),
         None => keys.fingerprint(),
     };
+    let did_attest = attested.is_some();
     channel.send(&Message::Proof { entries, attested })?;
 
     match channel.receive()? {
@@ -266,8 +272,12 @@ pub fn exchange(
             // Step 8. The root and the issuer's addresses first: a run that
             // finds `issued` must find them too, since step 9 installs them
             // and neither the issuer nor the config is read again.
-            data.write(ISSUERS, &issuer_lines(config, local.join_env), MODE_PENDING)
-                .map_err(|e| classify(&e))?;
+            data.write(
+                ISSUERS,
+                &issuer_lines(config, local.join_env, did_attest),
+                MODE_PENDING,
+            )
+            .map_err(|e| classify(&e))?;
             let root = channel.issuer_root()?;
             data.write(ISSUER_ROOT, &root, MODE_PENDING)
                 .map_err(|e| classify(&e))?;

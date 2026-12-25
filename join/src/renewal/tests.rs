@@ -245,49 +245,49 @@ fn renewed_is_checked_against_the_pending_keys_the_names_and_the_roots() {
     let (current, _) = read_current(&disk, Service::Broker).unwrap();
     let new = pending(&disk, Service::Broker).unwrap();
     let good = w.certs(&new, 0x20, "node-7");
-    check_renewed(&disk, &good, now(), &current, &new).unwrap();
+    check_renewed(&disk, Service::Broker, &good, now(), &current, &new).unwrap();
 
     // The old keys, another subject, one kind missing, not started yet.
     let old = w.certs(&w.keys, 0x20, "node-7");
     assert_eq!(
-        check_renewed(&disk, &old, now(), &current, &new).unwrap_err(),
+        check_renewed(&disk, Service::Broker, &old, now(), &current, &new).unwrap_err(),
         Error::Renewed(Kind::BrokerTls)
     );
     let renamed = w.certs(&new, 0x20, "node-8");
     assert!(matches!(
-        check_renewed(&disk, &renamed, now(), &current, &new),
+        check_renewed(&disk, Service::Broker, &renamed, now(), &current, &new),
         Err(Error::Renewed(_))
     ));
     assert_eq!(
-        check_renewed(&disk, &good[..2], now(), &current, &new).unwrap_err(),
+        check_renewed(&disk, Service::Broker, &good[..2], now(), &current, &new).unwrap_err(),
         Error::RenewedKinds
     );
     let early = now() - Duration::from_secs(3600);
     assert!(matches!(
-        check_renewed(&disk, &good, early, &current, &new),
+        check_renewed(&disk, Service::Broker, &good, early, &current, &new),
         Err(Error::Renewed(_))
     ));
     // A leaf under another CA's intermediate than its kind's.
     let mut crossed = good.clone();
     crossed[1].intermediate = w.cluster.inter_der.clone();
     assert!(matches!(
-        check_renewed(&disk, &crossed, now(), &current, &new),
+        check_renewed(&disk, Service::Broker, &crossed, now(), &current, &new),
         Err(Error::Renewed(Kind::BrokerInternal))
     ));
     // A missing root.
     disk.remove("trust/internal.pem").unwrap();
     assert_eq!(
-        check_renewed(&disk, &good, now(), &current, &new).unwrap_err(),
+        check_renewed(&disk, Service::Broker, &good, now(), &current, &new).unwrap_err(),
         Error::Root(Kind::BrokerInternal)
     );
 }
 
 #[test]
-fn renewed_is_saved_then_installed_chain_first_and_the_pending_state_removed() {
+fn renewed_is_saved_then_installed_and_the_pending_state_removed() {
     let (w, disk) = World::new(Service::Broker);
     let new = pending(&disk, Service::Broker).unwrap();
     let certs = w.certs(&new, 0x20, "node-7");
-    save_renewed(&disk, Service::Broker, &certs, now()).unwrap();
+    save_renewed(&disk, Service::Broker, &certs).unwrap();
     let saved = saved_renewed(&disk, Service::Broker).unwrap().unwrap();
     assert_eq!(saved, certs);
     install(&disk, Service::Broker, &saved, &new).unwrap();
@@ -325,6 +325,11 @@ impl Data for Stopping<'_> {
         self.disk.write(path, bytes, mode)
     }
     fn remove(&self, path: &str) -> io::Result<()> {
+        let left = self.left.get();
+        if left == 0 {
+            return Err(io::Error::other("stopped"));
+        }
+        self.left.set(left - 1);
         self.disk.remove(path)
     }
     fn make_dir(&self, path: &str, mode: u32) -> io::Result<()> {
@@ -341,34 +346,55 @@ impl Data for Stopping<'_> {
     }
 }
 
-/// Stopped after any number of the six writes, the install is finished
-/// from the saved answer and ends as an uninterrupted one does.
+/// Stopped after any number of the install's six writes and two removals,
+/// the next start finishes it from the saved certificates, without the
+/// issuer, and ends as an uninterrupted install does.
 #[test]
-fn a_stop_while_installing_is_finished_from_the_saved_answer() {
-    for writes in 0..6 {
+fn a_stop_while_installing_is_finished_at_the_next_start() {
+    for changes in 0..8 {
         let (w, disk) = World::new(Service::Broker);
         let new = pending(&disk, Service::Broker).unwrap();
         let certs = w.certs(&new, 0x20, "node-7");
-        save_renewed(&disk, Service::Broker, &certs, now()).unwrap();
+        save_renewed(&disk, Service::Broker, &certs).unwrap();
         let stopping = Stopping {
             disk: &disk,
-            left: std::cell::Cell::new(writes),
+            left: std::cell::Cell::new(changes),
         };
         assert!(install(&stopping, Service::Broker, &certs, &new).is_err());
-        // The next start: the pending keys and the saved answer are there.
-        let new = pending(&disk, Service::Broker).unwrap();
-        let saved = saved_renewed(&disk, Service::Broker).unwrap().unwrap();
-        install(&disk, Service::Broker, &saved, &new).unwrap();
-        let (current, _) = read_current(&disk, Service::Broker).unwrap();
-        assert!(
-            current.iter().all(|c| c.serial[0] >= 0x20),
-            "after {writes} writes"
+        assert_eq!(
+            resume(&disk, Service::Broker, now()),
+            Ok(true),
+            "after {changes}"
         );
+        let (current, keys) = read_current(&disk, Service::Broker).unwrap();
+        for (i, c) in current.iter().enumerate() {
+            assert_eq!(c.serial, [0x20 + i as u8; 16], "after {changes}");
+            assert_eq!(keys.keys()[i].spki(), new.keys()[i].spki());
+        }
+        assert!(disk.file(&Service::Broker.pending_path()).is_none());
+        assert!(disk.file(&Service::Broker.renewed_path()).is_none());
+        assert_eq!(resume(&disk, Service::Broker, now()), Ok(false));
     }
 }
 
+/// The saved certificates are checked again at the next start: one that
+/// does not hold its pending key is not installed.
 #[test]
-fn a_saved_answer_that_is_not_one_renewed_frame_is_refused() {
+fn saved_certificates_are_checked_again_before_they_are_installed() {
+    let (w, disk) = World::new(Service::Felixd);
+    let _new = pending(&disk, Service::Felixd).unwrap();
+    let old = w.certs(&w.keys, 0x20, "node-7");
+    save_renewed(&disk, Service::Felixd, &old).unwrap();
+    assert_eq!(
+        resume(&disk, Service::Felixd, now()),
+        Err(Error::Renewed(Kind::FelixdClient))
+    );
+    let (current, _) = read_current(&disk, Service::Felixd).unwrap();
+    assert_eq!(current[0].serial, [0x10; 16]);
+}
+
+#[test]
+fn saved_certificates_that_are_not_the_service_s_kinds_are_refused() {
     let disk = Disk::default();
     disk.write(&Service::Felixd.renewed_path(), b"garbage", 0o600)
         .unwrap();
@@ -399,12 +425,11 @@ fn an_attempt_sends_renew_and_installs_what_comes_back() {
     let new = pending(&disk, Service::Felixd).unwrap();
     let certs = w.certs(&new, 0x20, "node-7");
     let mut issuer = issuer_with(Some(Message::Renewed { certs, time: now() }));
-    let mut tpm = FixedTpm(TpmAnswer::NoSocket, 0);
+    // Joined without attestation: nl-tpm is never asked.
     assert_eq!(
-        attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
+        attempt(&disk, Service::Felixd, &mut issuer, None),
         Ok(Attempt::Renewed)
     );
-    assert_eq!(tpm.1, 1);
     let Ok(Message::Renew {
         entries,
         tpm_signature,
@@ -419,16 +444,21 @@ fn an_attempt_sends_renew_and_installs_what_comes_back() {
     assert!(disk.file(&Service::Felixd.pending_path()).is_none());
 }
 
+/// An attested machine sends no Renew without the signature: not on a
+/// refusal, and not while nl-tpm's socket is not there yet.
 #[test]
 fn a_tpm_that_does_not_sign_holds_the_renew_back() {
-    let (_, disk) = World::new(Service::Felixd);
-    let mut issuer = issuer_with(None);
-    let mut tpm = FixedTpm(TpmAnswer::Refused, 0);
-    assert_eq!(
-        attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
-        Ok(Attempt::Retry(RETRY_SOON))
-    );
-    assert!(issuer.sent.is_empty());
+    for answer in [TpmAnswer::Refused, TpmAnswer::NoSocket] {
+        let (_, disk) = World::new(Service::Felixd);
+        let mut issuer = issuer_with(None);
+        let mut tpm = FixedTpm(answer, 0);
+        assert_eq!(
+            attempt(&disk, Service::Felixd, &mut issuer, Some(&mut tpm)),
+            Ok(Attempt::Retry(RETRY_SOON))
+        );
+        assert!(issuer.sent.is_empty());
+        assert_eq!(tpm.1, 1);
+    }
 }
 
 #[test]
@@ -462,11 +492,7 @@ fn refusals_and_silence_wait_and_keep_the_pending_keys() {
     ] {
         let (_, disk) = World::new(Service::Felixd);
         let mut issuer = issuer_with(answer);
-        let mut tpm = FixedTpm(TpmAnswer::NoSocket, 0);
-        assert_eq!(
-            attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
-            Ok(want)
-        );
+        assert_eq!(attempt(&disk, Service::Felixd, &mut issuer, None), Ok(want));
         assert!(disk.file(&Service::Felixd.pending_path()).is_some());
         let (current, _) = read_current(&disk, Service::Felixd).unwrap();
         assert_eq!(current[0].serial, [0x10; 16]);
@@ -479,9 +505,8 @@ fn an_answer_that_is_not_what_was_asked_installs_nothing() {
     // Certificates for the old keys, not the pending ones.
     let certs = w.certs(&w.keys, 0x20, "node-7");
     let mut issuer = issuer_with(Some(Message::Renewed { certs, time: now() }));
-    let mut tpm = FixedTpm(TpmAnswer::NoSocket, 0);
     assert_eq!(
-        attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
+        attempt(&disk, Service::Felixd, &mut issuer, None),
         Ok(Attempt::Refused("the answer is not what was asked"))
     );
     assert!(disk.file(&Service::Felixd.renewed_path()).is_none());
@@ -492,14 +517,14 @@ fn an_answer_that_is_not_what_was_asked_installs_nothing() {
 #[test]
 fn a_saved_answer_is_installed_at_start_without_the_issuer() {
     let (w, disk) = World::new(Service::ControlPlane);
-    assert_eq!(resume(&disk, Service::ControlPlane), Ok(false));
+    assert_eq!(resume(&disk, Service::ControlPlane, now()), Ok(false));
     let new = pending(&disk, Service::ControlPlane).unwrap();
     let certs = w.certs(&new, 0x30, "node-7");
-    save_renewed(&disk, Service::ControlPlane, &certs, now()).unwrap();
-    assert_eq!(resume(&disk, Service::ControlPlane), Ok(true));
+    save_renewed(&disk, Service::ControlPlane, &certs).unwrap();
+    assert_eq!(resume(&disk, Service::ControlPlane, now()), Ok(true));
     let (current, _) = read_current(&disk, Service::ControlPlane).unwrap();
     assert!(current.iter().all(|c| c.serial[0] >= 0x30));
-    assert_eq!(resume(&disk, Service::ControlPlane), Ok(false));
+    assert_eq!(resume(&disk, Service::ControlPlane, now()), Ok(false));
 }
 
 #[test]
@@ -556,7 +581,7 @@ fn nl_tpm_s_signature_is_sent_with_the_renew() {
     let mut issuer = issuer_with(Some(Message::Renewed { certs, time: now() }));
     let mut tpm = FixedTpm(TpmAnswer::Signature(vec![7; 72]), 0);
     assert_eq!(
-        attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
+        attempt(&disk, Service::Felixd, &mut issuer, Some(&mut tpm)),
         Ok(Attempt::Renewed)
     );
     let Ok(Message::Renew { tpm_signature, .. }) = Message::decode(&issuer.sent[0][4..]) else {

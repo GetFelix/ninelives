@@ -2,8 +2,8 @@
 //! logic is [`ninelives_join::renewal`]).
 //!
 //! `nl-renew <service> --data PATH`, a long-running service at that
-//! service's uid, with `NINELIVES_ISSUERS` and `NINELIVES_ISSUER_NAME` from
-//! the join. Its output, one line per event, goes to stderr. It exits 64
+//! service's uid, with `NINELIVES_ISSUERS`, `NINELIVES_ISSUER_NAME` and
+//! `NINELIVES_ATTESTED` from the join. Its output, one line per event, goes to stderr. It exits 64
 //! for bad arguments or a missing issuer address, and otherwise runs until
 //! stopped.
 #![deny(unsafe_code)]
@@ -30,7 +30,7 @@ mod linux {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use ninelives_join::answer::{ISSUER_NAME_ENV, ISSUERS_ENV};
+    use ninelives_join::answer::{ATTESTED_ENV, ISSUER_NAME_ENV, ISSUERS_ENV};
     use ninelives_join::data::DataDir;
     use ninelives_join::renewal::{
         self, Attempt, RETRY_SLOW, RETRY_SOON, RenewSession, Service, TpmSocket,
@@ -76,6 +76,16 @@ mod linux {
         }
     }
 
+    /// Whether the machine joined with attestation, so its renewals carry
+    /// the cluster key's signature.
+    fn attested() -> Result<bool, String> {
+        match std::env::var(ATTESTED_ENV).as_deref() {
+            Ok("1") => Ok(true),
+            Ok("0") => Ok(false),
+            _ => Err(format!("{ATTESTED_ENV} is not 0 or 1")),
+        }
+    }
+
     fn issuers() -> Result<(Vec<SocketAddr>, String), String> {
         let list = std::env::var(ISSUERS_ENV).map_err(|_| format!("{ISSUERS_ENV} is not set"))?;
         let addresses = list
@@ -97,13 +107,14 @@ mod linux {
             }
         };
         let service = args.service;
-        let (addresses, issuer_name) = match issuers() {
-            Ok(i) => i,
-            Err(e) => {
-                say(service, &e);
-                return ExitCode::from(64);
-            }
-        };
+        let (addresses, issuer_name, attested) =
+            match issuers().and_then(|(a, n)| Ok((a, n, attested()?))) {
+                Ok(i) => i,
+                Err(e) => {
+                    say(service, &e);
+                    return ExitCode::from(64);
+                }
+            };
         let data = match DataDir::open(&args.data) {
             Ok(d) => d,
             Err(e) => {
@@ -121,8 +132,20 @@ mod linux {
         let mut tpm = TpmSocket {
             path: Path::new(TPM_SOCKET).to_path_buf(),
         };
+        let mut said_clock = false;
         loop {
-            match renewal::resume(&data, service) {
+            // Neither the schedule nor the check of the issuer's
+            // certificate means anything on an unsynchronized clock.
+            if !ninelives_join::sys::clock_state().is_ok_and(|s| s.synchronized) {
+                if !said_clock {
+                    say(service, "waiting for the clock to be synchronized");
+                    said_clock = true;
+                }
+                sleep(Duration::from_secs(60));
+                continue;
+            }
+            said_clock = false;
+            match renewal::resume(&data, service, Duration::from_secs(unix_now())) {
                 Ok(true) => say(service, "installed the renewal saved before a stop"),
                 Ok(false) => {}
                 Err(e) => {
@@ -140,17 +163,14 @@ mod linux {
                 }
             };
             let now = unix_now();
-            if renewal::expired(&current, service, now) {
-                // Nothing can renew it any more (0008: no grace).
-                say(
-                    service,
-                    "the certificates have expired; the machine must rejoin",
-                );
-                sleep(RETRY_SLOW);
-                continue;
+            // Expired: the issuer renews it only in a break-glass window
+            // (0008), so keep trying once an hour after saying so.
+            let expired = renewal::expired(&current, service, now);
+            if expired {
+                say(service, "the certificate it connects with has expired");
             }
             let due = renewal::due(&current, jitter);
-            if now < due {
+            if !expired && now < due {
                 sleep(Duration::from_secs(due.saturating_sub(now)));
                 continue;
             }
@@ -161,12 +181,13 @@ mod linux {
                 &issuer_name,
                 &current,
                 &keys,
-                &mut tpm,
+                attested.then_some(&mut tpm),
             ) {
                 Ok(Attempt::Renewed) => {
                     say(service, "renewed");
                     Duration::ZERO
                 }
+                Ok(Attempt::Retry(d)) if expired => d.max(RETRY_SLOW),
                 Ok(Attempt::Retry(d)) => d,
                 Ok(Attempt::Refused(why)) => {
                     say(service, &format!("refused: {why}"));
@@ -188,7 +209,7 @@ mod linux {
         issuer_name: &str,
         current: &[renewal::Current],
         keys: &ninelives_join::keys::KeySet,
-        tpm: &mut TpmSocket,
+        tpm: Option<&mut TpmSocket>,
     ) -> Result<Attempt, String> {
         let pin = renewal::issuer_pin(data).map_err(|e| format!("the issuer root: {e}"))?;
         let (leaf, pkcs8) =
@@ -200,6 +221,7 @@ mod linux {
             return Ok(Attempt::Retry(RETRY_SOON));
         };
         let mut conn = RenewSession(session);
+        let tpm = tpm.map(|t| t as &mut dyn renewal::Tpm);
         renewal::attempt(data, service, &mut conn, tpm).map_err(|e| format!("{e}"))
     }
 }

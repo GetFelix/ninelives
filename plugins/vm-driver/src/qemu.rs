@@ -270,6 +270,33 @@ fn parse_record(text: &str) -> Option<(u16, u64, u64)> {
     Some((slot?, version?, epoch?))
 }
 
+/// The desired entry a VM's QEMU was started from: `version N` on the first
+/// line, then the entry's bytes as they were read, so a restarted driver
+/// knows the spec it runs (#476).
+fn entry_text(version: u64, entry: &[u8]) -> Vec<u8> {
+    let mut out = format!("version {version}\n").into_bytes();
+    out.extend_from_slice(entry);
+    out
+}
+
+/// The spec a VM's kept entry gives, if it is for `version`.
+fn kept_spec(dir: &Path, id: &VmId, version: u64) -> Option<VmSpec> {
+    let bytes = std::fs::read(dir.join("entry")).ok()?;
+    let at = bytes.iter().position(|b| *b == b'\n')?;
+    let (head, rest) = bytes.split_at(at);
+    let kept: u64 = std::str::from_utf8(head)
+        .ok()?
+        .strip_prefix("version ")?
+        .parse()
+        .ok()?;
+    if kept != version {
+        return None;
+    }
+    crate::wire::vm_desired(id, version, rest.get(1..)?)
+        .ok()
+        .map(|d| d.spec)
+}
+
 /// Writes a VM's record whole or not at all.
 fn write_record(dir: &Path, text: &str) -> std::io::Result<()> {
     let temp = dir.join(".record.tmp");
@@ -481,8 +508,12 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     since: now,
                     answered: false,
                     stopping: None,
+                    spec: if exit.runs() {
+                        kept_spec(&entry.path(), &id, version)
+                    } else {
+                        None
+                    },
                     exit,
-                    spec: None,
                 },
             );
             found.push(id);
@@ -724,6 +755,27 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             }
             other => other,
         }
+    }
+
+    async fn start_entry(
+        &self,
+        spec: &VmSpec,
+        entry: &[u8],
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> Result<Verdict> {
+        // Kept before the start is sent, beside the record, and only for a
+        // start that will be sent: one that finds QEMU running leaves the
+        // entry of the QEMU that runs.
+        if self.adopted.load(std::sync::atomic::Ordering::Acquire) && !self.settle(&spec.id).await {
+            let dir = self.dir(&spec.id);
+            std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
+            let temp = dir.join(".entry.tmp");
+            std::fs::write(&temp, entry_text(version, entry))?;
+            std::fs::rename(&temp, dir.join("entry"))?;
+        }
+        self.start(spec, version, epoch, key).await
     }
 
     async fn start(

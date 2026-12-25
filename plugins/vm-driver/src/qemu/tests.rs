@@ -739,3 +739,24 @@ fn a_connect_to_a_socket_that_does_not_accept_gives_up() {
     );
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+#[tokio::test]
+async fn a_restarted_driver_knows_the_spec_its_qemu_runs() {
+    // #476: the entry a start was read from is kept beside the record.
+    let (h, launcher) = host("kept-entry");
+    let entry = br#"{"format":1,"power":"on","spec":{"vcpus":2,"memory_mib":256,"vars":"web-1-vars","disks":[{"volume":"web-1-boot","serial":"boot","boot":true}]}}"#;
+    let kept = crate::wire::vm_desired(&spec().id, 3, entry).unwrap().spec;
+    h.start_entry(&kept, entry, 3, 5, &key("start"))
+        .await
+        .unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let h2 = again(&launcher, &h.run);
+    h2.adopt().await.unwrap();
+    let seen = eventually(&h2, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    assert_eq!(seen.spec, Some(kept.clone()));
+    // An entry kept for another version than the record's tells nothing.
+    std::fs::write(h.dir(&spec().id).join("entry"), entry_text(9, entry)).unwrap();
+    let h3 = again(&launcher, &h.run);
+    h3.adopt().await.unwrap();
+    assert_eq!(h3.see(&spec().id).await.unwrap().spec, None);
+}

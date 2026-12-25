@@ -7,10 +7,10 @@ an entry is for, and what people see, is in
 [workload-library](../workload-library.md). This page is how it works.
 
 **Status:** design. The first pieces need nothing else and are in `library/`:
-reading and checking a manifest and the requests, and the library's state,
-folded from the log (`state.rs`). The program around it that runs on the log needs felixd's
-settings (GetFelix/felixd#459) and typed requests
-([#504](https://github.com/GetFelix/ninelives/issues/504)).
+reading and checking a manifest and the requests, making the request that starts
+an entry, and the library's state, folded from the log (`state.rs`). The program
+around it that runs on the log needs felixd's settings (GetFelix/felixd#459) and
+typed requests ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 
 ## What it does
 
@@ -117,6 +117,13 @@ admission already accepted.
 | `ninelives:app/update@1` | the app's name | as a start, whole | `another_entry`: the app runs another entry |
 | `ninelives:app/stop@1` | the app's name | nothing | |
 
+The client makes the start's body from the entry and the filled-in form
+(`start.rs`), so `fx` and Mission control start the same thing, and admission
+needs no copy of the library to decide. A stream the entry asks for is one the
+person names, or a new one, `wl.<id>.in`, made with the program. Each spec has
+the entry, its version and the program as labels. What is wrong with a form is
+said all at once, each by its place in the entry.
+
 Each item is then checked by the rule and the grant of its own type, and one
 refusal refuses the app. An app's name is at most 48 characters, so that its
 programs' names fit in felixd's 64.
@@ -189,6 +196,7 @@ index played back, with the program.
 | Each rule on a manifest, one change at a time, and every byte changed or cut | `library/tests/manifest.rs` |
 | Every entry kept in the repository, with the settings felixd's own README shows for it | `library/tests/entries.rs`, and `nl-library check` in CI |
 | What a person gave, against what the module would refuse | `library/tests/entries.rs` |
+| What a form becomes: felixd's own fields, a program that reads another, names too long, streams nobody may read | `library/tests/start.rs` |
 | L1 to L6 | `library/tests/state.rs`, over recorded inputs. One run of the program on a broker, once it exists |
 | Each stream entry started, watched, killed and stopped | felixd's three-node test cluster, once the program exists |
 

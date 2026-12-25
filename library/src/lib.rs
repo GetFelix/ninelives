@@ -9,6 +9,8 @@
 //! - [`request`]: what a person may ask about the library and about apps, as
 //!   admission checks it.
 //! - [`rule`]: the small comparisons an entry may write, and nothing more.
+//! - [`start`]: from an entry and what a person filled in to the request that
+//!   starts it.
 //! - [`state`]: the library itself, folded from the log: what is offered now.
 //! - [`view`]: the entry as the JSON that clients read.
 //!
@@ -25,6 +27,7 @@ pub mod manifest;
 pub mod request;
 pub mod rule;
 pub mod settings;
+pub mod start;
 pub mod state;
 mod text;
 mod time;

@@ -167,11 +167,12 @@ dense console, and leaves its very round shapes and bouncy springs.
 - Shape says what a control is doing. Tabs and choices sit together as one
   control in parts; the chosen part takes its full corners and the accent; a
   pressed control tightens at its corners.
-- A selected row is filled and bold, with no stripe.
+- A selected row is filled and bold, with no stripe. Where the system
+  forces its own colours and drops fills, what is chosen has an outline.
 - A shape that says nothing goes: the circle in a hero card's corner is gone.
 - Changes of colour and shape follow Material 3's standard springs, written as
   CSS `linear()` easings, in 140 to 220 ms without a bounce. With reduced
-  motion they are instant.
+  motion they are instant. A web view without `linear()` gets plain easings.
 
 **Data.** The desktop build reads what `felixd ps` reads, through the same
 crate as `fx` ([fx.md](fx.md#interfaces)) and with the person's own Felix token

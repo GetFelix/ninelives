@@ -133,8 +133,8 @@
   --speed: 140ms;
   --speed-move: 155ms;
   --speed-slide: 220ms;
-  --ease-fade: linear(0, 0.099, 0.285, 0.47, 0.623, 0.74, 0.824, 0.883, 0.923, 0.95, 0.968, 0.98, 0.987, 0.992, 0.995, 0.997, 1);
-  --ease-move: linear(0, 0.053, 0.171, 0.311, 0.45, 0.575, 0.681, 0.766, 0.833, 0.884, 0.921, 0.948, 0.967, 0.98, 0.989, 0.995, 1);
+  --ease-fade: ease-out;
+  --ease-move: cubic-bezier(0.2, 0, 0, 1);
 }
 
 :root[data-theme='light'] {
@@ -186,6 +186,14 @@
   --card-fill: var(--card);
   --card-shadow: 0 1px 2px rgba(23, 26, 51, 0.06), 0 8px 24px rgba(23, 26, 51, 0.06);
   --shadow: 0 16px 48px rgba(23, 26, 51, 0.18);
+}
+
+/* An older web view has no linear(), and a transition it cannot read is dropped whole. */
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --ease-fade: linear(0, 0.099, 0.285, 0.47, 0.623, 0.74, 0.824, 0.883, 0.923, 0.95, 0.968, 0.98, 0.987, 0.992, 0.995, 0.997, 1);
+    --ease-move: linear(0, 0.053, 0.171, 0.311, 0.45, 0.575, 0.681, 0.766, 0.833, 0.884, 0.921, 0.948, 0.967, 0.98, 0.989, 0.995, 1);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

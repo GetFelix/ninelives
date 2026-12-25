@@ -330,7 +330,7 @@ fn Steps(trail: Trail, picked: usize, pick: EventHandler<usize>, children: Eleme
                             {glyph(&trail.hops, i)}
                         }
                         span {
-                            span { class: "mono strong", "{x.at}" }
+                            span { class: if i == hi { "mono strong" } else { "mono" }, "{x.at}" }
                             span { class: "muted", " · {x.kind}" }
                             span { class: "mono xs dim", style: "display:block", "{x.by} · {x.time}" }
                         }

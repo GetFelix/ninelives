@@ -201,6 +201,30 @@ impl<S: Read + Write> Volume<S> {
         }
     }
 
+    /// Reads from this copy. Writes are taken one at a time, so a read sees
+    /// every write answered before it.
+    pub fn read(&mut self, offset: u64, data: &mut [u8]) -> Outcome {
+        if !self.state.reads() {
+            return Outcome::Over;
+        }
+        match self.copy.read(offset, data) {
+            Ok(()) => Outcome::Answered,
+            // A read that failed here could come from the peer while it is
+            // current; until that is built, the guest gets an I/O error and
+            // the copy is not trusted for writes either.
+            Err(_) => {
+                self.gate.fail();
+                self.event(Event::DiskFailed);
+                Outcome::Over
+            }
+        }
+    }
+
+    /// The volume's length.
+    pub fn length(&self) -> u64 {
+        self.copy.length()
+    }
+
     /// Takes a flush from the guest.
     pub fn flush(&mut self) -> Outcome {
         match self.state.writes() {

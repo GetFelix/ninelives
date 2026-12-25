@@ -9,6 +9,7 @@
 #![deny(unsafe_code)]
 
 pub mod copy;
+pub mod disk;
 pub mod frame;
 pub mod gate;
 pub mod holder;

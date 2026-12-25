@@ -6,8 +6,9 @@ Mission control. Decision: [0024](../decisions/0024-workload-library.md). What
 an entry is for, and what people see, is in
 [workload-library](../workload-library.md). This page is how it works.
 
-**Status:** design. The first piece reads and checks a manifest and the
-requests, needs nothing else, and is in `library/`. The program that runs on the log needs felixd's
+**Status:** design. The first pieces need nothing else and are in `library/`:
+reading and checking a manifest and the requests, and the library's state,
+folded from the log (`state.rs`). The program around it that runs on the log needs felixd's
 settings (GetFelix/felixd#459) and typed requests
 ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 
@@ -70,10 +71,31 @@ parses a rule.
 
 ### Records on `sys.library`
 
-| Record | Key | Holds |
-|---|---|---|
-| `manifest` | its sha256 | The manifest's bytes |
-| `index` | the publisher | A number that only goes up, when it was signed, when it expires, and for each entry its id, version, manifest sha256 and state (`offered`, `withdrawn` or `blocked`, with why and what replaces it). An Ed25519 signature over those bytes |
+A program doesn't see the key a record was published under, so each record says
+what it is in its first line.
+
+| First line | After it |
+|---|---|
+| `manifest` | The manifest's bytes, which its sha256 names |
+| `index ed25519:<128 hex digits>` | The index, as JSON. The digits are an Ed25519 signature over exactly these bytes |
+
+An index is a publisher's whole list:
+
+```json
+{"format": 1, "publisher": "getfelix", "number": 12,
+ "signed": "2026-12-25T00:00:00Z", "expires": "2027-01-25T00:00:00Z",
+ "entries": [
+   {"id": "getfelix/threshold-alert", "version": "1.0.0", "manifest": "sha256:…", "state": "offered"},
+   {"id": "getfelix/old", "version": "1.0.0", "manifest": "sha256:…", "state": "withdrawn",
+    "why": "It loses alerts", "replaced-by": "getfelix/threshold-alert"}]}
+```
+
+`state` is `offered`, `withdrawn` or `blocked`. An index holds every version the
+publisher ever offered, at most 1,024. One that leaves any out is refused, so an
+entry can't disappear by a slip.
+
+Manifests that nothing names yet are kept, up to 1,024 of them; past that, the
+oldest goes.
 
 A tenant's own entries have no index. Someone with the grant `library.offer`
 sends the request `ninelives:library/offer@1`, and admission's decision takes
@@ -106,9 +128,9 @@ for each key in the cache `views`:
 
 | Key | Holds |
 |---|---|
-| `library/entry/index/<publisher>` | The index's number, its dates, and why the newest one was refused, if it was |
-| `library/entry/<publisher>/<name>` | The newest version offered, as JSON |
-| `library/entry/<publisher>/<name>@<version>` | An older version |
+| `library/entry/index/<publisher>` | The index's number, its dates, why the newest one was refused, if it was, and which versions it lists whose manifest isn't here |
+| `library/entry/<publisher>/<name>` | The newest version offered, as JSON. If none is offered any more, the newest there was |
+| `library/entry/<publisher>/<name>@<version>` | Each version |
 
 `index` is not a publisher's name: an id has exactly one `/`, and a manifest
 under a publisher called `index` is refused.
@@ -167,7 +189,7 @@ index played back, with the program.
 | Each rule on a manifest, one change at a time, and every byte changed or cut | `library/tests/manifest.rs` |
 | Every entry kept in the repository, with the settings felixd's own README shows for it | `library/tests/entries.rs`, and `nl-library check` in CI |
 | What a person gave, against what the module would refuse | `library/tests/entries.rs` |
-| L1 to L6 | Unit tests of the `library` program over recorded inputs, and one run on a broker |
+| L1 to L6 | `library/tests/state.rs`, over recorded inputs. One run of the program on a broker, once it exists |
 | Each stream entry started, watched, killed and stopped | felixd's three-node test cluster, once the program exists |
 
 ## Open questions

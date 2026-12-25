@@ -9,6 +9,7 @@
 //! - [`request`]: what a person may ask about the library and about apps, as
 //!   admission checks it.
 //! - [`rule`]: the small comparisons an entry may write, and nothing more.
+//! - [`state`]: the library itself, folded from the log: what is offered now.
 //! - [`view`]: the entry as the JSON that clients read.
 //!
 //! Everything here is a function of its arguments: no file, no clock, no
@@ -24,7 +25,9 @@ pub mod manifest;
 pub mod request;
 pub mod rule;
 pub mod settings;
+pub mod state;
 mod text;
+mod time;
 pub mod view;
 
 pub use entry::Entry;

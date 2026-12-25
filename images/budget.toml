@@ -1,6 +1,7 @@
 # Size limits in bytes (docs/components/image.md, "Checks": size budget).
-# Each is the first build's size plus 20%. The build warns at 90%. Raising a
-# limit is a reviewed change that says why.
+# Each is the first build's size plus 20%, except where a comment below says it
+# was raised. The build warns at 90%. Raising a limit is a reviewed change that
+# says why.
 #
 # uki and esp_files grew by the boot splash (boot/splash.bmp, 691254 bytes)
 # plus 20%: 829505 bytes on both architectures.
@@ -12,14 +13,12 @@ raw = 782681702
 
 # The first aarch64 build's sizes (erofs 40906752, UKI and ESP files 10970624,
 # raw 490754048) plus 20 percent. The UKI is larger than x86_64's because the
-# arm64 kernel image is not compressed.
-#
-# root_erofs was raised for felixd 0.2.0-preview.3, whose binary is 2822200
-# bytes larger than preview.2's: it hosts drivers and services and sandboxes
-# them. The largest aarch64 root, the issuer's, went from 48295936 bytes (98%
-# of the old limit) to 51118080. The limit is that plus 20 percent.
+# arm64 kernel image is not compressed. The root's limit was set again with
+# felixd 0.2.0-preview.3, to the production root's 48381952 bytes plus 20
+# percent: felixd's binary alone is 43187360 bytes of it, 2822200 more than in
+# 0.2.0-preview.2, and the issuer image's root (51118080) was over the limit.
 [aarch64]
-root_erofs = 61341696
+root_erofs = 58058342
 uki = 13994253
 esp_files = 13994253
 raw = 588904857

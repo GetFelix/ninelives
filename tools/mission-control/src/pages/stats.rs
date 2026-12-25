@@ -337,7 +337,7 @@ pub(crate) fn Stats() -> Element {
             for row in rows {
                 div {
                     key: "{row.label}",
-                    style: "display:grid;grid-template-columns:170px minmax(0,1fr) 260px;gap:var(--space-3);align-items:center;border-top:1px solid var(--line);padding:var(--space-1) 0",
+                    class: "count-row",
                     span { {row.label} }
                     svg {
                         view_box: "0 0 100 24",

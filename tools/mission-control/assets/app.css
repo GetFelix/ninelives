@@ -158,6 +158,7 @@ a.chip,button.chip{cursor:pointer}
 .table tr.sel td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
 .table tr.click{cursor:pointer}
 .scroll{overflow-x:auto}
+.count-row{display:grid;grid-template-columns:170px minmax(0,1fr) 260px;gap:var(--space-3);align-items:center;border-top:1px solid var(--line);padding:var(--space-1) 0}
 /* dense tables: admin-console rows, a header that stays, a ticked column */
 .table.dense td{height:calc(var(--row-height) - var(--space-1));padding:0 var(--space-2);font-size:var(--text-sm);white-space:nowrap}
 .table.dense th{padding:var(--space-2)}
@@ -247,7 +248,8 @@ kbd{font:var(--weight-regular) var(--text-xs) var(--font-mono);border:1px solid 
   .r-detail{display:none!important}
   .r-obj,.r-who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   /* the two timeline labels would overlap; keep the marks, the names stay in the title */
-  .marker{font-size:0!important;width:10px}
+  .marker{font-size:0!important;width:24px}
+  .count-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.count-row>:last-child{grid-column:1/-1}
   /* the position shows its time whole: the mode is the dot's colour */
   .pos{flex:none;white-space:nowrap}
   .crumbs .chip{display:inline-block;line-height:16px}

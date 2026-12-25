@@ -4,7 +4,7 @@
 use dioxus::prelude::*;
 
 use super::PageHead;
-use crate::data::{self, ADMIT_S, EVENTS, LOST_S, MOVED_S, Machine, Role, SPAN_S, TAIL};
+use crate::data::{self, ADMIT_S, EVENTS, Event, LOST_S, MOVED_S, Machine, Role, SPAN_S, TAIL};
 use crate::ui::{Kpi, Panel};
 use crate::{Moment, Route};
 
@@ -30,6 +30,44 @@ fn marker_side(at: u32) -> String {
     } else {
         format!("left:calc({p:.2}% - 1px);border-left:2px solid var(--muted)")
     }
+}
+
+/// Events closer than this share one marker: on a phone their markers would
+/// be too close to press one and not the other.
+const NEAR_S: u32 = 180;
+
+/// A marker over the timeline. Its line and label sit at the last of its
+/// events, so the label does not run over another event's line.
+#[derive(Clone, Debug, PartialEq)]
+struct Marker {
+    /// Where pressing it goes: its first event.
+    at: u32,
+    line: u32,
+    /// The lines of its other events.
+    others: Vec<u32>,
+    short: &'static str,
+    title: String,
+}
+
+fn markers(events: &'static [Event]) -> Vec<Marker> {
+    let mut out: Vec<Marker> = Vec::new();
+    for ev in events {
+        match out.last_mut() {
+            Some(m) if ev.at.abs_diff(m.line) < NEAR_S => {
+                m.others.push(m.line);
+                m.line = ev.at;
+                m.title = format!("{}\n{}", m.title, ev.label);
+            }
+            _ => out.push(Marker {
+                at: ev.at,
+                line: ev.at,
+                others: Vec::new(),
+                short: ev.short,
+                title: ev.label.to_string(),
+            }),
+        }
+    }
+    out
 }
 
 /// One strip of the timeline: a 30 s cell per stop, shaded by how many
@@ -207,12 +245,19 @@ pub(crate) fn Cluster() -> Element {
             meta: "13:40:00 to 14:05:00 · one cell per 30 s · shade = workloads held".to_string(),
             div { style: "position:relative",
                 div { style: "position:relative;height:24px;margin-left:96px",
-                    for ev in EVENTS.iter() {
+                    for x in markers(&EVENTS).into_iter().flat_map(|m| m.others) {
+                        span {
+                            key: "line-{x}",
+                            "aria-hidden": "true",
+                            style: "position:absolute;top:0;height:24px;left:calc({pct(x):.2}% - 1px);border-left:2px solid var(--muted)",
+                        }
+                    }
+                    for ev in markers(&EVENTS) {
                         button {
                             key: "{ev.at}",
                             class: "marker",
-                            title: ev.label,
-                            style: "position:absolute;top:0;height:24px;border:0;{marker_side(ev.at)};background:none;color:var(--muted);font:var(--text-xs)/16px var(--font-mono);padding:0 4px;cursor:pointer;white-space:nowrap",
+                            title: ev.title.clone(),
+                            style: "position:absolute;top:0;height:24px;border:0;{marker_side(ev.line)};background:none;color:var(--muted);font:var(--text-xs)/16px var(--font-mono);padding:0 4px;cursor:pointer;white-space:nowrap",
                             onclick: move |_| moment.at.set(ev.at),
                             {ev.short}
                         }
@@ -458,6 +503,26 @@ fn MachineBox(m: Machine, at: u32, sel: Signal<Option<String>>) -> Element {
                 if !note.is_empty() {
                     span { class: "mono xs", style: note_style, {note} }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_too_close_to_press_apart_share_a_marker() {
+        let found = markers(&EVENTS);
+        assert_eq!(found.len(), 2);
+        let lost = found.first().expect("a marker");
+        assert_eq!((lost.at, lost.line), (LOST_S, MOVED_S));
+        assert_eq!(lost.others, [LOST_S]);
+        assert!(lost.title.contains("stops reporting") && lost.title.contains("epoch 5"));
+        for pair in found.windows(2) {
+            if let [a, b] = pair {
+                assert!(b.line.abs_diff(a.line) >= NEAR_S);
             }
         }
     }

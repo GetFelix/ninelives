@@ -120,12 +120,18 @@ if (over > 0) {
 }
 // A box that hides what does not fit cuts it off where nobody can scroll to
 // it. Text that ends in an ellipsis, and text only a screen reader gets, are
-// meant to be cut.
+// meant to be cut, and a field scrolls with its cursor. What CSS draws around
+// the content, such as a glow, is not content.
+const past = (e) => {
+  const inside = document.createRange();
+  inside.selectNodeContents(e);
+  return inside.getBoundingClientRect().right - e.getBoundingClientRect().right;
+};
 const cut = [...document.querySelectorAll('body *')].filter((e) => {
-  if (!(e instanceof HTMLElement) || e.closest('.sr')) return false;
+  if (!(e instanceof HTMLElement) || e.closest('.sr') || e.matches('input, textarea, select')) return false;
   const s = getComputedStyle(e);
-  return ['hidden', 'clip'].includes(s.overflowX) && s.textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 1;
-}).slice(0, 5).map((e) => `${name(e)} by ${e.scrollWidth - e.clientWidth} px`);
+  return ['hidden', 'clip'].includes(s.overflowX) && s.textOverflow !== 'ellipsis' && past(e) > 1;
+}).slice(0, 5).map((e) => `${name(e)} by ${Math.round(past(e))} px`);
 const inner = page ? page.scrollHeight - page.clientHeight : 0;
 return {
   heading: (document.querySelector('h1')?.textContent || '').trim(),

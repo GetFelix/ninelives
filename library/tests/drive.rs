@@ -3,7 +3,12 @@
 
 #![deny(unsafe_code)]
 // Helpers outside a #[test] are not covered by clippy.toml's allowances.
-#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -101,10 +101,9 @@ A step is a request on `sys.intake`:
 `do` is `back-up`, `change`, `stop`, `back` or `end`, and `update` is the offset
 of the accepted update. Admission holds that update, so it checks that the
 request comes from `apps`, that this is the update under way, and that this is
-its next step. It then decides the
-program's own item, with the person who asked for the update as the requester.
-What acts on it, the projector or `vm-placement`, sees the decision it always
-sees.
+its next step. It then decides the program's own item, with the person who asked
+for the update as the requester. What acts on it, the projector or
+`vm-placement`, sees the decision it always sees.
 
 So an update's steps, who asked for it, and why it stopped are all on
 `wl.admission.out`, and `fx why` reads them like anything else.
@@ -119,8 +118,8 @@ program, in the reverse order:
 - **A VM** goes back to its backup only if it was never healthy on the new
   version. Nothing it did counted yet, so nothing is lost.
 - **Any other VM** stays as it is. The app is halfway then, and the page says
-  which programs are on which version and what going back would lose.
-  That is a person's choice.
+  which programs are on which version and what going back would lose. That is a
+  person's choice.
 
 After an update is done, going back is an update to the version before, asked
 for by a person. The page shows what it would lose first.

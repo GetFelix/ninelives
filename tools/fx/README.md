@@ -148,6 +148,15 @@ sends nothing. With it the command is sent once. `make-token` writes the
 token's config, padded to a config partition, to a new file only you can
 read; the file holds the token's secret, so fx prints only the token's id.
 
+```sh
+fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmbr0=office
+```
+
+says what of a Proxmox backup would come over to a cluster, what would differ
+and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
+needs no cluster and no settings, and sends nothing: moving the VM isn't built
+yet.
+
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
 defaults that reach a network: the brokers, server name, tenant, token file

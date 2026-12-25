@@ -717,14 +717,17 @@ impl State {
     }
 
     /// The address a founding node would be formed at: the one every
-    /// unrevoked core token for it carries, if they all carry the same.
+    /// unrevoked token for it carries, if they are all core tokens and
+    /// carry the same. A token of another role for the same node could
+    /// still join it as that role, and the founding set could then never
+    /// be complete.
     #[must_use]
     pub fn founder_address(&self, node: &str) -> Option<IpAddr> {
         let mut addresses = self
             .tokens
             .values()
-            .filter(|t| t.node == node && t.role == Role::Core && !t.revoked)
-            .map(|t| t.address);
+            .filter(|t| t.node == node && !t.revoked)
+            .map(|t| t.address.filter(|_| t.role == Role::Core));
         let first = addresses.next()??;
         addresses.all(|a| a == Some(first)).then_some(first)
     }

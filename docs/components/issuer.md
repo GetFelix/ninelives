@@ -559,7 +559,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 
 | Command | Code | Arguments | Result |
 |---|---|---|---|
-| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)); the core machine's address, required on a core token and refused on any other ([formation](formation.md)) | The join config blob, ready for the config partition; refused for a core token without a usable address (not unspecified, multicast or broadcast), or for a founder at another address than Form recorded |
+| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)); the core machine's address, required on a core token and refused on any other ([formation](formation.md)) | The join config blob, ready for the config partition; refused for a core token without a usable address (not unspecified, multicast, broadcast, IPv6 link-local or an IPv4 address written as IPv6), or for a founder at another address than Form recorded |
 | Revoke token | 2 | Token id | done, also if it was revoked already; not found; refused once the token is used or blocked |
 | Approve | 3 | Token id; the fingerprint the operator read on the console: the first 16 bytes of the held keys' SHA-256, all the console shows | done; not found; refused if no Held matches, if the token is Blocked, or if the 16 bytes differ from the first 16 of the Held keys' fingerprint |
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
@@ -576,7 +576,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Log | 15 | The index of the last entry read, optional; the most entries wanted, `1..=100` | The entries after it as signed mirror records, oldest first, at most 100 and 48 KiB, and the signed head ([security-log.md](security-log.md#records)); not found past the last entry; refused when Start names no log key |
 | Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name; optionally the kernel's Authenticode hash, where the firmware measures it after the UKI | done, also if allowed already with the same PCR 11 and kernel; refused for another PCR 11 or kernel, or past 64 images ([attested join](attested-join.md#allowed-images)) |
 | Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
-| Form | 18 | The founding core nodes, in order: 1, 3 or 5 node ids, none twice ([formation](formation.md)) | done, writing Formed with member numbers 1 to N in that order and each node's address from its tokens; refused if formed already, once any core node has joined, or for a node without an unrevoked core token or whose tokens disagree on its address |
+| Form | 18 | The founding core nodes, in order: 1, 3 or 5 node ids, none twice ([formation](formation.md)) | done, writing Formed with member numbers 1 to N in that order and each node's address from its tokens; refused if formed already, once any core node has joined, when two nodes share an address, since Form cannot be sent again, or for a node without an unrevoked core token, with one of another role too, or whose tokens disagree on its address |
 
 Decided, for the Admin wire:
 
@@ -949,6 +949,53 @@ Ceremony tooling beyond these steps, such as the yearly intermediates,
 operator lists and break-glass authorizations, is `nl-ceremony`'s. It is
 offline, signs files and talks to no network.
 
+### A test ceremony
+
+Until `nl-ceremony` exists, tests provision a real `nl-issuer` with
+`nl-test-ceremony`, a throwaway ceremony in `issuer/` (`src/ceremony.rs`,
+`src/bin/nl-test-ceremony.rs`):
+
+- `request` makes five root keys and one operator key on the spot, keeps
+  them in a state directory (0700, files 0600), and writes the 1 MiB
+  provisioning request for the issuer's config partition. Its addresses
+  are the ones every join config will carry.
+- `answer` reads the block exactly as the issuer wrote it
+  (`$DATA/issuer/block`, or the console's copy), refusing anything whose
+  fingerprint or line breaks are not the issuer's, and writes the 1 MiB
+  answer: the server leaf, the four intermediates and the five roots,
+  valid from a day back for 365 days, and an operator list naming its one
+  operator, `test`, for 300 days.
+- `make-token` is that operator's Make token over the issuer's port,
+  through the join crate's own pinned TLS client with the operator's
+  self-signed certificate, as `fx issuer make-token` sends it, with the
+  machine's fixed address for a core token. It writes
+  the config padded to 1 MiB to a new file, mode 0600.
+
+The issuer cannot tell these roots from a ceremony's, so a test takes the
+production code path from the request to the join. `scripts/join_test.py
+host` uses it ([join design](join.md#test-plan)).
+
+Decided, for the test ceremony:
+
+- **Behind a feature, never in an image.** The module and the binary exist
+  only with the crate's `test-ceremony` feature (the binary's
+  `required-features`, and `autobins = false` so no file becomes a program
+  by being in `src/bin/`). The image build asks for `--bin nl-issuer` with
+  no features (`scripts/init-build.sh --issuer`) and copies that one
+  binary, and the image's executable list would refuse any other. A unit
+  test (`scripts/tests/test_join_test.py`) holds both rules. Its keys are
+  made where it runs, for one test cluster, and are in no build input.
+- **Its own TLS client, not `fx`.** `fx` is the operator tool, but it links
+  felixd's runtime, which is far more to build in the issuer's CI job than
+  one Admin command needs. The client side is the same code `fx` uses
+  (`ninelives_join::tls::client_config_as`, the wire's Admin), and the
+  issuer side is the real port, so what the test leaves out is `fx`'s
+  argument parsing and preview.
+- **Not `nl-ceremony --dev`.** It makes no development cluster: it writes
+  no development machine's config and runs offline steps and an online one
+  in one tool, which `nl-ceremony` must not. It is what that tool's
+  certificate code can start from.
+
 ### Changes this design needs elsewhere
 
 | Where | Change | Status |
@@ -961,6 +1008,7 @@ offline, signs files and talks to no network.
 | [image design](image.md) | An issuer image, or the `issuer` role in the production image, with `nl-issuer` and `nl-ceremony`'s provisioning formats | Built: the `issuer` variant (`NL_VARIANT=issuer`, `images/issuer/`), with `nl-issuer` built from the commit by the init's pinned toolchain, built by `image-issuer` and booted by `boot-issuer`, and on aarch64 by `image-issuer-aarch64` and `boot-issuer-aarch64`, which check that provisioning holds the partition, exits 75 and is retried, and that serving waits ([image design](image.md#building-the-root), "Variants"). `nl-issuer` is built twice and compared with the init in `image-compare` ([Reproducibility](image.md#reproducibility)). Not built: chrony; until chrony, provisioning waits at the clock |
 | S7's port list, [packet filter](firewall.md) | TCP 7443 inbound on `issuer` (and `core-dev` on development images); outbound TCP 7443 for the join's and every `nl-renew`'s uid | With the issuer's code |
 | [join design](join.md) | The `nl-issuer` design row of its own table points here | This change |
+| `issuer/`, CI | A test ceremony to provision a real issuer and make tokens for join tests ([A test ceremony](#a-test-ceremony)) | Built, behind the `test-ceremony` feature; the `issuer` job lints and tests it with the feature and runs `scripts/join_test.py host` |
 | `nl-renew` design | Renew, Assert and Fetch as fixed here; `renew/pending.key`; which certificate each service presents | Written: [renew.md](renew.md), in review |
 
 ## Invariants
@@ -1070,7 +1118,7 @@ admin commands.
 
 | Test | Where | Proves |
 |---|---|---|
-| Every join-design test row that names a test issuer runs against the real `nl-issuer` instead | qemu | Join checks 1 to 10 |
+| Every join-design test row that names a test issuer runs against the real `nl-issuer` instead, provisioned by the test ceremony. *Built so far:* a storage machine's happy path with the real programs and no image (`scripts/join_test.py host`); the qemu rows wait on the production image's network and `join_env` ([join design](join.md#test-plan)) | host, then qemu | Join checks 1 to 10 |
 | Kill the issuer after the registry write and before the answer, at every request type: the retry gets the same answer, and the registry has one entry | unit (a fake disk that fails at a chosen write) and fault test | I1, I3, re-delivery |
 | Truncate the registry at every byte of its last entry: startup truncates and alerts. Flip any byte before it: startup exits 78 | unit | I10, torn writes |
 | Every signed certificate is reparsed by the join's reader and compared to the profile; a property test over random registries and kinds | unit | I4, I5, I6 |

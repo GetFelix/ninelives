@@ -9,7 +9,7 @@ use ninelives_reader::testing::{MemLog, claim, output, run};
 use nl_names::Entry;
 
 use super::*;
-use crate::tree::tests::{entry_out, running};
+use ninelives_reader::testing::names::{entry_out, running};
 
 const ALICE: &str = "p:alice";
 

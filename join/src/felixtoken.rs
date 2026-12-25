@@ -455,6 +455,59 @@ pub fn backoff(failures: u32) -> Duration {
         .min(RETRY_MAX)
 }
 
+/// When each of a helper's two duties, the certificates and the tokens, is
+/// next due, in seconds on the caller's clock. They share one loop, and the wait
+/// of one is never cut short by the other's: a refused renewal waits its
+/// hour, and the issuer's own `retry` is kept, while the tokens are checked
+/// each minute.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Due(u64);
+
+impl Due {
+    /// Whether it is due at `now`.
+    #[must_use]
+    pub fn is(self, now: u64) -> bool {
+        now >= self.0
+    }
+
+    /// Due again `wait` after `now`.
+    pub fn after(&mut self, now: u64, wait: Duration) {
+        self.0 = now.saturating_add(wait.as_secs());
+    }
+
+    /// How long from `now` until it is due.
+    #[must_use]
+    pub fn wait(self, now: u64) -> Duration {
+        Duration::from_secs(self.0.saturating_sub(now))
+    }
+}
+
+/// The waits between a helper's failed attempts at an exchange
+/// (felix-tokens.md, "Failures").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Waits {
+    failures: u32,
+}
+
+impl Waits {
+    /// The chain is alive, or a new one is written.
+    pub fn done(&mut self) {
+        self.failures = 0;
+    }
+
+    /// The wait after a failure. `given` is one that says its own: the
+    /// issuer's `retry`, or the next check while the cluster has not
+    /// formed, which asked nothing of the issuer. It counts as no failure.
+    pub fn failed(&mut self, given: Option<Duration>) -> Duration {
+        if let Some(wait) = given {
+            return wait;
+        }
+        let wait = backoff(self.failures);
+        self.failures = self.failures.saturating_add(1);
+        wait
+    }
+}
+
 fn check_host(host: &str) -> Result<(), Error> {
     let ok = !host.is_empty()
         && host.len() <= 255

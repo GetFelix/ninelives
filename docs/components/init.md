@@ -67,8 +67,9 @@ Each of these is left out on purpose. Adding one needs a change to 0002.
 - **No unmount at shutdown.** `syncfs` and the filesystem's journal give the
   same durability without `CAP_SYS_ADMIN` (see
   [Ordered shutdown](#ordered-shutdown)).
-- **No network configuration beyond loopback.** DHCP and time sync are
-  services, and a separate loader sets the packet filter before the drop.
+- **No network configuration beyond loopback.** DHCP ([network.md](network.md))
+  and time sync are services, and a separate loader sets the packet filter
+  before the drop. The init reads no kernel command line for the network.
 - **No login, getty, shell or user sessions, and no root shell anywhere**,
   including the emergency state and development images (S24). A development
   image that adds a serial shell runs it as an unprivileged service.
@@ -95,7 +96,7 @@ design. Every one runs under its own non-zero uid from its first instruction
 |---|---|---|---|---|
 | firewall | the init binary, `init firewall load` ([firewall.md](firewall.md)) | all | 0, run once, before the drop | Loads the S7 and S18 ruleset, compiled from this config at image build, before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. No `nft` or its libraries in the image. |
 | time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. Its config, `images/chrony.conf`, has one source, the hypervisor's clock (`refclock PHC /dev/ptp0`), and no NTP or NTS server yet, so nothing on the network can move a qemu machine's clock. A physical machine has no hypervisor clock: until NTS servers are added for it, its clock is never synchronized and it cannot join ([#59](https://github.com/GetFelix/ninelives/issues/59)). The test image's qemu boot checks this: an NTP server on its network, at the gateway's address and an hour ahead, is never asked, its pushed packets are ignored, and the machine's wall clock stays with the host's, under KVM and under TCG (`boot_image.py --services --rogue-ntp`, CI's `boot-test` jobs). Two layers hold there, chronyd's config and the packet filter, which lets no service send to or receive on udp/123; the check does not say which. On the issuer image it runs on the issuer role. |
-| network | a DHCP client split into a parser and an applier, [open](#open-questions) | all, except where the kernel command line configures the network | 1 | The parser handles packets from the network with no capability; the applier holds `CAP_NET_ADMIN` and can reach only routing netlink. No hook script, so no shell is needed (S1). qemu in M0 and M1 has no network but the test image's stand-in, `init probe net`, which gives a NIC whose MAC starts `52:54:00:4e:4c:` the static address 10.77.0.*n*/24, *n* being the MAC's last byte, for the multi-machine smoke test (#265). |
+| network, network-parse | `nl-network`, a small DHCPv4 client of our own in two services ([network.md](network.md)) | all | 1 | `network-parse` reads every frame from the network with no capability, no file and no socket but its listener at `/run/ninelives/network/parse`; `network`, the applier, holds `CAP_NET_ADMIN`, keeps one packet socket per NIC and drops `CAP_NET_RAW` once they are open, reads only the parser's typed answers, and applies a lease within fixed bounds by routing netlink, writing `/run/resolv/resolv.conf`. No hook script, so no shell is needed (S1). Every image runs both; the smoke test's machines lease their addresses from a DHCP server on the host's bridge, and the `--rogue-ntp` boot from qemu's (#265, #59). |
 | renew-felixd, renew-broker, renew-controlplane | `nl-renew` ([renew.md](renew.md)) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory; the broker's and felixd's also replace their service's dead Felix token chain ([felix-tokens.md](felix-tokens.md)). The init starts it like any other long-running service. It starts after the join, so the first certificate is already there. |
 | join | the join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | all | 2, first boot only | The join's uid never runs again after it succeeds (T71). PID 1 starts it only when `$DATA/join/role` does not exist; the join writes that file last, after everything else it writes is synced. A machine with a broken join state is wiped and rejoins. |
 | nl-tpm | `nl-tpm` ([attested-join.md](attested-join.md#renewal)) | core | 3 | Signs renewals with the cluster key for the renewal helpers' uids; the only process that opens the TPM after the join. |
@@ -527,7 +528,8 @@ and reads only the kernel, the read-only root and directory entries on
    `/run/ninelives/init` (init, 0755) with the request FIFO in it (init,
    group `nl-stop`, 0620), `/run/resolv` (the network service, 0755), and,
    with an `nl-tpm` in the config, `/run/ninelives/tpm` (`nl-tpm`, 0755,
-   for its socket), are created the same way. The FIFO gets its group here because `fchown` to a
+   for its socket), and with a `network-parse`, `/run/ninelives/network`
+   (`network-parse`, 0755, for its socket), are created the same way. The FIFO gets its group here because `fchown` to a
    group PID 1 is not in needs `CAP_CHOWN`, which it gives up.
    Once `$DATA/join` is made, `/dev/tpmrm0` goes, 0660, on a first boot
    with a join to the join's gid with `nl-tpm`'s uid as owner (root's with
@@ -2467,8 +2469,8 @@ set as its service, in permitted and inheritable only.
 |---|---|---|---|
 | firewall | own | `CAP_NET_ADMIN`, ambient, during early boot only | Loading the packet filter needs it. It runs once, before the drop, and exits before any other service starts. |
 | time (chronyd) | `time` | `CAP_SYS_TIME`, ambient | Setting the clock has no unprivileged path. chronyd's `-U` lets it start non-root. Its one source, the hypervisor's clock `/dev/ptp0`, is its group's, read-only, from boot step 5. |
-| network, DHCP parser | own | none | It handles packets from the network, so it holds nothing. |
-| network, DHCP applier | own | `CAP_NET_ADMIN`, ambient; `CAP_NET_RAW` and `CAP_NET_BIND_SERVICE` only until it has opened the DHCP sockets and passed them to the parser | Configuring addresses and routes needs `CAP_NET_ADMIN`, sending before there is an address needs a raw socket, and the client port is 68. |
+| network-parse, the DHCP parser | `network-parse` (912) | none | It handles packets from the network, so it holds nothing. `init check` holds its `--caller`, the one uid it answers, to the applier's uid. |
+| network, the DHCP applier | `network` (911) | `CAP_NET_ADMIN`, ambient; `CAP_NET_RAW` only until it has opened one packet socket per NIC, then dropped by the applier itself | Configuring addresses and routes needs `CAP_NET_ADMIN`, and sending before there is an address needs a packet socket. It keeps its packet sockets rather than passing them to the parser (network.md), and binds no port, so it needs no `CAP_NET_BIND_SERVICE`. |
 | join | `nl-join` | none | |
 | renewal helpers | the service's own | none | They connect out with the service's current certificate and write its credential directory. |
 | felix-controlplane, felix-broker | own each | none | Their ports are above 1024. |
@@ -2478,10 +2480,15 @@ set as its service, in permitted and inheritable only.
 machine, and with it a process could rewrite the packet filter. What it and
 the time client's `CAP_SYS_TIME` can still do is bounded in
 [Bounding the clock and the network helpers](#bounding-the-clock-and-the-network-helpers). Its seccomp
-filter allows `socket` only for `AF_NETLINK` with `NETLINK_ROUTE`, so it
-cannot open `NETLINK_NETFILTER`, and it reads only the parser's fixed-format
-messages, never a packet. Whether a DHCP client can be split this way is an
-[open question](#open-questions). No service gets
+filter (`images/seccomp/network.toml`) allows `socket` only for
+`AF_NETLINK` with `NETLINK_ROUTE`, `AF_UNIX` for its connection to the
+parser, and `AF_PACKET`, which fails without `CAP_NET_RAW` once that is
+dropped; it allows only the `SOL_SOCKET` options it sets and
+`PACKET_AUXDATA`, so it cannot open `NETLINK_NETFILTER` or set an xtables
+option, and it reads only the parser's fixed-format messages, never a
+packet. The parser's (`images/seccomp/network-parse.toml`) allows one Unix
+socket and no other family. [network.md](network.md) answers how the
+client splits. No service gets
 `CAP_SYS_ADMIN`, `CAP_SYS_PTRACE`, `CAP_SYS_MODULE`, `CAP_DAC_OVERRIDE`,
 `CAP_SETUID`, `CAP_SETGID` or `CAP_CHOWN`. Every service also gets
 `no_new_privs`, its seccomp filter, its Landlock ruleset with signal and

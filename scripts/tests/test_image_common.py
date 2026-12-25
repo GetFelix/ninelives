@@ -283,6 +283,13 @@ class Variants(unittest.TestCase):
     # (chronyd loads its own filter) and chronyd's config (#59).
     EVERY = {ic.TIME_SECCOMP: ic.ALLOW_ALL, ic.CHRONY_CONF: (ic.IMAGES / "chrony.conf").read_bytes()}
 
+    @staticmethod
+    def network(arch: str | None = None) -> dict:
+        """The network service's two programs (images/init.toml, every variant)."""
+        arch = arch or ic.target_arch()
+        return {f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, arch)
+                for p in ("network", "network-parse")}
+
     # The production image's own services (#5, #6): the join, then Felix,
     # felixd, their renewal helpers and nl-tpm.
     PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd", "control-plane", "broker", "felixd"]
@@ -311,7 +318,8 @@ class Variants(unittest.TestCase):
             self.assertIn((owner, s["uid"], s["gid"]), users, s["name"])
         programs = ["join", "tpm", "renew", "felix-controlplane", "felix-broker", "felixd"]
         self.assertEqual(ic.variant_files("production"),
-                         {**self.EVERY, **{f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, ic.target_arch())
+                         {**self.EVERY, **self.network(),
+                          **{f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, ic.target_arch())
                                            for p in programs}})
 
     def test_only_the_production_image_joins(self):
@@ -325,7 +333,7 @@ class Variants(unittest.TestCase):
         self.assertEqual(config["machine"], base["machine"])
         self.assertEqual(config["mount"], base["mount"])
         names = [s["name"] for s in config["service"]]
-        self.assertEqual(names, ["time", "network", "smoke-controlplane", "smoke-broker", "smoke-felixd", "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
+        self.assertEqual(names, ["time", "network", "network-parse", "smoke-controlplane", "smoke-broker", "smoke-felixd", "probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits",
                                  "probe-escalate", "probe-links", "probe-secret", "probe-pool",
                                  "probe-vm", "probe-daemon", "probe-dump", "probe-nosys", "probe-refused", "probe-trace",
@@ -341,11 +349,13 @@ class Variants(unittest.TestCase):
             # (#370); every other probe under the allow-all program.
             if s["name"] == "time":
                 self.assertEqual(s["seccomp"], ic.TIME_SECCOMP)
+            elif s["name"].startswith("network"):
+                self.assertEqual(s["seccomp"], f"/usr/lib/ninelives/seccomp/{s['name']}.bpf")
             elif s["name"] == "probe-refused":
                 self.assertEqual(s["seccomp"], "/usr/lib/ninelives/seccomp/felixd.bpf")
             elif not s["name"].startswith("smoke-"):
                 self.assertEqual(s["seccomp"], ic.TEST_SECCOMP)
-            if s["name"] != "time":
+            if s["name"] not in ("time", "network", "network-parse"):
                 self.assertEqual(s["exec"][:2], ["/usr/lib/ninelives/init", "probe"])
         for arch in ("x86_64", "aarch64"):
             profiles = {f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, arch)
@@ -354,7 +364,7 @@ class Variants(unittest.TestCase):
                 **profiles,
                 ic.TEST_SECCOMP: ic.ALLOW_ALL,
                 ic.TEST_KERNEL_CONFIG: (ic.ROOT / "kernel" / "resolved" / f"qemu-{arch}.config").read_bytes(),
-                ic.TEST_SYSCTLS: ic.policy_sysctls(arch), **self.EVERY})
+                ic.TEST_SYSCTLS: ic.policy_sysctls(arch), **self.EVERY, **self.network(arch)})
         # BPF_RET | BPF_K, SECCOMP_RET_ALLOW: one whole instruction.
         self.assertEqual(len(ic.ALLOW_ALL), 8)
         self.assertEqual(int.from_bytes(ic.ALLOW_ALL[:2], "little"), 0x06)
@@ -515,7 +525,7 @@ class Variants(unittest.TestCase):
         self.assertIn(("nl-shell", shell["uid"]), {(u["name"], u["uid"]) for u in users["user"]})
         # Its group is nl-stop, the request FIFO's.
         self.assertIn(("nl-stop", shell["gid"]), {(g["name"], g["gid"]) for g in users["group"]})
-        self.assertEqual(ic.variant_files("development"), {ic.DEV_SECCOMP: ic.ALLOW_ALL, **self.EVERY})
+        self.assertEqual(ic.variant_files("development"), {ic.DEV_SECCOMP: ic.ALLOW_ALL, **self.EVERY, **self.network()})
         target = {"triplet": "x86_64-linux-gnu", "ld_so": "ld-linux-x86-64.so.2"}
         self.assertEqual(ic.variant_shells("development", target), ({"/usr/bin/dash"}, {"dash"}))
         removals = ic.load_removals(ic.ROOT / "rootfs" / "removals.toml")
@@ -536,10 +546,12 @@ class Variants(unittest.TestCase):
         base = ic.load_toml(ic.IMAGES / "init.toml")["machine"]
         self.assertEqual(config["machine"], {**base, "role": "issuer"})
         services = {s["name"]: s for s in config["service"]}
-        self.assertEqual(sorted(services), ["nl-issuer", "nl-issuer-serve", "time"])
-        # The base config's time service runs on the issuer too, on its role.
+        self.assertEqual(sorted(services), ["network", "network-parse", "nl-issuer", "nl-issuer-serve", "time"])
+        # The base config's time and network services run on the issuer too, on its role.
         time = services.pop("time")
         self.assertEqual((time["roles"], time["seccomp"]), (["issuer"], ic.TIME_SECCOMP))
+        for name in ("network", "network-parse"):
+            self.assertEqual(services.pop(name)["roles"], ["issuer"])
         provision, serve = services["nl-issuer"], services["nl-issuer-serve"]
         self.assertEqual(provision["kind"], "once")
         self.assertEqual(provision["config_partition"], "issuer/registry")
@@ -555,7 +567,7 @@ class Variants(unittest.TestCase):
         users = ic.variant_users("issuer")
         self.assertIn(("nl-issuer", provision["uid"], provision["gid"]),
                       {(u["name"], u["uid"], u["gid"]) for u in users["user"]})
-        self.assertEqual(ic.variant_files("issuer"), {ic.ISSUER_SECCOMP: ic.ALLOW_ALL, **self.EVERY})
+        self.assertEqual(ic.variant_files("issuer"), {ic.ISSUER_SECCOMP: ic.ALLOW_ALL, **self.EVERY, **self.network()})
         target = {"triplet": "x86_64-linux-gnu", "ld_so": "ld-linux-x86-64.so.2"}
         for arch, ld_so, needed in (("x86_64", "ld-linux-x86-64.so.2", ["libgcc_s.so.1", "libc.so.6", "ld-linux-x86-64.so.2"]),
                                     ("aarch64", "ld-linux-aarch64.so.1", ["libgcc_s.so.1", "libc.so.6"])):

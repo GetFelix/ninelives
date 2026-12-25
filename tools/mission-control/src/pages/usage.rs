@@ -155,7 +155,7 @@ fn Alerts() -> Element {
                 pre { class: "code", {text} }
             }
             p { class: "note",
-                "Whether a rule fires is decided by a workload over the collector's reports, so replay can check it; the mail or webhook is an effect, sent at most once per firing. Changing a rule is a request like any other, shown before it is sent."
+                "Whether a rule fires is decided by a program over the collector's reports, so replay can check it; the mail or webhook is an effect, sent at most once per firing. Changing a rule is a request like any other, shown before it is sent."
             }
         }
         Panel { title: "Notification targets".to_string(),

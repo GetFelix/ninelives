@@ -120,8 +120,9 @@ turned down: it is an installed program with more risk than A.
   `script-src 'self' 'wasm-unsafe-eval'` is what a Wasm page needs to
   compile its module, and lets no string become code. `connect-src` is
   `'self'`: this record first said `'none'`, which also stops the page from
-  loading its own module, so the app never starts. The page can reach only
-  the host that served it. `style-src` allows inline styles, which the
+  loading its own module, so the app never starts. The page can load and
+  fetch only from the host that served it; the policy does not stop a
+  script from navigating away. `style-src` allows inline styles, which the
   charts and tables are drawn with; a style cannot run code.
 - The desktop and mobile builds get the read path from #274: felixd's
   records crate, a read-only role and materialized views. Sign-in is OIDC

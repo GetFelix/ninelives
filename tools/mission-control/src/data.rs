@@ -515,6 +515,16 @@ impl Tally {
         self.all.saturating_sub(self.need_operator)
     }
 
+    /// How many need `whom`: "1 needs you", "2 need you".
+    pub(crate) fn needing(&self, whom: &str) -> String {
+        let verb = if self.need_operator == 1 {
+            "needs"
+        } else {
+            "need"
+        };
+        format!("{} {verb} {whom}", self.need_operator)
+    }
+
     pub(crate) fn keeping_up(&self) -> u32 {
         self.running().saturating_sub(self.behind)
     }
@@ -756,6 +766,8 @@ mod tests {
         assert_eq!(t.most_behind, Some(("line-4-vision".to_string(), 41)));
         assert_eq!(t.keeping_up() + t.behind + t.need_operator, t.all);
         assert_eq!(Tally::of(&[]), Tally::default());
+        assert_eq!(t.needing("you"), "1 needs you");
+        assert_eq!(Tally::default().needing("you"), "0 need you");
     }
 
     #[test]

@@ -153,6 +153,13 @@ enum TreeBy {
     Tenant,
 }
 
+/// What machine `id` held at second `at`, of the workloads the person may see.
+fn held(id: &str, at: u32, seen: &[data::Workload]) -> Vec<(&'static str, u32)> {
+    let mut held = data::held(id, at).unwrap_or_default();
+    held.retain(|(name, _)| seen.iter().any(|w| w.name == *name));
+    held
+}
+
 /// Where a workload stands, for the tree's dots and its state grouping.
 fn workload_state(w: &data::Workload) -> (&'static str, &'static str) {
     if w.needs_operator {
@@ -196,6 +203,7 @@ pub(crate) fn Shell() -> Element {
     let feed = use_context::<Feed>();
     let read = feed.workloads.read();
     let workloads = read.value().cloned().unwrap_or_default();
+    let workloads_known = read.value().is_some();
     let workloads_notice = read.notice("workloads");
     drop(read);
     let known = workloads.clone();
@@ -350,7 +358,13 @@ pub(crate) fn Shell() -> Element {
                         },
                     }
                     if miss() {
-                        span { class: "xs muted", "no match" }
+                        span { class: "xs muted",
+                            if workloads_known {
+                                "no match"
+                            } else {
+                                "no match; workloads not read"
+                            }
+                        }
                     } else {
                         kbd { "Ctrl K" }
                     }
@@ -556,7 +570,7 @@ pub(crate) fn Shell() -> Element {
                                             }
                                         }
                                     }
-                                    for (w , _) in data::held(m.id, at).unwrap_or_default() {
+                                    for (w , _) in held(m.id, at, &workloads) {
                                         WorkloadRow {
                                             key: "{m.id}-{w}",
                                             name: w.to_string(),
@@ -632,7 +646,15 @@ pub(crate) fn Shell() -> Element {
                                     div { class: "t-row",
                                         span { class: if t.id == s.tenant { "t-dot ok" } else { "t-dot dim" } }
                                         span { class: "t-name strong", "{t.id}" }
-                                        span { class: "t-word", "{t.workloads} workloads" }
+                                        span { class: "t-word",
+                                            if t.id != s.tenant {
+                                                "{t.workloads} workloads"
+                                            } else if workloads_known {
+                                                "{workloads.len()} workloads"
+                                            } else {
+                                                "not known"
+                                            }
+                                        }
                                     }
                                 }
                                 if t.id == s.tenant {
@@ -817,6 +839,23 @@ fn ResourceRow(noun: String, name: String, state: String) -> Element {
                 span { class: "t-dot {cls}" }
                 span { class: "t-name", "{name}" }
                 span { class: "t-word {cls}", "{noun}" }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_names_no_workload_the_list_did_not_give() {
+        let all = data::workloads();
+        for m in data::machines() {
+            for at in [0, data::LOST_S, data::SPAN_S] {
+                let sample = data::held(m.id, at).unwrap_or_default();
+                assert_eq!(held(m.id, at, &all), sample, "{} at {at}", m.id);
+                assert!(held(m.id, at, &[]).is_empty());
             }
         }
     }

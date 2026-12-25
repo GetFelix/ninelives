@@ -87,6 +87,7 @@ pub(crate) fn Node(id: String) -> Element {
     let read = feed.workloads.read();
     let notice = read.notice("workloads");
     let known = read.value().is_some();
+    let stale = read.stale();
     let leases = held(m.id, read.value().map_or(&[], Vec::as_slice));
     drop(read);
     let (dot, word) = if m.lost() {
@@ -186,7 +187,9 @@ pub(crate) fn Node(id: String) -> Element {
                     ReadNotice { notice }
                     if known && leases.is_empty() {
                         p { class: "note",
-                            if facts.drained {
+                            if stale {
+                                "None when the workloads were last read."
+                            } else if facts.drained {
                                 "None: it is drained, so it claims nothing."
                             } else if m.slots.is_none() {
                                 "None: it runs effects for workloads on other machines."

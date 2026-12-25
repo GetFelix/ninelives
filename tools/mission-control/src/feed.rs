@@ -23,7 +23,10 @@ impl Feed {
     /// The sample cluster, as it stands at 14:05:00.
     pub(crate) fn sample() -> Feed {
         Feed {
-            workloads: Signal::new(Read::ready(data::workloads(), NOW_MS)),
+            workloads: Signal::new(Read::Ready {
+                value: data::workloads(),
+                at: NOW_MS,
+            }),
         }
     }
 }
@@ -38,8 +41,6 @@ pub(crate) enum Read<T> {
     Loading,
     /// Read at `at`, and followed since.
     Ready { value: T, at: Millis },
-    /// Read, and there is nothing.
-    Empty { at: Millis },
     /// The last value read, at `at`; reading it again fails with `why`.
     Stale { value: T, at: Millis, why: String },
     /// The token does not hold `grant`.
@@ -66,21 +67,13 @@ impl<T> Hollow for Vec<T> {
     }
 }
 
-impl<T: Hollow> Read<T> {
-    pub(crate) fn ready(value: T, at: Millis) -> Read<T> {
-        if value.hollow() {
-            Read::Empty { at }
-        } else {
-            Read::Ready { value, at }
-        }
-    }
-
+impl<T> Read<T> {
     /// What is known after reading again at `at`. A failure keeps the last
     /// value and says how old it is. A refusal drops it: a person who may no
     /// longer read something is not shown it.
     pub(crate) fn then(self, again: Result<T, Problem>, at: Millis) -> Read<T> {
         match (again, self) {
-            (Ok(value), _) => Read::ready(value, at),
+            (Ok(value), _) => Read::Ready { value, at },
             (Err(Problem::Refused { grant }), _) => Read::Refused { grant },
             (
                 Err(Problem::Failed { why }),
@@ -91,8 +84,9 @@ impl<T: Hollow> Read<T> {
     }
 }
 
-impl<T> Read<T> {
-    /// The value to show, current or not.
+impl<T: Hollow> Read<T> {
+    /// The value to show, current or not. `None` is not known, which is not
+    /// the same as an empty value.
     pub(crate) fn value(&self) -> Option<&T> {
         match self {
             Read::Ready { value, .. } | Read::Stale { value, .. } => Some(value),
@@ -100,20 +94,26 @@ impl<T> Read<T> {
         }
     }
 
-    /// Nothing is there, as opposed to not known.
-    pub(crate) fn empty(&self) -> bool {
-        matches!(self, Read::Empty { .. })
+    /// Whether the value is an old one.
+    pub(crate) fn stale(&self) -> bool {
+        matches!(self, Read::Stale { .. })
     }
 
     /// What to tell the person about `what` (such as "workloads"), unless it
     /// is current.
     pub(crate) fn notice(&self, what: &str) -> Option<Notice> {
         let (title, detail, bad) = match self {
+            Read::Ready { value, .. } if value.hollow() => {
+                (format!("No {what} yet."), String::new(), false)
+            }
             Read::Ready { .. } => return None,
             Read::Loading => (format!("Reading {what}…"), String::new(), false),
-            Read::Empty { .. } => (format!("No {what} yet."), String::new(), false),
-            Read::Stale { at, why, .. } => (
-                format!("Out of date: these {what} were read at {}.", utc(*at)),
+            Read::Stale { value, at, why } => (
+                if value.hollow() {
+                    format!("Out of date: there were no {what} at {}.", utc(*at))
+                } else {
+                    format!("Out of date: these {what} were read at {}.", utc(*at))
+                },
                 why.clone(),
                 true,
             ),
@@ -154,6 +154,10 @@ mod tests {
 
     const AT: Millis = 1_797_689_100_000;
 
+    fn ready(value: Vec<u8>) -> Read<Vec<u8>> {
+        Read::Ready { value, at: AT }
+    }
+
     fn failed() -> Problem {
         Problem::Failed {
             why: "the connection closed".to_string(),
@@ -176,14 +180,14 @@ mod tests {
                 at: AT
             }
         );
-        assert_eq!(first(Ok(vec![])), Read::Empty { at: AT });
+        assert_eq!(first(Ok(vec![])).value(), Some(&vec![]));
         assert!(matches!(first(Err(refused())), Read::Refused { .. }));
         assert!(matches!(first(Err(failed())), Read::Failed { .. }));
     }
 
     #[test]
     fn a_failure_keeps_the_last_value_and_the_time_it_was_read() {
-        let once = Read::ready(vec![1], AT).then(Err(failed()), AT + 5_000);
+        let once = ready(vec![1]).then(Err(failed()), AT + 5_000);
         let twice = once.clone().then(Err(failed()), AT + 9_000);
         for read in [once, twice] {
             assert_eq!(read.value(), Some(&vec![1]));
@@ -195,9 +199,23 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_after_an_empty_answer_still_says_there_was_nothing() {
+        let read = ready(vec![]).then(Err(failed()), AT + 5_000);
+        assert!(read.stale());
+        assert_eq!(read.value(), Some(&vec![]));
+        let said = read.notice("workloads").unwrap();
+        assert!(said.bad);
+        assert!(
+            said.title.contains("there were no workloads at"),
+            "{}",
+            said.title
+        );
+    }
+
+    #[test]
     fn a_refusal_takes_the_value_away() {
-        let stale = Read::ready(vec![1], AT).then(Err(failed()), AT);
-        for before in [Read::ready(vec![1], AT), stale] {
+        let stale = ready(vec![1]).then(Err(failed()), AT);
+        for before in [ready(vec![1]), stale] {
             let read = before.then(Err(refused()), AT);
             assert_eq!(read.value(), None);
             let said = read.notice("workloads").unwrap();
@@ -209,8 +227,8 @@ mod tests {
     fn a_good_read_ends_every_other_state() {
         let states = [
             Read::Loading,
-            Read::Empty { at: AT },
-            Read::ready(vec![1], AT).then(Err(failed()), AT),
+            ready(vec![]),
+            ready(vec![1]).then(Err(failed()), AT),
             Read::Refused {
                 grant: String::new(),
             },
@@ -225,7 +243,7 @@ mod tests {
 
     #[test]
     fn nothing_there_is_not_a_fault() {
-        let said = Read::<Vec<u8>>::Empty { at: AT }.notice("workloads");
+        let said = ready(vec![]).notice("workloads");
         assert_eq!(said.map(|n| n.bad), Some(false));
         let said = Read::<Vec<u8>>::Loading.notice("workloads");
         assert_eq!(said.map(|n| n.bad), Some(false));

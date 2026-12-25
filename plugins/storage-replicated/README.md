@@ -1,0 +1,15 @@
+# storage-replicated
+
+`ninelives:storage-replicated`'s service, one per machine ([storage-replicated.md](../../docs/components/storage-replicated.md), [0022](../../docs/decisions/0022-vm-disks-on-two-machines.md)): a VM's disk as a raw file on two machines, both written before the guest is answered. The controller that decides which copies count is [`volume-copies`](../volume-copies/).
+
+| Module | Does |
+|---|---|
+| `frame` | The frames between the holder and the keeper of the other copy: hello (volume, epoch, session), write, zero, flush and hash a range of 64 KiB regions, and their answers. Each kind's body limit is checked from the header before the body is read; a frame past the volume's length, or before the hello, ends the session |
+| `gate` | The one gate every write to a copy passes (V3, V4, V11): it lets writes in only at its ticket (epoch, then session). A higher ticket refuses later writes at the old one at once, waits for those in hand, and has a new epoch durable before anything enters at it. A failed write, flush or persist closes it for good |
+| `state` | `state/<volume>`: the copy's random id and the highest epoch it has seen, parsed strictly and replaced whole with the file and directory synced |
+
+**Not yet:** the region map and catching up, the NBD server QEMU attaches to, the peer connection and its TLS, the requests to the log, and the service around them.
+
+```
+cargo test
+```

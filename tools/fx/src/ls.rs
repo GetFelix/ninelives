@@ -10,12 +10,12 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
+use ninelives_reader::names::{self as tree, Bound, Item, Names, Read, STREAMS, Unrendered};
 use ninelives_reader::path::{self, Space, StreamRef};
 use ninelives_reader::walk::Log;
 use nl_names::{Entry, Target, check_dir, check_name};
 
 use crate::render::{escape, escaped};
-use crate::tree::{self, Bound, Item, Names, Read, STREAMS, Unrendered};
 
 /// What `fx ls` was asked about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,7 +129,7 @@ pub(crate) async fn ls<L: Log>(log: &L, viewer: Viewer, ask: &Ask) -> Result<Lis
     if let Some(answer) = unread(ask) {
         return answer;
     }
-    let names = tree::read(log).await.map_err(|e| format!("{e:#}"))?;
+    let names = tree::read(log).await.map_err(|e| e.to_string())?;
     answer(names, viewer, ask)
 }
 

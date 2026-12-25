@@ -76,7 +76,8 @@ CRATES = {
     "storage_replicated": re.compile(r"^plugins/storage-replicated/"),
     "join": re.compile(r"^join/"),
     "fuzz": re.compile(r"^join/"),
-    "issuer": re.compile(r"^(issuer/|join/)"),
+    # The job also joins a machine to the issuer (scripts/join_test.py).
+    "issuer": re.compile(r"^(issuer/|join/|scripts/(join_test|check_image)\.py$)"),
 }
 
 # The guest boot test's inputs: vm-qemu (the seed), the image pin, its

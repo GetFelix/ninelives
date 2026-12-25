@@ -50,6 +50,7 @@ holds.
 ```sh
 fx what-if policy.wasm /proc/scheduler
 fx what-if policy.wasm /proc/scheduler --from 2026-12-01T00:00:00Z --json
+fx what-if desk.wasm /proc/receipts-desk --calls
 ```
 
 runs `policy.wasm`, a component file on this computer (or the sha256 of a

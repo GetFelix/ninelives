@@ -106,7 +106,7 @@ refused. A path names exactly one stream.
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx library list`, `fx library show <publisher>/<name>` | Nothing: the entries fx was built with | Nothing | [`fx library`](#fx-library) |
 | `fx library start <publisher>/<name> --as <app>` | `workloads`, `modules`, `nodes`, `drains`, `leases`, the streams it is given, and admission's decision on `wl.admission.out` | One request on `sys.intake`, and with `--module` the module to `modules` if it is not there | [`fx library`](#fx-library) |
-| `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
+| `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token\|form` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
 | `fx issuer remove-operator <name>` | The issuer's answer | With `--yes`, Remove operator at the issuer, then `refresh-tokens/revoke` for `op/<name>` at the control plane | [`fx cluster`](#fx-cluster) |
@@ -504,7 +504,7 @@ a usage, configuration or connection error before it started.
 ### `fx what-if`
 
 `fx what-if <module> /proc/<id> [--from <offset|time>] [--to <offset|time>]
-[--max-inputs n]` runs `<module>`, a changed scheduler, policy or workload,
+[--calls] [--max-inputs n]` runs `<module>`, a changed scheduler, policy or workload,
 over workload `<id>`'s recorded inputs and lists every decision it makes
 otherwise: outputs, rejections and effect requests, decoded both ways and
 counted by output name. `<module>` is the path of a component file on the
@@ -550,6 +550,12 @@ The comparison, the record-only answering and the report are felixd-core's
 (`whatif::Decisions`, `Tracker`, `WhatIf`), so fx and felixd find the same
 changes. fx ports only the reading, as `fx at` does: felixd-agent's
 `what_if` finds stream ends with a write.
+
+**By call.** `--calls` puts the inputs together into the calls they belong to
+([trying-updates.md](trying-updates.md#from-inputs-to-calls)), for a workload that
+takes felixd's calls (felixd#457). In place of the changed inputs it tells how many
+calls the module decides the same, differently, can't be told or fails, and for each
+that isn't the same its inputs and its answer both ways. `--json` has both.
 
 **Output.** Text: the workload, the module's hash and the name given, where
 the state began and how many inputs ran, then felixd's summary (inputs

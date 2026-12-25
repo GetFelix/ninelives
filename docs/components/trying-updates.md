@@ -8,8 +8,9 @@ which are built, on
 [requests with
 answers](https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md)
 and the [Rust
-SDK](https://github.com/GetFelix/felixd/blob/main/docs/proposals/458-sdk.md). The
-two parts below aren't built.
+SDK](https://github.com/GetFelix/felixd/blob/main/docs/proposals/458-sdk.md).
+`fx what-if --calls` puts inputs together into calls. The rest of the two parts
+below isn't built.
 
 ## What it does
 
@@ -48,7 +49,8 @@ the program:
 - the answer to an effect belongs to the call whose step asked for it, by the
   request's id in the answer;
 - a record from a stream the program reads, such as what a person said, belongs to
-  the call that its key names, if it names one;
+  the call that its key names, if it names one: `<caller>/<id>`, of a call that came
+  in, or of one that a step of it made of another program;
 - everything else, such as an alarm, belongs to none and is shown under "between
   calls".
 
@@ -84,6 +86,9 @@ So each call is in one of these:
 | Decided differently | The result differs, and every answer it rests on was given then |
 | Can't tell | It asked something new, or follows a call for the same key that did |
 | Failed | The new version refused the input or stopped |
+
+A new version that asks less has no gap: an answer it never asked for is left out, and
+those it does rest on were given.
 
 "Can't tell" is never added to one of the others, and the page shows it as large as
 they are.

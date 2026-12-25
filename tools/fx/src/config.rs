@@ -39,6 +39,8 @@ pub(crate) enum Command {
         from: Option<String>,
         /// Where comparing stops, as given.
         to: Option<String>,
+        /// Tell it call by call.
+        calls: bool,
         max_inputs: u64,
         json: bool,
         conn: Box<Conn>,
@@ -128,7 +130,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx at <offset|time> /vm/<name>[/spec]|/vol/<id>[/spec]|/node/<id>[/log]
              [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
-             [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
+             [--to <offset|time>] [--calls] [--max-inputs <n>] [--json]
+             [settings]
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
              [--json] [settings]
        fx library list [--json]
@@ -215,8 +218,9 @@ record-only: a recorded response reaches the module only when it asked the
 same request, and nothing is ever performed. It compares from --from (the
 first input by default) to --to or the last input with a recorded decision,
 whichever is first, starting from the nearest snapshot the module can read. It
-exits 1 when no input in that range has a recorded decision. It reads only, and
-runs at most 1000000 inputs unless --max-inputs says more.
+exits 1 when no input in that range has a recorded decision. --calls puts the
+inputs together into the calls they belong to, and says how many of those it
+decides the same. It reads only, and runs at most 1000000 inputs unless --max-inputs says more.
 
 run asks the cluster to run <module>, a component file, as workload <id>,
 reading the streams the --in paths name, and waits up to 60 seconds (or
@@ -380,6 +384,7 @@ pub(crate) fn parse(
     let mut words: Vec<String> = Vec::new();
     let mut json = false;
     let mut from_start = false;
+    let mut calls = false;
     let mut max_inputs = None;
     let mut from = None;
     let mut to = None;
@@ -394,6 +399,8 @@ pub(crate) fn parse(
             json = true;
         } else if command == "at" && arg == "--from-start" {
             from_start = true;
+        } else if command == "what-if" && arg == "--calls" {
+            calls = true;
         } else if command == "what-if" && (arg == "--from" || arg == "--to") {
             let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
             let slot = if arg == "--from" { &mut from } else { &mut to };
@@ -548,6 +555,7 @@ pub(crate) fn parse(
             path,
             from,
             to,
+            calls,
             max_inputs: max_inputs.unwrap_or(MAX_INPUTS),
             json,
             conn,
@@ -1669,6 +1677,7 @@ mod tests {
             path,
             from,
             to,
+            calls,
             max_inputs,
             json,
             ..
@@ -1682,10 +1691,11 @@ mod tests {
         );
         assert_eq!((from, to), (None, None));
         assert_eq!(max_inputs, MAX_INPUTS);
-        assert!(!json);
+        assert!(!json && !calls);
         let Command::WhatIf {
             from,
             to,
+            calls,
             max_inputs,
             json,
             ..
@@ -1698,6 +1708,7 @@ mod tests {
             "90",
             "--max-inputs",
             "50",
+            "--calls",
             "--json",
         ])
         .unwrap()
@@ -1707,7 +1718,7 @@ mod tests {
         assert_eq!(from.as_deref(), Some("2026-10-24T14:02:00Z"));
         assert_eq!(to.as_deref(), Some("90"));
         assert_eq!(max_inputs, 50);
-        assert!(json);
+        assert!(json && calls);
         for bad in [
             &["policy.wasm"][..],
             &["policy.wasm", "/proc/scheduler", "more"],

@@ -1,18 +1,18 @@
-# What the guest profile (app-runner.md, decision 0027) changes in
+# What the guest profile (app-runner.md, decision 0028) changes in
 # kernel/policy.toml for the app runner's VM kernel. Its options are surface
 # inside one guest, which belongs to one program; nothing here runs on a
 # NineLives machine. The same hardening policy holds otherwise. Same keys as
 # profiles/compute.toml.
 
 [common.lift]
-CONFIG_BLK_DEV_INITRD = "0027: nl-runner is the runner kernel's initial file system, in the UKI"
-CONFIG_VIRTIO_CONSOLE = "0027: the channel to nl-guest is one virtio serial port"
-CONFIG_OVERLAY_FS = "0027: a container runs on its read-only image with an overlay in memory"
-CONFIG_IPC_NS = "0027: each container has its own IPC namespace"
-CONFIG_UTS_NS = "0027: each container has its own host name"
-CONFIG_SYSVIPC = "0027: programs packaged as images use System V IPC; PostgreSQL's interlock segment is one"
-CONFIG_POSIX_MQUEUE = "0027: Docker gives containers /dev/mqueue, and the runner gives what Docker gives"
-CONFIG_BINFMT_SCRIPT = "0027: container entry points are often shell scripts"
+CONFIG_BLK_DEV_INITRD = "0028: nl-runner is the runner kernel's initial file system, in the UKI"
+CONFIG_VIRTIO_CONSOLE = "0028: the channel to nl-guest is one virtio serial port"
+CONFIG_OVERLAY_FS = "0028: a container runs on its read-only image with an overlay in memory"
+CONFIG_IPC_NS = "0028: each container has its own IPC namespace"
+CONFIG_UTS_NS = "0028: each container has its own host name"
+CONFIG_SYSVIPC = "0028: programs packaged as images use System V IPC; PostgreSQL's interlock segment is one"
+CONFIG_POSIX_MQUEUE = "0028: Docker gives containers /dev/mqueue, and the runner gives what Docker gives"
+CONFIG_BINFMT_SCRIPT = "0028: container entry points are often shell scripts"
 
 [common.set]
 CONFIG_BLK_DEV_INITRD = "y"

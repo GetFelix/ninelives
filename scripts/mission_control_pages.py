@@ -24,7 +24,7 @@ A page fails when it:
 - logs an error, which is also where a Rust panic shows;
 - is wider than the screen, unless KNOWN_WIDE lists it;
 - has a box that cuts off what does not fit, with no way to scroll to it;
-- marks another tab or another entry of the sidebar than TABS and ENTRIES say;
+- marks another tab or another entry of the sidebar than TABS and ENTRY_OF say;
 - is the whole sample, wider than a phone, and has an entry of the sidebar
   outside the window;
 - is shown in one state of its reads (`?state=`) and still has text only the
@@ -148,7 +148,7 @@ TABS = {
 
 # The entry of the sidebar marked on every other page (src/nav.rs). The tree of
 # names marks its own rows, and no entry.
-ENTRIES = {
+ENTRY_OF = {
     "/": "Overview",
     "/programs": "Programs",
     "/workloads": "Programs",
@@ -422,7 +422,7 @@ def entry_due(route: str, address: str) -> str | None:
         return TABS[route][0]
     if route.startswith("/r/"):
         return NOUNS[address.split("/")[2]]
-    return ENTRIES[route]
+    return ENTRY_OF[route]
 
 
 def nav_problems(route: str, address: str, look: dict) -> list[str]:

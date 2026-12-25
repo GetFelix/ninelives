@@ -55,6 +55,7 @@ mod slot;
 mod start;
 mod state;
 mod tpm;
+mod volumes;
 mod watchdog;
 
 #[cfg(all(target_os = "linux", not(test)))]

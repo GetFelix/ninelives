@@ -1,11 +1,12 @@
-//! Run: fill in a spec, plan it, and (once wired up) submit it.
+//! Run: fill in a spec, plan it, and (once wired up) submit it. On a cluster,
+//! for now, the other ways to start something.
 
 use dioxus::prelude::*;
 
 use super::PageHead;
-use crate::audit::Outcome;
-use crate::feed::{Feed, stamp};
-use crate::ui::{Panel, ReadNotice, Scroll};
+use crate::feed::Feed;
+use crate::library::find::Find;
+use crate::ui::Panel;
 use crate::{Route, data};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -71,7 +72,7 @@ pub(crate) fn verdict(s: &Spec) -> (String, String, bool) {
         (
             "rejected: reserved_id".into(),
             format!(
-                "The id {} belongs to a system workload. Pick another id.",
+                "The id {} belongs to a system program. Pick another id.",
                 s.id
             ),
             false,
@@ -79,7 +80,7 @@ pub(crate) fn verdict(s: &Spec) -> (String, String, bool) {
     } else if s.effects.contains("payments:") {
         (
             "rejected: effect_not_allowed".into(),
-            "Effect payments:charge is not on the allow list for gabriel@getfelix. An admin can add it, or the workload can run without it.".into(),
+            "Effect payments:charge is not on the allow list for gabriel@getfelix. An admin can add it, or the program can run without it.".into(),
             false,
         )
     } else {
@@ -120,81 +121,50 @@ pub(crate) fn Run() -> Element {
         }
     } else {
         rsx! {
-            History {}
+            OnCluster {}
         }
     }
 }
 
-/// What a cluster was asked to run or stop, and the answers. Asking from here
-/// is not built yet.
+/// How to start something on a cluster. The form is not wired up yet, so it is
+/// shown on the sample only.
 #[component]
-fn History() -> Element {
-    let feed = use_context::<Feed>();
-    let read = feed.requests.read();
-    let notice = read.notice("requests");
-    let known = read.value().is_some();
-    let all = read.value().cloned().unwrap_or_default();
-    drop(read);
+fn OnCluster() -> Element {
     rsx! {
         PageHead {
             title: "Run",
-            lede: "What was asked for on this cluster, and what admission answered. Start a workload from the Library, or your own with fx run.",
+            lede: "Start something new on this cluster.",
         }
-        ReadNotice { notice }
-        if known {
-            Panel {
-                title: "Requests",
-                meta: match all.len() {
-                    0 => "none yet".to_string(),
-                    1 => "the only one".to_string(),
-                    n => format!("the last {n} · newest first"),
-                },
-                if all.is_empty() {
-                    p { class: "muted", style: "margin:0", "Nobody has asked this cluster for anything yet." }
-                } else {
-                    Scroll { label: "Requests",
-                        table { class: "table", style: "min-width:760px",
-                            thead {
-                                tr {
-                                    th { style: "width:22%", "Time" }
-                                    th { style: "width:16%", "Who" }
-                                    th { style: "width:10%", "Request" }
-                                    th { style: "width:16%", "Workload" }
-                                    th { style: "width:12%", "Answer" }
-                                    th { "Detail" }
-                                    th { style: "width:16%", "Record" }
-                                }
-                            }
-                            tbody {
-                                for e in all {
-                                    tr { key: "{e.source.name()}{e.seq}",
-                                        td { class: "mono", {stamp(e.at_ms)} }
-                                        td { "{e.who}" }
-                                        td { "{e.what}" }
-                                        td { class: "mono", "{e.object}" }
-                                        td {
-                                            span {
-                                                class: match e.outcome {
-                                                    Outcome::Refused => "chip danger",
-                                                    Outcome::Done => "chip ok",
-                                                    Outcome::Waiting | Outcome::Unknown => "chip",
-                                                },
-                                                "{e.outcome.name()}"
-                                            }
-                                        }
-                                        td { class: "muted", "{e.detail}" }
-                                        td { class: "mono",
-                                            if let Some(from) = e.why {
-                                                Link { to: Route::Why { from: from.clone() }, title: "Why", "{from}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+        Panel { title: "From the Library",
+            p { style: "margin-top:0",
+                "Programs that need no code of yours, each started from a form."
+            }
+            div { class: "actions",
+                Link {
+                    class: "btn primary",
+                    to: Route::Library { find: Find::default() },
+                    "Open the Library"
                 }
             }
+        }
+        Panel { title: "Your own module",
+            p { style: "margin-top:0",
+                "Starting one from this page is not built yet. In a terminal, from the module, what it reads and the name to give it:"
+            }
+            pre { class: "code", "fx run stats.wasm --in /stream/orders --as /proc/stats" }
+        }
+        Asked {}
+    }
+}
+
+/// The way to what was asked for before.
+#[component]
+fn Asked() -> Element {
+    rsx! {
+        p { class: "note",
+            "What was asked for before, and what admission answered, is under "
+            Link { to: Route::Activity {}, "Activity" }
+            "."
         }
     }
 }
@@ -297,7 +267,7 @@ fn Sample() -> Element {
         }
         if !creates.is_empty() {
             nav { class: "tabbar", "aria-label": "What to run",
-                a { class: "on", href: "#", onclick: move |e| e.prevent_default(), "Workload" }
+                a { class: "on", href: "#", onclick: move |e| e.prevent_default(), "Program" }
                 for (noun , plural) in creates {
                     Link { key: "{noun}", to: crate::Route::Create { noun: noun.clone() }, "{plural}" }
                 }
@@ -310,7 +280,7 @@ fn Sample() -> Element {
                 meta: "step 1 · fill in, or start from an example".to_string(),
                 div {
                     role: "form",
-                    "aria-label": "Workload spec",
+                    "aria-label": "Program spec",
                     style: "display:grid;grid-template-columns:130px minmax(0,1fr);gap:var(--space-2) var(--space-3);align-items:center",
                     {field("f-id", "Id", s.id.clone(), |s, v| s.id = v)}
                     {field("f-mod", "Module", s.module.clone(), |s, v| s.module = v)}
@@ -416,6 +386,7 @@ fn Sample() -> Element {
                 pre { class: "code", {cli(&s)} }
             }
         }
+        Asked {}
     }
 }
 

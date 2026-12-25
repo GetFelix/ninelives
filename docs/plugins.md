@@ -475,7 +475,8 @@ navigation group (`nav = "Compute"`, or any name), where its resources sit
 in the tree (`tree` is `cluster`, `machine` or another kind's id, so a DNS
 record can sit under the VM it names), its list columns, its sections, its
 actions and its capacity dimensions. Two plugins that declare the same group
-share it.
+share it. Mission control lists every plugin's types after Machines in the sidebar,
+those of one group together.
 
 The widget set is mission control's, versioned, and small, because it is
 what lets any plugin have screens without running code in the client:

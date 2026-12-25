@@ -21,7 +21,6 @@ mod ls;
 mod render;
 mod replace;
 mod run;
-mod tree;
 mod whatif;
 
 use std::io::Write;

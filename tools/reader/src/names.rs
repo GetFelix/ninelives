@@ -1,4 +1,6 @@
-//! The name service's tree as fx reads it (names.md, "Resolution").
+//! The name service's tree as a client reads it (names.md, "Resolution"), and
+//! what a path names in it for one principal. fx and mission control both read
+//! names here, so a page and `fx ls` show the same tree.
 //!
 //! Until NineLives ships a felixd with views, a client reads the tree from
 //! the `names` workload's latest snapshot rendering and folds the `entry`
@@ -6,28 +8,33 @@
 //! rendering, or no snapshot at all, means folding every `entry` output from
 //! the start of the stream, which the program keeps untrimmed for that.
 //!
-//! The paths, keys and fold are the program's own (`nl-names`), so fx reads
-//! the tree by the rules the program writes it by. Reading needs only what
+//! The paths, keys and fold are the program's own (`nl-names`), so a client
+//! reads the tree by the rules the program writes it by. Reading needs only what
 //! `fx at` reads: `cache_get` on `workloads` and reads of the workload's
 //! snapshot and output streams (I1).
 
-use anyhow::{Context, Result, anyhow};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
 use felixd_core::names;
 use felixd_core::output::{self, Record as OutRecord};
 use felixd_core::snapshot::{self, Record as SnapRecord};
-use ninelives_reader::path::StreamRef;
-use ninelives_reader::walk::{self, Log, ReadError};
-use nl_names::{BUILT_IN, ENTRY, Entry, ROOT_VIEW, Tree, entry_key, split_key};
+use nl_names::{ENTRY, ROOT_VIEW, entry_key, split_key};
 
-use crate::at::{failed, tail};
+use crate::path::StreamRef;
+use crate::walk::{self, Log, ReadError};
+
+pub use nl_names::{BUILT_IN, Entry, Target, Tree, own_view};
 
 /// The workload that keeps the tree, in every namespace (names.md).
-pub(crate) const WORKLOAD: &str = "names";
+pub const WORKLOAD: &str = "names";
 
-/// fx's own paths, which map to a stream with no read ([fx paths]).
-///
-/// [fx paths]: ../../../docs/components/fx.md#paths
-pub(crate) const STREAMS: [&str; 3] = ["proc", "stream", "sys"];
+/// The paths that map to a stream with no read (docs/components/fx.md,
+/// "Paths").
+pub const STREAMS: [&str; 3] = ["proc", "stream", "sys"];
+
+/// The computed directory of machines, felixd's own and no plugin's.
+pub const NODE: &str = "node";
 
 /// Snapshot stream records read at a time, newest first, looking for the
 /// latest snapshot. As `fx at` looks for one record.
@@ -37,40 +44,80 @@ const LOOK_BACK: u64 = 16;
 const FOLD_PAGE: u64 = 4_096;
 
 /// Whether `top`, a path's first segment, is one of #505's computed paths,
-/// which no name shadows. Those built are `crate::computed`'s.
-pub(crate) fn computed(top: &str) -> bool {
+/// which no name shadows. Those built are [`NODE`] and the directories of
+/// [`crate::resources::KINDS`].
+pub fn computed(top: &str) -> bool {
     BUILT_IN.contains(&top) && !STREAMS.contains(&top)
 }
 
 /// The tree, and where it was read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Read {
-    pub(crate) tree: Tree,
+pub struct Read {
+    pub tree: Tree,
     /// The snapshot whose rendering the tree started from: its offset on
     /// `wl.names.snap` and the last request it holds. `None` when every
     /// `entry` output was folded from the start of `wl.names.out`.
-    pub(crate) snapshot: Option<(u64, u64)>,
+    pub snapshot: Option<(u64, u64)>,
     /// Why no snapshot's rendering was used, when one was not.
-    pub(crate) unrendered: Option<Unrendered>,
+    pub unrendered: Option<Unrendered>,
     /// The `entry` outputs folded after the start.
-    pub(crate) folded: u64,
+    pub folded: u64,
     /// `wl.names.out`'s next offset when it was read: the tree holds every
     /// change written below it.
-    pub(crate) through: u64,
+    pub through: u64,
 }
 
 /// Why the tree was folded from the start of `wl.names.out`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Unrendered {
+pub enum Unrendered {
     /// `names` has written no snapshot yet.
     NoSnapshot,
     /// Its latest snapshot, at this offset, has no rendering beside it.
     NoRendering(u64),
 }
 
+/// Why the tree could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// Felix would not give a record: which stream or entry, and why.
+    Read { what: String, error: ReadError },
+    /// What Felix gave is not what the program writes.
+    Records(String),
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (what, error) = match self {
+            Unread::Records(why) => return f.write_str(why),
+            Unread::Read { what, error } => (what, error),
+        };
+        match error {
+            ReadError::Trimmed { oldest } => write!(
+                f,
+                "{what} no longer holds records below offset {oldest}, and no snapshot of \
+                 {WORKLOAD} has a rendering after them"
+            ),
+            ReadError::NotWritten => write!(f, "{what} has no record there yet"),
+            ReadError::NoStream => write!(f, "Felix knows no stream {what}"),
+            ReadError::NotReady(why) | ReadError::Refused(why) | ReadError::Failed(why) => {
+                write!(f, "reading {what}: {why}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Unread {}
+
+fn unread(stream: &StreamRef, error: ReadError) -> Unread {
+    Unread::Read {
+        what: stream.name.clone(),
+        error,
+    }
+}
+
 /// What reading the tree found.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Names {
+pub enum Names {
     /// No workload `names` in the `workloads` cache: the name service does
     /// not run in this namespace.
     NotRunning,
@@ -79,14 +126,50 @@ pub(crate) enum Names {
 
 /// Reads the tree, as names.md's "The tree, as outputs and a cache" says a
 /// client resolves until the `views` cache is used.
-pub(crate) async fn read<L: Log>(log: &L) -> Result<Names> {
-    let spec = log
-        .cache_get(names::WORKLOADS, WORKLOAD)
-        .await
-        .map_err(|e| anyhow!("read workloads/{WORKLOAD}: {e:?}"))?;
-    if spec.is_none() {
+pub async fn read<L: Log>(log: &L) -> Result<Names, Unread> {
+    if !runs(log).await? {
         return Ok(Names::NotRunning);
     }
+    first(log).await.map(Names::Read)
+}
+
+/// Reads the tree again. What `before` read is kept, and only the outputs
+/// written since are folded, so a page that follows the tree does not read a
+/// snapshot of megabytes each time. It reads anew when it has to: the outputs
+/// it is missing are trimmed, or the stream ends before where it had read.
+pub async fn again<L: Log>(log: &L, before: Read) -> Result<Names, Unread> {
+    if !runs(log).await? {
+        return Ok(Names::NotRunning);
+    }
+    let mut read = before;
+    let after = read.snapshot.map(|(_, input)| input);
+    match fold(log, &mut read.tree, read.through, after).await {
+        Ok((_, through)) if through < read.through => {}
+        Ok((folded, through)) => {
+            read.folded = read.folded.saturating_add(folded);
+            read.through = through;
+            return Ok(Names::Read(read));
+        }
+        Err(Unread::Read {
+            error: ReadError::Trimmed { .. },
+            ..
+        }) => {}
+        Err(error) => return Err(error),
+    }
+    first(log).await.map(Names::Read)
+}
+
+/// Whether this namespace has a workload `names`.
+async fn runs<L: Log>(log: &L) -> Result<bool, Unread> {
+    let spec = log.cache_get(names::WORKLOADS, WORKLOAD).await;
+    let what = format!("{}/{WORKLOAD}", names::WORKLOADS);
+    Ok(spec
+        .map_err(|error| Unread::Read { what, error })?
+        .is_some())
+}
+
+/// Reads the tree with nothing read before.
+async fn first<L: Log>(log: &L) -> Result<Read, Unread> {
     let latest = latest_snapshot(log).await?;
     let (mut tree, start, snapshot, unrendered) = match latest {
         Some(Latest {
@@ -96,10 +179,10 @@ pub(crate) async fn read<L: Log>(log: &L) -> Result<Names> {
             rendering: Some(text),
         }) => {
             let tree = Tree::decode(text.as_bytes()).map_err(|e| {
-                anyhow!(
+                Unread::Records(format!(
                     "the rendering of the snapshot at {}:{offset} is no tree: {e}",
                     names::snapshot_stream(WORKLOAD)
-                )
+                ))
             })?;
             (tree, output_tail, Some((offset, input)), None)
         }
@@ -113,13 +196,13 @@ pub(crate) async fn read<L: Log>(log: &L) -> Result<Names> {
     };
     let after = snapshot.map(|(_, input)| input);
     let (folded, through) = fold(log, &mut tree, start, after).await?;
-    Ok(Names::Read(Read {
+    Ok(Read {
         tree,
         snapshot,
         unrendered,
         folded,
         through,
-    }))
+    })
 }
 
 /// The latest snapshot on `wl.names.snap`, and the rendering written right
@@ -134,7 +217,7 @@ struct Latest {
 }
 
 /// Reads the snapshot stream back from its tail for the latest snapshot.
-async fn latest_snapshot<L: Log>(log: &L) -> Result<Option<Latest>> {
+async fn latest_snapshot<L: Log>(log: &L) -> Result<Option<Latest>, Unread> {
     let stream = StreamRef::named(&names::snapshot_stream(WORKLOAD));
     let mut end = tail(log, &stream).await?;
     let mut floor = 0;
@@ -149,15 +232,14 @@ async fn latest_snapshot<L: Log>(log: &L) -> Result<Option<Latest>> {
                 floor = oldest;
                 continue;
             }
-            Err(error) => return Err(failed(&stream, error)),
+            Err(error) => return Err(unread(&stream, error)),
         };
         for record in page.iter().rev() {
             let decoded = snapshot::decode(&record.payload).map_err(|e| {
-                anyhow!(
+                Unread::Records(format!(
                     "the record at {}:{} does not decode: {e}",
-                    stream.name,
-                    record.offset
-                )
+                    stream.name, record.offset
+                ))
             })?;
             let next = after.take();
             if let SnapRecord::Rendering {
@@ -200,7 +282,7 @@ async fn fold<L: Log>(
     tree: &mut Tree,
     start: u64,
     after: Option<u64>,
-) -> Result<(u64, u64)> {
+) -> Result<(u64, u64), Unread> {
     let stream = StreamRef::named(&names::output_stream(WORKLOAD));
     let end = tail(log, &stream).await?;
     let mut folded: u64 = 0;
@@ -209,18 +291,12 @@ async fn fold<L: Log>(
         let to = end.min(from.saturating_add(FOLD_PAGE));
         let page = walk::read(log, &stream, from, to)
             .await
-            .map_err(|error| match error {
-                ReadError::Trimmed { oldest } => anyhow!(
-                    "{} no longer holds records below offset {oldest}, and the tree needs them \
-                     from {from}: no snapshot of {WORKLOAD} has a rendering after them",
-                    stream.name
-                ),
-                error => failed(&stream, error),
-            })?;
+            .map_err(|error| unread(&stream, error))?;
         for record in page {
             let at = || format!("{}:{}", stream.name, record.offset);
-            let decoded = output::decode(&record.payload)
-                .map_err(|e| anyhow!("the record at {} does not decode: {e}", at()))?;
+            let decoded = output::decode(&record.payload).map_err(|e| {
+                Unread::Records(format!("the record at {} does not decode: {e}", at()))
+            })?;
             let OutRecord::Output(written, addressed) = decoded else {
                 continue;
             };
@@ -232,9 +308,11 @@ async fn fold<L: Log>(
             let key = addressed
                 .key
                 .and_then(|key| std::str::from_utf8(key).ok())
-                .with_context(|| format!("the entry at {} has no key of the tree", at()))?;
+                .ok_or_else(|| {
+                    Unread::Records(format!("the entry at {} has no key of the tree", at()))
+                })?;
             tree.apply(key, addressed.payload)
-                .map_err(|e| anyhow!("the entry at {}: {e}", at()))?;
+                .map_err(|e| Unread::Records(format!("the entry at {}: {e}", at())))?;
             folded = folded.saturating_add(1);
         }
         from = to;
@@ -242,16 +320,26 @@ async fn fold<L: Log>(
     Ok((folded, end))
 }
 
+/// The offset the next record of `stream` will have. A stream just created, or
+/// whose leader is moving, is refused for a moment. One still refused after
+/// that is an error and never taken to be empty, since the tree would lack its
+/// records.
+async fn tail<L: Log>(log: &L, stream: &StreamRef) -> Result<u64, Unread> {
+    walk::served(|| log.tail(stream))
+        .await
+        .map_err(|error| unread(stream, error))
+}
+
 /// Which view a name was found in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Seen {
+pub enum Seen {
     /// The principal's own view.
     Own,
     Root,
 }
 
 impl Seen {
-    pub(crate) fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             Seen::Own => "own",
             Seen::Root => "root",
@@ -261,17 +349,17 @@ impl Seen {
 
 /// A name, resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Bound {
-    pub(crate) seen: Seen,
-    pub(crate) entry: Entry,
+pub struct Bound {
+    pub seen: Seen,
+    pub entry: Entry,
     /// The root view binds the same path, which the own view shadows.
-    pub(crate) shadows_root: bool,
+    pub shadows_root: bool,
 }
 
 /// Resolves name `path` in view `own` (`u:<segment>`, the principal's) and
 /// then the root view (names.md, "Resolution", step 2). `None` when neither
 /// binds it. The built-ins are the caller's, before any read (step 1).
-pub(crate) fn resolve(tree: &Tree, own: Option<&str>, path: &str) -> Option<Bound> {
+pub fn resolve(tree: &Tree, own: Option<&str>, path: &str) -> Option<Bound> {
     let root = tree.get(&entry_key(ROOT_VIEW, path));
     if let Some(entry) = own.and_then(|view| tree.get(&entry_key(view, path))) {
         return Some(Bound {
@@ -287,21 +375,40 @@ pub(crate) fn resolve(tree: &Tree, own: Option<&str>, path: &str) -> Option<Boun
     })
 }
 
+/// Every name `own`'s principal sees, by path: each one bound in its view or
+/// the root view, as [`resolve`] finds it.
+pub fn seen(tree: &Tree, own: Option<&str>) -> BTreeMap<String, Bound> {
+    let paths: BTreeSet<&str> = tree
+        .entries()
+        .filter_map(|(key, _)| split_key(key))
+        .filter(|(view, path)| {
+            let top = path.trim_start_matches('/').split('/').next();
+            (*view == ROOT_VIEW || Some(*view) == own)
+                && !top.is_some_and(|t| BUILT_IN.contains(&t))
+        })
+        .map(|(_, path)| path)
+        .collect();
+    paths
+        .into_iter()
+        .filter_map(|path| Some((path.to_owned(), resolve(tree, own, path)?)))
+        .collect()
+}
+
 /// One line of a directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Item {
+pub enum Item {
     /// A name bound directly in the directory.
     Name { name: String, bound: Bound },
     /// A directory: names are bound under it.
     Dir { name: String },
-    /// One of fx's own paths, at `/`.
+    /// One of the paths of [`STREAMS`], at `/`.
     BuiltIn { name: String },
     /// One of #505's computed paths, at `/`.
     Computed { name: String },
 }
 
 impl Item {
-    pub(crate) fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         match self {
             Item::Name { name, .. }
             | Item::Dir { name }
@@ -316,8 +423,7 @@ impl Item {
 /// the directories under it; at `/`, the built-ins too. Sorted by name, a
 /// name before a directory of the same name. A path under a built-in is
 /// never listed from the tree (N1).
-pub(crate) fn list(tree: &Tree, own: Option<&str>, dir: &str) -> Vec<Item> {
-    use std::collections::BTreeMap;
+pub fn list(tree: &Tree, own: Option<&str>, dir: &str) -> Vec<Item> {
     #[derive(Default)]
     struct Found {
         own: Option<Entry>,
@@ -395,7 +501,7 @@ pub(crate) fn list(tree: &Tree, own: Option<&str>, dir: &str) -> Vec<Item> {
 /// Unverified: it only picks which view to read, and every view is readable
 /// by the tenant (names.md, "Open questions"). `None` for a token that is
 /// not a JWT with a string `sub`.
-pub(crate) fn principal(token: &str) -> Option<String> {
+pub fn principal(token: &str) -> Option<String> {
     use base64::Engine;
     let mut parts = token.trim().split('.');
     let (_header, payload, _signature) = (parts.next()?, parts.next()?, parts.next()?);
@@ -413,4 +519,4 @@ pub(crate) fn principal(token: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

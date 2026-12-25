@@ -72,6 +72,11 @@ PAGES = [
     ("/r/:noun/:name", "/r/vm/build-runner", "vm"),
     ("/r/:noun/:name", "/r/volume/win-test-root", "volume"),
     ("/r/:noun/:name", "/r/vm/no-such-vm", "vm-unknown"),
+    ("/names/:..path", "/names", "names"),
+    ("/names/:..path", "/names/plant/temperature", "names-directory"),
+    ("/names/:..path", "/names/plant/line-4/vision", "names-name"),
+    ("/names/:..path", "/names/node", "names-machines"),
+    ("/names/:..path", "/names/svc/no-such", "names-unknown"),
     ("/access", "/access", "access"),
     ("/audit", "/audit", "audit"),
     # What a cluster can fill, in each state a read can be in (src/feed.rs).
@@ -89,6 +94,11 @@ PAGES = [
     ("/why?:from", "/why?state=ready", "why-start"),
     ("/why?:from", "/why?from=/proc/temp-alerts@9412&state=ready", "why-ready"),
     ("/why?:from", "/why?from=/proc/no-such@1&state=ready", "why-unknown"),
+    ("/names/:..path", "/names?state=ready", "names-ready"),
+    # A cluster with no name service.
+    ("/names/:..path", "/names?state=empty", "names-not-running"),
+    ("/names/:..path", "/names/svc?state=stale", "names-stale"),
+    ("/names/:..path", "/names/svc?state=refused", "names-refused"),
     # The desktop app's first screen, with two settings at fault.
     ("/", "/?state=connect", "connect"),
 ]

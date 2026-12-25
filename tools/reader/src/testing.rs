@@ -15,6 +15,8 @@ use crate::cluster::Caches;
 use crate::path::StreamRef;
 use crate::walk::{Log, Page, ReadError, Rec};
 
+pub mod names;
+
 /// The bytes each felixd release wrote, one `name hex` pair a line.
 pub const FIXTURES: [(&str, &str); 4] = [
     ("0.1.0", include_str!("../tests/fixtures/felixd-0.1.0.txt")),

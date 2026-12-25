@@ -5,7 +5,7 @@
 use ninelives_reader::testing::{MemLog, run};
 
 use super::*;
-use crate::tree::tests::{put_change, put_snapshot, running, tree_of};
+use ninelives_reader::testing::names::{put_change, put_snapshot, running, tree_of};
 
 fn alice() -> Viewer {
     Viewer::of(Some("p:alice".to_owned()))
@@ -253,7 +253,7 @@ fn bytes_from_the_log_are_escaped_in_text_and_json() {
     log.put(
         "wl.names.out",
         0,
-        crate::tree::tests::entry_out(0, "root:/svc/x", &entry.encode().unwrap()),
+        ninelives_reader::testing::names::entry_out(0, "root:/svc/x", &entry.encode().unwrap()),
     );
     let listing = ls_of(&log, alice(), "/svc/x").unwrap();
     let shown = text(&listing);

@@ -16,8 +16,11 @@ use felixd_driver::actions::{ActionKey, Intent, Verdict};
 use felixd_driver::claim::State;
 use felixd_driver::desired::Desired;
 use felixd_driver::reconcile::{Next, Plugin};
+use nl_storage_local::images::ImageError;
 use nl_storage_local::{Action, Key, MAX_KEYS, Observed, Step, StepError, Store, VolumeId};
+use nl_vm_images::ImageId;
 
+use crate::fetch::{FetchError, Fetcher, ImageSource};
 use crate::wire;
 
 /// The store's side of a volume's steps.
@@ -27,6 +30,21 @@ pub trait Volumes: Send + Sync {
     /// Takes `step`: `Ok(Err(_))` for a refusal, `Err` when whether it
     /// happened is not known.
     fn step(&self, step: Step) -> impl Future<Output = Result<Result<(), StepError>>> + Send;
+    /// Fetches the image into the machine's cache for `namespace`. A store
+    /// with no way to fetch refuses, so a volume from an image the cache
+    /// lacks waits.
+    fn fetch(
+        &self,
+        image: &ImageId,
+        namespace: &VolumeId,
+    ) -> impl Future<Output = Result<(), FetchError>> + Send {
+        let _ = (image, namespace);
+        async {
+            Err(FetchError::Source(anyhow!(
+                "this machine fetches no images"
+            )))
+        }
+    }
 }
 
 /// The store, shared with the attach socket's service in one process.
@@ -64,6 +82,26 @@ impl Volumes for StoreVolumes {
     }
 }
 
+/// The store with a way to fetch images: what the machine's service runs.
+pub struct ImageVolumes<S> {
+    pub volumes: StoreVolumes,
+    pub fetcher: Fetcher<S>,
+}
+
+impl<S: ImageSource> Volumes for ImageVolumes<S> {
+    async fn see(&self, volume: &VolumeId) -> Result<Observed> {
+        self.volumes.see(volume).await
+    }
+
+    async fn step(&self, step: Step) -> Result<Result<(), StepError>> {
+        self.volumes.step(step).await
+    }
+
+    async fn fetch(&self, image: &ImageId, namespace: &VolumeId) -> Result<(), FetchError> {
+        self.fetcher.fetch(image, namespace).await
+    }
+}
+
 /// The volume plugin over a store, on the machine `host`.
 pub struct VolumePlugin<V> {
     pub volumes: V,
@@ -74,8 +112,8 @@ fn volume(resource: &str) -> Result<VolumeId> {
     wire::volume_of(resource).with_context(|| format!("{resource} is not a volume's key"))
 }
 
-/// The three steps, and the byte each puts in its idempotency key.
-const STEPS: [(&str, u8); 3] = [("create", 1), ("grow", 2), ("delete", 3)];
+/// The four steps, and the byte each puts in its idempotency key.
+const STEPS: [(&str, u8); 4] = [("create", 1), ("grow", 2), ("delete", 3), ("hand", 4)];
 
 /// The store's idempotency key for `key`: the desired version, the intent's
 /// offset and the step, 17 bytes, all from the log. The volume is the
@@ -122,16 +160,23 @@ pub fn decide(
             let Ok(wanted) = wire::volume_wanted(value) else {
                 return Next::Wait;
             };
-            // Another machine's, or an image this build cannot fill: left
-            // as it is.
-            if wanted.host != host || wanted.image.is_some() {
+            // Another machine's, or an image that does not read: left as
+            // it is, never an empty disk in its place.
+            if wanted.host != host
+                || wanted
+                    .image
+                    .as_deref()
+                    .is_some_and(|i| wire::image_of(i).is_none())
+            {
                 return Next::Wait;
             }
             match record {
                 None => Next::Step("create".to_owned()),
-                // A deleted id is never made again, and another VM's
-                // volume is never handed over: the status says so.
-                Some(r) if r.deleted || r.owner.as_ref() != Some(&wanted.owner) => Next::Wait,
+                // A deleted id is never made again: the status says so.
+                Some(r) if r.deleted => Next::Wait,
+                // Attached to another VM now (0032). The store refuses it
+                // while a QEMU has the file, and the next pass tries again.
+                Some(r) if r.owner.as_ref() != Some(&wanted.owner) => Next::Step("hand".to_owned()),
                 // A grow to its own length also finishes one a crash left.
                 Some(r) if r.length < wanted.length || seen.file_length != Some(r.length) => {
                     Next::Step("grow".to_owned())
@@ -182,7 +227,7 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
     ) -> Result<Verdict> {
         let id = volume(resource)?;
         let action = match step {
-            "create" | "grow" => {
+            "create" | "grow" | "hand" => {
                 let wanted = match desired {
                     Some(Desired::Set { version: v, value }) if *v == version => {
                         wire::volume_wanted(value)?
@@ -190,8 +235,21 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
                     _ => bail!("{resource}: {step} with no desired entry at version {version}"),
                 };
                 if step == "create" {
-                    Action::Create {
-                        length: wanted.length,
+                    match wanted.image.as_deref().map(wire::image_of) {
+                        None => Action::Create {
+                            length: wanted.length,
+                            owner: wanted.owner,
+                        },
+                        Some(Some((namespace, image))) => Action::CreateFromImage {
+                            length: wanted.length,
+                            owner: wanted.owner,
+                            image,
+                            namespace,
+                        },
+                        Some(None) => bail!("{resource}: an image that does not read"),
+                    }
+                } else if step == "hand" {
+                    Action::Hand {
                         owner: wanted.owner,
                     }
                 } else {
@@ -211,7 +269,21 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
             key: store_key(key)?,
             action,
         };
-        Ok(match self.volumes.step(step).await? {
+        let mut result = self.volumes.step(step.clone()).await?;
+        // An image the cache lacks for the namespace: fetched, then the
+        // same step again. A fetch that fails leaves the step refused, and
+        // the next round tries again.
+        if let (
+            Err(StepError::Image(ImageError::Missing | ImageError::Namespace)),
+            Action::CreateFromImage {
+                image, namespace, ..
+            },
+        ) = (&result, &step.action)
+            && self.volumes.fetch(image, namespace).await.is_ok()
+        {
+            result = self.volumes.step(step).await?;
+        }
+        Ok(match result {
             Ok(()) => Verdict::Done,
             // A refusal is the volume's state, which its status reports.
             Err(_) => Verdict::Failed,

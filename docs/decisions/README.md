@@ -68,5 +68,9 @@ Copy an existing record. Every record has these sections:
 - **Reopen when:** the conditions that would make us decide again. A record
   without them is a record nobody will revisit.
 
+Add its number to the part of the [architecture picture](https://ninelives.getfelix.dev/architecture/)
+it belongs to, in [`site/data/architecture.toml`](../../site/data/architecture.toml); the site's
+build fails until it is on one.
+
 A record is merged through a pull request like code, and gets an independent
 review before it is accepted.

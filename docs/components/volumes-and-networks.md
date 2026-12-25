@@ -141,8 +141,9 @@ in the list, goes: nothing on main sends the request yet, so the type keeps its
 number.
 
 `serial` is what the guest sees, in Linux as `/dev/disk/by-id/virtio-<serial>`. It
-is 1 to 20 characters. Without one it is the volume's name if that fits, else
-`disk<n>`.
+is 1 to 20 characters. Without one it is the volume's name if that fits, else the
+`disk<n>` its name ends in, else its id. It belongs to the volume and not to the
+place in the list, since a guest mounts by it.
 
 `fx volume attach pgdata db` and the button in Mission Control read the VM's
 description, add the disk, and send the `reconfigure` with `if`.

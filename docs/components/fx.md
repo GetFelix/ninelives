@@ -818,7 +818,7 @@ and calls `cache_get` on `modules`. `fx what-if` makes the same calls as
 nothing else.
 
 What `fx run` and `fx library start` check, ask and wait for is in
-[`tools/start`](../../tools/start/), which mission control will use too, so
+[`tools/start`](../../tools/start/), which mission control uses too, so
 both start the same thing.
 
 ### Records read

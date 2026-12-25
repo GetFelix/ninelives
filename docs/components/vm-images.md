@@ -221,8 +221,8 @@ storage-local read one definition.
 
 ## Open questions
 
-- **Where images live (Gabriel).** This page proposes Felix streams on the
-  storage machines, so a cluster boots its first VM with nothing outside it,
+- **Where images live (Gabriel; reopened 2026-12-25).** This page proposes Felix
+  streams on the storage machines, so a cluster boots its first VM with nothing outside it,
   workers keep no object storage keys, and no machine listens for image
   bytes. The other two ways considered:
   - *The backups' bucket*, in vm-backup.md's repository format: chunks
@@ -233,6 +233,16 @@ storage-local read one definition.
     as a second place for images, behind the same entry.
   - *Volumes copied from machine to machine*: every worker would listen for
     its peers (S7).
+  - *One object per image in the S3-compatible store, fetched by a signed
+    link*: whatever holds the bucket's key signs a short-lived link to one
+    image's object for the one machine that needs it, and the machine reads
+    the object in ranges, checking each against the entry, with no key of
+    its own and no port opened. fx uploads the same way, with a signed
+    link per part. No image bytes pass through Felix, which has not carried
+    multi-GB objects before; the cost is the bucket as a dependency of a
+    VM's first boot, outbound to it from every worker (S18, as nl-backup
+    already has), and a link that works for whoever holds it until it
+    expires.
 
   Needed before the fetch is built; the reader, the chunk checks and the
   entry do not depend on it.

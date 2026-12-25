@@ -113,13 +113,18 @@ key, bytes uploaded) is what retention plans over and what `fx why` shows.
 | A backup asked for now | Goes as soon as nothing keeps it back |
 | The machine a VM is on | From the placement controller; a backup runs there |
 | `nl-backup`'s start report | A report for a step that is not live (given up, or never asked) is refused |
-| A step's outcome | Backed up (id and time), pruned, collected, failed, or unknown |
+| A step's outcome | Backed up, pruned, collected, failed, or unknown |
 | Anything else | Only its time, so a schedule falls due |
 
-It asks for a backup once a VM's last backup, or its last try, is a
-schedule's length old; for prunes after each backup, as retention plans;
-and for a collection a week after the last one (or the first backup), on
-the first-named machine. The request types for a schedule and for a backup
+It asks for a backup once a VM's last try is a schedule's length old; for
+prunes after each backup, as retention plans; and for a collection a week
+after the last one (or the first backup), on the first-named machine. A
+collection that fails, or never starts, is due again a day later on the next
+machine, and backups run in between, so a dead machine or a bucket that
+refuses deletes never stops them. A backup's id is its step's name and its
+time is its start report's on the log, which `nl-backup` writes in the
+manifest, so no machine's clock decides what retention prunes. A backup whose
+outcome comes after the controller let it go is still recorded. The request types for a schedule and for a backup
 now are not in admission's table yet (`ninelives:backup/schedule@1` and
 `backup/now@1` are proposed), nor is a restore.
 

@@ -5,14 +5,16 @@
 //!
 //! Its rules, from vm-backup.md:
 //!
-//! - A VM with a schedule is backed up once its last backup, or its last
-//!   try, is a schedule's length old; a backup asked for by a person goes
-//!   as soon as nothing keeps it back. One backup per VM at a time.
+//! - A VM with a schedule is backed up once its last try, recorded or not,
+//!   is a schedule's length old; a backup asked for by a person goes as soon
+//!   as nothing keeps it back. One backup per VM at a time.
 //! - After a backup is recorded, retention plans over the VM's backups, and
 //!   the ones it prunes are asked to be deleted.
 //! - **A collection never runs beside a backup.** A due collection goes
 //!   first: no backup starts, and the collection waits until no backup is
-//!   live. Backups run beside each other, and prunes beside anything.
+//!   live. Backups run beside each other, and prunes beside anything. One
+//!   that fails, or never starts, is tried again a day later on the next
+//!   machine, so it never holds the backups back for good.
 //! - `nl-backup` reports that it starts a step before its first request to
 //!   the bucket. A report for a step the controller gave up is refused, so a
 //!   step delivered late does nothing. A step not started within its
@@ -20,7 +22,12 @@
 //! - A step whose outcome is `unknown`, or that started and never ended,
 //!   counts as live until its deadline and [`GRACE`] have passed since its
 //!   start report: the bucket checks no fence, so only time says it is
-//!   over.
+//!   over. A backup whose outcome comes after that is still recorded: its
+//!   manifest is in the bucket, and one not on the log would never be
+//!   pruned.
+//! - A backup's time is its start report's on the log, which is also the
+//!   time in its manifest: a machine whose clock is wrong changes neither
+//!   the schedule nor what retention prunes.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +42,8 @@ pub const COLLECT_DEADLINE: i64 = 3600;
 pub const GRACE: i64 = 600;
 /// How often a collection is due, once anything has been backed up.
 pub const COLLECT_EVERY: i64 = 7 * 24 * 3600;
+/// How long after a collection that did not finish the next one is due.
+pub const COLLECT_RETRY: i64 = 24 * 3600;
 /// The shortest schedule: an hour.
 pub const MIN_EVERY: i64 = 3600;
 
@@ -49,8 +58,8 @@ pub struct Schedule {
 /// How a step ended, as `nl-backup` or its driver reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
-    /// A backup's manifest is in the bucket: its id and time.
-    BackedUp { backup: String, time: i64 },
+    /// The backup's manifest is in the bucket.
+    BackedUp,
     /// A prune's manifests are deleted.
     Pruned,
     /// A collection is done.
@@ -103,8 +112,15 @@ pub struct Record {
 /// A step `nl-backup` is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum What {
-    BackUp { vm: String, backup: String },
-    Prune { vm: String, backups: Vec<String> },
+    /// The step's own name is the backup's id.
+    BackUp {
+        vm: String,
+        backup: String,
+    },
+    Prune {
+        vm: String,
+        backups: Vec<String>,
+    },
     Collect,
 }
 
@@ -169,9 +185,13 @@ pub struct Controller {
     /// Steps asked for and not over. A start report for any other step is
     /// refused.
     live: BTreeMap<String, Live>,
-    last_collection_s: Option<i64>,
-    /// The first backup's time: collections are due from then on.
-    first_backup_s: Option<i64>,
+    /// Backups that started and were let go with no outcome: step to VM
+    /// and time.
+    lost: BTreeMap<String, (String, i64)>,
+    /// When the next collection is due: from the first backup on.
+    collect_at_s: Option<i64>,
+    /// Collections since the last one that finished: which machine is next.
+    collect_tries: usize,
 }
 
 impl Controller {
@@ -205,7 +225,10 @@ impl Controller {
                 }
             },
             Input::Started { step } => match self.live.get_mut(&step) {
-                Some(live) if live.started_s.is_none() => live.started_s = Some(now),
+                // After an unknown end too, whose start was only a guess.
+                Some(live) if live.started_s.is_none() || live.unknown => {
+                    live.started_s = Some(now);
+                }
                 Some(_) => {}
                 None => out.push(Output::Refuse { step }),
             },
@@ -219,6 +242,11 @@ impl Controller {
 
     fn ended(&mut self, step: &str, ended: Ended, now: i64, offset: u64, out: &mut Vec<Output>) {
         let Some(live) = self.live.get_mut(step) else {
+            if let Some((vm, time)) = self.lost.remove(step)
+                && ended == Ended::BackedUp
+            {
+                self.record(vm, step, time, now, offset, out);
+            }
             return;
         };
         if ended == Ended::Unknown {
@@ -232,18 +260,9 @@ impl Controller {
             return;
         };
         match (live.what, ended) {
-            (What::BackUp { vm, .. }, Ended::BackedUp { backup, time }) => {
-                self.backups
-                    .entry(vm.clone())
-                    .or_default()
-                    .insert(backup.clone(), time);
-                self.first_backup_s.get_or_insert(now);
-                out.push(Output::Recorded {
-                    vm: vm.clone(),
-                    backup,
-                    time,
-                });
-                self.prune(&vm, now, offset, out);
+            (What::BackUp { vm, .. }, Ended::BackedUp) => {
+                let time = live.started_s.unwrap_or(live.asked_s);
+                self.record(vm, step, time, now, offset, out);
             }
             (What::Prune { vm, backups }, Ended::Pruned) => {
                 if let Some(kept) = self.backups.get_mut(&vm) {
@@ -253,11 +272,37 @@ impl Controller {
                 }
             }
             (What::Collect, Ended::Collected) => {
-                self.last_collection_s = Some(now);
+                self.collect_at_s = Some(now.saturating_add(COLLECT_EVERY));
+                self.collect_tries = 0;
             }
             // Failed, or an outcome of another step's kind: nothing counts.
             _ => {}
         }
+    }
+
+    /// Records a backup whose manifest is in the bucket, and asks for the
+    /// ones it prunes.
+    fn record(
+        &mut self,
+        vm: String,
+        step: &str,
+        time: i64,
+        now: i64,
+        offset: u64,
+        out: &mut Vec<Output>,
+    ) {
+        self.backups
+            .entry(vm.clone())
+            .or_default()
+            .insert(step.to_owned(), time);
+        self.collect_at_s
+            .get_or_insert(now.saturating_add(COLLECT_EVERY));
+        out.push(Output::Recorded {
+            vm: vm.clone(),
+            backup: step.to_owned(),
+            time,
+        });
+        self.prune(&vm, now, offset, out);
     }
 
     /// Asks for the backups retention prunes for `vm`, if any.
@@ -352,16 +397,27 @@ impl Controller {
             }
         }
         for step in gone {
-            self.live.remove(&step);
+            if let Some(Live {
+                what: What::BackUp { vm, .. },
+                started_s: Some(time),
+                ..
+            }) = self.live.remove(&step)
+            {
+                self.lost.insert(step, (vm, time));
+            }
         }
     }
 
     fn collection_due(&self, now: i64) -> bool {
-        let Some(first) = self.first_backup_s else {
-            return false;
-        };
-        let since = self.last_collection_s.unwrap_or(first);
-        now >= since.saturating_add(COLLECT_EVERY)
+        self.collect_at_s.is_some_and(|at| now >= at)
+    }
+
+    /// The machine a collection goes to: the first by name, and the next
+    /// one after each that did not finish.
+    fn collect_host(&self) -> Option<String> {
+        let hosts: BTreeSet<&String> = self.hosts.values().collect();
+        let n = self.collect_tries.checked_rem(hosts.len())?;
+        hosts.into_iter().nth(n).cloned()
     }
 
     fn ask(&mut self, now: i64, offset: u64, out: &mut Vec<Output>) {
@@ -372,8 +428,10 @@ impl Controller {
         if self.collection_due(now) {
             // No backup starts; the collection waits for the live ones.
             if !self.live.values().any(Live::is_backup)
-                && let Some(host) = self.hosts.values().min().cloned()
+                && let Some(host) = self.collect_host()
             {
+                self.collect_at_s = Some(now.saturating_add(COLLECT_RETRY));
+                self.collect_tries = self.collect_tries.saturating_add(1);
                 self.open(
                     format!("c-{offset:x}"),
                     host,
@@ -400,14 +458,9 @@ impl Controller {
             }
             let wanted = self.wanted.contains(vm);
             let scheduled = self.schedules.get(vm).is_some_and(|s| {
-                let last = self
-                    .backups
+                self.tried
                     .get(vm)
-                    .and_then(|b| b.values().max().copied())
-                    .into_iter()
-                    .chain(self.tried.get(vm).copied())
-                    .max();
-                last.is_none_or(|l| now >= l.saturating_add(s.every_s))
+                    .is_none_or(|l| now >= l.saturating_add(s.every_s))
             });
             if (wanted || scheduled) && !host.is_empty() {
                 due.push(vm.clone());

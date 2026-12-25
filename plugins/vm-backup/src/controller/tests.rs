@@ -72,10 +72,7 @@ fn back_up(log: &mut Log, step: &str, at: i64) -> Vec<Output> {
         at + 60,
         Input::Ended {
             step: step.to_owned(),
-            ended: Ended::BackedUp {
-                backup: step.to_owned(),
-                time: at,
-            },
+            ended: Ended::BackedUp,
         },
     )
 }
@@ -299,4 +296,94 @@ fn bad_schedules_are_not_kept_and_a_removed_one_stops_backups() {
         },
     );
     assert!(asked(&log.at(T0 + 2 * DAY, Input::Tick)).is_empty());
+}
+
+#[test]
+fn a_collection_that_fails_or_never_starts_does_not_hold_backups_back() {
+    let mut log = Log::new();
+    log.at(
+        T0,
+        Input::Schedule {
+            vm: "a".into(),
+            schedule: daily(30),
+        },
+    );
+    let first = asked(&placed(&mut log, T0, "a", "pve-1"))[0].0.clone();
+    placed(&mut log, T0, "b", "pve-2");
+    back_up(&mut log, &first, T0);
+    let collect_host = |out: &[Output]| {
+        out.iter().find_map(|o| match o {
+            Output::Ask {
+                step,
+                host,
+                what: What::Collect,
+                ..
+            } => Some((step.clone(), host.clone())),
+            _ => None,
+        })
+    };
+    let t = T0 + 8 * DAY;
+    let (c, host) = collect_host(&log.at(t, Input::Tick)).unwrap();
+    assert_eq!(host, "pve-1");
+    log.at(t + 1, Input::Started { step: c.clone() });
+    let out = log.at(
+        t + 2,
+        Input::Ended {
+            step: c,
+            ended: Ended::Failed("denied".into()),
+        },
+    );
+    // Not again at once: the backup it held back goes.
+    let a = asked(&out);
+    assert_eq!(a.len(), 1);
+    assert!(matches!(&a[0].1, What::BackUp { vm, .. } if vm == "a"));
+    back_up(&mut log, &a[0].0, t + 10);
+    // A day later, on the other machine, which never starts it.
+    let (_, host) = collect_host(&log.at(t + DAY, Input::Tick)).unwrap();
+    assert_eq!(host, "pve-2");
+    let out = log.at(t + DAY + COLLECT_DEADLINE + 1, Input::Tick);
+    assert!(matches!(out[0], Output::GaveUp { .. }));
+    assert!(matches!(asked(&out)[0].1, What::BackUp { .. }));
+}
+
+#[test]
+fn a_backup_whose_outcome_comes_late_is_still_recorded() {
+    let mut log = Log::new();
+    log.at(
+        T0,
+        Input::Schedule {
+            vm: "a".into(),
+            schedule: daily(1),
+        },
+    );
+    let step = asked(&placed(&mut log, T0, "a", "pve-1"))[0].0.clone();
+    log.at(
+        T0 + 1,
+        Input::Ended {
+            step: step.clone(),
+            ended: Ended::Unknown,
+        },
+    );
+    // Its start report comes after all, so it may run a day from then.
+    log.at(T0 + 100, Input::Started { step: step.clone() });
+    log.at(T0 + 50 + BACKUP_DEADLINE + GRACE, Input::Tick);
+    assert!(log.c.is_live(&step));
+    log.at(T0 + 101 + BACKUP_DEADLINE + GRACE, Input::Tick);
+    assert!(!log.c.is_live(&step));
+    let late = Input::Ended {
+        step: step.clone(),
+        ended: Ended::BackedUp,
+    };
+    let out = log.at(T0 + 3 * DAY, late.clone());
+    assert!(out.contains(&Output::Recorded {
+        vm: "a".into(),
+        backup: step.clone(),
+        time: T0 + 100,
+    }));
+    // Once.
+    assert!(
+        !log.at(T0 + 3 * DAY, late)
+            .iter()
+            .any(|o| matches!(o, Output::Recorded { .. }))
+    );
 }

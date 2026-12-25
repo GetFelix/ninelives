@@ -28,7 +28,7 @@ the latest artifact with that name: any pull request's run can upload one.
   `<target>-<arch>.config`. Every option line sits under a
   `# <who>: <why>` comment.
 - `resolved/`: the full resolved config per target and architecture, and
-  per deployment profile (`qemu-compute-<arch>.config`). CI regenerates
+  per deployment profile (`qemu-compute-<arch>.config`, `qemu-guest-<arch>.config`). CI regenerates
   each and fails on any byte of difference.
 - `profiles/<name>.toml`: what a deployment profile (decision 0015) changes
   in `policy.toml` for its machines, and its fragments are

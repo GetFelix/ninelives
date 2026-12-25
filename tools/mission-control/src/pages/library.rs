@@ -117,7 +117,7 @@ pub(crate) fn Library(find: Find) -> Element {
                             p { "{e.summary}" }
                             p { class: "xs muted entry-gives",
                                 "You give: "
-                                {library::gives(e).join(", ")}
+                                {library::gives(e).join(" · ")}
                             }
                         }
                     }

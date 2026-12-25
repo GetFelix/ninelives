@@ -621,7 +621,7 @@ pub(crate) fn Shell() -> Element {
                                     let _ = e.set_focus(true).await;
                                 }
                             },
-                            placeholder: jumps_to,
+                            placeholder: "Jump to anything by name",
                             "aria-label": jumps_to,
                             oninput: move |e| {
                                 query.set(e.value());

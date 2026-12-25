@@ -64,7 +64,7 @@ button,input{font:inherit;color:inherit}
 .t-dot.ok{background:var(--ok)}.t-dot.warn{background:var(--warn)}.t-dot.bad{background:var(--danger)}.t-dot.dim{background:var(--line-strong)}
 .t-note{padding:var(--space-1) var(--space-2) var(--space-2) var(--space-4);font-size:var(--text-xs);color:var(--muted)}
 .nav-h{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-4) 0 var(--space-1);padding:var(--space-3) var(--space-2) 0;border-top:1px solid var(--line);color:var(--magenta);font:var(--weight-medium) var(--text-xs)/1.3 var(--font-sans);text-transform:uppercase;letter-spacing:var(--tracking-label)}
-.nav{display:flex;flex-direction:column}
+.nav{display:flex;flex-direction:column}.nav.first{margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--line)}
 .nav a{position:relative;display:flex;align-items:center;gap:var(--space-3);min-height:32px;padding:0 var(--space-3);border-radius:var(--radius-md);color:var(--text);font:var(--weight-medium) var(--text-sm)/1 var(--font-sans)}
 .nav a svg{width:16px;height:16px;flex:none;color:var(--muted)}
 .nav a:hover{color:var(--text);background:var(--hover);text-decoration:none}
@@ -96,6 +96,8 @@ a.chip,button.chip{cursor:pointer}
 .page{grid-area:page;overflow-y:auto;padding:0 var(--space-6) var(--space-7)}
 .page>*{max-width:var(--content-max);margin-left:auto;margin-right:auto}
 .page-head{display:flex;flex-wrap:wrap;gap:var(--space-3) var(--space-5);align-items:flex-end;justify-content:space-between;padding:var(--space-6) 0 var(--space-5)}
+/* pages that share a sidebar entry: their tabs come before the heading, which can be of any height, so they stay where they are from one page to the next */
+.page-tabs{display:flex;padding-top:var(--space-5)}.page-tabs .tabbar{margin:0}.page-tabs~.page-head{padding-top:var(--space-4)}
 .crumbs{font-size:var(--text-xs);color:var(--muted)}
 /* a link inside text is underlined: its colour alone does not tell it apart */
 .crumbs a,.page p a,.panel>.muted+a{text-decoration:underline;text-underline-offset:2px}

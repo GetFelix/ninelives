@@ -17,6 +17,7 @@ mod library;
 #[cfg(all(feature = "desktop", unix))]
 mod live;
 mod names;
+mod nav;
 mod nodeops;
 mod page;
 mod pages;
@@ -40,8 +41,8 @@ use dioxus::prelude::*;
 
 use library::find::Find;
 use pages::{
-    Access, Audit, Capacity, Cluster, Create, Entry, Library, Machines, Names, Node, Overview,
-    Resource, Resources, Run, Start, Stats, Why, Workloads,
+    Access, Activity, Audit, Capacity, Cluster, Create, Entry, Library, Machines, Names, Node,
+    Overview, Programs, Resource, Resources, Run, Start, Stats, Why,
 };
 use shell::Shell;
 use view::View;
@@ -65,8 +66,10 @@ pub(crate) enum Route {
         Cluster {},
         #[route("/capacity")]
         Capacity {},
-        #[route("/workloads")]
-        Workloads {},
+        // Links to the page's old address still open it.
+        #[redirect("/workloads", || Route::Programs {})]
+        #[route("/programs")]
+        Programs {},
         // The search and category, so what was found is a link (I11).
         #[route("/library?:find")]
         Library { find: Find },
@@ -82,6 +85,8 @@ pub(crate) enum Route {
         // A plugin's create wizard, on Run (#334).
         #[route("/run/:noun")]
         Create { noun: String },
+        #[route("/activity")]
+        Activity {},
         #[route("/stats")]
         Stats {},
         // The view is the table's filter, sort, columns and grouping, so a
@@ -120,8 +125,8 @@ impl Route {
     }
 }
 
-/// What every page reads: the moment on the timeline, and the workload picked
-/// last, so Cluster, Workloads and Why agree on it.
+/// What every page reads: the moment on the timeline, and the program picked
+/// last, so Cluster, Programs and Why agree on it.
 #[derive(Clone, Copy)]
 pub(crate) struct Moment {
     /// Seconds from 13:40:00; `data::SPAN_S` is live.

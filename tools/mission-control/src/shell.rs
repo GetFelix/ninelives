@@ -1,7 +1,7 @@
 //! The console around every page (design: "Layout"): the top bar with the
 //! cluster and tenant, search, the replay position and the signed-in person;
-//! the resource tree on the left; the page; and the request strip at the
-//! bottom.
+//! the resource tree and the pages on the left; the page, under its row of
+//! tabs; and the request strip at the bottom.
 
 use std::collections::BTreeMap;
 
@@ -12,8 +12,9 @@ use crate::audit::Outcome;
 use crate::connect;
 use crate::data::{self, Stand};
 use crate::feed::{Feed, Host, Place};
-use crate::library::{self, find::Find};
+use crate::library;
 use crate::names::{self, Known, Nothing, Row, Thing};
+use crate::nav::{self, Found, Item};
 use crate::teams::{self, Session};
 use crate::view::View;
 use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
@@ -32,22 +33,7 @@ enum Strip {
 #[derive(Clone, Copy)]
 struct TreeOpen(Signal<bool>);
 
-#[derive(Clone, Copy, PartialEq)]
-enum Icon {
-    Overview,
-    Cluster,
-    Capacity,
-    Workloads,
-    Library,
-    Why,
-    Run,
-    Stats,
-    Machines,
-    Access,
-    Audit,
-}
-
-fn icon(which: Icon) -> Element {
+fn icon(which: Item) -> Element {
     let attrs = |inner: Element| {
         rsx! {
             svg {
@@ -61,109 +47,36 @@ fn icon(which: Icon) -> Element {
         }
     };
     attrs(match which {
-        Icon::Overview => rsx! {
+        Item::Overview => rsx! {
             rect { x: "3", y: "3", width: "7", height: "7", rx: "2" }
             rect { x: "14", y: "3", width: "7", height: "7", rx: "2" }
             rect { x: "3", y: "14", width: "7", height: "7", rx: "2" }
             rect { x: "14", y: "14", width: "7", height: "7", rx: "2" }
         },
-        Icon::Cluster => rsx! {
-            rect { x: "3", y: "4", width: "18", height: "6", rx: "2" }
-            rect { x: "3", y: "14", width: "18", height: "6", rx: "2" }
-            path { d: "M7 7h.01M7 17h.01" }
-        },
-        Icon::Capacity => rsx! {
-            path { d: "M4 17a8 8 0 1 1 16 0" }
-            path { d: "M12 17l4-5" }
-        },
-        Icon::Workloads => rsx! {
+        Item::Programs => rsx! {
             path { d: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" }
         },
-        Icon::Library => rsx! {
+        Item::Library => rsx! {
             path { d: "M5 4v16M10 4v16M14.5 4.5l4.5 15" }
         },
-        Icon::Why => rsx! {
-            circle { cx: "6", cy: "5", r: "2" }
-            circle { cx: "6", cy: "19", r: "2" }
-            circle { cx: "18", cy: "12", r: "2" }
-            path { d: "M6 7v10M8 6c6 0 8 2 8 4" }
-        },
-        Icon::Run => rsx! {
+        Item::Run => rsx! {
             path { d: "M7 5l12 7-12 7z" }
         },
-        Icon::Stats => rsx! {
+        Item::Stats => rsx! {
             path { d: "M5 20V11M10 20V5M15 20v-7M20 20V9" }
         },
-        Icon::Machines => rsx! {
+        Item::Machines => rsx! {
             rect { x: "4", y: "3", width: "16", height: "18", rx: "2" }
             path { d: "M8 7h8M8 11h8M8 17h.01" }
         },
-        Icon::Access => rsx! {
+        Item::Access => rsx! {
             circle { cx: "9", cy: "8", r: "3" }
             path { d: "M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 11l2 2 4-4" }
         },
-        Icon::Audit => rsx! {
-            path { d: "M6 3h9l4 4v14H6z" }
-            path { d: "M14 3v5h5M9 13h7M9 17h5" }
+        Item::Activity => rsx! {
+            path { d: "M3 12h4l3-7 4 14 3-7h4" }
         },
     })
-}
-
-const PAGES: [(&str, &[(Icon, &str)]); 2] = [
-    (
-        "Views",
-        &[
-            (Icon::Overview, "Overview"),
-            (Icon::Cluster, "Cluster"),
-            (Icon::Capacity, "Capacity"),
-            (Icon::Workloads, "Workloads"),
-            (Icon::Library, "Library"),
-            (Icon::Why, "Why"),
-            (Icon::Run, "Run"),
-            (Icon::Stats, "Stats"),
-        ],
-    ),
-    (
-        "Manage",
-        &[
-            (Icon::Machines, "Machines"),
-            (Icon::Access, "Access"),
-            (Icon::Audit, "Audit"),
-        ],
-    ),
-];
-
-fn route_of(which: Icon) -> Route {
-    match which {
-        Icon::Overview => Route::Overview {},
-        Icon::Cluster => Route::Cluster {},
-        Icon::Capacity => Route::Capacity {},
-        Icon::Workloads => Route::Workloads {},
-        Icon::Library => Route::Library {
-            find: Find::default(),
-        },
-        Icon::Why => Route::why(),
-        Icon::Run => Route::Run {},
-        Icon::Stats => Route::Stats {},
-        Icon::Machines => Route::Machines {
-            view: View::default(),
-        },
-        Icon::Access => Route::Access {},
-        Icon::Audit => Route::Audit {},
-    }
-}
-
-/// Whether `route` is a page of `which` with more in its address than
-/// [`route_of`] gives.
-fn inside(which: Icon, route: &Route) -> bool {
-    match which {
-        Icon::Why => matches!(route, Route::Why { .. }),
-        Icon::Library => matches!(
-            route,
-            Route::Library { .. } | Route::Entry { .. } | Route::Start { .. }
-        ),
-        _ => false,
-    }
 }
 
 /// One machine's node page.
@@ -319,7 +232,7 @@ fn workload_state(w: &data::Workload) -> (&'static str, &'static str) {
 pub(crate) fn Shell() -> Element {
     let mut moment = use_context::<Moment>();
     let mut session = use_context::<Signal<Session>>();
-    let nav = use_navigator();
+    let go = use_navigator();
     let route = use_route::<Route>();
     // The search field keeps its own text (no `value`): the desktop webview gets
     // a render a moment after a key, and would put back what was there before
@@ -370,9 +283,15 @@ pub(crate) fn Shell() -> Element {
     let workloads = read.value().cloned().unwrap_or_default();
     let workloads_known = read.value().is_some();
     let workloads_stale = read.stale();
-    let workloads_notice = read.notice("workloads");
+    let workloads_notice = read.notice("programs");
     drop(read);
     let known = workloads.clone();
+    let (plugins, resources) = if feed.whole {
+        (crate::plugins::sample(), crate::plugins::objects())
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let kinds = plugins.clone();
     let reporting = things_of_machines(&machines, machines_stale);
     let programs = things_of_workloads(&workloads, workloads_stale);
     let lost = lost_machines(&machines);
@@ -384,15 +303,16 @@ pub(crate) fn Shell() -> Element {
         if q.is_empty() {
             return;
         }
-        // A workload's path names one, and a word may be part of its name.
-        let path = q.strip_prefix("/proc/");
-        let asked = |name: &str| match path {
-            Some(id) => name.eq_ignore_ascii_case(id),
-            None => name.contains(q.as_str()),
-        };
-        if let Some(w) = known.iter().find(|w| asked(&w.name)) {
-            moment.workload.set(Some(w.name.clone()));
-            nav.push(Route::Workloads {});
+        let ids: Vec<&str> = known.iter().map(|w| w.name.as_str()).collect();
+        if let Some(found) = nav::search(&q, &ids, &kinds) {
+            let page = match found {
+                Found::Program(id) => {
+                    moment.workload.set(Some(id));
+                    Route::Programs {}
+                }
+                Found::Page(page) => page,
+            };
+            go.push(page);
         } else if q.starts_with('/') && !q.contains('@') {
             let vms = feed.vms.peek();
             let bound = feed.names.peek();
@@ -406,7 +326,7 @@ pub(crate) fn Shell() -> Element {
             match names::parts(&q).map(|p| names::show(&p, &all)) {
                 // The page of a lost machine says that it is.
                 Some(Ok(_) | Err(Nothing::Lost(_))) => {
-                    nav.push(Route::names(&q));
+                    go.push(Route::names(&q));
                 }
                 _ => {
                     miss.set(true);
@@ -414,13 +334,13 @@ pub(crate) fn Shell() -> Element {
                 }
             }
         } else if let Some(m) = known_machines.iter().find(|m| m.id.contains(q.as_str())) {
-            nav.push(machine_link(&m.id));
+            go.push(machine_link(&m.id));
         } else if q.contains('@') {
             // Elsewhere than at a record, Why says how to write one.
             let from = crate::trail::place(&query.peek()).unwrap_or_default();
-            nav.push(Route::Why { from });
+            go.push(Route::Why { from });
         } else if let Some(entry) = library::named(&q) {
-            nav.push(entry);
+            go.push(entry);
         } else {
             miss.set(true);
             return;
@@ -536,12 +456,8 @@ pub(crate) fn Shell() -> Element {
         .filter(|e| e.outcome == Outcome::Refused)
         .count();
 
-    let (plugins, resources) = if feed.whole {
-        (crate::plugins::sample(), crate::plugins::objects())
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let jumps_to = "Jump to anything by name: a workload, machine, path or library entry";
+    let jumps_to = "Jump to anything by name: a program, machine, page, path or library entry";
+    let tabs = nav::tabs(&route);
     let waits = if feed.whole {
         None
     } else {
@@ -635,7 +551,7 @@ pub(crate) fn Shell() -> Element {
                     if miss() {
                         span { class: "xs muted",
                             if !workloads_known {
-                                "no match; workloads not read"
+                                "no match; programs not read"
                             } else if !machines_known {
                                 "no match; machines not read"
                             } else if workloads_stale || machines_stale {
@@ -934,7 +850,7 @@ pub(crate) fn Shell() -> Element {
                         },
                         TreeBy::Machine => rsx! {
                             li { class: "t-note",
-                                "Machines are cluster scope. Your role in {s.tenant} shows its workloads only."
+                                "Machines are cluster scope. Your role in {s.tenant} shows its programs only."
                             }
                             for w in workloads.iter().filter(|w| !w.system) {
                                 WorkloadRow {
@@ -981,9 +897,9 @@ pub(crate) fn Shell() -> Element {
                                         span { class: "t-name strong", "{t.id}" }
                                         span { class: "t-word",
                                             if t.id != s.tenant {
-                                                "{t.workloads} workloads"
+                                                "{t.workloads} programs"
                                             } else if workloads_known {
-                                                "{workloads.len()} workloads"
+                                                "{workloads.len()} programs"
                                             } else {
                                                 "not known"
                                             }
@@ -1006,35 +922,34 @@ pub(crate) fn Shell() -> Element {
                         },
                     }
                 }
-                for (group , pages) in PAGES {
-                    div { key: "{group}", class: "nav-h", {group} }
-                    nav { class: "nav", "aria-label": group,
-                        for (which , label) in pages.iter().copied() {
+                for (heading , items) in nav::GROUPS {
+                    nav {
+                        class: if heading.is_none() { "nav first" } else { "nav" },
+                        "aria-label": heading.unwrap_or("Overview"),
+                        if let Some(heading) = heading {
+                            div { class: "nav-h", {heading} }
+                        }
+                        for item in items.iter().copied() {
                             Link {
-                                key: "{label}",
-                                to: route_of(which),
-                                // The router compares whole addresses. Why's has the
-                                // record in it, and an entry is a page of its own.
-                                class: if inside(which, &route) { "on" },
-                                active_class: "on",
+                                key: "{item.name()}",
+                                to: item.route(),
+                                class: if item.holds(&route) { "on" },
                                 onclick: move |_| tree_open.set(false),
-                                {icon(which)}
-                                {label}
+                                {icon(item)}
+                                {item.name()}
                             }
                         }
-                    }
-                }
-                for (group , kinds) in crate::plugins::nav_groups(&plugins) {
-                    div { key: "res-{group}", class: "nav-h", {group} }
-                    nav { class: "nav", "aria-label": group,
-                        for k in kinds {
-                            Link {
-                                key: "{k.noun}",
-                                to: Route::Resources { noun: k.noun.to_string() },
-                                active_class: "on",
-                                onclick: move |_| tree_open.set(false),
-                                {icon(Icon::Machines)}
-                                {crate::ui::capitalize(k.plural)}
+                        // The resource types the plugins declare.
+                        if items.contains(&Item::Machines) {
+                            for k in crate::plugins::nav_groups(&plugins).into_iter().flat_map(|(_, ks)| ks) {
+                                Link {
+                                    key: "{k.noun}",
+                                    to: Route::Resources { noun: k.noun.to_string() },
+                                    class: if nav::lists(&route, k.noun) { "on" },
+                                    onclick: move |_| tree_open.set(false),
+                                    {icon(Item::Machines)}
+                                    {crate::ui::capitalize(k.plural)}
+                                }
                             }
                         }
                     }
@@ -1048,6 +963,20 @@ pub(crate) fn Shell() -> Element {
                 }
             }
             main { class: "page",
+                if let Some(row) = tabs {
+                    nav { class: "page-tabs", "aria-label": row.label,
+                        div { class: "tabbar",
+                            for tab in row.tabs {
+                                Link {
+                                    key: "{tab.name}",
+                                    to: tab.to,
+                                    class: if tab.on { "on" },
+                                    {tab.name}
+                                }
+                            }
+                        }
+                    }
+                }
                 if feed.whole && !live && !replays_here {
                     p { class: "callout calm", style: "margin-top:var(--space-4)",
                         "This page shows live figures. In this sample only Cluster and Why look back to {data::clock(at)}."
@@ -1093,11 +1022,7 @@ pub(crate) fn Shell() -> Element {
                         }
                         span { class: "reqs-note", " · each request and admission's answer is a record" }
                     }
-                    if feed.whole {
-                        Link { class: "xs reqs-all", to: Route::Audit {}, "All in Audit" }
-                    } else {
-                        Link { class: "xs reqs-all", to: Route::Run {}, "All in Run" }
-                    }
+                    Link { class: "xs reqs-all", to: Route::Activity {}, "All in Activity" }
                     button {
                         class: "icon-btn reqs-narrow",
                         "aria-label": "Requests",
@@ -1171,7 +1096,7 @@ fn NameRow(row: Row, whole: bool, turned: Signal<BTreeMap<String, bool>>) -> Ele
     let under = |dir: &str| row.path.strip_prefix(dir).filter(|id| !id.contains('/'));
     let workload = under("/proc/").map(str::to_string);
     let to = match (&workload, under("/node/"), under("/vm/")) {
-        (Some(_), ..) => Route::Workloads {},
+        (Some(_), ..) => Route::Programs {},
         (_, Some(id), _) if whole => machine_link(id),
         (.., Some(name)) if whole => Route::Resource {
             noun: "vm".to_string(),
@@ -1233,7 +1158,7 @@ fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> 
         li { class: "t{depth}",
             Link {
                 class: "t-row",
-                to: Route::Workloads {},
+                to: Route::Programs {},
                 onclick: move |_| {
                     moment.workload.set(Some(pick.clone()));
                     tree_open.set(false);

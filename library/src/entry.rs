@@ -16,6 +16,9 @@ pub struct Entry {
     pub name: String,
     pub summary: String,
     pub licence: String,
+    /// What kind of work it does, such as `alerts`, for clients to group by. A
+    /// client that has no words for one shows the id itself.
+    pub category: Option<String>,
     pub audience: Vec<Audience>,
     pub needs_client: i64,
     /// The felixd record level every node has to read.

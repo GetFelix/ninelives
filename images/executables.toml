@@ -92,6 +92,23 @@ arches = ["aarch64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libc.so.6"]
 
+# The network service's program (network.md; scripts/init-build.sh build
+# --network), in every variant: `network` and `network-parse` both run it.
+# It reads frames from the network, so its libraries are pinned too.
+[[executable]]
+path = "/usr/lib/ninelives/nl-network"
+origin = "ninelives-network (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4, T20"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-network"
+origin = "ninelives-network (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4, T20"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
 # Components. Their shared libraries are pinned, so a new one fails the build.
 [[executable]]
 path = "/usr/lib/felix/felix-broker"

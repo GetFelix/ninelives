@@ -45,11 +45,10 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
     ("firewall", 0, &["CAP_NET_ADMIN"]),
     ("time", 1, &["CAP_SYS_TIME"]),
-    (
-        "network",
-        1,
-        &["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"],
-    ),
+    // The DHCP applier (network.md): `CAP_NET_RAW` only until its packet
+    // sockets are open, which it drops itself; no port to bind, so no
+    // `CAP_NET_BIND_SERVICE`. Its parser holds nothing.
+    ("network", 1, &["CAP_NET_ADMIN", "CAP_NET_RAW"]),
 ];
 
 /// Directories on the data partition that belong to the init and the join
@@ -281,9 +280,9 @@ pub(crate) struct Service {
     /// them, since it accepts loopback already (#272).
     pub(crate) listen_local: Vec<Port>,
     /// TCP ports it connects to on this machine alone, on loopback: its
-    /// Landlock rules let it connect to them, and the packet filter opens
-    /// nothing for them, so it can reach no other machine on them (the
-    /// formation's `nl-form`, formation.md).
+    /// Landlock rules let it connect to them, and the packet filter's line
+    /// for them names the output interface `lo`, so it can reach no other
+    /// machine on them (the formation's `nl-form`, formation.md).
     pub(crate) connect_local: Vec<Port>,
     /// Whether it may reach `machine.metadata`.
     pub(crate) metadata: bool,
@@ -1012,8 +1011,8 @@ fn check_network(c: &Config, p: &mut Problems) {
                 "a phase 0 service has no `connect`, `connect_local`, `listen`, `listen_local` or `metadata`",
             );
         }
-        // Landlock's connect right is TCP's alone, and the packet filter
-        // already accepts loopback, so a UDP port here would add nothing.
+        // Landlock's connect right is TCP's alone, so it could not hold a
+        // service to a UDP port here.
         if s.connect_local.iter().any(|port| port.proto != Proto::Tcp) {
             p.add(&at, "`connect_local` takes TCP ports only");
         }
@@ -1288,6 +1287,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     }
     if s.name == crate::tpm::SIGNER {
         check_signer(c, s, at, p);
+    }
+    if s.name == crate::runtime::NETWORK_PARSER {
+        check_parser(c, s, at, p);
     }
     if s.first_boot && s.kind != Kind::Once {
         p.add(at, "`first_boot` is only for a `once` service");
@@ -1566,6 +1568,49 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
             format!(
                 "nl-tpm's `--callers` must be the renewal helpers' uids, `{}`",
                 want.join(",")
+            ),
+        );
+    }
+}
+
+/// `network-parse` (network.md, "Two services, one socket"): a
+/// long-running service with a uid of its own whose `--caller` is the
+/// `network` service's uid, so it answers the applier alone and the config
+/// stays the one place the uid is written.
+fn check_parser(c: &Config, s: &Service, at: &str, p: &mut Problems) {
+    if s.first_boot || s.kind != Kind::LongRunning {
+        p.add(at, "network-parse is a long-running service");
+    }
+    let Some(applier) = c
+        .services
+        .iter()
+        .find(|a| a.name == crate::runtime::NETWORK)
+        .map(|a| a.uid)
+    else {
+        p.add(
+            at,
+            "network-parse needs the `network` service, the one caller it answers",
+        );
+        return;
+    };
+    if s.uid == applier {
+        p.add(
+            at,
+            "network-parse needs a uid of its own, not the applier's",
+        );
+    }
+    let given: Vec<&String> = s
+        .exec
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.as_str() == "--caller")
+        .filter_map(|(i, _)| s.exec.get(i.saturating_add(1)))
+        .collect();
+    if given.len() != 1 || given.first().and_then(|v| v.parse::<u32>().ok()) != Some(applier) {
+        p.add(
+            at,
+            format!(
+                "network-parse's `--caller` must be once, the network service's uid, `{applier}`"
             ),
         );
     }

@@ -165,8 +165,8 @@ cgroup = { cpu_weight = 1000, memory_min = "0", memory_low = "256M", memory_max 
 # token comes in its env from join/env (join_env), and the seed is in its
 # own credential directory, so it can read neither the control plane's keys
 # nor its Raft store, and the control plane cannot change its record.
-# connect_local lets it reach tcp/9095 on loopback and nowhere else: the
-# packet filter opens no line for it. A run waits up to 270 s for a leader
+# connect_local lets it reach tcp/9095 on loopback and nowhere else: its
+# line in the packet filter names the interface lo. A run waits up to 270 s for a leader
 # and exits 75 to be started again; felixd's phase on a core machine waits
 # for it.
 [[service]]

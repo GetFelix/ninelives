@@ -55,6 +55,7 @@ fn each_entry_is_where_its_id_says() {
     );
     for (id, entry) in &entries {
         assert_eq!(*id, entry.id.to_string());
+        assert!(entry.category.is_some(), "{id} is in no category");
         assert_eq!(entry.programs[0].names[0].read, Source::Asked);
     }
 }

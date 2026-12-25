@@ -5,8 +5,8 @@ desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
-The desktop app shows a real cluster on Overview, Workloads, Why, Run, the
-resource tree and the request strip. The web build shows a fixed sample cluster
+The desktop app shows a real cluster on Overview, Workloads, Names, Why, Run,
+the resource tree and the request strip. The web build shows a fixed sample cluster
 (`src/data.rs`), marked "Sample data" in the top bar of every page. Nothing in
 either writes: Submit on Run and Stop on a workload show the request they would
 write and are switched off.
@@ -27,8 +27,8 @@ The web build has no network client and shows the sample only
 
 An admin console in four parts (design: "Layout"): a top bar with the cluster,
 the tenant (switching signs in to that tenant), search, the replay position
-and the signed-in person; a resource tree on the left, grouped by machine,
-state or tenant; the page; and a strip of the tenant's latest requests and
+and the signed-in person; a resource tree on the left, by name as `fx ls`
+lists it, or grouped by machine, state or tenant; the page; and a strip of the tenant's latest requests and
 admission's answers at the bottom. On a phone the tree is a drawer.
 
 The sample signs in as gabriel@getfelix.dev. The role menu under the name
@@ -43,6 +43,7 @@ the token instead.
 | Cluster | Which machines are up and what each runs, at any past moment |
 | Capacity | How much room is left, and what happens if a machine is lost |
 | Workloads | Is each workload keeping up: records, lease history, effects, spec, state |
+| Names (`/names/<path>`) | What is at a path of the tree of names: a directory, or what a name is bound to, by whom and in whose view ([names.md](../../docs/components/names.md)) |
 | Why (`/why?from=<record>`) | What caused a record, step by step (the walk `fx why` does) |
 | Run | Start new work: plan it against admission, then submit. On a cluster, for now, the last 50 requests and their answers |
 | Stats | How the last hour, day or week went; each machine's CPU, memory, disk and network; alert rules, whether each is firing now, and where they notify |
@@ -63,10 +64,10 @@ live, `Ctrl K` jumps to a workload, machine or path.
 ## Look
 
 `assets/tokens.css` is the GetFelix design language's `getfelix-tokens.css`
-v1.1, copied byte for byte, the same file KBL uses. `assets/app.css` sets
+v1.2. KBL uses the same tokens, and adds its own accent and heat colours. `assets/app.css` sets
 NineLives' brand mark and the components, with tokens only, following the
-design language's dark specimen: gradient hero cards, raised panels, pill
-chips and tabs, smooth area charts with a Max label, and the sidebar's
+design language's dark specimen: gradient hero cards, raised panels, small
+corners, tabs as one control in parts, smooth area charts with a Max label, and the sidebar's
 magenta group headings with a violet current page. Change a colour in the
 shared file, not here.
 
@@ -122,8 +123,11 @@ Xcode and has not been built yet.
   build only.
 - `src/feed.rs`: what the pages read, and how much is known of it.
 - `src/follow.rs`: fills that from a cluster, in the desktop build only.
+- `src/names.rs`: the tree of names, and what each path shows.
+  `src/names/read.rs` takes it from a cluster, in the desktop build only.
 - `src/trail.rs`: what Why shows, and a workload's last records. `src/walk.rs` reads it from a cluster, in the
   desktop build only.
+- `src/library.rs`: the workload library's entries in the pages' words. `nl-library` reads and checks them. `src/library/find.rs` groups and searches them.
 - `src/spec.rs`: a workload's spec in the page's words, in the desktop build only.
 - `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,

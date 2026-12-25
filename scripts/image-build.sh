@@ -22,8 +22,8 @@
 # (init-build.sh build --test-image), the development and issuer variants the
 # production one, and the issuer variant also --issuer FILE, nl-issuer
 # (init-build.sh build --issuer). Every variant's build phase needs --join
-# DIR, the directory with nl-join, nl-tpm, nl-renew and nl-form (init-build.sh build
-# --join).
+# DIR, the directory with nl-join, nl-tpm, nl-renew and nl-form
+# (init-build.sh build --join) and nl-network (init-build.sh build --network).
 # COMMIT and SOURCE_DATE_EPOCH come from the environment (the container has no git).
 # NL_FAKETIME_DAYS=N runs the build phase N days ahead of the real clock.
 # NL_BUILD_UID=N is the unprivileged user's id (default 1000).

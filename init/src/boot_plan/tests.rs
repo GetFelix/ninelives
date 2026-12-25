@@ -249,7 +249,7 @@ fn a_clean_boot_runs_every_step_in_order() {
     let mut fake = Fake::default();
     assert_eq!(emergency(&mut fake), None);
     // The cgroup steps are checked on their own below.
-    let first = position(&fake.calls, &Call::RunNode("resolv")) + 3;
+    let first = position(&fake.calls, &Call::RunNode("ninelives/network")) + 3;
     let cgroup_steps = cgroup_calls(&fake.calls).len();
     assert!(
         fake.calls[first..first + cgroup_steps]
@@ -279,6 +279,8 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::DataDir("trust".to_owned()),
             Call::DataDir("tpm".to_owned()),
             Call::DataDir("credentials/time".to_owned()),
+            Call::DataDir("credentials/network".to_owned()),
+            Call::DataDir("credentials/network-parse".to_owned()),
             Call::PtpDevice(910),
             Call::Record(Box::new(Record {
                 step: Some(ptp::STEP),
@@ -289,6 +291,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::RunNode("ninelives/init"),
             Call::RunNode("ninelives/init/request"),
             Call::RunNode("resolv"),
+            Call::RunNode("ninelives/network"),
             Call::EnableIocost,
             Call::Record(Box::new(iocost_record(Ok(iocost::Enabled::On)))),
             Call::SetHostname("ninelives".to_owned()),
@@ -309,6 +312,20 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::Launcher("time".to_owned()),
             Call::Record(Box::new(Record {
                 service: Some("time"),
+                step: Some("launcher"),
+                result: Some("up"),
+                ..Record::new(MachineState::Booting)
+            })),
+            Call::Launcher("network".to_owned()),
+            Call::Record(Box::new(Record {
+                service: Some("network"),
+                step: Some("launcher"),
+                result: Some("up"),
+                ..Record::new(MachineState::Booting)
+            })),
+            Call::Launcher("network-parse".to_owned()),
+            Call::Record(Box::new(Record {
+                service: Some("network-parse"),
                 step: Some("launcher"),
                 result: Some("up"),
                 ..Record::new(MachineState::Booting)
@@ -1144,7 +1161,7 @@ fn every_service_gets_a_launcher_after_the_power_button() {
         ..Fake::default()
     };
     assert_eq!(emergency(&mut fake), None);
-    // The image's own time service comes first, then the test's two.
+    // The image's own services come first, then the test's two.
     let time = position(&fake.calls, &Call::Launcher("time".to_owned()));
     let one = position(&fake.calls, &Call::Launcher("one".to_owned()));
     let two = position(&fake.calls, &Call::Launcher("two".to_owned()));
@@ -1152,8 +1169,11 @@ fn every_service_gets_a_launcher_after_the_power_button() {
     assert!(position(&fake.calls, &Call::RaiseNofile(65536)) < one);
     assert!(time < one && one < two);
     let records = launcher_records(&fake.calls);
-    assert_eq!(records.len(), 3);
-    for (record, name) in records.iter().zip(["time", "one", "two"]) {
+    assert_eq!(records.len(), 5);
+    for (record, name) in records
+        .iter()
+        .zip(["time", "network", "network-parse", "one", "two"])
+    {
         assert_eq!(record.service, Some(name));
         assert_eq!(record.step, Some("launcher"));
         assert_eq!(record.result, Some("up"));

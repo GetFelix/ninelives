@@ -5,7 +5,9 @@ mod audit;
 mod capacity;
 mod cluster;
 mod create;
+mod library;
 mod machines;
+mod names;
 mod node;
 mod overview;
 mod records;
@@ -21,7 +23,9 @@ pub(crate) use audit::Audit;
 pub(crate) use capacity::Capacity;
 pub(crate) use cluster::Cluster;
 pub(crate) use create::Create;
+pub(crate) use library::{Entry, Library};
 pub(crate) use machines::Machines;
+pub(crate) use names::Names;
 pub(crate) use node::Node;
 pub(crate) use overview::{Overview, needs};
 pub(crate) use resource::{Resource, Resources};
@@ -41,7 +45,11 @@ use crate::ui::Panel;
 /// `None` is a page the feed fills.
 pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
     Some(match route {
-        Route::Overview {} | Route::Workloads {} | Route::Why { .. } | Route::Run {} => {
+        Route::Overview {}
+        | Route::Workloads {}
+        | Route::Why { .. }
+        | Route::Run {}
+        | Route::Names { .. } => {
             return None;
         }
         Route::Cluster {} => (
@@ -59,6 +67,10 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         Route::Create { .. } | Route::Resources { .. } | Route::Resource { .. } => (
             "Resources",
             "Virtual machines, volumes and networks are not managed by a cluster yet.",
+        ),
+        Route::Library { .. } | Route::Entry { .. } => (
+            "Library",
+            "It lists what the cluster offers, and the program that keeps that list is not built yet.",
         ),
         Route::Machines { .. } | Route::Node { .. } => (
             "Machines",

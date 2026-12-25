@@ -13,8 +13,10 @@ mod data;
 mod feed;
 #[cfg(all(feature = "desktop", unix))]
 mod follow;
+mod library;
 #[cfg(all(feature = "desktop", unix))]
 mod live;
+mod names;
 mod nodeops;
 mod page;
 mod pages;
@@ -33,9 +35,10 @@ mod wizard;
 
 use dioxus::prelude::*;
 
+use library::find::Find;
 use pages::{
-    Access, Audit, Capacity, Cluster, Create, Machines, Node, Overview, Resource, Resources, Run,
-    Stats, Why, Workloads,
+    Access, Audit, Capacity, Cluster, Create, Entry, Library, Machines, Names, Node, Overview,
+    Resource, Resources, Run, Stats, Why, Workloads,
 };
 use shell::Shell;
 use view::View;
@@ -61,6 +64,11 @@ pub(crate) enum Route {
         Capacity {},
         #[route("/workloads")]
         Workloads {},
+        // The search and category, so what was found is a link (I11).
+        #[route("/library?:find")]
+        Library { find: Find },
+        #[route("/library/:publisher/:name")]
+        Entry { publisher: String, name: String },
         // The record to follow, as `fx why` takes it.
         #[route("/why?:from")]
         Why { from: String },
@@ -82,6 +90,9 @@ pub(crate) enum Route {
         Resources { noun: String },
         #[route("/r/:noun/:name")]
         Resource { noun: String, name: String },
+        // A path of the tree of names, one segment a part.
+        #[route("/names/:..path")]
+        Names { path: Vec<String> },
         #[route("/access")]
         Access {},
         #[route("/audit")]
@@ -89,6 +100,13 @@ pub(crate) enum Route {
 }
 
 impl Route {
+    /// The page of `path`, as [`names::parts`] reads it.
+    pub(crate) fn names(path: &str) -> Route {
+        Route::Names {
+            path: names::parts(path).unwrap_or_default(),
+        }
+    }
+
     /// Why, with no record picked.
     pub(crate) fn why() -> Route {
         Route::Why {

@@ -30,7 +30,7 @@ KERNEL = ROOT / "kernel"
 SRCARCH = {"x86_64": "x86", "aarch64": "arm64"}
 TARGETS = ("qemu",)
 # Deployment profiles with a kernel of their own (0015): kernel/profiles/<name>.toml.
-PROFILES = ("compute",)
+PROFILES = ("compute", "guest")
 
 SET_LINE = re.compile(r"(CONFIG_\w+)=(.*)")
 UNSET_LINE = re.compile(r"# (CONFIG_\w+) is not set")

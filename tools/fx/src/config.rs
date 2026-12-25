@@ -54,6 +54,8 @@ pub(crate) enum Command {
         /// needs.
         control_plane: Option<Box<crate::controlplane::CpConn>>,
     },
+    /// `fx vm import --dry-run`: a report on a backup, with no cluster.
+    Import(Box<crate::import::Ask>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
@@ -112,14 +114,15 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
-       fx why /vm/<name>[/spec] [--json] [settings]
+       fx why /vm/<name>[/spec]|/vol/<id>[/spec] [--json] [settings]
        fx ls <path> [--json] [settings]
        fx cat <path> [--last <n>] [--json] [settings]
        fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
        fx unbind <path> [--root] [--wait-secs <n>] [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
-       fx at <offset|time> /vm/<name>[/spec]|/node/<id>[/log] [--json] [settings]
+       fx at <offset|time> /vm/<name>[/spec]|/vol/<id>[/spec]|/node/<id>[/log]
+             [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
@@ -137,6 +140,9 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
+       fx vm import <backup> --dry-run [--name <name>]
+             [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
+             [--without <disk|card|tpmstate0>]... [--notes] [--json]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -148,13 +154,24 @@ names under it, or else shows what that one name is bound to. Each name
 shows its view and who bound it. fx's own paths answer with no read, and
 work with no name service running. It reads only.
 
-/vm and /node are computed: /vm/<name> is a VM vm-qemu's desired state
-holds, /node/<id> a machine in felixd's nodes cache. Under each, state is
-what was last seen, spec what is wanted (VMs only) and log the records
-about it. ls lists them, cat shows one; at <offset|time> shows a VM's spec
-as of an offset or time on vm-placement's output stream, or a machine's
-last fact on sys.facts; why walks back from the output that set a VM's
-spec. A deleted VM has no path, and at before its delete still shows it.
+/vm, /vol and /node are computed: /vm/<name> is a VM vm-qemu's desired
+state holds, /vol/<id> a volume storage-local's does, /node/<id> a machine
+in felixd's nodes cache. Under each, state is what was last seen, spec what
+is wanted (VMs and volumes only) and log the records about it. ls lists
+them, cat shows one; at <offset|time> shows a spec as of an offset or time
+on vm-placement's output stream, or a machine's last fact on sys.facts; why
+walks back from the output that set a spec. A spec and its history are read
+in the system namespace, where vm-placement runs; the rest in the namespace
+connected to. A deleted VM or volume has no path, and at before its delete
+still shows it.
+
+/lib and /app are computed too. /lib/<publisher>/<entry> is the newest
+version of a library entry, from the library program's view in system;
+at reads its history on wl.library.out and why walks back from the output
+it was folded from. /app/<name> is an app admission accepted: spec is the
+decision that set what it holds, on wl.admission.out, and /app/<name>/<program>
+is the workload /proc/<name>-<program> or the VM /vm/<name>-<program>, which
+fx reads in its place. A stopped app is still listed.
 
 cat shows what a path names, resolved as ls resolves it: a stream's last 10
 records (or --last, at most 1000), a workload's last 10 outputs, or a cache
@@ -220,9 +237,17 @@ machine's Felix principals there. It stops with exit 2 at the first step fx
 does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
+vm import says what of a Proxmox backup would come over to a cluster, what
+would differ, what stays behind and what isn't possible, with the option that
+goes on without it. <backup> is what vzdump wrote, .vma, .vma.zst or .vma.gz,
+or - for one on standard input. It reads the backup to its end, needs no
+settings, and sends and writes nothing; sending the VM isn't built yet. A
+setting's value that it has no use for, such as a password, is never shown.
+It exits 1 when something isn't possible.
+
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
-fx maps itself; /vm and /node, computed as above; /vol, /net, /app and /lib,
-kept for computed paths not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+fx maps itself; /vm, /vol, /node, /lib and /app, computed as above; /net,
+kept for a computed path not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
 name in the name service's tree, which fx ls and fx cat read and fx bind and
 fx unbind change.
 
@@ -281,6 +306,12 @@ pub(crate) fn parse(
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("vm") => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
+        }
         Some("node") => {
             let rest: Vec<String> = args.cloned().collect();
             if rest.iter().any(|a| a == "-h" || a == "--help") {
@@ -404,7 +435,7 @@ pub(crate) fn parse(
             Shape::At(position.clone(), path.clone())
         }
         // A computed path's state is read, not rebuilt: no export to call.
-        ("at", [position, path]) if crate::computed::parse(path).is_some() => {
+        ("at", [position, path]) if crate::computed::asked(path).is_some() => {
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),

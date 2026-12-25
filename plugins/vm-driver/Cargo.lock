@@ -689,6 +689,7 @@ dependencies = [
  "nl-net-bridge",
  "nl-storage-local",
  "nl-vm-console",
+ "nl-vm-images",
  "nl-vm-qemu",
  "rustix",
  "serde",

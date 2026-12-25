@@ -3,6 +3,8 @@
 //! the resource tree on the left; the page; and the request strip at the
 //! bottom.
 
+use std::collections::BTreeMap;
+
 use dioxus::prelude::*;
 
 use crate::access::{self, Act};
@@ -10,6 +12,8 @@ use crate::audit::Outcome;
 use crate::connect;
 use crate::data::{self, Stand};
 use crate::feed::{Feed, Host, Place};
+use crate::library::{self, find::Find};
+use crate::names::{self, Known, Nothing, Row, Thing};
 use crate::teams::{self, Session};
 use crate::view::View;
 use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
@@ -34,6 +38,7 @@ enum Icon {
     Cluster,
     Capacity,
     Workloads,
+    Library,
     Why,
     Run,
     Stats,
@@ -74,6 +79,9 @@ fn icon(which: Icon) -> Element {
         Icon::Workloads => rsx! {
             path { d: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" }
         },
+        Icon::Library => rsx! {
+            path { d: "M5 4v16M10 4v16M14.5 4.5l4.5 15" }
+        },
         Icon::Why => rsx! {
             circle { cx: "6", cy: "5", r: "2" }
             circle { cx: "6", cy: "19", r: "2" }
@@ -109,6 +117,7 @@ const PAGES: [(&str, &[(Icon, &str)]); 2] = [
             (Icon::Cluster, "Cluster"),
             (Icon::Capacity, "Capacity"),
             (Icon::Workloads, "Workloads"),
+            (Icon::Library, "Library"),
             (Icon::Why, "Why"),
             (Icon::Run, "Run"),
             (Icon::Stats, "Stats"),
@@ -130,6 +139,9 @@ fn route_of(which: Icon) -> Route {
         Icon::Cluster => Route::Cluster {},
         Icon::Capacity => Route::Capacity {},
         Icon::Workloads => Route::Workloads {},
+        Icon::Library => Route::Library {
+            find: Find::default(),
+        },
         Icon::Why => Route::why(),
         Icon::Run => Route::Run {},
         Icon::Stats => Route::Stats {},
@@ -141,6 +153,16 @@ fn route_of(which: Icon) -> Route {
     }
 }
 
+/// Whether `route` is a page of `which` with more in its address than
+/// [`route_of`] gives.
+fn inside(which: Icon, route: &Route) -> bool {
+    match which {
+        Icon::Why => matches!(route, Route::Why { .. }),
+        Icon::Library => matches!(route, Route::Library { .. } | Route::Entry { .. }),
+        _ => false,
+    }
+}
+
 /// One machine's node page.
 fn machine_link(id: &str) -> Route {
     Route::Node { id: id.to_string() }
@@ -149,9 +171,54 @@ fn machine_link(id: &str) -> Route {
 /// How the resource tree groups what it shows.
 #[derive(Clone, Copy, PartialEq)]
 enum TreeBy {
+    /// The tree of names, as `fx ls` lists it.
+    Name,
     Machine,
     State,
     Tenant,
+}
+
+/// The machines that report, as the tree of names lists them.
+pub(crate) fn things_of_machines(hosts: &[Host], stale: bool) -> Vec<Thing> {
+    let reporting = hosts.iter().filter(|h| !h.lost);
+    reporting
+        .map(|h| Thing {
+            id: h.id.clone(),
+            says: h.word.clone(),
+            dot: if stale { "dim" } else { "ok" },
+        })
+        .collect()
+}
+
+/// The machines that stopped reporting.
+pub(crate) fn lost_machines(hosts: &[Host]) -> Vec<String> {
+    let lost = hosts.iter().filter(|h| h.lost);
+    lost.map(|h| h.id.clone()).collect()
+}
+
+/// The workloads, as the tree of names lists them: by id.
+pub(crate) fn things_of_workloads(all: &[data::Workload], stale: bool) -> Vec<Thing> {
+    let mut all: Vec<Thing> = all
+        .iter()
+        .map(|w| {
+            let (dot, says) = seen_as(w, stale);
+            Thing {
+                id: w.name.clone(),
+                says: says.to_string(),
+                dot,
+            }
+        })
+        .collect();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    all
+}
+
+/// Where a workload stands. An old list does not say one is well now.
+fn seen_as(w: &data::Workload, stale: bool) -> (&'static str, &'static str) {
+    match workload_state(w) {
+        ("ok", _) if stale => ("dim", "not current"),
+        state => state,
+    }
 }
 
 /// What machine `id` held at second `at`, of the workloads the person may see.
@@ -257,7 +324,8 @@ pub(crate) fn Shell() -> Element {
     let mut query = use_signal(String::new);
     let mut searches = use_signal(|| 0u32);
     let mut miss = use_signal(|| false);
-    let mut tree_by = use_signal(|| TreeBy::Machine);
+    let mut tree_by = use_signal(|| TreeBy::Name);
+    let turned = use_signal(BTreeMap::<String, bool>::new);
     let mut tree_open = use_signal(|| false);
     let mut strip = use_signal(|| Strip::Auto);
     let mut search_open = use_signal(|| false);
@@ -302,7 +370,12 @@ pub(crate) fn Shell() -> Element {
     let workloads_notice = read.notice("workloads");
     drop(read);
     let known = workloads.clone();
+    let reporting = things_of_machines(&machines, machines_stale);
+    let programs = things_of_workloads(&workloads, workloads_stale);
+    let lost = lost_machines(&machines);
 
+    let (reporting_now, programs_now) = (reporting.clone(), programs.clone());
+    let lost_now = lost.clone();
     let jump = use_callback(move |()| {
         let q = query.read().trim().to_lowercase();
         if q.is_empty() {
@@ -317,12 +390,34 @@ pub(crate) fn Shell() -> Element {
         if let Some(w) = known.iter().find(|w| asked(&w.name)) {
             moment.workload.set(Some(w.name.clone()));
             nav.push(Route::Workloads {});
+        } else if q.starts_with('/') && !q.contains('@') {
+            let vms = feed.vms.peek();
+            let bound = feed.names.peek();
+            let all = Known {
+                machines: machines_known.then_some(reporting_now.as_slice()),
+                lost: &lost_now,
+                vms: vms.value().map(Vec::as_slice),
+                workloads: workloads_known.then_some(programs_now.as_slice()),
+                bound: bound.value(),
+            };
+            match names::parts(&q).map(|p| names::show(&p, &all)) {
+                // The page of a lost machine says that it is.
+                Some(Ok(_) | Err(Nothing::Lost(_))) => {
+                    nav.push(Route::names(&q));
+                }
+                _ => {
+                    miss.set(true);
+                    return;
+                }
+            }
         } else if let Some(m) = known_machines.iter().find(|m| m.id.contains(q.as_str())) {
             nav.push(machine_link(&m.id));
         } else if q.contains('@') {
             // Elsewhere than at a record, Why says how to write one.
             let from = crate::trail::place(&query.peek()).unwrap_or_default();
             nav.push(Route::Why { from });
+        } else if let Some(entry) = feed.whole.then(|| library::named(&q)).flatten() {
+            nav.push(entry);
         } else {
             miss.set(true);
             return;
@@ -386,11 +481,7 @@ pub(crate) fn Shell() -> Element {
         (0, false) => "?".to_string(),
         (n, false) => format!("{n}?"),
     };
-    // An old list does not say a workload is well now.
-    let seen_as = |w: &data::Workload| match workload_state(w) {
-        ("ok", _) if workloads_stale => ("dim", "not current"),
-        state => state,
-    };
+    let seen_as = |w: &data::Workload| seen_as(w, workloads_stale);
     let held_by = |id: &str| {
         if feed.whole {
             held(id, at, &workloads)
@@ -401,12 +492,25 @@ pub(crate) fn Shell() -> Element {
 
     // A token is for one tenant, so a cluster has none to group by.
     let tree_groupings = [
-        (TreeBy::Machine, "Machines"),
+        (TreeBy::Name, "Name"),
+        (TreeBy::Machine, "Machine"),
         (TreeBy::State, "State"),
-        (TreeBy::Tenant, "Tenants"),
+        (TreeBy::Tenant, "Tenant"),
     ]
     .into_iter()
     .filter(|(by, _)| place.sample() || *by != TreeBy::Tenant);
+    let named = {
+        let (vms, bound) = (feed.vms.read(), feed.names.read());
+        let known = Known {
+            machines: (machines_known && datacenter).then_some(reporting.as_slice()),
+            lost: &lost,
+            vms: vms.value().map(Vec::as_slice),
+            workloads: workloads_known.then_some(programs.as_slice()),
+            bound: bound.value(),
+        };
+        names::rows(&known, &turned.read())
+    };
+    let tree_notices = feed.tree_notices();
     let any_dim = workloads.iter().any(|w| workload_state(w).0 == "dim");
     let tree_states = [
         ("bad", "Needs you"),
@@ -433,6 +537,12 @@ pub(crate) fn Shell() -> Element {
         (crate::plugins::sample(), crate::plugins::objects())
     } else {
         (Vec::new(), Vec::new())
+    };
+    // No cluster keeps a library yet.
+    let jumps_to = if feed.whole {
+        "Jump to anything by name: a workload, machine, path or library entry"
+    } else {
+        "Jump to anything by name: a workload, machine or path"
     };
     let waits = if feed.whole {
         None
@@ -511,8 +621,8 @@ pub(crate) fn Shell() -> Element {
                                     let _ = e.set_focus(true).await;
                                 }
                             },
-                            placeholder: "Jump to a workload, machine or path",
-                            "aria-label": "Jump to a workload, machine or path",
+                            placeholder: "Jump to anything by name",
+                            "aria-label": jumps_to,
                             oninput: move |e| {
                                 query.set(e.value());
                                 miss.set(false);
@@ -736,13 +846,34 @@ pub(crate) fn Shell() -> Element {
                     }
                 }
                 ul { class: "tree-list",
-                    if let Some(n) = workloads_notice {
-                        li { class: "t-note", title: "{n.detail}", "{n.title}" }
-                    }
-                    if let (Some(n), true) = (machines_notice, datacenter) {
-                        li { class: "t-note", title: "{n.detail}", "{n.title}" }
+                    if tree_by() == TreeBy::Name {
+                        for n in tree_notices {
+                            li { key: "{n.title}", class: "t-note", title: "{n.detail}", "{n.title}" }
+                        }
+                    } else {
+                        if let Some(n) = workloads_notice {
+                            li { class: "t-note", title: "{n.detail}", "{n.title}" }
+                        }
+                        if let (Some(n), true) = (machines_notice, datacenter) {
+                            li { class: "t-note", title: "{n.detail}", "{n.title}" }
+                        }
                     }
                     match tree_by() {
+                        TreeBy::Name => rsx! {
+                            li { class: "t0",
+                                Link {
+                                    class: "t-row",
+                                    active_class: "active",
+                                    to: Route::names("/"),
+                                    onclick: move |_| tree_open.set(false),
+                                    span { class: "t-name mono strong", "/" }
+                                    span { class: "t-word", {place.name()} }
+                                }
+                            }
+                            for row in named {
+                                NameRow { key: "{row.path}-{row.name}", row, whole, turned }
+                            }
+                        },
                         TreeBy::Machine if datacenter => rsx! {
                             li { class: "t0",
                                 Link {
@@ -884,9 +1015,9 @@ pub(crate) fn Shell() -> Element {
                             Link {
                                 key: "{label}",
                                 to: route_of(which),
-                                // The router compares whole addresses, and Why's
-                                // has the record in it.
-                                class: if which == Icon::Why && matches!(route, Route::Why { .. }) { "on" },
+                                // The router compares whole addresses. Why's has the
+                                // record in it, and an entry is a page of its own.
+                                class: if inside(which, &route) { "on" },
                                 active_class: "on",
                                 onclick: move |_| tree_open.set(false),
                                 {icon(which)}
@@ -955,7 +1086,7 @@ pub(crate) fn Shell() -> Element {
                             } else {
                                 "the last {requests.len()} in {tenant} · "
                             }
-                            span { class: "bad", "{refused} refused" }
+                            span { class: if refused > 0 { "bad" } else { "" }, "{refused} refused" }
                             if requests_stale {
                                 " · out of date"
                             }
@@ -1027,6 +1158,67 @@ pub(crate) fn Shell() -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A row of the tree of names: a directory that opens in place, or a thing,
+/// which leads to its own page where there is one.
+#[component]
+fn NameRow(row: Row, whole: bool, turned: Signal<BTreeMap<String, bool>>) -> Element {
+    let mut moment = use_context::<Moment>();
+    let mut turned = turned;
+    let TreeOpen(mut tree_open) = use_context::<TreeOpen>();
+    let under = |dir: &str| row.path.strip_prefix(dir).filter(|id| !id.contains('/'));
+    let workload = under("/proc/").map(str::to_string);
+    let to = match (&workload, under("/node/"), under("/vm/")) {
+        (Some(_), ..) => Route::Workloads {},
+        (_, Some(id), _) if whole => machine_link(id),
+        (.., Some(name)) if whole => Route::Resource {
+            noun: "vm".to_string(),
+            name: name.to_string(),
+        },
+        _ => Route::names(&row.path),
+    };
+    let dir = row.path.clone();
+    rsx! {
+        li { class: "tn", style: "--depth:{row.depth}",
+            if let Some(open) = row.open {
+                button {
+                    class: "t-turn",
+                    "aria-expanded": open,
+                    "aria-label": "Show what is in {row.path}/",
+                    onclick: move |_| {
+                        turned.write().insert(dir.clone(), !open);
+                    },
+                    svg {
+                        view_box: "0 0 24 24",
+                        width: "12",
+                        height: "12",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "2.5",
+                        "aria-hidden": "true",
+                        path { d: if open { "M5 9l7 7 7-7" } else { "M9 5l7 7-7 7" } }
+                    }
+                }
+            }
+            Link {
+                class: "t-row",
+                active_class: if workload.is_none() { "active" },
+                to,
+                onclick: move |_| {
+                    if let Some(id) = &workload {
+                        moment.workload.set(Some(id.clone()));
+                    }
+                    tree_open.set(false);
+                },
+                if !row.dot.is_empty() {
+                    span { class: "t-dot {row.dot}" }
+                }
+                span { class: "t-name", title: "{row.path}", "{row.name}" }
+                span { class: "t-word {row.dot}", title: "{row.word}", "{row.word}" }
             }
         }
     }

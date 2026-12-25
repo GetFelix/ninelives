@@ -42,6 +42,18 @@ pub trait Caches {
     async fn version(&self, cache: &str, key: &str) -> Result<Option<u64>, ReadError>;
 }
 
+/// A borrowed reader reads as the one it borrows, so one reader can stand in
+/// for two namespaces' where they are the same.
+impl<T: Caches> Caches for &T {
+    async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+        (**self).entries(cache).await
+    }
+
+    async fn version(&self, cache: &str, key: &str) -> Result<Option<u64>, ReadError> {
+        (**self).version(cache, key).await
+    }
+}
+
 /// A cluster as one look found it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Look {

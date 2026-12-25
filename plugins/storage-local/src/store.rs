@@ -76,6 +76,13 @@ pub enum Action {
     RollBack { name: VolumeId },
     /// Remove a snapshot. Removing one that is not there is not an error.
     DeleteSnapshot { name: VolumeId },
+    /// Make the volume `owner`'s, the VM it is now attached to (0032): from
+    /// then on it is handed only for that VM (L2). Refused while a QEMU still
+    /// has the file, so the old owner's VM never writes beside the new one's.
+    /// The attach fence starts again at 0, since another VM's claim counts
+    /// its own epochs and the old owner is refused outright. Handing it to
+    /// its owner is not an error.
+    Hand { owner: VolumeId },
 }
 
 /// One driver step (0013): the volume, the fence epoch the driver's lease
@@ -393,6 +400,7 @@ impl Store {
             Action::Snapshot { name } => self.snapshot(step, record, name),
             Action::RollBack { name } => self.roll_back(step, record, name),
             Action::DeleteSnapshot { name } => self.delete_snapshot(step, record, name),
+            Action::Hand { owner } => self.hand(step, record, owner),
         }
     }
 
@@ -546,6 +554,25 @@ impl Store {
             self.remove_snapshot_file(&step.volume, name)?;
         }
         Ok(outcome)
+    }
+
+    fn hand(
+        &mut self,
+        step: &Step,
+        record: Option<Record>,
+        owner: &VolumeId,
+    ) -> Result<Outcome, StepError> {
+        let mut r = Self::live(record)?;
+        Self::settled(&r)?;
+        if r.owner.as_ref() != Some(owner) {
+            self.unused(&step.volume)?;
+            r.owner = Some(owner.clone());
+            r.attach = 0;
+            r.version = 0;
+            r.attached = false;
+        }
+        let length = r.length;
+        self.commit(step, Some(r), length, false)
     }
 
     fn live(record: Option<Record>) -> Result<Record, StepError> {

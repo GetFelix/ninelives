@@ -670,6 +670,8 @@ dependencies = [
  "felixd-driver",
  "nl-driver-host",
  "nl-storage-local",
+ "nl-vm-images",
+ "ring",
  "serde",
  "serde_json",
  "tokio",

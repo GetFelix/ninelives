@@ -5,6 +5,18 @@
 
 **Amended 2026-11-19:** the row in Felix gaps below, "The control-plane API takes no client CA" ([felix#2811](https://github.com/GetFelix/felix/issues/2811)), is closed on Felix main after v0.7.2 by [felix#2821](https://github.com/GetFelix/felix/pull/2821).
 
+**Amended 2026-12-25:** a sixth root, the **People CA**, beside the four
+here and the storage root (0029), made at the same ceremony with the same
+lifetimes. Its one intermediate is online in `nl-people` on the issuer
+machine, at its own uid, never in `nl-issuer`. It signs client
+certificates only: a person's device key after an ID token, and a listed
+operator's own key for their `op/<name>` principal. Only brokers' client
+listeners and the control-plane API trust it. See the
+[sign-in design](../components/sign-in.md#nl-people). `nl-people`'s server
+certificate is a second leaf under the issuer root, for
+`people.<issuer name>`, so the issuer root signs two leaves at a ceremony
+and still has no online intermediate.
+
 **Amended:** the join design refines step 4 of Joining: re-delivery after a
 lost answer, rate limits without a per-token limit or lockout, and, in
 production, operator approval of a core join's key fingerprint as a gate

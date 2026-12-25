@@ -141,8 +141,9 @@ in the list, goes: nothing on main sends the request yet, so the type keeps its
 number.
 
 `serial` is what the guest sees, in Linux as `/dev/disk/by-id/virtio-<serial>`. It
-is 1 to 20 characters. Without one it is the volume's name if that fits, else
-`disk<n>`.
+is 1 to 20 characters. Without one it is the volume's name if that fits, else the
+`disk<n>` its name ends in, else its id. It belongs to the volume and not to the
+place in the list, since a guest mounts by it.
 
 `fx volume attach pgdata db` and the button in Mission Control read the VM's
 description, add the disk, and send the `reconfigure` with `if`.
@@ -176,8 +177,9 @@ The key is the network's name, 1 to 32 of `a-z`, `0-9` and `-`.
 | `ninelives:network/delete@1` | nothing | `network.delete` |
 
 The address controller of #331 is the only writer of networks and leases. It
-refuses a range that overlaps another network's, a delete while a card has a
-lease, and a change of range or VLAN that would strand one.
+refuses a create of a network that is there, since changing one has a grant of its
+own, a range that overlaps another network's, a delete while a card has a lease, and a
+change of range or VLAN that would strand one.
 
 Every guest gets its address by DHCP from NineLives. A card may ask for a fixed
 one, `{"network": "office", "address": "192.168.1.210"}`, from inside the subnet.

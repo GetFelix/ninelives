@@ -1,0 +1,346 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::path::PathBuf;
+
+use super::*;
+use crate::at::tests::{COUNTER, FAULTY};
+use crate::config::parse;
+
+const ALERT: &str = "getfelix/threshold-alert";
+
+fn args(list: &[&str]) -> Vec<String> {
+    let words = ["library"].iter().chain(list);
+    words.map(|s| (*s).to_owned()).collect()
+}
+
+/// The connection settings, from the environment.
+fn env(var: &str) -> Option<String> {
+    let value = match var {
+        "FX_BROKERS" => "10.0.0.1:7000",
+        "FX_SERVER_NAME" => "felix.example",
+        "FX_TENANT" => "t1",
+        "FX_TOKEN_FILE" => "/tmp/token",
+        "FX_CA_FILE" => "/tmp/ca.pem",
+        _ => return None,
+    };
+    Some(value.to_owned())
+}
+
+fn starting(more: &[&str]) -> StartAsk {
+    let list = [&["start", ALERT, "--as", "boiler"], more].concat();
+    match parse(&args(&list), &env) {
+        Ok(Command::Library(Ask::Start(ask))) => *ask,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn wrong(list: &[&str]) -> String {
+    match parse(&args(list), &env) {
+        Err(why) => why,
+        Ok(other) => panic!("{other:?}"),
+    }
+}
+
+/// A file of this test's own.
+fn file(name: &str, bytes: &[u8]) -> PathBuf {
+    let name = format!("fx-library-{}-{name}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// The alert's manifest, naming `module`.
+fn manifest_of(module: &[u8]) -> String {
+    let text = SHIPPED.iter().find(|t| t.contains(ALERT)).unwrap();
+    text.replace(&"0".repeat(64), &felixd_core::module::hash(module))
+}
+
+#[test]
+fn fx_carries_every_entry_in_the_library() {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../library/entries/getfelix"
+    );
+    let mut there: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "toml"))
+        .map(|path| format!("getfelix/{}", path.file_stem().unwrap().display()))
+        .collect();
+    there.sort();
+    let carried: Vec<String> = shipped().iter().map(|k| k.entry.id.to_string()).collect();
+    assert_eq!(carried, there);
+    assert_eq!(carried.len(), SHIPPED.len());
+}
+
+#[test]
+fn list_and_show_need_no_connection() {
+    let none = |_: &str| None;
+    assert_eq!(
+        parse(&args(&["list", "--json"]), &none),
+        Ok(Command::Library(Ask::List { json: true }))
+    );
+    let id = ALERT.to_owned();
+    assert_eq!(
+        parse(&args(&["show", ALERT]), &none),
+        Ok(Command::Library(Ask::Show { id, json: false }))
+    );
+    assert!(parse(&args(&["start", ALERT, "--as", "boiler"]), &none).is_err());
+}
+
+#[test]
+fn a_start_reads_its_flags() {
+    let ask = starting(&[]);
+    assert_eq!((ask.id.as_str(), ask.app.as_str()), (ALERT, "boiler"));
+    assert_eq!((ask.copies, ask.wait), (3, Duration::from_secs(60)));
+    assert!(ask.set.is_empty() && ask.streams.is_empty() && !ask.json);
+    let ask = starting(&[
+        "--set",
+        "for=3m",
+        "--set",
+        "value=/a=b",
+        "--in",
+        "in=orders",
+        "--copies",
+        "1",
+        "--wait-secs",
+        "5",
+        "--entry",
+        "a.toml",
+        "--module",
+        "a.wasm",
+        "--json",
+    ]);
+    // `for` is a setting like any other, and a value may hold a `=`.
+    assert_eq!(ask.set["for"], "3m");
+    assert_eq!(ask.set["value"], "/a=b");
+    assert_eq!(ask.streams["in"], "orders");
+    assert_eq!((ask.copies, ask.wait), (1, Duration::from_secs(5)));
+    assert_eq!(ask.entry.as_deref(), Some("a.toml"));
+    assert_eq!(ask.module.as_deref(), Some("a.wasm"));
+    assert!(ask.json);
+    // A stream may be given by the path the other commands take.
+    let ask = starting(&["--in", "in=/proc/prices"]);
+    assert_eq!(ask.streams["in"], "wl.prices.out");
+}
+
+#[test]
+fn a_wrong_command_says_what_to_write() {
+    for (list, says) in [
+        (&["start", ALERT][..], "--as <app>"),
+        (&["start"], "<publisher>/<name>"),
+        (&["show"], "give one entry"),
+        (&["remove", ALERT], "fx library list"),
+        (&["list", "--as", "x"], "--as is for fx library start"),
+        (&["show", ALERT, "--set", "a=b"], "--set is for fx library"),
+        (
+            &["start", ALERT, "--as", "a", "--as", "b"],
+            "--as given twice",
+        ),
+        (&["start", ALERT, "--as", "a", "--set", "for"], "has no ="),
+        (&["start", ALERT, "--as", "a", "--set", "=3m"], "has no ="),
+        (
+            &["start", ALERT, "--as", "a", "--in", "in=/sys/specs"],
+            "no system stream",
+        ),
+        (
+            &["start", ALERT, "--as", "a", "--copies", "0"],
+            "--copies is 1 to",
+        ),
+        (
+            &["start", ALERT, "--as", "a", "--wait-secs", "0"],
+            "1 to 3600",
+        ),
+        (&["start", ALERT, "--as", "a", "--nope"], "unknown flag"),
+        (&["start", ALERT, "--as"], "--as needs a value"),
+    ] {
+        let why = wrong(list);
+        assert!(why.contains(says), "{list:?}: {why}");
+    }
+    let twice = [
+        "start", ALERT, "--as", "a", "--set", "for=1s", "--set", "for=2s",
+    ];
+    assert_eq!(wrong(&twice), "--set for given twice");
+}
+
+#[test]
+fn every_problem_is_said_at_once_by_its_flag() {
+    let mut ask = starting(&["--set", "for=3", "--set", "abvoe=8", "--in", "in=sys.specs"]);
+    ask.app = "Not An App".to_owned();
+    let wrong = prepare(&ask).unwrap_err();
+    assert!(wrong[0].contains("not published"), "{wrong:?}");
+    // The name is wrong by itself, and so is the workload's id it makes.
+    for (flag, times) in [
+        ("--as: ", 2),
+        ("--set abvoe: ", 1),
+        ("--set for: ", 1),
+        ("--in in: ", 1),
+    ] {
+        let said = wrong.iter().filter(|w| w.starts_with(flag)).count();
+        assert_eq!(said, times, "{flag}: {wrong:?}");
+    }
+    // Neither side of the limit was given.
+    assert!(wrong.iter().any(|w| w.contains("above")), "{wrong:?}");
+}
+
+#[test]
+fn an_entry_and_its_module_come_from_files() {
+    let entry = file("entry.toml", manifest_of(COUNTER).as_bytes());
+    let module = file("counter.wasm", COUNTER);
+    let mut ask = starting(&["--set", "above=80"]);
+    ask.entry = Some(entry.display().to_string());
+    ask.module = Some(module.display().to_string());
+    let prepared = prepare(&ask).unwrap();
+    assert_eq!(prepared.given.streams["in"], Stream::New);
+    assert_eq!(prepared.module.unwrap().bytes, COUNTER);
+    assert_eq!(
+        prepared.kept.manifest,
+        felixd_core::module::hash(manifest_of(COUNTER).as_bytes())
+    );
+
+    // A module the entry does not name, and one felixd would refuse.
+    std::fs::write(&module, FAULTY).unwrap();
+    let wrong = prepare(&ask).unwrap_err();
+    assert!(
+        wrong[0].contains(&felixd_core::module::hash(FAULTY)),
+        "{wrong:?}"
+    );
+    std::fs::write(&module, b"not wasm").unwrap();
+    let wrong = prepare(&ask).unwrap_err();
+    assert!(wrong[0].contains("not a module felixd runs"), "{wrong:?}");
+
+    // Another entry, one that is not an entry, and one that is not there.
+    ask.id = "getfelix/only-changes".to_owned();
+    let wrong = prepare(&ask).unwrap_err();
+    assert!(wrong[0].contains("it is getfelix/threshold-alert, not getfelix/only"));
+    std::fs::write(&entry, b"format = 1\n").unwrap();
+    assert!(prepare(&ask).unwrap_err().len() > 1);
+    std::fs::write(&entry, vec![b' '; manifest::MAX_BYTES * 2]).unwrap();
+    assert_eq!(prepare(&ask).unwrap_err().len(), 1);
+    std::fs::remove_file(&entry).unwrap();
+    assert!(prepare(&ask).is_err());
+    std::fs::remove_file(&module).unwrap();
+}
+
+#[test]
+fn an_entry_fx_does_not_have_is_said() {
+    let why = find("getfelix/none\u{1b}").unwrap_err();
+    assert!(why.contains("no entry getfelix/none\\x1b"), "{why}");
+}
+
+#[test]
+fn list_says_what_each_entry_does() {
+    let text = list_text(&shipped());
+    let line = text.lines().find(|l| l.starts_with(ALERT)).unwrap();
+    assert!(
+        line.contains("alerts") && line.contains("Writes an alert"),
+        "{line}"
+    );
+    assert!(text.ends_with("their modules are not published\n"));
+    let json: Value = serde_json::from_str(&list_json(&shipped())).unwrap();
+    assert_eq!(json["entries"].as_array().unwrap().len(), SHIPPED.len());
+    assert_eq!(json["entries"][0]["published"], false);
+    assert_eq!(json["complete"], true);
+}
+
+#[test]
+fn show_says_what_an_entry_reads_and_takes() {
+    let text = show_text(&find(ALERT).unwrap());
+    for says in [
+        "  in: Readings\n",
+        "  for: For at least\n",
+        "when left out: 0s",
+        "at least one of above, below is needed",
+        "can't be started yet",
+    ] {
+        assert!(text.contains(says), "{says:?} in {text}");
+    }
+    let json: Value = serde_json::from_str(&show_json(&find(ALERT).unwrap())).unwrap();
+    assert_eq!(json["id"], ALERT);
+    assert_eq!(json["programs"][0]["one-of"], json!([["above", "below"]]));
+    assert_eq!(json["published"], false);
+    // What only a cluster's own library says is not made up here.
+    assert!(json.get("state").is_none() && json.get("since").is_none());
+}
+
+fn started(settled: Settled) -> Started {
+    let read = |name: &str, stream: &str, new| ninelives_start::Read {
+        name: name.to_owned(),
+        stream: stream.to_owned(),
+        new,
+    };
+    Started {
+        id: "boiler-alert".to_owned(),
+        module: "c".repeat(64),
+        module_bytes: 9,
+        reads: vec![
+            read("in", "wl.boiler-alert.in", true),
+            read("limits", "limits", false),
+        ],
+        output: "wl.boiler-alert.out".to_owned(),
+        request: 7,
+        settled,
+        unchecked: vec!["the machines\u{1b}[2J".to_owned()],
+    }
+}
+
+#[test]
+fn an_accepted_start_says_where_to_send_records() {
+    let ask = starting(&[]);
+    let accepted = started(Settled::Accepted {
+        decision: 8,
+        record: 9,
+    });
+    let text = started_text(&ask, &accepted);
+    for says in [
+        "request sys.intake:7\n",
+        "accepted by wl.admission.out:8, recorded at sys.specs:9\n",
+        "reads in from wl.boiler-alert.in, a new and empty stream: send its records there. An \
+         operator has to grant whoever sends them publish on it\n",
+        "reads limits from limits\n",
+        "writes wl.boiler-alert.out\n",
+        "not checked: the machines\\x1b[2J\n",
+    ] {
+        assert!(text.contains(says), "{says:?} in {text}");
+    }
+    let json: Value = serde_json::from_str(&started_json(&ask, &accepted)).unwrap();
+    assert_eq!(json["outcome"], "accepted");
+    assert_eq!((&json["decision"], &json["record"]), (&json!(8), &json!(9)));
+    assert_eq!(
+        json["reads"][0],
+        json!({"name": "in", "stream": "wl.boiler-alert.in", "new": true})
+    );
+}
+
+#[test]
+fn a_rejected_start_names_no_stream_to_send_to() {
+    let ask = starting(&[]);
+    let rejected = started(Settled::Rejected {
+        decision: 8,
+        reason: "not_reader".to_owned(),
+        detail: "no\ngrant".to_owned(),
+    });
+    let text = started_text(&ask, &rejected);
+    assert!(text.contains("rejected by wl.admission.out:8: not_reader: no\\x0agrant\n"));
+    assert!(!text.contains("send its records"), "{text}");
+    let json: Value = serde_json::from_str(&started_json(&ask, &rejected)).unwrap();
+    assert_eq!(json["outcome"], "rejected");
+}
+
+#[test]
+fn what_the_cluster_lacks_is_a_word_and_a_sentence() {
+    let id = "boiler-alert".to_owned();
+    let reasons = [Reason::NoAdmission, Reason::Taken { id }];
+    let json: Value = serde_json::from_str(&not_ready_json(&reasons)).unwrap();
+    assert_eq!(json["reasons"][1]["reason"], "name_taken");
+    assert_eq!(json["reasons"][1]["detail"], reasons[1].to_string());
+    assert_eq!(
+        (&json["complete"], &json["request"]),
+        (&json!(false), &Value::Null)
+    );
+}

@@ -91,6 +91,8 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    /// `fx library ...`: the entries of the workload library, and starting one.
+    Library(crate::library::Ask),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -105,7 +107,7 @@ pub(crate) enum Command {
     },
 }
 
-/// How long `fx run` waits for admission, and `fx bind` and `fx unbind` for
+/// How long `fx run` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
 /// the name service, unless `--wait-secs` says otherwise.
 pub(crate) const WAIT_SECS: u64 = 60;
 
@@ -127,6 +129,11 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
              [--json] [settings]
+       fx library list [--json]
+       fx library show <publisher>/<name> [--json]
+       fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
+             [--in <name>=<stream>]... [--entry <file>] [--module <file>]
+             [--copies <n>] [--wait-secs <n>] [--json] [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -211,6 +218,19 @@ nothing else. Everything but the module and its inputs is felixd's default,
 so it refuses a workload whose spec sets more, or that has output from
 another module or inputs.
 
+library shows the workload library, ready-made workloads that need settings
+and no code. list prints every entry fx comes with, and show what one reads
+and every setting it takes; neither connects. start asks the cluster to run
+one as <app>, a new name: --set gives a setting, --in names the stream to
+read for one of its names. A name with no --in gets a new, empty stream that
+is made with the app, and start prints it, since that is where you send
+records; an operator has to grant whoever sends them publish on it. Before
+it asks, start checks that admission and at least one machine are new enough,
+that the cluster has the module and that the name is free, and says
+everything that is missing at once. --entry reads the entry from a file, and
+--module uploads the module from one if its sha256 is the entry's. --copies
+is how many machines keep the app's streams (3).
+
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
 printed), and keys the assertion keys, or with --jwks the JWK set for
@@ -278,12 +298,14 @@ certificate.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
 comparison ran, whatever it found, the workload was accepted and recorded,
-the name service accepted the request, or ls or cat showed the path; 1 when
+the name service accepted the request, ls or cat showed the path, or library
+showed its entries; 1 when
 any stopped early, or ls or cat found nothing bound or no name service, or
 cat's stream or cache entry is not there, or the request was rejected, not
 settled in time or may have been published with its answer lost, or
-admission or the name service does not run, or the issuer answered refused
-or not found; 2 for a usage, settings or connection error, a module or a
+admission or the name service does not run, or the cluster is not ready for
+the entry library start was given, or the issuer answered refused or not
+found; 2 for a usage, settings or connection error, a module, an entry or a
 name request refused before anything was written, a write Felix refused, or
 an issuer answer that breaks the protocol.
 ";
@@ -306,6 +328,7 @@ pub(crate) fn parse(
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("library") => return crate::library::parse(args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
@@ -466,15 +489,7 @@ pub(crate) fn parse(
             );
         }
     };
-    let conn = settings::conn(&|s: Setting| {
-        given
-            .iter()
-            .find(|(f, _)| *f == s.flag())
-            .map(|(_, v)| v.clone())
-            .or_else(|| env(s.var()))
-    })
-    .map_err(|faults| faults.first().map(say).unwrap_or_default())?;
-    let conn = Box::new(conn);
+    let conn = conn(&given, env)?;
     Ok(match shape {
         Shape::Why(record) => Command::Why { record, json, conn },
         Shape::Ls(path) => Command::Ls { path, json, conn },
@@ -518,6 +533,22 @@ pub(crate) fn parse(
             conn,
         },
     })
+}
+
+/// How to reach Felix, from flags given or the environment.
+pub(crate) fn conn(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Box<Conn>, String> {
+    settings::conn(&|s: Setting| {
+        given
+            .iter()
+            .find(|(f, _)| *f == s.flag())
+            .map(|(_, v)| v.clone())
+            .or_else(|| env(s.var()))
+    })
+    .map(Box::new)
+    .map_err(|faults| faults.first().map(say).unwrap_or_default())
 }
 
 /// What is wrong with a setting, by the flag and variable fx takes it from.

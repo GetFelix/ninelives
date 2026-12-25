@@ -18,6 +18,7 @@ mod controlplane;
 mod import;
 mod intake;
 mod issuer;
+mod library;
 mod ls;
 mod render;
 mod replace;
@@ -544,6 +545,33 @@ fn run(command: Command) -> ExitCode {
             };
             out(&text, ExitCode::SUCCESS)
         }
+        Command::Library(ask) => match ask {
+            library::Ask::List { json } => {
+                let all = library::shipped();
+                let text = if json {
+                    let mut j = library::list_json(&all);
+                    j.push('\n');
+                    j
+                } else {
+                    library::list_text(&all)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            library::Ask::Show { id, json } => match library::find(&id) {
+                Ok(kept) => {
+                    let text = if json {
+                        let mut j = library::show_json(&kept);
+                        j.push('\n');
+                        j
+                    } else {
+                        library::show_text(&kept)
+                    };
+                    out(&text, ExitCode::SUCCESS)
+                }
+                Err(why) => fail(&why),
+            },
+            library::Ask::Start(ask) => library_start(&ask),
+        },
         Command::Run {
             module,
             path,
@@ -585,18 +613,16 @@ fn run(command: Command) -> ExitCode {
                 Err(error) => return fail(&format!("start: {error}")),
             };
             runtime.block_on(async {
-                let client = match felix::client(&conn).await {
-                    Ok(client) => client,
+                let (felix, intake) = match ninelives_start::connect(&conn).await {
+                    Ok(connected) => connected,
                     Err(error) => return fail(&format!("{error:#}")),
                 };
-                let felix = felix::Felix::over(client.clone(), &conn);
-                let submitter = intake::Submitter::over(client, &conn);
                 let ask = run::Ask {
                     id,
                     inputs: streams,
                     wait,
                 };
-                match run::run(&felix, &submitter, &ask, &file).await {
+                match run::run(&felix, &intake, &ask, &file).await {
                     Ok(submitted) => {
                         let text = if json {
                             let mut j = render::run_json(&submitted);
@@ -849,8 +875,89 @@ fn listed(answer: Result<ls::Listing, String>, json: bool) -> ExitCode {
     }
 }
 
-/// Prints why `fx run`, `fx bind` or `fx unbind` stopped with nothing
-/// settled, escaped, with exit status 1. `request` is the offset it asked
+/// `fx library start`: starts an entry under a new name.
+fn library_start(ask: &library::StartAsk) -> ExitCode {
+    // What needs no cluster is refused before connecting.
+    let prepared = match library::prepare(ask) {
+        Ok(prepared) => prepared,
+        Err(wrong) => return refused(&wrong, ExitCode::from(2)),
+    };
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let (command, json) = ("library start", ask.json);
+    runtime.block_on(async {
+        let (felix, intake) = match ninelives_start::connect(&ask.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        use library::{NotStarted, Stopped};
+        match library::start(&felix, &intake, ask, &prepared).await {
+            Ok(started) => {
+                let text = if json {
+                    let mut j = library::started_json(ask, &started);
+                    j.push('\n');
+                    j
+                } else {
+                    library::started_text(ask, &started)
+                };
+                let code = match started.settled {
+                    run::Settled::Accepted { .. } => ExitCode::SUCCESS,
+                    run::Settled::Rejected { .. } => ExitCode::from(1),
+                };
+                out(&text, code)
+            }
+            Err(NotStarted::Form(problems)) => {
+                let wrong: Vec<String> = problems.iter().map(library::by_flag).collect();
+                refused(&wrong, ExitCode::from(2))
+            }
+            Err(NotStarted::NotReady(reasons)) if json => {
+                let mut j = library::not_ready_json(&reasons);
+                j.push('\n');
+                out(&j, ExitCode::from(1))
+            }
+            Err(NotStarted::NotReady(reasons)) => {
+                let wrong: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+                refused(&wrong, ExitCode::from(1))
+            }
+            Err(NotStarted::Stopped(stopped)) => match stopped {
+                Stopped::Unasked(error) => fail(&format!("fx {command}: {error:#}")),
+                Stopped::MayHaveAsked { asked_at, why } => {
+                    request_stopped(command, &format!("{why:#}"), Some(asked_at), json)
+                }
+                Stopped::Unsettled { request, why } => request_stopped(
+                    command,
+                    &format!("the request at sys.intake:{request}: {why:#}"),
+                    Some(request),
+                    json,
+                ),
+            },
+        }
+    })
+}
+
+/// Prints everything that keeps an entry from starting, one a line, escaped.
+fn refused(wrong: &[String], code: ExitCode) -> ExitCode {
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(
+        stderr,
+        "fx library start: it can't be started, and nothing was written:"
+    );
+    for why in wrong {
+        let _ = writeln!(stderr, "  {}", render::escape(why.as_bytes()));
+    }
+    code
+}
+
+/// Prints why `fx run`, `fx library start`, `fx bind` or `fx unbind` stopped
+/// with nothing settled, escaped, with exit status 1. `request` is the offset it asked
 /// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
 /// look for the decision rather than ask twice.
 fn request_stopped(command: &str, why: &str, request: Option<u64>, json: bool) -> ExitCode {

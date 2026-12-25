@@ -286,7 +286,7 @@ pub(crate) async fn cat<L: Log>(log: &L, path: &Path) -> Result<Catted, String> 
     let end = app.set_at.saturating_add(1);
     let records = walk::read(log, &stream, app.set_at, end)
         .await
-        .map_err(|e| format!("{:#}", crate::at::failed(&stream, e)))?;
+        .map_err(|e| format!("{:#}", ninelives_reader::error::failed(&stream, e)))?;
     let lines = records
         .into_iter()
         .map(|rec| Line {

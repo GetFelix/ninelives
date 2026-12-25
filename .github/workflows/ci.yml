@@ -231,7 +231,7 @@ jobs:
           persist-credentials: false
       - name: unsafe only in mod sys (0005)
         working-directory: .
-        run: python3 scripts/check_unsafe.py tools/fx tools/reader
+        run: python3 scripts/check_unsafe.py tools/fx tools/reader tools/start
       - name: Toolchain
         # Installs the version rust-toolchain.toml pins.
         run: rustup toolchain install

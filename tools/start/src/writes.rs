@@ -1,0 +1,212 @@
+//! The only code in this crate that writes to Felix (I13).
+//!
+//! It has two write methods: a cache put on `modules`, under a key the module
+//! store names by the content's hash, and a conditional publish on
+//! `sys.intake`. Tests fail if this file calls anything else that writes, or
+//! if another file names the client.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use felix_client::{Client, ConditionalWrite};
+use felixd_core::names;
+use ninelives_reader::conn::Conn;
+use ninelives_reader::felix::{self, Felix, read_error};
+use ninelives_reader::walk::ReadError;
+
+/// What a conditional publish did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Published {
+    /// Written at this offset.
+    Written(u64),
+    /// Not written, because the stream's next offset is this.
+    Refused(u64),
+}
+
+/// Why a write failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteError {
+    /// Felix answered that nothing was written: refused, or not served yet.
+    NotWritten(ReadError),
+    /// No answer came, so the write may have landed.
+    Unknown(String),
+}
+
+/// What asking for a workload writes, and nothing else.
+#[allow(async_fn_in_trait)] // As the reader's `Log`.
+pub trait Intake {
+    /// Stores `value` under `key` in the `modules` cache.
+    async fn put_module(&self, key: &str, value: Vec<u8>) -> Result<(), WriteError>;
+
+    /// Publishes `payload` on `sys.intake` if its next offset is `expected`.
+    async fn publish_request(
+        &self,
+        payload: Vec<u8>,
+        expected: u64,
+    ) -> Result<Published, WriteError>;
+}
+
+/// Connects as the user, to read and to ask.
+pub async fn connect(conn: &Conn) -> anyhow::Result<(Felix, Submitter)> {
+    let client = felix::client(conn).await?;
+    let submitter = Submitter {
+        client: Arc::clone(&client),
+        tenant: conn.tenant.clone(),
+        namespace: conn.namespace.clone(),
+        system: format!("{}.sys", conn.namespace),
+        timeout: conn.timeout,
+    };
+    Ok((Felix::over(client, conn), submitter))
+}
+
+/// [`Intake`] on Felix, as the user.
+pub struct Submitter {
+    client: Arc<Client>,
+    tenant: String,
+    namespace: String,
+    system: String,
+    timeout: Duration,
+}
+
+impl Intake for Submitter {
+    async fn put_module(&self, key: &str, value: Vec<u8>) -> Result<(), WriteError> {
+        let put = self.client.cache_put(
+            &self.tenant,
+            &self.namespace,
+            names::MODULES,
+            key,
+            value.into(),
+            None,
+        );
+        within(self.timeout, put).await
+    }
+
+    async fn publish_request(
+        &self,
+        payload: Vec<u8>,
+        expected: u64,
+    ) -> Result<Published, WriteError> {
+        let publish = self.client.publish_if(
+            &self.tenant,
+            &self.system,
+            names::INTAKE,
+            None,
+            vec![payload],
+            expected,
+        );
+        within(self.timeout, publish).await.map(Published::from)
+    }
+}
+
+impl From<ConditionalWrite> for Published {
+    fn from(write: ConditionalWrite) -> Self {
+        match write {
+            ConditionalWrite::Written { offset } => Published::Written(offset),
+            ConditionalWrite::Refused { tail } => Published::Refused(tail),
+        }
+    }
+}
+
+/// What the write `call` answered within `timeout`. An error Felix answered
+/// with says nothing was written; after anything else it may have been.
+pub async fn within<T>(
+    timeout: Duration,
+    call: impl Future<Output = anyhow::Result<T>>,
+) -> Result<T, WriteError> {
+    match tokio::time::timeout(timeout, call).await {
+        Err(_) => Err(WriteError::Unknown(format!(
+            "no answer within {} seconds",
+            timeout.as_secs()
+        ))),
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(error)) => Err(match read_error(&error) {
+            ReadError::Failed(why) | ReadError::Refused(why) => WriteError::Unknown(why),
+            refused => WriteError::NotWritten(refused),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The code of a source file, without its tests.
+    fn code(source: &str) -> String {
+        source
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    #[test]
+    fn i13_it_writes_only_modules_and_an_intake_request() {
+        let code = code(include_str!("writes.rs"));
+        // The only calls on the client are these two, each to its one place.
+        let calls: Vec<&str> = code
+            .match_indices("self.client.")
+            .map(|(i, _)| {
+                let rest = &code[i + "self.client.".len()..];
+                &rest[..rest.find('(').unwrap()]
+            })
+            .collect();
+        assert_eq!(calls, ["cache_put", "publish_if"]);
+        // Nor does it go round `self.client`: `connect` makes the client and
+        // hands it on without calling it.
+        assert_eq!(code.matches("client.").count(), calls.len() + 1);
+        assert!(code.contains("client:Arc::clone(&client),"));
+        assert!(code.contains("letclient=felix::client(conn).await?;"));
+        assert!(code.contains("&self.namespace,names::MODULES,key,"));
+        assert!(code.contains("&self.system,names::INTAKE,None,vec![payload],expected,"));
+        // A conditional publish of one record, never an append.
+        for other in [
+            "publish(",
+            "publish_batch",
+            "commit",
+            "cache_delete",
+            "trim",
+            "lease",
+        ] {
+            assert!(!code.contains(other), "writes.rs names {other}");
+        }
+    }
+
+    #[test]
+    fn i13_only_asking_reaches_the_writes() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = Vec::new();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let path = entry.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                // Beside a module there are only its tests, so no code is
+                // left out here.
+                let mut inside = std::fs::read_dir(&path).unwrap();
+                assert!(inside.all(|f| f.unwrap().file_name() == "tests.rs"));
+                continue;
+            }
+            if file == "writes.rs" {
+                continue;
+            }
+            let code = code(&std::fs::read_to_string(&path).unwrap());
+            for name in ["felix_client", "felix::", "Submitter"] {
+                assert!(!code.contains(name), "{file} names {name}");
+            }
+            // One file asks, and the check before a start cannot.
+            for write in [".put_module(", ".publish_request("] {
+                assert!(
+                    file == "ask.rs" || !code.contains(write),
+                    "{file} calls {write}"
+                );
+            }
+            if file == "ready.rs" {
+                for name in ["Intake", "crate::writes", "ask("] {
+                    assert!(!code.contains(name), "{file} names {name}");
+                }
+            }
+            seen.push(file);
+        }
+        seen.sort();
+        assert_eq!(seen, ["ask.rs", "lib.rs", "ready.rs", "start.rs"]);
+    }
+}

@@ -4,11 +4,12 @@
 //! thing for the same record. It reads and does not write
 //! (I1 of docs/components/fx.md): [`walk::Log`] has no method that does, and
 //! tests read the source for calls that would. The `write` feature hands out
-//! the client underneath, which can; only `fx run` uses it.
+//! the client underneath, which can; `ninelives-start` and `fx bind` use it.
 //!
 //! - [`conn`]: which brokers, as whom, and the checks on the files that say so.
 //! - [`settings`]: the settings a connection takes, for fx and mission control.
 //! - [`felix`]: the connection to the brokers.
+//! - [`error`]: a read that failed, in words.
 //! - [`check`]: which setting to look at when a connection does not work.
 //! - [`cluster`]: every workload and node, as `felixd ps` shows them.
 //! - [`follow`]: a cluster looked at again and again, for a page that is live.
@@ -32,6 +33,7 @@ pub mod apps;
 pub mod check;
 pub mod cluster;
 pub mod conn;
+pub mod error;
 pub mod felix;
 pub mod follow;
 pub mod formats;

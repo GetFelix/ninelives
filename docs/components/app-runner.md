@@ -359,7 +359,7 @@ answers.
 *Built:* step 1's flattener, in `nl-vm-images` (feature `flat`): the same disk
 from one image on every run, mounted by Linux 6.18 and read by erofs-utils; the
 library CI's check of the entry's `disk` comes with the library's container
-entries. Step 3, with image disks opened read-only from storage-local's cache.
+entries.
 
 ## Open questions
 

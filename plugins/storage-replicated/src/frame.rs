@@ -20,10 +20,12 @@ pub const MAX_HASH_REGIONS: u32 = 1024;
 pub const DIGEST: usize = 32;
 /// The longest volume id.
 pub const MAX_VOLUME_ID: usize = 64;
+/// The longest copy id, in hex.
+pub const MAX_COPY_ID: usize = 64;
 
 const HEADER: usize = 5;
 // Each kind's longest body.
-const HELLO_MAX: u32 = 17 + MAX_VOLUME_ID as u32;
+const HELLO_MAX: u32 = 18 + MAX_VOLUME_ID as u32 + MAX_COPY_ID as u32;
 const WRITE_MAX: u32 = 8 + MAX_WRITE;
 const DIGESTS_MAX: u32 = MAX_HASH_REGIONS * DIGEST as u32;
 /// The longest answer body: the digests', or a read's data.
@@ -37,8 +39,12 @@ pub const MAX_ANSWER: u32 = if DIGESTS_MAX > MAX_WRITE {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
     /// Opens the session: this volume, at this epoch, this session of it.
+    /// The copy is the keeper's, by its id in the record: a machine whose
+    /// disk was replaced has a new file under a new id, and must not pass
+    /// for the copy it lost.
     Hello {
         volume: String,
+        copy: String,
         epoch: u64,
         session: u64,
     },
@@ -146,6 +152,7 @@ impl Frame {
         match self {
             Frame::Hello {
                 volume,
+                copy,
                 epoch,
                 session,
             } => {
@@ -154,6 +161,8 @@ impl Frame {
                 body.extend_from_slice(&session.to_be_bytes());
                 body.push(u8::try_from(volume.len()).unwrap_or(u8::MAX));
                 body.extend_from_slice(volume.as_bytes());
+                body.push(u8::try_from(copy.len()).unwrap_or(u8::MAX));
+                body.extend_from_slice(copy.as_bytes());
                 put(&mut out, HELLO, &body);
             }
             Frame::Write { offset, data } => {
@@ -190,19 +199,25 @@ impl Frame {
                 let epoch = u64_at(body, 0).ok_or(Bad::Body(kind))?;
                 let session = u64_at(body, 8).ok_or(Bad::Body(kind))?;
                 let n = usize::from(*body.get(16).ok_or(Bad::Body(kind))?);
-                let name = body.get(17..).ok_or(Bad::Body(kind))?;
-                if name.len() != n || n == 0 {
+                let name_end = n.checked_add(17).ok_or(Bad::Body(kind))?;
+                let name = body.get(17..name_end).ok_or(Bad::Body(kind))?;
+                let c = usize::from(*body.get(name_end).ok_or(Bad::Body(kind))?);
+                let copy_start = name_end.checked_add(1).ok_or(Bad::Body(kind))?;
+                let copy = body.get(copy_start..).ok_or(Bad::Body(kind))?;
+                if n == 0 || n > MAX_VOLUME_ID || c == 0 || copy.len() != c || c > MAX_COPY_ID {
                     return Err(Bad::Body(kind));
                 }
                 let volume = std::str::from_utf8(name).map_err(|_| Bad::Body(kind))?;
                 if !volume
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    || !copy.iter().all(u8::is_ascii_hexdigit)
                 {
                     return Err(Bad::Body(kind));
                 }
                 Frame::Hello {
                     volume: volume.to_owned(),
+                    copy: String::from_utf8_lossy(copy).into_owned(),
                     epoch,
                     session,
                 }

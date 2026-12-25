@@ -344,8 +344,17 @@ impl Controller {
                 return Err(Refusal::NotConfirmed);
             }
         }
+        if record.current.contains(copy) {
+            return Err(Refusal::AlreadyCurrent);
+        }
         let mut next = record.clone();
         next.current = BTreeSet::from([copy.to_owned()]);
+        // The old holder is over: a higher epoch and no holder, so when it
+        // comes back it can't add its own copy, which has drifted, and the
+        // next open starts from this copy alone.
+        next.epoch = record.epoch.checked_add(1).ok_or(Refusal::Overflow)?;
+        next.holder = None;
+        next.clean = false;
         next.generation = record.generation.checked_add(1).ok_or(Refusal::Overflow)?;
         Ok(next)
     }

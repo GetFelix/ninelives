@@ -53,8 +53,11 @@ pub struct Record {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "kebab-case")]
 pub enum Ask {
-    /// The VM is to run here, or this machine's service restarted under it.
-    Open { start: u64 },
+    /// The VM is to run here, or this machine's service restarted under it,
+    /// on this machine's copy `copy`, by its id: a machine whose disk was
+    /// replaced has a new file under a new id, and must not open it as the
+    /// old one.
+    Open { start: u64, copy: String },
     /// A copy stopped answering.
     Drop {
         copy: String,
@@ -98,6 +101,8 @@ pub enum Refusal {
     HolderAlive,
     /// `use-copy` without the operator's word that the holder's machine is off.
     NotConfirmed,
+    /// `use-copy` for a copy that already counts.
+    AlreadyCurrent,
     /// A number would overflow.
     Overflow,
 }
@@ -127,9 +132,11 @@ impl Record {
     pub fn ask(&self, from: &str, ask: &Ask) -> Result<Record, Refusal> {
         let mut next_record = self.clone();
         match ask {
-            Ask::Open { start } => {
-                let copy = self.copy_on(from).ok_or(Refusal::NotCurrent)?;
-                if !self.current.contains(copy) {
+            Ask::Open { start, copy } => {
+                let copy = copy.as_str();
+                if self.copies.get(copy).map(String::as_str) != Some(from)
+                    || !self.current.contains(copy)
+                {
                     return Err(Refusal::NotCurrent);
                 }
                 // Only the newest start, and only on its own machine, so a VM
@@ -182,11 +189,22 @@ impl Record {
                 next_record.clean = true;
             }
             Ask::Made { copy } => {
-                if !self.placed.contains(from) || self.copy_on(from).is_some() {
+                if !self.placed.contains(from) {
                     return Err(Refusal::NotPlaced);
                 }
                 if self.copies.contains_key(copy) {
                     return Err(Refusal::NoSuchCopy);
+                }
+                // A machine's file made again (after a failed write, V11, or
+                // a replaced disk) takes its old copy's place, unless that
+                // one still counts: then it can't go without a drop first.
+                if let Some(old) = self.copy_on(from) {
+                    if self.epoch != 0 && self.current.contains(old) {
+                        return Err(Refusal::NotPlaced);
+                    }
+                    let old = old.to_owned();
+                    next_record.copies.remove(&old);
+                    next_record.current.remove(&old);
                 }
                 next_record.copies.insert(copy.clone(), from.to_owned());
                 // Before the first open every copy is the same empty file.

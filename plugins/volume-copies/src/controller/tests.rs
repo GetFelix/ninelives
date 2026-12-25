@@ -65,7 +65,15 @@ fn running() -> Controller {
             machine: "a".into(),
         },
     });
-    asked(&mut c, "a", Ask::Open { start: 1 }).unwrap();
+    asked(
+        &mut c,
+        "a",
+        Ask::Open {
+            start: 1,
+            copy: "ca".into(),
+        },
+    )
+    .unwrap();
     c
 }
 
@@ -146,7 +154,14 @@ fn a_drop_and_a_takeover_that_race_have_one_winner() {
     )
     .unwrap();
     assert_eq!(
-        asked(&mut first_drop, "b", Ask::Open { start: 2 }),
+        asked(
+            &mut first_drop,
+            "b",
+            Ask::Open {
+                start: 2,
+                copy: "cb".into()
+            }
+        ),
         Err(Refusal::NotCurrent)
     );
 
@@ -158,7 +173,15 @@ fn a_drop_and_a_takeover_that_race_have_one_winner() {
             machine: "b".into(),
         },
     });
-    asked(&mut first_open, "b", Ask::Open { start: 2 }).unwrap();
+    asked(
+        &mut first_open,
+        "b",
+        Ask::Open {
+            start: 2,
+            copy: "cb".into(),
+        },
+    )
+    .unwrap();
     assert_eq!(
         asked(
             &mut first_open,
@@ -211,6 +234,28 @@ fn use_copy_waits_for_the_holders_lease_and_the_operators_word() {
         Some(Err(Refusal::NotConfirmed))
     );
     assert_eq!(answer(c.step(use_b(true))), Some(Ok(())));
+    // The old holder is over: a higher epoch, no holder, and its own add of
+    // its drifted copy is refused when it comes back.
+    assert_eq!(record(&c).epoch, 2);
+    assert_eq!(record(&c).holder, None);
+    let g = record(&c).generation;
+    assert_eq!(
+        asked(
+            &mut c,
+            "a",
+            Ask::Add {
+                copy: "cb".into(),
+                epoch: 1,
+                generation: g
+            }
+        ),
+        Err(Refusal::NotHolder)
+    );
+    // And a copy that already counts can't be used again.
+    assert_eq!(
+        answer(c.step(use_b(true))),
+        Some(Err(Refusal::AlreadyCurrent))
+    );
     assert_eq!(record(&c).hosts(), BTreeSet::from(["b".to_owned()]));
     // b may now open for a new start; a, back, may not.
     c.step(Input::Start {
@@ -220,9 +265,24 @@ fn use_copy_waits_for_the_holders_lease_and_the_operators_word() {
             machine: "b".into(),
         },
     });
-    asked(&mut c, "b", Ask::Open { start: 2 }).unwrap();
+    asked(
+        &mut c,
+        "b",
+        Ask::Open {
+            start: 2,
+            copy: "cb".into(),
+        },
+    )
+    .unwrap();
     assert_eq!(
-        asked(&mut c, "a", Ask::Open { start: 1 }),
+        asked(
+            &mut c,
+            "a",
+            Ask::Open {
+                start: 1,
+                copy: "ca".into()
+            }
+        ),
         Err(Refusal::NotCurrent)
     );
 }
@@ -282,7 +342,15 @@ fn three() -> Controller {
             machine: "a".into(),
         },
     });
-    asked(&mut c, "a", Ask::Open { start: 1 }).unwrap();
+    asked(
+        &mut c,
+        "a",
+        Ask::Open {
+            start: 1,
+            copy: "ca".into(),
+        },
+    )
+    .unwrap();
     c
 }
 

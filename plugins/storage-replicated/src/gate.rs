@@ -121,6 +121,26 @@ impl Gate {
         ticket: Ticket,
         persist: impl FnOnce(u64) -> std::io::Result<()>,
     ) -> Result<(), Refused> {
+        self.raise_to(ticket, persist, false)
+    }
+
+    /// Opens a new session at `ticket`, which must be higher than the
+    /// gate's: a hello at the gate's own ticket would let two sessions run
+    /// at once (V4).
+    pub fn open_session(
+        &self,
+        ticket: Ticket,
+        persist: impl FnOnce(u64) -> std::io::Result<()>,
+    ) -> Result<(), Refused> {
+        self.raise_to(ticket, persist, true)
+    }
+
+    fn raise_to(
+        &self,
+        ticket: Ticket,
+        persist: impl FnOnce(u64) -> std::io::Result<()>,
+        strictly: bool,
+    ) -> Result<(), Refused> {
         let mut inner = self.lock();
         while inner.raising {
             inner = self.wait(inner);
@@ -128,7 +148,7 @@ impl Gate {
         if inner.failed {
             return Err(Refused::Failed);
         }
-        if ticket < inner.ticket {
+        if ticket < inner.ticket || (strictly && ticket == inner.ticket) {
             return Err(Refused::Fenced(inner.ticket));
         }
         if ticket == inner.ticket {
@@ -150,6 +170,8 @@ impl Gate {
         let mut inner = self.lock();
         inner.raising = false;
         let result = match persisted {
+            // A write in hand may have failed the copy while this waited.
+            Ok(()) if inner.failed => Err(Refused::Failed),
             Ok(()) => Ok(()),
             Err(e) => {
                 inner.failed = true;

@@ -17,7 +17,7 @@ struct Kept {
 }
 
 impl Volumes for Kept {
-    fn accept(&self, volume: &str, _: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
+    fn accept(&self, volume: &str, _: &str, _: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
         (volume == "v").then(|| (self.gate.clone(), self.copy.clone()))
     }
     fn persist(&self, _: &str, _: u64) -> io::Result<()> {
@@ -56,7 +56,7 @@ impl Pair {
         let cut = keeper_end.try_clone().unwrap();
         let kept = self.kept.clone();
         thread::spawn(move || keeper::serve(&mut keeper_end, &*kept));
-        (PeerSession::open(holder, "v", ticket).unwrap(), cut)
+        (PeerSession::open(holder, "v", "c0", ticket).unwrap(), cut)
     }
 
     fn ours(&self) -> CopyFile {
@@ -65,7 +65,7 @@ impl Pair {
 
     fn both(&self) -> (Volume<UnixStream>, UnixStream) {
         let (peer, cut) = self.session(T);
-        (Volume::both(gate(), T, self.ours(), peer, true), cut)
+        (Volume::both(gate(), T, self.ours(), peer), cut)
     }
 
     fn equal(&self, v: &Volume<UnixStream>) -> bool {
@@ -169,7 +169,7 @@ fn a_peer_that_comes_back_gets_the_noted_regions_then_is_added() {
     };
     assert_eq!(last, Progress::AskAdd);
     assert!(steps <= 2);
-    assert_eq!(v.state(), State::Adding);
+    assert_eq!(v.state(), State::AddAsked);
     assert_eq!(v.write(write(0, 1)), Outcome::Wait);
     assert!(p.equal(&v));
     v.added();
@@ -305,4 +305,117 @@ fn a_read_this_disk_fails_comes_from_a_current_peer() {
         .unwrap();
     assert_eq!(v.read(0, &mut back), Outcome::Failed);
     assert_eq!(v.state(), State::One);
+}
+
+#[test]
+fn a_peer_that_loses_power_before_its_flush_gets_the_regions_again() {
+    let p = Pair::new("power");
+    let (mut v, cut) = p.both();
+    v.flush();
+    cut.shutdown(Shutdown::Both).unwrap();
+    assert_eq!(v.write(write(2 * REGION, 2)), Outcome::AskDrop);
+    v.dropped();
+    assert_eq!(v.write(write(2 * REGION, 2)), Outcome::Answered);
+    // The peer comes back and is sent region 2, then loses power before
+    // anything flushed it: the region is owed again.
+    let (peer, cut) = p.session(Ticket {
+        epoch: 2,
+        session: 2,
+    });
+    v.peer_back(
+        peer,
+        Ticket {
+            epoch: 2,
+            session: 2,
+        },
+    );
+    v.regions.note(0, 0);
+    let sent = v.send_region(2);
+    assert!(sent.is_ok());
+    v.regions.sent(2);
+    cut.shutdown(Shutdown::Both).unwrap();
+    assert_eq!(v.catch_up(), Progress::PeerFailed);
+    assert_eq!(v.state(), State::One);
+    assert_eq!(
+        v.regions
+            .noted()
+            .unwrap()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
+}
+
+#[test]
+fn a_vm_that_keeps_writing_still_finishes_catching_up() {
+    let p = Pair::new("busy");
+    let (mut v, cut) = p.both();
+    v.flush();
+    cut.shutdown(Shutdown::Both).unwrap();
+    v.write(write(REGION, 1));
+    v.dropped();
+    assert_eq!(v.write(write(REGION, 1)), Outcome::Answered);
+    let (peer, _cut) = p.session(Ticket {
+        epoch: 2,
+        session: 2,
+    });
+    v.peer_back(
+        peer,
+        Ticket {
+            epoch: 2,
+            session: 2,
+        },
+    );
+    // Writes to regions the peer has go to both, so they owe nothing.
+    let mut last = Progress::More;
+    for i in 0..10 {
+        assert_eq!(v.write(write(0, i)), Outcome::Answered);
+        last = v.catch_up();
+        if last != Progress::More {
+            break;
+        }
+    }
+    assert_eq!(last, Progress::AskAdd);
+    assert!(p.equal(&v));
+}
+
+#[test]
+fn a_flush_never_makes_the_map_trusted() {
+    let p = Pair::new("flush-trust");
+    let mut v: Volume<UnixStream> = Volume::one(gate(), T, p.ours());
+    assert_eq!(v.write(write(0, 1)), Outcome::Answered);
+    assert_eq!(v.flush(), Outcome::Answered);
+    assert!(!v.regions.trusted());
+}
+
+#[test]
+fn a_peer_that_fails_after_the_add_was_asked_holds_for_the_record() {
+    let p = Pair::new("after-add");
+    let (mut v, cut) = p.both();
+    v.flush();
+    cut.shutdown(Shutdown::Both).unwrap();
+    v.write(write(0, 1));
+    v.dropped();
+    v.write(write(0, 1));
+    let (peer, cut) = p.session(Ticket {
+        epoch: 2,
+        session: 2,
+    });
+    v.peer_back(
+        peer,
+        Ticket {
+            epoch: 2,
+            session: 2,
+        },
+    );
+    while v.catch_up() == Progress::More {}
+    assert_eq!(v.state(), State::AddAsked);
+    cut.shutdown(Shutdown::Both).unwrap();
+    // The record may already count the peer: nothing is answered until it
+    // has dropped it.
+    v.added();
+    assert_eq!(v.state(), State::Both);
+    assert_eq!(v.write(write(0, 2)), Outcome::AskDrop);
+    assert_eq!(v.state(), State::Hold);
 }

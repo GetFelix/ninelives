@@ -15,8 +15,11 @@ pub enum State {
     /// The peer is back: writes go here, and to the peer where it is
     /// already up to date, while the rest is sent.
     CatchingUp,
-    /// Writes are held for the peer again, then a flush, then `add`.
+    /// Nothing is left to send: writes are held for the peer while both
+    /// copies flush. The `add` is not asked yet.
     Adding,
+    /// The `add` is asked: writes wait for the record's answer.
+    AddAsked,
     /// The record names another holder, or this copy failed: everything is
     /// refused, reads too, and the VM driver stops this QEMU.
     Over,
@@ -34,6 +37,8 @@ pub enum Event {
     PeerBack,
     /// Nothing is left to send to the peer.
     NothingLeft,
+    /// Both copies flushed and the `add` was asked.
+    AddAsked,
     /// The record added the peer's copy back.
     Added,
     /// The `add` was refused: the generation moved.
@@ -63,7 +68,7 @@ impl State {
     pub fn writes(self) -> Writes {
         match self {
             State::Both => Writes::Both,
-            State::Hold | State::Adding => Writes::Wait,
+            State::Hold | State::Adding | State::AddAsked => Writes::Wait,
             State::One => Writes::Here,
             State::CatchingUp => Writes::HereAndCaughtUp,
             State::Over => Writes::Refused,
@@ -87,10 +92,17 @@ impl State {
             (S::One, E::PeerBack) => S::CatchingUp,
             (S::CatchingUp, E::PeerFailed) => S::One,
             (S::CatchingUp, E::NothingLeft) => S::Adding,
-            (S::Adding, E::Added) => S::Both,
-            // The peer failed between the hold and the add: the drop moved
-            // the generation, so the add is refused, and writes go on here.
-            (S::Adding, E::PeerFailed | E::AddRefused) => S::One,
+            // The peer failed before the add was asked: nothing changed on
+            // the record, and writes go on here.
+            (S::Adding, E::PeerFailed) => S::One,
+            (S::Adding, E::AddAsked) => S::AddAsked,
+            (S::AddAsked, E::Added) => S::Both,
+            (S::AddAsked, E::AddRefused) => S::One,
+            // The peer failed after the add was asked: the add may have
+            // been accepted, so the peer may count. Hold until the record
+            // has dropped it (a drop refused because the copy isn't current
+            // says the same).
+            (S::AddAsked, E::PeerFailed) => S::Hold,
             (state, _) => state,
         }
     }

@@ -22,6 +22,7 @@ fn round(frame: Frame) {
 fn frames_round_trip() {
     round(Frame::Hello {
         volume: "v1f-d0".into(),
+        copy: "c0".into(),
         epoch: 7,
         session: 2,
     });
@@ -199,6 +200,7 @@ fn the_hello_comes_first_and_names_a_plain_volume() {
         Frame::decode(
             &Frame::Hello {
                 volume: volume.into(),
+                copy: "c0".into(),
                 epoch: 1,
                 session: 1,
             }
@@ -208,10 +210,7 @@ fn the_hello_comes_first_and_names_a_plain_volume() {
     };
     assert_eq!(hello("../etc"), Err(Bad::Body(1)));
     assert_eq!(hello(""), Err(Bad::Body(1)));
-    assert!(matches!(
-        hello(&"a".repeat(MAX_VOLUME_ID + 1)),
-        Err(Bad::TooLong { .. })
-    ));
+    assert_eq!(hello(&"a".repeat(MAX_VOLUME_ID + 1)), Err(Bad::Body(1)));
     assert!(hello(&"a".repeat(MAX_VOLUME_ID)).is_ok());
 }
 
@@ -242,4 +241,24 @@ fn garbage_never_panics_and_never_reads_past_its_limit() {
         let _ = Answer::decode(&bytes);
         let _ = body_length(&bytes);
     }
+}
+
+#[test]
+fn the_hello_names_a_hex_copy_id() {
+    let hello = |copy: &str| {
+        Frame::decode(
+            &Frame::Hello {
+                volume: "v".into(),
+                copy: copy.into(),
+                epoch: 1,
+                session: 1,
+            }
+            .encode(),
+            None,
+        )
+    };
+    assert!(hello("9f3a").is_ok());
+    assert_eq!(hello(""), Err(Bad::Body(1)));
+    assert_eq!(hello("xyz"), Err(Bad::Body(1)));
+    assert_eq!(hello(&"a".repeat(MAX_COPY_ID + 1)), Err(Bad::Body(1)));
 }

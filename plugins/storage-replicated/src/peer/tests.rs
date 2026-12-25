@@ -17,7 +17,7 @@ struct Kept {
 }
 
 impl Volumes for Kept {
-    fn accept(&self, volume: &str, _: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
+    fn accept(&self, volume: &str, _: &str, _: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
         (volume == "v").then(|| (self.gate.clone(), self.copy.clone()))
     }
     fn persist(&self, _: &str, _: u64) -> io::Result<()> {
@@ -54,7 +54,7 @@ const T2: Ticket = Ticket {
 fn the_holder_and_the_keeper_agree() {
     let k = kept("agree");
     let (stream, served) = keeper(&k);
-    let mut peer = PeerSession::open(stream, "v", T2).unwrap();
+    let mut peer = PeerSession::open(stream, "v", "c0", T2).unwrap();
     peer.send(&Frame::Write {
         offset: REGION,
         data: vec![5; 10],
@@ -74,12 +74,13 @@ fn the_holder_and_the_keeper_agree() {
 fn a_takeover_fences_the_old_holder() {
     let k = kept("takeover");
     let (stream, served) = keeper(&k);
-    let mut old = PeerSession::open(stream, "v", T2).unwrap();
+    let mut old = PeerSession::open(stream, "v", "c0", T2).unwrap();
     // The new holder's session raises the keeper's gate to epoch 3.
     let (stream, served_new) = keeper(&k);
     let mut new = PeerSession::open(
         stream,
         "v",
+        "c0",
         Ticket {
             epoch: 3,
             session: 1,
@@ -106,7 +107,7 @@ fn a_takeover_fences_the_old_holder() {
     // And a holder that wakes up later can't even open.
     let (stream, served) = keeper(&k);
     assert!(matches!(
-        PeerSession::open(stream, "v", T2),
+        PeerSession::open(stream, "v", "c0", T2),
         Err(PeerError::Fenced(_))
     ));
     served.join().unwrap();
@@ -119,7 +120,43 @@ fn a_silent_keeper_is_an_io_error_after_the_timeout() {
         .set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
     assert!(matches!(
-        PeerSession::open(holder, "v", T2),
+        PeerSession::open(holder, "v", "c0", T2),
         Err(PeerError::Io(_))
     ));
+}
+
+#[test]
+fn after_a_timeout_the_session_is_over() {
+    // A keeper that answers the hello, then answers the next frame late.
+    let (holder, mut keeper_end) = UnixStream::pair().unwrap();
+    holder
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let slow = thread::spawn(move || {
+        let mut hello = [0u8; 64];
+        let n = keeper_end.read(&mut hello).unwrap();
+        assert!(n > 0);
+        keeper_end
+            .write_all(&Answer::Welcome { process: 1 }.encode())
+            .unwrap();
+        let mut frame = [0u8; 64];
+        let n = keeper_end.read(&mut frame).unwrap();
+        assert!(n > 0);
+        thread::sleep(Duration::from_millis(200));
+        // The late answer to the write, then nothing for the flush.
+        keeper_end.write_all(&Answer::Done.encode()).unwrap();
+        thread::sleep(Duration::from_millis(300));
+    });
+    let mut peer = PeerSession::open(holder, "v", "c0", T2).unwrap();
+    assert!(matches!(
+        peer.send(&Frame::Write {
+            offset: 0,
+            data: vec![1]
+        }),
+        Err(PeerError::Io(_))
+    ));
+    thread::sleep(Duration::from_millis(250));
+    // Without the rule, the late Done would be read as the flush's answer.
+    assert!(matches!(peer.send(&Frame::Flush), Err(PeerError::Io(_))));
+    slow.join().unwrap();
 }

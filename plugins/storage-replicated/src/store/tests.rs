@@ -44,21 +44,27 @@ fn only_the_records_holder_gets_a_session_and_its_epoch_is_kept() {
     let root = crate::copy::tests::dir("store-keeper");
     let lengths = BTreeMap::from([("v1".to_owned(), 2 * REGION)]);
     let store = Arc::new(Store::open(&root, &lengths, holder_at(3)).unwrap());
-    store.make("v1", 2 * REGION).unwrap();
-    let session = |epoch| {
+    let id = store.make("v1", 2 * REGION).unwrap();
+    let session = |epoch, copy: &str| {
+        let copy = copy.to_owned();
         let (holder, mut keeper_end) = UnixStream::pair().unwrap();
         let store = store.clone();
         let served = thread::spawn(move || keeper::serve(&mut keeper_end, &*store));
         (
-            PeerSession::open(holder, "v1", Ticket { epoch, session: 1 }),
+            PeerSession::open(holder, "v1", &copy, Ticket { epoch, session: 1 }),
             served,
         )
     };
     // Not the holder: no answer, the connection just ends.
-    let (refused, served) = session(2);
+    let (refused, served) = session(2, &id);
     assert!(matches!(refused, Err(PeerError::Io(_))));
     served.join().unwrap();
-    let (mut ok, served) = session(3);
+    // The holder, but for a copy this machine doesn't keep (its file was
+    // made again under a new id): no answer either.
+    let (refused, served) = session(3, "0123");
+    assert!(matches!(refused, Err(PeerError::Io(_))));
+    served.join().unwrap();
+    let (mut ok, served) = session(3, &id);
     let peer = ok.as_mut().unwrap();
     assert_eq!(peer.process(), store.process());
     peer.send(&Frame::Write {
@@ -75,6 +81,7 @@ fn only_the_records_holder_gets_a_session_and_its_epoch_is_kept() {
     let (gate, _) = again
         .accept(
             "v1",
+            &id,
             Ticket {
                 epoch: 3,
                 session: 1,

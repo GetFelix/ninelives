@@ -34,20 +34,33 @@ impl From<io::Error> for PeerError {
 pub struct PeerSession<S> {
     stream: S,
     process: u64,
+    /// After any error the session is over: a late answer to the frame that
+    /// timed out would otherwise be read as the answer to the next one.
+    broken: bool,
 }
 
 impl<S: Read + Write> PeerSession<S> {
-    /// Sends the hello and waits for it to be accepted, which is when the
-    /// keeper has the epoch durable (V8).
-    pub fn open(mut stream: S, volume: &str, ticket: Ticket) -> Result<PeerSession<S>, PeerError> {
+    /// Sends the hello for the keeper's copy `copy` and waits for it to be
+    /// accepted, which is when the keeper has the epoch durable (V8).
+    pub fn open(
+        mut stream: S,
+        volume: &str,
+        copy: &str,
+        ticket: Ticket,
+    ) -> Result<PeerSession<S>, PeerError> {
         let hello = Frame::Hello {
             volume: volume.to_owned(),
+            copy: copy.to_owned(),
             epoch: ticket.epoch,
             session: ticket.session,
         };
         stream.write_all(&hello.encode())?;
         stream.flush()?;
-        let mut session = PeerSession { stream, process: 0 };
+        let mut session = PeerSession {
+            stream,
+            process: 0,
+            broken: false,
+        };
         match session.answer()? {
             Answer::Welcome { process } => session.process = process,
             _ => return Err(PeerError::Bad(Bad::Body(0))),
@@ -87,7 +100,7 @@ impl<S: Read + Write> PeerSession<S> {
     }
 
     /// Sends a write, zero or flush and waits for it to be applied.
-    pub fn send(&mut self, frame: &Frame) -> Result<(), PeerError> {
+    fn send_inner(&mut self, frame: &Frame) -> Result<(), PeerError> {
         if matches!(
             frame,
             Frame::Hello { .. } | Frame::Hash { .. } | Frame::Read { .. }
@@ -100,7 +113,7 @@ impl<S: Read + Write> PeerSession<S> {
     }
 
     /// Bytes of the keeper's copy.
-    pub fn read(&mut self, offset: u64, data: &mut [u8]) -> Result<(), PeerError> {
+    fn read_inner(&mut self, offset: u64, data: &mut [u8]) -> Result<(), PeerError> {
         let length = u32::try_from(data.len()).map_err(|_| PeerError::Bad(Bad::Body(0)))?;
         self.stream
             .write_all(&Frame::Read { offset, length }.encode())?;
@@ -115,7 +128,7 @@ impl<S: Read + Write> PeerSession<S> {
     }
 
     /// The keeper's digests of `count` regions from `first`.
-    pub fn digests(&mut self, first: u64, count: u32) -> Result<Vec<[u8; DIGEST]>, PeerError> {
+    fn digests_inner(&mut self, first: u64, count: u32) -> Result<Vec<[u8; DIGEST]>, PeerError> {
         self.stream
             .write_all(&Frame::Hash { first, count }.encode())?;
         self.stream.flush()?;
@@ -123,6 +136,41 @@ impl<S: Read + Write> PeerSession<S> {
             Answer::Digests(d) if d.len() <= usize::try_from(count).unwrap_or(usize::MAX) => Ok(d),
             _ => Err(PeerError::Bad(Bad::Body(0))),
         }
+    }
+}
+
+impl<S: Read + Write> PeerSession<S> {
+    fn guard<T>(
+        &mut self,
+        call: impl FnOnce(&mut Self) -> Result<T, PeerError>,
+    ) -> Result<T, PeerError> {
+        if self.broken {
+            return Err(PeerError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the session ended at an earlier error",
+            )));
+        }
+        let result = call(self);
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
+    }
+
+    /// Sends a write, zero or flush and waits for it to be applied. After
+    /// any error the session is over, and every later call fails.
+    pub fn send(&mut self, frame: &Frame) -> Result<(), PeerError> {
+        self.guard(|s| s.send_inner(frame))
+    }
+
+    /// Bytes of the keeper's copy.
+    pub fn read(&mut self, offset: u64, data: &mut [u8]) -> Result<(), PeerError> {
+        self.guard(|s| s.read_inner(offset, data))
+    }
+
+    /// The keeper's digests of `count` regions from `first`.
+    pub fn digests(&mut self, first: u64, count: u32) -> Result<Vec<[u8; DIGEST]>, PeerError> {
+        self.guard(|s| s.digests_inner(first, count))
     }
 }
 

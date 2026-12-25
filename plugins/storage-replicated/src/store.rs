@@ -185,8 +185,18 @@ impl Store {
 }
 
 impl Volumes for Store {
-    fn accept(&self, volume: &str, ticket: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
+    fn accept(
+        &self,
+        volume: &str,
+        copy: &str,
+        ticket: Ticket,
+    ) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
         if !(self.authorize)(volume, ticket) {
+            return None;
+        }
+        // The holder names the copy it means; a file made again under a new
+        // id is not that copy.
+        if self.copy_id(volume).ok().flatten().as_deref() != Some(copy) {
             return None;
         }
         self.kept()

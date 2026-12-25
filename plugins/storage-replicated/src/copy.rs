@@ -32,6 +32,12 @@ impl CopyFile {
             .open(path)?;
         file.set_len(length)?;
         file.sync_all()?;
+        // And its directory, so a power cut after the record hears `made`
+        // can't leave a record of a file that isn't there.
+        let dir = path
+            .parent()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no directory"))?;
+        File::open(dir)?.sync_all()?;
         Ok(CopyFile { file, length })
     }
 

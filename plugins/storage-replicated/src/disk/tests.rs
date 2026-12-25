@@ -16,7 +16,7 @@ use crate::peer::PeerSession;
 struct Kept(Arc<Gate>, Arc<CopyFile>);
 
 impl Volumes for Kept {
-    fn accept(&self, _: &str, _: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
+    fn accept(&self, _: &str, _: &str, _: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
         Some((self.0.clone(), self.1.clone()))
     }
     fn persist(&self, _: &str, _: u64) -> io::Result<()> {
@@ -56,13 +56,13 @@ fn disk(name: &str, answer: Answer) -> (VolumeDisk<UnixStream, Scripted>, UnixSt
     let (holder, mut keeper_end) = UnixStream::pair().unwrap();
     let cut = keeper_end.try_clone().unwrap();
     thread::spawn(move || keeper::serve(&mut keeper_end, &*kept));
-    let peer = PeerSession::open(holder, "v", T).unwrap();
+    let peer = PeerSession::open(holder, "v", "c0", T).unwrap();
     let gate = Gate::new(2);
     gate.raise(T, |_| Ok(())).unwrap();
     let ours = CopyFile::create(&dir.join("o.raw"), 4 * REGION).unwrap();
     (
         VolumeDisk {
-            volume: Volume::both(gate, T, ours, peer, true),
+            volume: Volume::both(gate, T, ours, peer),
             record: Scripted { answer, drops: 0 },
         },
         cut,

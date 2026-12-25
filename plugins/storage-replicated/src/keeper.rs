@@ -17,9 +17,14 @@ use crate::gate::{Gate, Refused, Ticket};
 /// What the service gives a session for its hello.
 pub trait Volumes {
     /// The copy's gate and file, once the caller's certificate is known to
-    /// be the volume's holder at `ticket.epoch` in the record. `None` ends
-    /// the session unanswered.
-    fn accept(&self, volume: &str, ticket: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)>;
+    /// be the volume's holder at `ticket.epoch` in the record, and `copy` is
+    /// the id of the copy kept here. `None` ends the session unanswered.
+    fn accept(
+        &self,
+        volume: &str,
+        copy: &str,
+        ticket: Ticket,
+    ) -> Option<(Arc<Gate>, Arc<CopyFile>)>;
     /// Makes `epoch` durable in the copy's state file.
     fn persist(&self, volume: &str, epoch: u64) -> io::Result<()>;
     /// This start of the service: random, made when the service starts.
@@ -106,6 +111,7 @@ pub fn serve<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Ended {
 fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<Ended, Ended> {
     let Some(Frame::Hello {
         volume,
+        copy: copy_id,
         epoch,
         session,
     }) = read_frame(stream, None)?
@@ -113,10 +119,10 @@ fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<En
         return Err(Ended::Bad(Bad::Body(0)));
     };
     let ticket = Ticket { epoch, session };
-    let Some((gate, copy)) = volumes.accept(&volume, ticket) else {
+    let Some((gate, copy)) = volumes.accept(&volume, &copy_id, ticket) else {
         return Err(Ended::NotAccepted);
     };
-    if let Err(why) = gate.raise(ticket, |e| volumes.persist(&volume, e)) {
+    if let Err(why) = gate.open_session(ticket, |e| volumes.persist(&volume, e)) {
         return Err(refused(stream, why));
     }
     answer(
@@ -147,20 +153,17 @@ fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<En
             }
             Frame::Hello { .. } => return Err(Ended::Bad(Bad::Body(1))),
         };
+        // The pass is dropped before the answer is written: a holder that
+        // stops reading must not hold up a raise for a takeover. The write
+        // is in the copy before any later raise, so a late `Done` is true.
+        drop(pass);
         match done {
-            Ok(a) => {
-                // Answered while the write is still in hand, so a raise
-                // can't end the session between applying it and saying so.
-                answer(stream, &a)?;
-                drop(pass);
-            }
+            Ok(a) => answer(stream, &a)?,
             Err(_) if matches!(frame, Frame::Hash { .. } | Frame::Read { .. }) => {
                 // A read that failed changes nothing on the disk.
-                drop(pass);
                 return Err(refused(stream, Refused::Failed));
             }
             Err(_) => {
-                drop(pass);
                 gate.fail();
                 return Err(refused(stream, Refused::Failed));
             }

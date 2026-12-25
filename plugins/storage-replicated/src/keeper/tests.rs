@@ -6,6 +6,7 @@
 
 use std::io::Cursor;
 use std::sync::Mutex;
+use std::thread;
 
 use super::*;
 use crate::frame::REGION;
@@ -57,7 +58,7 @@ struct One {
 }
 
 impl Volumes for One {
-    fn accept(&self, volume: &str, ticket: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
+    fn accept(&self, volume: &str, _: &str, ticket: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
         (volume == "v" && ticket.epoch == self.holder_epoch)
             .then(|| (self.gate.clone(), self.copy.clone()))
     }
@@ -87,6 +88,7 @@ fn one(name: &str, holder_epoch: u64) -> One {
 fn hello(epoch: u64, session: u64) -> Frame {
     Frame::Hello {
         volume: "v".into(),
+        copy: "c0".into(),
         epoch,
         session,
     }
@@ -200,9 +202,8 @@ fn a_later_session_fences_the_one_before() {
 
 #[test]
 fn bad_input_ends_the_session() {
-    let v = one("bad", 2);
     // A frame before the hello, one past the end, a second hello.
-    for list in [
+    for (i, list) in [
         vec![Frame::Flush],
         vec![
             hello(2, 1),
@@ -212,10 +213,15 @@ fn bad_input_ends_the_session() {
             },
         ],
         vec![hello(2, 1), hello(2, 2)],
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let v = one(&format!("bad-{i}"), 2);
         let mut s = frames(&list);
         assert!(matches!(serve(&mut s, &v), Ended::Bad(_)), "{list:?}");
     }
+    let v = one("bad-rest", 2);
     // A caller the record doesn't name gets no answer at all.
     let mut s = frames(&[hello(9, 1), Frame::Flush]);
     assert!(matches!(serve(&mut s, &v), Ended::NotAccepted));
@@ -245,4 +251,91 @@ fn a_failed_copy_or_persist_answers_failed() {
     v.gate.fail();
     let mut s = frames(&[hello(2, 1)]);
     assert!(matches!(serve(&mut s, &v), Ended::Failed));
+}
+
+#[test]
+fn a_hello_at_the_gates_own_ticket_is_fenced() {
+    // Two sessions at one ticket would both be let in (V4).
+    let v = one("same-ticket", 2);
+    let mut s = frames(&[hello(2, 1)]);
+    assert!(matches!(serve(&mut s, &v), Ended::Closed));
+    let mut s = frames(&[hello(2, 1), Frame::Flush]);
+    assert!(matches!(
+        serve(&mut s, &v),
+        Ended::Fenced(Ticket {
+            epoch: 2,
+            session: 1
+        })
+    ));
+}
+
+/// A holder's end that takes the hello's answer, then stops reading: the
+/// keeper's next write blocks until the test lets it go.
+struct Stalls {
+    input: Cursor<Vec<u8>>,
+    writes: usize,
+    blocked: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+impl Read for Stalls {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.input.read(buf)
+    }
+}
+
+impl Write for Stalls {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writes += 1;
+        if self.writes == 2 {
+            self.blocked.send(()).unwrap();
+            self.release.recv().unwrap();
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_holder_that_stops_reading_does_not_hold_up_a_takeover() {
+    let v = Arc::new(one("stall", 2));
+    let (blocked, on_block) = std::sync::mpsc::channel();
+    let (release, on_release) = std::sync::mpsc::channel();
+    let mut s = Stalls {
+        input: Cursor::new(
+            [
+                hello(2, 1),
+                Frame::Write {
+                    offset: 0,
+                    data: vec![1],
+                },
+            ]
+            .iter()
+            .flat_map(Frame::encode)
+            .collect(),
+        ),
+        writes: 0,
+        blocked,
+        release: on_release,
+    };
+    let served = {
+        let v = v.clone();
+        thread::spawn(move || serve(&mut s, &*v))
+    };
+    on_block.recv().unwrap();
+    // The keeper is stuck writing the write's answer. A takeover's raise
+    // still goes through: the write is in the copy, its pass dropped.
+    v.gate
+        .raise(
+            Ticket {
+                epoch: 3,
+                session: 1,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    release.send(()).unwrap();
+    served.join().unwrap();
 }

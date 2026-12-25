@@ -22,9 +22,15 @@ fn catching_up_then_adding_back() {
     assert_eq!(run(&back).writes(), Writes::HereAndCaughtUp);
     let adding = [PeerFailed, Dropped, PeerBack, NothingLeft];
     assert_eq!(run(&adding).writes(), Writes::Wait);
-    assert_eq!(run(&[&adding[..], &[Added]].concat()), State::Both);
     assert_eq!(run(&[&adding[..], &[PeerFailed]].concat()), State::One);
-    assert_eq!(run(&[&adding[..], &[AddRefused]].concat()), State::One);
+    // Added means nothing until the add was asked.
+    assert_eq!(run(&[&adding[..], &[Added]].concat()), State::Adding);
+    let asked = [PeerFailed, Dropped, PeerBack, NothingLeft, AddAsked];
+    assert_eq!(run(&asked).writes(), Writes::Wait);
+    assert_eq!(run(&[&asked[..], &[Added]].concat()), State::Both);
+    assert_eq!(run(&[&asked[..], &[AddRefused]].concat()), State::One);
+    // After the ask the add may have been accepted: hold for the record.
+    assert_eq!(run(&[&asked[..], &[PeerFailed]].concat()), State::Hold);
     assert_eq!(run(&[&back[..], &[PeerFailed]].concat()), State::One);
 }
 

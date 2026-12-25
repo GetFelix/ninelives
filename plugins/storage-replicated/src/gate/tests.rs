@@ -103,3 +103,32 @@ fn a_failed_write_or_persist_closes_the_gate_for_good() {
     assert!(gate.failed());
     assert_eq!(gate.enter(t(2, 1)).unwrap_err(), Refused::Failed);
 }
+
+#[test]
+fn a_raise_that_waited_on_a_failed_write_says_so() {
+    let gate = Arc::new(Gate::new(1));
+    gate.raise(t(1, 1), ok).unwrap();
+    let pass = gate.enter(t(1, 1)).unwrap();
+    let raiser = {
+        let gate = gate.clone();
+        thread::spawn(move || gate.raise(t(2, 1), ok))
+    };
+    while gate.ticket() != t(2, 1) {
+        thread::yield_now();
+    }
+    // The write in hand fails on the disk while the raise waits for it.
+    gate.fail();
+    drop(pass);
+    assert_eq!(raiser.join().unwrap(), Err(Refused::Failed));
+}
+
+#[test]
+fn a_session_opens_only_above_the_gates_ticket() {
+    let gate = Gate::new(1);
+    gate.open_session(t(1, 1), ok).unwrap();
+    assert_eq!(
+        gate.open_session(t(1, 1), ok),
+        Err(Refused::Fenced(t(1, 1)))
+    );
+    gate.open_session(t(1, 2), ok).unwrap();
+}

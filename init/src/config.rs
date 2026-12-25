@@ -45,11 +45,10 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
     ("firewall", 0, &["CAP_NET_ADMIN"]),
     ("time", 1, &["CAP_SYS_TIME"]),
-    (
-        "network",
-        1,
-        &["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"],
-    ),
+    // The DHCP applier (network.md): `CAP_NET_RAW` only until its packet
+    // sockets are open, which it drops itself; no port to bind, so no
+    // `CAP_NET_BIND_SERVICE`. Its parser holds nothing.
+    ("network", 1, &["CAP_NET_ADMIN", "CAP_NET_RAW"]),
 ];
 
 /// Directories on the data partition that belong to the init and the join
@@ -1263,6 +1262,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if s.name == crate::tpm::SIGNER {
         check_signer(c, s, at, p);
     }
+    if s.name == crate::runtime::NETWORK_PARSER {
+        check_parser(c, s, at, p);
+    }
     if s.first_boot && s.kind != Kind::Once {
         p.add(at, "`first_boot` is only for a `once` service");
     }
@@ -1540,6 +1542,49 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
             format!(
                 "nl-tpm's `--callers` must be the renewal helpers' uids, `{}`",
                 want.join(",")
+            ),
+        );
+    }
+}
+
+/// `network-parse` (network.md, "Two services, one socket"): a
+/// long-running service with a uid of its own whose `--caller` is the
+/// `network` service's uid, so it answers the applier alone and the config
+/// stays the one place the uid is written.
+fn check_parser(c: &Config, s: &Service, at: &str, p: &mut Problems) {
+    if s.first_boot || s.kind != Kind::LongRunning {
+        p.add(at, "network-parse is a long-running service");
+    }
+    let Some(applier) = c
+        .services
+        .iter()
+        .find(|a| a.name == crate::runtime::NETWORK)
+        .map(|a| a.uid)
+    else {
+        p.add(
+            at,
+            "network-parse needs the `network` service, the one caller it answers",
+        );
+        return;
+    };
+    if s.uid == applier {
+        p.add(
+            at,
+            "network-parse needs a uid of its own, not the applier's",
+        );
+    }
+    let given: Vec<&String> = s
+        .exec
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.as_str() == "--caller")
+        .filter_map(|(i, _)| s.exec.get(i.saturating_add(1)))
+        .collect();
+    if given.len() != 1 || given.first().and_then(|v| v.parse::<u32>().ok()) != Some(applier) {
+        p.add(
+            at,
+            format!(
+                "network-parse's `--caller` must be once, the network service's uid, `{applier}`"
             ),
         );
     }

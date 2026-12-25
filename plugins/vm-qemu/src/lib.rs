@@ -22,4 +22,6 @@ pub use reconcile::{
     STOP_GRACE_MS, Step, Why, backoff_ms, next,
 };
 pub use seed::{Addressing, CloudInit, MAX_DNS, MAX_KEY_LEN, MAX_KEYS, MAX_KEYS_LEN, SeedError};
-pub use spec::{Disk, MAX_DISKS, MAX_NICS, Mac, Nic, SpecError, VmId, VmSpec};
+pub use spec::{
+    App, Disk, MAX_DESCRIPTION, MAX_DISKS, MAX_NICS, Mac, Nic, Source, SpecError, VmId, VmSpec,
+};

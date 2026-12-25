@@ -404,6 +404,12 @@ impl<A: Apply> Applier<A> {
                 Ok(f) => f,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                // The NIC was taken down, as a driver does to reset it: the
+                // socket says so once and works again when it is back, and
+                // the link's own events say when. A NIC that is gone is
+                // ENODEV or ENXIO, and ends the service, which starts again
+                // with the NICs there are.
+                Err(e) if e.raw_os_error() == Some(libc::ENETDOWN) => return Ok(()),
                 Err(e) => return Err(e),
             };
             let sum = if f.checksum_not_ready {

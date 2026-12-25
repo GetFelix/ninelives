@@ -5,8 +5,9 @@ Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Answ
 splits", and the DNS row under it, within what
 [#69](https://github.com/GetFelix/ninelives/issues/69) decided for the
 applier ([Bounding the clock and the network helpers](init.md#bounding-the-clock-and-the-network-helpers)).
-The choices that are Gabriel's are at the end, each with a pick. The
-pick is built in [`network/`](../../network/); no image runs it.
+The choices that are Gabriel's are at the end, each with a pick. Built in
+[`network/`](../../network/), and every image runs both services
+([Changes elsewhere](#changes-elsewhere)).
 
 ## What it does
 
@@ -255,9 +256,19 @@ T20 and T70 are this service's. What it defends against:
   server that answers through the host's own UDP stack, whose checksum a
   veth never fills in, still gives its lease. The parser refuses another
   uid and drops a malformed message.
-- qemu: the test image's boot on qemu's user network gets 10.0.2.15/24 and
-  a default route through 10.0.2.2, and the inspector sees `CAP_NET_RAW`
-  gone from the applier and no capability in the parser.
+- qemu, built: the test image's services boot with `--rogue-ntp` puts the
+  machine on qemu's user network, whose DHCP server leases it 10.77.0.10
+  (`dhcpstart`); the boot fails unless the capture shows the guest's DHCP
+  request, the server's answer and then the guest on the link as
+  10.77.0.10, which nothing but the lease gives it. The launchers'
+  read-backs must show the applier's `CAP_NET_ADMIN` and `CAP_NET_RAW` and
+  the parser's nothing, and the inspector holds both processes within
+  their launchers' sets with a seccomp filter. The smoke test's three
+  machines lease their addresses from `scripts/dhcp_server.py` on the
+  host's bridge, so their Felix cluster forms only if the client works
+  over a tap, where the host's replies carry no UDP checksum. Not checked
+  yet: that `CAP_NET_RAW` is gone from the running applier (the inspector
+  allows a service to hold less than its launcher, not more).
 
 ## Decided
 
@@ -274,10 +285,17 @@ Accepted on 2026-12-25 with the pick in each row; the other options are kept for
 
 ## Changes elsewhere
 
+All built:
+
 - init.md: the network row and the capability table name the two services;
   the applier keeps its sockets; its seccomp row adds `AF_UNIX` and
-  `AF_PACKET`; drop the kernel command line clause; `/run/ninelives/network`
-  made like `/run/ninelives/tpm`; `init check` holds `--caller`.
-- image.md: the `/etc/resolv.conf` link is added to `images/symlinks.toml`.
-- The test image's `network` stand-in (`init probe net`) is replaced, and
-  the smoke test's static addresses come from a DHCP server on its bridge.
+  `AF_PACKET`; the kernel command line clause is dropped;
+  `/run/ninelives/network` is made like `/run/ninelives/tpm`; `init check`
+  holds `--caller` to the applier's uid and refuses `CAP_NET_BIND_SERVICE`,
+  which nothing here needs.
+- image.md: the `/etc/resolv.conf` link is in `images/symlinks.toml`;
+  `nl-network` is built with the init's pins and installed in every
+  variant; both services are in the base `images/init.toml`, with users
+  911 and 912 and their recorded seccomp profiles.
+- The test image's `network` stand-in (`init probe net`) is gone, and the
+  smoke test's addresses come from a DHCP server on its bridge.

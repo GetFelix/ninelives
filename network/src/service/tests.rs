@@ -357,6 +357,18 @@ fn a_lease_is_applied_renewed_and_taken_away_on_a_nak() {
         assert_eq!(log.text().matches("nlc0 lease").count(), lines);
         assert_eq!(routes(&mut nl, client.index).len(), 1);
 
+        // Its own NIC taken down and up again, as a driver's reset does: the
+        // kernel drops the route, the packet socket reads ENETDOWN, and the
+        // service renews and puts the route back.
+        flap(&mut nl, client.index, &mut applier, &log);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while routes(&mut nl, client.index).is_empty() {
+            assert!(Instant::now() < deadline, "no route: {}", log.text());
+            applier.turn(Duration::from_millis(50)).unwrap();
+            server.answer(|_| true);
+        }
+        assert_eq!(addresses(&mut nl, client.index), vec![(leased, 24)]);
+
         // And once more, answered with a NAK: the address and its route go.
         flap(&mut nl, server_link.index, &mut applier, &log);
         let mut renewed = false;

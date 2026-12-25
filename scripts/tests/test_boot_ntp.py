@@ -143,9 +143,13 @@ def pcap(frames: list[bytes], order: str = "<", nano: bool = False) -> bytes:
     return out
 
 
-# What a good boot's capture holds: slirp asks for the guest, the guest
-# answers with its address, then the pushes reach it.
-GOOD = [arp(1, SLIRP, "10.77.0.1", "10.77.0.10"), arp(2, GUEST, "10.77.0.10", "10.77.0.1"),
+BROADCAST = b"\xff" * 6
+# What a good boot's capture holds: the guest's DHCP request and slirp's
+# reply, slirp asks for the guest, the guest answers with its address, then
+# the pushes reach it.
+DHCP = [udp(GUEST, BROADCAST, "0.0.0.0", "255.255.255.255", 68, 67, b"d" * 300),
+        udp(SLIRP, BROADCAST, "10.77.0.1", "255.255.255.255", 67, 68, b"d" * 300)]
+GOOD = [*DHCP, arp(1, SLIRP, "10.77.0.1", "10.77.0.10"), arp(2, GUEST, "10.77.0.10", "10.77.0.1"),
         udp(SLIRP, GUEST, "10.77.0.1", "10.77.0.10", 123, 123), udp(SLIRP, GUEST, "10.77.0.1", "10.77.0.10", 123, 123)]
 
 
@@ -154,7 +158,20 @@ class Capture(unittest.TestCase):
         return bn.summary(pcap(frames, **kw), GUEST_MAC, "10.77.0.10")
 
     def test_a_quiet_guest_on_the_link(self):
-        self.assertEqual(self.summary(GOOD), {"frames": 4, "guest_seen": 1, "to_guest": 2, "from_guest": []})
+        self.assertEqual(self.summary(GOOD), {"frames": 6, "guest_seen": 1, "to_guest": 2, "from_guest": [],
+                                              "dhcp_asked": 1, "dhcp_answered": 1})
+
+    def test_the_lease_s_exchange_is_counted(self):
+        # The guest's requests from its MAC, the server's replies to it or broadcast;
+        # another MAC's, or other ports, are not.
+        other = bytes.fromhex("5254004e4c0b")
+        frames = [*DHCP, udp(GUEST, SLIRP, "10.77.0.10", "10.77.0.1", 68, 67, b"d" * 300),
+                  udp(SLIRP, GUEST, "10.77.0.1", "10.77.0.10", 67, 68, b"d" * 300),
+                  udp(other, BROADCAST, "0.0.0.0", "255.255.255.255", 68, 67), udp(SLIRP, other, "10.77.0.1", "10.77.0.11", 67, 68),
+                  udp(GUEST, SLIRP, "10.77.0.10", "10.77.0.1", 68, 53)]
+        got = self.summary(frames)
+        self.assertEqual((got["dhcp_asked"], got["dhcp_answered"]), (2, 2))
+        self.assertEqual((self.summary(GOOD[2:])["dhcp_asked"], self.summary(GOOD[2:])["dhcp_answered"]), (0, 0))
 
     def test_either_byte_order_and_nanosecond_files_read_the_same(self):
         for kw in ({"order": ">"}, {"nano": True}, {"order": ">", "nano": True}):
@@ -173,7 +190,7 @@ class Capture(unittest.TestCase):
         self.assertEqual((got["to_guest"], got["from_guest"]), (2, []))
 
     def test_a_guest_without_its_address_is_not_seen(self):
-        self.assertEqual(self.summary(GOOD[:1] + GOOD[2:])["guest_seen"], 0)
+        self.assertEqual(self.summary(GOOD[:3] + GOOD[4:])["guest_seen"], 0)
         # Its MAC with another address, or its address from another MAC.
         self.assertEqual(self.summary([arp(2, GUEST, "10.77.0.99", "10.77.0.1")])["guest_seen"], 0)
         self.assertEqual(self.summary([arp(2, SLIRP, "10.77.0.10", "10.77.0.1")])["guest_seen"], 0)
@@ -182,7 +199,7 @@ class Capture(unittest.TestCase):
         self.assertEqual(self.summary([udp(GUEST, SLIRP, "10.77.0.10", "10.77.0.3", 40000, 53)])["guest_seen"], 1)
 
     def test_a_record_cut_short_is_left_out(self):
-        self.assertEqual(len(bn.frames(pcap(GOOD)[:-10])), 3)
+        self.assertEqual(len(bn.frames(pcap(GOOD)[:-10])), 5)
         self.assertEqual(bn.frames(pcap([])), [])
 
     def test_not_a_pcap_is_refused(self):

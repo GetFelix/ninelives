@@ -1,6 +1,6 @@
 # App runner (`nl-runner`, `nl-guest` and the door)
 
-Status: design ([#508](https://github.com/GetFelix/ninelives/issues/508)), on
+Status: design, in review ([#508](https://github.com/GetFelix/ninelives/issues/508)), on
 [0024](../decisions/0024-workload-library.md),
 [0027](../decisions/0027-questions-are-records-first.md) and
 [0028](../decisions/0028-small-vms-before-the-native-tier.md). Nothing in it is
@@ -149,8 +149,10 @@ and the VM's entry holds it, so what runs is on the log:
 
 It holds no secret, since everyone who may read the spec reads it. A value under
 `generate` is made by the runner on the first start, from the guest's own random
-numbers, and kept on the program's first volume. A secret that has to be the
-same in two programs waits for the cluster's secret source
+numbers, and kept on the program's first volume, beside the directory that
+containers get and never in it, since a container that mounts the volume isn't
+always one that `for` lists. A program that generates a value has a volume. A
+secret that has to be the same in two programs waits for the cluster's secret source
 ([plugins.md](../plugins.md), open).
 
 ### In the guest
@@ -159,15 +161,19 @@ same in two programs waits for the cluster's secret source
 
 1. reads the description, and stops with a reason on the channel and the console
    if it doesn't read;
-2. mounts each volume at a place of its own. **It makes a file system only on a
-   volume whose first and last MiB are all zeros.** Anything else it can't mount
+2. mounts each volume at a place of its own. A container gets the directory
+   `data` on it, not its root. **It makes a file system only on a volume whose first and last MiB are all zeros.** Anything else it can't mount
    is an error that a person looks at;
 3. brings up the network by DHCP;
 4. starts each container in namespaces of its own for mounts, processes, IPC and
    host name, on its read-only image with an overlay in memory, as the image's
    user, with the capabilities Docker gives by default less `MKNOD`,
    `NET_RAW` and `AUDIT_WRITE`, and `no_new_privs` where the user isn't root. The
-   container's `/dev` has no serial port and no block device;
+   container's `/dev` has no serial port and no block device. `/sys` and
+   `/proc/sys` are read-only, and what Docker masks in `/proc` is masked here:
+   root in a container is the guest's root to them, and a write to
+   `core_pattern` or a driver's `unbind` would leave the container or take the
+   channel away from the runner;
 5. runs each check, and starts a container again when it ends: after 1 s, then
    twice as long each time up to a minute. After 5 ends in 10 minutes it is
    `failed` and stays down;
@@ -204,9 +210,14 @@ from the connection before.
 
 A question is an HTTP request the runner makes to the container's port, with the
 method and path the description names. The caller chooses the body, and the path's
-one variable part if the path has `{key}`, percent-encoded. It can't choose
-another path. `Idempotency-Key` carries the question's key. Bodies are at most
-4 MiB each way, and 8 questions are in the guest at a time.
+one variable part if the path has `{key}`, percent-encoded. A part that is
+empty, `.` or `..`, or that holds a `/`, `\` or `%` in any form, is refused,
+since many servers decode a path before they look at it. So the caller can't
+choose another path. `Idempotency-Key` carries the question's key. A question
+and an answer are each one record of at most 4 MiB, envelope included, so a
+body is a little less. 8 questions are in a guest at a time, and `nl-guest`
+holds at most 16 MiB for each guest: a question waits on the log until there
+is room for it.
 
 ### `nl-guest`
 
@@ -324,7 +335,9 @@ something that may have happened.
 | A web application with its database in one VM passes its check | qemu |
 | R4, R5: the VM is killed before it answers; with and without `repeat` | felixd's test cluster and the VM driver |
 | R6, R7: frames of every wrong kind, a guest that writes at full speed, one that never reads | Fuzz target for the reader; unit tests with a fake guest |
-| R8: a container that looks for the port finds none | qemu |
+| R8: a container that looks for the port finds none, as root too, and can't write to `/sys` or `/proc/sys` | qemu |
+| A value generated for one container isn't on the volume another one mounts | qemu |
+| A `{key}` of `..`, `%2e%2e` or `a/b` is refused | Unit |
 | The door's replay runs with no VM | felixd's `replay` |
 | Memory of an idle runner and time from start to `well`, for PostgreSQL and one web application | Real hardware, before 0028's "Reopen when" is judged. Aim: under 64 MiB beyond the program's own, and under 5 s |
 

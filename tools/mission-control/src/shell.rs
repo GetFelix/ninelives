@@ -1059,7 +1059,7 @@ pub(crate) fn Shell() -> Element {
                             } else {
                                 "the last {requests.len()} in {tenant} · "
                             }
-                            span { class: "bad", "{refused} refused" }
+                            span { class: if refused > 0 { "bad" } else { "" }, "{refused} refused" }
                             if requests_stale {
                                 " · out of date"
                             }

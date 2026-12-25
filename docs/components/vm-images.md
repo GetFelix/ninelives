@@ -269,6 +269,13 @@ is vm-backup's S3 module, which `nl-backup` already uses.
   image is G4. A link read off a machine reads one encrypted image for at
   most 15 minutes. Whoever runs the bucket sees how big each image is and
   which of its blocks hold data, and nothing of their bytes.
+- **Who can read an image.** The cluster can: `nl-links` holds the images
+  key, so whoever runs the storage machines can read any tenant's images,
+  as they can its backups. A key a tenant held outside the cluster would
+  protect less than it sounds: the machine that runs the VM opens the image
+  to boot it, so whoever runs the compute machines reads it there anyway.
+  Encryption here keeps images from whoever runs the bucket, not from the
+  cluster's operators.
 
 ## Test plan
 
@@ -287,11 +294,10 @@ is vm-backup's S3 module, which `nl-backup` already uses.
 
 ## Open questions
 
-- **Who can read a tenant's images (Gabriel).** `nl-links` holds the
-  cluster's images key, so whoever runs the storage machines can read any
-  tenant's images, as they can its backups. A tenant that wants to be the
-  only one able to would bring a key of its own, held outside the cluster,
-  which this page leaves for later.
+- **A tenant's own key (Gabriel).** This page keeps the cluster's images
+  key for every tenant, and leaves a key a tenant holds outside the
+  cluster as a later option (see "Who can read an image" for how little
+  it would add).
 - Whether storage machines are the right home for `nl-links`, or the
   issuer machines, which already hold the cluster's other keys.
 - Where the cluster's secret source keeps the bucket's key and the images

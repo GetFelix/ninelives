@@ -18,8 +18,9 @@ use crate::text::{is_id, line_problem, seconds};
 
 /// The longest manifest, in bytes.
 pub const MAX_BYTES: usize = 64 << 10;
-/// The most programs an entry has.
-pub const MAX_PROGRAMS: usize = 16;
+/// The most programs an entry has: all of them are in one of admission's
+/// decisions (0025).
+pub const MAX_PROGRAMS: usize = 32;
 /// The most streams one felixd workload reads.
 pub const MAX_READS: usize = 64;
 /// The most settings felixd gives one workload.
@@ -65,6 +66,16 @@ pub fn read(bytes: &[u8]) -> Result<Entry, Vec<Problem>> {
         Some(entry) if problems.is_empty() => Ok(entry),
         _ => Err(problems),
     }
+}
+
+/// The 64 hex digits of `sha256:…`, if that is what `text` is.
+pub(crate) fn hash(text: &str) -> Option<&str> {
+    text.strip_prefix("sha256:").filter(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// A table being read: what is left of it, and where it is.
@@ -328,38 +339,24 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
 
 fn id(r: &mut Reader<'_>) -> Option<Id> {
     let text = r.text("id")?;
-    match text.split_once('/') {
-        // The view keeps each publisher's index under `index/`.
-        Some(("index", _)) => {
-            r.problem("id", "index is not a publisher's name");
-            None
-        }
-        Some((publisher, name)) if is_id(publisher, 63) && is_id(name, 63) => Some(Id {
-            publisher: publisher.to_owned(),
-            name: name.to_owned(),
-        }),
-        _ => {
-            r.problem(
-                "id",
-                format!("{text:?} is not publisher/name, each 1 to 63 of a-z, 0-9 and -"),
-            );
-            None
-        }
+    let id = text
+        .split_once('/')
+        .and_then(|(publisher, name)| Id::new(publisher, name));
+    if id.is_none() {
+        r.problem(
+            "id",
+            match text.split_once('/') {
+                Some(("index", _)) => "index is not a publisher's name".to_owned(),
+                _ => format!("{text:?} is not publisher/name, each 1 to 63 of a-z, 0-9 and -"),
+            },
+        );
     }
+    id
 }
 
-/// `1.2.3`, each part written the one way a number is, so two versions that
-/// are equal look the same.
 fn version(r: &mut Reader<'_>) -> Option<Version> {
     let text = r.text("version")?;
-    let mut parts = text.split('.').map(|part| {
-        let n: u32 = part.parse().ok()?;
-        (n.to_string() == part).then_some(n)
-    });
-    let read = (|| {
-        let version = Version(parts.next()??, parts.next()??, parts.next()??);
-        parts.next().is_none().then_some(version)
-    })();
+    let read = Version::read(&text);
     if read.is_none() {
         r.problem(
             "version",
@@ -409,18 +406,13 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
         && kind != "stream"
     {
         let why = match kind.as_str() {
-            "system" | "app" => "cannot be started yet; only a stream can",
-            _ => "is not stream, system or app",
+            "system" | "container" => "cannot be started yet; only a stream can",
+            _ => "is not stream, system or container",
         };
         r.problem("kind", format!("{kind:?} {why}"));
     }
     let module = r.text("module").and_then(|text| {
-        let hash = text.strip_prefix("sha256:").filter(|hash| {
-            hash.len() == 64
-                && hash
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        });
+        let hash = hash(&text);
         if hash.is_none() {
             r.problem(
                 "module",

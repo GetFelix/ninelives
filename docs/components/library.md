@@ -6,8 +6,8 @@ Mission control. Decision: [0024](../decisions/0024-workload-library.md). What
 an entry is for, and what people see, is in
 [workload-library](../workload-library.md). This page is how it works.
 
-**Status:** design. The first piece, reading and checking a manifest, needs
-nothing else and comes first. The program that runs on the log needs felixd's
+**Status:** design. The first piece reads and checks a manifest and the
+requests, needs nothing else, and is in `library/`. The program that runs on the log needs felixd's
 settings (GetFelix/felixd#459) and typed requests
 ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 
@@ -79,6 +79,26 @@ A tenant's own entries have no index. Someone with the grant `library.offer`
 sends the request `ninelives:library/offer@1`, and admission's decision takes
 the index's place.
 
+### Requests
+
+What a person asks about the library and about apps
+([0025](../decisions/0025-apps-are-directories.md)) is decided by admission
+([#504](https://github.com/GetFelix/ninelives/issues/504)). The checks of the
+bodies are in `nl-library` (`request.rs`), as functions of the body and of what
+admission already accepted.
+
+| Request | Key | Body | Refused, beside a body that does not read |
+|---|---|---|---|
+| `ninelives:library/offer@1` | `publisher.entry` | `version`, `manifest` (its sha256) | `signed_publisher`: the publisher's entries come from an index it signs. `another_manifest`: the version already stands for another one |
+| `ninelives:library/withdraw@1` | `publisher.entry` | the same | `no_such`: it was never offered |
+| `ninelives:app/start@1` | the app's name | `entry`, `version`, `manifest`, and 1 to 32 `items`, each a felixd workload or a VM to create | `unknown_type`: an item that starts nothing. `not_its_own`: an item whose name does not begin with the app's name and a `-` |
+| `ninelives:app/update@1` | the app's name | as a start, whole | `another_entry`: the app runs another entry |
+| `ninelives:app/stop@1` | the app's name | nothing | |
+
+Each item is then checked by the rule and the grant of its own type, and one
+refusal refuses the app. An app's name is at most 48 characters, so that its
+programs' names fit in felixd's 64.
+
 ### The view
 
 The program `library` writes its output `entry`, and felixd keeps the newest
@@ -100,7 +120,9 @@ under a publisher called `index` is refused.
 - **L2.** An index whose number is not above the last accepted one from the
   same publisher changes nothing. Neither does one whose signature does not
   verify with a key listed for that publisher.
-- **L3.** An entry's id is under its publisher's own name.
+- **L3.** An entry's id is under its publisher's own name. A publisher with a
+  key in the list offers by its index only: an accepted offer under its name
+  changes nothing.
 - **L4.** A version, once offered, always means the same manifest. Another
   hash for it is refused.
 - **L5.** An entry never leaves the view. Withdrawing one changes its state.

@@ -1,6 +1,7 @@
 //! What an entry holds, once checked.
 
 use crate::rule::{Healthy, Op, When};
+use crate::text::is_id;
 
 /// The entry format this build reads.
 pub const FORMAT: i64 = 1;
@@ -33,6 +34,18 @@ pub struct Id {
     pub name: String,
 }
 
+impl Id {
+    /// `index` is not a publisher: the view keeps each one's index under
+    /// `index/`.
+    pub(crate) fn new(publisher: &str, name: &str) -> Option<Id> {
+        let named = is_id(publisher, 63) && is_id(name, 63) && publisher != "index";
+        named.then(|| Id {
+            publisher: publisher.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+}
+
 impl std::fmt::Display for Id {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.publisher, self.name)
@@ -42,6 +55,19 @@ impl std::fmt::Display for Id {
 /// `major.minor.patch`, ordered as numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
+
+impl Version {
+    /// `1.2.3`, each part written the one way a number is, so two versions that
+    /// are equal look the same.
+    pub(crate) fn read(text: &str) -> Option<Version> {
+        let mut parts = text.split('.').map(|part| {
+            let n: u32 = part.parse().ok()?;
+            (n.to_string() == part).then_some(n)
+        });
+        let version = Version(parts.next()??, parts.next()??, parts.next()??);
+        parts.next().is_none().then_some(version)
+    }
+}
 
 impl std::fmt::Display for Version {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

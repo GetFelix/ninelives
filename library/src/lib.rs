@@ -6,6 +6,8 @@
 //! - [`entry`]: what an entry holds.
 //! - [`settings`]: what a person gave a program, checked against what its
 //!   entry asks for, before anything is sent.
+//! - [`request`]: what a person may ask about the library and about apps, as
+//!   admission checks it.
 //! - [`rule`]: the small comparisons an entry may write, and nothing more.
 //! - [`view`]: the entry as the JSON that clients read.
 //!
@@ -19,6 +21,7 @@
 
 pub mod entry;
 pub mod manifest;
+pub mod request;
 pub mod rule;
 pub mod settings;
 mod text;

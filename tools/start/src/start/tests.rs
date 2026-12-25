@@ -738,6 +738,41 @@ fn i13_a_start_looks_at_every_chunk_and_uploads_a_module_that_lacks_one() {
     }
 }
 
+/// A caller with a Wasm engine runs the cluster's copy on the settings, and
+/// one that brought the module has run that.
+#[test]
+fn i13_a_module_that_refuses_its_settings_is_not_asked_for() {
+    let (large, large_entry, chunked) = keyed();
+    let mut log = chunked.log.borrow_mut();
+    for name in ["node-a", "node-b"] {
+        put(&mut log, "nodes", name, node(13));
+    }
+    put_keyed(&mut log, &large);
+    drop(log);
+    let whole = Cluster::new(Admission::Decides);
+    let new = given(Stream::New);
+    for (cluster, entry, module) in [(&whole, alert(), wasm()), (&chunked, large_entry, large)] {
+        let asked = asked(&entry, &new);
+        let begin = |given: Option<&Module>, takes: &dyn Fn(&Module) -> Result<()>| {
+            let wait = Duration::from_secs(60);
+            run(start_checked(cluster, cluster, &asked, given, wait, takes))
+        };
+        let refuses = |held: &Module| {
+            assert_eq!((&held.hash, &held.bytes), (&module.hash, &module.bytes));
+            bail!("every reading is an alert")
+        };
+        match begin(None, &refuses) {
+            Err(NotStarted::Stopped(Stopped::Unasked(why))) => {
+                assert_eq!(why.to_string(), "every reading is an alert");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(cluster.nothing_written());
+        let started = begin(Some(&module), &refuses).unwrap();
+        assert!(matches!(started.settled, Settled::Accepted { .. }));
+    }
+}
+
 /// The module the cluster has now is whole.
 fn try_start_again(cluster: &Cluster, entry: &Entry) {
     let new = given(Stream::New);

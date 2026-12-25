@@ -69,6 +69,24 @@ fn a_level_nothing_says_is_left_to_admission() {
     }
 }
 
+/// Felix says for a moment that there is no such stream, and an admission that
+/// is too old would drop the settings.
+#[test]
+fn admissions_level_is_looked_for_twice() {
+    let found = look(|cluster| {
+        let decided = json!({
+            "format": 1, "request": 9, "id": "x", "reads": OLD,
+            "outcome": "rejected", "reason": "not_owner", "detail": "",
+        });
+        let mut log = cluster.log.borrow_mut();
+        log.put("wl.admission.out", 2, decided_record(9, &decided));
+        let mut unserved = log.unserved.borrow_mut();
+        unserved.insert("wl.admission.out".to_owned(), 1);
+    });
+    let words: Vec<&str> = found.reasons.iter().map(Reason::word).collect();
+    assert_eq!(words, ["admission_too_old"], "{:?}", found.unchecked);
+}
+
 #[test]
 fn the_latest_decision_is_found_behind_other_records() {
     let decided = json!({

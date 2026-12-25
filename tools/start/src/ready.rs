@@ -230,7 +230,8 @@ pub async fn ready<L: Log + Caches>(
     start: &Start<'_>,
     module: Option<&Module>,
 ) -> Result<Ready> {
-    look(log, start, module, Chunks::Last).await
+    let (found, _) = look(log, start, module, Chunks::Last).await?;
+    Ok(found)
 }
 
 /// The chunks of a stored module a look reads.
@@ -244,22 +245,23 @@ pub(crate) enum Chunks {
     All,
 }
 
-/// As [`ready`], reading `chunks` of the module.
+/// As [`ready`], reading `chunks` of the module. It gives the cluster's copy
+/// too when all of it was read and the caller has none.
 pub(crate) async fn look<L: Log + Caches>(
     log: &L,
     start: &Start<'_>,
     module: Option<&Module>,
     chunks: Chunks,
-) -> Result<Ready> {
+) -> Result<(Ready, Option<Module>)> {
     let mut found = Ready {
         reasons: never(start.entry, module),
         ..Ready::default()
     };
     let [program] = start.entry.programs.as_slice() else {
-        return Ok(found);
+        return Ok((found, None));
     };
     if !found.reasons.is_empty() {
-        return Ok(found);
+        return Ok((found, None));
     }
     let held = held(log, &program.module, module.is_some(), chunks).await?;
     let mut needs = level(start.entry, start.given);
@@ -291,7 +293,7 @@ pub(crate) async fn look<L: Log + Caches>(
     for ((name, stream), tail) in named.into_iter().zip(tails) {
         exists(name, stream, tail, &mut found)?;
     }
-    Ok(found)
+    Ok((found, held.module))
 }
 
 /// Whether admission is meant to run, and that it knows records of level
@@ -344,9 +346,9 @@ async fn admission<L: Log>(log: &L, needs: u32, found: &mut Ready) -> Result<boo
 async fn admission_reads<L: Log>(log: &L, spec: &WorkloadSpec) -> Result<Option<u32>> {
     let decisions = decisions_stream();
     let context = || format!("read admission's latest decision on {}", decisions.name);
-    let tail = match log.tail(&decisions).await {
-        Err(ReadError::NoStream | ReadError::Unassigned) => return Ok(None),
-        tail => tail.map_err(said).with_context(context)?,
+    let tail = walk::known_tail(log, &decisions).await;
+    let Some(tail) = tail.map_err(said).with_context(context)? else {
+        return Ok(None);
     };
     let mut end = tail;
     for window in WINDOWS {
@@ -387,6 +389,8 @@ struct Held {
     keyed: bool,
     reason: Option<Reason>,
     unchecked: Option<String>,
+    /// All of it, when that was read and the caller has none.
+    module: Option<Module>,
 }
 
 /// Looks for module `hash`. When it was `given` too, what the cluster lacks is
@@ -416,9 +420,16 @@ async fn held<L: Log>(log: &L, hash: &str, given: bool, chunks: Chunks) -> Resul
         bytes: Some(bytes),
         ..Held::default()
     };
+    let whole = !given && chunks == Chunks::All;
+    let copy = |bytes: Vec<u8>| Module {
+        hash: hash.to_owned(),
+        bytes,
+    };
     let Some(manifest) = manifest else {
+        held.module = whole.then(|| copy(value));
         return Ok(held);
     };
+    let mut joined = Vec::new();
     held.keyed = manifest.keyed();
     let last = manifest.len().saturating_sub(1);
     let first = match chunks {
@@ -452,6 +463,16 @@ async fn held<L: Log>(log: &L, hash: &str, given: bool, chunks: Chunks) -> Resul
             let why = why.to_string();
             return Ok(missing(Reason::BadModule { why }));
         }
+        if whole {
+            joined.extend_from_slice(&chunk);
+        }
+    }
+    if whole {
+        if let Err(why) = module::verify(hash, &joined) {
+            let why = why.to_string();
+            return Ok(missing(Reason::BadModule { why }));
+        }
+        held.module = Some(copy(joined));
     }
     Ok(held)
 }

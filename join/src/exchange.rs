@@ -19,7 +19,9 @@ use crate::attest::{self, Attester, Evidence};
 use crate::clock;
 use crate::config::{JoinConfig, TokenSecret};
 use crate::keys::{self, KeySet};
-use crate::state::{Data, ISSUED, ISSUER_ROOT, MODE_PENDING, Reason, Role, Stop, classify};
+use crate::state::{
+    Data, ISSUED, ISSUER_ROOT, ISSUERS, MODE_PENDING, Reason, Role, Stop, classify,
+};
 use crate::tls::{EXPORTER_LEN, Session};
 use crate::wire::{
     ATTESTED_VERSION, Attested, Kind, Message, PROTOCOL_VERSION, ProofEntry, Refusal,
@@ -114,6 +116,40 @@ impl std::fmt::Debug for Local<'_> {
             .field("join_env", &self.join_env)
             .finish_non_exhaustive()
     }
+}
+
+/// The `join/env` lines the join itself writes, for the names the image's
+/// services list in `join_env` and no others, since the init refuses a
+/// `join/env` naming one no service takes: the config's issuer addresses,
+/// in its order, the issuer's name, and whether this join attested
+/// (renew.md).
+#[must_use]
+pub fn issuer_lines(config: &JoinConfig, join_env: &[&str], attested: bool) -> Vec<u8> {
+    let addresses: Vec<String> = config
+        .issuer_addresses()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let mut out = String::new();
+    for (name, value) in [
+        (crate::answer::ISSUERS_ENV, addresses.join(",")),
+        (
+            crate::answer::ISSUER_NAME_ENV,
+            config.issuer_name().to_owned(),
+        ),
+        (
+            crate::answer::ATTESTED_ENV,
+            if attested { "1" } else { "0" }.to_owned(),
+        ),
+    ] {
+        if join_env.contains(&name) {
+            out.push_str(name);
+            out.push('=');
+            out.push_str(&value);
+            out.push('\n');
+        }
+    }
+    out.into_bytes()
 }
 
 /// Runs steps 6 (after the handshake) to 8.
@@ -218,22 +254,28 @@ pub fn exchange(
         Some(a) => keys.fingerprint_attested(&a.cluster_key),
         None => keys.fingerprint(),
     };
+    let did_attest = attested.is_some();
     channel.send(&Message::Proof { entries, attested })?;
 
     match channel.receive()? {
         Message::Issued(issued) => {
             let roots = config.roots();
+            let own_lines = issuer_lines(config, local.join_env, did_attest);
             answer::check(
                 &issued,
                 &Expected {
                     roots: &roots,
                     keys: &keys,
                     join_env: local.join_env,
+                    own_env: own_lines.len(),
                     now: (local.now)(),
                 },
             )?;
-            // Step 8. The root first: a run that finds `issued` must find it
-            // too, since step 9 installs it and the issuer is not asked again.
+            // Step 8. The root and the issuer's addresses first: a run that
+            // finds `issued` must find them too, since step 9 installs them
+            // and neither the issuer nor the config is read again.
+            data.write(ISSUERS, &own_lines, MODE_PENDING)
+                .map_err(|e| classify(&e))?;
             let root = channel.issuer_root()?;
             data.write(ISSUER_ROOT, &root, MODE_PENDING)
                 .map_err(|e| classify(&e))?;

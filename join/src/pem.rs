@@ -98,6 +98,24 @@ pub fn decode(label: &str, text: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     (again.as_slice() == text).then_some(der)
 }
 
+/// The DER of each block in a file of one or more blocks with `label`,
+/// each written as [`push`] writes it and nothing between them: a chain,
+/// leaf first. `None` for an empty file or anything else.
+#[must_use]
+pub fn decode_all(label: &str, text: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut end = Vec::new();
+    boundary(&mut end, "END", label);
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let at = rest.windows(end.len()).position(|w| w == end.as_slice())?;
+        let (block, after) = rest.split_at(at.checked_add(end.len())?);
+        out.push(decode(label, block)?.to_vec());
+        rest = after;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn boundary(out: &mut Vec<u8>, which: &str, label: &str) {
     out.extend_from_slice(b"-----");
     out.extend_from_slice(which.as_bytes());

@@ -234,7 +234,7 @@ def check(a, stack, work, processes):
     stack("stop", "-t", "2", "broker-1", "broker-2", "broker-3")
     follow.wait("the brokers' stop is said", r"^cluster (lost|unread|slow)", 45, since)
     time.sleep(3)
-    shot("5-brokers-stopped")
+    shot("5-brokers-stopped", "home")
     since = time.time()
     stack("start", "broker-1", "broker-2", "broker-3")
     follow.wait("the cluster is back", r"counter@node-\d:running", 180, since)

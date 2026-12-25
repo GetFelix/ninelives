@@ -12,7 +12,7 @@ use crate::audit::Outcome;
 use crate::connect;
 use crate::data::{self, Stand};
 use crate::feed::{Feed, Host, Place};
-use crate::names::{self, Known, Row, Thing};
+use crate::names::{self, Known, Nothing, Row, Thing};
 use crate::teams::{self, Session};
 use crate::view::View;
 use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
@@ -356,6 +356,7 @@ pub(crate) fn Shell() -> Element {
     let lost = lost_machines(&machines);
 
     let (reporting_now, programs_now) = (reporting.clone(), programs.clone());
+    let lost_now = lost.clone();
     let jump = use_callback(move |()| {
         let q = query.read().trim().to_lowercase();
         if q.is_empty() {
@@ -375,13 +376,14 @@ pub(crate) fn Shell() -> Element {
             let bound = feed.names.peek();
             let all = Known {
                 machines: machines_known.then_some(reporting_now.as_slice()),
-                lost: &[],
+                lost: &lost_now,
                 vms: vms.value().map(Vec::as_slice),
                 workloads: workloads_known.then_some(programs_now.as_slice()),
                 bound: bound.value(),
             };
             match names::parts(&q).map(|p| names::show(&p, &all)) {
-                Some(Ok(_)) => {
+                // The page of a lost machine says that it is.
+                Some(Ok(_) | Err(Nothing::Lost(_))) => {
                     nav.push(Route::names(&q));
                 }
                 _ => {

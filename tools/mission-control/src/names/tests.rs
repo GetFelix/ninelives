@@ -229,12 +229,10 @@ fn a_machine_that_stopped_reporting_has_no_path_and_is_not_forgotten() {
     assert_eq!(drawn(&known, &[]), ["node/ 1, 1 lost", " worker-1 34%"]);
     let page = show(&parts("/node").unwrap(), &known).unwrap();
     assert!(page.note.unwrap().starts_with("1 machine stopped"));
-    let gone = |path: &str| match show(&parts(path).unwrap(), &known) {
-        Err(Nothing::Absent(why)) => why,
-        other => panic!("{other:?}"),
-    };
-    assert!(gone("/node/worker-2/log").starts_with("worker-2 stopped reporting."));
-    assert!(gone("/node/worker-3").starts_with("None of the machines"));
+    let at = |path: &str| show(&parts(path).unwrap(), &known);
+    let gone = Err(Nothing::Lost("worker-2".to_string()));
+    assert_eq!(at("/node/worker-2/log"), gone);
+    assert!(matches!(at("/node/worker-3"), Err(Nothing::Absent(_))));
 }
 
 #[test]

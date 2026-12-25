@@ -127,6 +127,8 @@ pub(crate) struct Shown {
 pub(crate) enum Nothing {
     /// Nothing is there.
     Absent(String),
+    /// This machine was there and stopped reporting.
+    Lost(String),
     /// What would say so was not read.
     Unread(&'static str),
 }
@@ -188,9 +190,7 @@ pub(crate) fn show(parts: &[String], known: &Known) -> Result<Shown, Nothing> {
                 fx: None,
                 ..s
             }),
-            ("node", [id, ..]) if known.lost.contains(id) => Err(Nothing::Absent(format!(
-                "{id} stopped reporting. A machine has no path until it reports again."
-            ))),
+            ("node", [id, ..]) if known.lost.contains(id) => Err(Nothing::Lost(id.clone())),
             ("node", [id, file @ ..]) => {
                 let found = one(top, id, known.machines, "machines", &node(id))?;
                 part(found, file)

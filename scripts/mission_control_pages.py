@@ -77,6 +77,7 @@ PAGES = [
     ("/names/:..path", "/names/plant/line-4/vision", "names-name"),
     ("/names/:..path", "/names/node", "names-machines"),
     ("/names/:..path", "/names/svc/no-such", "names-unknown"),
+    ("/names/:..path", "/names/node/worker-2", "names-lost-machine"),
     ("/access", "/access", "access"),
     ("/audit", "/audit", "audit"),
     # What a cluster can fill, in each state a read can be in (src/feed.rs).

@@ -26,7 +26,10 @@ pub(crate) fn Names(path: Vec<String>) -> Element {
         .value()
         .filter(|_| datacenter)
         .map(|m| things_of_machines(m, machines.stale()));
-    let lost = machines.value().map_or(Vec::new(), |m| lost_machines(m));
+    let lost = machines
+        .value()
+        .filter(|_| datacenter)
+        .map_or(Vec::new(), |m| lost_machines(m));
     let programs = workloads
         .value()
         .map(|w| things_of_workloads(w, workloads.stale()));
@@ -48,7 +51,7 @@ pub(crate) fn Names(path: Vec<String>) -> Element {
     let found = names::show(&parts, &known);
     let title = match &found {
         Ok(shown) => shown.path.clone(),
-        Err(Nothing::Absent(_)) => format!("Nothing at /{}", parts.join("/")),
+        Err(Nothing::Absent(_) | Nothing::Lost(_)) => format!("Nothing at /{}", parts.join("/")),
         Err(Nothing::Unread(_)) => format!("/{}, not read", parts.join("/")),
     };
     rsx! {
@@ -65,6 +68,14 @@ pub(crate) fn Names(path: Vec<String>) -> Element {
                     p { "{why}" }
                     p { style: "margin-bottom:0",
                         Link { to: Route::names("/"), "See the whole tree" }
+                    }
+                }
+            },
+            Err(Nothing::Lost(id)) => rsx! {
+                Panel { title: "Machine lost",
+                    p { "{id} stopped reporting. A machine has no path until it reports again." }
+                    p { style: "margin-bottom:0",
+                        Link { to: Route::names("/node"), "See the machines that report" }
                     }
                 }
             },

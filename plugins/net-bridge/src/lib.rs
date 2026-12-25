@@ -1,0 +1,25 @@
+//! `ninelives:net-bridge`'s helper (docs/components/net-bridge.md): the
+//! guest bridges, uplinks and taps of guest-network.md, made over
+//! rtnetlink, with each guest port's MAC pinned and the port locked before
+//! it is up.
+//!
+//! - [`names`]: the devices' names, VLANs and MACs.
+//! - [`rtnl`]: the rtnetlink messages, built and read as bytes, so tests
+//!   hold every request to its layout.
+//! - [`devices`]: the steps, on a netlink socket in the caller's network
+//!   namespace.
+//!
+//! - [`taps`]: the taps socket that hands the descriptors to the VM driver
+//!   and the guest DHCP responder, and the per-VM epoch fence.
+
+#![deny(unsafe_code)]
+
+#[cfg(target_os = "linux")]
+pub mod devices;
+pub mod names;
+pub mod rtnl;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod sys;
+#[cfg(target_os = "linux")]
+pub mod taps;

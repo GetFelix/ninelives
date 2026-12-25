@@ -119,6 +119,9 @@ impl<'a> Members<'a> {
                 kind => {
                     let kind = match kind {
                         b"0" | b"\0" => Kind::File,
+                        // Some readers go past a directory's bytes and others read
+                        // them as the next entry.
+                        b"5" if size > 0 => return bad("a directory has a size"),
                         b"5" => Kind::Directory,
                         other => Kind::Other(other.first().copied().unwrap_or_default()),
                     };

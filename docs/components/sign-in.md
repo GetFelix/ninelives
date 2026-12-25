@@ -38,7 +38,9 @@ reaches what and changes it only through Felix's RBAC API.
 1. **Key and nonce.** A fresh P-256 key per sign-in, non-exportable where the
    platform offers it (Secure Enclave, Android Keystore, a TPM), otherwise in
    the platform key store; never in a file, and no key store means no
-   sign-in. `nonce = b64url(SHA-256(salt ‖ SPKI))` commits to the key.
+   sign-in. `nonce = b64url(SHA-256(salt ‖ SPKI))` commits to the key. The
+   salt is 32 random bytes and the SPKI a P-256 one of 91, and `nl-people`
+   refuses any other length, so the pair can be read only one way.
 2. **Authorize.** A public client, authorization code with PKCE (S256),
    `state`, the nonce and `max_age` 43200, in the system browser, never an
    embedded view (RFC 8252). Redirect to `http://127.0.0.1:<random port>/cb`
@@ -87,7 +89,8 @@ registered client id; `exp` is in the future, `iat` within 10 minutes and
 `exp - iat` within the bound; `nonce` equals `b64url(SHA-256(salt ‖ SPKI))`
 of the CSR, whose self-signature verifies; the issuer's two-factor rule holds;
 `auth_time` is within 12 hours; `iss` is not the cluster issuer's name, so no
-person can be issued a machine principal. At most 30 Persons per principal
+person can be issued a machine principal. Trust IdP refuses an issuer holding
+`|`, the separator in the principal id. At most 30 Persons per principal
 per hour and 10 failures per source per minute.
 
 **Registry**, an append-only file like the issuer's, changed only by Admin
@@ -222,7 +225,7 @@ shows names as the person's own claim. The Viewer template gains
 | A groups claim that grants too much | IdP group owners decide membership: the page marks wide mappings, and Choice 4 keeps groups off cluster scope |
 | Confused deputy between tenants | A certificate binds a principal, not a tenant; each exchange needs the tenant to trust the issuer, and a second tenant can trust an issuer only with cluster scope. Revocation is per tenant, which the page says |
 | Malicious IdP registered by a tenant admin | Felix lets `tenant.manage:tenant:T` add a new issuer, but its tokens never get a certificate, because only operators register issuers at `nl-people`; and its principals and groups are scoped by its `iss`, so it could reach only what that admin can grant anyway. A `jwks_url` it names is unreachable (S18) |
-| `nl-people` compromised | Removes the device binding only: it can certify any principal's key, but tokens still need an ID token Felix verifies. It holds no Felix credential and no machine CA |
+| `nl-people` compromised | Removes the device binding only: it can certify any principal's key, a machine's too, on the two listeners that trust the People CA, but tokens still need an ID token or an assertion Felix verifies. It holds no Felix credential and no machine CA |
 | Code interception | PKCE, loopback or claimed `https` redirects, `state` |
 
 Meets S10 for people. Adds an S7 row (7444 on the issuer role).

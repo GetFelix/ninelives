@@ -99,7 +99,8 @@ that runs them.
   KVM (180 s) is used where the host has it, and has not been tested. The three
   boots, pass and fail rules and corruption cases are the x86_64 ones. The logs
   are `boot-serial-logs-aarch64`.
-- **Size budget.** `images/budget.toml` has an `[aarch64]` table. Its limits are the first build's sizes plus 20%. The kernel
+- **Size budget.** `images/budget.toml` has an `[aarch64]` table. Its limits are the first build's sizes plus 20%, except the
+  root's, which was raised for felixd 0.2.0-preview.3. The kernel
   image is not compressed, so the UKI is larger than x86_64's.
 
 ### Boot test

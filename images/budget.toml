@@ -13,8 +13,13 @@ raw = 782681702
 # The first aarch64 build's sizes (erofs 40906752, UKI and ESP files 10970624,
 # raw 490754048) plus 20 percent. The UKI is larger than x86_64's because the
 # arm64 kernel image is not compressed.
+#
+# root_erofs was raised for felixd 0.2.0-preview.3, whose binary is 2822200
+# bytes larger than preview.2's: it hosts drivers and services and sandboxes
+# them. The largest aarch64 root, the issuer's, went from 48295936 bytes (98%
+# of the old limit) to 51118080. The limit is that plus 20 percent.
 [aarch64]
-root_erofs = 49088102
+root_erofs = 61341696
 uki = 13994253
 esp_files = 13994253
 raw = 588904857

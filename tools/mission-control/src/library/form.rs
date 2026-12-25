@@ -23,10 +23,15 @@ pub(crate) struct Form {
     /// these, and of all once a start was tried.
     pub(crate) seen: BTreeSet<String>,
     pub(crate) tried: bool,
+    /// How many machines keep each stream.
+    pub(crate) copies: String,
 }
 
-/// The place of the name.
+/// The places of the name and of the copies.
 pub(crate) const APP: &str = "app";
+pub(crate) const COPIES: &str = "copies";
+/// As `fx` takes when none is given.
+const USUAL_COPIES: &str = "3";
 
 pub(crate) fn setting(program: &Program, id: &str) -> String {
     format!("program.{}.setting.{id}", program.name)
@@ -46,6 +51,7 @@ impl Form {
         let app = first.chain(numbered).find(free).unwrap_or_default();
         Form {
             app,
+            copies: USUAL_COPIES.to_string(),
             ..Form::default()
         }
     }
@@ -84,12 +90,28 @@ impl Form {
         let all = entry.programs.iter().map(|p| (p.module.clone(), 1));
         let given = self.given(entry, &all.collect());
         let none = "0".repeat(64);
-        let found = start::body(entry, &none, &self.app, &given, 1);
+        let copies = self.copies();
+        let found = start::body(entry, &none, &self.app, &given, copies.unwrap_or(1));
         let mut by_field = BTreeMap::new();
+        if copies.is_none() {
+            by_field.insert(COPIES.to_string(), "is not a whole number".to_string());
+        }
         for problem in found.err().unwrap_or_default() {
-            by_field.entry(problem.at).or_insert(problem.what);
+            // What is wrong with a program's id is the name's to put right.
+            let id = |p: &Program| problem.at == format!("program.{}", p.name);
+            let at = if entry.programs.iter().any(id) {
+                APP.to_string()
+            } else {
+                problem.at
+            };
+            by_field.entry(at).or_insert(problem.what);
         }
         by_field
+    }
+
+    /// How many machines keep each stream, if that is a number.
+    pub(crate) fn copies(&self) -> Option<u32> {
+        self.copies.trim().parse().ok()
     }
 
     /// The problem to show beside the field at `place`, if it is time to.
@@ -106,6 +128,9 @@ impl Form {
     pub(crate) fn command(&self, entry: &Entry) -> String {
         let mut words = vec![format!("fx library start {}", entry.id)];
         words.push(format!("--as {}", quoted(&self.app)));
+        if self.copies.trim() != USUAL_COPIES {
+            words.push(format!("--copies {}", quoted(self.copies.trim())));
+        }
         for (_, given) in self.given(entry, &BTreeMap::new()) {
             for (name, from) in given.streams {
                 if let Stream::Named(stream) = from {
@@ -124,6 +149,18 @@ impl Form {
 pub(crate) fn ids(entry: &Entry, app: &str) -> Vec<String> {
     let one = |program: &Program| start::id(app, &program.name);
     entry.programs.iter().map(one).collect()
+}
+
+/// What is wrong with a field, as the sentence under it.
+pub(crate) fn fault(what: &str) -> String {
+    let of_it = ["is ", "holds ", "would be "];
+    let what = what.trim_end_matches('.');
+    if of_it.iter().any(|start| what.starts_with(start)) {
+        return format!("This {what}.");
+    }
+    let mut chars = what.chars();
+    let first = chars.next().map(|c| c.to_uppercase().to_string());
+    format!("{}{}.", first.unwrap_or_default(), chars.as_str())
 }
 
 /// `text` as one word of a shell's command.

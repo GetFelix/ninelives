@@ -114,3 +114,40 @@ fn the_command_starts_the_same() {
         form.command(&check)
     );
 }
+
+#[test]
+fn copies_are_a_whole_number_above_zero() {
+    let alert = entry("threshold-alert");
+    let mut form = filled(&alert, &[("above", "80")]);
+    assert_eq!(form.copies(), Some(3));
+    assert!(!form.command(&alert).contains("--copies"));
+    form.copies = " 1 ".to_string();
+    assert_eq!(form.problems(&alert), BTreeMap::new());
+    assert!(form.command(&alert).contains(" --copies 1 "));
+    for wrong in ["", "0", "-1", "two", "1.5"] {
+        form.copies = wrong.to_string();
+        assert!(form.problems(&alert).contains_key(COPIES), "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_name_that_makes_too_long_an_id_is_said_at_the_name() {
+    let alert = entry("threshold-alert");
+    let mut form = filled(&alert, &[("above", "80")]);
+    form.app = "a".repeat(48);
+    let problems = form.problems(&alert);
+    // The app's own bound is the shorter one for this entry.
+    assert_eq!(problems, BTreeMap::new());
+    form.app = "a".repeat(49);
+    assert!(form.problems(&alert).contains_key(APP));
+}
+
+#[test]
+fn a_fault_is_a_sentence() {
+    assert_eq!(fault("is needed"), "This is needed.");
+    assert_eq!(
+        fault("one of above, below is needed"),
+        "One of above, below is needed."
+    );
+    assert_eq!(fault("holds no pair"), "This holds no pair.");
+}

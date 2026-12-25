@@ -44,7 +44,7 @@ pub(crate) fn Library(find: Find) -> Element {
     rsx! {
         PageHead {
             title: "Library",
-            lede: "Workloads you will be able to start without writing code. None can be started yet.",
+            lede: "Workloads you can start without writing code.",
         }
         div { class: "toolbar",
             input {
@@ -125,7 +125,7 @@ pub(crate) fn Library(find: Find) -> Element {
             }
         }
         p { class: "note",
-            "These are the entries kept with NineLives' source. No cluster offers them yet."
+            "These entries come with mission control. Their programs are not published yet, so none can be started."
         }
     }
 }
@@ -137,15 +137,7 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
         .iter()
         .find(|e| e.id.publisher == publisher && e.id.name == name);
     let Some(e) = found else {
-        return rsx! {
-            PageHead { title: name.clone(), lede: "Library" }
-            Panel { title: "Not found",
-                p { "The library has no entry “{publisher}/{name}”." }
-                p { style: "margin-bottom:0",
-                    Link { to: Route::Library { find: Find::default() }, "See all entries" }
-                }
-            }
-        };
+        return rsx! { Unknown { publisher, name } };
     };
     let figures = library::figures(&e.watch);
     let alerts: Vec<(String, String)> = e
@@ -165,12 +157,12 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
             title: e.name.clone(),
             lede: e.summary.clone(),
             actions: rsx! {
-                button { class: "btn off", disabled: true, "aria-describedby": "start-off", "Start" }
+                Link { class: "btn primary", to: library::start(e), "Start" }
                 Link { class: "btn", to: Route::Library { find: Find::default() }, "See all" }
             },
         }
-        p { id: "start-off", class: "callout calm", style: "margin:0 0 var(--surface-gap)",
-            {library::start_off(e)}
+        if let Some(why) = library::start_off(e) {
+            p { class: "callout calm", style: "margin:0 0 var(--surface-gap)", {why} }
         }
         Panel { title: "About",
             dl { class: "kv",
@@ -224,6 +216,20 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
                     dt { "Alert" }
                     dd { "When {when}: “{says}”" }
                 }
+            }
+        }
+    }
+}
+
+/// Stands in for an entry the library does not have.
+#[component]
+pub(super) fn Unknown(publisher: String, name: String) -> Element {
+    rsx! {
+        PageHead { title: name.clone(), lede: "Library" }
+        Panel { title: "Not found",
+            p { "The library has no entry “{publisher}/{name}”." }
+            p { style: "margin-bottom:0",
+                Link { to: Route::Library { find: Find::default() }, "See all entries" }
             }
         }
     }

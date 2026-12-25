@@ -259,6 +259,8 @@ authenticated, never a name in the request. The requester of a workload's
 first accepted request owns it, and admission rejects a change or stop from
 anyone else unless its policy lists them as an operator (felixd #380), so
 `fx run` on an existing workload's id is a request only its owner can make.
+Admission also rejects a workload that reads another owner's output, as
+`not_reader`, unless the policy shares that stream.
 
 Admission does not compare a request with the workload's history, so `fx run`
 does, before writing anything, the way `felixd run` does. On a workload that

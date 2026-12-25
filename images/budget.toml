@@ -5,20 +5,22 @@
 #
 # uki and esp_files grew by the boot splash (boot/splash.bmp, 691254 bytes)
 # plus 20%: 829505 bytes on both architectures.
+#
+# root_erofs is the production root with chrony in it (#59) plus 20%:
+# 141737984 bytes on x86_64 and 57982976 on aarch64. chrony and the libraries
+# it links, GnuTLS above all, are 4 to 5 MB of it. The issuer image's root,
+# the largest, is 144674816 and 60715008 bytes.
 [x86_64]
-root_erofs = 146846515
+root_erofs = 170085580
 uki = 7018971
 esp_files = 7018971
 raw = 782681702
 
 # The first aarch64 build's sizes (erofs 40906752, UKI and ESP files 10970624,
 # raw 490754048) plus 20 percent. The UKI is larger than x86_64's because the
-# arm64 kernel image is not compressed. The root's limit was set again with
-# felixd 0.2.0-preview.3, to the production root's 48381952 bytes plus 20
-# percent: felixd's binary alone is 43187360 bytes of it, 2822200 more than in
-# 0.2.0-preview.2, and the issuer image's root (51118080) was over the limit.
+# arm64 kernel image is not compressed.
 [aarch64]
-root_erofs = 58058342
+root_erofs = 69579571
 uki = 13994253
 esp_files = 13994253
 raw = 588904857

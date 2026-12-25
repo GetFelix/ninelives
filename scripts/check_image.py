@@ -46,8 +46,9 @@ FS_TOOL_NAME = re.compile(r"^(mke2fs|mkfs(\..*)?|e2fsck|fsck(\..*)?|resize2fs|tu
                           r"mklost\+found|xfs_.*|btrfs.*)$")
 BANNED_PACKAGES = {"apt", "dpkg", "aptitude", "gcc", "g++", "clang", "make", "openssh-server", "openssh-client", "bash", "dash",
                    "perl", "perl-base", "python3", "sudo", "login", "passwd"}
+PRIVATE_KEY = re.compile(rb"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY")
 SECRET_PATTERNS = [
-    re.compile(rb"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY"),
+    PRIVATE_KEY,
     re.compile(rb"\bghp_[A-Za-z0-9]{36}\b"),
     re.compile(rb"\bgithub_pat_[A-Za-z0-9_]{50,}\b"),
     re.compile(rb"\bAKIA[0-9A-Z]{16}\b"),
@@ -413,14 +414,31 @@ def check_filters(entries, work: pathlib.Path, run=subprocess.run):
     return errors
 
 
-def check_secrets(entries):
+def check_secrets(entries, public_keys=(), origins=None):
+    """No private key and no token. public_keys is images/public-keys.toml:
+    private keys a Debian package publishes, such as a library's self-test
+    keys. One is let through only in the file it lists, unchanged from the
+    package it names, and only that many of them."""
     out = []
+    listed = {k["path"]: k for k in public_keys}
     for e in entries:
-        if e.kind == "file":
-            data = e.content()
-            for pat in SECRET_PATTERNS:
-                if pat.search(data):
+        if e.kind != "file":
+            continue
+        data = e.content()
+        for pat in SECRET_PATTERNS:
+            found = len(pat.findall(data))
+            known = listed.get(e.path) if pat is PRIVATE_KEY else None
+            if known is None:
+                if found:
                     out.append(f"secret: {e.path} matches {pat.pattern[:30]!r}")
+                continue
+            o = (origins or {}).get(e.path, {})
+            if (o.get("origin"), o.get("package"), o.get("sha256")) != ("deb", known["package"], e.sha256()):
+                out.append(f"secret: {e.path} is in images/public-keys.toml, but is not {known['package']}'s file")
+            elif found != known["keys"]:
+                out.append(f"secret: {e.path} holds {found} private keys, images/public-keys.toml says {known['keys']}")
+    out += [f"secret: {p} is in images/public-keys.toml and not in the image"
+            for p in sorted(set(listed) - {e.path for e in entries if e.kind == "file"})]
     return out
 
 
@@ -672,6 +690,7 @@ def main() -> int:
     shell_paths, shell_packages = (frozenset(x) for x in ic.variant_shells(args.variant, target))
     links = {l["path"]: l["target"] for l in (ic.load_toml(ic.IMAGES / "symlinks.toml").get("symlink", [])
                                               if (ic.IMAGES / "symlinks.toml").exists() else [])}
+    public_keys = ic.load_for_target(ic.IMAGES / "public-keys.toml", target)["file"]
     budget = ic.load_toml(ic.IMAGES / "budget.toml")[arch]
 
     errors: list[str] = list(range_errors)
@@ -745,7 +764,8 @@ def main() -> int:
         errors += check_setuid(entries) + check_times(entries, args.source_date_epoch) + check_xattrs(entries) + check_ownership(entries)
         errors += check_special(entries, links) + check_users(entries, users)
         errors += check_executables(entries, execs, shell_paths) + check_elf(entries) + check_needed(entries, execs) + check_needed_resolve(entries)
-        errors += check_packages(stage, keep, removals, lock, shell_packages) + check_origins(entries, origins) + check_faketime(entries) + check_secrets(entries)
+        errors += check_packages(stage, keep, removals, lock, shell_packages) + check_origins(entries, origins) + check_faketime(entries)
+        errors += check_secrets(entries, public_keys, origins)
         errors += check_modules(entries)
         initdir = d / "init"
         initdir.mkdir()

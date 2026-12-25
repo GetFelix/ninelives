@@ -36,6 +36,15 @@ It holds nothing its service does not already hold: the same uid, the same
 credential directory. What it adds is the connection to the issuer and,
 on an attested core machine, `nl-tpm`'s socket.
 
+The broker's and felixd's helpers also keep their service's Felix token
+chain alive: once a minute they check it and, only when it is dead,
+exchange an issuer assertion for a new one
+([Felix tokens for machine services](felix-tokens.md)). That needs
+`FELIX_CONTROLPLANE_URL` and `FELIX_AUTH_TENANT` from the join; without
+them the helper says so once and renews certificates only. The token
+check and the certificate schedule share one thread, so the seccomp
+profile has no thread calls.
+
 ## Its files
 
 All under `$DATA`, through one directory fd, every open beneath it, and
@@ -215,7 +224,7 @@ learns the place is open, below; the stagger lands with the restart.
 | uid, gid | The service's ([init design](init.md#programs-it-starts)) |
 | Landlock read | `/usr/lib/ninelives/nl-renew` and its libraries, `$DATA/credentials/<service>`, `$DATA/trust/` |
 | Landlock write | `$DATA/credentials/<service>`, `$DATA/trust-inbox/<service>`; the control plane's helper also its restart FIFO |
-| Network | TCP to the issuer port (7443) only (S7); the `nl-tpm` socket, a Unix socket, needs no network rule |
+| Network | TCP to the issuer port (7443) only (S7), and for the broker's and felixd's helpers the control plane's API port (8443, [felix-tokens.md](felix-tokens.md#privileges)); the `nl-tpm` socket, a Unix socket, needs no network rule |
 | Seccomp | [`images/seccomp/renew.toml`](../../images/seccomp/renew.toml): recorded from a real renewal ([init design](init.md#service-profiles)); `socket` Unix, IPv4 or IPv6 streams only, no `listen` |
 
 ## Slices

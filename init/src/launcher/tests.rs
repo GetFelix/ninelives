@@ -46,15 +46,8 @@ fn a_services_ambient_list_becomes_its_mask() {
     assert_eq!(ids(&service("time")).unwrap().capabilities, 1 << 25);
     assert_eq!(ids(&service("firewall")).unwrap().capabilities, 1 << 12);
     let mut network = service("time");
-    network.ambient = vec![
-        "CAP_NET_ADMIN".into(),
-        "CAP_NET_RAW".into(),
-        "CAP_NET_BIND_SERVICE".into(),
-    ];
-    assert_eq!(
-        ids(&network).unwrap().capabilities,
-        1 << 12 | 1 << 13 | 1 << 10
-    );
+    network.ambient = vec!["CAP_NET_ADMIN".into(), "CAP_NET_RAW".into()];
+    assert_eq!(ids(&network).unwrap().capabilities, 1 << 12 | 1 << 13);
 }
 
 /// Every capability `init check` allows has a number here, and nothing

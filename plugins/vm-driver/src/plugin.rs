@@ -59,6 +59,19 @@ pub trait Hypervisor: Send + Sync {
         epoch: u64,
         key: &ActionKey,
     ) -> impl Future<Output = Result<Verdict>> + Send;
+    /// [`Self::start`], given the desired entry `spec` was read from, so a
+    /// host that keeps it can tell after a restart which spec its QEMU runs
+    /// (#476). A host that keeps nothing just starts.
+    fn start_entry(
+        &self,
+        spec: &VmSpec,
+        _entry: &[u8],
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> impl Future<Output = Result<Verdict>> + Send {
+        self.start(spec, version, epoch, key)
+    }
     fn power_down(
         &self,
         vm: &VmId,
@@ -148,7 +161,14 @@ pub fn decide(
             .is_some_and(|d| seen.disks_open == Some(d.version)),
         other_spec: match (&seen.spec, &wanted) {
             (Some(runs), Some(d)) => needs_restart(runs, &d.spec),
-            _ => false,
+            // A QEMU whose spec the host does not know (adopted with no
+            // kept entry) and a newer entry: it may run another spec, so
+            // it is restarted rather than reported settled (#476).
+            (None, Some(d)) => match seen.qemu {
+                Qemu::Running { version } | Qemu::Starting { version, .. } => version < d.version,
+                _ => false,
+            },
+            (_, None) => false,
         },
     };
     let step = next(
@@ -222,14 +242,16 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
             // Both take the spec of the entry `next` saw, at the intent's
             // version: open-disks for the volumes it names.
             "open-disks" | "start" => {
-                let spec = match desired {
+                let (spec, value) = match desired {
                     Some(desired::Desired::Set { version: v, value }) if *v == version => {
-                        wire::vm_desired(&id, version, value)?.spec
+                        (wire::vm_desired(&id, version, value)?.spec, value)
                     }
                     _ => bail!("{resource}: {step} with no desired entry at version {version}"),
                 };
                 if step == "start" {
-                    self.host.start(&spec, version, epoch, key).await
+                    self.host
+                        .start_entry(&spec, value, version, epoch, key)
+                        .await
                 } else {
                     self.host.open_disks(&spec, version, epoch, key).await
                 }

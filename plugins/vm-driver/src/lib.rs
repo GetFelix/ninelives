@@ -18,5 +18,6 @@ pub mod host;
 pub mod plugin;
 pub mod pool;
 pub mod qemu;
+pub mod taps;
 pub mod volumes;
 pub mod wire;

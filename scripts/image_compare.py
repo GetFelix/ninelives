@@ -3,15 +3,16 @@
 
   image_compare.py --a DIR --b DIR --report DIR
       [--kernel-a DIR --kernel-b DIR --init-a DIR --init-b DIR
-       --issuer-a DIR --issuer-b DIR]
+       --issuer-a DIR --issuer-b DIR --join-a DIR --join-b DIR]
 
 DIR for --a and --b is a build's output directory. Each holds SHA256SUMS over
 every output, and must name each of the outputs in REQUIRED, so two empty
 files cannot match. The two builds match only if both files are identical and
 every line in each is true of the files next to it, so a stale or edited
-SHA256SUMS cannot pass. The kernel, init and issuer directories are the
-kernel job's and the init job's artifacts of each build (the init job also
-builds nl-issuer); their files are compared by hash too.
+SHA256SUMS cannot pass. The kernel, init, issuer and join directories are
+the kernel job's and the init job's artifacts of each build (the init job
+also builds nl-issuer, and nl-join, nl-tpm and nl-renew); their files are
+compared by hash too.
 On a mismatch this writes a summary and the per-partition hashes of any
 differing disk, runs diffoscope on every output that differs, and exits 1. A
 diffoscope that fails to run exits 2. The caller never retries.
@@ -41,6 +42,7 @@ def kernel_files() -> tuple[str, ...]:
 
 INIT_FILES = ("init",)
 ISSUER_FILES = ("nl-issuer",)
+JOIN_FILES = ("nl-join", "nl-tpm", "nl-renew")
 
 
 def read_sums(d: pathlib.Path) -> dict[str, str]:
@@ -122,9 +124,13 @@ def main() -> int:
     ap.add_argument("--init-b", type=pathlib.Path)
     ap.add_argument("--issuer-a", type=pathlib.Path)
     ap.add_argument("--issuer-b", type=pathlib.Path)
+    ap.add_argument("--join-a", type=pathlib.Path)
+    ap.add_argument("--join-b", type=pathlib.Path)
     args = ap.parse_args()
-    if any(bool(a) != bool(b) for a, b in ((args.kernel_a, args.kernel_b), (args.init_a, args.init_b), (args.issuer_a, args.issuer_b))):
-        ap.error("--kernel-a and --kernel-b go together, and so do --init-a and --init-b, and --issuer-a and --issuer-b")
+    if any(bool(a) != bool(b) for a, b in ((args.kernel_a, args.kernel_b), (args.init_a, args.init_b),
+                                           (args.issuer_a, args.issuer_b), (args.join_a, args.join_b))):
+        ap.error("--kernel-a and --kernel-b go together, and so do --init-a and --init-b, --issuer-a and --issuer-b, "
+                 "and --join-a and --join-b")
     args.report.mkdir(parents=True, exist_ok=True)
     sums = {"a": read_sums(args.a), "b": read_sums(args.b)}
     problems = []
@@ -148,6 +154,7 @@ def main() -> int:
         ("kernel", args.kernel_a, args.kernel_b, kernel_files()),
         ("init", args.init_a, args.init_b, INIT_FILES),
         ("issuer", args.issuer_a, args.issuer_b, ISSUER_FILES),
+        ("join", args.join_a, args.join_b, JOIN_FILES),
     ):
         for n in names if da else ():
             if not (da / n).is_file() or not (db / n).is_file():

@@ -93,6 +93,11 @@ impl Mac {
         }
         Ok(Self(bytes))
     }
+
+    /// The six bytes.
+    pub fn bytes(self) -> [u8; 6] {
+        self.0
+    }
 }
 
 impl fmt::Display for Mac {

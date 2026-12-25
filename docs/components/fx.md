@@ -14,7 +14,8 @@ service's tree, and `fx bind` and `fx unbind`, which change it, are built
 `/vm`, `/vol`, `/node`, `/lib` and `/app` ([#505](https://github.com/GetFelix/ninelives/issues/505)),
 which `fx ls`, `fx cat`, `fx at` and `fx why` take, are built
 too ([Computed paths](#computed-paths)), and so is `fx vm import --dry-run`,
-which reads a Proxmox backup ([vm-import.md](vm-import.md)). So are
+which reads a Proxmox backup or an export from ESXi or VirtualBox
+([vm-import.md](vm-import.md)). So are
 `fx library list`, `show` and `start` ([`fx library`](#fx-library)). Four of
 the eight entries can be started: felixd's releases ship their modules.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
@@ -114,7 +115,7 @@ refused. A path names exactly one stream.
 | `fx cluster token --audience controlplane\|broker` | An assertion from the issuer, Felix's exchange or refresh | The operator's own token files, on their computer | [`fx cluster`](#fx-cluster) |
 | `fx cluster init` | What `fx cluster token` reads, for both audiences | Nothing itself: with `--yes`, it runs `felixd init`, which creates the namespace, its caches and grants and admission's spec | [`fx cluster`](#fx-cluster) |
 | `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
-| `fx vm import <backup> --dry-run` | A Proxmox backup on this computer, and no cluster | Nothing | [vm-import.md](vm-import.md) |
+| `fx vm import <backup or export> --dry-run` | A Proxmox backup, or an `.ova` or `.ovf`, on this computer, and no cluster | Nothing | [vm-import.md](vm-import.md) |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 

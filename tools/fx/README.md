@@ -193,8 +193,8 @@ nothing issues an operator one yet.
 fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmbr0=office
 ```
 
-says what of a Proxmox backup would come over to a cluster, what would differ
-and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
+says what of a Proxmox backup, or of an `.ova` or `.ovf` from ESXi or
+VirtualBox, would come over to a cluster, what would differ and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
 needs no cluster and no settings, and sends nothing: moving the VM isn't built
 yet.
 

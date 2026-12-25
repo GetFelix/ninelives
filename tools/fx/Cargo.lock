@@ -1126,6 +1126,10 @@ dependencies = [
 [[package]]
 name = "nl-vm-import"
 version = "0.1.0"
+dependencies = [
+ "flate2",
+ "ring",
+]
 
 [[package]]
 name = "num-traits"

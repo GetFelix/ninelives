@@ -1,0 +1,16 @@
+# ipam
+
+NineLives' IPAM controller ([guest-leases.md](../../docs/components/guest-leases.md), [#331](https://github.com/GetFelix/ninelives/issues/331)): guest address leases decided as a pure step over the networks and the VMs' entries, read in log order, so a replay gives the same leases.
+
+| Call | Does |
+|---|---|
+| `Network::check()` | A VLAN of 1 to 4094; a subnet with a prefix of 8 to 30 and no host bits; the gateway, if any, and the responder hosts of the subnet and not one address; a pool of hosts, in order, holding neither; at most 3 DNS servers |
+| `alloc::Ipam::new(quarantine_ms)`, `step(record)` | One input record (a network's entry or deletion, a VM's NICs or deletion), with the log's time and its place, in; the lease, refusal and release records it causes out, each naming that place. A NIC whose network, MAC and fixed address are unchanged keeps its lease; a changed or removed one releases it. A fixed address is leased if it is a host of the subnet, not the gateway's or the responder's, and no lease or quarantine holds it; otherwise the lowest free pool address. One MAC per network. A released address is held for `quarantine_ms` of the log's time. A refused NIC waits, and is tried again when its network's entry changes or a quarantine ends, in NIC order |
+
+A network that is deleted, or whose entry does not check, refuses new leases; leases it gave stay until their NICs change.
+
+**Not yet:** the workload around the step (reading the network and VM streams, writing `ipam.leases`, the cache the responder reads), which comes with felixd's workload runtime.
+
+```
+cargo test
+```

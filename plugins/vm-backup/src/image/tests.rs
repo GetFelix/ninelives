@@ -8,6 +8,9 @@ use std::cell::RefCell;
 use std::io::Read as _;
 use std::time::Duration;
 
+use nl_vm_images::blocks;
+use nl_vm_images::parts::Parts;
+
 use super::*;
 
 /// The object in memory; the first GETs that start in `bad_once` see one
@@ -31,17 +34,6 @@ impl Ranges for Object {
     }
 }
 
-/// Parts of a range each, so a part read again is one GET.
-const P: u64 = RANGE;
-
-fn image() -> Vec<u8> {
-    // Data, a stretch of zeros a range long, data again, a short end.
-    let mut v: Vec<u8> = (0..RANGE).map(|i| (i % 251) as u8 + 1).collect();
-    v.extend(vec![0u8; RANGE as usize]);
-    v.extend((0..RANGE / 2 + 512).map(|i| (i % 13) as u8));
-    v
-}
-
 fn temp(len: u64) -> (File, std::path::PathBuf) {
     let path = std::env::temp_dir().join(format!(
         "nl-backup-image-{}-{len}-{:?}",
@@ -63,64 +55,111 @@ fn until() -> Instant {
     Instant::now() + Duration::from_secs(60)
 }
 
+/// An image with data, a zero block, data, and a short end; its object
+/// encrypted under a new key; and its record, with object parts of
+/// `part` bytes.
+fn made(part: u64) -> (Vec<u8>, Record, ImageKey, Vec<u8>) {
+    let mut raw: Vec<u8> = (0..3 * BLOCK).map(|i| (i % 251) as u8 + 1).collect();
+    raw.extend(vec![0u8; BLOCK as usize]);
+    raw.extend((0..BLOCK).map(|i| (i % 13) as u8 + 1));
+    raw.extend(vec![7u8; 4096]);
+    let (id, length, present) = blocks::scan(&raw[..]).unwrap();
+    let key = ImageKey::random(&ring::rand::SystemRandom::new()).unwrap();
+    let mut object = Vec::new();
+    blocks::encrypt(&raw[..], &key, &id, &present, |b| {
+        object.extend_from_slice(b);
+        Ok(())
+    })
+    .unwrap();
+    let parts = Parts::of_with_part(&object[..], part).unwrap();
+    let record = Record {
+        id,
+        length,
+        present,
+        object: parts,
+    };
+    (raw, record, key, object)
+}
+
+fn read(path: &std::path::Path) -> Vec<u8> {
+    let mut got = Vec::new();
+    File::open(path).unwrap().read_to_end(&mut got).unwrap();
+    got
+}
+
 #[test]
-fn a_fetch_writes_the_data_ranges_and_checks_the_parts() {
-    let bytes = image();
-    let record = Parts::of_with_part(&bytes[..], P).unwrap();
-    let object = Object {
-        bytes: bytes.clone(),
+fn a_fetch_opens_and_writes_the_present_blocks() {
+    let (raw, record, key, object) = made(3 * BLOCK);
+    let source = Object {
+        bytes: object,
         bad_once: RefCell::new(None),
         gets: RefCell::new(0),
     };
     let (out, path) = temp(record.length);
-    let done = fetch(&object, &record, &out, until()).unwrap();
-    assert_eq!(done.read, record.length);
-    // The range of zeros is not written.
-    assert_eq!(done.written, record.length - RANGE);
+    let done = fetch(&source, &record, &key, &out, until()).unwrap();
+    assert_eq!(done.read, record.object.length);
+    // The zero block is not written.
+    assert_eq!(done.written, record.length - BLOCK);
     assert_eq!(done.again, 0);
-    let mut got = Vec::new();
-    File::open(&path).unwrap().read_to_end(&mut got).unwrap();
-    assert!(got == bytes);
+    assert!(read(&path) == raw);
     std::fs::remove_file(path).unwrap();
 }
 
 #[test]
-fn a_part_that_reads_wrong_once_is_read_again() {
-    let bytes = image();
-    let record = Parts::of_with_part(&bytes[..], P).unwrap();
-    // The zero range reads wrong once: written whole on the second read.
-    let object = Object {
-        bytes: bytes.clone(),
-        bad_once: RefCell::new(Some(RANGE)),
+fn a_range_that_reads_wrong_once_is_read_again() {
+    let (raw, record, key, object) = made(3 * BLOCK);
+    let source = Object {
+        bytes: object,
+        bad_once: RefCell::new(Some(0)),
         gets: RefCell::new(0),
     };
     let (out, path) = temp(record.length);
-    let done = fetch(&object, &record, &out, until()).unwrap();
+    let done = fetch(&source, &record, &key, &out, until()).unwrap();
     assert_eq!(done.again, 1);
-    assert_eq!(*object.gets.borrow(), 4);
-    let mut got = Vec::new();
-    File::open(&path).unwrap().read_to_end(&mut got).unwrap();
-    assert!(got == bytes);
+    assert!(read(&path) == raw);
     std::fs::remove_file(path).unwrap();
 }
 
 #[test]
-fn bytes_that_are_not_the_record_are_refused() {
-    let bytes = image();
-    let record = Parts::of_with_part(&bytes[..], P).unwrap();
-    let mut other = bytes.clone();
-    other[5] ^= 1;
-    let object = Object {
-        bytes: other,
+fn what_a_fetch_refuses() {
+    let (_, record, key, object) = made(3 * BLOCK);
+    let (out, path) = temp(record.length);
+    // A block changed in the bucket: it never opens.
+    let mut changed = object.clone();
+    changed[(BLOCK + TAG) as usize + 9] ^= 1;
+    let source = Object {
+        bytes: changed,
         bad_once: RefCell::new(None),
         gets: RefCell::new(0),
     };
-    let (out, path) = temp(record.length);
-    match fetch(&object, &record, &out, until()) {
-        Err(ImageError::Refused(Refused::Part(0))) => {}
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(*object.gets.borrow(), 2);
+    assert!(matches!(
+        fetch(&source, &record, &key, &out, until()),
+        Err(ImageError::Refused(Refused::Block(1)))
+    ));
+    assert_eq!(*source.gets.borrow(), 2);
+    // Another key.
+    let other = ImageKey::random(&ring::rand::SystemRandom::new()).unwrap();
+    let source = Object {
+        bytes: object.clone(),
+        bad_once: RefCell::new(None),
+        gets: RefCell::new(0),
+    };
+    assert!(matches!(
+        fetch(&source, &record, &other, &out, until()),
+        Err(ImageError::Refused(Refused::Block(0)))
+    ));
+    // A record whose parts are not the object's.
+    let mut lying = record.clone();
+    lying.object.parts[0] = [0; 32];
+    let source = Object {
+        bytes: object,
+        bad_once: RefCell::new(None),
+        gets: RefCell::new(0),
+    };
+    assert!(matches!(
+        fetch(&source, &lying, &key, &out, until()),
+        Err(ImageError::Refused(Refused::Part(0)))
+    ));
     std::fs::remove_file(path).unwrap();
 }
 

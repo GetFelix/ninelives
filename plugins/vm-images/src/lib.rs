@@ -3,8 +3,11 @@
 //!
 //! - [`ImageId`], [`Kind`] and [`Entry`]: an image named by the SHA-256 of
 //!   its bytes, and its record, checked.
-//! - [`parts`]: the 256 MiB parts and their SHA-256s, computed by fx and
-//!   checked by a fetch, part by part and whole.
+//! - [`blocks`]: the image's encrypted 1 MiB blocks, which of them are
+//!   present, its key wrapped under its namespace's, and the image's check.
+//! - [`parts`]: the encrypted object's 256 MiB parts and their SHA-256s,
+//!   which the store checks on upload and a fetch checks as it reads.
+//! - [`record`]: what a fetch needs of the record, as text.
 //! - [`links`]: asking `nl-links` for signed links, and its answer sealed
 //!   to the asker (G6).
 //! - [`qcow2`]: a bounded qcow2 reader, so fx converts on the person's
@@ -12,9 +15,11 @@
 
 #![deny(unsafe_code)]
 
+pub mod blocks;
 pub mod links;
 pub mod parts;
 pub mod qcow2;
+pub mod record;
 
 use std::fmt;
 
@@ -108,7 +113,12 @@ pub struct Entry {
     pub kind: Kind,
     /// The raw length in bytes.
     pub length: u64,
-    /// Each part's SHA-256, in order ([`parts::PART`] bytes each).
+    /// Which blocks hold data.
+    pub present: blocks::Present,
+    /// The image's key, wrapped under its namespace's images key.
+    pub key: Vec<u8>,
+    /// Each part of the encrypted object's SHA-256, in order
+    /// ([`parts::PART`] bytes each).
     pub parts: Vec<[u8; 32]>,
     pub source: Option<Source>,
 }
@@ -120,7 +130,7 @@ pub enum EntryError {
     Name,
     /// Zero, past [`MAX_LENGTH`], or not a multiple of the kind's block.
     Length,
-    /// Not as many parts as the length has.
+    /// Not as many blocks or parts as the length has.
     Parts,
 }
 
@@ -155,7 +165,10 @@ impl Entry {
         {
             return Err(EntryError::Length);
         }
-        if parts::count(self.length) != self.parts.len() as u64 {
+        if self.present.blocks() != self.length.div_ceil(blocks::BLOCK)
+            || parts::count(blocks::object_len(self.length, &self.present))
+                != self.parts.len() as u64
+        {
             return Err(EntryError::Parts);
         }
         Ok(())

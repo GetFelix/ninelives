@@ -50,7 +50,7 @@ fn ranges_and_counts() {
     assert_eq!(count(512), 1);
     assert_eq!(count(PART), 1);
     assert_eq!(count(PART + 512), 2);
-    assert_eq!(count(MAX_LENGTH), 8192);
+    assert_eq!(count(crate::MAX_LENGTH), 8192);
     assert_eq!(range(PART + 512, 1), Some((PART, PART + 512)));
     assert_eq!(range(PART + 512, 2), None);
 }
@@ -73,10 +73,6 @@ fn parts_of_an_image_and_its_fetch() {
         .try_into()
         .unwrap();
     assert_eq!(record.parts[1], want);
-    assert_eq!(
-        *record.id.bytes(),
-        <[u8; 32]>::try_from(ring::digest::digest(&SHA256, &all).as_ref()).unwrap()
-    );
     assert_eq!(fetch(&record, &all[..]), Ok(()));
 }
 
@@ -96,10 +92,6 @@ fn what_a_fetch_refuses_and_a_rewind() {
     let mut long = all.clone();
     long.push(0);
     assert_eq!(fetch(&record, &long[..]), Err(Refused::Layout));
-    // Parts that match but add up to other bytes than the id.
-    let mut lying = record.clone();
-    lying.id = crate::ImageId::from_digest([9; 32]);
-    assert_eq!(fetch(&lying, &all[..]), Err(Refused::Checksum));
 
     // The bad part read again, right this time.
     let mut f = Fetch::new(&record);
@@ -133,13 +125,15 @@ fn a_four_gib_image() {
 #[test]
 fn a_record_as_text() {
     let record = Parts {
-        id: crate::ImageId::from_digest([1; 32]),
         length: PART + 512,
         part: PART,
         parts: vec![[2; 32], [3; 32]],
     };
     let text = record.to_text();
-    assert!(text.starts_with("id 0101"), "{text}");
+    assert!(
+        text.starts_with("length 268435968\npart 268435456\nsha256 0202"),
+        "{text}"
+    );
     assert_eq!(Parts::from_text(&text), Some(record.clone()));
     // A part too few, another part size, no last newline, an extra line.
     let short = text.rsplitn(3, '\n').nth(2).unwrap().to_owned() + "\n";

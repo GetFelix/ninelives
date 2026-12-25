@@ -149,11 +149,22 @@ mod linux {
             .ok_or_else(|| UsageError::Args("--timeout".into()))?;
         let record = std::str::from_utf8(record)
             .ok()
-            .and_then(nl_vm_images::parts::Parts::from_text)
+            .and_then(nl_vm_images::record::Record::from_text)
             .ok_or_else(|| UsageError::Args("the record does not read".into()))?;
-        let link = std::str::from_utf8(link)
-            .map(|l| l.trim_end_matches('\n'))
-            .map_err(|_| UsageError::Args("the link is not text".into()))?;
+        // `link <url>` and `key <base64>`, one line each.
+        let (link, key) = std::str::from_utf8(link)
+            .ok()
+            .and_then(|t| {
+                let mut lines = t.split_terminator('\n');
+                let link = lines.next()?.strip_prefix("link ")?;
+                let key = nl_vm_images::record::unbase64(lines.next()?.strip_prefix("key ")?)?;
+                let key: [u8; 32] = key.try_into().ok()?;
+                lines
+                    .next()
+                    .is_none()
+                    .then_some((link, nl_vm_images::blocks::ImageKey(key)))
+            })
+            .ok_or_else(|| UsageError::Args("the link descriptor does not read".into()))?;
         let text = read_path(&command.config, MAX_CONFIG_FILE)?;
         let text = String::from_utf8(text)
             .map_err(|_| UsageError::Args("the config is not UTF-8".into()))?;
@@ -166,7 +177,7 @@ mod linux {
             endpoint: &config.endpoint,
             target,
         };
-        let done = image::fetch(&ranges, &record, out, until).map_err(StepError::Image)?;
+        let done = image::fetch(&ranges, &record, &key, out, until).map_err(StepError::Image)?;
         Ok(vec![
             format!("read={}", done.read),
             format!("written={}", done.written),

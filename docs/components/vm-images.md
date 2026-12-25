@@ -184,13 +184,13 @@ for an image it does not hold:
    its descriptor, with the record, to `nl-backup`'s `image-fetch` step,
    the machine's one process that reaches the bucket (vm-backup.md).
 2. `nl-backup` asks `nl-links` for a read link and the image's key, and
-   reads the object in ranges of 8 blocks. Each part's SHA-256 is checked
-   as it completes, and a part that does not match is read once more, then
-   the fetch fails; each block is opened and written at its place in the
-   image, and absent blocks are left as holes, so a sparse image stays
-   sparse. The image's SHA-256 is checked over every block, holes as
-   zeros. The link and the key come in on a pipe, never on the command
-   line.
+   reads the object 8 blocks at a time. Each block is opened, which checks
+   it, and written at its place in the image; a range with a block that
+   does not open is read once more, then the fetch fails. Absent blocks
+   are left as holes, so a sparse image stays sparse. Each object part's
+   SHA-256 is checked as it ends, and the image's SHA-256 over every
+   block, holes as zeros, last. The link and the key come in on a pipe,
+   never on the command line.
 3. storage-local reads the file back, checks the whole SHA-256 against the
    id, syncs it and renames it into place. It then marks the image `ready`
    if it was `uploaded`, or `refused: checksum` if the parts add up to

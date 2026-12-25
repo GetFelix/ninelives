@@ -54,10 +54,12 @@ cargo test --features host
 
 `image-fetch` puts a VM image into a descriptor storage-local made
 ([vm-images.md](../../docs/components/vm-images.md), "Fetching onto a
-machine"). The image's record (`nl_vm_images::parts::Parts`, as text) and
-the signed link come on descriptors of their own; the link must name this
-machine's endpoint and bucket, or nothing is sent. It reads the object in
-8 MiB ranges, writes only those that hold data, checks each 256 MiB part as
-it ends and reads a part that does not match once more, then checks the
-whole against the id. It reads no key. `Request::presign` in the S3 module
-gives the links `nl-links` hands out.
+machine"). The image's record (`nl_vm_images::record::Record`, as text)
+comes on one descriptor, and the signed link and the image's key (`link
+<url>` and `key <base64>`) on another; the link must name this machine's
+endpoint and bucket, or nothing is sent. It reads the encrypted object 8
+blocks at a time, opens each block with the key, which checks it, writes it
+at its place so absent blocks stay holes, and reads a range once more when
+a block does not open. It checks the object's parts as they end and the
+image's SHA-256 last. It reads no key from the machine. `Request::presign`
+in the S3 module gives the links `nl-links` hands out.

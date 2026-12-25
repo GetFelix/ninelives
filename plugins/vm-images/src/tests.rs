@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 use super::*;
 
@@ -20,13 +20,25 @@ fn an_id_is_64_lower_case_hex_and_prints_back() {
     }
 }
 
+/// Every block present.
+fn present(length: u64) -> blocks::Present {
+    let n = length.div_ceil(blocks::BLOCK);
+    let mut bits = vec![0xffu8; n.div_ceil(8) as usize];
+    if !n.is_multiple_of(8) {
+        *bits.last_mut().unwrap() = (1u8 << (n % 8)) - 1;
+    }
+    blocks::Present::from_bits(bits, length).unwrap()
+}
+
 fn entry(name: &str, kind: Kind, length: u64) -> Entry {
     Entry {
         id: ImageId::parse(HELLO).unwrap(),
         name: name.into(),
         kind,
         length,
-        parts: vec![[0; 32]; parts::count(length) as usize],
+        present: present(length),
+        key: vec![0; 60],
+        parts: vec![[0; 32]; parts::count(blocks::object_len(length, &present(length))) as usize],
         source: None,
     }
 }
@@ -55,6 +67,7 @@ fn an_entry_checks_its_name_and_length() {
 #[test]
 fn an_entry_has_a_sha256_per_part() {
     let mut e = entry("x", Kind::Disk, parts::PART + 512);
+    // 257 blocks, each 16 bytes longer sealed: two parts.
     assert_eq!(e.parts.len(), 2);
     assert_eq!(e.check(), Ok(()));
     e.parts.pop();

@@ -1,7 +1,8 @@
-//! An image's parts (vm-images.md, "An image's record"): 256 MiB each, the
-//! last shorter, each with its SHA-256 in the record. fx computes them with
-//! [`Parts::of`]; a fetch checks what it reads with [`Fetch`], in order,
-//! part by part, then the whole against the id.
+//! The parts of an image's object in the bucket (vm-images.md, "An image's
+//! record"): 256 MiB of the encrypted object each, the last shorter, each
+//! with its SHA-256 in the record, so the store checks each part on upload
+//! and a fetch checks what it reads with [`Fetch`], in order, part by part.
+//! The image's own SHA-256 is [`crate::blocks`]'.
 
 #[cfg(test)]
 mod tests;
@@ -11,13 +12,17 @@ use std::io::{self, Read};
 
 use ring::digest::{Context, SHA256};
 
-use crate::{ImageId, MAX_LENGTH};
+use crate::ImageId;
 
 /// The part size: 256 MiB, so 2 TiB is 8192 parts, under S3's 10000.
 pub const PART: u64 = 256 << 20;
 
-/// The most parts a record holds.
-pub const MAX_PARTS: u64 = MAX_LENGTH / PART;
+/// The most parts a record holds: a 2 TiB image's object, its blocks each
+/// 16 bytes longer, under S3's 10000.
+pub const MAX_PARTS: u64 = 8320;
+
+/// The longest object: [`MAX_PARTS`] parts.
+pub const MAX_OBJECT: u64 = MAX_PARTS * PART;
 
 /// How many parts an image of `length` bytes has.
 pub fn count(length: u64) -> u64 {
@@ -37,10 +42,10 @@ fn range_of(part: u64, length: u64, index: u64) -> Option<(u64, u64)> {
     Some((start, start.saturating_add(part).min(length)))
 }
 
-/// An image's id, length and each part's SHA-256, as the record has them.
+/// An object's length and each part's SHA-256, as the record has them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parts {
-    pub id: ImageId,
+    /// The object's length.
     pub length: u64,
     /// The part size: [`PART`], but for tests.
     pub part: u64,
@@ -69,7 +74,6 @@ impl Parts {
     }
 
     fn of_parts(mut raw: impl Read, part_size: u64) -> io::Result<Self> {
-        let mut whole = Context::new(&SHA256);
         let mut part = Context::new(&SHA256);
         let mut in_part = 0u64;
         let mut length = 0u64;
@@ -84,13 +88,12 @@ impl Parts {
             };
             let mut bytes = buf.get(..n).unwrap_or_default();
             length = length.saturating_add(n as u64);
-            if length > MAX_LENGTH {
+            if length > MAX_OBJECT {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "the image is over 2 TiB",
+                    "the object is over its limit",
                 ));
             }
-            whole.update(bytes);
             while !bytes.is_empty() {
                 let room = usize::try_from(part_size.saturating_sub(in_part)).unwrap_or(usize::MAX);
                 let (now, rest) = bytes.split_at(room.min(bytes.len()));
@@ -107,7 +110,6 @@ impl Parts {
             parts.push(digest(part));
         }
         Ok(Self {
-            id: ImageId::from_digest(digest(whole)),
             length,
             part: part_size,
             parts,
@@ -117,10 +119,7 @@ impl Parts {
     /// The record as text, for a step that takes it on a descriptor: `id`,
     /// `length` and `part` lines, then a `sha256` line per part, in order.
     pub fn to_text(&self) -> String {
-        let mut out = format!(
-            "id {}\nlength {}\npart {}\n",
-            self.id, self.length, self.part
-        );
+        let mut out = format!("length {}\npart {}\n", self.length, self.part);
         for p in &self.parts {
             out.push_str("sha256 ");
             out.push_str(&ImageId::from_digest(*p).to_string());
@@ -133,7 +132,6 @@ impl Parts {
     pub fn from_text(text: &str) -> Option<Self> {
         let mut lines = text.split_terminator('\n');
         let mut field = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(' ');
-        let id = ImageId::parse(field("id")?)?;
         let length = field("length")?.parse().ok()?;
         let part = field("part")?.parse().ok()?;
         let mut parts = Vec::new();
@@ -144,7 +142,6 @@ impl Parts {
             }
         }
         let p = Self {
-            id,
             length,
             part,
             parts,
@@ -155,7 +152,7 @@ impl Parts {
     /// The parts fit the length: as many as [`count`] says.
     pub fn check(&self) -> bool {
         self.part == PART
-            && self.length <= MAX_LENGTH
+            && self.length <= MAX_OBJECT
             && count(self.length) == self.parts.len() as u64
     }
 }
@@ -167,8 +164,10 @@ pub enum Refused {
     Layout,
     /// Part `n`'s bytes are not its SHA-256.
     Part(u64),
-    /// The whole is not the id.
+    /// The image is not its id.
     Checksum,
+    /// A block does not open under its image's key, id and index.
+    Block(u64),
     /// The object ended before the length.
     Short,
 }
@@ -179,6 +178,7 @@ impl fmt::Display for Refused {
             Refused::Layout => f.write_str("a range out of order or past the image"),
             Refused::Part(n) => write!(f, "part {n} does not match its SHA-256"),
             Refused::Checksum => f.write_str("the image does not match its id"),
+            Refused::Block(n) => write!(f, "block {n} does not open"),
             Refused::Short => f.write_str("the object is shorter than the image"),
         }
     }
@@ -191,9 +191,6 @@ impl std::error::Error for Refused {}
 /// again: [`Fetch::rewind`] goes back to its start.
 pub struct Fetch<'a> {
     record: &'a Parts,
-    whole: Context,
-    /// The whole's state at the start of the current part, for a rewind.
-    whole_at_part: Context,
     part: Context,
     /// Where the current part starts.
     part_start: u64,
@@ -204,8 +201,6 @@ impl<'a> Fetch<'a> {
     pub fn new(record: &'a Parts) -> Self {
         Self {
             record,
-            whole: Context::new(&SHA256),
-            whole_at_part: Context::new(&SHA256),
             part: Context::new(&SHA256),
             part_start: 0,
             at: 0,
@@ -242,7 +237,6 @@ impl<'a> Fetch<'a> {
             let room = usize::try_from(part_end.saturating_sub(self.at)).unwrap_or(usize::MAX);
             let (now, rest) = bytes.split_at(room.min(bytes.len()));
             self.part.update(now);
-            self.whole.update(now);
             self.at = self.at.saturating_add(now.len() as u64);
             bytes = rest;
             if self.at == part_end {
@@ -253,7 +247,6 @@ impl<'a> Fetch<'a> {
                 if want != Some(&got) {
                     return Err(Refused::Part(index));
                 }
-                self.whole_at_part = self.whole.clone();
                 self.part_start = part_end;
             }
         }
@@ -264,16 +257,12 @@ impl<'a> Fetch<'a> {
     pub fn rewind(&mut self) {
         self.at = self.part_start;
         self.part = Context::new(&SHA256);
-        self.whole = self.whole_at_part.clone();
     }
 
-    /// The object ended: every byte read, and the whole is the id.
+    /// The object ended: every byte read and every part checked.
     pub fn finish(self) -> Result<(), Refused> {
         if self.part_start != self.record.length || self.at != self.record.length {
             return Err(Refused::Short);
-        }
-        if digest(self.whole) != *self.record.id.bytes() {
-            return Err(Refused::Checksum);
         }
         Ok(())
     }

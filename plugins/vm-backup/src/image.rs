@@ -1,10 +1,11 @@
 //! Fetching a VM image into a descriptor by a signed link (vm-images.md,
 //! "Fetching onto a machine"): `nl-backup`'s `image-fetch` step. It reads
-//! the object in 8 MiB ranges, writes each one that holds data at its
-//! offset, so a sparse image stays sparse, and checks every part against
-//! the record as it ends; a part that does not match is read once more.
-//! The whole is checked against the id last. The link names this machine's
-//! own bucket endpoint, or it is refused before anything is sent.
+//! the encrypted object 8 blocks at a time, opens each block with the
+//! image's key, which checks it, and writes it at its place, so absent
+//! blocks stay holes; a range with a block that does not open is read once
+//! more. The object's parts are checked as they end, and the image's
+//! SHA-256 over every block, holes as zeros, last. The link names this
+//! machine's own bucket endpoint, or it is refused before anything is sent.
 
 #[cfg(test)]
 mod tests;
@@ -15,13 +16,14 @@ use std::io;
 use std::os::unix::fs::FileExt as _;
 use std::time::Instant;
 
-use nl_vm_images::parts::{Fetch, Parts, Refused};
+use nl_vm_images::blocks::{
+    BLOCK, ImageCheck, ImageKey, TAG, block_len, object_offset, open_block,
+};
+use nl_vm_images::parts::{Fetch, Refused};
+use nl_vm_images::record::Record;
 
 use crate::https::{self, Tls, TransportError};
 use crate::s3::{Endpoint, Method, Request};
-
-/// How much one GET asks for.
-pub const RANGE: u64 = 8 << 20;
 
 /// Why a fetch failed.
 #[derive(Debug)]
@@ -112,57 +114,122 @@ impl Ranges for Linked<'_> {
 /// What a fetch did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fetched {
-    /// Bytes read from the bucket, parts read again included.
+    /// Bytes read from the bucket, ranges read again included.
     pub read: u64,
-    /// Bytes written: the ranges that hold data.
+    /// Bytes written: the present blocks.
     pub written: u64,
-    /// Parts read a second time.
+    /// Ranges read a second time, for a block that did not open.
     pub again: u64,
 }
 
-/// Fetches the image `record` describes into `out`, a file of its length
-/// (storage-local made it sparse), before `until`.
+/// Blocks asked for in one GET.
+pub const RANGE_BLOCKS: usize = 8;
+
+fn sealed_len(record: &Record, i: u64) -> u64 {
+    block_len(record.length, i).saturating_add(TAG)
+}
+
+/// Opens each block of a range, or says which did not.
+fn open_range(
+    record: &Record,
+    key: &ImageKey,
+    group: &[u64],
+    bytes: &[u8],
+) -> Result<Vec<Vec<u8>>, u64> {
+    let base = group
+        .first()
+        .map_or(0, |i| object_offset(&record.present, *i));
+    let mut out = Vec::with_capacity(group.len());
+    for i in group {
+        let at = object_offset(&record.present, *i).saturating_sub(base);
+        let end = at.saturating_add(sealed_len(record, *i));
+        let sealed = usize::try_from(at)
+            .ok()
+            .zip(usize::try_from(end).ok())
+            .and_then(|(a, e)| bytes.get(a..e))
+            .ok_or(*i)?;
+        out.push(open_block(key, &record.id, *i, sealed).map_err(|_| *i)?);
+    }
+    Ok(out)
+}
+
+/// Fetches the image `record` describes, with its `key`, into `out`, a
+/// file of its length (storage-local made it sparse), before `until`. Every
+/// block is opened, which checks it; a range with a block that does not
+/// open is read once more. The object's parts and then the image's
+/// SHA-256 are checked too.
 pub fn fetch(
     ranges: &impl Ranges,
-    record: &Parts,
+    record: &Record,
+    key: &ImageKey,
     out: &File,
     until: Instant,
 ) -> Result<Fetched, ImageError> {
-    let mut check = Fetch::new(record);
+    let mut parts = Fetch::new(&record.object);
+    let mut image = ImageCheck::new(record.length);
     let mut done = Fetched {
         read: 0,
         written: 0,
         again: 0,
     };
-    let mut again_part = None;
-    while check.at() < record.length {
+    let blocks = record.present.blocks();
+    let mut i = 0u64;
+    while i < blocks {
         if Instant::now() >= until {
             return Err(ImageError::Deadline);
         }
-        let start = check.at();
-        let end = start.saturating_add(RANGE).min(record.length);
-        let bytes = ranges.get(start, end, until)?;
-        done.read = done.read.saturating_add(bytes.len() as u64);
-        match check.next(&bytes) {
-            Ok(()) => {}
-            Err(Refused::Part(n)) if again_part != Some(n) => {
-                again_part = Some(n);
-                done.again = done.again.saturating_add(1);
-                check.rewind();
-                // What was written of the part is written again.
-                continue;
+        // The next present blocks, back to back in the object, and the
+        // absent ones between them.
+        let mut group = Vec::with_capacity(RANGE_BLOCKS);
+        let mut j = i;
+        while j < blocks && group.len() < RANGE_BLOCKS {
+            if record.present.has(j) {
+                group.push(j);
             }
-            Err(e) => return Err(ImageError::Refused(e)),
+            j = j.saturating_add(1);
         }
-        // A part read again is written whole, zeros too: its first read
-        // may have left other bytes there.
-        let again = again_part.is_some_and(|n| Some(n) == start.checked_div(record.part));
-        if again || bytes.iter().any(|b| *b != 0) {
-            out.write_all_at(&bytes, start).map_err(ImageError::Write)?;
-            done.written = done.written.saturating_add(bytes.len() as u64);
+        let opened = match (group.first(), group.last()) {
+            (Some(first), Some(last)) => {
+                let start = object_offset(&record.present, *first);
+                let end =
+                    object_offset(&record.present, *last).saturating_add(sealed_len(record, *last));
+                let mut bytes = ranges.get(start, end, until)?;
+                done.read = done.read.saturating_add(bytes.len() as u64);
+                let opened = match open_range(record, key, &group, &bytes) {
+                    Ok(o) => o,
+                    Err(_) => {
+                        done.again = done.again.saturating_add(1);
+                        bytes = ranges.get(start, end, until)?;
+                        done.read = done.read.saturating_add(bytes.len() as u64);
+                        open_range(record, key, &group, &bytes)
+                            .map_err(|b| ImageError::Refused(Refused::Block(b)))?
+                    }
+                };
+                parts.next(&bytes).map_err(ImageError::Refused)?;
+                opened
+            }
+            _ => Vec::new(),
+        };
+        let mut opened = opened.into_iter();
+        for b in i..j {
+            if record.present.has(b) {
+                let plain = opened
+                    .next()
+                    .ok_or(ImageError::Refused(Refused::Block(b)))?;
+                out.write_all_at(&plain, b.saturating_mul(BLOCK))
+                    .map_err(ImageError::Write)?;
+                done.written = done.written.saturating_add(plain.len() as u64);
+                image.block(Some(&plain));
+            } else {
+                image.block(None);
+            }
         }
+        i = j;
     }
-    check.finish().map_err(ImageError::Refused)?;
+    parts.finish().map_err(ImageError::Refused)?;
+    if !image.finish(&record.id) {
+        return Err(ImageError::Refused(Refused::Checksum));
+    }
     out.sync_all().map_err(ImageError::Write)?;
     Ok(done)
 }

@@ -204,12 +204,15 @@ fn lease_times_are_bounded() {
         (l.lease_secs, l.t1, l.t2),
         (MAX_LEASE_SECS, MAX_LEASE_SECS / 2, MAX_LEASE_SECS / 8 * 7)
     );
-    // T1 and T2 are used only when 0 < T1 < T2 < lease.
+    // T1 and T2 are used only when 30 s <= T1 < T2 < lease.
     r.lease_secs = Some(1000);
     for (t1, t2, want) in [
         (Some(100), Some(900), (100, 900)),
         (Some(900), Some(100), (500, 875)),
         (Some(0), Some(100), (500, 875)),
+        (Some(1), Some(2), (500, 875)),
+        (Some(29), Some(900), (500, 875)),
+        (Some(30), Some(31), (30, 31)),
         (Some(100), Some(1000), (500, 875)),
         (Some(100), None, (500, 875)),
         (None, Some(900), (500, 875)),
@@ -283,7 +286,7 @@ fn property_every_lease_that_passes_holds_every_bound() {
         assert!(l.dns.len() <= MAX_DNS);
         assert!(l.mtu.is_none_or(|m| MTU_RANGE.contains(&m)));
         assert!(MIN_LEASE_SECS <= l.lease_secs && l.lease_secs <= MAX_LEASE_SECS);
-        assert!(0 < l.t1 && l.t1 < l.t2 && l.t2 < l.lease_secs);
+        assert!(MIN_T1_SECS <= l.t1 && l.t1 < l.t2 && l.t2 < l.lease_secs);
         let mut seen_gateway_route = false;
         for route in &l.routes {
             if route.gateway.is_unspecified() {

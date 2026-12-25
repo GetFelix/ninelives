@@ -240,15 +240,24 @@ fn renewing_goes_to_the_server_then_rebinding_broadcasts_then_the_lease_ends() {
 }
 
 #[test]
-fn a_renewal_ack_keeps_the_lease_and_applies_only_a_change() {
+fn every_renewal_ack_applies_the_lease_again_changed_or_not() {
     let mut rng = Rng(8);
     let (mut c, _) = bound(&mut rng);
     let t1 = c.held().unwrap().t1_ms();
     let r = one_send(&c.tick(t1, &mut rng));
-    assert!(
-        c.reply(t1 + 10, &reply(5, r.xid, "10.0.2.15"), &mut rng)
-            .is_empty()
-    );
+    // The same lease: applied over itself, so the address's kernel lifetime
+    // starts over.
+    let acts = c.reply(t1 + 10, &reply(5, r.xid, "10.0.2.15"), &mut rng);
+    let [
+        Action::Apply {
+            old: Some(old),
+            new,
+        },
+    ] = &acts[..]
+    else {
+        panic!("{acts:?}")
+    };
+    assert_eq!(old, new);
     assert_eq!(*c.state(), State::Bound);
     assert_eq!(c.held().unwrap().acked_ms, t1 + 10);
     let t1 = c.held().unwrap().t1_ms();

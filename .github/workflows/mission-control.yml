@@ -71,8 +71,7 @@ jobs:
           path: ${{ runner.temp }}/pages
           retention-days: 14
 
-  # The desktop build shares every page but not src/page.rs's browser half, and
-  # nothing else in CI compiles it.
+  # Nothing else in CI compiles the desktop app.
   desktop:
     permissions:
       contents: read

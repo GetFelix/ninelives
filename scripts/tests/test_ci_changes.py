@@ -111,7 +111,9 @@ class Workflow(unittest.TestCase):
             self.assertIn(f"if: needs.kernel-changes.outputs.{crate} == 'true'", job, crate)
 
     def test_mission_controls_pages_open_when_it_changes(self):
-        self.assertIn("if: needs.kernel-changes.outputs.mission_control == 'true'", self.job("mission-control-pages"))
+        job = self.job("mission-control-pages")
+        self.assertIn("needs: kernel-changes", job)
+        self.assertIn("if: needs.kernel-changes.outputs.mission_control == 'true'", job)
         self.assertIn("mission-control-pages", re.search(r"needs: \[(.*)\]", self.job("ci-ok")).group(1))
 
     def test_aarch64_and_the_second_build_wait_for_full(self):

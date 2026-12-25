@@ -50,7 +50,7 @@ MAX_MANIFEST = 4 << 20
 MAX_BLOB = 1 << 30
 # A refusal the registry may lift on its own (#480): Docker Hub's rate limit,
 # its 5xx answers, and a connection dropped or timed out. Each is retried
-# with a growing wait, or the one the answer's Retry-After asks for, up to
+# with a growing wait, or a longer one the answer's Retry-After asks for, up to
 # RETRY_WAIT_MAX per wait and RETRY_TOTAL in all; then the job fails as before.
 RETRY_CODES = frozenset({408, 429, 500, 502, 503, 504})
 RETRY_FIRST = 2.0
@@ -90,9 +90,10 @@ def retry_after(value: str | None, now: float) -> float | None:
 
 
 class Retry:
-    """The waits between tries of one request: growing from RETRY_FIRST,
-    or what the server asked for, each at most RETRY_WAIT_MAX, all of them
-    together at most RETRY_TOTAL."""
+    """The waits between tries of one request: growing from RETRY_FIRST, or
+    longer when the server asks for it, each at most RETRY_WAIT_MAX, all of
+    them together at most RETRY_TOTAL. A server that asks for no wait at all
+    still gets the growing one, so the tries end."""
 
     def __init__(self, sleep=time.sleep, clock=time.time):
         self.sleep, self.clock = sleep, clock
@@ -101,7 +102,7 @@ class Retry:
     def wait(self, what: str, asked: float | None) -> bool:
         """Sleeps before the next try and says so; False once the budget
         would be passed, when the caller gives up."""
-        wait = min(RETRY_WAIT_MAX, asked if asked is not None else self.next)
+        wait = min(RETRY_WAIT_MAX, max(self.next, asked or 0.0))
         if self.waited + wait > RETRY_TOTAL:
             return False
         print(f"base_image: {what}; trying again in {wait:.0f} s", file=sys.stderr, flush=True)

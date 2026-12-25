@@ -208,6 +208,13 @@ class Retries(unittest.TestCase):
             self.assertEqual(reg.get("blobs", "sha256:x", 10), b"blob")
         self.assertEqual(sleeps, [7.0, bi.RETRY_WAIT_MAX])
 
+    def test_a_retry_after_of_nothing_still_waits_and_ends(self):
+        reg, sleeps, opener, quiet = self.registry([refusal(429, "0")] * 50)
+        with opener, quiet, self.assertRaises(bi.Bad):
+            reg.get("blobs", "sha256:x", 10)
+        self.assertEqual(sleeps[:4], [2.0, 4.0, 8.0, 16.0])
+        self.assertLessEqual(sum(sleeps), bi.RETRY_TOTAL)
+
     def test_retry_after_as_a_date(self):
         self.assertEqual(bi.retry_after("Mon, 12 Jan 1970 13:46:50 GMT", 1_000_000.0), 10.0)
         self.assertIsNone(bi.retry_after("soon", 0.0))

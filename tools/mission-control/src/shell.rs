@@ -204,6 +204,7 @@ pub(crate) fn Shell() -> Element {
     let read = feed.workloads.read();
     let workloads = read.value().cloned().unwrap_or_default();
     let workloads_known = read.value().is_some();
+    let workloads_stale = read.stale();
     let workloads_notice = read.notice("workloads");
     drop(read);
     let known = workloads.clone();
@@ -359,7 +360,9 @@ pub(crate) fn Shell() -> Element {
                     }
                     if miss() {
                         span { class: "xs muted",
-                            if workloads_known {
+                            if workloads_stale {
+                                "no match when last read"
+                            } else if workloads_known {
                                 "no match"
                             } else {
                                 "no match; workloads not read"

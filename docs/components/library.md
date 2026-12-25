@@ -120,7 +120,7 @@ admission already accepted.
 | `ninelives:library/offer@1` | `publisher.entry` | `version`, `manifest` (its sha256) | `signed_publisher`: the publisher's entries come from an index it signs. `another_manifest`: the version already stands for another one |
 | `ninelives:library/withdraw@1` | `publisher.entry` | the same | `no_such`: it was never offered |
 | `ninelives:app/start@1` | the app's name | `entry`, `version`, `manifest`, and 1 to 32 `items`, each a felixd workload or a VM to create | `unknown_type`: an item that starts nothing. `not_its_own`: an item whose name does not begin with the app's name and a `-` |
-| `ninelives:app/update@1` | the app's name | as a start, whole | `another_entry`: the app runs another entry |
+| `ninelives:app/update@1` | the app's name | as a start, whole | What an update may not change: [apps.md](apps.md) |
 | `ninelives:app/stop@1` | the app's name | nothing | |
 
 The client makes the start's body from the entry and the filled-in form
@@ -216,7 +216,7 @@ index played back, with the program.
 - **Who holds the signing key, and where.** Needed before the first index.
   Until then the eight entries are files in `library/entries/`, with zeros for
   the module's hash.
-- **Where felixd publishes the four modules.** Its releases hold only
+- **Where felixd publishes the eight modules.** Its releases hold only
   `felixd`. The hashes come from there.
 - **Keeping an offered module.** `fx library sync` puts each entry's module in
   felixd's `modules` cache, so a start uploads nothing. `felixd gc --modules`

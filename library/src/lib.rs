@@ -8,6 +8,9 @@
 //!   entry asks for, before anything is sent.
 //! - [`request`]: what a person may ask about the library and about apps, as
 //!   admission checks it.
+//! - [`app`]: what each app is, from admission's decisions, and what an update
+//!   changes.
+//! - [`drive`]: the program that carries out the updates of apps.
 //! - [`rule`]: the small comparisons an entry may write, and nothing more.
 //! - [`start`]: from an entry and what a person filled in to the request that
 //!   starts it.
@@ -22,6 +25,8 @@
 
 #![deny(unsafe_code)]
 
+pub mod app;
+pub mod drive;
 pub mod entry;
 pub mod manifest;
 pub mod request;

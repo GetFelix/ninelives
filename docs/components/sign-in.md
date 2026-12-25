@@ -254,7 +254,7 @@ Meets S10 for people. Adds an S7 row (7444 on the issuer role).
   on the issuer machine; **formation seed and S10 settings:** the People root
   in brokers' and the control plane's client CA bundles.
 - **`fx`:** `fx idp add|keys|remove|list`, `fx login --idp`.
-- **Mission control (Gabriel's Mac session):** the sign-in screen and key
+- **Mission control ([#507](https://github.com/GetFelix/ninelives/issues/507)):** the sign-in screen and key
   store, the Access tabs above, End sessions, in #507's navigation.
 - **0016:** the group-removal sentence above; the Viewer template's publish.
 

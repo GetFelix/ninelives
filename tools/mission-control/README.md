@@ -6,10 +6,11 @@ Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-co
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
 The desktop app shows a real cluster on Overview, Workloads, Names, Why, Run,
-the resource tree and the request strip. The web build shows a fixed sample cluster
-(`src/data.rs`), marked "Sample data" in the top bar of every page. Nothing in
-either writes: Submit on Run and Stop on a workload show the request they would
-write and are switched off.
+the resource tree and the request strip, and starts entries of the workload
+library there. The web build shows a fixed sample cluster (`src/data.rs`), marked
+"Sample data" in the top bar of every page, and sends nothing. Submit on Run and
+Stop on a workload show the request they would write and are switched off in
+both.
 
 ## Connecting to a cluster
 

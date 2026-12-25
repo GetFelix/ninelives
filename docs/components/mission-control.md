@@ -134,7 +134,7 @@ plugin never changes a role by itself.
   page.
 - It does not write anything fx cannot: `fx run`'s spec through intake, a
   stop request for one workload, and the machine operations in 0014. In this
-  build none is wired up.
+  build only the start of a library entry is wired up.
 - It does not invent a look. Colours, type, spacing and radii are the shared
   tokens; the specimen sets the component shapes.
 - It has no users, groups, roles, passwords, second factors or sessions of
@@ -217,12 +217,28 @@ payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
 over names, summaries and settings and a tab for each category. The search and
 the category are the page's address, as a table's view is. An entry names its
 category in its manifest; one this build has no words for is shown by its id.
-Each entry has a page: who
-publishes it, what it may see, its settings, and what the page of a run will
-show. The entries are read by `nl-library`, the crate that checks them
-([library.md](library.md)), and for now are the ones in `library/entries/`,
-shown as sample data. On a cluster the page says that nothing keeps a list
-there yet. Start is off: it comes with the first writes.
+Each entry has a page: who publishes it, what it may see, its settings, and
+what the page of a run will show. The entries are read by `nl-library`, the
+crate that checks them ([library.md](library.md)). They are the ones in
+`library/entries/` and come with the app, on the sample and on a cluster alike:
+nothing keeps a list in a cluster yet.
+
+**Starting an entry.** Start on an entry's page opens a form
+(`/library/<publisher>/<name>/start`): a name, where its records come from (a
+stream made with it, or one there is), its settings, and how many machines keep
+its streams. What is wrong with a field is said under it. Beside the form the
+page says what the cluster still lacks, such as the entry's module, a machine
+that can run it, or a free name, and looks again when the form changes and
+every ten seconds. Under that is the `fx library start` command that sends the
+same. Start sends one request, as the person, and waits up to 30 seconds for
+admission's answer. The answer comes even if the person goes to another page
+meanwhile. When the answer to the request itself is lost, the page says that it may have
+arrived and where to look, and never that nothing was sent.
+
+The checks and the request are `ninelives-start`'s, which `fx library start`
+uses too, so both start the same thing or refuse it for the same reason. The app
+never uploads a module: when a cluster lacks one, `fx library start --module`
+puts it there.
 
 **A workload's spec on a cluster.** The page lists what the spec says a person
 would ask: what it reads, its module and upgrades, its owner, labels, limits and
@@ -378,8 +394,10 @@ until the reader can check who may read a file there.
 - I1. Every page shows that the data is a sample while it is one: the top bar
   carries a "Sample data" chip on every route.
 - I2. The web build sends nothing, and links no network client. The desktop
-  build connects to the brokers its settings name and reads; it writes
-  nothing, and Submit and Send stop request are disabled in both.
+  build connects to the brokers its settings name. It reads, and it writes one
+  thing: the request on `sys.intake` that starts an entry of the library, when
+  the person presses Start. Submit and Send stop request are disabled in both,
+  and nothing is sent while the sample is open.
 - I3. One moment for every page. Picking a moment on Cluster or Why changes
   the moment every other page shows, and the top-bar button returns all of
   them to live.
@@ -491,8 +509,10 @@ not cover yet:
   listed in the script with its issue.
 - I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
   the web build's crates and fails if the reader or a network client is among
-  them. The desktop build uses the reader without its `write` feature, and the
-  reader's own tests hold it to calls that read.
+  them. In the desktop build a unit test reads the app's source: only
+  `src/starting.rs` may name `ninelives-start`, and it may not name an upload or
+  a publish of its own. That crate's tests hold it to a request on `sys.intake`
+  and a module. The reader's own tests hold it to calls that read.
 - I3: a unit test on the shared moment; manually, `[` on Cluster then Why.
 - I4: a CI check compares `assets/tokens.css` with the shared file's hash
   when the shared file has a home in a repository.

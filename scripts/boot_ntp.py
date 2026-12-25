@@ -17,8 +17,9 @@ udp/123, as an attacker on the link could without being asked.
 
 `capture` reads the pcap qemu's filter-dump wrote of the guest's NIC and
 says what it holds: whether the guest showed its address on the link (an
-ARP or IPv4 frame from its MAC with its address), how many NTP packets were
-sent to it, and every NTP packet it sent. The verdict is boot_image.py's
+ARP or IPv4 frame from its MAC with its address), whether it asked for its
+lease by DHCP and was answered (the network service, network.md), how many
+NTP packets were sent to it, and every NTP packet it sent. The verdict is boot_image.py's
 (ntp_errors).
 
 Standard library only, like every script the boot container runs.
@@ -193,6 +194,9 @@ PCAP_MAGIC = {b"\xd4\xc3\xb2\xa1": "<", b"\xa1\xb2\xc3\xd4": ">",
 LINKTYPE_ETHERNET = 1
 ETH_ARP, ETH_IPV4, ETH_VLAN = 0x0806, 0x0800, 0x8100
 UDP = 17
+# DHCP's ports (RFC 2131): the client's and the server's.
+DHCP_CLIENT, DHCP_SERVER = 68, 67
+BROADCAST = b"\xff" * 6
 
 
 def frames(data: bytes) -> list[bytes]:
@@ -253,9 +257,13 @@ def summary(data: bytes, guest_mac: str, guest_ip: str, port: int = PORT) -> dic
     to_guest: NTP packets (UDP to `port`) sent to the guest.
     from_guest: every NTP packet the guest sent (UDP to or from `port`), as
       "src:sport -> dst:dport".
+    dhcp_asked: DHCP messages the guest sent from its MAC to the server's
+      port, and dhcp_answered: the server's replies to its MAC or broadcast:
+      its address came from a lease, not a static config.
     """
     mac = mac_bytes(guest_mac)
     seen, to_guest, from_guest = 0, 0, []
+    asked, answered = 0, 0
     captured = frames(data)
     for frame in captured:
         f = classify(frame)
@@ -265,11 +273,18 @@ def summary(data: bytes, guest_mac: str, guest_ip: str, port: int = PORT) -> dic
             seen += 1
         if f.get("proto") != UDP or "dport" not in f:
             continue
+        if f["src_mac"] == mac and (f["sport"], f["dport"]) == (DHCP_CLIENT, DHCP_SERVER):
+            asked += 1
+            continue
+        if f["dst_mac"] in (mac, BROADCAST) and (f["sport"], f["dport"]) == (DHCP_SERVER, DHCP_CLIENT):
+            answered += 1
+            continue
         if f["src_mac"] == mac and port in (f["sport"], f["dport"]):
             from_guest.append(f"{f['src_ip']}:{f['sport']} -> {f['dst_ip']}:{f['dport']}")
         elif (f["dst_mac"] == mac or f["dst_ip"] == guest_ip) and f["dport"] == port:
             to_guest += 1
-    return {"frames": len(captured), "guest_seen": seen, "to_guest": to_guest, "from_guest": from_guest}
+    return {"frames": len(captured), "guest_seen": seen, "to_guest": to_guest, "from_guest": from_guest,
+            "dhcp_asked": asked, "dhcp_answered": answered}
 
 
 def main() -> int:

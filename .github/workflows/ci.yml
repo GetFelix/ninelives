@@ -484,6 +484,53 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  network:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.network == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: network
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py network
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: tests with a veth, a server and both services, in a network namespace
+        # As net-bridge's job: built as the user, run as root, so the test
+        # that gets a lease over a veth cannot pass unchecked.
+        run: |
+          sudo modprobe veth
+          bin=$(cargo test --locked --lib --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.kind == ["lib"]) | .executable')
+          sudo NL_NETNS_REQUIRED=1 "$bin"
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
   library:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.library == 'true'
@@ -587,12 +634,18 @@ jobs:
       - name: rustfmt
         run: cargo fmt --check
       - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        # Without the flattener, as storage-local and nl-backup build it,
+        # and with it, as fx does.
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features flat -- -D warnings
       - name: test
         # The qcow2 reader against the files in testdata/, which qemu-img
         # made; the runner has no qemu-img, so the comparison with a local
-        # one is skipped here.
-        run: cargo test --locked
+        # one is skipped here. The flattener's disks are read back with
+        # fsck.erofs where erofs-utils is installed, and by their layout
+        # otherwise.
+        run: cargo test --locked --features flat
       - name: a 4 GiB image's parts and fetch, in release
         run: cargo test --locked --release -- --ignored
       - name: Install cargo-deny
@@ -609,7 +662,44 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
-
+  vm-import:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.vm_import == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: plugins/vm-import
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py plugins/vm-import
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
 
   vm-console:
     needs: kernel-changes
@@ -758,6 +848,47 @@ jobs:
         run: cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
       - name: test
         # The replay tests build the module for wasm32 and run it in felixd's runtime.
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  figures:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.figures == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/figures
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py system/figures
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins, with wasm32-unknown-unknown.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: clippy, as a workload links it
+        run: cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
+      - name: test
         run: cargo test --locked
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
@@ -1269,9 +1400,11 @@ jobs:
       ops: ${{ steps.diff.outputs.ops }}
       vm_backup: ${{ steps.diff.outputs.vm_backup }}
       vm_images: ${{ steps.diff.outputs.vm_images }}
+      vm_import: ${{ steps.diff.outputs.vm_import }}
       vm_console: ${{ steps.diff.outputs.vm_console }}
       guest_dhcp: ${{ steps.diff.outputs.guest_dhcp }}
       library: ${{ steps.diff.outputs.library }}
+      network: ${{ steps.diff.outputs.network }}
       net_bridge: ${{ steps.diff.outputs.net_bridge }}
       vm_qemu: ${{ steps.diff.outputs.vm_qemu }}
       security_relay: ${{ steps.diff.outputs.security_relay }}
@@ -1280,6 +1413,7 @@ jobs:
       storage_local_driver: ${{ steps.diff.outputs.storage_local_driver }}
       vm_placement: ${{ steps.diff.outputs.vm_placement }}
       names: ${{ steps.diff.outputs.names }}
+      figures: ${{ steps.diff.outputs.figures }}
       volume_copies: ${{ steps.diff.outputs.volume_copies }}
       vm_ha: ${{ steps.diff.outputs.vm_ha }}
       storage_replicated: ${{ steps.diff.outputs.storage_replicated }}
@@ -1500,6 +1634,10 @@ jobs:
       # fetched too, for every image (#5).
       - name: Build nl-join, nl-tpm and nl-renew
         run: scripts/init-build.sh build --work /__w/_temp/init --join
+      # nl-network from network/Cargo.lock, the same way, for every image
+      # (network.md); it goes in the join's artifact.
+      - name: Build nl-network
+        run: scripts/init-build.sh build --work /__w/_temp/init --network
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1525,6 +1663,7 @@ jobs:
             /__w/_temp/init/out/nl-join
             /__w/_temp/init/out/nl-tpm
             /__w/_temp/init/out/nl-renew
+            /__w/_temp/init/out/nl-network
           if-no-files-found: error
 
   # Build B of the kernel (image.md, "Reproducibility"): the x86_64 kernel again
@@ -1667,6 +1806,13 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --join
+      - name: Build nl-network, one job, cargo 400 days ahead
+        timeout-minutes: 20
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --network
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1687,6 +1833,7 @@ jobs:
             /__w/_temp/init-other/out/nl-join
             /__w/_temp/init-other/out/nl-tpm
             /__w/_temp/init-other/out/nl-renew
+            /__w/_temp/init-other/out/nl-network
           if-no-files-found: error
 
   # Builds the x86_64 qemu production image from this commit: fetch and
@@ -1717,7 +1864,7 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -1733,7 +1880,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -1856,7 +2003,7 @@ jobs:
         with:
           name: init-x86_64-rebuild
           path: ${{ runner.temp }}/rebuild-in/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64-rebuild
@@ -1875,7 +2022,7 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-network"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
@@ -2096,7 +2243,7 @@ jobs:
         with:
           name: init-test-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -2109,7 +2256,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -2361,7 +2508,7 @@ jobs:
         with:
           name: init-test-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -2379,7 +2526,7 @@ jobs:
           NL_VARIANT: test
           FELIXD_COMMIT: ${{ needs.felixd-main.outputs.commit }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --felixd "$RUNNER_TEMP/image/felixd/felixd" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -2498,7 +2645,7 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -2511,7 +2658,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -2591,7 +2738,7 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -2608,7 +2755,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -2717,6 +2864,10 @@ jobs:
       # fetched too, for every image (#5).
       - name: Build nl-join, nl-tpm and nl-renew
         run: scripts/init-build.sh build --work /__w/_temp/init --join
+      # nl-network from network/Cargo.lock, the same way, for every image
+      # (network.md); it goes in the join's artifact.
+      - name: Build nl-network
+        run: scripts/init-build.sh build --work /__w/_temp/init --network
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2742,6 +2893,7 @@ jobs:
             /__w/_temp/init/out/nl-join
             /__w/_temp/init/out/nl-tpm
             /__w/_temp/init/out/nl-renew
+            /__w/_temp/init/out/nl-network
           if-no-files-found: error
 
   kernel-rebuild-aarch64:
@@ -2874,6 +3026,13 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --join
+      - name: Build nl-network, one job, cargo 400 days ahead
+        timeout-minutes: 20
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --network
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2894,6 +3053,7 @@ jobs:
             /__w/_temp/init-other/out/nl-join
             /__w/_temp/init-other/out/nl-tpm
             /__w/_temp/init-other/out/nl-renew
+            /__w/_temp/init-other/out/nl-network
           if-no-files-found: error
 
   image-aarch64:
@@ -2922,7 +3082,7 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -2938,7 +3098,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -3054,7 +3214,7 @@ jobs:
         with:
           name: init-aarch64-rebuild
           path: ${{ runner.temp }}/rebuild-in/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64-rebuild
@@ -3073,7 +3233,7 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-network"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
@@ -3272,7 +3432,7 @@ jobs:
         with:
           name: init-test-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -3285,7 +3445,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -3377,7 +3537,7 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -3390,7 +3550,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -3474,7 +3634,7 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew and nl-network, which every image installs (#5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -3491,7 +3651,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-network"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -3634,7 +3794,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, vm-images, vm-console, net-bridge, guest-dhcp, library, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, vm-images, vm-import, vm-console, net-bridge, guest-dhcp, network, library, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, figures, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

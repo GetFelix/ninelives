@@ -317,19 +317,6 @@ class Checks(unittest.TestCase):
 
 
 class AMachineCannotGrant(unittest.TestCase):
-    @staticmethod
-    def jwt(payload: dict) -> str:
-        import base64
-        part = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
-        return f"eyJhbGciOiJFZERTQSJ9.{part}.c2ln"
-
-    def test_the_tokens_expiry_is_read_without_its_signature(self):
-        self.assertEqual(ft.token_expiry(self.jwt({"exp": 1700000000}) + "\n"), 1700000000)
-        self.assertIsNone(ft.token_expiry(self.jwt({"exp": "soon"})))
-        self.assertIsNone(ft.token_expiry(self.jwt({"exp": True})))
-        self.assertIsNone(ft.token_expiry("not.a"))
-        self.assertIsNone(ft.token_expiry("a.%%%.c"))
-
     def test_it_tries_a_cluster_rule_and_the_operators_role(self):
         attempts = ft.grant_attempts("storage-1")
         self.assertEqual([a[1] for a in attempts], ["rbac/policies", "rbac/groupings"])
@@ -346,41 +333,56 @@ class AMachineCannotGrant(unittest.TestCase):
         self.assertIn("a rule at the control plane got 204", errors[0])
         self.assertIn("got 401", errors[1])
         self.assertIn("not tried", ft.refusal_errors(m, {})[0])
-        self.assertEqual(ft.refusal_errors(m, {"read": "credentials/broker/node.jwt is missing"}),
-                         ["storage-1: its own token was not tried: credentials/broker/node.jwt is missing"])
+        self.assertEqual(ft.refusal_errors(m, {"read": "credentials/broker/node-refresh.jwt is missing"}),
+                         ["storage-1: its own token was not tried: credentials/broker/node-refresh.jwt is missing"])
 
-    def test_each_attempt_is_a_post_with_the_machines_token(self):
+    def attempts(self, answers):
+        """What `try_grants` sent and got from a control plane that gives
+        `answers`, a status and a body for each request."""
         sent = []
 
         class Conn:
             def __init__(self, host, port, context=None, timeout=None):
-                sent.append(("to", host, port))
+                self.to = (host, port)
 
             def request(self, method, path, body=None, headers=None):
-                sent.append((method, path, json.loads(body), headers["Authorization"]))
+                sent.append((self.to, method, path, json.loads(body), headers.get("Authorization")))
 
             def getresponse(self):
-                return mock.Mock(status=403)
+                status, body = answers[len(sent) - 1]
+                return mock.Mock(status=status, read=lambda: body)
 
             def close(self):
                 pass
 
-        m = ft.machines(1, 1)[1]
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(ft.http.client, "HTTPSConnection", Conn), \
                 mock.patch.object(ft.ssl, "create_default_context") as ctx:
-            got = ft.try_grants(m, "formation-test", "https://10.77.0.11:8443", "tok\n",
+            got = ft.try_grants(ft.machines(1, 1)[1], "formation-test", "https://10.77.0.11:8443", "chain\n",
                                 pathlib.Path(d, "c"), pathlib.Path(d, "k"), pathlib.Path(d, "ca"))
-        self.assertEqual(got, {"a rule": "403", "a grouping": "403"})
         ctx.return_value.load_cert_chain.assert_called_once()
-        self.assertEqual(sent[0], ("to", "10.77.0.11", 8443))
-        self.assertEqual(sent[1][:2], ("POST", "/v1/tenants/formation-test/rbac/policies"))
-        self.assertEqual(sent[1][3], "Bearer tok")
-        self.assertEqual(sent[3][:2], ("POST", "/v1/tenants/formation-test/rbac/groupings"))
+        return got, sent
+
+    def test_each_attempt_is_a_post_with_the_machines_refreshed_token(self):
+        got, sent = self.attempts([(200, b'{"felix_token": "tok", "refresh_token": "next"}'), (403, b""), (403, b"")])
+        self.assertEqual(got, {"a rule": "403", "a grouping": "403"})
+        to = ("10.77.0.11", 8443)
+        tenant = "/v1/tenants/formation-test/"
+        self.assertEqual(sent[0], (to, "POST", tenant + "token/refresh",
+                                   {"refresh_token": "chain", "audience": "felix-controlplane"}, None))
+        self.assertEqual([(s[0], s[1], s[2], s[4]) for s in sent[1:]],
+                         [(to, "POST", tenant + "rbac/policies", "Bearer tok"),
+                          (to, "POST", tenant + "rbac/groupings", "Bearer tok")])
+
+    def test_a_machine_that_gets_no_token_shows_nothing(self):
+        for answer in [(401, b""), (200, b"{}"), (200, b"x"), (200, b"[]")]:
+            got, sent = self.attempts([answer])
+            self.assertEqual(len(sent), 1)
+            self.assertIn("not tried", ft.refusal_errors(ft.machines(1, 1)[1], got)[0])
 
     def test_the_credentials_it_reads_are_the_brokers_in_the_image(self):
         init = (REPO / "images" / "production" / "init.toml").read_text()
-        for rel in (ft.MACHINE_TOKEN, ft.MACHINE_CERT, ft.MACHINE_KEY, ft.CLUSTER_CA):
+        for rel in (ft.MACHINE_REFRESH, ft.MACHINE_CERT, ft.MACHINE_KEY, ft.CLUSTER_CA):
             self.assertIn(f"/var/lib/ninelives/{rel}", init)
 
 

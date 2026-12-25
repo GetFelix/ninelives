@@ -511,6 +511,7 @@ fn ca(c: Ca) -> &'static str {
         Ca::Cluster => "cluster",
         Ca::Internal => "internal",
         Ca::Raft => "raft",
+        Ca::Storage => "storage",
     }
 }
 

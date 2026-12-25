@@ -622,3 +622,17 @@ fn the_kernel_keyring_keeps_a_key_for_this_user() {
         Err(e) => assert!(e.contains("the kernel keyring did not take the key"), "{e}"),
     }
 }
+
+#[test]
+fn sign_in_is_refused_where_fx_has_no_key_store() {
+    assert_eq!(unsupported_on("linux"), None);
+    let mac = unsupported_on("macos").unwrap_or_default();
+    assert!(mac.contains("isn't supported on macOS yet"), "{mac}");
+    let other = unsupported_on("windows").unwrap_or_default();
+    assert!(
+        other.contains("isn't supported on this system yet"),
+        "{other}"
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(unsupported(), None);
+}

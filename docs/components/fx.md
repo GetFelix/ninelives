@@ -1014,7 +1014,9 @@ Decided:
 - **Where the key is.** A fresh P-256 key per sign-in, kept in the Linux
   kernel's user keyring, readable by this user alone and removed when the
   certificate ends (sign-in.md, I2: never in a file). On a system without
-  one, there is no sign-in. The certificate is `person.pem` in the
+  one, there is no sign-in: on macOS and elsewhere `fx login --idp` refuses
+  before it opens the browser, saying sign-in isn't supported there yet.
+  The macOS Keychain, under the same rule, is the next store. The certificate is `person.pem` in the
   tenant's token directory, 0600, the leaf then the People intermediate;
   a run while it has more than 10 minutes left and its key is still in
   the keyring signs in again only with `--again`.

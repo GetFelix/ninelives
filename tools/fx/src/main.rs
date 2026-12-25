@@ -1324,6 +1324,9 @@ Nothing was sent. Run it again with                      --yes to do it.
 
 /// `fx login --idp`.
 fn login_command(l: &login::Login) -> ExitCode {
+    if let Some(error) = login::unsupported() {
+        return fail(error);
+    }
     let signed = tokens::Store::open(&l.token_dir, &l.tenant).and_then(|store| {
         let mut web = web::Https::new()?;
         let mut redirect = login::Loopback::bind(login::WAIT)?;

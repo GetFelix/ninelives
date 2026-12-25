@@ -195,6 +195,29 @@ pub(crate) trait KeyStore {
 /// The kernel's user keyring.
 pub(crate) struct Kernel;
 
+/// Why a person can't sign in on this system, if they can't: fx keeps a
+/// person's key only in a key store, never in a file (sign-in I2), and has
+/// one only on Linux so far. Checked before the browser opens, so nobody
+/// signs in to their identity provider for nothing.
+pub(crate) fn unsupported() -> Option<&'static str> {
+    unsupported_on(std::env::consts::OS)
+}
+
+/// [`unsupported`] for a named system.
+pub(crate) fn unsupported_on(os: &str) -> Option<&'static str> {
+    match os {
+        "linux" => None,
+        "macos" => Some(
+            "signing in as a person isn't supported on macOS yet: fx keeps a person's key \
+             only in a key store, never in a file, and the macOS Keychain isn't wired up yet",
+        ),
+        _ => Some(
+            "signing in as a person isn't supported on this system yet: fx keeps a person's \
+             key only in a key store, never in a file, and has one only on Linux so far",
+        ),
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl KeyStore for Kernel {
     fn put(&mut self, name: &str, key: &[u8], ttl: u32) -> Result<(), String> {

@@ -384,6 +384,97 @@ fn a_test_ceremony_provisions_an_issuer_and_its_operator_makes_a_token() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_test_ceremony_provisions_nl_people_and_its_operator_gets_a_certificate() {
+    use crate::people::install as people_install;
+    use crate::people::serve as people_serve;
+
+    let now = host_now();
+    let keys = new_keys();
+    let rng = SystemRandom::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let issuer_request = request(&keys, NAME, vec![address], false, &rng).unwrap();
+    let request = people_request(&keys, &issuer_request, &rng).unwrap();
+
+    // nl-people's own $DATA and partition: it makes its keys and waits.
+    let root = scratch("people");
+    let part = root.join("config-partition");
+    std::fs::write(&part, request.write().unwrap()).unwrap();
+    let device = FileDevice(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&part)
+            .unwrap(),
+    );
+    let data = DataDir::open(&root).unwrap();
+    let step = || people_install::step(&device, &data, &rng, now).unwrap();
+    let people_install::Step::Waiting(shown) = step() else {
+        panic!("nl-people did not wait for the answer");
+    };
+    let text = std::fs::read_to_string(root.join(people_install::BLOCK)).unwrap();
+    let block = read_people_block(&text).unwrap();
+    assert_eq!(block, *shown);
+    // The issuer's block reader does not take nl-people's, nor the reverse.
+    assert!(read_block(&text).is_err());
+
+    let answer = people_answer(&keys, &request, &block, now, &rng).unwrap();
+    std::fs::write(&part, answer.write().unwrap()).unwrap();
+    assert!(matches!(step(), people_install::Step::Provisioned));
+    assert!(std::fs::read(&part).unwrap().iter().all(|&b| b == 0));
+    // Nothing of nl-people's lies outside people/, and its keys are 0600.
+    use std::os::unix::fs::PermissionsExt;
+    for key in ["people/keys/server.key", "people/keys/intermediate.key"] {
+        let mode = std::fs::metadata(root.join(key))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{key}");
+    }
+
+    let loaded = people_install::load(&data).unwrap();
+    let chain = loaded
+        .server_chain
+        .iter()
+        .map(|c| CertificateDer::from(c.clone()))
+        .collect();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(loaded.server_key.to_vec()));
+    let tls_config = people_serve::server_config(chain, key).unwrap();
+    let shared = people_serve::Shared::new(
+        loaded.config.cluster(),
+        loaded.roster,
+        loaded.ca,
+        Box::new(DataDir::open(&root).unwrap()),
+        Box::new(Fixed(now * 1000)),
+        Box::new(SystemRandom::new()),
+    );
+    let log: Arc<people_serve::Log> = Arc::new(|_, _| {});
+    std::thread::spawn(move || {
+        let _ = people_serve::run(Arc::new(shared), listener, Arc::new(tls_config), log);
+    });
+
+    let certificate = keys.operator_certificate(now, &rng).unwrap();
+    let (leaf, intermediate) = certify(&keys, &request, &certificate, &[address]).unwrap();
+    assert_eq!(intermediate, answer.intermediate);
+    assert_eq!(
+        crate::people::cert::principal_of(&leaf),
+        Some(crate::cert::principal_id(NAME, "op/test"))
+    );
+    let c = ninelives_join::der::parse(&leaf).unwrap();
+    assert_eq!(c.spki, keys.operator.spki().as_slice());
+    assert_eq!(c.not_after, now + 3600);
+
+    // A key the list does not name gets nothing.
+    let stranger = new_keys();
+    let theirs = stranger.operator_certificate(now, &rng).unwrap();
+    assert_eq!(
+        certify(&stranger, &request, &theirs, &[address]).unwrap_err(),
+        CeremonyError::Refused
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn host_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

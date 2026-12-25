@@ -26,6 +26,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ninelives_issuer::ceremony::{self, Key, Keys};
+use ninelives_issuer::people::provision::Request as PeopleRequest;
 use ninelives_issuer::provision::Request;
 use ninelives_join::state::Role;
 use ring::rand::SystemRandom;
@@ -33,17 +34,23 @@ use zeroize::Zeroizing;
 
 const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development]
        nl-test-ceremony answer --state DIR --block FILE
-       nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE";
+       nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
+       nl-test-ceremony people-request --state DIR
+       nl-test-ceremony people-answer --state DIR --block FILE
+       nl-test-ceremony certify --state DIR --address IP:PORT... --out FILE";
 
 /// The files in the state directory.
-const KEY_FILES: [&str; 6] = [
+const KEY_FILES: [&str; 7] = [
     "issuer-root.key",
     "cluster-root.key",
     "internal-root.key",
     "raft-root.key",
     "storage-root.key",
+    "people-root.key",
     "operator.key",
 ];
+const PEOPLE_REQUEST: &str = "people-request";
+const PEOPLE_ANSWER: &str = "people-answer";
 const OPERATOR_CERT: &str = "operator.der";
 const REQUEST: &str = "request";
 const ANSWER: &str = "answer";
@@ -168,6 +175,36 @@ fn run(args: Vec<String>) -> Result<String, String> {
                 &PathBuf::from(flags.one("--out")?),
             )
         }
+        "people-request" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state"])?;
+            people_request(Path::new(flags.one("--state")?))
+        }
+        "people-answer" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--block"])?;
+            people_answer(
+                Path::new(flags.one("--state")?),
+                Path::new(flags.one("--block")?),
+            )
+        }
+        "certify" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--address", "--out"])?;
+            let addresses = flags
+                .all("--address")
+                .iter()
+                .map(|a| {
+                    a.parse::<SocketAddr>()
+                        .map_err(|_| format!("bad --address {a}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            certify(
+                Path::new(flags.one("--state")?),
+                &addresses,
+                &PathBuf::from(flags.one("--out")?),
+            )
+        }
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -212,13 +249,14 @@ fn load_keys(state: &Path) -> Result<Keys, String> {
     let key = |name: &str| -> Result<Key, String> {
         Key::from_pkcs8(&read(&state.join(name), 4096)?).map_err(|e| format!("{name}: {e}"))
     };
-    let [issuer, cluster, internal, raft, storage, operator] = KEY_FILES;
+    let [issuer, cluster, internal, raft, storage, people, operator] = KEY_FILES;
     Ok(Keys {
         issuer: key(issuer)?,
         cluster: key(cluster)?,
         internal: key(internal)?,
         raft: key(raft)?,
         storage: key(storage)?,
+        people: key(people)?,
         operator: key(operator)?,
     })
 }
@@ -246,13 +284,22 @@ fn request(
         .mode(0o700)
         .create(state)
         .map_err(|e| format!("{}: {e}", state.display()))?;
-    let [issuer_key, cluster, internal, raft, storage, operator] = KEY_FILES;
+    let [
+        issuer_key,
+        cluster,
+        internal,
+        raft,
+        storage,
+        people,
+        operator,
+    ] = KEY_FILES;
     for (name, key) in [
         (issuer_key, &keys.issuer),
         (cluster, &keys.cluster),
         (internal, &keys.internal),
         (raft, &keys.raft),
         (storage, &keys.storage),
+        (people, &keys.people),
         (operator, &keys.operator),
     ] {
         write_new(&state.join(name), key.pkcs8())?;
@@ -313,6 +360,62 @@ fn make_token(
     Ok(format!(
         "made {} token {hex} for node {node}; its join config is in {}",
         role.name(),
+        out.display()
+    ))
+}
+
+fn load_people_request(state: &Path) -> Result<PeopleRequest, String> {
+    PeopleRequest::read(&read(&state.join(PEOPLE_REQUEST), PARTITION)?)
+        .map_err(|e| format!("{}: {e}", state.join(PEOPLE_REQUEST).display()))
+}
+
+/// nl-people's request, beside the issuer's this state holds.
+fn people_request(state: &Path) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_request(state)?;
+    let rng = SystemRandom::new();
+    let people = ceremony::people_request(&keys, &request, &rng).map_err(|e| e.to_string())?;
+    let partition = people.write().map_err(|e| e.to_string())?;
+    write_new(&state.join(PEOPLE_REQUEST), &partition)?;
+    Ok(format!(
+        "the nl-people provisioning request is in {}",
+        state.join(PEOPLE_REQUEST).display()
+    ))
+}
+
+fn people_answer(state: &Path, block: &Path) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_people_request(state)?;
+    let text = read(block, MAX_BLOCK)?;
+    let text = std::str::from_utf8(&text).map_err(|_| format!("{}: not text", block.display()))?;
+    let block = ceremony::read_people_block(text).map_err(|e| e.to_string())?;
+    let rng = SystemRandom::new();
+    let answer = ceremony::people_answer(&keys, &request, &block, now()?, &rng)
+        .map_err(|e| e.to_string())?;
+    let partition = answer.write().map_err(|e| e.to_string())?;
+    let out = state.join(PEOPLE_ANSWER);
+    write_new(&out, &partition)?;
+    Ok(format!(
+        "block fingerprint {}: the nl-people provisioning answer is in {}",
+        block.fingerprint(),
+        out.display()
+    ))
+}
+
+/// The operator's Certify: the leaf and the intermediate, as PEM, to a new
+/// file.
+fn certify(state: &Path, addresses: &[SocketAddr], out: &Path) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_people_request(state)?;
+    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
+    let (leaf, intermediate) =
+        ceremony::certify(&keys, &request, &certificate, addresses).map_err(|e| e.to_string())?;
+    let mut pem = Vec::new();
+    ninelives_join::pem::push(&mut pem, "CERTIFICATE", &leaf);
+    ninelives_join::pem::push(&mut pem, "CERTIFICATE", &intermediate);
+    write_new(out, &pem)?;
+    Ok(format!(
+        "the operator's certificate is in {}",
         out.display()
     ))
 }

@@ -976,9 +976,10 @@ Until `nl-ceremony` exists, tests provision a real `nl-issuer` with
 `nl-test-ceremony`, a throwaway ceremony in `issuer/` (`src/ceremony.rs`,
 `src/bin/nl-test-ceremony.rs`):
 
-- `request` makes five root keys and one operator key on the spot, keeps
-  them in a state directory (0700, files 0600), and writes the 1 MiB
-  provisioning request for the issuer's config partition. Its addresses
+- `request` makes six root keys (the People root among them) and one
+  operator key on the spot, keeps them in a state directory (0700, files
+  0600), and writes the 1 MiB provisioning request for the issuer's config
+  partition. Its addresses
   are the ones every join config will carry.
 - `answer` reads the block exactly as the issuer wrote it
   (`$DATA/issuer/block`, or the console's copy), refusing anything whose
@@ -991,6 +992,11 @@ Until `nl-ceremony` exists, tests provision a real `nl-issuer` with
   self-signed certificate, as `fx issuer make-token` sends it, with the
   machine's fixed address for a core token. It writes
   the config padded to 1 MiB to a new file, mode 0600.
+- `people-request`, `people-answer` and `certify` do the same for
+  `nl-people` ([below](#nl-people-beside-the-issuer)): its request pinning
+  the issuer and People roots, the answer for the block it wrote, and the
+  operator's Certify over its port, writing the leaf and the intermediate
+  as PEM to a new file.
 
 The issuer cannot tell these roots from a ceremony's, so a test takes the
 production code path from the request to the join. `scripts/join_test.py
@@ -1017,6 +1023,79 @@ Decided, for the test ceremony:
   in one tool, which `nl-ceremony` must not. It is what that tool's
   certificate code can start from.
 
+### `nl-people` beside the issuer
+
+`nl-people` ([sign-in design](sign-in.md#nl-people)) runs on the issuer
+machine at its own uid, from this crate's code but none of its files: it
+keeps everything under `$DATA/people/`, 0700, files 0600, and `nl-issuer`
+keeps everything under `$DATA/issuer/`, so neither uid reads the other's
+keys. It is a second program, `nl-people`, with the same two commands.
+
+| Path | Holds |
+|---|---|
+| `people/keys/server.key`, `intermediate.key` | Its server key and the People intermediate's key, PKCS#8 in PEM, made there |
+| `people/server.pem` | Its server leaf, then the issuer root |
+| `people/ca.pem` | The People intermediate, then the People root |
+| `people/roster` | Its copy of the operator list and the removals made under it |
+| `people/request`, `people/block` | While a provisioning waits for its answer |
+| `people/config` | The issuer's name and the two root pins; written last, so its presence means provisioned |
+
+Decided, for `nl-people`:
+
+- **Provisioning is the issuer's, with its own formats.** A request
+  (`NLPEOU01`: the issuer's name, the issuer root's and the People root's
+  fingerprints, a one-time code), a block (`nl-people provisioning block
+  v1`: the code, its server key and the intermediate's key) and an answer
+  (`NLPEOA01`: its server leaf under the issuer root, the issuer root, the
+  intermediate under the People root, the People root and the operator
+  list), in the partition layout above. The answer is refused unless the
+  server leaf is for `people.<issuer name>` and not valid for the issuer's
+  own name, so `nl-people`'s certificate can never pass a joining machine's
+  check of the issuer.
+- **Its port, 7444,** takes no client certificate but a lone self-signed
+  P-256 one, and trusts no CA for its clients. Certify and Admin (Operators
+  and Remove operator only, by the issuer's rules) read the roster under
+  one lock, so a removal holds from the next connection. Every other
+  message and command is `bad_request`. A refusal of the client's own
+  counts against its source, 10 a minute, as at the issuer.
+- **What it signs** is one profile, read back and checked, chain included,
+  before it leaves: sign-in.md's, for an operator one hour and for a person
+  12, never past the intermediate.
+- **Built:** the formats and the provisioning step, the roster, Certify,
+  the certificate profile, Person's checks of an ID token as a pure
+  function, the port, the `nl-people` program, and the test ceremony's
+  side. **Not built:** Person on the wire, the identity provider registry
+  and its Admin commands (Trust IdP, Keys, Untrust), and the image (below).
+
+**Open: how `nl-people`'s provisioning reaches it.** The init gives the
+config partition to one service on a machine, and on an issuer that is
+`nl-issuer provision` ([init design](init.md#the-config-partition-for-provisioning)).
+`nl-people` cannot share it through files, since each service's directory
+is its own, 0700, and the block the init shows on the console is that one
+service's. Its keys must be made where they are used, or `nl-issuer` would
+have held the People key. So something in the init has to change before
+the issuer image can run `nl-people`, and the choice is its owner's:
+
+1. **A second partition for a second provisioning service:** the init
+   opens a partition by its own label (`ninelives-people`) for the service
+   that names it, and shows that service's block on the console too. One
+   partition, one holder, as now; the ceremony writes two.
+2. **Two `config_partition` services in turn on one partition,** told
+   apart by their magic: each holds it while its own file is absent. This
+   breaks the init design's one-holder rule, and the ceremony would have to
+   come back between the two.
+3. **`nl-issuer provision` passes public files across** through a
+   directory the init shares between the two uids. The keys stay apart,
+   but the public keys `nl-people` shows would reach the console through
+   `nl-issuer`, which could swap them.
+
+Recommended: 1. Until it is decided, the issuer image's entries wait:
+`nl-people` (`once`, phase 2, `state_dir = "people"`, its own uid and
+partition) and `nl-people-serve` (phase 3, `state_of = "nl-people"`,
+`listen = ["tcp/7444"]`, S7's row), its user, its executable, and its
+seccomp program. `nl-issuer` has no profile of its own yet either (#272),
+so both would start on `issuer.bpf`.
+
 ### Changes this design needs elsewhere
 
 | Where | Change | Status |
@@ -1030,6 +1109,7 @@ Decided, for the test ceremony:
 | S7's port list, [packet filter](firewall.md) | TCP 7443 inbound on `issuer` (and `core-dev` on development images); outbound TCP 7443 for the join's and every `nl-renew`'s uid | With the issuer's code |
 | [join design](join.md) | The `nl-issuer` design row of its own table points here | This change |
 | `issuer/`, CI | A test ceremony to provision a real issuer and make tokens for join tests ([A test ceremony](#a-test-ceremony)) | Built, behind the `test-ceremony` feature; the `issuer` job lints and tests it with the feature and runs `scripts/join_test.py host` |
+| [init design](init.md), the issuer image | `nl-people`'s provisioning partition, then its two services, user, executable and seccomp program, and S7's 7444 on `issuer` ([`nl-people` beside the issuer](#nl-people-beside-the-issuer)) | Not built: the init choice above is open |
 | `nl-renew` design | Renew, Assert and Fetch as fixed here; `renew/pending.key`; which certificate each service presents | Written: [renew.md](renew.md), in review |
 
 ## Invariants

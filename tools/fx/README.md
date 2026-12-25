@@ -135,9 +135,14 @@ with your name. These take their own settings (`--issuer`, `--issuer-name`,
 ```sh
 fx issuer revoke-node node-7 --yes
 fx issuer make-token storage node-8 --out node-8.cfg --yes
+fx issuer make-token core core-1 --address 10.0.0.11 --out core-1.cfg --yes
+fx issuer form core-1 core-2 core-3 --yes
 ```
 
-change the registry: revoke a node or a token, or make a join token. Without
+change the registry: revoke a node or a token, make a join token, or form
+the cluster. A core token needs the machine's fixed address, which its Raft
+peers dial; `form` names the founding core nodes, member 1 first, once per
+cluster (the proposed formation design, docs/components/formation.md). Without
 `--yes` each prints what it would send, to which issuer and as whom, and
 sends nothing. With it the command is sent once. `make-token` writes the
 token's config, padded to a config partition, to a new file only you can

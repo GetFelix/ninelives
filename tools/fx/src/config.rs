@@ -131,7 +131,9 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx issuer revoke-token <token> [--yes] [issuer settings]
        fx issuer approve <token> <fingerprint> [--yes] [issuer settings]
        fx issuer make-token core|storage|worker <node> --out <path>
-             [--lifetime-mins <n>] [--from <prefix>] [--yes] [issuer settings]
+             [--address <ip>] [--lifetime-mins <n>] [--from <prefix>] [--yes]
+             [issuer settings]
+       fx issuer form <node>... [--yes] [issuer settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
@@ -520,6 +522,7 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     let mut out = None;
     let mut lifetime = None;
     let mut source = None;
+    let mut address: Option<std::net::IpAddr> = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
@@ -553,6 +556,17 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
             })?;
             if source.replace(prefix).is_some() {
                 return Err("--from given twice".to_owned());
+            }
+        } else if arg == "--address" {
+            let value = args.next().ok_or("--address needs an address")?;
+            let ip = value.parse::<std::net::IpAddr>().map_err(|_| {
+                format!(
+                    "--address {:?} is not an IP address, such as 10.0.0.11",
+                    crate::render::escape(value.as_bytes())
+                )
+            })?;
+            if address.replace(ip).is_some() {
+                return Err("--address given twice".to_owned());
             }
         } else if arg == "--after" {
             let value = args.next().ok_or("--after needs a hash")?;
@@ -606,21 +620,52 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
             node: node_id(node)?,
             lifetime: lifetime.take(),
             source: source.take(),
+            address: address.take(),
             out: out
                 .take()
                 .ok_or("give the file for the config with --out <path>")?,
         },
+        ["form", nodes @ ..] if !nodes.is_empty() => {
+            let nodes = nodes
+                .iter()
+                .map(|n| node_id(n))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !ninelives_join::wire::admin::valid_founders(&nodes) {
+                return Err("fx issuer form takes 1, 3 or 5 core nodes, none twice".to_owned());
+            }
+            Ask::Form(nodes)
+        }
         _ => {
             return Err(
                 "give fx issuer list tokens|nodes|intermediates|images, alerts, keys, revoke-node <id>, \
-                 revoke-token <token>, approve <token> <fingerprint> or make-token <role> <node> \
-                 --out <path>"
+                 revoke-token <token>, approve <token> <fingerprint>, make-token <role> <node> \
+                 --out <path> or form <node>..."
                     .to_owned(),
             );
         }
     };
-    if lifetime.is_some() || source.is_some() || out.is_some() {
-        return Err("--out, --lifetime-mins and --from are for fx issuer make-token".to_owned());
+    if lifetime.is_some() || source.is_some() || out.is_some() || address.is_some() {
+        return Err(
+            "--out, --address, --lifetime-mins and --from are for fx issuer make-token".to_owned(),
+        );
+    }
+    // The issuer requires a core token's address and refuses any other's
+    // (formation.md); saying so here costs nothing and sends nothing.
+    if let Ask::MakeToken { role, address, .. } = &ask {
+        match (role, address) {
+            (ninelives_join::state::Role::Core, None) => {
+                return Err(
+                    "a core token needs the machine's fixed address: --address <ip>".to_owned(),
+                );
+            }
+            (
+                ninelives_join::state::Role::Storage | ninelives_join::state::Role::Worker,
+                Some(_),
+            ) => {
+                return Err("--address is for a core token".to_owned());
+            }
+            _ => {}
+        }
     }
     if yes && !ask.writes() {
         return Err("--yes is for the commands that change the registry".to_owned());
@@ -928,6 +973,8 @@ mod tests {
                 "45",
                 "--from",
                 "2001:db8::/32",
+                "--address",
+                "10.0.0.11",
             ]),
             &none,
         )
@@ -943,9 +990,118 @@ mod tests {
                 node: "core-1".to_owned(),
                 lifetime: Some(45),
                 source: Some(Source::V6(v6, 32)),
+                address: Some("10.0.0.11".parse().unwrap()),
                 out: PathBuf::from("/tmp/c.cfg"),
             }
         );
+    }
+
+    #[test]
+    fn fx_issuer_form_takes_one_three_or_five_node_ids() {
+        use crate::issuer::Ask;
+        let none = |_: &str| None;
+        let Command::Issuer { ask, yes, .. } = parse(
+            &issuer_args(&["form", "core-b", "core-a", "core-c", "--yes"]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert!(yes);
+        assert_eq!(
+            ask,
+            Ask::Form(vec![
+                "core-b".to_owned(),
+                "core-a".to_owned(),
+                "core-c".to_owned()
+            ])
+        );
+        for (words, needle) in [
+            (&["form"][..], "give fx issuer"),
+            (&["form", "a", "b"], "1, 3 or 5"),
+            (&["form", "a", "b", "c", "d"], "1, 3 or 5"),
+            (&["form", "a", "b", "a"], "none twice"),
+            (&["form", "Core_1"], "not a node id"),
+            (
+                &["form", "a", "--address", "10.0.0.1"],
+                "for fx issuer make-token",
+            ),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_core_token_needs_an_address_and_no_other_takes_one() {
+        use crate::issuer::Ask;
+        let none = |_: &str| None;
+        for (words, needle) in [
+            (
+                &["make-token", "core", "core-1", "--out", "x"][..],
+                "--address <ip>",
+            ),
+            (
+                &[
+                    "make-token",
+                    "core",
+                    "core-1",
+                    "--out",
+                    "x",
+                    "--address",
+                    "10.0.0",
+                ],
+                "not an IP address",
+            ),
+            (
+                &[
+                    "make-token",
+                    "core",
+                    "core-1",
+                    "--out",
+                    "x",
+                    "--address",
+                    "10.0.0.1",
+                    "--address",
+                    "10.0.0.2",
+                ],
+                "given twice",
+            ),
+            (
+                &[
+                    "make-token",
+                    "worker",
+                    "w-1",
+                    "--out",
+                    "x",
+                    "--address",
+                    "10.0.0.1",
+                ],
+                "for a core token",
+            ),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
+        let Command::Issuer { ask, .. } = parse(
+            &issuer_args(&[
+                "make-token",
+                "core",
+                "core-2",
+                "--out",
+                "x",
+                "--address",
+                "fd00::2",
+            ]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let Ask::MakeToken { address, .. } = ask else {
+            panic!()
+        };
+        assert_eq!(address, Some("fd00::2".parse().unwrap()));
     }
 
     #[test]
@@ -973,7 +1129,15 @@ mod tests {
         );
         // Without the settings it parses: the preview says what a run needs.
         let Command::Issuer { control_plane, .. } = parse(
-            &issuer_args(&["make-token", "core", "core-1", "--out", "/tmp/c.cfg"]),
+            &issuer_args(&[
+                "make-token",
+                "core",
+                "core-1",
+                "--out",
+                "/tmp/c.cfg",
+                "--address",
+                "10.0.0.1",
+            ]),
             &none,
         )
         .unwrap() else {

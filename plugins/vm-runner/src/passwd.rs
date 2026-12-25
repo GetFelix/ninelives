@@ -17,7 +17,8 @@ pub const MAX_LINES: usize = 4096;
 pub struct Ids {
     pub uid: u32,
     pub gid: u32,
-    /// The groups that list the user by name, its own gid aside, sorted.
+    /// The groups that list the user by name, its own gid aside, sorted. None
+    /// when the description names a group, as in Docker.
     pub groups: Vec<u32>,
     /// Its home, for `HOME` where the description sets none.
     pub home: String,
@@ -92,7 +93,7 @@ pub fn resolve(user: &str, passwd: &str, group: &str) -> Result<Ids, Unknown> {
                 .ok_or_else(|| Unknown(format!("group {g}")))?,
         };
     }
-    let mut extra: Vec<u32> = if name.is_empty() {
+    let mut extra: Vec<u32> = if name.is_empty() || as_group.is_some() {
         Vec::new()
     } else {
         groups(group)

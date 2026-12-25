@@ -42,7 +42,8 @@ fn names_and_numbers_as_docker_reads_them() {
     // A group by number or name.
     assert_eq!(r("1000:1000").unwrap().gid, 1000);
     assert_eq!(r("www-data:logs").unwrap().gid, 4);
-    assert!(r("www-data:logs").unwrap().groups.is_empty());
+    // Naming one leaves the others out.
+    assert!(r("postgres:postgres").unwrap().groups.is_empty());
     // A name the image does not list is refused, never guessed.
     assert_eq!(r("nobody"), Err(Unknown("user nobody".into())));
     assert_eq!(r("postgres:staff"), Err(Unknown("group staff".into())));

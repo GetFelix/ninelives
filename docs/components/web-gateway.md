@@ -29,6 +29,11 @@ gateways can stand side by side, and one can be switched off at any time.
   two apps under one could read each other's pages.
 - **Carry raw TCP or UDP.** A VM that serves something else has an address on its
   network, as today.
+- **Replace felix-gateway.** That one gives a signed-in person's page a
+  WebSocket to the streams of one scope, with the person's own Felix rights
+  narrowed to it. It is right for a page that works on streams itself, such as a
+  shared board. This one takes plain HTTP, from people and programs that Felix
+  doesn't know, and gives them no Felix rights.
 - **Call out.** That is `felixd-http` (felixd #455).
 - **Pass web software in a VM through unrecorded.** 0027 doesn't allow it. See
   the first open question.
@@ -130,6 +135,9 @@ of that output, then every change. The gateway follows the cache `views`, which
 felixd already keeps. Nothing is asked of the program, so there is nothing to
 record. The connection is closed after an hour and the browser opens it again,
 so who may read is checked at least that often.
+
+This is one way only, for readers who have no rights in Felix. A page that needs
+both ways uses felix-gateway, as 0027 says.
 
 ### Files
 
@@ -310,5 +318,9 @@ says so before it is sent.
 - **A home with one machine.** `edge` and `compute` in one image would put the
   internet's port beside the VMs. Pick: not offered until someone has weighed it
   for that case, and a home starts with addresses inside its network.
+- **felix-gateway on the same machines.** A path of kind `scope` could pass a
+  WebSocket to a felix-gateway beside `nl-web`, so that a shared board and its
+  sign-in have one address. Pick: after sign-in works, since both use the same
+  provider.
 - **Passkeys without an identity provider**, for a home that has none. The
   library has entries that are one. Left out.

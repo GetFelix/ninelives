@@ -22,7 +22,7 @@ pub(crate) fn Start(publisher: String, name: String) -> Element {
     let mut entries = library::sample().into_iter();
     let found = entries.find(|e| e.id.publisher == publisher && e.id.name == name);
     match found {
-        Some(entry) => rsx! { Fill { key: "{entry.id}", entry } },
+        Some(entry) => rsx! { Fill { key: "{entry.id}", entry: entry.clone() } },
         None => rsx! { Unknown { publisher, name } },
     }
 }
@@ -53,7 +53,7 @@ fn Fill(entry: Entry) -> Element {
             Accepted {
                 entry: entry.clone(),
                 last: last.clone(),
-                onagain: move |()| {
+                onagain: move |(): ()| {
                     starter.last.set(None);
                     form.set(open());
                 },
@@ -121,8 +121,8 @@ fn Fill(entry: Entry) -> Element {
                         value: filled.app.clone(),
                         fault: filled.said(&problems, APP).map(str::to_string),
                         needed: true,
-                        onchange: move |text| form.write().app = text,
-                        onleave: move |()| see(form, APP),
+                        onchange: move |text: String| form.write().app = text,
+                        onleave: move |(): ()| see(form, APP),
                     }
                 }
                 for program in entry.programs.iter() {
@@ -143,8 +143,8 @@ fn Fill(entry: Entry) -> Element {
                         value: filled.copies.clone(),
                         fault: filled.said(&problems, COPIES).map(str::to_string),
                         needed: true,
-                        onchange: move |text| form.write().copies = text,
-                        onleave: move |()| see(form, COPIES),
+                        onchange: move |text: String| form.write().copies = text,
+                        onleave: move |(): ()| see(form, COPIES),
                     }
                 }
             }
@@ -428,10 +428,10 @@ fn StreamField(
                     value: stream,
                     fault,
                     needed: true,
-                    onchange: move |text| {
+                    onchange: move |text: String| {
                         form.write().streams.insert(at.clone(), text);
                     },
-                    onleave: move |()| see(form, &left),
+                    onleave: move |(): ()| see(form, &left),
                 }
             }
         }
@@ -469,10 +469,10 @@ fn SettingField(
             needed: setting.required || one_of,
             required: setting.required,
             lines: matches!(setting.kind, Kind::Json),
-            onchange: move |text| {
+            onchange: move |text: String| {
                 form.write().settings.insert(at.clone(), text);
             },
-            onleave: move |()| see(form, &left),
+            onleave: move |(): ()| see(form, &left),
         }
     }
 }

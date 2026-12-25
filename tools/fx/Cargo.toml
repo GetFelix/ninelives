@@ -30,6 +30,10 @@ nl-library = { path = "../../library" }
 ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.49", default-features = false }
 rustls-pki-types = { version = "1.16.0", default-features = false }
+# The system's root certificates, for an identity provider's own HTTPS
+# endpoints (`fx idp`, `fx login`; sign-in.md). Already here under
+# felix-client, at this version.
+rustls-native-certs = "0.8.5"
 zeroize = { version = "1.9.2", default-features = false }
 # Whose the token directory is, as ninelives-reader checks a key file's owner. The
 # version it uses.
@@ -53,6 +57,12 @@ felixd-runtime = { version = "=0.2.0-preview.4", git = "https://github.com/GetFe
 # RUSTSEC-2026-0649, -0650 and -0659.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"] }
+
+# The kernel keyring's two system calls, which `fx login` keeps a person's
+# device key with (src/sys.rs). Already here under tokio and rustix, at
+# this version.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2.191", default-features = false }
 
 [dev-dependencies]
 ninelives-reader = { path = "../reader", features = ["testing"] }

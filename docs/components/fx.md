@@ -961,6 +961,66 @@ Decided:
   from the settings: one issued to another principal would only be
   refused, and one in a person's environment is not an operator's.
 
+### `fx idp` and `fx login`
+
+A tenant's identity providers, and a person's sign-in through one
+([sign-in](sign-in.md#registering-an-idp)).
+
+| Command | What it does |
+|---|---|
+| `fx idp add --idp URL --client-id ID --two-factor RULE [--groups-claim NAME]` | Reads the provider's discovery document and key set over HTTPS, shows each signing key's `kid` and SHA-256 (RFC 7638), and with `--yes` writes Felix's `idp-issuers` for the control plane's `--tenant`, then Trust IdP at `nl-people` |
+| `fx idp keys --idp URL [--groups-claim NAME]` | Reads the keys again, shows which `nl-people` holds that would go, and with `--yes` replaces them in Felix, then at `nl-people` (Keys) |
+| `fx idp remove --idp URL` | With `--yes`, Untrust at `nl-people`, then Felix's delete |
+| `fx idp list` | `nl-people`'s registry: each provider, its keys, and the `fx login` line its people use |
+| `fx login --idp URL --client-id ID --tenant T` | Signs the person in at the provider and gets a People certificate from `nl-people` (Person) |
+
+Settings: `fx idp` takes the issuer settings and the control plane's, less
+`--token-file`, `--cert-file` and `--key-file`, as `fx cluster` does, and
+writes to Felix with the operator's own control-plane token and client
+certificate, which it keeps as `fx cluster token` does; `list` takes the
+issuer settings alone. `fx login` takes `--idp` (`FX_IDP`), `--client-id`
+(`FX_IDP_CLIENT_ID`), `--tenant`, `--issuer-name`, `--issuer-root`,
+`--people` (by default each `--issuer` address's host at 7444) and
+`--token-dir`, and no operator certificate.
+
+Decided:
+
+- **`--idp`, not `--issuer`.** The design's command line spells the
+  provider `--issuer`, which fx already uses for the cluster issuer's
+  addresses; the provider is `--idp` in both commands, its `iss` exactly.
+- **One key set, both sides.** fx keeps the provider's signing keys that
+  `nl-people` checks (EC P-256, RSA of 2048 bits or more, not marked for
+  another use), each with only its required members, `kid` and `use`, and
+  sends that same JSON to Felix and to `nl-people`, so the two never hold
+  different keys. Felix gets the client id as its one audience, the keys
+  inline, `max_token_lifetime_seconds` 3600, `refresh_ttl_seconds` 43200,
+  and `sub` and the groups claim.
+- **Order.** `add` and `keys` write Felix first: if the operator's token
+  may not, nothing changes at `nl-people`. `remove` sends Untrust first, so
+  no new certificate is signed while Felix's delete revokes the tenant. A
+  run that stopped between the two says which side has it and is run
+  again: Trust IdP repeated as it is answers done.
+- **`keys` reads the client id and bound from `nl-people`**, so a rotation
+  cannot change them. Felix holds the groups claim and `nl-people` does
+  not, so `keys` takes `--groups-claim` as `add` was given it; another one
+  makes Felix end every session in the tenant.
+- **The browser.** `fx login` prints the address to open and starts no
+  program (I13); it takes the browser's return on
+  `http://127.0.0.1:<port>/cb`, a request for its own `state` only, and
+  waits five minutes. PKCE S256, the nonce over the salt and the new key,
+  and `max_age` 43200 are in the address. The token endpoint's answer is
+  read for its ID token alone, which goes to `nl-people` in Person and is
+  then dropped: no ID or IdP refresh token reaches a file (I6).
+- **Where the key is.** A fresh P-256 key per sign-in, kept in the Linux
+  kernel's user keyring, readable by this user alone and removed when the
+  certificate ends (sign-in.md, I2: never in a file). On a system without
+  one, there is no sign-in. The certificate is `person.pem` in the
+  tenant's token directory, 0600, the leaf then the People intermediate;
+  a run while it has more than 10 minutes left and its key is still in
+  the keyring signs in again only with `--again`.
+- **Not yet.** The person's Felix exchange and refresh (sign-in.md, steps 4
+  and 5), and the other fx commands presenting the person's certificate.
+
 ### Output
 
 Text by default, one line per fact, for people. `--json` prints one JSON

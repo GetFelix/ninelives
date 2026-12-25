@@ -611,6 +611,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name; optionally the kernel's Authenticode hash, where the firmware measures it after the UKI | done, also if allowed already with the same PCR 11 and kernel; refused for another PCR 11 or kernel, or past 64 images ([attested join](attested-join.md#allowed-images)) |
 | Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
 | Form | 18 | The founding core nodes, in order: 1, 3 or 5 node ids, none twice ([formation](formation.md)) | done, writing Formed with member numbers 1 to N in that order and each node's address from its tokens; refused if formed already, once any core node has joined, when two nodes share an address, since Form cannot be sent again, or for a node without an unrevoked core token, with one of another role too, or whose tokens disagree on its address |
+| Trust IdP, Keys, Untrust, IdPs | 19 to 22 | `nl-people`'s identity provider registry ([below](#nl-people-beside-the-issuer)) | The issuer serves none of them: `bad_request` |
 
 Decided, for the Admin wire:
 
@@ -1070,6 +1071,7 @@ keys. It is a second program, `nl-people`, with the same two commands.
 | `people/server.pem` | Its server leaf, then the issuer root |
 | `people/ca.pem` | The People intermediate, then the People root |
 | `people/roster` | Its copy of the operator list and the removals made under it |
+| `people/idps` | The identity provider registry: Trust IdP, Keys and Untrust as an append-only chained file, written whole in one rename for each change, replayed under the same rules at every start |
 | `people/request`, `people/block` | While a provisioning waits for its answer |
 | `people/config` | The issuer's name and the two root pins; written last, so its presence means provisioned |
 
@@ -1087,19 +1089,42 @@ Decided, for `nl-people`:
   check of the issuer.
 - **Its port, 7444,** takes no client certificate but a lone self-signed
   P-256 one, and trusts no CA for its clients. Certify and Admin (Operators
-  and Remove operator only, by the issuer's rules) read the roster under
-  one lock, so a removal holds from the next connection. Every other
-  message and command is `bad_request`. A refusal of the client's own
-  counts against its source, 10 a minute, as at the issuer.
+  and Remove operator, by the issuer's rules; Trust IdP, Keys, Untrust and
+  IdPs from a listed operator under a list that has not run out) read the
+  roster under one lock, so a removal holds from the next connection.
+  Person takes no client certificate and reads none; it finds its provider
+  in the registry under the registry's lock, so an Untrust holds from the
+  next connection too. Every other message and command is `bad_request`. A
+  refusal of the client's own, a Person's included, counts against its
+  source, 10 a minute, as at the issuer.
+- **Person on the wire** is message 20: tag 2 the tenant, tag 3 the ID
+  token (at most 8 KiB of visible ASCII), tag 4 the 32-byte salt, tag 5 the
+  PKCS#10 request (at most 1 KiB). The answer is Certified, as for
+  Certify, or NotCertified, message 21, whose tag 2 is one byte naming the
+  check that failed (1 the tenant does not trust the issuer, then
+  malformed, cluster issuer, key, signature, audience, time, nonce, request,
+  two-factor, `auth_time` and subject, 2 to 12), so a client can say what to
+  do: an unknown key means an operator must run `fx idp keys`.
+- **The registry's commands** are Admin 19 to 22: Trust IdP (tag 3 the
+  tenant, 4 the issuer, 5 the client id, 6 the key set as JSON, 7 the
+  lifetime bound in seconds as 4 bytes, 8 the two-factor rule: records, tag
+  1 the kind, `amr`, `acr` or enforced by the IdP, then tag 2 once per
+  value), Keys (tags 3, 4 and 6), Untrust (tags 3 and 4), and IdPs (none),
+  whose answer is one page of every provider: tenant, issuer, client id,
+  bound, rule, each key's RFC 7638 thumbprint and `kid`, and the operator
+  and time of the last change. Trust IdP repeated as it is answers done
+  and writes nothing; any other change to a trusted provider is Keys, or
+  Untrust then Trust IdP. At most 16 providers, 16 keys each. An issuer is
+  an `https` URL in RFC 3986's characters with no fragment, never the
+  cluster issuer's name.
 - **What it signs** is one profile, read back and checked, chain included,
   before it leaves: sign-in.md's, for an operator one hour and for a person
   12, never past the intermediate.
 - **Built:** the formats and the provisioning step, the roster, Certify,
-  the certificate profile, Person's checks of an ID token as a pure
-  function, the port, the `nl-people` program, the test ceremony's side,
-  and the issuer image's entries (below). **Not built:** Person on the
+  the certificate profile, Person's checks of an ID token, Person on the
   wire, the identity provider registry and its Admin commands (Trust IdP,
-  Keys, Untrust).
+  Keys, Untrust, IdPs), the port, the `nl-people` program, the test
+  ceremony's side, and the issuer image's entries (below).
 
 **How `nl-people`'s provisioning reaches it.** Its keys must be made where
 they are used, so `nl-issuer` never holds the People key, and its block on

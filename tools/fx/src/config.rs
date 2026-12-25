@@ -58,6 +58,12 @@ pub(crate) enum Command {
     Import(Box<crate::import::Ask>),
     /// `fx cluster token|init`: an operator's Felix tokens, and `felixd init`.
     Cluster(Box<crate::cluster::Cluster>),
+    /// `fx idp add|keys|remove|list`: the identity providers a tenant's
+    /// people sign in with.
+    Idp(Box<crate::idp::IdpCommand>),
+    /// `fx login --idp`: a person's People certificate, through their
+    /// identity provider.
+    Login(Box<crate::login::Login>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
@@ -153,6 +159,17 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx cluster init --felixd <path> --admission <path> --brokers <list>
              --server-name <name> [--namespace <ns>] [--replication-factor <n>]
              [--yes] [--token-dir <dir>] issuer settings control plane settings
+       fx idp add --idp <issuer url> --client-id <id> --two-factor <rule>
+             [--groups-claim <claim>] [--yes] [--token-dir <dir>]
+             issuer settings control plane settings
+       fx idp keys --idp <issuer url> [--groups-claim <claim>] [--yes]
+             [--token-dir <dir>] issuer settings control plane settings
+       fx idp remove --idp <issuer url> [--yes] [--token-dir <dir>]
+             issuer settings control plane settings
+       fx idp list [--json] issuer settings
+       fx login --idp <issuer url> --client-id <id> --tenant <id>
+             --issuer-name <name> --issuer-root <hex> [--people <list>]
+             [--again] [--json] [--token-dir <dir>]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
@@ -317,6 +334,29 @@ both tokens and runs felixd init with them (FX_FELIXD, FX_ADMISSION,
 FX_BROKERS, FX_SERVER_NAME, FX_NAMESPACE); without --yes it prints what it
 would run and the two files' SHA-256.
 
+fx idp trusts an identity provider for the control plane's --tenant, so its
+people can sign in with fx login and mission control. add reads the
+provider's discovery document and key set over HTTPS, shows each signing
+key's kid and SHA-256 (RFC 7638), and with --yes writes Felix's issuer for
+the tenant, with your own operator token as fx cluster token keeps it, then
+Trust IdP at nl-people. --two-factor is what nl-people asks of each ID token:
+amr:<values> (such as amr:mfa), acr:<values>, or enforced-by-idp for a
+provider that sends neither. keys reads the provider's keys again and
+replaces both sides' with them; taking a key out ends every session in the
+tenant. remove stops trusting it at nl-people, then in Felix, which ends
+every session in the tenant. list shows what nl-people trusts. Without --yes,
+add, keys and remove send nothing.
+
+fx login signs you in through your identity provider: it prints an address
+to open in your browser, takes the browser's return on 127.0.0.1, and asks
+nl-people for a People certificate for a key made for this sign-in. The
+certificate goes to person.pem in --token-dir's tenant directory and the key
+to your kernel keyring, until the certificate ends 12 hours later; a run
+while it has more than 10 minutes left says so and asks nothing, unless
+--again. --idp (FX_IDP) and --client-id (FX_IDP_CLIENT_ID) are what fx idp
+list shows; --people (FX_PEOPLE) defaults to each --issuer address's host at
+7444.
+
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
 comparison ran, whatever it found, the workload was accepted and recorded,
 the name service accepted the request, ls or cat showed the path, or library
@@ -357,6 +397,18 @@ pub(crate) fn parse(
                 .map(|c| Command::Cluster(Box::new(c)));
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("idp") => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::idp::parse(args.as_slice(), env).map(|c| Command::Idp(Box::new(c)));
+        }
+        Some("login") => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::login::parse(args.as_slice(), env).map(|l| Command::Login(Box::new(l)));
+        }
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
@@ -939,7 +991,7 @@ fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-fn hex32(text: &str) -> Option<[u8; 32]> {
+pub(crate) fn hex32(text: &str) -> Option<[u8; 32]> {
     hex_bytes(text)
 }
 

@@ -433,6 +433,47 @@ impl ControlPlane for Https {
     }
 }
 
+/// What an `idp-issuers` write answered (sign-in.md, "Registering an
+/// IdP").
+pub(crate) fn issuer_written(status: u16, body: &[u8]) -> Result<(), String> {
+    match status {
+        200 | 204 => Ok(()),
+        401 | 403 => Err(format!(
+            "the control plane refused your token ({status}): trusting an identity provider needs \
+             tenant.manage on the tenant, and over cluster:* to change or remove one it trusts"
+        )),
+        404 => Err("the control plane has no such tenant".to_owned()),
+        _ => {
+            let shown = body.get(..body.len().min(200)).unwrap_or_default();
+            Err(format!(
+                "the control plane answered {status}: {}",
+                escape(shown)
+            ))
+        }
+    }
+}
+
+impl crate::idp::Issuers for Https {
+    fn upsert_issuer(&mut self, config: &serde_json::Value) -> Result<(), String> {
+        let path = format!("/v1/tenants/{}/idp-issuers", self.conn.tenant);
+        let (status, answer) = self.request("POST", &path, &config.to_string())?;
+        issuer_written(status, &answer)
+    }
+
+    fn delete_issuer(&mut self, issuer: &str) -> Result<bool, String> {
+        let path = format!(
+            "/v1/tenants/{}/idp-issuers/{}",
+            self.conn.tenant,
+            crate::web::percent_encode(issuer)
+        );
+        let (status, answer) = self.request("DELETE", &path, "")?;
+        if status == 404 {
+            return Ok(false);
+        }
+        issuer_written(status, &answer).map(|()| true)
+    }
+}
+
 /// One RBAC rule, as Felix's policy API takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {

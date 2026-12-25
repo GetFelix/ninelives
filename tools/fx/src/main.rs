@@ -16,16 +16,22 @@ mod cluster;
 mod computed;
 mod config;
 mod controlplane;
+mod idp;
 mod import;
 mod intake;
 mod issuer;
 mod library;
+mod login;
 mod ls;
 mod people;
 mod render;
 mod replace;
 mod run;
+#[allow(unsafe_code)]
+#[cfg(target_os = "linux")]
+mod sys;
 mod tokens;
+mod web;
 mod whatif;
 
 use std::io::Write;
@@ -144,6 +150,8 @@ fn run(command: Command) -> ExitCode {
             }
         }
         Command::Cluster(c) => cluster_command(&c),
+        Command::Idp(c) => idp_command(&c),
+        Command::Login(l) => login_command(&l),
         Command::Why { record, json, conn } => {
             let (bare, offset) = record
                 .split_once('@')
@@ -1166,6 +1174,187 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
                 Err(error) => fail(&error),
             }
         }
+    }
+}
+
+/// The control plane as the operator: their client certificate from
+/// `nl-people` and their own control-plane token, as `fx cluster token`
+/// keeps them.
+fn operator_control_plane(
+    issuer: &issuer::IssuerConn,
+    cp: &controlplane::CpConn,
+    token_dir: &std::path::Path,
+) -> Result<controlplane::Https, String> {
+    let store = tokens::Store::open(token_dir, &cp.tenant)?;
+    let mut people = people::Tls::new(issuer)?;
+    let spki = people::operator_spki(issuer)?;
+    let (certificate, _) = people::ensure(&store, &mut people, &spki, tokens::now())?;
+    let with_cert = controlplane::CpConn {
+        identity: Some((certificate, issuer.key_file.clone())),
+        ..cp.clone()
+    };
+    let mut link = issuer::Tls::new(issuer)?;
+    let mut felix = controlplane::Https::new(&with_cert)?;
+    let (token, _) = tokens::ensure(
+        &store,
+        tokens::Audience::ControlPlane,
+        &mut link,
+        &mut felix,
+        tokens::now(),
+    )?;
+    controlplane::Https::new(&controlplane::CpConn {
+        token_file: Some(token),
+        ..with_cert
+    })
+}
+
+/// `fx idp add|keys|remove|list`.
+fn idp_command(c: &idp::IdpCommand) -> ExitCode {
+    let mut people = match people::Tls::new(&c.issuer) {
+        Ok(people) => people,
+        Err(error) => return fail(&error),
+    };
+    let tenant = c.control_plane.as_ref().map_or("", |cp| cp.tenant.as_str());
+    let felix = |c: &idp::IdpCommand| match &c.control_plane {
+        Some(cp) => operator_control_plane(&c.issuer, cp, &c.token_dir),
+        None => Err("--control-plane or FX_CONTROL_PLANE is required".to_owned()),
+    };
+    let done = match &c.ask {
+        idp::Ask::List => idp::list(&mut people).map(|rows| {
+            if c.json {
+                idp::list_json(&rows)
+            } else {
+                idp::list_text(&rows)
+            }
+        }),
+        idp::Ask::Add {
+            idp: issuer,
+            client_id,
+            groups_claim,
+            two_factor,
+            yes,
+        } => web::Https::new()
+            .and_then(|mut web| idp::published(&mut web, issuer))
+            .and_then(|keys| {
+                let preview = idp::add_preview(
+                    tenant,
+                    issuer,
+                    client_id,
+                    groups_claim.as_deref(),
+                    two_factor,
+                    &keys,
+                );
+                if !yes {
+                    return Ok(format!(
+                        "{preview}Nothing was sent. Run it again with --yes to do it.
+"
+                    ));
+                }
+                let trust = ninelives_join::wire::admin::TrustIdp {
+                    tenant: tenant.to_owned(),
+                    issuer: issuer.clone(),
+                    client_id: client_id.clone(),
+                    jwks: idp::key_set(&keys),
+                    max_lifetime: idp::MAX_LIFETIME,
+                    two_factor: two_factor.clone(),
+                };
+                let mut cp = felix(c)?;
+                idp::add(
+                    &mut cp,
+                    &mut people,
+                    tenant,
+                    &trust,
+                    &keys,
+                    groups_claim.as_deref(),
+                )
+                .map(|done| format!("{preview}{done}"))
+            }),
+        idp::Ask::Keys {
+            idp: issuer,
+            groups_claim,
+            yes,
+        } => web::Https::new()
+            .and_then(|mut web| idp::published(&mut web, issuer))
+            .and_then(|keys| {
+                if !yes {
+                    return idp::rotate(
+                        None,
+                        &mut people,
+                        tenant,
+                        issuer,
+                        &keys,
+                        groups_claim.as_deref(),
+                    )
+                    .map(|text| {
+                        format!(
+                            "{text}Nothing was sent. Run it again with --yes to do it.
+"
+                        )
+                    });
+                }
+                let mut cp = felix(c)?;
+                idp::rotate(
+                    Some(&mut cp),
+                    &mut people,
+                    tenant,
+                    issuer,
+                    &keys,
+                    groups_claim.as_deref(),
+                )
+            }),
+        idp::Ask::Remove { idp: issuer, yes } => {
+            if !yes {
+                Ok(format!(
+                    "Stop trusting {} for tenant {}: Untrust at nl-people, then Felix's delete,                      which ends every session in the tenant.
+Nothing was sent. Run it again with                      --yes to do it.
+",
+                    render::escape(issuer.as_bytes()),
+                    render::escape(tenant.as_bytes())
+                ))
+            } else {
+                felix(c).and_then(|mut cp| idp::remove(&mut cp, &mut people, tenant, issuer))
+            }
+        }
+    };
+    match done {
+        Ok(text) => out(&text, ExitCode::SUCCESS),
+        Err(error) => fail(&error),
+    }
+}
+
+/// `fx login --idp`.
+fn login_command(l: &login::Login) -> ExitCode {
+    let signed = tokens::Store::open(&l.token_dir, &l.tenant).and_then(|store| {
+        let mut web = web::Https::new()?;
+        let mut redirect = login::Loopback::bind(login::WAIT)?;
+        let mut people = people::PersonTls::new(&l.issuer_name, l.issuer_root, &l.people)?;
+        let rng = ring::rand::SystemRandom::new();
+        let mut show = |url: &str| {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "fx: open this address in your browser to sign in:
+
+  {url}
+"
+            );
+        };
+        login::login(
+            l,
+            &store,
+            login::Parts {
+                web: &mut web,
+                redirect: &mut redirect,
+                people: &mut people,
+                keys: &mut login::Kernel,
+                rng: &rng,
+                show: &mut show,
+            },
+            tokens::now(),
+        )
+    });
+    match signed {
+        Ok(signed) => out(&login::text(&signed, l.json), ExitCode::SUCCESS),
+        Err(error) => fail(&error),
     }
 }
 

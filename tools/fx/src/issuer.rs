@@ -621,7 +621,7 @@ fn kid(id: &[u8; 16]) -> String {
     base64url(id)
 }
 
-fn base64url(bytes: &[u8]) -> String {
+pub(crate) fn base64url(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
@@ -749,6 +749,12 @@ fn row_text(row: &Row) -> String {
             kernel.map_or_else(String::new, |k| format!(" kernel {}", hex(&k))),
             hex(pcr11)
         ),
+        Row::Idp(idp) => format!(
+            "idp {} {} client {}",
+            escape(idp.tenant.as_bytes()),
+            escape(idp.issuer.as_bytes()),
+            escape(idp.client_id.as_bytes())
+        ),
     }
 }
 
@@ -819,6 +825,11 @@ fn row_json(row: &Row) -> Value {
             "uki": hex(uki),
             "kernel": kernel.map(|k| hex(&k)),
             "pcr11": hex(pcr11),
+        }),
+        Row::Idp(idp) => json!({
+            "tenant": escape(idp.tenant.as_bytes()),
+            "issuer": escape(idp.issuer.as_bytes()),
+            "client_id": escape(idp.client_id.as_bytes()),
         }),
     }
 }

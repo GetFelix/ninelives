@@ -24,7 +24,7 @@ A page fails when it:
 - logs an error, which is also where a Rust panic shows;
 - is wider than the screen, unless KNOWN_WIDE lists it;
 - has a box that cuts off what does not fit, with no way to scroll to it;
-- marks another tab or another entry of the sidebar than TABS says;
+- marks another tab or another entry of the sidebar than TABS and ENTRIES say;
 - is the whole sample, wider than a phone, and has an entry of the sidebar
   outside the window;
 - is shown in one state of its reads (`?state=`) and still has text only the
@@ -145,6 +145,25 @@ TABS = {
     "/why?:from": ("Activity", "Why"),
     "/audit": ("Activity", "Audit"),
 }
+
+# The entry of the sidebar marked on every other page (src/nav.rs). The tree of
+# names marks its own rows, and no entry.
+ENTRIES = {
+    "/": "Overview",
+    "/programs": "Programs",
+    "/workloads": "Programs",
+    "/library?:find": "Library",
+    "/library/:publisher/:name": "Library",
+    "/library/:publisher/:name/start": "Library",
+    "/run": "Run",
+    "/run/:noun": "Run",
+    "/machines/:id": "Machines",
+    "/stats": "Stats",
+    "/access": "Access",
+    "/names/:..path": None,
+}
+# A plugin's resources have an entry for each noun.
+NOUNS = {"vm": "Virtual machines", "volume": "Volumes", "network": "Networks"}
 
 # A laptop, a small window beside something else, and a phone.
 SIZES = [(1440, 900), (1024, 768), (390, 844)]
@@ -395,18 +414,30 @@ def problems(look: dict, errors: list[str]) -> list[str]:
     return out + [f"console: {e[:400]}" for e in errors]
 
 
-def nav_problems(route: str, look: dict) -> list[str]:
+def entry_due(route: str, address: str) -> str | None:
+    """The sidebar's entry a page marks, or None for none."""
+    if address == "/?state=connect":
+        return None  # The first screen has no sidebar.
+    if route in TABS:
+        return TABS[route][0]
+    if route.startswith("/r/"):
+        return NOUNS[address.split("/")[2]]
+    return ENTRIES[route]
+
+
+def nav_problems(route: str, address: str, look: dict) -> list[str]:
     """What is wrong with the tabs and the sidebar's entry marked on a page at
-    `route`, from what LOOK says."""
-    entry, tab = TABS.get(route, (None, None))
+    `address`, from what LOOK says."""
+    entry, tab = entry_due(route, address), TABS.get(route, (None, None))[1]
     out = []
     due = [tab] if tab else []
     for what in ("tabs", "tabsOn"):
         if look[what] != due:
             out.append(f"the tab marked as the page shown is {look[what]}, not {due}")
             break
-    if entry and look["entries"] != [entry]:
-        out.append(f"the sidebar marks {look['entries']}, not {[entry]}")
+    due = [entry] if entry else []
+    if look["entries"] != due:
+        out.append(f"the sidebar marks {look['entries']}, not {due}")
     return out
 
 
@@ -465,7 +496,7 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
         browser.size(width, height)
     browser.run(axe + "\n;window.axe = axe;")
     found = browser.run(AXE, AXE_TAGS, wait=True)
-    bad = problems(look, browser.errors()) + nav_problems(route, look)
+    bad = problems(look, browser.errors()) + nav_problems(route, address, look)
     bad += state_problems(address, browser.run("return document.querySelector('.console')?.textContent ?? '';"),
                           browser.run("return document.querySelector('.pos')?.innerText ?? '';"))
     # On a phone the sidebar is a drawer, closed until its button is pressed.

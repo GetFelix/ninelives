@@ -89,15 +89,23 @@ class Tabs(unittest.TestCase):
         return {"entries": entries, "tabs": tabs, "tabsOn": tabs if on is None else on}
 
     def test_the_shown_tab_and_its_entry_are_marked(self):
-        self.assertEqual(mp.nav_problems("/why?:from", self.look(["Activity"], ["Why"])), [])
-        self.assertIn("[]", mp.nav_problems("/why?:from", self.look(["Activity"], []))[0])
-        self.assertIn("Audit", mp.nav_problems("/why?:from", self.look(["Activity"], ["Audit", "Why"]))[0])
-        self.assertIn("sidebar marks []", mp.nav_problems("/cluster", self.look([], ["Cluster"]))[0])
-        self.assertEqual(len(mp.nav_problems("/cluster", self.look(["Machines"], ["Cluster"], on=[]))), 1)
+        self.assertEqual(mp.nav_problems("/why?:from", "/why", self.look(["Activity"], ["Why"])), [])
+        self.assertIn("[]", mp.nav_problems("/why?:from", "/why", self.look(["Activity"], []))[0])
+        self.assertIn("Audit", mp.nav_problems("/why?:from", "/why", self.look(["Activity"], ["Audit", "Why"]))[0])
+        self.assertIn("sidebar marks []", mp.nav_problems("/cluster", "/cluster", self.look([], ["Cluster"]))[0])
+        self.assertEqual(len(mp.nav_problems("/cluster", "/cluster", self.look(["Machines"], ["Cluster"], on=[]))), 1)
 
     def test_a_page_that_is_alone_has_no_row(self):
-        self.assertEqual(mp.nav_problems("/machines/:id", self.look(["Machines"], [])), [])
-        self.assertIn("not []", mp.nav_problems("/machines/:id", self.look(["Machines"], ["Machines"]))[0])
+        self.assertEqual(mp.nav_problems("/machines/:id", "/machines/a", self.look(["Machines"], [])), [])
+        self.assertIn("not []", mp.nav_problems("/machines/:id", "/machines/a", self.look(["Machines"], ["Machines"]))[0])
+
+    def test_every_page_has_its_entry(self):
+        for route, address, _ in mp.PAGES:
+            mp.entry_due(route, address)  # Raises for a route no list has.
+        self.assertEqual(mp.entry_due("/r/:noun/:name", "/r/vm/a"), "Virtual machines")
+        self.assertIn("sidebar marks ['Run']", mp.nav_problems("/stats", "/stats", self.look(["Run"], []))[0])
+        self.assertIn("not []", mp.nav_problems("/names/:..path", "/names", self.look(["Programs"], []))[0])
+        self.assertEqual(mp.nav_problems("/", "/?state=connect", self.look([], [])), [])
 
 
 class Sidebar(unittest.TestCase):

@@ -145,7 +145,8 @@ plugin never changes a role by itself.
 
 - It does not fill every page from a cluster yet. The desktop build shows a
   cluster on Overview, Programs, Names, Requests, Why, the resource tree and the
-  request strip, and starts entries from the Library;
+  request strip, and starts entries from the Library. Run opens the Library and
+  gives the `fx run` command, and starts nothing itself;
   every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.

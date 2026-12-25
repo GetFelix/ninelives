@@ -7,7 +7,7 @@ what it shows and promises is [docs/components/mission-control.md](../../docs/co
 
 The desktop app shows a real cluster on Overview, Programs, Names, Requests, Why,
 the resource tree and the request strip, and starts entries of the workload
-library there. The web build shows a fixed sample cluster (`src/data.rs`), marked
+library there. Run opens the Library and gives the `fx run` command. The web build shows a fixed sample cluster (`src/data.rs`), marked
 "Sample data" in the top bar of every page, and sends nothing. Submit on Run and
 Stop on a program show the request they would write and are switched off in
 both.

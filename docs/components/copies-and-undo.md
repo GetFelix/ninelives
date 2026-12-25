@@ -1,7 +1,9 @@
 # Trying an app on a copy, and putting things back
 
 Status: **Design accepted, 2026-12-25**
-([0035](../decisions/0035-a-copy-is-promised-no-room.md) for the room). Not built. It builds on [0025](../decisions/0025-apps-are-directories.md),
+([0035](../decisions/0035-a-copy-is-promised-no-room.md) for the room). Tracked in
+[#614](https://github.com/GetFelix/ninelives/issues/614). Built: the comparison for VMs and
+networks, as functions in vm-placement and ipam. It builds on [0025](../decisions/0025-apps-are-directories.md),
 [0032](../decisions/0032-volumes-and-networks-stand-alone.md) and
 [0033](../decisions/0033-vm-volumes-on-xfs.md). It is the first two of the four in
 [volumes-and-networks.md](volumes-and-networks.md#what-the-log-adds).
@@ -139,8 +141,8 @@ update with the same version and settings, for the person to send.
 ### What is compared
 
 Everything that was ever accepted is on the log. For a path and a moment, `fx undo`
-takes the last accepted description before that moment and the one that holds now, and
-shows the difference:
+takes the description that held at that moment and the one that holds now, and shows the
+difference:
 
 ```
 $ fx undo /vm/db --to 14:00
@@ -157,8 +159,12 @@ Send? [y/N]
 ```
 
 `--to` takes a time, a request's number, or `last` for the change before the latest. The
-comparison is a function over records, in `fx` and Mission Control alike, and it writes
-nothing.
+comparison is a function, in `fx` and Mission Control alike, and it writes nothing.
+
+Both descriptions come from the controller that decided them, replayed up to each moment,
+and not from the requests. It knows what was accepted and still refused for want of room,
+what each new disk was named, and whether a volume is the same one or another with its
+name. The request is tried on a copy of it, so a refusal is shown before anyone sends.
 
 | Path | Put back |
 |---|---|

@@ -311,3 +311,27 @@ pub(crate) fn Bar(pct: f64) -> Element {
         }
     }
 }
+
+/// A wide table's own sideways scroll, so the page never needs one. The keyboard
+/// scrolls it once it has focus, and `label` is what a screen reader calls it.
+#[component]
+pub(crate) fn Scroll(label: String, children: Element) -> Element {
+    rsx! {
+        div {
+            class: "scroll",
+            role: "region",
+            "aria-label": label,
+            tabindex: "0",
+            {children}
+        }
+    }
+}
+
+/// `volumes` as `Volumes`, for a name a plugin declares in lower case.
+pub(crate) fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}

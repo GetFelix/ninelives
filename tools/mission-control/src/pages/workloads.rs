@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 
 use super::PageHead;
 use crate::data::{self, EFFECTS, RAW_9407, RECORDS};
-use crate::ui::{Kpi, Panel};
+use crate::ui::{Kpi, Panel, Scroll};
 use crate::{Moment, Route};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -132,7 +132,7 @@ pub(crate) fn Workloads() -> Element {
         Panel {
             title: "All workloads",
             meta: "10 · needs you first · press a row to open it below".to_string(),
-            div { class: "scroll",
+            Scroll { label: "All workloads",
                 table { class: "table", style: "min-width:680px",
                     thead {
                         tr {
@@ -352,7 +352,7 @@ fn LeasesView() -> Element {
                 h2 { class: "panel-title", "Lease history" }
                 span { class: "panel-meta", "newest first · from claim records on wl.temp-alerts.out" }
             }
-            div { class: "scroll",
+            Scroll { label: "Lease history",
                 table { class: "table", style: "min-width:640px",
                     thead {
                         tr {

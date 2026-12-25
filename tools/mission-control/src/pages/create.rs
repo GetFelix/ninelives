@@ -11,7 +11,7 @@ use crate::access::Act;
 use crate::data;
 use crate::plugins;
 use crate::teams::Session;
-use crate::ui::Panel;
+use crate::ui::{Panel, Scroll, capitalize};
 use crate::wizard::{self, Input};
 
 #[component]
@@ -76,7 +76,7 @@ pub(crate) fn Create(noun: String) -> Element {
                         e.prevent_default();
                         step.set(i);
                     },
-                    "{i.saturating_add(1)}. {name}"
+                    "{i.saturating_add(1)}. {capitalize(name)}"
                 }
             }
             a {
@@ -92,21 +92,23 @@ pub(crate) fn Create(noun: String) -> Element {
         if planning {
             Panel { title: "Plan".to_string(), meta: format!("fx {} create", kind.noun),
                 pre { class: "code", {request} }
-                table { class: "table dense",
-                    tbody {
-                        for c in checks.iter().cloned() {
-                            tr { key: "{c.what}",
-                                td { "{c.what}" }
-                                td {
-                                    match c.result {
-                                        Ok(why) => rsx! {
-                                            span { class: "chip ok", "ok" }
-                                            span { class: "xs muted", " {why}" }
-                                        },
-                                        Err(why) => rsx! {
-                                            span { class: "chip danger", "refused" }
-                                            span { class: "xs muted", " {why}" }
-                                        },
+                Scroll { label: "Admission checks",
+                    table { class: "table dense",
+                        tbody {
+                            for c in checks.iter().cloned() {
+                                tr { key: "{c.what}",
+                                    td { "{c.what}" }
+                                    td {
+                                        match c.result {
+                                            Ok(why) => rsx! {
+                                                span { class: "chip ok", "ok" }
+                                                span { class: "xs muted", " {why}" }
+                                            },
+                                            Err(why) => rsx! {
+                                                span { class: "chip danger", "refused" }
+                                                span { class: "xs muted", " {why}" }
+                                            },
+                                        }
                                     }
                                 }
                             }
@@ -123,7 +125,7 @@ pub(crate) fn Create(noun: String) -> Element {
                 }
             }
         } else {
-            Panel { title: current.to_string(),
+            Panel { title: capitalize(current),
                 div { class: "kv",
                     for f in fields.iter().filter(|f| f.step == current).cloned() {
                         label { key: "{f.name}", r#for: "f-{f.name}", class: "muted", "{f.label}" }

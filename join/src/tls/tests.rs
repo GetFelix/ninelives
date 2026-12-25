@@ -4,6 +4,7 @@
 
 use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -548,4 +549,36 @@ fn a_renewal_presents_its_intermediate_since_the_issuer_trusts_only_roots() {
     let (root, intermediate, leaf, key) = client_chain();
     assert!(issuer_takes(&root, vec![leaf.clone(), intermediate], &key));
     assert!(!issuer_takes(&root, vec![leaf], &key));
+}
+
+#[test]
+fn a_server_that_answers_a_byte_at_a_time_is_left() {
+    let (listener, address) = listen();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        while stream.write_all(b"x").is_ok() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let started = Instant::now();
+    let mut stream = Until::connect(&address, Duration::from_millis(400)).unwrap();
+    let mut buf = [0u8; 1];
+    let end = loop {
+        if let Err(e) = stream.read(&mut buf) {
+            break e;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20));
+    };
+    // The socket's own timeout, or the check before the read.
+    assert!(
+        matches!(
+            end.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ),
+        "{end}"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(400));
+    assert!(stream.write(b"x").is_err());
+    drop(stream);
+    server.join().unwrap();
 }

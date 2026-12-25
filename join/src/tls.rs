@@ -20,7 +20,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
@@ -317,6 +317,58 @@ fn check_issuer(
     .map_err(|_| ())?;
     ee.verify_is_valid_for_subject_name(name).map_err(|_| ())?;
     Ok(())
+}
+
+/// A connection whose reads and writes all end by one moment, so a server
+/// that answers a byte at a time cannot hold its caller: a timeout on each
+/// read alone never comes with one.
+#[derive(Debug)]
+pub struct Until {
+    stream: TcpStream,
+    end: Instant,
+}
+
+impl Until {
+    /// Connects to `address` within [`CONNECT_TIMEOUT`]; everything on the
+    /// connection ends `within` from now.
+    ///
+    /// # Errors
+    ///
+    /// The connection was not made in time.
+    pub fn connect(address: &SocketAddr, within: Duration) -> std::io::Result<Self> {
+        let end = Instant::now()
+            .checked_add(within)
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        let stream = TcpStream::connect_timeout(address, CONNECT_TIMEOUT.min(within))?;
+        Ok(Self { stream, end })
+    }
+
+    /// What is left, never zero, which a socket timeout refuses.
+    fn left(&self) -> std::io::Result<Duration> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Until {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Until {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 /// A finished handshake with an issuer that passed every check.

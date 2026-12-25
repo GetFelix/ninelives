@@ -595,3 +595,30 @@ fn an_answer_is_whole_once_its_length_has_come() {
     ));
     assert!(answer_whole(&vec![b'x'; 8 * 1024]));
 }
+
+#[test]
+fn one_duty_does_not_cut_the_other_s_wait_short() {
+    let (mut certificates, mut tokens) = (Due::default(), Due::default());
+    assert!(certificates.is(1000) && tokens.is(1000));
+    certificates.after(1000, Duration::from_secs(3600));
+    tokens.after(1000, CHECK_EVERY);
+    // The next pass is the tokens' alone.
+    assert_eq!(tokens.wait(1000), CHECK_EVERY);
+    assert!(tokens.is(1060) && !certificates.is(1060) && !certificates.is(4599));
+    assert_eq!(certificates.wait(1060), Duration::from_secs(3540));
+    assert!(certificates.is(4600));
+    assert_eq!(certificates.wait(5000), Duration::ZERO);
+}
+
+#[test]
+fn a_wait_with_its_own_length_is_no_failure() {
+    let mut waits = Waits::default();
+    // Hours before the cluster forms: still looked for each minute.
+    for _ in 0..500 {
+        assert_eq!(waits.failed(Some(CHECK_EVERY)), CHECK_EVERY);
+    }
+    assert_eq!(waits.failed(None), backoff(0));
+    assert_eq!(waits.failed(None), backoff(1));
+    waits.done();
+    assert_eq!(waits.failed(None), backoff(0));
+}

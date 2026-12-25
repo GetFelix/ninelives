@@ -32,11 +32,13 @@ mod linux {
     use std::process::ExitCode;
     use std::sync::Arc;
     use std::thread::sleep;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use ninelives_join::answer::{ATTESTED_ENV, ISSUER_NAME_ENV, ISSUERS_ENV};
     use ninelives_join::data::DataDir;
-    use ninelives_join::felixtoken::{self, Asserted, ControlPlane, TokenService, Watch};
+    use ninelives_join::felixtoken::{
+        self, Asserted, ControlPlane, Due, TokenService, Waits, Watch,
+    };
     use ninelives_join::renewal::{
         self, Attempt, RETRY_SLOW, RETRY_SOON, RenewSession, Service, TpmSocket,
     };
@@ -135,8 +137,9 @@ mod linux {
                         control_plane,
                         tenant,
                         watch: Watch::default(),
-                        failures: 0,
-                        at: 0,
+                        waits: Waits::default(),
+                        due: Due::default(),
+                        said: String::new(),
                     }),
                     Err(e) => {
                         say(service, &format!("no Felix tokens: {e}"));
@@ -155,6 +158,10 @@ mod linux {
             path: Path::new(TPM_SOCKET).to_path_buf(),
         };
         let mut said_clock = false;
+        // What is due next is kept on a clock that no time server moves.
+        let started = Instant::now();
+        let up = || started.elapsed().as_secs();
+        let mut certificates_due = Due::default();
         loop {
             // Neither the schedule nor the check of the issuer's
             // certificate means anything on an unsynchronized clock, and a
@@ -172,18 +179,17 @@ mod linux {
                 addresses: &addresses,
                 name: &issuer_name,
             };
-            if let Some(t) = tokens.as_mut() {
-                let now = unix_now();
-                if now >= t.at {
-                    let wait = t.step(&data, service, &issuer, now);
-                    t.at = now.saturating_add(wait.as_secs());
-                }
+            if let Some(t) = tokens.as_mut().filter(|t| t.due.is(up())) {
+                let wait = t.step(&data, service, &issuer, unix_now());
+                t.due.after(up(), wait);
             }
-            let wait = certificates(&data, service, &issuer, jitter, attested, &mut tpm);
-            let wait = match &tokens {
-                Some(t) => wait.min(Duration::from_secs(t.at.saturating_sub(unix_now()))),
-                None => wait,
-            };
+            if certificates_due.is(up()) {
+                let wait = certificates(&data, service, &issuer, jitter, attested, &mut tpm);
+                certificates_due.after(up(), wait);
+            }
+            let now = up();
+            let wait = certificates_due.wait(now);
+            let wait = tokens.as_ref().map_or(wait, |t| wait.min(t.due.wait(now)));
             sleep(wait);
         }
     }
@@ -302,9 +308,10 @@ mod linux {
         control_plane: ControlPlane,
         tenant: String,
         watch: Watch,
-        failures: u32,
-        /// When the next check is due, seconds since the epoch.
-        at: u64,
+        waits: Waits,
+        due: Due,
+        /// The last failure said, so one that lasts is said once.
+        said: String,
     }
 
     impl TokenLoop {
@@ -324,13 +331,13 @@ mod linux {
                 Duration::from_secs(now),
             ) {
                 Ok(false) => {
-                    self.failures = 0;
+                    self.waits.done();
+                    self.said.clear();
                     return felixtoken::CHECK_EVERY;
                 }
                 Ok(true) => {}
                 Err(e) => {
-                    say(service, &format!("reading the Felix tokens: {e}"));
-                    return self.failed(None);
+                    return self.failed(service, None, format!("reading the Felix tokens: {e}"));
                 }
             }
             match exchange(
@@ -344,22 +351,22 @@ mod linux {
             ) {
                 Ok(()) => {
                     say(service, "exchanged an assertion for new Felix tokens");
-                    self.failures = 0;
+                    self.waits.done();
+                    self.said.clear();
                     self.watch = Watch::default();
                     felixtoken::CHECK_EVERY
                 }
-                Err((wait, why)) => {
-                    say(service, &why);
-                    self.failed(wait)
-                }
+                Err((wait, why)) => self.failed(service, wait, why),
             }
         }
 
-        /// The wait after a failure: the issuer's, or the doubling backoff.
-        fn failed(&mut self, wait: Option<Duration>) -> Duration {
-            let wait = wait.unwrap_or_else(|| felixtoken::backoff(self.failures));
-            self.failures = self.failures.saturating_add(1);
-            wait
+        /// Says why, once while it stays the same, and returns the wait.
+        fn failed(&mut self, service: Service, wait: Option<Duration>, why: String) -> Duration {
+            if why != self.said {
+                say(service, &why);
+                self.said = why;
+            }
+            self.waits.failed(wait)
         }
     }
 
@@ -391,12 +398,19 @@ mod linux {
             fail("the client certificate or the cluster root is not one TLS can use".to_owned())
         })?;
         let config = Arc::new(config);
-        // 1. Is the tenant there? Not yet: no assertion is spent.
+        // 1. Is the tenant there? Not yet: no assertion is spent, and it is
+        // looked for again at the next check, so a machine that waited long
+        // for its cluster to form still starts within a minute of it.
         let request = felixtoken::jwks_request(&control_plane.host, tenant)
             .map_err(|e| fail(e.to_string()))?;
-        let answer = http(control_plane, &config, &request).map_err(fail)?;
-        felixtoken::tenant_ready(&answer)
-            .map_err(|e| fail(format!("waiting for the cluster tenant: {e}")))?;
+        http(control_plane, &config, &request)
+            .and_then(|answer| felixtoken::tenant_ready(&answer).map_err(|e| e.to_string()))
+            .map_err(|e| {
+                (
+                    Some(felixtoken::CHECK_EVERY),
+                    format!("waiting for the cluster tenant: {e}"),
+                )
+            })?;
         // 2. Assert, with the same certificate.
         let assertion = assert(data, addresses, issuer_name, &chain, &pkcs8)
             .map_err(|(d, why)| (Some(d), why))?;
@@ -455,12 +469,8 @@ mod linux {
     ) -> Result<Vec<u8>, String> {
         use std::io::Read;
         let unreachable = || format!("the control plane at {} did not answer", control_plane.host);
-        let tcp =
-            std::net::TcpStream::connect_timeout(&control_plane.address, tls::CONNECT_TIMEOUT)
-                .map_err(|_| unreachable())?;
-        tcp.set_read_timeout(Some(tls::IO_TIMEOUT))
-            .map_err(|_| unreachable())?;
-        tcp.set_write_timeout(Some(tls::IO_TIMEOUT))
+        // The certificates wait behind this, so the whole of it has an end.
+        let tcp = tls::Until::connect(&control_plane.address, tls::IO_TIMEOUT)
             .map_err(|_| unreachable())?;
         let name = rustls::pki_types::ServerName::try_from(control_plane.server_name.clone())
             .map_err(|_| unreachable())?;

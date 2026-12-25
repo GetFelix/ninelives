@@ -2,18 +2,23 @@
 //! the join's record encoding, tag 1 the entry's type and the fields from
 //! tag 2 on.
 //!
-//! Every type in the design's table is here, 1 to 16.
+//! Every type in the design's table is here, 1 to 19, and Formed (20),
+//! which the cluster formation design adds (formation.md).
 //!
 //! [`Entry::encode`] checks what it writes by reading it back, so an entry
 //! this module writes always reads, and one it reads always writes the same
 //! bytes.
 
 use std::fmt;
+use std::net::IpAddr;
 
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::records::{self, Record, RecordError};
 use ninelives_join::state::Role;
-use ninelives_join::wire::admin::{Ca, MAX_BREAK_GLASS, MAX_INTERMEDIATE, MAX_OPERATOR_LIST};
+use ninelives_join::wire::admin::{
+    Ca, FOUNDING_SIZES, MAX_BREAK_GLASS, MAX_INTERMEDIATE, MAX_OPERATOR_LIST, address_bytes,
+    address_from_bytes,
+};
 use ninelives_join::wire::{self, Kind};
 
 /// A token id, a serial or an incarnation: 16 bytes.
@@ -32,7 +37,7 @@ pub const MAX_SUBJECT: usize = 64;
 /// The longest a token may live, in milliseconds: 60 minutes (0008).
 pub const MAX_TOKEN_LIFETIME: u64 = 60 * 60 * 1000;
 
-/// The four roots' SHA-256 fingerprints, over their SubjectPublicKeyInfo.
+/// The five roots' SHA-256 fingerprints, over their SubjectPublicKeyInfo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Roots {
     /// The issuer root, which signs the operator list and break-glass.
@@ -43,6 +48,8 @@ pub struct Roots {
     pub internal: Hash,
     /// The Raft CA's root.
     pub raft: Hash,
+    /// The storage CA's root (0029).
+    pub storage: Hash,
 }
 
 /// Start: the first entry, written once at provisioning.
@@ -96,6 +103,22 @@ pub struct TokenMade {
     /// For an attested core join, the SHA-256 of the EK's `TPMT_PUBLIC`
     /// (attested-join.md). Tag 10, after the time, so older entries read.
     pub ek: Option<Hash>,
+    /// For a core token, the machine's fixed address, which its Raft peers
+    /// dial (formation.md). Tag 11, 4 or 16 bytes; tokens made before it
+    /// have none.
+    pub address: Option<IpAddr>,
+}
+
+/// One member of the founding set a Formed records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Founder {
+    /// The core node's id.
+    pub node: String,
+    /// Its Raft member number: 1 to N in the order Form named them.
+    pub member: u64,
+    /// Its address, from its token, fixed here so every founder is given
+    /// the same peer list.
+    pub address: IpAddr,
 }
 
 /// One key a held core redemption proved.
@@ -442,6 +465,16 @@ pub enum Entry {
         /// When.
         time: u64,
     },
+    /// Type 20: the founding set of the cluster's Raft group (formation.md),
+    /// written once, by Form.
+    Formed {
+        /// The founders, member 1 first: 1, 3 or 5 of them.
+        members: Vec<Founder>,
+        /// Who sent Form.
+        operator: String,
+        /// When.
+        time: u64,
+    },
     /// Type 19: an attested join failed a check after its EK matched,
     /// which closes the token (attested-join.md, "Issuer layouts").
     AttestationFailed {
@@ -526,12 +559,12 @@ impl From<RecordError> for EntryError {
     }
 }
 
-// The highest field tag any entry uses (TokenMade's EK pin) and the tags that
-// repeat in some entry: Held's and Renewed's keys and certificates (3),
-// Joined's certificates (6). Each type then holds its own tags to its own
-// rules.
-const LAST_TAG: u16 = 10;
-const REPEATED: [u16; 2] = [3, 6];
+// The highest field tag any entry uses (TokenMade's address) and the tags
+// that repeat in some entry: Formed's members (2), Held's and Renewed's keys
+// and certificates (3), Joined's certificates (6). Each type then holds its
+// own tags to its own rules.
+const LAST_TAG: u16 = 11;
+const REPEATED: [u16; 3] = [2, 3, 6];
 
 const HELD_KEY_LEN: usize = 1 + SPKI_LEN;
 const JOINED_CERT_LEN: usize = 1 + 16 + 32 + 8;
@@ -561,6 +594,7 @@ impl Entry {
             Entry::ImageAllowed { .. } => 17,
             Entry::ImageRemoved { .. } => 18,
             Entry::AttestationFailed { .. } => 19,
+            Entry::Formed { .. } => 20,
         }
     }
 
@@ -586,7 +620,8 @@ impl Entry {
             | Entry::Alert { time, .. }
             | Entry::ImageAllowed { time, .. }
             | Entry::ImageRemoved { time, .. }
-            | Entry::AttestationFailed { time, .. } => *time,
+            | Entry::AttestationFailed { time, .. }
+            | Entry::Formed { time, .. } => *time,
         }
     }
 
@@ -604,12 +639,13 @@ impl Entry {
                 records::push(&mut out, 3, s.issuer.as_bytes())?;
                 records::push(&mut out, 4, s.broker.as_bytes())?;
                 records::push(&mut out, 5, s.control_plane.as_bytes())?;
-                let mut roots = Vec::with_capacity(128);
+                let mut roots = Vec::with_capacity(160);
                 for h in [
                     s.roots.issuer,
                     s.roots.cluster,
                     s.roots.internal,
                     s.roots.raft,
+                    s.roots.storage,
                 ] {
                     roots.extend_from_slice(&h);
                 }
@@ -632,6 +668,9 @@ impl Entry {
                 records::push(&mut out, 9, &t.time.to_be_bytes())?;
                 if let Some(ek) = &t.ek {
                     records::push(&mut out, 10, ek)?;
+                }
+                if let Some(address) = t.address {
+                    records::push(&mut out, 11, &address_bytes(address))?;
                 }
             }
             Entry::TokenRevoked {
@@ -822,6 +861,17 @@ impl Entry {
                 records::push(&mut out, 3, &[*check])?;
                 records::push(&mut out, 4, &time.to_be_bytes())?;
             }
+            Entry::Formed {
+                members,
+                operator,
+                time,
+            } => {
+                for m in members {
+                    records::push(&mut out, 2, &encode_founder(m)?)?;
+                }
+                records::push(&mut out, 3, operator.as_bytes())?;
+                records::push(&mut out, 4, &time.to_be_bytes())?;
+            }
         }
         // Writing is checked by reading, so the two cannot disagree.
         if Entry::decode(&out)? != *self {
@@ -847,13 +897,14 @@ impl Entry {
                 if u16::from_be_bytes(exact(2, f.one(2)?)?) != VERSION {
                     return Err(EntryError::Field(2));
                 }
-                let roots: [u8; 128] = exact(6, f.one(6)?)?;
+                let roots: [u8; 160] = exact(6, f.one(6)?)?;
                 let (issuer, rest) = roots
                     .split_first_chunk::<32>()
                     .ok_or(EntryError::Field(6))?;
                 let (cluster, rest) = rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
-                let (internal, raft) =
+                let (internal, rest) =
                     rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
+                let (raft, storage) = rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
                 Entry::Start(Start {
                     issuer: dns_name(3, f.one(3)?)?,
                     broker: dns_name(4, f.one(4)?)?,
@@ -862,14 +913,15 @@ impl Entry {
                         issuer: *issuer,
                         cluster: *cluster,
                         internal: *internal,
-                        raft: exact(6, raft)?,
+                        raft: *raft,
+                        storage: exact(6, storage)?,
                     },
                     time: time(7, f.one(7)?)?,
                     log_key: f.opt(8)?.map(|c| exact(8, c)).transpose()?,
                 })
             }
             2 => {
-                f.last(10)?;
+                f.last(11)?;
                 let t = TokenMade {
                     token: exact(2, f.one(2)?)?,
                     secret_hash: exact(3, f.one(3)?)?,
@@ -880,10 +932,18 @@ impl Entry {
                     operator: operator(8, f.one(8)?)?,
                     time: time(9, f.one(9)?)?,
                     ek: f.opt(10)?.map(|c| exact(10, c)).transpose()?,
+                    address: f
+                        .opt(11)?
+                        .map(|c| address_from_bytes(c).ok_or(EntryError::Field(11)))
+                        .transpose()?,
                 };
-                // Only a core token is attested.
+                // Only a core token is attested, and only a core machine's
+                // address is fixed.
                 if t.ek.is_some() && t.role != Role::Core {
                     return Err(EntryError::Field(10));
+                }
+                if t.address.is_some() && t.role != Role::Core {
+                    return Err(EntryError::Field(11));
                 }
                 let lifetime = t.expiry.checked_sub(t.time).ok_or(EntryError::Field(6))?;
                 if lifetime == 0 || lifetime > MAX_TOKEN_LIFETIME {
@@ -1131,6 +1191,22 @@ impl Entry {
                     time: time(4, f.one(4)?)?,
                 }
             }
+            20 => {
+                f.last(4)?;
+                let members = f
+                    .many(2)?
+                    .into_iter()
+                    .map(decode_founder)
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !valid_founding_set(&members) {
+                    return Err(EntryError::Field(2));
+                }
+                Entry::Formed {
+                    members,
+                    operator: operator(3, f.one(3)?)?,
+                    time: time(4, f.one(4)?)?,
+                }
+            }
             _ => return Err(EntryError::Type),
         };
         Ok(entry)
@@ -1259,6 +1335,53 @@ fn increasing(tag: u16, kinds: impl Iterator<Item = Kind>) -> Result<(), EntryEr
         previous = Some(k);
     }
     Ok(())
+}
+
+/// Whether `members` is a founding set as Form makes one: 1, 3 or 5
+/// founders numbered 1 to N in order, no node and no address twice. Two
+/// founders at one address could never form a group, and Form cannot be
+/// sent again.
+#[must_use]
+pub fn valid_founding_set(members: &[Founder]) -> bool {
+    FOUNDING_SIZES.contains(&members.len())
+        && (1u64..).zip(members).all(|(n, m)| m.member == n)
+        && members.iter().enumerate().all(|(i, m)| {
+            !members
+                .iter()
+                .take(i)
+                .any(|o| o.node == m.node || o.address == m.address)
+        })
+}
+
+/// A Formed member's record: the member number, 8 bytes; the address's
+/// length, 4 or 16, then the address; then the node id.
+fn encode_founder(m: &Founder) -> Result<Vec<u8>, EntryError> {
+    if !wire::valid_node_id(&m.node) {
+        return Err(EntryError::Field(2));
+    }
+    let address = address_bytes(m.address);
+    let len = u8::try_from(address.len()).map_err(|_| EntryError::Field(2))?;
+    let mut out = Vec::with_capacity(8usize.saturating_add(17).saturating_add(m.node.len()));
+    out.extend_from_slice(&m.member.to_be_bytes());
+    out.push(len);
+    out.extend_from_slice(&address);
+    out.extend_from_slice(m.node.as_bytes());
+    Ok(out)
+}
+
+fn decode_founder(content: &[u8]) -> Result<Founder, EntryError> {
+    let (member, rest) = content
+        .split_first_chunk::<8>()
+        .ok_or(EntryError::Field(2))?;
+    let (len, rest) = rest.split_first().ok_or(EntryError::Field(2))?;
+    let (address, node_id) = rest
+        .split_at_checked(usize::from(*len))
+        .ok_or(EntryError::Field(2))?;
+    Ok(Founder {
+        node: node(2, node_id)?,
+        member: u64::from_be_bytes(*member),
+        address: address_from_bytes(address).ok_or(EntryError::Field(2))?,
+    })
 }
 
 fn encode_source(source: Source) -> Vec<u8> {

@@ -49,9 +49,9 @@ fn a_worker_join_ends_with_the_answer_saved() {
     };
     assert_eq!(issuer.sent[0], join.encode().unwrap().to_vec());
 
-    // One proof for the one kind, verifying over the exporter, the nonce
-    // and the token id.
-    assert_eq!(issuer.proof.len(), 1);
+    // One proof for each of the worker's two kinds, felixd's and the
+    // storage peer's, verifying over the exporter, the nonce and the token id.
+    assert_eq!(issuer.proof.len(), 2);
     for e in &issuer.proof {
         let message = keys::proof_message(&EXPORTER, &NONCE, &TOKEN_ID, e.kind, &e.spki);
         let point = e.spki.strip_prefix(&SPKI_PREFIX).unwrap();
@@ -655,19 +655,80 @@ fn the_issuer_lines_are_the_config_s_and_only_the_listed_ones() {
         issuer_lines(
             &config,
             &["FELIXD_NODE_ID", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME", "NINELIVES_ATTESTED"],
-            true
+            true,
+            None
         ),
         b"NINELIVES_ISSUERS=192.0.2.1:7443,[2001:db8::1]:7443\nNINELIVES_ISSUER_NAME=issuer.cluster.example\nNINELIVES_ATTESTED=1\n"
     );
     assert_eq!(
-        issuer_lines(&config, &["NINELIVES_ISSUER_NAME"], false),
+        issuer_lines(&config, &["NINELIVES_ISSUER_NAME"], false, None),
         b"NINELIVES_ISSUER_NAME=issuer.cluster.example\n"
     );
     assert_eq!(
-        issuer_lines(&config, &["NINELIVES_ATTESTED"], false),
+        issuer_lines(&config, &["NINELIVES_ATTESTED"], false, None),
         b"NINELIVES_ATTESTED=0\n"
     );
-    assert!(issuer_lines(&config, JOIN_ENV, true).is_empty());
+    assert!(issuer_lines(&config, JOIN_ENV, true, None).is_empty());
+    // The bootstrap token, in lowercase hex, last, and only where listed.
+    let mut token = [0u8; 32];
+    token[0] = 0xab;
+    token[31] = 0x0f;
+    let hex = format!("ab{}0f", "00".repeat(30));
+    assert_eq!(
+        issuer_lines(
+            &config,
+            &["FELIX_BOOTSTRAP_TOKEN", "NINELIVES_ATTESTED"],
+            false,
+            Some(&token)
+        ),
+        format!("NINELIVES_ATTESTED=0\nFELIX_BOOTSTRAP_TOKEN={hex}\n").into_bytes()
+    );
+    assert!(
+        issuer_lines(&config, &["NINELIVES_ATTESTED"], false, Some(&token))
+            == b"NINELIVES_ATTESTED=0\n"
+    );
+}
+
+/// A core machine's join makes the control plane's bootstrap token: 32
+/// fresh bytes in lowercase hex, saved with the issuer lines, different on
+/// every join. No other role gets one.
+#[test]
+fn a_core_join_saves_a_fresh_bootstrap_token() {
+    let join_env: &[&str] = &[
+        "FELIXD_NODE_ID",
+        "FELIX_BROKERS",
+        "NINELIVES_ATTESTED",
+        "FELIX_BOOTSTRAP_TOKEN",
+    ];
+    let token_of = |role: Role| {
+        let cas = Cas::new();
+        let disk = Disk::default();
+        let mut issuer = Issuer::new(vec![hello(), challenge(role), issued(&cas, role, "node-7")]);
+        let config = config_with(&["192.0.2.1:7443"], &cas);
+        let local = Local {
+            join_env,
+            now: &now,
+        };
+        assert_eq!(
+            exchange(&mut issuer, &disk, &config, &local, None),
+            Ok(Outcome::Saved)
+        );
+        let lines = String::from_utf8(disk.file(crate::state::ISSUERS).unwrap()).unwrap();
+        lines
+            .lines()
+            .find_map(|l| l.strip_prefix("FELIX_BOOTSTRAP_TOKEN="))
+            .map(str::to_owned)
+    };
+    let first = token_of(Role::Core).unwrap();
+    assert_eq!(first.len(), 64);
+    assert!(
+        first
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    assert_ne!(token_of(Role::Core).unwrap(), first);
+    assert_eq!(token_of(Role::Storage), None);
+    assert_eq!(token_of(Role::Worker), None);
 }
 
 #[test]

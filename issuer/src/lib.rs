@@ -10,10 +10,11 @@
 //!
 //! [`cert`] signs the certificates, one fixed profile, and reads each back
 //! and checks it before it leaves (I5). [`join`] answers a joining
-//! machine's Join and Proof over the registry, without the network,
-//! [`renew`] a service's Renew, [`assertion`] its Assert, and [`fetch`] a
-//! control plane's Fetch, and [`admin`] an operator's Admin, over the
-//! operator list ([`operators`]). [`serve`] is the port: TLS, checks 1 to 3,
+//! machine's Join and Proof over the registry, without the network, with
+//! a founding core member's bootstrap seed ([`seed`]), [`renew`] a
+//! service's Renew, [`assertion`] its Assert, and [`admin`] an operator's
+//! Admin, over the operator list ([`operators`]). [`fetch`] refuses the
+//! retired Fetch. [`serve`] is the port: TLS, checks 1 to 3,
 //! the rate and time limits, and one request per connection.
 //!
 //! With the `test-ceremony` feature only, `ceremony` is a throwaway
@@ -39,6 +40,7 @@ pub mod provision;
 pub mod registry;
 pub mod renew;
 pub mod rotation;
+pub mod seed;
 pub mod serve;
 pub mod service;
 pub mod state;

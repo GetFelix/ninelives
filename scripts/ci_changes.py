@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `vm_images`, `vm_console`, `net_bridge`, `guest_dhcp`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `names`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `vm_images`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `names`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
@@ -33,9 +33,10 @@ import re
 import sys
 
 # What goes into an image, and the scripts that build, boot and check it.
-# join/ is in every image since #5 (nl-join, nl-tpm, nl-renew).
+# join/ is in every image since #5 (nl-join, nl-tpm, nl-renew), and network/
+# since the network service (nl-network).
 IMAGE = re.compile(
-    r"^(kernel/|images/|rootfs/|init/|join/|boot/|tools/(image|boot)\.sh$|"
+    r"^(kernel/|images/|rootfs/|init/|join/|network/|boot/|tools/(image|boot)\.sh$|"
     r"scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|"
     r"image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|"
     r"fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)")
@@ -56,7 +57,7 @@ CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
     "fx": re.compile(r"^(tools/(fx|reader)/|join/|system/names/|images/components\.toml$)"),
     "mission_control": re.compile(
-        r"^(tools/(mission-control|reader)/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
+        r"^(tools/(mission-control|reader)/|system/names/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),
@@ -64,6 +65,8 @@ CRATES = {
     "vm_console": re.compile(r"^plugins/vm-console/"),
     "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge)/"),
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
+    "network": re.compile(r"^network/"),
+    "library": re.compile(r"^library/"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
     "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|storage-local|vm-images|net-bridge|driver-host|vm-console)/"),

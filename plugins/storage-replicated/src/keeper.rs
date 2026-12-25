@@ -14,16 +14,25 @@ use crate::copy::CopyFile;
 use crate::frame::{self, Answer, Bad, Frame, HEADER_BYTES};
 use crate::gate::{Gate, Refused, Ticket};
 
+/// The machine that opened a session, as its certificate names it: the
+/// chain is already checked against the storage roots (0029), and this
+/// answers whether it names `node`.
+pub trait Caller {
+    /// Whether the caller's certificate names the machine `node`.
+    fn is(&self, node: &str) -> bool;
+}
+
 /// What the service gives a session for its hello.
 pub trait Volumes {
-    /// The copy's gate and file, once the caller's certificate is known to
-    /// be the volume's holder at `ticket.epoch` in the record, and `copy` is
-    /// the id of the copy kept here. `None` ends the session unanswered.
+    /// The copy's gate and file, once `caller` is known to be the volume's
+    /// holder at `ticket.epoch` in the record, and `copy` is the id of the
+    /// copy kept here. `None` ends the session unanswered.
     fn accept(
         &self,
         volume: &str,
         copy: &str,
         ticket: Ticket,
+        caller: &dyn Caller,
     ) -> Option<(Arc<Gate>, Arc<CopyFile>)>;
     /// Makes `epoch` durable in the copy's state file.
     fn persist(&self, volume: &str, epoch: u64) -> io::Result<()>;
@@ -105,14 +114,22 @@ fn refused(stream: &mut impl Write, why: Refused) -> Ended {
     }
 }
 
-/// Serves one session to its end.
-pub fn serve<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Ended {
-    match session(stream, volumes) {
+/// Serves one session from `caller` to its end.
+pub fn serve<S: Read + Write>(
+    stream: &mut S,
+    caller: &dyn Caller,
+    volumes: &impl Volumes,
+) -> Ended {
+    match session(stream, caller, volumes) {
         Ok(ended) | Err(ended) => ended,
     }
 }
 
-fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<Ended, Ended> {
+fn session<S: Read + Write>(
+    stream: &mut S,
+    caller: &dyn Caller,
+    volumes: &impl Volumes,
+) -> Result<Ended, Ended> {
     let Some(Frame::Hello {
         volume,
         copy: copy_id,
@@ -123,7 +140,7 @@ fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<En
         return Err(Ended::Bad(Bad::Body(0)));
     };
     let ticket = Ticket { epoch, session };
-    let Some((gate, copy)) = volumes.accept(&volume, &copy_id, ticket) else {
+    let Some((gate, copy)) = volumes.accept(&volume, &copy_id, ticket, caller) else {
         return Err(Ended::NotAccepted);
     };
     if let Err(why) = gate.open_session(ticket, |e| volumes.persist(&volume, e)) {
@@ -179,4 +196,4 @@ fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<En
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -18,6 +18,7 @@ use crate::cert::tests::{NOW as NOW_S, World};
 use crate::entry::TokenMade;
 use crate::join::{self, Answer, Joins, Policy};
 use crate::log;
+use crate::testutil::{CLUSTER, cluster_env, core_address, form_alone, seed_key};
 
 pub(crate) const NOW: u64 = NOW_S * 1000;
 pub(crate) const HOUR_MS: u64 = 3_600_000;
@@ -76,6 +77,7 @@ impl Machine {
             Service::Felixd => Kind::FelixdClient,
             Service::Broker => Kind::BrokerInternal,
             Service::ControlPlane => Kind::ControlPlaneRaft,
+            Service::StorageReplicated => Kind::StoragePeer,
         })
     }
 
@@ -147,18 +149,22 @@ impl Lab {
                 operator: "ana".into(),
                 time: now,
                 ek: None,
+                address: Some(core_address(node)),
             }))
             .unwrap();
-        let policy = Policy::new(false, 7000, Vec::new()).unwrap();
+        form_alone(&mut self.reg, Role::Core, node);
+        let policy = Policy::new(false, 7000, cluster_env()).unwrap();
         let req = join::Request {
             now,
             peer: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
             exporter: EXPORTER,
         };
+        let keys = [seed_key(1)];
         let mut joins = Joins {
             registry: &mut self.reg,
             cas: &self.w.cas,
             policy: &policy,
+            keys: &keys,
             rng: &self.rng,
         };
         let Answer::Challenge(ch, Message::Challenge { nonce, .. }) =
@@ -192,6 +198,7 @@ impl Lab {
         Renewals {
             registry: &mut self.reg,
             cas: &self.w.cas,
+            cluster: Some(CLUSTER),
             rng: &self.rng,
         }
     }
@@ -803,4 +810,70 @@ fn a_node_that_joined_without_attestation_sends_no_tpm_signature() {
     );
     assert!(lab.alerts().is_empty());
     renewed(lab.renew_tpm(client, &entries, None, at), Note::Renewed);
+}
+
+/// A Raft member's renewed control-plane certificates name it as its
+/// join's did: its member number on the Raft one, its address on both.
+#[test]
+fn a_raft_member_s_renewal_keeps_its_member_name_and_address() {
+    use ninelives_join::der::{self as join_der, San};
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let at = NOW + HALF_LIFE;
+    let (_, answer) = lab.renew_service(&m, Service::ControlPlane, at);
+    let certs = renewed(answer, Note::Renewed);
+    let address = core_address("core-1");
+    let names = |kind: Kind| {
+        let c = certs.iter().find(|c| c.kind == kind).unwrap();
+        join_der::sans(&join_der::parse(&c.leaf).unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|n| format!("{n:?}"))
+            .collect::<Vec<_>>()
+    };
+    let uri = format!("felix:principal:raft-member:{CLUSTER}:1");
+    assert_eq!(
+        names(Kind::ControlPlaneRaft),
+        [
+            format!("{:?}", San::Dns(b"core-1")),
+            format!("{:?}", San::Uri(uri.as_bytes())),
+            format!("{:?}", San::Ip(address)),
+        ]
+    );
+    assert_eq!(
+        names(Kind::ControlPlaneApi),
+        [
+            format!("{:?}", San::Dns(b"cp.lab.example")),
+            format!("{:?}", San::Dns(b"core-1")),
+            format!("{:?}", San::Ip(address)),
+        ]
+    );
+}
+
+/// Without the cluster id a member's certificates cannot be signed: a
+/// retry, and nothing written.
+#[test]
+fn a_raft_member_s_renewal_needs_the_cluster_id() {
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let written = lab.written();
+    let new = KeySet::generate(Service::ControlPlane.kinds()).unwrap();
+    let entries = m.entries(&new, &EXPORTER);
+    let req = Request {
+        now: NOW + HALF_LIFE,
+        exporter: EXPORTER,
+    };
+    let answer = Renewals {
+        registry: &mut lab.reg,
+        cas: &lab.w.cas,
+        cluster: None,
+        rng: &lab.rng,
+    }
+    .renew(m.client(Service::ControlPlane), &entries, None, &req)
+    .unwrap();
+    assert_eq!(refused(answer), (Refusal::Retry(RETRY), Why::NoClusterId));
+    assert_eq!(lab.written(), written);
+    // Other services of the same node do not name the group.
+    let (_, answer) = lab.renew_service(&m, Service::Felixd, NOW + HALF_LIFE);
+    renewed(answer, Note::Renewed);
 }

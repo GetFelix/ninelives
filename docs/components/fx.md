@@ -96,7 +96,7 @@ refused. A path names exactly one stream.
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
-| `fx issuer revoke-node\|revoke-token\|approve\|make-token` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
+| `fx issuer revoke-node\|revoke-token\|approve\|make-token\|form` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
 | `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
@@ -649,8 +649,12 @@ Decided:
   protocol.
 - **Commands that change the registry.** `fx issuer revoke-node <id>`,
   `fx issuer revoke-token <token>`, `fx issuer approve <token>
-  <fingerprint>` and `fx issuer make-token <role> <node> --out <path>
-  [--lifetime-mins <n>] [--from <prefix>]`. Without `--yes`
+  <fingerprint>`, `fx issuer make-token <role> <node> --out <path>
+  [--address <ip>] [--lifetime-mins <n>] [--from <prefix>]` and
+  `fx issuer form <node>...`. A core token takes the machine's fixed
+  address with `--address`, which fx requires for core and refuses for any
+  other role; `form` sends 1, 3 or 5 core nodes, member 1 first (both
+  follow the [formation design](formation.md)). Without `--yes`
   each prints the issuer it would ask, what it would ask and as which
   operator, sends nothing and exits 0. With `--yes` it sends the command
   once: a connection that fails after sending is not retried, since the

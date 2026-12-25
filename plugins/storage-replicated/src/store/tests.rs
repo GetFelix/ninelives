@@ -10,7 +10,9 @@ use crate::keeper;
 use crate::peer::{PeerError, PeerSession};
 
 fn holder_at(epoch: u64) -> Authorize {
-    Box::new(move |volume, ticket| volume == "v1" && ticket.epoch == epoch)
+    Box::new(move |volume, ticket, caller| {
+        volume == "v1" && ticket.epoch == epoch && caller.is("holder")
+    })
 }
 
 #[test]
@@ -49,7 +51,8 @@ fn only_the_records_holder_gets_a_session_and_its_epoch_is_kept() {
         let copy = copy.to_owned();
         let (holder, mut keeper_end) = UnixStream::pair().unwrap();
         let store = store.clone();
-        let served = thread::spawn(move || keeper::serve(&mut keeper_end, &*store));
+        let served =
+            thread::spawn(move || keeper::serve(&mut keeper_end, &keeper::tests::Anyone, &*store));
         (
             PeerSession::open(holder, "v1", &copy, Ticket { epoch, session: 1 }),
             served,
@@ -78,16 +81,15 @@ fn only_the_records_holder_gets_a_session_and_its_epoch_is_kept() {
     assert_eq!(store.states.read("v1").unwrap().unwrap().epoch, 3);
     drop(store);
     let again = Store::open(&root, &lengths, holder_at(3)).unwrap();
-    let (gate, _) = again
-        .accept(
-            "v1",
-            &id,
-            Ticket {
-                epoch: 3,
-                session: 1,
-            },
-        )
-        .unwrap();
+    let ticket = Ticket {
+        epoch: 3,
+        session: 1,
+    };
+    // Another storage peer's certificate is not the record's holder.
+    let other = keeper::tests::Named("other");
+    assert!(again.accept("v1", &id, ticket, &other).is_none());
+    let holder = keeper::tests::Named("holder");
+    let (gate, _) = again.accept("v1", &id, ticket, &holder).unwrap();
     assert_eq!(gate.ticket().epoch, 3);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -135,7 +137,7 @@ fn a_copy_that_failed_stays_refused_after_a_restart() {
         session: 1,
     };
     thread::scope(|s| {
-        s.spawn(|| keeper::serve(&mut keeper_end, &store));
+        s.spawn(|| keeper::serve(&mut keeper_end, &keeper::tests::Anyone, &store));
         let refused = PeerSession::open(holder, "v1", &id, ticket);
         assert!(matches!(refused, Err(PeerError::Failed)));
     });

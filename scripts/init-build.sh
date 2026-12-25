@@ -23,6 +23,11 @@
 #                                      join/, with the same toolchain and
 #                                      the crates of its own Cargo.lock, for
 #                                      every image, leaving each in DIR/out
+#   init-build.sh build --work DIR --network
+#                                      nl-network, the network service, from
+#                                      network/, with the same toolchain and
+#                                      the crates of its own Cargo.lock, for
+#                                      every image, leaving DIR/out/nl-network
 #
 # NL_ARCH picks the architecture (x86_64 if unset). The rebuild job runs
 # `build` with libfaketime loaded and RUSTC set to a rustc that drops it, as in
@@ -49,7 +54,10 @@ case ${4:-} in
   --join)
     [[ $cmd == build ]] || { echo "usage: --join is for build" >&2; exit 2; }
     crate=join bins=(nl-join nl-tpm nl-renew) out_name="" bin_args=(--bin nl-join --bin nl-tpm --bin nl-renew) ;;
-  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer|--join]" >&2; exit 2 ;;
+  --network)
+    [[ $cmd == build ]] || { echo "usage: --network is for build" >&2; exit 2; }
+    crate=network bins=(nl-network) out_name="" bin_args=(--bin nl-network) ;;
+  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer|--join|--network]" >&2; exit 2 ;;
 esac
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
@@ -97,7 +105,8 @@ case $cmd in
       --config "source.pinned-crates.directory=\"$store/vendor\""
     mkdir -p "$work/out"
     # One binary keeps the name it is installed under (init-test is the
-    # init with the test-image feature); the join's three keep their own.
+    # init with the test-image feature); the join's three and nl-network
+    # keep their own.
     for bin in "${bins[@]}"; do
       dest=${out_name:-$bin}
       cp "target/release/$bin" "$work/out/$dest"

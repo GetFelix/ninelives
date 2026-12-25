@@ -381,8 +381,11 @@ placing, rebuilding and draining; standby for live migration (#337).
 
 - **Which certificate the peer link uses.** A kind and a root of its own,
   since none of the join's six fits
-  ([0029](../decisions/0029-storage-peer-certificates.md)). The issuer and the
-  join do not make it yet, and the peer link waits for that.
+  ([0029](../decisions/0029-storage-peer-certificates.md)). The join and the
+  issuer make it for workers, and the plugin's `link` module carries a
+  session over it: TLS 1.3, the storage root alone on both sides, the
+  keeper's name checked by the holder, and the caller's checked against the
+  record's holder at the hello's epoch.
 
 ## Open questions
 

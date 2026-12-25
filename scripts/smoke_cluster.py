@@ -37,8 +37,9 @@ before its first boot, where the test image's `init probe planted` finds it
     the addresses it advertises.
 
 Each machine's NIC is a tap on bridge nlbr0, 10.77.0.1/24, with a MAC whose
-last byte is its address's: machine N is 10.77.0.(10+N). The test image's
-network service gives it that address (init/src/probe/net.rs). qemu runs in
+last byte is its address's: machine N is 10.77.0.(10+N). A DHCP server on
+the bridge (scripts/dhcp_server.py) leases each MAC that address, and the
+image's network service applies it (docs/components/network.md). qemu runs in
 the pinned container (`vms`), with the host's network, so the taps are
 there; it kills a machine or powers them all off when the host leaves a
 file asking for it in the shared directory. The host runs felixd's CLI from
@@ -71,6 +72,7 @@ import urllib.request
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import boot_image as bi  # noqa: E402
 import check_image as ci  # noqa: E402
+import dhcp_server  # noqa: E402
 import image_stage  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -140,6 +142,16 @@ def addr(n: int) -> str:
 
 def tap(n: int) -> str:
     return f"nltap{10 + n}"
+
+
+def mac(n: int) -> str:
+    """Machine N's MAC, whose last byte is its address's (boot_image.py)."""
+    return f"{bi.NIC_MAC_PREFIX}{10 + n:02x}"
+
+
+def leases() -> dict[bytes, str]:
+    """What the bridge's DHCP server leases: each machine's MAC its address."""
+    return {dhcp_server.mac_bytes(mac(n)): addr(n) for n in MACHINES}
 
 
 def peers() -> str:
@@ -412,6 +424,7 @@ class Run:
         self.producing = threading.Event()
         self.batches = {"ok": 0, "failed": 0}
         self.container = f"ninelives-smoke-{os.getpid()}"
+        self.dhcp: dhcp_server.Server | None = None
 
     # binaries and inputs
 
@@ -515,8 +528,20 @@ class Run:
         # Docker's FORWARD policy is DROP, and with br_netfilter loaded bridged
         # frames pass through it: let the machines reach one another.
         sh("iptables", "-I", "FORWARD", "-i", BRIDGE, "-o", BRIDGE, "-j", "ACCEPT", check=False)
+        # Each machine's address, by DHCP from this host's end of the bridge,
+        # where its network service asks for it (network.md).
+        dhcp_log = self.out / "dhcp.log"
+
+        def note(line: str) -> None:
+            with dhcp_log.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+
+        self.dhcp = dhcp_server.Server(BRIDGE, NETWORK + ".1", int(HOST_ADDR.split("/")[1]), leases(), log=note).start()
 
     def net_down(self) -> None:
+        if self.dhcp is not None:
+            self.dhcp.stop()
+            self.dhcp = None
         sh("iptables", "-D", "FORWARD", "-i", BRIDGE, "-o", BRIDGE, "-j", "ACCEPT", check=False,
            capture_output=True)
         for n in MACHINES:
@@ -542,6 +567,7 @@ class Run:
             print("\n".join(text[-keep:]), flush=True)
 
         tail(self.out / "vms.log")
+        tail(self.out / "dhcp.log", 10)
         for n in MACHINES:
             tail(self.out / f"qemu-{n}.stderr", 10)
             tail(self.out / f"serial-{n}.log")

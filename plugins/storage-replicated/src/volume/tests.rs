@@ -17,7 +17,13 @@ struct Kept {
 }
 
 impl Volumes for Kept {
-    fn accept(&self, volume: &str, _: &str, _: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
+    fn accept(
+        &self,
+        volume: &str,
+        _: &str,
+        _: Ticket,
+        _: &dyn keeper::Caller,
+    ) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
         (volume == "v").then(|| (self.gate.clone(), self.copy.clone()))
     }
     fn persist(&self, _: &str, _: u64) -> io::Result<()> {
@@ -58,7 +64,7 @@ impl Pair {
         let (holder, mut keeper_end) = UnixStream::pair().unwrap();
         let cut = keeper_end.try_clone().unwrap();
         let kept = self.kept.clone();
-        thread::spawn(move || keeper::serve(&mut keeper_end, &*kept));
+        thread::spawn(move || keeper::serve(&mut keeper_end, &keeper::tests::Anyone, &*kept));
         (PeerSession::open(holder, "v", "c0", ticket).unwrap(), cut)
     }
 

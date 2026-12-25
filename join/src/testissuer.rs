@@ -112,6 +112,7 @@ pub(crate) struct Cas {
     pub(crate) cluster: TestCa,
     pub(crate) internal: TestCa,
     pub(crate) raft: TestCa,
+    pub(crate) storage: TestCa,
 }
 
 impl Cas {
@@ -120,6 +121,7 @@ impl Cas {
             cluster: TestCa::new("cluster"),
             internal: TestCa::new("internal"),
             raft: TestCa::new("raft"),
+            storage: TestCa::new("storage"),
         })
     }
 
@@ -129,6 +131,7 @@ impl Cas {
             cluster: self.cluster.pin(),
             internal: self.internal.pin(),
             raft: self.raft.pin(),
+            storage: self.storage.pin(),
         }
     }
 
@@ -141,6 +144,7 @@ impl Cas {
                     Ca::Cluster => &self.cluster,
                     Ca::Internal => &self.internal,
                     Ca::Raft => &self.raft,
+                    Ca::Storage => &self.storage,
                 };
                 let spec = Spec::leaf("node-7", e.spki.to_vec(), ekus_for(e.kind));
                 IssuedCert {
@@ -158,11 +162,13 @@ impl Cas {
             cluster_root: self.cluster.root_der.clone(),
             internal_root: self.internal.root_der.clone(),
             raft_root: self.raft.root_der.clone(),
+            storage_root: self.storage.root_der.clone(),
             certs,
             env: vec![
                 ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
                 ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
             ],
+            seed: None,
         }))
     }
 }

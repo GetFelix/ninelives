@@ -504,7 +504,8 @@ pub(crate) fn Shell() -> Element {
                         "Sample data"
                     }
                     button {
-                        class: "pos",
+                        // With no time to show, a phone shows the word.
+                        class: if pos_hm.is_empty() { "pos bare" } else { "pos" },
                         title: pos_title,
                         onclick: move |_| moment.at.set(data::SPAN_S),
                         span { class: if live_dot { "live-dot" } else { "replay-dot" } }

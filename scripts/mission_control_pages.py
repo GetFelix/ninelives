@@ -327,9 +327,10 @@ SAMPLE_ONLY = ["14:05:00", "REPLAY", "Effect time", "13:52", "CPU in use", "temp
 SAMPLE_WORKLOADS = ["temp-alerts", "cam-dedupe", "ingest-sensors", "line-4-vision"]
 
 
-def state_problems(address: str, text: str) -> list[str]:
+def state_problems(address: str, text: str, moment: str) -> list[str]:
     """What a page shown in one state of its reads (`?state=`) gives away of
-    the sample, or claims to be current when it is not."""
+    the sample, or claims to be current when it is not. `text` is all there is
+    on the page, `moment` what a person sees on the top bar's button."""
     _, asked, state = address.partition("?state=")
     if not asked:
         return []
@@ -337,9 +338,9 @@ def state_problems(address: str, text: str) -> list[str]:
     if state not in ("ready", "stale"):
         wrong += [t for t in SAMPLE_WORKLOADS if t in text]
     out = [f'shows "{t}", which only the sample has' for t in wrong]
-    live = "NOT LIVE" not in text
-    if live != (state in ("ready", "empty")):
-        out.append(f"says it is {'live' if live else 'not live'}")
+    due = "LIVE" if state in ("ready", "empty") else "NOT LIVE"
+    if moment.strip() != due:
+        out.append(f'the top bar says "{moment.strip()}", not "{due}"')
     return out
 
 
@@ -365,7 +366,8 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
     browser.run(axe + "\n;window.axe = axe;")
     found = browser.run(AXE, AXE_TAGS, wait=True)
     bad = problems(look, browser.errors())
-    bad += state_problems(address, browser.run("return document.querySelector('.console')?.textContent ?? '';"))
+    bad += state_problems(address, browser.run("return document.querySelector('.console')?.textContent ?? '';"),
+                          browser.run("return document.querySelector('.pos')?.innerText ?? '';"))
     if not ready:
         bad.append("not ready after 20 s: the heading, a font or an image is missing")
     if "error" in found:

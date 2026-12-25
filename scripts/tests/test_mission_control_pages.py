@@ -35,6 +35,20 @@ class Pages(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
 
 
+class Policy(unittest.TestCase):
+    """The policy a host sends (0020)."""
+
+    def test_it_lets_no_string_become_code_and_nothing_leave_the_site(self):
+        text = (ROUTER.parents[1] / "csp.txt").read_text(encoding="utf-8")
+        self.assertEqual(text.count("\n"), 1)
+        rules = {name: values for name, *values in (r.split() for r in text.strip().split(";"))}
+        self.assertEqual(rules["script-src"], ["'self'", "'wasm-unsafe-eval'"])
+        self.assertEqual(rules["connect-src"], ["'self'"])
+        self.assertEqual(rules["default-src"], ["'self'"])
+        for name in ("object-src", "base-uri", "form-action", "frame-ancestors"):
+            self.assertEqual(rules[name], ["'none'"], name)
+
+
 class Problems(unittest.TestCase):
     def test_a_good_page_has_none(self):
         self.assertEqual(mp.problems(seen(), []), [])
@@ -84,11 +98,13 @@ class Serve(unittest.TestCase):
             (root / "index.html").write_text("app")
             (root / "assets" / "a.wasm").write_bytes(b"\0asm")
             (pathlib.Path(tmp) / "secret").write_text("no")
-            with mp.serve(root) as base:
+            with mp.serve(root, "default-src 'self'") as base:
                 def get(path):
                     with urllib.request.urlopen(base + path, timeout=10) as r:
                         return r.headers["Content-Type"], r.read()
                 self.assertEqual(get("/")[1], b"app")
+                with urllib.request.urlopen(base + "/", timeout=10) as r:
+                    self.assertEqual(r.headers["Content-Security-Policy"], "default-src 'self'")
                 self.assertEqual(get("/machines/worker-1?view=x")[1], b"app")
                 self.assertEqual(get("/assets/a.wasm"), ("application/wasm", b"\0asm"))
                 self.assertEqual(get("/../secret")[1], b"app")

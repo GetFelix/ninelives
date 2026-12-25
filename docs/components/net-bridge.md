@@ -129,6 +129,7 @@ refused, so nothing is left half made.
 |---|---|---|
 | The helper is down | The driver's `open` fails; the start fails and is tried again | Nothing starts without its network |
 | The helper restarts | The epochs survive in `/run`; taps in use are QEMU's and stay | Taps are descriptors, not helper state |
+| The helper stops, or a request fails, with a VLAN's bridge or uplink part made | The next request for the VLAN repeats the steps after making them, which do nothing on a whole one | Otherwise the VLAN would stay down for the boot |
 | QEMU dies | Its taps and their forwarding entries go with its descriptors | No cleanup step to forget (G5) |
 | The machine reboots | Every tap and bridge is gone; epochs start again with the boot | A VM's claim is re-won after a reboot at a new epoch anyway |
 | Two VMs ask for one MAC on one VLAN | The second is refused `in use` | N3; the control plane gives each NIC its own MAC |

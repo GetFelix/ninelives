@@ -198,41 +198,49 @@ impl Netlink {
 
     /// The VLAN's bridge, made the first time it is asked for: a limit on
     /// learned entries, no addresses, then up. VLAN filtering stays off.
+    /// The steps after making it are repeated on one that is there, and do
+    /// nothing on one that is whole: a helper that stopped, or a request
+    /// that failed, part way would otherwise leave it down for the boot.
     pub fn bridge(&mut self, vlan: Vlan) -> Result<u32, Error> {
         let name = vlan.bridge();
-        if let Some(index) = self.index(&name)? {
-            return Ok(index);
-        }
-        let max = self.max_learned;
-        match self.request("make a bridge", |s| rtnl::new_bridge(s, &name, max)) {
-            Ok(_)
-            | Err(Error::Kernel {
-                errno: Errno::EXIST,
-                ..
-            }) => {}
-            Err(e) => return Err(e),
-        }
-        let index = self.made(&name)?;
+        let index = match self.index(&name)? {
+            Some(index) => index,
+            None => {
+                let max = self.max_learned;
+                match self.request("make a bridge", |s| rtnl::new_bridge(s, &name, max)) {
+                    Ok(_)
+                    | Err(Error::Kernel {
+                        errno: Errno::EXIST,
+                        ..
+                    }) => {}
+                    Err(e) => return Err(e),
+                }
+                self.made(&name)?
+            }
+        };
         self.no_addresses(index)?;
         self.request("bring a bridge up", |s| rtnl::up(s, index))?;
         Ok(index)
     }
 
     /// The VLAN's uplink on the uplink NIC, a port of the VLAN's bridge.
+    /// Finished like the bridge if an earlier one was left part way.
     pub fn uplink(&mut self, vlan: Vlan, bridge: u32) -> Result<u32, Error> {
         let nic = self.uplink.clone().unwrap_or_default();
         let link = self
             .index(&nic)?
             .ok_or_else(|| Error::NoUplink(nic.clone()))?;
         let name = vlan.uplink();
-        if let Some(index) = self.index(&name)? {
-            return Ok(index);
-        }
-        self.request("bring the uplink NIC up", |s| rtnl::up(s, link))?;
-        self.request("make an uplink", |s| {
-            rtnl::new_vlan(s, &name, link, vlan.id())
-        })?;
-        let index = self.made(&name)?;
+        let index = match self.index(&name)? {
+            Some(index) => index,
+            None => {
+                self.request("bring the uplink NIC up", |s| rtnl::up(s, link))?;
+                self.request("make an uplink", |s| {
+                    rtnl::new_vlan(s, &name, link, vlan.id())
+                })?;
+                self.made(&name)?
+            }
+        };
         self.no_addresses(index)?;
         self.request("add an uplink to its bridge", |s| {
             rtnl::set_master(s, index, bridge)

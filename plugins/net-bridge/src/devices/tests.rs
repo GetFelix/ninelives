@@ -181,6 +181,39 @@ fn a_vlan_has_its_uplink() {
     };
 }
 
+/// A bridge and an uplink a helper made and stopped before setting up.
+#[test]
+fn a_vlan_left_part_way_is_finished() {
+    let Some(()) = in_netns(|| {
+        let up = |name: &str| {
+            let link = read("ip", &["-d", "-j", "link", "show", name]);
+            assert!(link.contains("\"UP\""), "{link}");
+            if link.contains("addr_gen_mode") {
+                assert!(link.contains("\"addr_gen_mode\":\"none\""), "{link}");
+            }
+            link
+        };
+        let mut nl = standalone();
+        nl.request("make a bridge", |s| rtnl::new_bridge(s, "nlb9", 16))
+            .unwrap();
+        nl.vlan(Vlan::new(9).unwrap()).unwrap();
+        up("nlb9");
+
+        let Some(mut nl) = with_uplink() else {
+            return;
+        };
+        let nic = nl.index("eth9").unwrap().unwrap();
+        nl.request("make an uplink", |s| rtnl::new_vlan(s, "nlu10", nic, 10))
+            .unwrap();
+        nl.vlan(Vlan::new(10).unwrap()).unwrap();
+        up("nlb10");
+        let uplink = up("nlu10");
+        assert!(uplink.contains("\"master\":\"nlb10\""), "{uplink}");
+    }) else {
+        return;
+    };
+}
+
 #[test]
 fn no_uplink_no_port() {
     let Some(()) = in_netns(|| {

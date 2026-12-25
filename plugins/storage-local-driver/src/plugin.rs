@@ -112,8 +112,8 @@ fn volume(resource: &str) -> Result<VolumeId> {
     wire::volume_of(resource).with_context(|| format!("{resource} is not a volume's key"))
 }
 
-/// The three steps, and the byte each puts in its idempotency key.
-const STEPS: [(&str, u8); 3] = [("create", 1), ("grow", 2), ("delete", 3)];
+/// The four steps, and the byte each puts in its idempotency key.
+const STEPS: [(&str, u8); 4] = [("create", 1), ("grow", 2), ("delete", 3), ("hand", 4)];
 
 /// The store's idempotency key for `key`: the desired version, the intent's
 /// offset and the step, 17 bytes, all from the log. The volume is the
@@ -172,9 +172,11 @@ pub fn decide(
             }
             match record {
                 None => Next::Step("create".to_owned()),
-                // A deleted id is never made again, and another VM's
-                // volume is never handed over: the status says so.
-                Some(r) if r.deleted || r.owner.as_ref() != Some(&wanted.owner) => Next::Wait,
+                // A deleted id is never made again: the status says so.
+                Some(r) if r.deleted => Next::Wait,
+                // Attached to another VM now (0032). The store refuses it
+                // while a QEMU has the file, and the next pass tries again.
+                Some(r) if r.owner.as_ref() != Some(&wanted.owner) => Next::Step("hand".to_owned()),
                 // A grow to its own length also finishes one a crash left.
                 Some(r) if r.length < wanted.length || seen.file_length != Some(r.length) => {
                     Next::Step("grow".to_owned())
@@ -225,7 +227,7 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
     ) -> Result<Verdict> {
         let id = volume(resource)?;
         let action = match step {
-            "create" | "grow" => {
+            "create" | "grow" | "hand" => {
                 let wanted = match desired {
                     Some(Desired::Set { version: v, value }) if *v == version => {
                         wire::volume_wanted(value)?
@@ -245,6 +247,10 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
                             namespace,
                         },
                         Some(None) => bail!("{resource}: an image that does not read"),
+                    }
+                } else if step == "hand" {
+                    Action::Hand {
+                        owner: wanted.owner,
                     }
                 } else {
                     // Never below what it has: the store refuses a shrink.

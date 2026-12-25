@@ -176,8 +176,9 @@ The key is the network's name, 1 to 32 of `a-z`, `0-9` and `-`.
 | `ninelives:network/delete@1` | nothing | `network.delete` |
 
 The address controller of #331 is the only writer of networks and leases. It
-refuses a range that overlaps another network's, a delete while a card has a
-lease, and a change of range or VLAN that would strand one.
+refuses a create of a network that is there, since changing one has a grant of its
+own, a range that overlaps another network's, a delete while a card has a lease, and a
+change of range or VLAN that would strand one.
 
 Every guest gets its address by DHCP from NineLives. A card may ask for a fixed
 one, `{"network": "office", "address": "192.168.1.210"}`, from inside the subnet.

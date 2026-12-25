@@ -9,8 +9,9 @@
 //! machine, so a frame is read as hostile: a wrong one is refused whole.
 //!
 //! Every message is here, the join's, the later ones a joined machine
-//! sends the issuer, and an operator's Admin ([`admin`]) (issuer.md,
-//! "Frames and records"). This module reads and
+//! sends the issuer, an operator's Admin ([`admin`]) (issuer.md,
+//! "Frames and records"), and an operator's Certify to `nl-people`
+//! (sign-in.md, "Operators' certificates"). This module reads and
 //! writes their layout only; what an Issued answer must hold to be accepted
 //! is [`crate::answer`]'s.
 
@@ -100,6 +101,8 @@ const TYPE_ADMIN: u8 = 14;
 const TYPE_ADMIN_ANSWER: u8 = 15;
 const TYPE_ENDORSE: u8 = 16;
 const TYPE_ACTIVATE: u8 = 17;
+const TYPE_CERTIFY: u8 = 18;
+const TYPE_CERTIFIED: u8 = 19;
 
 const FETCH_RAFT_TOKEN: u8 = 1;
 
@@ -390,6 +393,22 @@ pub enum Message {
     Admin(admin::Command),
     /// Issuer to operator: what came of it.
     AdminAnswer(admin::Answer),
+    /// Operator to `nl-people`: a People CA certificate for the key of this
+    /// connection's client certificate, for the operator's own Felix
+    /// principal (sign-in.md, "Operators' certificates"). No fields: the
+    /// handshake proved the key, and `nl-people` takes the principal from
+    /// its list, never from the request.
+    Certify,
+    /// `nl-people` to operator: the certificate.
+    Certified {
+        /// The leaf, DER, 1 to [`MAX_CERT`] bytes.
+        leaf: Vec<u8>,
+        /// The People intermediate it chains to, DER, 1 to [`MAX_CERT`]
+        /// bytes.
+        intermediate: Vec<u8>,
+        /// `nl-people`'s clock.
+        time: Duration,
+    },
 }
 
 /// Why a frame could not be read.
@@ -630,6 +649,8 @@ impl Message {
             Message::Fetched { .. } => TYPE_FETCHED,
             Message::Admin(_) => TYPE_ADMIN,
             Message::AdminAnswer(_) => TYPE_ADMIN_ANSWER,
+            Message::Certify => TYPE_CERTIFY,
+            Message::Certified { .. } => TYPE_CERTIFIED,
         }
     }
 
@@ -792,6 +813,19 @@ impl Message {
             }
             Message::Admin(command) => admin::encode_command(&mut body, command)?,
             Message::AdminAnswer(answer) => admin::encode_answer(&mut body, answer)?,
+            Message::Certify => {}
+            Message::Certified {
+                leaf,
+                intermediate,
+                time,
+            } => {
+                if !cert_len_ok(leaf) || !cert_len_ok(intermediate) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(&mut body, 2, leaf)?;
+                records::push(&mut body, 3, intermediate)?;
+                records::push(&mut body, 4, &time_bytes(*time)?)?;
+            }
         }
         let length = u32::try_from(body.len()).map_err(|_| MessageError::Unencodable)?;
         let mut frame = Zeroizing::new(Vec::with_capacity(body.len().saturating_add(4)));
@@ -836,7 +870,8 @@ impl Message {
             TYPE_ISSUED => &[2, 3, 4, 5, 6, 7, 8, 9, 10, TAG_STORAGE_ROOT, TAG_SEED],
             TYPE_RENEW => &[2, 3, 4],
             TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
-            TYPE_ASSERT => &[],
+            TYPE_ASSERT | TYPE_CERTIFY => &[],
+            TYPE_CERTIFIED => &[2, 3, 4],
             TYPE_FETCH | TYPE_FETCHED => &[2],
             TYPE_ADMIN => &[2, 3, 4, 5, 6, 7, 8],
             TYPE_ADMIN_ANSWER => &[2, 3, 4, 5, 6, 7],
@@ -994,6 +1029,24 @@ impl Message {
                 decode_renew(get(2)?, get(3)?, tpm_signature)
             }
             TYPE_ASSERT => Ok(Message::Assert),
+            TYPE_CERTIFY => Ok(Message::Certify),
+            TYPE_CERTIFIED => {
+                let cert = |tag: u16| -> Result<Vec<u8>, MessageError> {
+                    let der = get(tag)?;
+                    if !cert_len_ok(der) {
+                        return Err(MessageError::WrongLength {
+                            tag,
+                            length: der.len(),
+                        });
+                    }
+                    Ok(der.to_vec())
+                };
+                Ok(Message::Certified {
+                    leaf: cert(2)?,
+                    intermediate: cert(3)?,
+                    time: time(exact::<8>(4, get(4)?)?),
+                })
+            }
             TYPE_ASSERTION => {
                 let jwt = get(2)?;
                 if !valid_jwt(jwt) {

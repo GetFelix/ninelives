@@ -417,3 +417,52 @@ fn what_step_8_saved_must_read() {
     disk.remove(KEYS).unwrap();
     assert!(load(&disk).unwrap().keys.is_none());
 }
+
+/// The join's own lines, saved at step 8, follow the issuer's in
+/// `join/env`; a run saved before there were any writes none.
+#[test]
+fn the_issuer_lines_saved_at_step_8_end_join_env() {
+    let w = World::new(Role::Worker);
+    let disk = Disk::default();
+    w.save(&disk);
+    disk.write(
+        ISSUERS,
+        b"NINELIVES_ISSUERS=192.0.2.1:7443,192.0.2.2:7443\nNINELIVES_ISSUER_NAME=issuer.example\n",
+        MODE_PENDING,
+    )
+    .unwrap();
+    let saved = load(&disk).unwrap();
+    assert_eq!(install(&disk, &saved), Ok(Role::Worker));
+    assert_eq!(
+        disk.file(ENV).unwrap(),
+        b"FELIXD_NODE_ID=node-7\nFELIX_BROKERS=10.0.0.1:7000\n\
+NINELIVES_ISSUERS=192.0.2.1:7443,192.0.2.2:7443\nNINELIVES_ISSUER_NAME=issuer.example\n"
+            .to_vec()
+    );
+}
+
+#[test]
+fn saved_issuer_lines_must_be_the_join_s_own() {
+    let w = World::new(Role::Worker);
+    for bad in [
+        &b"FELIX_BROKERS=10.0.0.9:7000\n"[..],
+        b"NINELIVES_ISSUERS=a\nNINELIVES_ISSUERS=b\n",
+        b"NINELIVES_ISSUERS\n",
+        b"NINELIVES_ISSUERS=no newline",
+        b"NINELIVES_ISSUERS=\xff\n",
+    ] {
+        let disk = Disk::default();
+        w.save(&disk);
+        disk.write(ISSUERS, bad, MODE_PENDING).unwrap();
+        assert_eq!(
+            load(&disk).unwrap_err(),
+            Stop::Permanent(Reason::SavedAnswer),
+            "{bad:?}"
+        );
+    }
+    // An empty file: the image takes neither name.
+    let disk = Disk::default();
+    w.save(&disk);
+    disk.write(ISSUERS, b"", MODE_PENDING).unwrap();
+    assert!(load(&disk).unwrap().issuers.is_empty());
+}

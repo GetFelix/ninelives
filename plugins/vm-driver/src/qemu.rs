@@ -68,10 +68,11 @@ fn is_fenced(e: &anyhow::Error) -> bool {
 
 /// A VM's volumes, from storage-local (#327).
 pub trait Volumes: Send + Sync {
-    /// Opens the VM's volumes for desired `version`, fenced by `epoch`.
+    /// Opens `spec`'s volumes for desired `version`, fenced by `epoch`, and
+    /// lets them go: what counts is that storage-local recorded the epoch.
     fn open(
         &self,
-        vm: &VmId,
+        spec: &VmSpec,
         version: u64,
         epoch: u64,
         key: &ActionKey,
@@ -83,6 +84,7 @@ pub trait Volumes: Send + Sync {
     fn fds(
         &self,
         spec: &VmSpec,
+        version: u64,
         epoch: u64,
     ) -> impl Future<Output = Result<(OwnedFd, Vec<OwnedFd>)>> + Send;
     /// Closes them, fenced by `epoch`. A refusal means that a newer holder
@@ -580,14 +582,14 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
 
     async fn open_disks(
         &self,
-        vm: &VmId,
+        spec: &VmSpec,
         version: u64,
         epoch: u64,
         key: &ActionKey,
     ) -> Result<Verdict> {
-        match self.volumes.open(vm, version, epoch, key).await {
+        match self.volumes.open(spec, version, epoch, key).await {
             Err(e) if is_fenced(&e) => {
-                Self::lock(&self.fenced).insert(vm.as_str().to_owned(), true);
+                Self::lock(&self.fenced).insert(spec.id.as_str().to_owned(), true);
                 Ok(Verdict::Failed)
             }
             other => other,
@@ -612,7 +614,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             });
         }
         let args = nl_vm_qemu::args(spec).map_err(|e| anyhow!("spec: {e:?}"))?;
-        let (vars, disks) = match self.volumes.fds(spec, epoch).await {
+        let (vars, disks) = match self.volumes.fds(spec, version, epoch).await {
             Err(e) if is_fenced(&e) => {
                 Self::lock(&self.fenced).insert(id.as_str().to_owned(), true);
                 return Ok(Verdict::Failed);

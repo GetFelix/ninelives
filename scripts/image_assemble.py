@@ -10,7 +10,7 @@
 
   image_assemble.py --root DIR --kernel FILE --kernel-version V --commit SHA \
       --source-date-epoch N [--target images/qemu-ARCH/target.toml] --out DIR --name NAME \
-      [--variant production|test|development]
+      [--variant production|test|development|issuer]
 
 The target is the one of NL_ARCH (x86_64 if unset) unless --target names another.
 """
@@ -32,6 +32,12 @@ BLOCK = 4096
 MIB = 1 << 20
 # No Discoverable Partitions Specification type exists for the config blob.
 CONFIG_TYPE = "9b0f2a6e-5d3c-4c0e-8d6a-7a1e5f4c2b90"
+# The issuer image's second provisioning partition, nl-people's (issuer.md,
+# "`nl-people` beside the issuer"): raw like the config partition, with a
+# type of its own so no tool takes one for the other. The init finds it by
+# its name alone (init.md, "The config partition for provisioning").
+PEOPLE_TYPE = "49541553-a9fd-42e2-9754-d54c38b9c6f0"
+PEOPLE_LABEL = "ninelives-people"
 DATA_LABEL = "ninelives-data"
 DATA_MKE2FS_CONFIG = pathlib.Path(__file__).resolve().parent.parent / "images" / "data-mke2fs.conf"
 SBAT = (
@@ -91,8 +97,19 @@ def round_up(n: int, to: int) -> int:
     return -(-n // to) * to
 
 
+def provisioning_partitions(variant: str) -> list[tuple[str, str]]:
+    """The raw provisioning partitions a variant lays out, name and type:
+    the config partition on every image, and on the issuer's nl-people's
+    too, one partition for each provisioning service."""
+    out = [("ninelives-config", CONFIG_TYPE)]
+    if variant == "issuer":
+        out.append((PEOPLE_LABEL, PEOPLE_TYPE))
+    return out
+
+
 def repart_definitions(d: pathlib.Path, target: dict, root_size: int, verity_size: int, esp_dir: pathlib.Path,
-                       erofs: pathlib.Path, verity: pathlib.Path, data: pathlib.Path) -> None:
+                       erofs: pathlib.Path, verity: pathlib.Path, data: pathlib.Path,
+                       variant: str = "production") -> None:
     sizes = target["sizes"]
     root_size, verity_size = round_up(root_size, MIB), round_up(verity_size, MIB)
 
@@ -108,6 +125,8 @@ def repart_definitions(d: pathlib.Path, target: dict, root_size: int, verity_siz
     conf("30-root-b.conf", Type=target["root_type"], Label="ninelives-root-b", **fixed(root_size))
     conf("40-verity-b.conf", Type=f"{target['root_type']}-verity", Label="ninelives-verity-b", **fixed(verity_size))
     conf("50-config.conf", Type=CONFIG_TYPE, Label="ninelives-config", **fixed(sizes["config_mib"] * MIB))
+    if variant == "issuer":
+        conf("55-people.conf", Type=PEOPLE_TYPE, Label=PEOPLE_LABEL, **fixed(sizes["config_mib"] * MIB))
     conf("60-data.conf", Type="linux-generic", Label=DATA_LABEL, CopyBlocks=data, **fixed(sizes["data_mib"] * MIB))
 
 
@@ -173,7 +192,7 @@ def main() -> int:
     defs.mkdir()
     data = work / "data.ext4"
     data_filesystem(data, target, args.source_date_epoch)
-    repart_definitions(defs, target, size, verity.stat().st_size, work / "esp", erofs, verity, data)
+    repart_definitions(defs, target, size, verity.stat().st_size, work / "esp", erofs, verity, data, args.variant)
     raw = out / f"{name}.raw"
     raw.unlink(missing_ok=True)
     run(["systemd-repart", "--empty=create", "--size=auto", f"--definitions={defs}",

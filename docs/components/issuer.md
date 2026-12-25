@@ -1063,38 +1063,74 @@ Decided, for `nl-people`:
   12, never past the intermediate.
 - **Built:** the formats and the provisioning step, the roster, Certify,
   the certificate profile, Person's checks of an ID token as a pure
-  function, the port, the `nl-people` program, and the test ceremony's
-  side. **Not built:** Person on the wire, the identity provider registry
-  and its Admin commands (Trust IdP, Keys, Untrust), and the image (below).
+  function, the port, the `nl-people` program, the test ceremony's side,
+  and the issuer image's entries (below). **Not built:** Person on the
+  wire, the identity provider registry and its Admin commands (Trust IdP,
+  Keys, Untrust).
 
-**Open: how `nl-people`'s provisioning reaches it.** The init gives the
-config partition to one service on a machine, and on an issuer that is
-`nl-issuer provision` ([init design](init.md#the-config-partition-for-provisioning)).
-`nl-people` cannot share it through files, since each service's directory
-is its own, 0700, and the block the init shows on the console is that one
-service's. Its keys must be made where they are used, or `nl-issuer` would
-have held the People key. So something in the init has to change before
-the issuer image can run `nl-people`, and the choice is its owner's:
+**How `nl-people`'s provisioning reaches it.** Its keys must be made where
+they are used, so `nl-issuer` never holds the People key, and its block on
+the console must be its own. Decided: **a second partition for a second
+provisioning service.** The issuer image's disk has `ninelives-people`, 1
+MiB of zeros after the config partition, with a type of its own; the init
+opens it by that name for the one service that names it
+(`partition_label = "ninelives-people"`) while `$DATA/people/config` is
+absent, hands it to that service's launcher alone on fd 3, and shows that
+service's block on the console under its own header
+([init design](init.md#the-config-partition-for-provisioning)). One
+partition, one holder, as for the config partition; the ceremony writes
+two, the issuer's request on `ninelives-config` and `nl-people`'s on
+`ninelives-people` (the test ceremony's `request` writes both). Turned
+down: two `config_partition` services holding one partition in turn, told
+apart by their magic, which breaks the one-holder rule and has the
+ceremony come back between the two; and `nl-issuer provision` passing
+public files across through a directory the init shares between the two
+uids, which keeps the keys apart but lets `nl-issuer`, which would put
+`nl-people`'s public keys on the console, swap them.
 
-1. **A second partition for a second provisioning service:** the init
-   opens a partition by its own label (`ninelives-people`) for the service
-   that names it, and shows that service's block on the console too. One
-   partition, one holder, as now; the ceremony writes two.
-2. **Two `config_partition` services in turn on one partition,** told
-   apart by their magic: each holds it while its own file is absent. This
-   breaks the init design's one-holder rule, and the ceremony would have to
-   come back between the two.
-3. **`nl-issuer provision` passes public files across** through a
-   directory the init shares between the two uids. The keys stay apart,
-   but the public keys `nl-people` shows would reach the console through
-   `nl-issuer`, which could swap them.
+The issuer image runs, beside the issuer's two:
 
-Recommended: 1. Until it is decided, the issuer image's entries wait:
-`nl-people` (`once`, phase 2, `state_dir = "people"`, its own uid and
-partition) and `nl-people-serve` (phase 3, `state_of = "nl-people"`,
-`listen = ["tcp/7444"]`, S7's row), its user, its executable, and its
-seccomp program. `nl-issuer` has no profile of its own yet either (#272),
-so both would start on `issuer.bpf`.
+- `nl-people` (`nl-people provision`, `once`, phase 2, `state_dir =
+  "people"`, `config_partition = "people/config"`, `partition_label =
+  "ninelives-people"`) as `nl-people`, uid and gid 1202. The init makes
+  `$DATA/people` 2750 with group init, as `issuer/`, so PID 1 can read
+  `people/block` (0640); `nl-people` makes `people/` itself only where it
+  is not there, and everything else it keeps is 0600 or 0700.
+- `nl-people-serve` (`nl-people serve`, phase 3, `state_of = "nl-people"`,
+  `listen = ["tcp/7444"]`), as the same user: S7's row for 7444 on the
+  `issuer` role is this `listen`, from which the packet filter opens it.
+- Both on `issuer.bpf`, the issuer's allow-all program, until `nl-issuer`
+  has a profile of its own ([#272](https://github.com/GetFelix/ninelives/issues/272)):
+  the two programs come from one crate with the same calls, so they get
+  their profiles together. Landlock writes `$DATA/people` only.
+
+Decided: both provisioning services in phase 2, so one ceremony round
+provisions both and the console shows both blocks at once. The cost is
+that `nl-issuer-serve`, in phase 3, waits for `nl-people` to be
+provisioned too, which only matters until the ceremony is done: after it,
+`nl-people provision` finds `people/config` and exits 0 at once on every
+boot.
+
+A ceremony that wrote the two partitions the wrong way round is caught by
+each service, not the init, which never reads a partition: each refuses
+the other's request or answer by its magic, by name ("holds the issuer's
+provisioning", "holds nl-people's provisioning"), exits 78 without reading
+on or zeroing it, and is retried, so the console shows both crash-looping
+and no block. The ceremony then writes them again the right way round.
+
+**An issuer provisioned before this** has no `ninelives-people` on its
+disk. An image update writes a root slot and never the partition table
+(image.md, "Partition layout"), so it cannot gain the partition in place,
+and `nl-people`'s keys cannot be made anywhere but on it. It needs a new
+install of the issuer image and a new ceremony, which writes both
+partitions. The test ceremony's `people-request` still writes `nl-people`'s
+request alone from a ceremony state that has none, for a disk that has the
+partition. Were an image with `nl-people` ever put on a disk without it, the
+init records `config partition: not found` under `nl-people`, which gets
+no fd 3 and is retried, and since both provisioning services are in phase
+2, the issuer would stop serving until it was reinstalled: the M3 updater
+([#8](https://github.com/GetFelix/ninelives/issues/8)) must refuse such an
+image for such a disk.
 
 ### Changes this design needs elsewhere
 
@@ -1109,7 +1145,8 @@ so both would start on `issuer.bpf`.
 | S7's port list, [packet filter](firewall.md) | TCP 7443 inbound on `issuer` (and `core-dev` on development images); outbound TCP 7443 for the join's and every `nl-renew`'s uid | With the issuer's code |
 | [join design](join.md) | The `nl-issuer` design row of its own table points here | This change |
 | `issuer/`, CI | A test ceremony to provision a real issuer and make tokens for join tests ([A test ceremony](#a-test-ceremony)) | Built, behind the `test-ceremony` feature; the `issuer` job lints and tests it with the feature and runs `scripts/join_test.py host` |
-| [init design](init.md), the issuer image | `nl-people`'s provisioning partition, then its two services, user, executable and seccomp program, and S7's 7444 on `issuer` ([`nl-people` beside the issuer](#nl-people-beside-the-issuer)) | Not built: the init choice above is open |
+| [init design](init.md), the issuer image | `nl-people`'s provisioning partition, then its two services, user, executable and seccomp program, and S7's 7444 on `issuer` ([`nl-people` beside the issuer](#nl-people-beside-the-issuer)) | Built: `partition_label` and `ninelives-people` in the init ([init design](init.md#the-config-partition-for-provisioning)), the partition on the issuer image's disk, `nl-people` and `nl-people-serve` as uid 1202 on `issuer.bpf`, 7444 from their `listen`; `boot_image.py --issuer` writes a request on each partition and asks for both blocks |
+| M3 updater ([#8](https://github.com/GetFelix/ninelives/issues/8)) | Refuse an issuer image with `nl-people` for a disk without `ninelives-people` ([`nl-people` beside the issuer](#nl-people-beside-the-issuer)) | With the updater |
 | `nl-renew` design | Renew, Assert and Fetch as fixed here; `renew/pending.key`; which certificate each service presents | Written: [renew.md](renew.md), in review |
 
 ## Invariants

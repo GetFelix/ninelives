@@ -37,7 +37,8 @@ and DIR/nl-network (scripts/init-build.sh build --network), in
 
 --issuer (the issuer variant, which needs it) installs FILE, nl-issuer built
 from this commit (scripts/init-build.sh build --issuer), at
-/usr/lib/ninelives/nl-issuer, as the init is installed.
+/usr/lib/ninelives/nl-issuer, as the init is installed, and nl-people, which
+that build leaves beside it, at /usr/lib/ninelives/nl-people.
 
 --felixd (test variant only; #51) installs FILE, a felixd built from its
 main branch, in place of the pinned release's, for the nightly test against
@@ -259,7 +260,7 @@ def main() -> int:
     ap.add_argument("--meta", type=pathlib.Path, required=True)
     ap.add_argument("--felixd", type=pathlib.Path, help="test variant only: this felixd instead of the release's")
     ap.add_argument("--felixd-commit", help="the felixd commit --felixd was built from")
-    ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, which it needs")
+    ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, with nl-people beside it, which it needs")
     ap.add_argument("--join", type=pathlib.Path, required=True,
                     help="the directory with nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every variant installs")
     args = ap.parse_args()
@@ -347,10 +348,11 @@ def main() -> int:
     origins["/usr/lib/ninelives/init"] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(init_data).hexdigest(),
                                          "origin": "generated", "package": "ninelives-init"}
     if args.issuer is not None:
-        issuer_data = args.issuer.read_bytes()
-        write_file(root, ic.ISSUER_BIN, issuer_data, INSTALL_MODE)
-        origins[ic.ISSUER_BIN] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(issuer_data).hexdigest(),
-                                  "origin": "generated", "package": "ninelives-issuer"}
+        for path, source in ((ic.ISSUER_BIN, args.issuer), (ic.PEOPLE_BIN, args.issuer.parent / ic.PEOPLE_FILE)):
+            data = source.read_bytes()
+            write_file(root, path, data, INSTALL_MODE)
+            origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
+                             "origin": "generated", "package": "ninelives-issuer"}
     for name in ic.JOIN_BINS:
         data = (args.join / name).read_bytes()
         path = f"{ic.JOIN_DIR}/{name}"

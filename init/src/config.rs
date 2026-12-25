@@ -13,6 +13,7 @@ use std::net::IpAddr;
 
 use toml::{Table, Value};
 
+use crate::config_partition;
 use crate::privilege::{INIT_GID, INIT_UID, INSPECT_GID, STOP_GID};
 use crate::watchdog;
 
@@ -265,6 +266,11 @@ pub(crate) struct Service {
     /// (init.md, "The config partition for provisioning"). The file is
     /// in its own `state_dir`.
     pub(crate) config_partition: Option<String>,
+    /// `partition_label = "<GPT name>"`: which provisioning partition the
+    /// `config_partition` service holds, one of
+    /// `config_partition::LABELS` (init.md, "The config partition for
+    /// provisioning"). Absent is `ninelives-config`.
+    pub(crate) partition_label: Option<String>,
     pub(crate) renews: Option<String>,
     /// `state_of = "<service>"`: a long-running service that works in the
     /// `config_partition` service's `state_dir`, at its uid and gid, once
@@ -310,27 +316,61 @@ impl Service {
         ALL_ROLES.iter().any(|r| !self.roles.contains(r))
     }
 
-    /// Whether its launcher gets the config partition when boot opens it:
-    /// the join, or the `config_partition` service. `init check` allows
-    /// one of them in a config.
-    pub(crate) fn holds_config_partition(&self) -> bool {
-        self.first_boot || self.config_partition.is_some()
+    /// The GPT name of the partition its launcher gets when boot opens it,
+    /// and so whether it holds one: `ninelives-config` for the
+    /// join, its `partition_label` (or `ninelives-config`) for a
+    /// `config_partition` service, and `None` for every other service.
+    pub(crate) fn config_label(&self) -> Option<&str> {
+        if self.first_boot {
+            Some(config_partition::LABEL)
+        } else if self.config_partition.is_some() {
+            Some(
+                self.partition_label
+                    .as_deref()
+                    .unwrap_or(config_partition::LABEL),
+            )
+        } else {
+            None
+        }
     }
 }
 
+/// One provisioning partition a service holds, and the file beneath
+/// `$DATA` whose absence makes boot open it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Gate<'a> {
+    /// The holder, as `init.toml` names it.
+    pub(crate) service: &'a str,
+    /// The partition's GPT name.
+    pub(crate) label: &'a str,
+    /// `join/role` for the join, or the `config_partition` service's file.
+    pub(crate) file: &'a str,
+    /// The holder is the join.
+    pub(crate) first_boot: bool,
+}
+
 impl Config {
-    /// The file beneath `$DATA` whose absence makes boot open the config
-    /// partition, for the one service that holds it: `join/role` for the
-    /// join, or the `config_partition` service's file. `None` when no
-    /// service holds it.
-    pub(crate) fn config_partition_gate(&self) -> Option<&str> {
-        self.services.iter().find_map(|s| {
-            if s.first_boot {
-                Some(ROLE_FILE)
-            } else {
-                s.config_partition.as_deref()
-            }
-        })
+    /// Every partition boot may open, in the config's order, each for the
+    /// one service that holds it: the join's, or each `config_partition`
+    /// service's. Empty when no service holds one.
+    pub(crate) fn config_partition_gates(&self) -> Vec<Gate<'_>> {
+        self.services
+            .iter()
+            .filter_map(|s| {
+                let label = s.config_label()?;
+                let file = if s.first_boot {
+                    ROLE_FILE
+                } else {
+                    s.config_partition.as_deref()?
+                };
+                Some(Gate {
+                    service: s.name.as_str(),
+                    label,
+                    file,
+                    first_boot: s.first_boot,
+                })
+            })
+            .collect()
     }
 }
 
@@ -598,7 +638,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 32] = [
+const SERVICE_KEYS: [&str; 33] = [
     "name",
     "roles",
     "phase",
@@ -620,6 +660,7 @@ const SERVICE_KEYS: [&str; 32] = [
     "quota",
     "first_boot",
     "config_partition",
+    "partition_label",
     "renews",
     "state_of",
     "role_variant_of",
@@ -681,6 +722,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         .and_then(|q| parse_size(&q, &f.at("quota"), p));
     let first_boot = f.boolean("first_boot", p).unwrap_or(false);
     let config_partition = f.string("config_partition", false, p);
+    let partition_label = f.string("partition_label", false, p);
     let renews = f.string("renews", false, p);
     let state_of = f.string("state_of", false, p);
     let role_variant_of = f.string("role_variant_of", false, p);
@@ -727,6 +769,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         quota,
         first_boot,
         config_partition,
+        partition_label,
         renews,
         state_of,
         role_variant_of,
@@ -970,17 +1013,22 @@ fn check(c: &Config, p: &mut Problems) {
     if c.services.iter().filter(|s| s.console).count() > 1 {
         p.add("services", "more than one `console` service");
     }
-    // One partition, one holder: the join on a cluster machine, or the
-    // provisioning service on an issuer.
-    let partitions = c
+    // One partition, one holder: the join on a cluster machine, or each
+    // provisioning service on an issuer, each with its own label.
+    let partitions: Vec<&str> = c
         .services
         .iter()
         .filter(|s| s.config_partition.is_some())
-        .count();
-    if partitions > 1 {
-        p.add("services", "more than one `config_partition` service");
+        .filter_map(Service::config_label)
+        .collect();
+    let labels: BTreeSet<&str> = partitions.iter().copied().collect();
+    if labels.len() < partitions.len() {
+        p.add(
+            "services",
+            "two `config_partition` services would hold one partition label",
+        );
     }
-    if partitions > 0 && c.services.iter().any(|s| s.first_boot) {
+    if !partitions.is_empty() && c.services.iter().any(|s| s.first_boot) {
         p.add(
             "services",
             "a `config_partition` service and a `first_boot` service would share one partition",
@@ -1332,6 +1380,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if let Some(file) = &s.config_partition {
         check_config_partition(s, file, at, p);
     }
+    if let Some(label) = &s.partition_label {
+        check_partition_label(s, label, at, p);
+    }
     if let Some(target) = &s.state_of {
         check_state_of(c, s, target, at, p);
     }
@@ -1375,6 +1426,28 @@ fn check_config_partition(s: &Service, file: &str, at: &str, p: &mut Problems) {
             format!("`config_partition` `{file}` is not a plain relative path under `{dir}/`"),
         ),
         Some(_) => {}
+    }
+}
+
+/// A provisioning partition is found by its GPT name alone, so a service
+/// may name only one the image lays out for provisioning, never the data
+/// partition, a root slot or the ESP, which boot would then open read and
+/// write and hand to it.
+fn check_partition_label(s: &Service, label: &str, at: &str, p: &mut Problems) {
+    if s.config_partition.is_none() {
+        p.add(
+            at,
+            "`partition_label` is only for a `config_partition` service",
+        );
+    }
+    if !config_partition::LABELS.contains(&label) {
+        p.add(
+            at,
+            format!(
+                "`partition_label` `{label}` is not a provisioning partition ({})",
+                config_partition::LABELS.join(", ")
+            ),
+        );
     }
 }
 

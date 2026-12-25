@@ -1,0 +1,125 @@
+#![allow(clippy::unwrap_used)]
+
+use serde_json::json;
+
+use super::*;
+use crate::Placement;
+
+fn bytes(resource: &str, epoch: u64, status: serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(
+        &json!({"format": 1, "value": {"resource": resource, "observed": {
+        "status": status, "acted_on": 3, "epoch": epoch, "host": "pve-2"}}}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_vm_and_a_volume_from_their_events() {
+    let vm = event(&bytes(
+        "vm-qemu.vm.web-1",
+        4,
+        json!({"state": "stopped", "here": false}),
+    ))
+    .unwrap();
+    assert_eq!(
+        input(&vm),
+        Some(Input::Vm {
+            host: "pve-2".to_owned(),
+            name: "web-1".to_owned(),
+            here: false
+        })
+    );
+    // A status that does not say whether anything is here says nothing.
+    let old = event(&bytes("vm-qemu.vm.web-1", 4, json!({"state": "stopped"}))).unwrap();
+    assert_eq!(input(&old), None);
+    let vol = event(&bytes(
+        "storage-local.volume.v1a-d0",
+        2,
+        json!({"state": "present", "length": 8192, "owner": "web-1", "attached": null, "hosts": ["pve-2"]}),
+    ))
+    .unwrap();
+    assert!(matches!(
+        input(&vol),
+        Some(Input::Volume {
+            length: Some(8192),
+            ..
+        })
+    ));
+    let gone = event(&bytes(
+        "storage-local.volume.v1a-d0",
+        2,
+        json!({"state": "deleted", "hosts": ["pve-2"]}),
+    ))
+    .unwrap();
+    assert!(matches!(
+        input(&gone),
+        Some(Input::Volume { length: None, .. })
+    ));
+    assert_eq!(
+        input(&event(&bytes("net-bridge.port.x", 1, json!({}))).unwrap()),
+        None
+    );
+    assert!(event(br#"{"format":2,"value":{}}"#).is_err());
+}
+
+/// A cluster of one machine, `pve-2`, with the VM `web-1` placed on it.
+fn placed() -> Placement {
+    let mut p = Placement::new();
+    p.step(Input::Machine {
+        host: "pve-2".to_owned(),
+        facts: Some(crate::Machine {
+            vcpus: 16,
+            memory_mib: 8192,
+            pool_bytes: 500 << 30,
+            plugins: crate::pick::PLUGINS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+            ..Default::default()
+        }),
+    });
+    let body = json!({"vcpus": 2, "memory_mib": 2048, "disks": [{"size_gib": 1, "boot": true}]});
+    p.step(Input::Decision {
+        cause: crate::Cause {
+            stream: "wl.admission.out".to_owned(),
+            offset: 1,
+        },
+        name: "web-1".to_owned(),
+        action: crate::placement::action("ninelives:vm/create@1", &body).unwrap(),
+    });
+    assert_eq!(p.host_of("web-1"), Some("pve-2"));
+    p
+}
+
+const DISK: &str = "storage-local.volume.v1-d0";
+
+#[test]
+fn an_event_from_an_older_claim_is_passed_over() {
+    let mut p = placed();
+    assert!(p.observed("pve-2", b"not json").is_empty());
+    let here = json!({"state": "present", "length": 4096});
+    p.observed("pve-2", &bytes(DISK, 5, here));
+    // An older epoch's gone does not undo the newer present.
+    p.observed("pve-2", &bytes(DISK, 4, json!({"state": "deleted"})));
+    assert_eq!(p.epochs_of("pve-2", DISK), Some(5));
+    assert_eq!(p.volume_length("pve-2", "v1-d0"), Some(4096));
+}
+
+#[test]
+fn a_machine_speaks_for_itself_only() {
+    let mut p = placed();
+    let here = json!({"state": "present", "length": 4096});
+    // pve-1 says it is pve-2, or that pve-2's disk is on it, at an epoch
+    // nothing could follow.
+    p.observed("pve-1", &bytes(DISK, u64::MAX, json!({"state": "deleted"})));
+    let mut other: serde_json::Value =
+        serde_json::from_slice(&bytes(DISK, u64::MAX, here.clone())).unwrap();
+    other["value"]["observed"]["host"] = json!("pve-1");
+    p.observed("pve-1", &serde_json::to_vec(&other).unwrap());
+    assert_eq!(p.epochs_of("pve-1", DISK), None);
+    // Nor is anything kept of a volume nobody asked for.
+    p.observed("pve-2", &bytes("storage-local.volume.x", 9, here.clone()));
+    assert_eq!(p.epochs_of("pve-2", "storage-local.volume.x"), None);
+    p.observed("pve-2", &bytes(DISK, 5, here));
+    assert_eq!(p.volume_length("pve-2", "v1-d0"), Some(4096));
+}

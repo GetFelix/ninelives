@@ -50,9 +50,15 @@ PID 1, before the drop, reads the partition's first block:
 | It finds | It does |
 |---|---|
 | The marker, and `$DATA` doesn't say `made` | Writes the file system, then mounts and grows |
-| An XFS superblock with the right magic, checksum and sector size, and `inprogress` 0 | Mounts, and grows if the partition is larger |
+| An XFS superblock with the right magic, checksum and sector size, and `inprogress` 0 | Writes `made` if it isn't there, mounts, and grows if the partition is larger |
 | The marker, and `$DATA` says `made` | `degraded`. The disk confirmed the last write and lost it |
+| The marker, and `$DATA` can't be read | `degraded`. Nothing is written |
 | Anything else, zeros too | `degraded`. Nothing is written |
+
+`made` is a file in the init's own directory on `$DATA`, where no service writes. It is
+there before every mount, also when a power cut came between the superblock and `made`:
+otherwise a disk that lost the superblock later would look new. Only a directory that was
+read and doesn't have it means "not made".
 
 **Writing** goes in this order: the zeroed ranges and every block but the first, sync;
 bytes 512 to 4,095 of the first block, sync; the first 512 bytes, which replace the
@@ -78,7 +84,8 @@ made, the partition behind it isn't moved again.
 
 ## Invariants
 
-- **V1.** Only a partition whose first sector is exactly the marker is ever formatted.
+- **V1.** Only a partition whose first sector is exactly the marker, and that was never
+  mounted by this install, is ever formatted.
 - **V2.** It is never mounted before its first sector is the superblock, and everything
   else is on the disk before that.
 - **V3.** Two builds of one commit and target give the same templates.
@@ -101,6 +108,9 @@ made, the partition behind it isn't moved again.
 - Someone who can write the disk of a machine that is off can put the marker back.
   `$DATA` then says `made`, so nothing is formatted. If they change both, they could as
   well have overwritten the volumes.
+- Writing the whole image to a disk again puts the marker there and empties `$DATA`, so
+  the volumes on that disk are gone at the next boot. That is an install and not an
+  update, and what does it has to say so.
 - All machines of a release share the UUID, as with `ninelives-data`.
 
 ## Test plan
@@ -110,7 +120,8 @@ made, the partition behind it isn't moved again.
 | Two builds; the marker, names, order and sizes in the image; the second partition at least 1% | V3 | Image check |
 | Over random bytes, at five sizes: `xfs_repair -n` before and after growing; a clone | The file system is good | CI, tools set |
 | Stop after each write in turn, then run again | V1, V2 | Unit, on a file |
-| Each byte of the first block changed; zeros; an ext4; the marker with `made` | V1 | Unit |
+| Each byte of the first block changed; zeros; an ext4; the marker with `made`; the marker with a `$DATA` that can't be read | V1 | Unit |
+| A cut between the superblock and `made`, a boot, then the marker back | V1 | Unit |
 | First boot, a power cut in it, a second boot | V2 | qemu |
 
 ## Open questions

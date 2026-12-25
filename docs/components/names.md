@@ -37,8 +37,10 @@ program gives the tree at any past offset.
   service runs.
 - **It is not a file system.** No file contents, no 9P, no mount of a remote
   server. A name's target is a Felix stream, a cache entry or a workload.
-- **No per-process views.** A view belongs to a principal, as Felix
-  authenticates it. A workload sees the names its token's principal sees.
+- **No per-process views here.** A view belongs to a principal, as Felix
+  authenticates it. A program's own view is the list of names in its spec,
+  bound when the spec is written
+  ([0026](../decisions/0026-a-program-sees-its-names.md)).
 - **No union directories.** A path names one target. A directory is the set
   of paths under it. Plan 9's `bind -a` and `-b`, which merge directories,
   are left out until someone needs them.

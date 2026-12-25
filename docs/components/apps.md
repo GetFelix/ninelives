@@ -2,7 +2,7 @@
 
 What runs from one library entry, as one directory: started whole, updated in
 steps that are on the log, and gone back from where that loses nothing.
-Decision: [0025](../decisions/0025-apps-are-directories.md), proposed.
+Decision: [0025](../decisions/0025-apps-are-directories.md).
 
 **Status:** design. What an app is, what an update changes (`app.rs`) and how one
 is carried out (`drive.rs`) are functions in `library/`. The program around them
@@ -51,7 +51,9 @@ another's stream before anything is on it waits, as any reader does.
 A stop gives every program the state `stopped`. Streams and volumes stay, and
 starting the same entry again, under the app's name, goes on from them. A name
 that a program ever had stays its app's: `web-db-x` can be read as `db-x` of the
-app `web` or `x` of the app `web-db`, and whichever had it first keeps it.
+app `web` or `x` of the app `web-db`, and whichever had it first keeps it. A name
+that an update would start is the app's from its decision on, and is let go when
+the update ends without having started it.
 
 | Refused as | When |
 |---|---|
@@ -72,7 +74,7 @@ of these:
 | New | It starts |
 | Gone | It stops. Its streams and volumes stay |
 | Changed, a workload | The new module, settings or names take over at an input the holder picks and records. No record is lost or run twice |
-| Changed, a VM | It is backed up, stopped, changed and started |
+| Changed, a VM | It is stopped, backed up, changed and started |
 
 A workload's streams can't change under it, since what it did with them is on
 its output. The labels that say which entry and version a program came from
@@ -83,13 +85,15 @@ the table before anything is sent, from the same function admission uses.
 
 `apps` takes one app's update as a list, in this order:
 
-1. **Back up** each VM that changes.
-2. **Change** each program that changes, in the order the entry lists them, and
+1. **Change** each program that changes, in the order the entry lists them, and
    start the new ones. Order is for the person who reads along: a program that
-   is ahead of another finds its records on the log later.
-3. **Wait** until each of them runs and is healthy by the entry's own rule, for
+   is ahead of another finds its records on the log later. A VM has a step
+   before its own change: **stop it and back it up**. It stays stopped until it
+   is changed, so nothing is written to it that the backup lacks. The page says
+   beforehand that it is away for as long as its backup takes.
+2. **Wait** until each of them runs and is healthy by the entry's own rule, for
    at most 10 minutes.
-4. **Stop** the ones that are gone. Last, so that going back finds them running.
+3. **Stop** the ones that are gone. Last, so that going back finds them running.
 
 A step is a request on `sys.intake`:
 
@@ -116,7 +120,10 @@ program, in the reverse order:
 - **A workload** goes back to the module, settings and names it had, from the
   next input on. What the new version wrote stays on the log.
 - **A VM** goes back to its backup only if it was never healthy on the new
-  version. Nothing it did counted yet, so nothing is lost.
+  version. It was stopped for that backup, and its ports open only once it is
+  healthy, so nobody can have written to it since.
+- **A VM that was stopped for its backup and not changed yet** starts again as
+  it was. If that step is refused, the update's end starts it.
 - **Any other VM** stays as it is. The app is halfway then, and the page says
   which programs are on which version and what going back would lose. That is a
   person's choice.
@@ -135,6 +142,7 @@ for by a person. The page shows what it would lose first.
   `update_running`. A stop is not: it ends the update.
 - **A6.** No step that goes back by itself loses what a person or a program
   wrote.
+- **A7.** No update ends with a VM stopped that ran before it and is not gone.
 
 ## Failure modes
 
@@ -143,7 +151,7 @@ for by a person. The page shows what it would lose first.
 | The machine `apps` runs on | It resumes elsewhere, as any workload does, at the step it was on |
 | A step's request is sent twice | The second is refused: the step was already decided |
 | A program never turns healthy | It goes back after 10 minutes, and the update's end says which one it was |
-| A backup fails | The update ends there. Nothing was changed yet |
+| A backup fails | The VM starts again as it was, what was changed before it goes back, and the update ends |
 | Admission refuses a step | The update goes back. A program it doesn't let go back stays as it is, and the update ends halfway |
 | `apps` is stopped | Nothing that runs is touched. An update waits at its step |
 
@@ -160,6 +168,7 @@ can't start, reach or read anything else.
 | What | Where |
 |---|---|
 | What an update changes, one field at a time, and what it refuses | `library/tests/app.rs` |
+| A6 and A7: somebody who writes to the VM whenever it runs and works, under every failure | `library/tests/drive.rs` |
 | A1: the apps folded from recorded decisions, in one read and in two | `library/tests/app.rs` |
 | Steps: a backup that fails, a program that never turns healthy or turns ill, a step refused, a stop at any step | `library/tests/drive.rs`, against an admission and a cluster of its own |
 | A restart between any two inputs | With `apps`, over recorded inputs |
@@ -171,5 +180,8 @@ can't start, reach or read anything else.
   upgrade, since admission can't see which inputs have run. The proposal is
   that the request names the change and the holder says at which input it
   starts.
+- **Who keeps a VM's ports closed until it is healthy.** The network service, by
+  the same rule the page shows. Until it does, the page has to say that what
+  is written to a VM before it is first healthy is lost if the update goes back.
 - **Whether an entry may ask for longer than 10 minutes**, or for a check of its
   own between two programs. Neither until an entry needs it.

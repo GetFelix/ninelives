@@ -110,7 +110,7 @@ impl Drive {
                     if going.backing_up == Some(*step) {
                         going.backing_up = None;
                         if !ok {
-                            going.fail("a backup failed, so nothing was changed");
+                            going.fail("the backup before its change failed");
                         }
                     }
                 }
@@ -255,10 +255,8 @@ impl Going {
                 && before.iter().any(vm)
                 && self.was_healthy.contains(&step.program)
         };
-        let done = update.steps.iter().take(update.decided);
-        let next = done.rev().find(|step| {
-            step.does != Do::BackUp
-                && !update.back.contains(&step.program)
+        let next = update.last_steps().into_iter().find(|step| {
+            !update.back.contains(&step.program)
                 && !self.kept.contains(&step.program)
                 && !loses(step)
         });

@@ -4,7 +4,7 @@
 // Helpers outside a #[test] are not covered by clippy.toml's allowances.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nl_library::app::{Act, Apps, Change, Do, State, Step};
 use nl_library::request::{self, Item};
@@ -158,6 +158,22 @@ fn a_program_is_of_one_app_even_when_it_is_gone() {
     apps.update(2, "ana", "web", &of("web", &["y", "db-x"]))
         .unwrap();
     assert_eq!(reason(apps.start(3, "eve", "web-db", &other)), "exists");
+
+    // Only until the update ends, when it never came to that step: nothing of
+    // it ran, so it may start with other streams next time, or be another's.
+    let end = json!({"update": 2, "do": "end"});
+    for (kind, last) in [("step", end), ("stop", json!({}))] {
+        let mut apps = apps.clone();
+        let kind = format!("ninelives:app/{kind}@1");
+        apps.take(3, "ana", &kind, "web", &last).unwrap();
+        assert_eq!(apps.whose("web-db-x"), None);
+        apps.start(4, "eve", "web-db", &other).unwrap();
+    }
+    apps.step("web", &json!({"update": 2, "do": "end"}))
+        .unwrap();
+    let mut corrected = of("web", &["y", "db-x"]);
+    corrected["items"][1]["workload"]["spec"]["input"] = json!("another");
+    apps.update(3, "ana", "web", &corrected).unwrap();
 }
 
 #[test]
@@ -257,29 +273,25 @@ fn an_update_goes_by_its_steps_in_order() {
         .map(|Step { does, program }| (*does, program.clone()))
         .collect();
     let expected = [
-        (Do::BackUp, "r-db"),
         (Do::Change, "r-read"),
+        (Do::BackUp, "r-db"),
         (Do::Change, "r-db"),
         (Do::Change, "r-mail"),
     ];
     assert_eq!(steps, expected.map(|(does, name)| (does, name.to_owned())));
 
-    for (does, program) in [
-        ("change", "r-read"),
-        ("back-up", "r-read"),
-        ("stop", "r-db"),
-    ] {
+    for (does, program) in [("change", "r-db"), ("back-up", "r-db"), ("stop", "r-db")] {
         assert_eq!(reason(apps.step("r", &step(does, program))), "not_next");
     }
-    let mut old = step("back-up", "r-db");
+    let mut old = step("change", "r-read");
     old["update"] = json!(10);
     assert_eq!(reason(apps.step("r", &old)), "no_such_update");
 
+    apps.step("r", &step("change", "r-read")).unwrap();
     let acts = apps.step("r", &step("back-up", "r-db")).unwrap();
     assert_eq!(acts, [Act::BackUp("r-db".to_owned())]);
     // The same request twice does it once.
     assert_eq!(reason(apps.step("r", &step("back-up", "r-db"))), "not_next");
-    apps.step("r", &step("change", "r-read")).unwrap();
     assert_eq!(
         versions(&apps),
         are(&[("r-desk", 1), ("r-read", 2), ("r-db", 1)])
@@ -303,8 +315,8 @@ fn an_update_goes_back_to_what_was() {
     let was = started();
     assert_eq!(reason(apps.step("r", &step("back", "r-read"))), "not_next");
     for (does, program) in [
-        ("back-up", "r-db"),
         ("change", "r-read"),
+        ("back-up", "r-db"),
         ("change", "r-db"),
         ("change", "r-mail"),
     ] {
@@ -329,8 +341,8 @@ fn an_update_goes_back_to_what_was() {
 fn an_update_that_stops_halfway_says_what_runs() {
     let mut apps = updating(&second());
     for (does, program) in [
-        ("back-up", "r-db"),
         ("change", "r-read"),
+        ("back-up", "r-db"),
         ("change", "r-db"),
         ("back", "r-read"),
     ] {
@@ -381,6 +393,8 @@ fn what_an_app_says_runs_is_what_was_done() {
         };
         let (mut apps, mut folded) = (Apps::default(), Apps::default());
         let mut cluster: BTreeMap<String, Item> = BTreeMap::new();
+        // The VMs that a backup stopped and nothing started since.
+        let mut stopped: BTreeSet<String> = BTreeSet::new();
         for at in 0..60_u64 {
             let programs = ["r-desk", "r-read", "r-db", "r-mail"];
             let does = ["back-up", "change", "change", "stop", "back"];
@@ -424,16 +438,24 @@ fn what_an_app_says_runs_is_what_was_done() {
                     for act in acts {
                         match act {
                             Act::Run(item) | Act::Restore(item) => {
+                                stopped.remove(item.name());
                                 cluster.insert(item.name().to_owned(), item);
                             }
                             Act::Stop(item) => {
+                                stopped.remove(item.name());
                                 assert!(cluster.remove(item.name()).is_some(), "it ran");
                             }
-                            Act::BackUp(name) => assert!(cluster.contains_key(&name)),
+                            Act::BackUp(name) => {
+                                assert!(cluster.contains_key(&name) && stopped.insert(name));
+                            }
                         }
                     }
                 }
             }
+            let updating = apps
+                .get("r")
+                .is_some_and(|kept| matches!(kept.state, State::Updating(_)));
+            assert!(updating || stopped.is_empty(), "{stopped:?} were left");
             let mut says = apps.running("r");
             says.sort_by(|a, b| a.name().cmp(b.name()));
             assert_eq!(says, cluster.values().cloned().collect::<Vec<Item>>());

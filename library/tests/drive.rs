@@ -53,6 +53,17 @@ struct World {
     no_backup: BTreeSet<&'static str>,
     /// The steps admission refuses for a reason of its own.
     refuses: BTreeSet<&'static str>,
+    disk: Disk,
+}
+
+/// The VM's disk, which somebody writes to whenever it runs and works: on its
+/// old version, and on the new one once it was healthy.
+#[derive(Default)]
+struct Disk {
+    runs: bool,
+    works: bool,
+    writes: u32,
+    backup: Option<u32>,
 }
 
 fn world() -> World {
@@ -67,6 +78,7 @@ fn world() -> World {
         turns: BTreeSet::new(),
         no_backup: BTreeSet::new(),
         refuses: BTreeSet::new(),
+        disk: Disk::default(),
     };
     let first = [workload("r-desk", 1), workload("r-read", 1), vm("r-db", 1)];
     world.request("ana", "start", &body(1, &first));
@@ -82,9 +94,28 @@ fn next() -> Value {
     )
 }
 
+impl Disk {
+    /// What `act` does to the disk. A6: nothing that somebody wrote is lost.
+    fn act(&mut self, act: &Act, changes: bool) {
+        match act {
+            Act::Run(Item::Resource { .. }) => (self.runs, self.works) = (true, !changes),
+            Act::BackUp(_) => (self.runs, self.backup) = (false, Some(self.writes)),
+            Act::Restore(_) => {
+                assert_eq!(self.backup, Some(self.writes), "a write was lost");
+                (self.runs, self.works) = (true, true);
+            }
+            Act::Stop(Item::Resource { .. }) => self.runs = false,
+            Act::Run(_) | Act::Stop(_) => {}
+        }
+    }
+}
+
 impl World {
     fn tell(&mut self, event: &Event) {
         self.now += 1_000;
+        if self.disk.runs && self.disk.works {
+            self.disk.writes += 1;
+        }
         let asks = self.drive.step(self.now, event);
         self.asks.extend(asks);
     }
@@ -109,6 +140,7 @@ impl World {
         };
         self.tell(&accepted);
         for act in acts {
+            self.disk.act(&act, body["do"] == "change");
             match act {
                 Act::Run(item) | Act::Restore(item) | Act::Stop(item) => {
                     self.did.push(shown(item.name()));
@@ -130,6 +162,7 @@ impl World {
     }
 
     fn health(&mut self, program: &str, under: u64, healthy: bool) {
+        self.disk.works |= healthy && program == "r-db";
         self.tell(&Event::Health {
             program: program.to_owned(),
             under,
@@ -163,6 +196,8 @@ impl World {
     fn update(&mut self) -> &State {
         self.request("ben", "update", &next());
         self.run();
+        let open = matches!(self.admission.get("r").unwrap().state, State::Updating(_));
+        assert!(self.disk.runs || open, "the VM was left stopped");
         &self.admission.get("r").unwrap().state
     }
 
@@ -192,8 +227,8 @@ fn an_update_that_goes_well() {
     assert_eq!(
         world.did,
         [
-            "back-up r-db",
             "change r-read",
+            "back-up r-db",
             "change r-db",
             "change r-mail",
             "stop r-desk"
@@ -206,11 +241,15 @@ fn an_update_that_goes_well() {
 }
 
 #[test]
-fn a_failed_backup_changes_nothing() {
+fn a_failed_backup_starts_the_vm_again_and_goes_back() {
     let mut world = world();
     world.no_backup.insert("r-db");
     assert_eq!(*world.update(), State::Running);
-    assert_eq!(world.did, ["back-up r-db"]);
+    assert_eq!(
+        world.did,
+        ["change r-read", "back-up r-db", "back r-db", "back r-read"]
+    );
+    assert!(world.disk.writes > 0);
     assert_eq!(world.versions(), are(&OLD));
 }
 
@@ -253,7 +292,11 @@ fn a_vm_that_worked_is_left_for_a_person() {
 /// Whatever admission refuses, `apps` asks for it once.
 #[test]
 fn a_refused_step_goes_back_and_is_not_asked_again() {
-    for (step, does) in [("change r-db", 2), ("back-up r-db", 0)] {
+    for (step, does) in [
+        ("change r-db", 2),
+        ("back-up r-db", 1),
+        ("change r-read", 0),
+    ] {
         let mut world = world();
         world.refuses.insert(step);
         assert_eq!(*world.update(), State::Running);
@@ -273,6 +316,13 @@ fn a_refused_step_goes_back_and_is_not_asked_again() {
     world.refuses.insert("back r-read");
     assert_eq!(*world.update(), State::Halfway);
     assert_eq!(world.versions()["r-read"], 2);
+
+    // A VM that was only backed up starts again with the end, if not before.
+    let mut world = self::world();
+    world.no_backup.insert("r-db");
+    world.refuses.insert("back r-db");
+    assert_eq!(*world.update(), State::Running);
+    assert_eq!(world.did.last().unwrap(), "end r-db");
 
     let mut open = self::world();
     open.refuses.insert("end");
@@ -316,7 +366,12 @@ fn an_old_report_of_health_does_not_count() {
     }
     let before = world.at - 3;
     for program in ["r-read", "r-db", "r-mail"] {
-        world.health(program, before, true);
+        // Not `World::health`: nobody can write to the VM for it.
+        world.tell(&Event::Health {
+            program: program.to_owned(),
+            under: before,
+            healthy: true,
+        });
     }
     assert_eq!(world.asks, []);
     assert!(world.drive.failed("r").is_none());

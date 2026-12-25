@@ -19,7 +19,8 @@ use crate::request::{self, App, Item, Refused, invalid, refused, shown};
 pub struct Apps {
     apps: BTreeMap<String, Kept>,
     /// Each program an app ever started, whose it is, and as it was last. It
-    /// stays when the program goes, since its streams do.
+    /// stays when the program goes, since its streams do. One that an update
+    /// has yet to start is not here: it is its app's while the update goes on.
     programs: BTreeMap<String, (String, Item)>,
 }
 
@@ -85,7 +86,8 @@ pub enum Act {
     /// Run the item as it says: start it, or change what runs to it.
     Run(Item),
     Stop(Item),
-    /// Back up a VM, by its name.
+    /// Stop a VM, by its name, and back it up. It stays stopped until it is
+    /// changed or goes back, so nothing is written that the backup lacks.
     BackUp(String),
     /// Put a VM back to what the update's own backup holds.
     Restore(Item),
@@ -113,7 +115,15 @@ impl Apps {
     /// The app that program `name` is of. The name alone does not say:
     /// `web-db-x` can be `db-x` of `web` or `x` of `web-db`.
     pub fn whose(&self, name: &str) -> Option<&str> {
-        self.programs.get(name).map(|(app, _)| app.as_str())
+        let ran = self.programs.get(name).map(|(app, _)| app.as_str());
+        ran.or_else(|| {
+            let mut updating = self
+                .iter()
+                .filter(|(_, kept)| matches!(kept.state, State::Updating(_)));
+            updating
+                .find(|(_, kept)| kept.app.items.iter().any(|item| item.name() == name))
+                .map(|(app, _)| app)
+        })
     }
 
     /// Takes the accepted request at `at`. For a client that folds the
@@ -155,7 +165,10 @@ impl Apps {
         }
         self.may_hold(key, &app)?;
         let acts = app.items.iter().cloned().map(Act::Run).collect();
-        self.hold(key, app.items.iter());
+        for item in &app.items {
+            self.programs
+                .insert(item.name().to_owned(), (key.to_owned(), item.clone()));
+        }
         let kept = Kept {
             app,
             before,
@@ -179,13 +192,6 @@ impl Apps {
         let next = request::start(key, body)?;
         let changes = self.changes(key, &next)?;
         let steps = steps(&next, &changes);
-        // Held from now on, so no other app takes a name before its step.
-        self.hold(
-            key,
-            next.items
-                .iter()
-                .filter(|item| changes.contains(&(item.name().to_owned(), Change::New))),
-        );
         let Some(kept) = self.apps.get_mut(key) else {
             return no_such(key);
         };
@@ -324,12 +330,14 @@ impl Apps {
             }
             What::Back(program) => {
                 let did = update
-                    .done()
+                    .last_steps()
+                    .into_iter()
                     .find(|step| step.program == program)
                     .map(|step| step.does)
                     .filter(|_| !update.back.contains(&program));
                 let act = match (did, item(before, &program), item(app, &program)) {
                     (Some(Do::Change), Some(was @ Item::Resource { .. }), _) => Act::Restore(was),
+                    // A VM that was only backed up starts again as it stopped.
                     (Some(_), Some(was), _) => Act::Run(was),
                     // It was new, so there is nothing it was before.
                     (Some(_), None, Some(new)) => Act::Stop(new),
@@ -348,7 +356,16 @@ impl Apps {
                 Ok(vec![act])
             }
             What::End => {
-                let left = update.done().any(|s| !update.back.contains(&s.program));
+                let last = update.last_steps().into_iter();
+                let (stopped, left): (Vec<&Step>, Vec<&Step>) = last
+                    .filter(|step| !update.back.contains(&step.program))
+                    .partition(|step| step.does == Do::BackUp);
+                let left = !left.is_empty();
+                // A VM whose change never came is not left stopped.
+                let acts = stopped
+                    .iter()
+                    .filter_map(|step| item(before, &step.program).map(Act::Run))
+                    .collect();
                 let whole = update.back.is_empty() && update.decided == update.steps.len();
                 let runs = self.running(key);
                 let Some(kept) = self.apps.get_mut(key) else {
@@ -367,7 +384,7 @@ impl Apps {
                     kept.app = before;
                 }
                 kept.app.items = runs;
-                Ok(Vec::new())
+                Ok(acts)
             }
         }
     }
@@ -394,12 +411,14 @@ impl Apps {
     fn may_hold(&self, key: &str, app: &App) -> Result<(), Refused> {
         for item in &app.items {
             let name = item.name();
-            let Some((holder, was)) = self.programs.get(name) else {
-                continue;
-            };
-            if holder != key {
+            if let Some(holder) = self.whose(name)
+                && holder != key
+            {
                 return refused("exists", format!("{name} is of the app {holder}"));
             }
+            let Some((_, was)) = self.programs.get(name) else {
+                continue;
+            };
             match (was, item) {
                 (Item::Workload { request: was, .. }, Item::Workload { request, .. }) => {
                     if streams(was) != streams(request) {
@@ -415,22 +434,19 @@ impl Apps {
         }
         Ok(())
     }
-
-    fn hold<'a>(&mut self, key: &str, items: impl Iterator<Item = &'a Item>) {
-        for item in items {
-            self.programs
-                .insert(item.name().to_owned(), (key.to_owned(), item.clone()));
-        }
-    }
 }
 
 impl Update {
-    /// The steps that were decided and that changed what runs.
-    fn done(&self) -> impl Iterator<Item = &Step> {
-        self.steps
-            .iter()
-            .take(self.decided)
-            .filter(|step| step.does != Do::BackUp)
+    fn done(&self) -> impl DoubleEndedIterator<Item = &Step> {
+        self.steps.iter().take(self.decided)
+    }
+
+    /// The last step decided of each program, newest first: what there is to
+    /// go back from, in the order to do it.
+    pub fn last_steps(&self) -> Vec<&Step> {
+        let mut seen = BTreeSet::new();
+        let last = self.done().rev();
+        last.filter(|step| seen.insert(&step.program)).collect()
     }
 
     /// The names of what runs now, between `before` and `next`.
@@ -458,30 +474,28 @@ impl Step {
     }
 }
 
-/// What an update does, in order: back up what cannot go back by itself, change
-/// and start in the order of the entry, and stop what is gone last.
+/// What an update does, in order: change and start in the order of the entry,
+/// each VM backed up right before its own change, and stop what is gone last.
 fn steps(next: &App, changes: &[(String, Change)]) -> Vec<Step> {
     let resource = |name: &str| {
         let item = next.items.iter().find(|item| item.name() == name);
         matches!(item, Some(Item::Resource { .. }))
     };
-    let of = |does: Do, picked: &dyn Fn(&str, &Change) -> bool| {
-        changes
-            .iter()
-            .filter(|(name, change)| picked(name, change))
-            .map(|(name, _)| Step {
-                does,
-                program: name.clone(),
-            })
-            .collect::<Vec<Step>>()
+    let step = |does: Do, name: &str| Step {
+        does,
+        program: name.to_owned(),
     };
-    let mut steps = of(Do::BackUp, &|name, change| {
-        matches!(change, Change::Changed(_)) && resource(name)
-    });
-    steps.extend(of(Do::Change, &|_, change| {
-        matches!(change, Change::Changed(_) | Change::New)
-    }));
-    steps.extend(of(Do::Stop, &|_, change| *change == Change::Gone));
+    let mut steps = Vec::new();
+    for (name, change) in changes {
+        if matches!(change, Change::Changed(_)) && resource(name) {
+            steps.push(step(Do::BackUp, name));
+        }
+        if matches!(change, Change::Changed(_) | Change::New) {
+            steps.push(step(Do::Change, name));
+        }
+    }
+    let gone = changes.iter().filter(|(_, change)| *change == Change::Gone);
+    steps.extend(gone.map(|(name, _)| step(Do::Stop, name)));
     steps
 }
 

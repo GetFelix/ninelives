@@ -53,9 +53,9 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "guest_boot"})
         # The placement controller checks the spec it writes with vm-qemu's.
         self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement"})
-        # The name service is a workload of its own, in no image yet; fx
-        # reads names by the program's own crate.
-        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx"})
+        # The name service is a workload of its own, in no image yet; fx and
+        # mission control read names by the program's own crate.
+        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated"})

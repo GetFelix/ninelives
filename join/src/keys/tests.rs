@@ -5,7 +5,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
 use super::*;
 
-const ALL: [Kind; 6] = Kind::ALL;
+const ALL: [Kind; 7] = Kind::ALL;
 const BROKER: [Kind; 2] = [Kind::BrokerTls, Kind::BrokerInternal];
 
 fn verifies(key: &Key, sig: &[u8], exporter: &[u8; 32], nonce: &[u8; 32], id: &[u8; 16]) -> bool {

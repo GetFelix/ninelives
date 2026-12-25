@@ -21,7 +21,7 @@ use tokio::time::Instant;
 use crate::intake::Intake;
 use crate::render::{escape, escaped};
 use crate::run::{Unpublished, publish_at_tail, read, wait_for};
-use crate::tree::WORKLOAD;
+use ninelives_reader::names::WORKLOAD;
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::walk::Log;
 use nl_names::{DECISION, Decision, Op, Outcome, REQUESTS, Target, View};

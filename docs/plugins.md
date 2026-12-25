@@ -689,7 +689,7 @@ with no change to mission control.
 | #337 live migration | `vm-qemu`, offered between machines in its volumes' `hosts`, or with disk copy |
 | #338 OIDC, #339 metrics | Core, not plugins; plugins declare the metric series their charts use |
 | #340 per-VM firewall | `net/port@1`'s `firewall` property, in `net-bridge` |
-| #341 import from Proxmox and ESXi | A control-only plugin using `vm/driver@1` and `volume/provider@1` |
+| #341 import from Proxmox and ESXi | No plugin: `fx` reads the files on the person's computer and sends the request every VM has ([vm-import.md](components/vm-import.md)) |
 
 New work this design needs, in order:
 

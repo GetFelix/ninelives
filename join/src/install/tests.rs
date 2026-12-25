@@ -119,6 +119,7 @@ impl World {
             cluster_root: ca("cluster"),
             internal_root: ca("internal"),
             raft_root: ca("raft"),
+            storage_root: ca("storage"),
             certs,
             env: vec![
                 ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
@@ -226,7 +227,7 @@ fn every_kind_goes_to_its_service_s_directory() {
             .map(str::to_owned),
     );
     want.extend(
-        ["issuer", "cluster", "internal", "raft"]
+        ["issuer", "cluster", "internal", "raft", "storage"]
             .into_iter()
             .map(|n| format!("trust/{n}.pem")),
     );

@@ -89,6 +89,8 @@ pub const READY_WITHIN: Duration = Duration::from_secs(20);
 
 /// The pause before a read that made no progress is sent again. As felixd's.
 const PROGRESS_PAUSE: Duration = Duration::from_millis(50);
+/// The pause before asking again for a stream that is not served yet.
+const SERVED_PAUSE: Duration = Duration::from_millis(200);
 
 /// The records at offsets `from..end`, in order; offsets with no record are
 /// absent. It is the whole range or an error: a caller takes a record that is
@@ -107,6 +109,26 @@ pub async fn read<L: Log>(
         next = page.next;
     }
     Ok(records)
+}
+
+/// Calls `call` until Felix serves what it asks for, as felixd does: a stream
+/// just created, or whose leader is moving, is refused for a moment.
+pub async fn served<T, F, Fut>(mut call: F) -> Result<T, ReadError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, ReadError>>,
+{
+    let started = Instant::now();
+    loop {
+        match call().await {
+            Err(ReadError::NoStream | ReadError::NotReady(_))
+                if started.elapsed() < READY_WITHIN =>
+            {
+                tokio::time::sleep(SERVED_PAUSE).await;
+            }
+            answer => return answer,
+        }
+    }
 }
 
 /// Reads at `from` until the page gets past it, as felixd's `advancing`. A

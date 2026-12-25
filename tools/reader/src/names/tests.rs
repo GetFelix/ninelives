@@ -4,124 +4,26 @@
 
 #![allow(clippy::arithmetic_side_effects)]
 
-use felixd_core::output::{Addressed, OutputHeader};
 use felixd_core::snapshot::SnapshotHeader;
-use ninelives_reader::testing::{MemLog, run};
-use nl_names::Target;
+
+use crate::testing::names::{
+    OUT, SNAP, entry, entry_out, put_change, put_snapshot, running, tree_of,
+};
+use crate::testing::{MemLog, run};
 
 use super::*;
 
-const SNAP: &str = "wl.names.snap";
-const OUT: &str = "wl.names.out";
 const ALICE: &str = "u:p_3aalice";
-
-/// A log where `names` runs: its spec in `workloads`, its two streams made,
-/// empty.
-pub(crate) fn running() -> MemLog {
-    let mut log = MemLog::default();
-    log.cache.insert(WORKLOAD.to_owned(), b"{}".to_vec());
-    log.streams.insert(SNAP.to_owned(), Vec::new());
-    log.streams.insert(OUT.to_owned(), Vec::new());
-    log
-}
-
-pub(crate) fn entry(stream: &str, by: &str, request: u64) -> Entry {
-    Entry {
-        target: Target::Stream {
-            stream: stream.to_owned(),
-        },
-        bound_by: by.to_owned(),
-        request,
-    }
-}
-
-/// The `entry` output of request `request`, as the program writes it: the
-/// second output of the step, after its decision.
-pub(crate) fn entry_out(request: u64, key: &str, payload: &[u8]) -> Vec<u8> {
-    let header = OutputHeader {
-        input_offset: request,
-        index: 1,
-    };
-    let addressed = Addressed {
-        name: "entry",
-        key: Some(key.as_bytes()),
-        payload,
-    };
-    output::encode_addressed(header, 1, addressed).unwrap()
-}
-
-fn decision_out(request: u64) -> Vec<u8> {
-    let key = request.to_string();
-    let addressed = Addressed {
-        name: "decision",
-        key: Some(key.as_bytes()),
-        payload: br#"{"format":1}"#,
-    };
-    let header = OutputHeader {
-        input_offset: request,
-        index: 0,
-    };
-    output::encode_addressed(header, 1, addressed).unwrap()
-}
-
-/// Appends request `request`'s outputs at `offset`: its decision, and an
-/// `entry` binding `key` to `stream`, or unbinding it when `stream` is
-/// `None`. Returns the next offset.
-pub(crate) fn put_change(
-    log: &mut MemLog,
-    offset: u64,
-    request: u64,
-    key: &str,
-    stream: Option<&str>,
-) -> u64 {
-    log.put(OUT, offset, decision_out(request));
-    let payload = match stream {
-        Some(stream) => entry(stream, "p:operator", request).encode().unwrap(),
-        None => Vec::new(),
-    };
-    log.put(OUT, offset + 1, entry_out(request, key, &payload));
-    offset + 2
-}
-
-/// Appends a snapshot of `tree` after request `input` at `offset`, when
-/// `wl.names.out` ended at `output_tail`, and its rendering after it unless
-/// `rendered` is false.
-pub(crate) fn put_snapshot(
-    log: &mut MemLog,
-    offset: u64,
-    input: u64,
-    output_tail: u64,
-    tree: &Tree,
-    rendered: bool,
-) {
-    let header = SnapshotHeader {
-        input_offset: input,
-        output_tail,
-        outstanding: 0,
-    };
-    let bytes = tree.encode().unwrap();
-    log.put(SNAP, offset, snapshot::encode(header, 1, &bytes));
-    if rendered {
-        let text = String::from_utf8(bytes).unwrap();
-        log.put(
-            SNAP,
-            offset + 1,
-            snapshot::encode_rendering(1, input, &text),
-        );
-    }
-}
-
-pub(crate) fn tree_of(pairs: &[(&str, &str)]) -> Tree {
-    let mut tree = Tree::default();
-    for (n, (key, stream)) in (0u64..).zip(pairs) {
-        let payload = entry(stream, "p:operator", n).encode().unwrap();
-        tree.apply(key, &payload).unwrap();
-    }
-    tree
-}
 
 fn read_ok(log: &MemLog) -> Read {
     match run(read(log)).unwrap() {
+        Names::Read(read) => read,
+        Names::NotRunning => panic!("names runs"),
+    }
+}
+
+fn again_ok(log: &MemLog, before: Read) -> Read {
+    match run(again(log, before)).unwrap() {
         Names::Read(read) => read,
         Names::NotRunning => panic!("names runs"),
     }
@@ -261,6 +163,76 @@ fn a_snapshot_with_no_rendering_means_folding_from_the_start() {
 }
 
 #[test]
+fn reading_again_folds_only_what_came_since() {
+    let mut log = running();
+    let mut at = put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
+    put_snapshot(&mut log, 0, 0, at, &tree_of(&[("root:/svc/a", "a")]), true);
+    at = put_change(&mut log, at, 1, "root:/svc/b", Some("b"));
+    let one = read_ok(&log);
+    // Nothing new: the same answer, and the snapshot is not read again.
+    log.floors.insert(SNAP.to_owned(), 2);
+    let before = log.reads.get();
+    assert_eq!(again_ok(&log, one.clone()), one);
+    assert_eq!(log.reads.get(), before);
+    // A bind and an unbind later, the same tree as a first read gives.
+    at = put_change(&mut log, at, 2, "root:/svc/a", None);
+    put_change(&mut log, at, 3, "root:/svc/c", Some("c"));
+    let two = again_ok(&log, one);
+    assert_eq!(
+        streams(&two.tree),
+        pairs(&[("root:/svc/b", "b"), ("root:/svc/c", "c")])
+    );
+    assert_eq!((two.folded, two.through), (3, 8));
+    log.floors.clear();
+    assert_eq!(two, read_ok(&log));
+}
+
+#[test]
+fn reading_again_starts_anew_when_it_has_to() {
+    let mut log = running();
+    let mut at = put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
+    let one = read_ok(&log);
+    // What came since is trimmed, and a newer snapshot holds it.
+    at = put_change(&mut log, at, 1, "root:/svc/b", Some("b"));
+    at = put_change(&mut log, at, 2, "root:/svc/c", Some("c"));
+    let tree = tree_of(&[
+        ("root:/svc/a", "a"),
+        ("root:/svc/b", "b"),
+        ("root:/svc/c", "c"),
+    ]);
+    put_snapshot(&mut log, 0, 2, at, &tree, true);
+    log.floors.insert(OUT.to_owned(), 4);
+    let two = again_ok(&log, one.clone());
+    assert_eq!(two.tree, tree);
+    assert_eq!(two.snapshot, Some((0, 2)));
+    // The stream ends before where it was read to: it is another stream.
+    let mut other = running();
+    put_change(&mut other, 0, 0, "root:/svc/z", Some("z"));
+    assert_eq!(
+        streams(&again_ok(&other, two).tree),
+        pairs(&[("root:/svc/z", "z")])
+    );
+    // The name service was taken away.
+    log.cache.clear();
+    assert_eq!(run(again(&log, one)).unwrap(), Names::NotRunning);
+}
+
+#[test]
+fn a_refusal_is_told_from_a_record_that_does_not_decode() {
+    let mut log = running();
+    log.streams.remove(OUT);
+    assert_eq!(
+        run(read(&log)).unwrap_err(),
+        Unread::Read {
+            what: OUT.to_owned(),
+            error: ReadError::NoStream,
+        }
+    );
+    log.put(OUT, 0, b"not a record".to_vec());
+    assert!(matches!(run(read(&log)), Err(Unread::Records(_))));
+}
+
+#[test]
 fn a_rendering_of_another_input_or_writer_is_not_the_snapshots() {
     let mut log = running();
     let at = put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
@@ -332,7 +304,7 @@ fn an_entry_with_a_key_that_is_no_key_of_the_tree_is_refused() {
 #[test]
 fn claims_and_other_records_on_the_output_stream_are_not_entries() {
     let mut log = running();
-    log.put(OUT, 0, ninelives_reader::testing::claim(1, None, "node-1"));
+    log.put(OUT, 0, crate::testing::claim(1, None, "node-1"));
     put_change(&mut log, 1, 0, "root:/svc/a", Some("a"));
     let read = read_ok(&log);
     assert_eq!(read.tree.len(), 1);
@@ -359,6 +331,27 @@ fn the_own_view_is_read_first_and_shadows_the_root() {
     assert_eq!(a.seen, Seen::Root);
     assert_eq!(resolve(&tree, Some(ALICE), "/svc/c"), None);
     assert_eq!(resolve(&tree, Some(ALICE), "/svc"), None);
+}
+
+#[test]
+fn what_a_principal_sees_is_what_its_paths_resolve_to() {
+    let tree = tree_of(&[
+        ("root:/svc/a", "root-a"),
+        ("root:/svc/b", "root-b"),
+        ("root:/vm/x", "never"),
+        ("u:p_3aalice:/svc/a", "alice-a"),
+        ("u:p_3aalice:/u/p_3aalice/today", "today"),
+        ("u:p_3abob:/svc/c", "bob-c"),
+    ]);
+    let paths = |own| seen(&tree, own).into_keys().collect::<Vec<_>>();
+    assert_eq!(
+        paths(Some(ALICE)),
+        ["/svc/a", "/svc/b", "/u/p_3aalice/today"]
+    );
+    assert_eq!(paths(None), ["/svc/a", "/svc/b"]);
+    for (path, bound) in seen(&tree, Some(ALICE)) {
+        assert_eq!(resolve(&tree, Some(ALICE), &path), Some(bound));
+    }
 }
 
 fn names(items: &[Item]) -> Vec<String> {

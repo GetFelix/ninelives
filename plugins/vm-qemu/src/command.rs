@@ -6,8 +6,10 @@ use crate::spec::{SpecError, VmSpec};
 /// build without Secure Boot, which needs SMM (see [`VmSpec`]).
 pub const FIRMWARE_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 
-/// The child pool's `args_max` for the VM driver's pool (0017).
-pub const MAX_ARGS: usize = 128;
+/// The child pool's `args_max` for the VM driver's pool (0017), which its
+/// config in the compute image sets to this. 0017's example has 128; the
+/// largest VM's command line is 128 with the screen, so this leaves room.
+pub const MAX_ARGS: usize = 192;
 /// The child pool's limit on one argument.
 pub const MAX_ARG_BYTES: usize = 4096;
 
@@ -84,6 +86,10 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     // Nothing QEMU would add by itself: no default devices, no config files
     // read from the host, no display.
     push(&["-nodefaults", "-no-user-config", "-display", "none"]);
+    // The screen (vm-console.md): QEMU's VNC server with no listener, so a
+    // client reaches it only through QMP's add_client with a descriptor the
+    // driver passes, and a display device OVMF drives.
+    push(&["-vnc", "none", "-device", "bochs-display"]);
     // The compute kernel has no in-kernel I/O APIC (KVM_IOAPIC, #347), so
     // the local APICs are KVM's and the rest is QEMU's.
     push(&[

@@ -670,6 +670,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-vm-console"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tokio",
+]
+
+[[package]]
 name = "nl-vm-driver"
 version = "0.1.0"
 dependencies = [
@@ -680,6 +688,7 @@ dependencies = [
  "nl-driver-host",
  "nl-net-bridge",
  "nl-storage-local",
+ "nl-vm-console",
  "nl-vm-qemu",
  "rustix",
  "serde",
@@ -700,6 +709,7 @@ dependencies = [
 name = "nl-vm-qemu"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde_json",
 ]
 

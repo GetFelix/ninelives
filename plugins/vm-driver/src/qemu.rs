@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::io::Write as _;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Intent, Verdict};
+use nl_vm_console::wire::{Reason as ConsoleReason, Request as ConsoleRequest, Which};
 use nl_vm_qemu::qmp::{self, Command, RunState, Session};
 use nl_vm_qemu::{Fd, Qemu, VmId, VmSpec};
 use tokio::sync::oneshot;
@@ -376,6 +377,23 @@ async fn qmp_session<T: Send + 'static>(
     .await?
 }
 
+/// How long a VM's serial console may take to accept a connection.
+const CONSOLE_WITHIN: Duration = Duration::from_secs(1);
+
+/// A new client of a VM's screen: one end of a socket pair, the other
+/// handed to QEMU's VNC server, which then speaks RFB on it.
+fn screen(qmp: &Path) -> Result<OwnedFd> {
+    let (mine, theirs) = UnixStream::pair()?;
+    let stream = connect_within(qmp, qmp::REPLY_LIMIT)?;
+    stream.set_read_timeout(Some(qmp::REPLY_LIMIT))?;
+    stream.set_write_timeout(Some(qmp::REPLY_LIMIT))?;
+    let mut session = Session::handshake(stream).map_err(|e| anyhow!("QMP: {e}"))?;
+    session
+        .add_screen_client(theirs.as_fd())
+        .map_err(|e| anyhow!("QMP: {e}"))?;
+    Ok(OwnedFd::from(mine))
+}
+
 /// Binds a listening socket at `path`, replacing a stale one.
 fn listen(path: &Path) -> Result<OwnedFd> {
     match std::fs::remove_file(path) {
@@ -495,6 +513,52 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
 
     fn lock<'a, K, X>(m: &'a Mutex<BTreeMap<K, X>>) -> std::sync::MutexGuard<'a, BTreeMap<K, X>> {
         m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A VM's console for `nl-vm-console` (vm-console.md, "The console
+    /// socket"): only for a VM that runs here now, under a claim not
+    /// fenced, and not being stopped (C5). The serial console is a new
+    /// connection to the socket QEMU listens on; the screen is one end of
+    /// a new socket pair, the other given to QEMU's VNC server over QMP
+    /// (`getfd`, `add_client`). Blocking, with QMP's reply limit: call it
+    /// from the console socket's own thread.
+    pub fn console(&self, request: &ConsoleRequest) -> std::result::Result<OwnedFd, ConsoleReason> {
+        let runs = Self::lock(&self.vms)
+            .get(&request.vm)
+            .is_some_and(|vm| vm.stopping.is_none() && matches!(vm.exit, ExitState::Waiting(_)));
+        let fenced = Self::lock(&self.fenced)
+            .get(&request.vm)
+            .copied()
+            .unwrap_or(false);
+        if !runs || fenced {
+            return Err(ConsoleReason::NotRunning);
+        }
+        // The id was checked when the request was read: no `/` or `..`.
+        let dir = self.run.join(&request.vm);
+        match request.which {
+            // Bounded, as a QEMU that accepts nobody would hold the
+            // console socket's thread, and so every other VM's console.
+            Which::Serial => connect_within(&dir.join("console.sock"), CONSOLE_WITHIN)
+                .map(OwnedFd::from)
+                .map_err(|_| ConsoleReason::Failed),
+            Which::Screen => screen(&dir.join("qmp.sock")).map_err(|_| ConsoleReason::Failed),
+        }
+    }
+
+    /// The VMs [`Self::console`] would answer for now: running, not being
+    /// stopped, under a claim not fenced. The proxy reads their `in`
+    /// streams.
+    pub fn console_vms(&self) -> Vec<String> {
+        let fenced = Self::lock(&self.fenced).clone();
+        Self::lock(&self.vms)
+            .iter()
+            .filter(|(id, vm)| {
+                vm.stopping.is_none()
+                    && matches!(vm.exit, ExitState::Waiting(_))
+                    && !fenced.get(*id).copied().unwrap_or(false)
+            })
+            .map(|(id, _)| id.to_string())
+            .collect()
     }
 
     /// Finds the VMs an earlier driver started: each record under the run
@@ -722,6 +786,17 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             .get(id.as_str())
             .copied()
             .unwrap_or(false)
+    }
+}
+
+/// The console socket answers from this host.
+impl<L: Launcher, V: Volumes, T: Taps> nl_vm_console::driver::Host for QemuHost<L, V, T> {
+    fn console(&self, request: &ConsoleRequest) -> std::result::Result<OwnedFd, ConsoleReason> {
+        QemuHost::console(self, request)
+    }
+
+    fn running(&self) -> Vec<String> {
+        self.console_vms()
     }
 }
 

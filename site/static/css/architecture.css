@@ -145,6 +145,8 @@ a.ab:active { transform: translateY(0); }
 .arch > :is(.wx, .wi, .wo, .band, .group, .rest) { display: none; }
 .row, .people, .deciders, .outside { display: flex; flex-wrap: wrap; gap: 8px; }
 .row > *, .people > *, .deciders > *, .outside > * { flex: 1 1 100px; }
+/* A box is never narrower than its longest word: the row wraps instead. */
+.row > .ab { min-width: min-content; }
 .people > *, .deciders > *, .outside > * , .asks > *, .vms > *, .image .row > *, .roles .row > * { flex-basis: 40%; }
 .arch > .row { margin-top: 8px; }
 .kinds .ab, .reads .ab { padding: 9px 10px 10px; }

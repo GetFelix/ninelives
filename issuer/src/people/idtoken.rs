@@ -11,7 +11,9 @@
 //!   Person never certifies a principal of the cluster issuer: only Certify
 //!   does, for a listed operator ([`super::certify`]);
 //! - the header names `kid` and `alg` ES256 or RS256, and the signature
-//!   verifies with that provider's inline key of that id and type;
+//!   verifies with that provider's inline key of that id and type; a header
+//!   with `crit` is refused, since it names rules this does not know (RFC
+//!   7515, 4.1.11);
 //! - `aud` holds the registered client id;
 //! - `exp` is in the future, `iat` within 10 minutes and not ahead of the
 //!   clock by more than the 60 seconds of skew allowed, and `exp - iat`
@@ -111,7 +113,8 @@ pub struct Provider {
 /// Why a Person was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The token is not three base64url parts of JSON objects.
+    /// The token is not three base64url parts of JSON objects, or its
+    /// header has `crit`.
     Malformed,
     /// `iss` is not the registered provider's.
     Issuer,
@@ -282,6 +285,9 @@ pub fn check(
         return Err(Refusal::Issuer);
     }
 
+    if header.get("crit").is_some() {
+        return Err(Refusal::Malformed);
+    }
     let kid = header
         .get("kid")
         .and_then(Value::as_str)

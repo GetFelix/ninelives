@@ -341,3 +341,25 @@ fn a_csr_must_be_p256_and_self_signed() {
     assert_eq!(csr_key(b""), None);
     let _ = OID;
 }
+
+#[test]
+fn a_header_with_critical_extensions_is_refused() {
+    let idp = Idp::new();
+    let device = Device::new();
+    let token = idp.token(
+        "ES256",
+        r#"ec1","crit":["b64"],"x":"y"#,
+        &claims(&device, ""),
+    );
+    assert_eq!(
+        check(
+            &token,
+            &device.csr,
+            &SALT,
+            &idp.provider(amr()),
+            CLUSTER,
+            NOW
+        ),
+        Err(Refusal::Malformed)
+    );
+}

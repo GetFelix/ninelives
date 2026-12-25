@@ -214,8 +214,9 @@ fn certify(
     client: Option<&[u8]>,
     now_ms: u64,
 ) -> Result<Done, Stop> {
-    // The roster is held until the answer is made, so a removal sent on
-    // another connection is either before this check or after it, whole.
+    // A removal on another connection is either before this check or after
+    // it, whole. After it, the certificate still goes out: it is one the
+    // operator could have had a moment earlier, and lasts an hour.
     let who = {
         let roster = shared.roster()?;
         certify::operator(&roster, &shared.cluster.issuer, client, now_ms)

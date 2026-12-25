@@ -259,6 +259,21 @@ impl Answer {
     }
 }
 
+/// The bytes of a frame's body, from its five-byte header, so a reader
+/// reads no more than the kind allows.
+pub fn body_length(header: &[u8]) -> Result<usize, Bad> {
+    let kind = *header.first().ok_or(Bad::Short)?;
+    let max = limit(kind).ok_or(Bad::Kind(kind))?;
+    let length = u32_at(header, 1).ok_or(Bad::Short)?;
+    if length > max {
+        return Err(Bad::TooLong { kind, length });
+    }
+    usize::try_from(length).map_err(|_| Bad::TooLong { kind, length })
+}
+
+/// The bytes of a frame's header.
+pub const HEADER_BYTES: usize = HEADER;
+
 /// The kind, the body and the bytes used, once the header's length has been
 /// checked against the kind's limit.
 fn split(bytes: &[u8], limit: impl Fn(u8) -> Option<u32>) -> Result<(u8, &[u8], usize), Bad> {

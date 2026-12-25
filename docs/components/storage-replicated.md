@@ -3,8 +3,8 @@
 Decision: [0022](../decisions/0022-vm-disks-on-two-machines.md) (accepted).
 The controller's step, `volume-copies`, is built in
 [`plugins/volume-copies/`](../../plugins/volume-copies/). Of the service that
-moves the data, the frames between machines, the write gate and the state
-file are built in [`plugins/storage-replicated/`](../../plugins/storage-replicated/);
+moves the data, the frames between machines, the write gate, the copy and state
+files, the region map and the keeper's side of a session are built in [`plugins/storage-replicated/`](../../plugins/storage-replicated/);
 the rest is not. Not offered to users until it has been measured on real disks
 and a real network (the last row of the test plan). What was tested, and on what, is in
 [experiments/replicated-disks](../experiments/replicated-disks/README.md).

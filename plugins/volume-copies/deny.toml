@@ -1,4 +1,4 @@
-# cargo deny for vm-placement, as for vm-qemu (decision 0005). It runs as a
+# cargo deny for volume-copies, as for vm-placement: it runs as a
 # system program on core machines (0019).
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]

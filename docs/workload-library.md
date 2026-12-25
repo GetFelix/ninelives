@@ -30,40 +30,52 @@ the code on 2026-12-25 and is in [What can run today](#what-can-run-today).
 # The envelope. Its shape never changes, so any client can show it.
 format = 1
 id = "getfelix/threshold-alert"
-version = "1.2.0"
+version = "1.0.0"
 name = "Threshold alert"
 summary = "Writes an alert when a reading stays over its limit for a while."
 licence = "MIT"
 for = ["home", "company"]
 needs-client = 1                  # the settings and widgets it uses
 
-[run]
+[needs]
+level = 12                        # the felixd record level, or
+interfaces = []                   # such as "ninelives:vm/driver@1"
+
+[[program]]                       # one here; an app has several
+name = "alert"
 kind = "stream"                   # stream, system or app
 module = "sha256:4b07…"           # always a hash, never a tag
+view = "alert"                    # the outputs kept for its page
 
-[needs]
-felixd = ">=0.3"                  # or interfaces = ["ninelives:vm/driver@1"]
+[program.names]                   # all it can see; the rest is refused
+in = { read = "?", label = "Readings" }   # "?" is picked at the start
 
-[may]                             # everything it may do; the rest is refused
-read = ["input"]                  # only the stream the person picks
-
-[[setting]]
-id = "limit"
+[[program.setting]]
+id = "above"
 type = "number"
-label = "Limit"
+label = "Alert above"
 
 [watch]
 healthy = "behind < 100 and last-input < 5m"
 [[watch.figure]]
 id = "over"
-label = "Over the limit now"
+label = "Past the limit now"
+show = "count"                    # over the entries of the program's view
+of = "state"
+is = "alert"
 bad = "> 0"
 [[watch.alert]]
-when = "over > 0 for 3m"
-say = "{key} is over its limit"
+when = "over > 0"
+say = "{key} is past its limit"
 ```
 
-An app's `[run]` lists one or more images by digest, its data directories and its ports. A system's `[run]` names a disk image by its SHA-256 ([#328](https://github.com/GetFelix/ninelives/issues/328)), or says "bring your own", as Windows does.
+An app's program names its image by digest, its data directories and its ports. A system's names a disk image by its SHA-256 ([#328](https://github.com/GetFelix/ninelives/issues/328)), or says "bring your own", as Windows does.
+
+### Programs and names
+
+An entry is a list of programs, though each of the first ones holds one. What a program may touch is its list of names, and nothing else: `in` is what the program's page and its settings call the input, and `read` is what is behind it. `"?"` is asked of the person at the start. A name that begins with `./` is inside the entry, so one program can read what another writes.
+
+**Both are recorded at the start: the local name and the stream it was bound to.** Until a felixd spec holds names itself ([felixd #454](https://github.com/GetFelix/felixd/issues/454)), the spec's `inputs` lists the streams in the order in which the program lists its `read` names, and the labels say which program of which entry and version it is. The entry's record is kept as long as anything runs from it, so the pair can always be read back, and a later spec with names says the same thing without a new entry format.
 
 There are no scripts, templates or expressions beyond the small comparison above. A manifest that holds an unknown field, a tag in place of a hash, or markup is refused.
 
@@ -114,7 +126,7 @@ The page shows what the entry is, a form drawn from its settings, what it may do
 
 - **What is sent.** One request on `sys.intake`, the same one `fx library start` sends. For a stream, the module is already in the cluster by hash, so nothing is uploaded.
 - **Who may.** Today anyone who can publish to intake. This adds a grant, `library.start` on an entry or a publisher. The Operator role ([0016](decisions/0016-mission-control-for-teams.md), proposed) gets it, and Viewer doesn't.
-- **What is recorded.** The person, from the broker's own check and never from the request. Admission's answer. The entry's id, version and hash as labels on the spec (felixd has spec labels). So `fx why` walks from an alert back to who started which version.
+- **What is recorded.** The person, from the broker's own check and never from the request. Admission's answer. The entry's publisher, name, version and program as labels on the spec; the module's hash is in the spec anyway. So `fx why` walks from an alert back to who started which version.
 - **When it can't start.** Start stays off and the page names the one thing that's missing: a right the person lacks, a machine with room, an interface no plugin provides, a newer Mission control, a setting admission refused, or a cluster that can't be reached.
 
 A label is only a claim, so the page compares the running module's hash with the entry's and says so when they differ.

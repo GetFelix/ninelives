@@ -34,6 +34,11 @@ pub(crate) const COPIES: &str = "copies";
 const USUAL_COPIES: &str = "3";
 const MOST_COPIES: u32 = 99;
 
+/// The place of what is wrong with a program's settings together.
+pub(crate) fn program(program: &Program) -> String {
+    format!("program.{}", program.name)
+}
+
 pub(crate) fn setting(program: &Program, id: &str) -> String {
     format!("program.{}.setting.{id}", program.name)
 }
@@ -109,8 +114,10 @@ impl Form {
         }
         for problem in found.err().unwrap_or_default() {
             // What is wrong with a program's id is the name's to put right.
-            let id = |p: &Program| problem.at == format!("program.{}", p.name);
-            let at = if entry.programs.iter().any(id) {
+            // Of the program itself, the other thing is too much in all.
+            let of = |p: &Program| problem.at == program(p);
+            let id = problem.what.starts_with("would be ");
+            let at = if id && entry.programs.iter().any(of) {
                 APP.to_string()
             } else {
                 problem.at

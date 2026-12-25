@@ -10,6 +10,7 @@ use dioxus::prelude::*;
 use nl_library::Entry;
 
 use crate::connect;
+use crate::feed::Place;
 use crate::library::form::Form;
 use crate::library::module;
 
@@ -76,14 +77,16 @@ pub(crate) enum Sent {
 /// The last request this window sent, and what became of it.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Last {
+    /// The cluster it was sent to.
+    pub(crate) place: Place,
     /// The entry's id.
     pub(crate) entry: String,
     pub(crate) app: String,
     pub(crate) sent: Sent,
 }
 
-/// Sends one request at a time. The console holds it, not the page: a person
-/// who goes to another page still gets the answer.
+/// Sends one request at a time. The app holds it, not the page or the console:
+/// a person who goes elsewhere meanwhile still finds the answer.
 #[derive(Clone, Copy)]
 pub(crate) struct Starter {
     pub(crate) last: Signal<Option<Last>>,
@@ -95,22 +98,28 @@ pub(crate) struct Starter {
 
 impl Starter {
     pub(crate) fn asking(&self) -> bool {
-        let last = self.last.read();
-        last.as_ref().is_some_and(|l| l.sent == Sent::Asking)
+        waits(self.last.read().as_ref())
     }
 }
 
-/// A starter for the cluster `on` names. For the console alone.
-pub(crate) fn use_starter(on: Option<connect::Form>) -> Starter {
+/// Whether the last request has no answer yet, so the next has to wait.
+fn waits(last: Option<&Last>) -> bool {
+    last.is_some_and(|l| l.sent == Sent::Asking)
+}
+
+/// A starter for the cluster `on` names when a request is sent. For the app
+/// alone.
+pub(crate) fn use_starter(on: Signal<Option<connect::Form>>) -> Starter {
     let shown = use_signal(sample::asked);
     let mut last = use_signal(|| shown.peek().as_deref().and_then(sample::sent));
-    // A callback's tasks belong to the scope it was made in, the console.
+    // A callback's tasks belong to the scope it was made in, the app's.
     let send = use_callback(move |ask: Ask| {
-        let asking = matches!(&*last.peek(), Some(l) if l.sent == Sent::Asking);
-        let Some(on) = on.clone().filter(|_| !asking) else {
+        let asking = waits(last.peek().as_ref());
+        let Some(on) = on.peek().clone().filter(|_| !asking) else {
             return;
         };
         let now = |sent| Last {
+            place: on.place(),
             entry: ask.entry.id.to_string(),
             app: ask.form.app.clone(),
             sent,
@@ -167,7 +176,7 @@ pub(crate) fn unpublished(entry: &Entry) -> Option<String> {
 /// What the sample shows. The page check asks for each state by address
 /// (`?state=start-refused`), so it can look at them without a cluster.
 mod sample {
-    use super::{Entry, Last, Look, Reads, Sent, unpublished};
+    use super::{Entry, Last, Look, Place, Reads, Sent, unpublished};
 
     /// The entry and the name every state below is of.
     const ENTRY: &str = "getfelix/threshold-alert";
@@ -225,6 +234,7 @@ mod sample {
             _ => return None,
         };
         Some(Last {
+            place: Place::Sample,
             entry: ENTRY.to_string(),
             app: APP.to_string(),
             sent,
@@ -254,6 +264,15 @@ mod tests {
             let published = entry.programs.iter().all(|p| module(p).is_some());
             assert_eq!(sample::look(None, &entry).ready(), published);
             assert!(sample::look(Some("ready"), &entry).ready());
+        }
+    }
+
+    #[test]
+    fn the_next_request_waits_for_the_last_ones_answer() {
+        assert!(!waits(None));
+        assert!(waits(sample::sent("asking").as_ref()));
+        for answered in ["accepted", "refused", "maybe"] {
+            assert!(!waits(sample::sent(answered).as_ref()), "{answered}");
         }
     }
 

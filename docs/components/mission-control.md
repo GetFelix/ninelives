@@ -119,7 +119,8 @@ plugin never changes a role by itself.
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Workloads, Names, the resource tree and the request strip;
+  cluster on Overview, Workloads, Names, Why, Run, the resource tree and the
+  request strip, and starts entries from the Library;
   every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
@@ -456,8 +457,15 @@ until the reader can check who may read a file there.
   request is refused by Felix, which is the check that counts.
 - **Audit records were trimmed before they were read.** The export's manifest
   names the missing range; the export is never presented as complete.
-- **It panics.** The app stops and has to be reopened. Nothing is written,
-  so nothing is left half done, and the lints that deny `unwrap`, `expect`,
+- **The answer to a start is lost, or does not come in 30 seconds.** The page
+  says that the request may have arrived, or that it stands and may still be
+  accepted, and to look on Run before trying again. It is never sent again by
+  itself. The answer is kept while the app is open, also when the person goes to
+  another page or back to the connection settings, and the next start form
+  shows it.
+- **It panics, or is closed, while a start waits.** The request is one record,
+  so it is there or it is not, and nothing is left half done. Run shows it, and
+  admission's answer, when the app is open again. The lints that deny `unwrap`, `expect`,
   indexing and unchecked integer arithmetic keep the known causes out.
 
 ## Security

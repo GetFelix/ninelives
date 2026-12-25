@@ -125,7 +125,10 @@ pub(crate) fn Library(find: Find) -> Element {
             }
         }
         p { class: "note",
-            "These entries come with mission control. Their programs are not published yet, so none can be started."
+            "These entries come with mission control. "
+            if entries.iter().all(|e| library::start_off(e).is_some()) {
+                "Their programs are not published yet, so none can be started."
+            }
         }
     }
 }

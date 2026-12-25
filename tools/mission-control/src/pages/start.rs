@@ -43,12 +43,11 @@ fn Fill(entry: Entry) -> Element {
     let mut form = use_signal(open.clone());
     let look = use_look(&entry, form);
 
+    let place = use_context::<Place>();
     let last = starter.last.read().clone();
-    let last = last.filter(|l| l.entry == entry.id.to_string());
-    if let Some(last) = last
-        .as_ref()
-        .filter(|l| matches!(l.sent, Sent::Accepted { .. }))
-    {
+    let own = |l: &&Last| l.entry == entry.id.to_string() && l.place == place;
+    let accepted = |l: &&Last| matches!(l.sent, Sent::Accepted { .. });
+    if let Some(last) = last.as_ref().filter(own).filter(accepted) {
         return rsx! {
             Accepted {
                 entry: entry.clone(),
@@ -64,7 +63,7 @@ fn Fill(entry: Entry) -> Element {
     let filled = form.read().clone();
     let problems = filled.problems(&entry);
     let asking = starter.asking();
-    let mine = last.as_ref().is_some_and(|l| l.sent == Sent::Asking);
+    let mine = asking && last.as_ref().filter(own).is_some();
     let off = sample || asking || !look.read().ready();
     let wrong = problems.len();
     let said = if sample {
@@ -80,6 +79,8 @@ fn Fill(entry: Entry) -> Element {
             "fields need"
         };
         format!("{wrong} {fields} a look.")
+    } else if off {
+        "Off until “Can it start?” says ready.".to_string()
     } else {
         String::new()
     };
@@ -164,7 +165,7 @@ fn Fill(entry: Entry) -> Element {
                     }
                     pre { class: "code", {filled.command(&entry)} }
                     if let Some(last) = last {
-                        Answer { last }
+                        Answer { last, place }
                     }
                     div { class: "acts",
                         button {
@@ -228,25 +229,45 @@ fn Looked(look: Look) -> Element {
     }
 }
 
-/// What became of the last request, when it did not start.
+/// What became of the last request, whichever entry's form it was sent from: a
+/// person who left that form still has to be told.
 #[component]
-fn Answer(last: Last) -> Element {
+fn Answer(last: Last, place: Place) -> Element {
+    let app = if last.place == place {
+        last.app
+    } else {
+        format!("{} on {}", last.app, last.place.name())
+    };
+    let mut fine = false;
     let (title, detail) = match last.sent {
-        Sent::Asking | Sent::Accepted { .. } => return rsx! {},
+        Sent::Asking => return rsx! {},
+        Sent::Accepted { id, .. } => {
+            fine = true;
+            (
+                format!("{app} is started."),
+                format!("It is listed as {id}."),
+            )
+        }
         Sent::Refused { reason, detail } => (
-            format!("Admission refused it: {reason}."),
+            format!("Admission refused {app}: {reason}."),
             format!("{detail} Nothing was started."),
         ),
-        Sent::NotReady(missing) => ("Nothing was sent.".to_string(), missing.join(" ")),
-        Sent::Kept(why) => ("Nothing was sent.".to_string(), why),
+        Sent::NotReady(missing) => (format!("{app} was not sent."), missing.join(" ")),
+        Sent::Kept(why) => (format!("{app} was not sent."), why),
         Sent::Maybe(why) => (
-            format!("{} may have been asked for.", last.app),
+            format!("{app} may have been asked for."),
             format!("{why} Look for it on Run before you try again."),
         ),
-        Sent::Unsettled(why) => (format!("{} was asked for.", last.app), why),
+        // Admission may still take it, so a second try could start two.
+        Sent::Unsettled(why) => (
+            format!("{app} was asked for."),
+            format!(
+                "{why} It may run already, or still be accepted. Look for it on Run before you try again."
+            ),
+        ),
     };
     rsx! {
-        div { class: "callout", role: "alert",
+        div { class: if fine { "callout calm" } else { "callout" }, role: "alert",
             span { class: "strong", {title} }
             " {detail}"
         }
@@ -265,14 +286,26 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
         return rsx! {};
     };
     let waits = reads.iter().any(|r| r.new);
+    let whole = use_context::<Feed>().whole;
     rsx! {
         PageHead {
             title: format!("{} is started", last.app),
-            lede: format!("Admission accepted it, and a machine that can run {} takes it next.", entry.name),
+            lede: format!("A machine that can run {} takes it next.", entry.name),
             actions: rsx! {
                 Link { class: "btn primary", to: Route::names(&format!("/proc/{id}")), "See {id}" }
                 button { class: "btn", onclick: move |_| onagain.call(()), "Start another" }
             },
+        }
+        // The form is gone, and with it what had the focus.
+        p {
+            class: "callout calm",
+            style: "margin:0 0 var(--surface-gap)",
+            tabindex: "-1",
+            onmounted: move |e| async move {
+                let _ = e.set_focus(true).await;
+            },
+            span { class: "strong", "Started." }
+            " Admission accepted {last.app}."
         }
         Panel { title: "What it has",
             dl { class: "kv",
@@ -302,8 +335,11 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
                     span { class: "mono", "stream.publish" }
                     " on that stream, which someone who manages access gives."
                 }
-                p { style: "margin-bottom:0",
-                    Link { to: Route::Access {}, "Open Access" }
+                // On a cluster Access has nothing to show yet.
+                if whole {
+                    p { style: "margin-bottom:0",
+                        Link { to: Route::Access {}, "Open Access" }
+                    }
                 }
             }
         }
@@ -351,6 +387,9 @@ fn Settings(
     let filled = form.read();
     rsx! {
         Panel { title,
+            if let Some(why) = problems.get(&form::program(&program)) {
+                p { class: "callout", {form::fault(why)} }
+            }
             for line in library::needed(&program) {
                 p { class: "muted", "{line}" }
             }

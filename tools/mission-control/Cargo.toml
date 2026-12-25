@@ -54,6 +54,8 @@ tokio = { version = "1.54.2", default-features = false, features = ["time"], opt
 
 [target.'cfg(unix)'.dev-dependencies]
 ninelives-reader = { path = "../reader", features = ["testing"] }
+# A clock the tests move.
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "test-util", "time"] }
 
 [features]
 default = ["web"]

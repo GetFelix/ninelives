@@ -173,6 +173,10 @@ fn App() -> Element {
         last,
         cluster,
     });
+    // Here and not in the console, which goes when the person goes back to the
+    // first screen: a request that was sent still gets its answer.
+    let starter = start::use_starter(cluster);
+    use_context_provider(|| starter);
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );
@@ -199,8 +203,6 @@ fn Console(#[props(!optional)] on: Option<connect::Form>) -> Element {
     let at = use_signal(|| data::SPAN_S);
     let workload = use_signal(|| place.sample().then(|| "temp-alerts".to_string()));
     use_context_provider(|| Moment { at, workload });
-    let starter = start::use_starter(on.clone());
-    use_context_provider(|| starter);
     use_context_provider(|| match on {
         Some(form) => connect::follow(form),
         None => feed::Feed::sample(page::asked_state().and_then(|s| feed::State::named(&s))),

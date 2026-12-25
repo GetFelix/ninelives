@@ -4,6 +4,9 @@
 //! It never uploads a module: a cluster without it says so, and
 //! `fx library start --module` puts it there.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::pin::pin;
 use std::time::Duration;
 
 use dioxus::prelude::*;
@@ -40,33 +43,72 @@ pub(crate) async fn follow(
     let Ok(conn) = crate::live::conn(&on) else {
         return;
     };
-    let mut felix = None;
+    // Kept between looks. One that fails or is given up drops it, and the next
+    // connects again.
+    let felix = RefCell::new(None);
+    keep(
+        || Checked::of(&filled.peek()),
+        || once(&conn, &felix, &entry, filled.peek().clone()),
+        |found| {
+            if *look.peek() != found {
+                look.set(found);
+            }
+        },
+    )
+    .await;
+}
+
+/// The parts of a form that the cluster's answer depends on.
+#[derive(PartialEq)]
+struct Checked {
+    app: String,
+    streams: BTreeMap<String, String>,
+    /// Settings need a newer felixd than none.
+    set: bool,
+}
+
+impl Checked {
+    fn of(form: &Form) -> Checked {
+        Checked {
+            app: form.app.clone(),
+            streams: form.streams.clone(),
+            set: form.settings.values().any(|v| !v.trim().is_empty()),
+        }
+    }
+}
+
+/// Tells `say` what `ask` answers: once `now` has stood still for a pause,
+/// and again every few seconds. An answer about what `now` no longer is
+/// is given up at once, however slow the cluster is.
+async fn keep<K: PartialEq, F: Future<Output = Look>>(
+    now: impl Fn() -> K,
+    ask: impl Fn() -> F,
+    mut say: impl FnMut(Look),
+) {
     let mut asked = None;
     let mut left = 0u32;
     loop {
-        // Only the name and the streams are the cluster's to check.
-        let now = {
-            let form = filled.peek();
-            (form.app.clone(), form.streams.clone())
-        };
-        if asked.as_ref() != Some(&now) {
-            asked = Some(now);
+        let same = |asked: &Option<K>| asked.as_ref() == Some(&now());
+        if !same(&asked) {
+            asked = Some(now());
             left = 0;
-            look.set(Look::Looking);
+            say(Look::Looking);
         } else if left == 0 {
-            let form = filled.peek().clone();
-            let found = once(&conn, &mut felix, &entry, &form).await;
-            // An answer about what the form no longer says is no answer.
-            let same = {
-                let form = filled.peek();
-                asked == Some((form.app.clone(), form.streams.clone()))
-            };
-            if same {
-                if *look.peek() != found {
-                    look.set(found);
+            let mut answer = pin!(ask());
+            let found = loop {
+                let found = tokio::time::timeout(PAUSE, answer.as_mut()).await;
+                if !same(&asked) {
+                    break None;
                 }
+                if let Ok(found) = found {
+                    break Some(found);
+                }
+            };
+            if let Some(found) = found {
+                say(found);
                 left = PAUSES;
             }
+            continue;
         } else {
             left = left.saturating_sub(1);
         }
@@ -75,26 +117,26 @@ pub(crate) async fn follow(
 }
 
 /// One look, over `felix` when it is connected.
-async fn once(conn: &Conn, felix: &mut Option<Felix>, entry: &Entry, form: &Form) -> Look {
-    let reader = match felix.take() {
+async fn once(conn: &Conn, felix: &RefCell<Option<Felix>>, entry: &Entry, form: Form) -> Look {
+    let connected = felix.take();
+    let reader = match connected {
         Some(reader) => reader,
         None => match Felix::connect(conn).await {
             Ok(reader) => reader,
             Err(why) => return Look::Failed(sentence(&format!("{why:#}"))),
         },
     };
-    let given = given(entry, form);
+    let given = given(entry, &form);
     let manifest = manifest(entry);
-    let start = start(entry, form, &given, &manifest);
+    let start = start(entry, &form, &given, &manifest);
     match ninelives_start::ready(&reader, &start, None).await {
         Ok(ready) => {
-            *felix = Some(reader);
+            felix.replace(Some(reader));
             Look::Found {
                 missing: said(&ready.reasons),
                 unchecked: ready.unchecked.iter().map(|u| sentence(u)).collect(),
             }
         }
-        // The next look connects again.
         Err(why) => Look::Failed(sentence(&format!("{why:#}"))),
     }
 }
@@ -164,7 +206,7 @@ fn start<'a>(entry: &'a Entry, form: &'a Form, given: &'a Given, manifest: &'a s
 
 /// What was given to the entry's program. One with more is refused.
 fn given(entry: &Entry, form: &Form) -> Given {
-    let all = form.given(entry, &std::collections::BTreeMap::new());
+    let all = form.given(entry, &BTreeMap::new());
     all.into_values().next().unwrap_or_default()
 }
 
@@ -240,6 +282,65 @@ mod tests {
         ));
     }
 
+    /// Runs `keep` for `ticks` pauses, on a clock that only it moves. The form
+    /// is `typed` from the third pause on; an answer takes `slow` pauses, and
+    /// names the form it was asked about.
+    fn kept(typed: &'static str, slow: u32, ticks: u32) -> Vec<Look> {
+        let clock = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        clock.block_on(async {
+            let start = tokio::time::Instant::now();
+            let form = || {
+                if start.elapsed() < PAUSE * 3 {
+                    "first"
+                } else {
+                    typed
+                }
+            };
+            let said = RefCell::new(Vec::new());
+            let ask = || {
+                let about = form();
+                async move {
+                    tokio::time::sleep(PAUSE * slow).await;
+                    Look::Failed(about.to_string())
+                }
+            };
+            let forever = keep(form, ask, |look| said.borrow_mut().push(look));
+            let _ = tokio::time::timeout(PAUSE * ticks, forever).await;
+            said.into_inner()
+        })
+    }
+
+    #[test]
+    fn an_answer_for_an_old_form_is_given_up_and_never_said() {
+        // The first look would answer after 100 pauses. The form changes at the
+        // third, and what is said next is about the new one.
+        let said = kept("second", 100, 110);
+        let second = Look::Failed("second".to_string());
+        assert_eq!(said, [Look::Looking, Look::Looking, second]);
+    }
+
+    #[test]
+    fn a_form_that_stands_still_is_looked_at_again() {
+        let first = Look::Failed("first".to_string());
+        assert_eq!(kept("first", 0, 10), [Look::Looking, first.clone()]);
+        let again = kept("first", 0, PAUSES * 2);
+        assert_eq!(again, [Look::Looking, first.clone(), first]);
+    }
+
+    /// What can lead to a write. The reader hands out its client in this
+    /// build, because ninelives-start needs it to.
+    const REACHES: [&str; 5] = [
+        "ninelives_start",
+        "felix_client",
+        "felix::client",
+        "felix::{",
+        "Felix::over",
+    ];
+
     /// The rest of the app reads. This file is the one that asks, and it asks
     /// for a start and nothing else.
     #[test]
@@ -259,7 +360,7 @@ mod tests {
                 }
                 seen += 1;
                 let source = std::fs::read_to_string(&path).unwrap();
-                for name in ["ninelives_start", "felix_client", "felix::client("] {
+                for name in REACHES {
                     assert!(!source.contains(name), "{} names {name}", path.display());
                 }
             }
@@ -268,6 +369,9 @@ mod tests {
         let own = include_str!("starting.rs").split("#[cfg(test)]").next();
         let own = own.unwrap_or_default();
         for name in ["put_module", "publish", "cache_put", "Submitter"] {
+            assert!(!own.contains(name), "starting.rs names {name}");
+        }
+        for name in REACHES.iter().filter(|n| **n != "ninelives_start") {
             assert!(!own.contains(name), "starting.rs names {name}");
         }
     }

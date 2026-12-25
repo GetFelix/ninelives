@@ -1,5 +1,6 @@
 use super::*;
 use crate::library::sample;
+use nl_library::entry::{Kind, Setting};
 
 fn entry(name: &str) -> Entry {
     let mut all = sample().into_iter();
@@ -154,4 +155,30 @@ fn a_fault_is_a_sentence() {
         "One of above, below is needed."
     );
     assert_eq!(fault("holds no pair"), "This holds no pair.");
+}
+
+#[test]
+fn settings_that_are_too_long_together_are_not_the_names_fault() {
+    let mut alert = entry("threshold-alert");
+    let program = alert.programs.first_mut().unwrap();
+    program.one_of.clear();
+    let text = Setting {
+        kind: Kind::Text,
+        ..program.settings.remove(0)
+    };
+    program.settings = (0..9)
+        .map(|n| Setting {
+            id: format!("text-{n}"),
+            ..text.clone()
+        })
+        .collect();
+    let program = program.clone();
+    let mut form = Form::of(&alert, |_| false);
+    for s in &program.settings {
+        form.settings
+            .insert(setting(&program, &s.id), "a".repeat(4000));
+    }
+    let problems = form.problems(&alert);
+    let places: Vec<&String> = problems.keys().collect();
+    assert_eq!(places, [&super::program(&program)]);
 }

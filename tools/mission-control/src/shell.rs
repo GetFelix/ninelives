@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 use crate::access::{self, Act};
 use crate::audit::{Outcome, Source};
 use crate::data::{self, Role};
+use crate::feed::Feed;
 use crate::teams::{self, Session};
 use crate::view::View;
 use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
@@ -152,6 +153,13 @@ enum TreeBy {
     Tenant,
 }
 
+/// What machine `id` held at second `at`, of the workloads the person may see.
+fn held(id: &str, at: u32, seen: &[data::Workload]) -> Vec<(&'static str, u32)> {
+    let mut held = data::held(id, at).unwrap_or_default();
+    held.retain(|(name, _)| seen.iter().any(|w| w.name == *name));
+    held
+}
+
 /// Where a workload stands, for the tree's dots and its state grouping.
 fn workload_state(w: &data::Workload) -> (&'static str, &'static str) {
     if w.needs_operator {
@@ -192,18 +200,22 @@ pub(crate) fn Shell() -> Element {
     });
 
     let machines = data::machines();
-    let workloads = data::workloads();
+    let feed = use_context::<Feed>();
+    let read = feed.workloads.read();
+    let workloads = read.value().cloned().unwrap_or_default();
+    let workloads_known = read.value().is_some();
+    let workloads_stale = read.stale();
+    let workloads_notice = read.notice("workloads");
+    drop(read);
+    let known = workloads.clone();
 
     let mut jump = move || {
         let q = query.read().trim().to_lowercase();
         if q.is_empty() {
             return;
         }
-        if let Some(w) = data::workloads()
-            .into_iter()
-            .find(|w| w.name.contains(q.as_str()))
-        {
-            moment.workload.set(Some(w.name.to_string()));
+        if let Some(w) = known.iter().find(|w| w.name.contains(q.as_str())) {
+            moment.workload.set(Some(w.name.clone()));
             nav.push(Route::Workloads {});
         } else if let Some(m) = data::machines()
             .into_iter()
@@ -347,7 +359,15 @@ pub(crate) fn Shell() -> Element {
                         },
                     }
                     if miss() {
-                        span { class: "xs muted", "no match" }
+                        span { class: "xs muted",
+                            if workloads_stale {
+                                "no match when last read"
+                            } else if workloads_known {
+                                "no match"
+                            } else {
+                                "no match; workloads not read"
+                            }
+                        }
                     } else {
                         kbd { "Ctrl K" }
                     }
@@ -519,6 +539,9 @@ pub(crate) fn Shell() -> Element {
                     }
                 }
                 ul { class: "tree-list",
+                    if let Some(n) = workloads_notice {
+                        li { class: "t-note", "{n.title} {n.detail}" }
+                    }
                     match tree_by() {
                         TreeBy::Machine if datacenter => rsx! {
                             li { class: "t0",
@@ -550,7 +573,7 @@ pub(crate) fn Shell() -> Element {
                                             }
                                         }
                                     }
-                                    for (w , _) in data::held(m.id, at).unwrap_or_default() {
+                                    for (w , _) in held(m.id, at, &workloads) {
                                         WorkloadRow {
                                             key: "{m.id}-{w}",
                                             name: w.to_string(),
@@ -626,7 +649,15 @@ pub(crate) fn Shell() -> Element {
                                     div { class: "t-row",
                                         span { class: if t.id == s.tenant { "t-dot ok" } else { "t-dot dim" } }
                                         span { class: "t-name strong", "{t.id}" }
-                                        span { class: "t-word", "{t.workloads} workloads" }
+                                        span { class: "t-word",
+                                            if t.id != s.tenant {
+                                                "{t.workloads} workloads"
+                                            } else if workloads_known {
+                                                "{workloads.len()} workloads"
+                                            } else {
+                                                "not known"
+                                            }
+                                        }
                                     }
                                 }
                                 if t.id == s.tenant {
@@ -811,6 +842,23 @@ fn ResourceRow(noun: String, name: String, state: String) -> Element {
                 span { class: "t-dot {cls}" }
                 span { class: "t-name", "{name}" }
                 span { class: "t-word {cls}", "{noun}" }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_names_no_workload_the_list_did_not_give() {
+        let all = data::workloads();
+        for m in data::machines() {
+            for at in [0, data::LOST_S, data::SPAN_S] {
+                let sample = data::held(m.id, at).unwrap_or_default();
+                assert_eq!(held(m.id, at, &all), sample, "{} at {at}", m.id);
+                assert!(held(m.id, at, &[]).is_empty());
             }
         }
     }

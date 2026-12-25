@@ -9,6 +9,7 @@ mod alerts;
 mod audit;
 mod chart;
 mod data;
+mod feed;
 mod nodeops;
 mod page;
 mod pages;
@@ -123,6 +124,7 @@ fn App() -> Element {
     let at = use_signal(|| data::SPAN_S);
     let workload = use_signal(|| Some("temp-alerts".to_string()));
     use_context_provider(|| Moment { at, workload });
+    use_context_provider(feed::Feed::sample);
     let session = use_signal(teams::Session::new);
     use_context_provider(|| session);
     let font = format!(

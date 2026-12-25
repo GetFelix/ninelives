@@ -5,7 +5,9 @@ use dioxus::prelude::*;
 
 use super::PageHead;
 use crate::Route;
-use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, Scroll};
+use crate::data::Tally;
+use crate::feed::Feed;
+use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
 
 /// Effect time p95 over the last 24 h, one value an hour, seconds.
 pub(crate) const EFFECT_P95: [f64; 24] = [
@@ -20,19 +22,23 @@ struct Section {
     name: &'static str,
     to: Route,
     q: &'static str,
-    kv: [(&'static str, &'static str); 3],
+    kv: [(&'static str, String); 3],
 }
 
-fn sections() -> [Section; 6] {
+fn sections(tally: Option<&Tally>) -> [Section; 6] {
+    let known = |f: fn(&Tally) -> String| tally.map_or_else(|| "not known".to_string(), f);
     [
         Section {
             name: "Cluster",
             to: Route::Cluster {},
             q: "Which machines are up, and what runs where?",
             kv: [
-                ("Machines", "8 of 9 reporting"),
-                ("Workloads", "9 running, 1 needs you"),
-                ("Last move", "temp-stats, 13:52:19"),
+                ("Machines", "8 of 9 reporting".to_string()),
+                (
+                    "Workloads",
+                    known(|t| format!("{} running, {}", t.running(), t.needing("you"))),
+                ),
+                ("Last move", "temp-stats, 13:52:19".to_string()),
             ],
         },
         Section {
@@ -40,9 +46,9 @@ fn sections() -> [Section; 6] {
             to: Route::Capacity {},
             q: "How much room is left?",
             kv: [
-                ("CPU", "39% of 144 cores"),
-                ("Memory", "52% of 624 GiB"),
-                ("Lease slots", "9 of 38 used"),
+                ("CPU", "39% of 144 cores".to_string()),
+                ("Memory", "52% of 624 GiB".to_string()),
+                ("Lease slots", "9 of 38 used".to_string()),
             ],
         },
         Section {
@@ -50,9 +56,16 @@ fn sections() -> [Section; 6] {
             to: Route::Workloads {},
             q: "Is each workload keeping up?",
             kv: [
-                ("Workloads", "10"),
-                ("Most behind", "line-4-vision, 41"),
-                ("Effects in flight", "2"),
+                ("Workloads", known(|t| t.all.to_string())),
+                (
+                    "Most behind",
+                    known(|t| {
+                        t.most_behind
+                            .as_ref()
+                            .map_or_else(|| "none".to_string(), |(name, n)| format!("{name}, {n}"))
+                    }),
+                ),
+                ("Effects in flight", "2".to_string()),
             ],
         },
         Section {
@@ -60,9 +73,9 @@ fn sections() -> [Section; 6] {
             to: Route::Why {},
             q: "What caused this record?",
             kv: [
-                ("Start from", "any record"),
-                ("Example", "temp-alerts @9,412"),
-                ("Steps back", "2"),
+                ("Start from", "any record".to_string()),
+                ("Example", "temp-alerts @9,412".to_string()),
+                ("Steps back", "2".to_string()),
             ],
         },
         Section {
@@ -70,9 +83,9 @@ fn sections() -> [Section; 6] {
             to: Route::Run {},
             q: "How do I start new work?",
             kv: [
-                ("Last request", "line-4-vision"),
-                ("Decision", "accepted, 14:01:30"),
-                ("Rejected, 24 h", "4 of 37"),
+                ("Last request", "line-4-vision".to_string()),
+                ("Decision", "accepted, 14:01:30".to_string()),
+                ("Rejected, 24 h", "4 of 37".to_string()),
             ],
         },
         Section {
@@ -80,9 +93,9 @@ fn sections() -> [Section; 6] {
             to: Route::Stats {},
             q: "How did the last day go?",
             kv: [
-                ("Effect time p95", "1.4 s"),
-                ("Timeouts", "14 of 1,284"),
-                ("Failovers", "3"),
+                ("Effect time p95", "1.4 s".to_string()),
+                ("Timeouts", "14 of 1,284".to_string()),
+                ("Failovers", "3".to_string()),
             ],
         },
     ]
@@ -128,36 +141,54 @@ pub(crate) fn needs() -> [Need; 3] {
 #[component]
 pub(crate) fn Overview() -> Element {
     let needs = needs();
-    let parts = vec![
-        Part {
-            label: "Keeping up",
-            count: 7,
-            color: "var(--series-1)",
-        },
-        Part {
-            label: "Behind",
-            count: 2,
-            color: "var(--series-2)",
-        },
-        Part {
-            label: "Needs an operator",
-            count: 1,
-            color: "var(--danger)",
-        },
-    ];
+    let feed = use_context::<Feed>();
+    let read = feed.workloads.read();
+    let notice = read.notice("workloads");
+    let tally = read.value().map(|all| Tally::of(all));
+    let sections = sections(tally.as_ref());
+    drop(read);
+    let (running, of_all, need) = match &tally {
+        Some(t) => (
+            t.running().to_string(),
+            format!("of {}", t.all),
+            t.needing("an operator"),
+        ),
+        None => ("–".to_string(), String::new(), "not known".to_string()),
+    };
+    let parts = tally.map(|tally| {
+        vec![
+            Part {
+                label: "Keeping up",
+                count: tally.keeping_up(),
+                color: "var(--series-1)",
+            },
+            Part {
+                label: "Behind",
+                count: tally.behind,
+                color: "var(--series-2)",
+            },
+            Part {
+                label: "Needs an operator",
+                count: tally.need_operator,
+                color: "var(--danger)",
+            },
+        ]
+    });
     rsx! {
         PageHead {
             title: "Mission control",
             lede: "Where the cluster stands and what needs you. Each section below sums up one page; open it for the detail.",
         }
 
+        ReadNotice { notice }
+
         div { class: "kpis",
             Kpi {
                 label: "Workloads running",
-                value: "9",
-                small: "of 10".to_string(),
+                value: running,
+                small: of_all,
                 hero: "primary",
-                "1 needs an operator"
+                {need}
             }
             Kpi {
                 label: "Effect time p95",
@@ -217,7 +248,11 @@ pub(crate) fn Overview() -> Element {
                 title: "Workloads by state",
                 meta: "Open Workloads".to_string(),
                 meta_link: Route::Workloads {},
-                Donut { parts, noun: "workloads" }
+                if let Some(parts) = parts {
+                    Donut { parts, noun: "workloads" }
+                } else {
+                    p { class: "note", "Not known: the workloads have not been read." }
+                }
             }
         }
 
@@ -252,7 +287,7 @@ pub(crate) fn Overview() -> Element {
         }
 
         div { class: "cols-3",
-            for s in sections() {
+            for s in sections {
                 section { key: "{s.name}", class: "panel",
                     div { class: "panel-head",
                         h2 { class: "panel-title",

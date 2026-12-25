@@ -16,6 +16,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Verdict};
 use nl_storage_local::VolumeId;
 use nl_storage_local::attach::wire::{MAX_MESSAGE, Open, Reason, Reply, Request};
+use nl_vm_images::ImageId;
 use nl_vm_qemu::{Source, VmId, VmSpec};
 use rustix::fs::{fdatasync, fstat};
 use rustix::io::{Errno, pread, pwrite};
@@ -80,10 +81,9 @@ impl StorageLocal {
         for part in plan(spec) {
             let (volume, read_only, direct) = match part {
                 Part::Volume(v, read_only, direct) => (v, read_only, direct),
-                // storage-local's cache and its `open-image` (vm-images.md,
-                // "Fetching onto a machine") come with the image fetch.
-                Part::Image(id) => {
-                    bail!("image {id}: storage-local does not open images on this machine yet")
+                Part::Image(id, namespace) => {
+                    fds.push(self.open_image(&spec.id, id, namespace).await?);
+                    continue;
                 }
             };
             let request = Request::Open(Open {
@@ -111,6 +111,34 @@ impl StorageLocal {
         Ok(fds)
     }
 
+    /// A cached image, read-only, from storage-local's `open-image`
+    /// (vm-images.md, "Fetching onto a machine"). It carries no epoch: an
+    /// image is never written, so a stale holder can only read it.
+    async fn open_image(&self, vm: &VmId, id: &str, namespace: &str) -> Result<OwnedFd> {
+        let image = ImageId::parse(id).ok_or_else(|| anyhow!("{id:?} is not an image id"))?;
+        let request = Request::OpenImage {
+            vm: as_volume(vm.as_str())?,
+            image,
+            namespace: as_volume(namespace)?,
+        };
+        match self.ask(request).await? {
+            (Reply::Opened { length }, Some(fd)) => {
+                let size = u64::try_from(fstat(&fd)?.st_size).unwrap_or(0);
+                if size != length {
+                    bail!("image {id}: storage-local said {length} bytes, the file has {size}");
+                }
+                Ok(fd)
+            }
+            // Fetching onto the machine comes with nl-backup's image-fetch;
+            // until then a start waits for an image already in the cache.
+            (Reply::Refused(Reason::NoImage), _) => {
+                bail!("image {id}: not in this machine's cache")
+            }
+            (Reply::Refused(reason), _) => bail!("image {id} for {namespace}: {reason}"),
+            (other, _) => bail!("image {id}: open-image answered {other:?}"),
+        }
+    }
+
     /// Every volume attached here, all pages.
     async fn attached(&self) -> Result<Vec<nl_storage_local::attach::wire::Entry>> {
         let mut all = Vec::new();
@@ -136,8 +164,8 @@ impl StorageLocal {
 enum Part<'a> {
     /// A volume, whether it is read-only, and whether `O_DIRECT`.
     Volume(&'a str, bool, bool),
-    /// An image, read-only and shared.
-    Image(&'a str),
+    /// An image and its namespace, read-only and shared.
+    Image(&'a str, &'a str),
 }
 
 /// The vars store (read-write, through the page cache, as QEMU opens it),
@@ -147,7 +175,7 @@ fn plan(spec: &VmSpec) -> Vec<Part<'_>> {
     std::iter::once(Part::Volume(spec.vars.as_str(), false, false))
         .chain(spec.disks.iter().map(|d| match &d.source {
             Source::Volume(v) => Part::Volume(v.as_str(), d.read_only, true),
-            Source::Image(id) => Part::Image(id.as_str()),
+            Source::Image { id, namespace } => Part::Image(id.as_str(), namespace.as_str()),
         }))
         .collect()
 }
@@ -181,7 +209,7 @@ impl Volumes for StorageLocal {
             .into_iter()
             .filter_map(|p| match p {
                 Part::Volume(v, _, _) => Some(v),
-                Part::Image(_) => None,
+                Part::Image(..) => None,
             })
             .collect();
         let id = spec.id.as_str();

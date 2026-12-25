@@ -307,7 +307,10 @@ fn the_largest_app_vm_fits_the_pool() {
 #[test]
 fn an_image_disk_is_opened_read_only_like_a_volume() {
     let mut s = with_app(2, 0);
-    s.disks[1].source = Source::Image("ab".repeat(32));
+    s.disks[1].source = Source::Image {
+        id: "ab".repeat(32),
+        namespace: "system".into(),
+    };
     let a = args(&s).unwrap();
     let blocks = after(&a, "-blockdev");
     assert!(

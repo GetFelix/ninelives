@@ -91,6 +91,10 @@ struct DiskWire {
     /// an image of kind `disk`, read-only (app-runner.md). Exactly one.
     #[serde(default)]
     image: Option<String>,
+    /// The image's namespace, the VM's own or `system`, which the
+    /// controller checked; only with `image`.
+    #[serde(default)]
+    namespace: Option<String>,
     serial: String,
     #[serde(default)]
     read_only: bool,
@@ -226,11 +230,12 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .disks
             .into_iter()
             .map(|d| {
-                let source = match (d.volume, d.image) {
-                    (Some(v), None) => Source::Volume(v),
-                    (None, Some(i)) => Source::Image(i),
+                let source = match (d.volume, d.image, d.namespace) {
+                    (Some(v), None, None) => Source::Volume(v),
+                    (None, Some(id), Some(namespace)) => Source::Image { id, namespace },
                     _ => bail!(
-                        "disk {:?} names neither or both of a volume and an image",
+                        "disk {:?} names neither or both of a volume and an image, \
+                         or an image without its namespace",
                         d.serial
                     ),
                 };

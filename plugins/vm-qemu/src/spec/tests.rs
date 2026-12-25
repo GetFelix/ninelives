@@ -99,7 +99,10 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
-                    source: Source::Image("ab".repeat(32)),
+                    source: Source::Image {
+                        id: "ab".repeat(32),
+                        namespace: "system".into(),
+                    },
                     serial: "c0".into(),
                     read_only: false,
                     boot: false,
@@ -110,7 +113,10 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
-                    source: Source::Image("AB".repeat(32)),
+                    source: Source::Image {
+                        id: "AB".repeat(32),
+                        namespace: "system".into(),
+                    },
                     serial: "c0".into(),
                     read_only: true,
                     boot: false,
@@ -121,7 +127,24 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
-                    source: Source::Image("ab".repeat(31)),
+                    source: Source::Image {
+                        id: "ab".repeat(31),
+                        namespace: "system".into(),
+                    },
+                    serial: "c0".into(),
+                    read_only: true,
+                    boot: false,
+                })
+            },
+            SpecError::Image,
+        ),
+        (
+            |s| {
+                s.disks.push(Disk {
+                    source: Source::Image {
+                        id: "ab".repeat(32),
+                        namespace: "Sys/tem".into(),
+                    },
                     serial: "c0".into(),
                     read_only: true,
                     boot: false,
@@ -190,7 +213,10 @@ fn an_app_s_description_disk_and_shared_images() {
     // Two disks may name one image: it is never written.
     for serial in ["c0", "c1"] {
         s.disks.push(Disk {
-            source: Source::Image("0f".repeat(32)),
+            source: Source::Image {
+                id: "0f".repeat(32),
+                namespace: "system".into(),
+            },
             serial: serial.into(),
             read_only: true,
             boot: false,

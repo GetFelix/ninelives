@@ -64,9 +64,21 @@ impl Drop for Running {
 /// A store with `volumes` (id, owner VM, length), and its attach service
 /// for this test's uid.
 fn running(dir: &TempDir, volumes: &[(&str, &str, u64)], uid: Option<u32>) -> Running {
+    running_with(dir, volumes, uid, |_| {})
+}
+
+/// As [`running`], with `prepare` run on the store first (an image put in
+/// its cache).
+fn running_with(
+    dir: &TempDir,
+    volumes: &[(&str, &str, u64)],
+    uid: Option<u32>,
+    prepare: impl FnOnce(&mut Store),
+) -> Running {
     let root = dir.0.join("store");
     fs::create_dir(&root).unwrap();
     let mut store = Store::open(&root, 64 * MIB).unwrap();
+    prepare(&mut store);
     for (n, (volume, owner, length)) in volumes.iter().enumerate() {
         store
             .step(&Step {
@@ -337,4 +349,91 @@ async fn volumes_open_for_two_versions_count_for_the_older() {
     missing.disks.swap(0, 2);
     assert!(v.open(&missing, 2, 5, &key()).await.is_err());
     assert_eq!(v.opened(&vm).await.unwrap(), Some(1));
+}
+
+/// An image as `image-fetch` leaves it in the cache, fetched for
+/// `namespace`: 3 blocks of bytes, then a block of zeros. Returns its id.
+fn cache_image(store: &mut Store, namespace: &str) -> String {
+    use nl_vm_images::blocks::{BLOCK, object_len, scan};
+    use nl_vm_images::parts::Parts;
+    use nl_vm_images::record::Record;
+    let mut raw: Vec<u8> = (0..3 * BLOCK).map(|i| (i % 251) as u8 | 1).collect();
+    raw.extend(vec![0u8; BLOCK as usize]);
+    let (id, length, present) = scan(&raw[..]).unwrap();
+    // The cache keeps the record's parts, and checks the bytes it reads
+    // back against the id; the object itself is never read here.
+    let object = vec![0u8; object_len(length, &present) as usize];
+    let record = Record {
+        id,
+        length,
+        present,
+        object: Parts::of(&object[..]).unwrap(),
+    };
+    let images = store.images_mut();
+    let pending = images.begin(&record).unwrap();
+    let file = fs::File::from(pending.file().try_clone().unwrap());
+    std::os::unix::fs::FileExt::write_all_at(&file, &raw, 0).unwrap();
+    images
+        .finish(pending, &VolumeId::new(namespace).unwrap())
+        .unwrap();
+    id.to_string()
+}
+
+fn with_image(id: &str, namespace: &str) -> VmSpec {
+    let mut s = spec();
+    s.disks[1].source = Source::Image {
+        id: id.to_owned(),
+        namespace: namespace.to_owned(),
+    };
+    s
+}
+
+#[tokio::test]
+async fn an_image_disk_is_the_cached_image_read_only() {
+    let dir = TempDir::new();
+    if !direct_works(&dir) {
+        return;
+    }
+    let mut id = String::new();
+    let r = running_with(&dir, &WEB[..2], None, |store| {
+        id = cache_image(store, "system");
+    });
+    let spec = with_image(&id, "system");
+    assert_eq!(
+        r.volumes.open(&spec, 3, 5, &key()).await.unwrap(),
+        Verdict::Done
+    );
+    let (_vars, disks) = r.volumes.fds(&spec, 3, 5).await.unwrap();
+    assert_eq!(disks.len(), 2);
+    let image = &disks[1];
+    assert_eq!(fstat(image).unwrap().st_size, 4 << 20);
+    let flags = fcntl_getfl(image).unwrap();
+    assert!(!flags.contains(OFlags::WRONLY) && !flags.contains(OFlags::RDWR));
+    // Only the volumes count as the VM's: the image has no epoch.
+    assert_eq!(r.volumes.opened(&spec.id).await.unwrap(), Some(3));
+}
+
+#[tokio::test]
+async fn an_image_not_here_or_not_fetched_for_the_namespace_is_refused() {
+    let dir = TempDir::new();
+    if !direct_works(&dir) {
+        return;
+    }
+    let mut id = String::new();
+    let r = running_with(&dir, &WEB[..2], None, |store| {
+        id = cache_image(store, "acme");
+    });
+    let other = with_image(&id, "globex");
+    let e = r.volumes.fds(&other, 3, 5).await.unwrap_err();
+    assert!(
+        format!("{e:#}").contains("was not fetched for that namespace"),
+        "{e:#}"
+    );
+    let missing = with_image(&"ab".repeat(32), "acme");
+    let e = r.volumes.open(&missing, 3, 5, &key()).await.unwrap_err();
+    assert!(
+        format!("{e:#}").contains("not in this machine's cache"),
+        "{e:#}"
+    );
+    assert!(!fenced(&e));
 }

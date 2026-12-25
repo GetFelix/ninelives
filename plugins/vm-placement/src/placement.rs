@@ -899,9 +899,10 @@ fn vm_entry(name: &str, vm: &Vm) -> Result<Vec<u8>, String> {
             Source::Volume(v) => {
                 json!({"volume": v, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
             }
-            Source::Image(i) => {
-                json!({"image": i, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
-            }
+            Source::Image { id, namespace } => json!({
+                "image": id, "namespace": namespace, "serial": d.serial,
+                "read_only": d.read_only, "boot": d.boot
+            }),
         })
         .collect();
     let nics: Vec<_> = s

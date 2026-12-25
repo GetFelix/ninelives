@@ -209,7 +209,7 @@ impl Hypervisor for FakeHost {
             .unwrap()
             .push(match &spec.disks[0].source {
                 nl_vm_qemu::Source::Volume(volume) => format!("open {volume} v{v} e{e} {k}"),
-                nl_vm_qemu::Source::Image(image) => format!("open image {image} v{v} e{e} {k}"),
+                nl_vm_qemu::Source::Image { id, .. } => format!("open image {id} v{v} e{e} {k}"),
             });
         Ok(Verdict::Done)
     }

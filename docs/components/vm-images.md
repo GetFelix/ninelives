@@ -163,7 +163,7 @@ A disk gains one of two sources beside `volume` (storage-local.md):
 
 ```json
 "disks": [{"serial": "root", "volume": "web-1-root", "boot": true},
-          {"serial": "install", "image": "9f3a…", "read_only": true}]
+          {"serial": "install", "image": "9f3a…", "namespace": "acme", "read_only": true}]
 ```
 
 - **A cloud image** is named when the volume is made: storage-local's
@@ -174,8 +174,11 @@ A disk gains one of two sources beside `volume` (storage-local.md):
 
 A VM may name only an image that is `uploaded` or `ready`, in its own
 tenant's namespace or in `system`: the VM controller's check when the entry
-is written. storage-local checks the namespace again when it opens the
-file.
+is written. The disk carries the namespace the controller found the image
+in, so the VM driver passes it to `open-image` without deciding anything;
+storage-local checks it again when it opens the file. The driver opens an
+image disk from the cache only (built); a start whose image is not cached
+fails, and is tried again, until the fetch below is built.
 
 ### Fetching onto a machine
 

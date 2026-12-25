@@ -67,7 +67,7 @@ impl fmt::Display for SpecError {
             Self::App => {
                 "the app description is not 1 byte to 64 KiB without a NUL, or the spec has both app and cloud_init"
             }
-            Self::Image => "an image disk is not read-only, or its id is not 64 lower-case hex digits",
+            Self::Image => "an image disk is not read-only, its id is not 64 lower-case hex digits, or its namespace is not an id",
         })
     }
 }
@@ -129,8 +129,10 @@ pub enum Source {
     /// An image of kind `disk` from the image library, by its SHA-256 in
     /// hex, attached read-only from storage-local's cache without a copy
     /// and shared by every VM on the machine that names it (vm-images.md,
-    /// app-runner.md).
-    Image(String),
+    /// app-runner.md). `namespace` is the one it is opened from, the VM's
+    /// own or `system`, which the controller checked when it wrote the
+    /// entry; storage-local opens it only if it was fetched for that one.
+    Image { id: String, namespace: String },
 }
 
 /// One disk: a volume or an image the provider opens and the driver passes
@@ -258,8 +260,8 @@ impl VmSpec {
         }
         // An image is shared and never written.
         for d in &self.disks {
-            if let Source::Image(id) = &d.source
-                && (!d.read_only || !image_id(id))
+            if let Source::Image { id, namespace } = &d.source
+                && (!d.read_only || !image_id(id) || VmId::new(namespace).is_err())
             {
                 return Err(SpecError::Image);
             }
@@ -269,7 +271,7 @@ impl VmSpec {
         let volumes: Vec<&str> = std::iter::once(self.vars.as_str())
             .chain(self.disks.iter().filter_map(|d| match &d.source {
                 Source::Volume(v) => Some(v.as_str()),
-                Source::Image(_) => None,
+                Source::Image { .. } => None,
             }))
             .collect();
         for (i, v) in volumes.iter().enumerate() {

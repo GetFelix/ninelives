@@ -177,8 +177,8 @@ const APP_VM: &str = r#"{
     "memory_mib": 2048,
     "vars": "vm-7f3c-vars",
     "disks": [
-      {"image": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "serial": "runner", "read_only": true, "boot": true},
-      {"image": "abababababababababababababababababababababababababababababababab", "serial": "c0", "read_only": true},
+      {"image": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "namespace": "system", "serial": "runner", "read_only": true, "boot": true},
+      {"image": "abababababababababababababababababababababababababababababababab", "namespace": "acme", "serial": "c0", "read_only": true},
       {"volume": "vm-7f3c-data", "serial": "v-data"}
     ],
     "app": {"volumes": ["data"], "format": 1, "containers": [{"name": "ocr", "disk": "c0"}]}
@@ -188,7 +188,9 @@ const APP_VM: &str = r#"{
 #[test]
 fn an_app_vm_entry() {
     let d = vm_desired(&id(), 2, APP_VM.as_bytes()).unwrap();
-    assert!(matches!(&d.spec.disks[0].source, Source::Image(i) if i.starts_with("0f0f")));
+    assert!(
+        matches!(&d.spec.disks[0].source, Source::Image { id, namespace } if id.starts_with("0f0f") && namespace == "system")
+    );
     assert_eq!(
         d.spec.disks[2].source,
         Source::Volume("vm-7f3c-data".into())
@@ -202,10 +204,13 @@ fn an_app_vm_entry() {
 
 #[test]
 fn an_app_entry_that_does_not_hold() {
-    // A disk names a volume and an image, or neither.
+    // A disk names a volume and an image, or neither, or an image without
+    // its namespace, or a namespace for a volume.
     for disk in [
         r#"{"volume": "vm-7f3c-data", "image": "abababababababababababababababababababababababababababababababab", "serial": "c0", "read_only": true}"#,
         r#"{"serial": "c0", "read_only": true}"#,
+        r#"{"image": "abababababababababababababababababababababababababababababababab", "serial": "c0", "read_only": true}"#,
+        r#"{"volume": "vm-7f3c-data", "namespace": "acme", "serial": "c0", "read_only": true}"#,
     ] {
         let entry = APP_VM.replace(r#"{"volume": "vm-7f3c-data", "serial": "v-data"}"#, disk);
         assert!(vm_desired(&id(), 2, entry.as_bytes()).is_err(), "{disk}");

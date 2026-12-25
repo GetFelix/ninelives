@@ -21,6 +21,7 @@ mod intake;
 mod issuer;
 mod library;
 mod ls;
+mod people;
 mod render;
 mod replace;
 mod run;
@@ -1014,7 +1015,7 @@ fn out(text: &str, code: ExitCode) -> ExitCode {
     code
 }
 
-/// `fx issuer remove-operator --yes`: the issuer, then Felix.
+/// `fx issuer remove-operator --yes`: the issuer, `nl-people`, then Felix.
 fn remove_operator(
     conn: &issuer::IssuerConn,
     name: &str,
@@ -1031,11 +1032,15 @@ fn remove_operator(
         Ok(link) => link,
         Err(error) => return fail(&error),
     };
+    let mut people = match people::Tls::new(conn) {
+        Ok(people) => people,
+        Err(error) => return fail(&error),
+    };
     let mut cp = match controlplane::Https::new(cp) {
         Ok(cp) => cp,
         Err(error) => return fail(&error),
     };
-    let removed = cluster::remove_operator(&mut link, &mut cp, &conn.name, name);
+    let removed = cluster::remove_operator(&mut link, &mut people, &mut cp, &conn.name, name);
     let (text, code) = cluster::removed_text(name, &removed);
     let text = if json {
         let mut j = serde_json::json!({ "done": text.trim_end(), "exit": code }).to_string();
@@ -1068,6 +1073,27 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
         Ok(link) => link,
         Err(error) => return fail(&error),
     };
+    // The operator's client certificate from nl-people, before anything
+    // connects to Felix: the control plane takes no connection without it.
+    let certificate = match people::Tls::new(&c.issuer).and_then(|mut people| {
+        let spki = people::operator_spki(&c.issuer)?;
+        people::ensure(&store, &mut people, &spki, tokens::now())
+    }) {
+        Ok((path, got)) => {
+            if got == people::Got::Certified && !c.json {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "fx: a new client certificate from nl-people, good for an hour"
+                );
+            }
+            path
+        }
+        Err(error) => return fail(&error),
+    };
+    let c = &cluster::Cluster {
+        control_plane: cluster::with_certificate(c, certificate.clone()),
+        ..c.clone()
+    };
     let mut felix = match controlplane::Https::new(&c.control_plane) {
         Ok(cp) => cp,
         Err(error) => return fail(&error),
@@ -1084,6 +1110,8 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
                     let text = if c.json {
                         let mut j = serde_json::json!({
                             "token_file": path.to_string_lossy(),
+                            "cert_file": certificate.to_string_lossy(),
+                            "key_file": c.issuer.key_file.to_string_lossy(),
                             "audience": audience.felix(),
                             "got": how,
                         })
@@ -1091,12 +1119,21 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
                         j.push('\n');
                         j
                     } else {
+                        let mut stderr = std::io::stderr().lock();
                         if got == tokens::Got::Exchanged {
                             let _ = writeln!(
-                                std::io::stderr().lock(),
+                                stderr,
                                 "fx: a new Felix token chain, from an issuer assertion"
                             );
                         }
+                        // The token file alone on stdout, as before; the
+                        // certificate to present it with, on stderr.
+                        let _ = writeln!(
+                            stderr,
+                            "fx: present it with --cert-file {} --key-file {}",
+                            certificate.display(),
+                            c.issuer.key_file.display()
+                        );
                         format!("{}\n", path.display())
                     };
                     out(&text, ExitCode::SUCCESS)

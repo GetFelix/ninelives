@@ -3,5 +3,6 @@
 set -eu
 cd "$(dirname "$0")/.."
 python3 scripts/gen_docs.py
+python3 scripts/check_architecture.py
 python3 scripts/fetch_issues.py
 zola build "$@"

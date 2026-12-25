@@ -965,3 +965,57 @@ fn attach_refuses_a_volume_not_at_its_length() {
         Err(StepError::Missing)
     ));
 }
+
+#[test]
+fn a_volume_is_handed_to_the_vm_it_is_attached_to() {
+    let dir = TempDir::new();
+    let mut store = made(&dir);
+    let (root, web, db) = (id("web-1-root"), id("web-1"), id("db-1"));
+    let hand = |owner: &str| Action::Hand { owner: id(owner) };
+    let in_use =
+        |r: Result<Outcome, StepError>| assert!(matches!(r, Err(StepError::InUse)), "{r:?}");
+    // web-1's QEMU has the file: not handed, nothing changed.
+    let (fd, _) = store.attach(&root, &web, 9, 3, false, false).unwrap();
+    in_use(store.step(&step("web-1-root", 3, 2, hand("db-1"))));
+    assert_eq!(record(&dir, "web-1-root").owner, Some(web.clone()));
+    // Handing it to its owner is a no-op, even then.
+    assert_eq!(
+        store
+            .step(&step("web-1-root", 3, 3, hand("web-1")))
+            .unwrap(),
+        Outcome::Applied
+    );
+    drop(fd);
+    store.step(&step("web-1-root", 3, 4, hand("db-1"))).unwrap();
+    let r = record(&dir, "web-1-root");
+    assert_eq!(
+        (r.owner, r.attach, r.attached, r.length),
+        (Some(db.clone()), 0, false, 8 * MIB)
+    );
+    // web-1 gets it no more, at any epoch (L2); db-1 does, at its own epochs.
+    assert!(matches!(
+        store.attach(&root, &web, 10, 3, false, false),
+        Err(StepError::Owner)
+    ));
+    let (fd, _) = store.attach(&root, &db, 2, 1, false, false).unwrap();
+    drop(fd);
+    assert_eq!(store.detach(&web, 10).unwrap(), 0);
+    assert_eq!(store.detach(&db, 2).unwrap(), 1);
+    // The key is kept: the same step again is a replay.
+    assert_eq!(
+        store.step(&step("web-1-root", 3, 4, hand("db-1"))).unwrap(),
+        Outcome::Replayed
+    );
+    // Not a volume that is gone or was never made.
+    assert!(matches!(
+        store.step(&step("nope", 3, 5, hand("db-1"))),
+        Err(StepError::Missing)
+    ));
+    store
+        .step(&step("web-1-root", 3, 6, Action::Delete))
+        .unwrap();
+    assert!(matches!(
+        store.step(&step("web-1-root", 3, 7, hand("web-1"))),
+        Err(StepError::Deleted)
+    ));
+}

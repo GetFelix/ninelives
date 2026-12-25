@@ -61,8 +61,12 @@ fn decisions() {
     let mut s = seen(Some(record(8192, "web-1")));
     s.file_length = Some(12_288);
     assert_eq!(d(Some(&want), &s), step("grow"));
-    // Another VM's, another machine's, or deleted: left as it is.
-    assert_eq!(d(Some(&want), &seen(Some(record(8192, "db")))), Next::Wait);
+    // Another VM's: handed to the one it is attached to now.
+    assert_eq!(
+        d(Some(&want), &seen(Some(record(8192, "db")))),
+        step("hand")
+    );
+    // Another machine's, or deleted: left as it is.
     assert_eq!(
         d(Some(&set(3, "pve-1", "web-1", 8192)), &seen(None)),
         Next::Wait
@@ -110,6 +114,16 @@ fn decisions() {
                 .to_vec(),
     };
     assert_eq!(d(Some(&image), &seen(None)), Next::Wait);
+    // One that names its namespace and id is made from it.
+    let named = Desired::Set {
+        version: 3,
+        value: format!(
+            r#"{{"format":1,"host":"pve-2","owner":"web-1","length":8192,"image":"acme/{}"}}"#,
+            "ab".repeat(32)
+        )
+        .into_bytes(),
+    };
+    assert_eq!(d(Some(&named), &seen(None)), step("create"));
 }
 
 #[test]
@@ -190,6 +204,22 @@ async fn steps_on_a_real_store() {
             .unwrap(),
         Verdict::Done
     );
+    // Attached to db-1 now: handed, then settled.
+    let moved = set(5, "pve-2", "db-1", 16_384);
+    assert_eq!(
+        d(Some(&moved), &plugin.see(RES).await.unwrap()),
+        step("hand")
+    );
+    assert_eq!(
+        plugin
+            .act(RES, "hand", Some(&moved), 5, 6, &key("hand", 5, 13))
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let s = plugin.see(RES).await.unwrap();
+    assert_eq!(plugin.status(&s)["owner"], "db-1");
+    assert_eq!(d(Some(&moved), &s), Next::Settled);
     // An older epoch is refused: a later holder has acted.
     assert_eq!(
         plugin
@@ -199,7 +229,7 @@ async fn steps_on_a_real_store() {
                 Some(&Desired::Deleted),
                 5,
                 4,
-                &key("delete", 5, 13)
+                &key("delete", 6, 16)
             )
             .await
             .unwrap(),
@@ -264,4 +294,74 @@ async fn a_step_that_may_have_acted_is_an_error_for_the_loop_to_probe() {
             .is_err()
     );
     assert_eq!(*plugin.volumes.0.lock().unwrap(), 1);
+}
+
+/// A store whose image is missing until it is fetched.
+struct Fetching {
+    fetched: StdMutex<Vec<(ImageId, VolumeId)>>,
+    steps: StdMutex<Vec<Action>>,
+    fetch_ok: bool,
+}
+
+impl Volumes for Fetching {
+    async fn see(&self, volume: &VolumeId) -> Result<Observed> {
+        Ok(Observed {
+            volume: volume.clone(),
+            record: None,
+            file_length: None,
+        })
+    }
+    async fn step(&self, step: Step) -> Result<Result<(), StepError>> {
+        self.steps.lock().unwrap().push(step.action);
+        if self.fetched.lock().unwrap().is_empty() || !self.fetch_ok {
+            return Ok(Err(StepError::Image(ImageError::Missing)));
+        }
+        Ok(Ok(()))
+    }
+    async fn fetch(&self, image: &ImageId, namespace: &VolumeId) -> Result<(), FetchError> {
+        self.fetched
+            .lock()
+            .unwrap()
+            .push((*image, namespace.clone()));
+        if self.fetch_ok {
+            Ok(())
+        } else {
+            Err(FetchError::Refused("grant".into()))
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_volume_from_an_image_the_cache_lacks_fetches_it_first() {
+    let id = "cd".repeat(32);
+    let want = Desired::Set {
+        version: 3,
+        value: format!(
+            r#"{{"format":1,"host":"pve-2","owner":"web-1","length":8192,"image":"acme/{id}"}}"#
+        )
+        .into_bytes(),
+    };
+    for ok in [true, false] {
+        let plugin = VolumePlugin {
+            volumes: Fetching {
+                fetched: StdMutex::new(Vec::new()),
+                steps: StdMutex::new(Vec::new()),
+                fetch_ok: ok,
+            },
+            host: "pve-2".to_owned(),
+        };
+        let verdict = plugin
+            .act(RES, "create", Some(&want), 3, 5, &key("create", 3, 1))
+            .await
+            .unwrap();
+        assert_eq!(verdict, if ok { Verdict::Done } else { Verdict::Failed });
+        let fetched = plugin.volumes.fetched.lock().unwrap().clone();
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].0, ImageId::parse(&id).unwrap());
+        assert_eq!(fetched[0].1.as_str(), "acme");
+        let steps = plugin.volumes.steps.lock().unwrap().clone();
+        assert!(matches!(steps[0], Action::CreateFromImage { .. }));
+        // Taken again only once the image is here.
+        assert_eq!(steps.len(), if ok { 2 } else { 1 });
+    }
 }

@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }} | NineLives architecture{% endblock title %}
+{% block ogtitle %}{{ page.title }}{% endblock ogtitle %}
+{% block head %}
+<link rel="stylesheet" href="{{ get_url(path='css/architecture.css') }}?h={{ get_hash(path='css/architecture.css', sha_type=256, base64=false) | truncate(length=12, end='') }}">
+{% endblock head %}
+{% block main %}
+{% set a = load_data(path="data/architecture.toml") %}
+{% set v = load_data(path="data/architecture_view.json") %}
+{%- for p in a.parts %}{% if p.id == page.slug %}
+<article class="arch-part t-{{ p.lane }}">
+  <header class="page-head">
+    <div class="wrap">
+      <p class="eyebrow"><a href="/architecture/#at-{{ p.at }}">Architecture</a></p>
+      <ol class="lanes" aria-hidden="true">
+        {%- for l in ["ask", "decide", "log", "do", "out"] %}<li class="t-{{ l }}{% if l == p.lane %} here{% endif %}"></li>{% endfor %}
+      </ol>
+      <h1>{{ page.title }}</h1>
+      <p class="lede">{{ page.description }}</p>
+    </div>
+  </header>
+  <div class="page-body arch-page"><div class="wrap">
+    <div class="arch-cols">
+      <div class="arch-draw">
+        {{<arch_show show={a.show} />}}
+        <div class="sheet">
+          {%- for k in p.blocks %}
+          <section class="blk{% if k.frame %} framed{% endif %}">
+            {%- if k.title %}<h2>{{ k.title }}</h2>{% endif %}
+            {%- if k.frame %}<h2>{{ k.frame }}</h2>{% endif %}
+            {%- if k.text %}<p>{{ k.text }}</p>{% endif %}
+            {%- if k.tail %}
+            <div class="tail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><small>oldest</small><small>newest</small></div>
+            {%- endif %}
+            {%- if k.rows %}{% for r in k.rows %}
+            {%- if r.boxes %}
+            <div class="row{% if r.boxes | length > 3 %} many{% endif %}">
+              {%- for b in r.boxes %}
+              {{<arch_box b={b} thing={v.things[b.id]} tone={b.tone | default(value=p.lane)} />}}
+              {%- endfor %}
+            </div>
+            {%- else %}
+            <div class="arrows" aria-hidden="true">{% for w in r.arrows %}<span class="wire {{ w }}"></span>{% endfor %}{% if r.label %}<small>{{ r.label }}</small>{% endif %}</div>
+            {%- endif %}
+            {%- endfor %}{% endif %}
+            {%- if k.list %}
+            <ul class="{% if k.tree %}tree{% else %}rows{% endif %}">
+              {%- for b in k.list %}
+              {%- set thing = v.things[b.id] %}
+              <li data-state="{{ thing.is }}"><b>{{ b.name }}</b> <span>{{ b.text }}</span><i class="as"><span class="sr-only">({{ thing.label }})</span></i></li>
+              {%- endfor %}
+            </ul>
+            {%- endif %}
+            {%- if k.steps %}
+            <ol class="line">
+              {%- for b in k.steps %}
+              <li><i class="n" aria-hidden="true">{{ loop.index }}</i>{{<arch_box b={b} thing={v.things[b.id]} tone={b.tone | default(value=p.lane)} />}}</li>
+              {%- endfor %}
+            </ol>
+            {%- endif %}
+            {%- if k.after %}<p>{{ k.after }}</p>{% endif %}
+          </section>
+          {%- endfor %}
+        </div>
+      </div>
+      <aside class="arch-side">
+        <section><h2>Where it stands</h2><p>{{ p.today }}</p></section>
+        <section><h2>Decisions</h2>
+          <ul>
+            {%- for d in v.decisions %}{% if d.n in p.records %}
+            <li><a href="{{ d.url }}">{{ d.title }}</a> <code>{{ d.n }}</code>{% if d.status != "Accepted" %} <em>{{ d.status }}</em>{% endif %}</li>
+            {%- endif %}{% endfor %}
+          </ul>
+        </section>
+        <section><h2>Read more</h2>
+          <ul>
+            {%- for r in p.read %}
+            <li><a href="{% if r.url %}{{ r.url }}{% else %}{{ config.extra.repo }}/blob/main/{{ r.file }}{% endif %}">{{ r.name }}</a></li>
+            {%- endfor %}
+          </ul>
+        </section>
+      </aside>
+    </div>
+    <details class="pieces">
+      <summary><b>How far each piece is</b><span>Last change {{ v.changed[p.id] }}</span></summary>
+      <ul>
+        {%- for i in v.pieces[p.id] %}
+        {%- set t = v.things[i] %}
+        <li><i class="as" data-state="{{ t.is }}" aria-hidden="true"></i><b>{{ t.name }}</b><span>{{ t.label }}, {{ t.when }}</span><small>{% for s in t.see %}<a href="{{ s.url }}">{{ s.name }}</a> {% endfor %}</small></li>
+        {%- endfor %}
+      </ul>
+    </details>
+    <nav class="post-nav" aria-label="Next to this">
+      {%- if page.lower %}<a class="post-nav-prev" rel="prev" href="{{ page.lower.permalink }}"><span>Before</span>{{ page.lower.title }}</a>{% else %}<span></span>{% endif %}
+      {%- if page.higher %}<a class="post-nav-next" rel="next" href="{{ page.higher.permalink }}"><span>Next</span>{{ page.higher.title }}</a>{% endif %}
+    </nav>
+    <p class="back-line"><a class="post-back" href="/architecture/#at-{{ p.at }}">&larr; Back to the whole picture</a></p>
+  </div></div>
+</article>
+{%- endif %}{% endfor %}
+{% endblock main %}

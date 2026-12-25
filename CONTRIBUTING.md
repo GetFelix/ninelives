@@ -21,7 +21,13 @@ repeated) has to hold under scrutiny. These rules exist so it does.
    not write it, and the review tries to break it: the reviewer looks for
    the input, timing or failure that makes it wrong, not just for style.
    Designs and decision records get the same review.
-5. **CI decides.** `main` requires the `CI ok` check, which passes only when
+5. **Say it shipped.** A pull request that moves a feature on, from designed
+   to built or from built to running, moves its line on the
+   [architecture page](https://ninelives.getfelix.dev/architecture/) too:
+   `python3 site/scripts/ship.py <thing> runs <path>`
+   ([how](site/README.md#the-architecture-pages)). CI reminds you, and
+   doesn't fail for it.
+6. **CI decides.** `main` requires the `CI ok` check, which passes only when
    every job does. Pull requests are squash-merged.
 
 ## Component designs

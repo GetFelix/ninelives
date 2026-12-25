@@ -180,8 +180,16 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     env = env | {"FX_TOKEN_FILE": str(token)}
     fx = a.fx.resolve()
 
-    print(run(fx, "library", "start", "getfelix/threshold-alert", "--as", "kiln",
-              "--set", "above=80", "--module", a.module, env=env), flush=True)
+    start = [fx, "library", "start", "getfelix/threshold-alert", "--as", "kiln",
+             "--set", "above=80", "--module", a.module]
+    typo = subprocess.run([*start, "--in", "in=inn"], env=env, capture_output=True, text=True)
+    said = typo.stdout + typo.stderr
+    if typo.returncode != 1 or "inn" not in said:
+        raise SystemExit(f"FAILED: a stream that is not there: {typo.returncode}: {said}")
+    said = run(*start, env=env)
+    print(said, flush=True)
+    if "not checked" in said:
+        raise SystemExit("FAILED: a new name on a cluster that is up left something unchecked")
     follow.wait("the entry fx started runs", r"kiln-alert@node-\d:running", 60)
     alerts(stack, fx, env, "kiln-alert")
     if not a.app:

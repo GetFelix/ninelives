@@ -54,8 +54,12 @@ fn digest(c: Context) -> [u8; 32] {
 }
 
 impl Parts {
-    #[cfg(test)]
-    pub(crate) fn of_test(raw: impl Read, part_size: u64) -> io::Result<Self> {
+    /// As [`Parts::of`] with another part size: for tests of what reads a
+    /// record, with small parts. Such a record does not [`Parts::check`].
+    pub fn of_with_part(raw: impl Read, part_size: u64) -> io::Result<Self> {
+        if part_size == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "part size 0"));
+        }
         Self::of_parts(raw, part_size)
     }
 
@@ -108,6 +112,44 @@ impl Parts {
             part: part_size,
             parts,
         })
+    }
+
+    /// The record as text, for a step that takes it on a descriptor: `id`,
+    /// `length` and `part` lines, then a `sha256` line per part, in order.
+    pub fn to_text(&self) -> String {
+        let mut out = format!(
+            "id {}\nlength {}\npart {}\n",
+            self.id, self.length, self.part
+        );
+        for p in &self.parts {
+            out.push_str("sha256 ");
+            out.push_str(&ImageId::from_digest(*p).to_string());
+            out.push('\n');
+        }
+        out
+    }
+
+    /// [`Parts::to_text`] read back; refused unless it [`Parts::check`]s.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let mut lines = text.split_terminator('\n');
+        let mut field = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(' ');
+        let id = ImageId::parse(field("id")?)?;
+        let length = field("length")?.parse().ok()?;
+        let part = field("part")?.parse().ok()?;
+        let mut parts = Vec::new();
+        for line in lines {
+            parts.push(*ImageId::parse(line.strip_prefix("sha256 ")?)?.bytes());
+            if parts.len() as u64 > MAX_PARTS {
+                return None;
+            }
+        }
+        let p = Self {
+            id,
+            length,
+            part,
+            parts,
+        };
+        (text.ends_with('\n') && p.check()).then_some(p)
     }
 
     /// The parts fit the length: as many as [`count`] says.

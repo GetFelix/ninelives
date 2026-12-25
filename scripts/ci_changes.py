@@ -57,7 +57,7 @@ CRATES = {
     "mission_control": re.compile(r"^tools/mission-control/"),
     "storage_local": re.compile(r"^plugins/storage-local/"),
     "ops": re.compile(r"^ops/"),
-    "vm_backup": re.compile(r"^plugins/vm-backup/"),
+    "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),
     "vm_images": re.compile(r"^plugins/vm-images/"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),

@@ -32,6 +32,7 @@ mod linux {
     use std::process::ExitCode;
 
     use nl_vm_backup::https::Tls;
+    use nl_vm_backup::image::{self, Linked};
     use nl_vm_backup::repo::{S3Store, system_now};
     use nl_vm_backup::service::{
         self, Command, Config, MAX_CONFIG_FILE, MAX_SECRET_FILE, StepError, Taken, UsageError,
@@ -72,6 +73,17 @@ mod linux {
                 .map(|i| fds.swap_remove(i).1)
                 .ok_or_else(|| UsageError::Args(format!("descriptor {n} not taken")))
         };
+        if let service::Step::ImageFetch {
+            record_fd,
+            link_fd,
+            out_fd,
+        } = &command.step
+        {
+            let record = read_limited(File::from(owned(*record_fd)?), 1 << 20, "record")?;
+            let link = read_limited(File::from(owned(*link_fd)?), 8 << 10, "link")?;
+            let out = File::from(owned(*out_fd)?);
+            return image_fetch(&command, &record, &link, &out);
+        }
         let taken = match &command.step {
             service::Step::BackUp { spec_fd, disks, .. } => {
                 let spec = read_limited(
@@ -125,6 +137,43 @@ mod linux {
         service::run(&store, &config.prefix, &key, &command, taken)
     }
 
+    /// `image-fetch`: the config's endpoint and CA only; no key is read.
+    fn image_fetch(
+        command: &Command,
+        record: &[u8],
+        link: &[u8],
+        out: &File,
+    ) -> Result<Vec<String>, StepError> {
+        let until = std::time::Instant::now()
+            .checked_add(command.timeout)
+            .ok_or_else(|| UsageError::Args("--timeout".into()))?;
+        let record = std::str::from_utf8(record)
+            .ok()
+            .and_then(nl_vm_images::parts::Parts::from_text)
+            .ok_or_else(|| UsageError::Args("the record does not read".into()))?;
+        let link = std::str::from_utf8(link)
+            .map(|l| l.trim_end_matches('\n'))
+            .map_err(|_| UsageError::Args("the link is not text".into()))?;
+        let text = read_path(&command.config, MAX_CONFIG_FILE)?;
+        let text = String::from_utf8(text)
+            .map_err(|_| UsageError::Args("the config is not UTF-8".into()))?;
+        let config = Config::parse(&text)?;
+        let tls = Tls::from_pem(&read_path(&config.ca, MAX_CONFIG_FILE.saturating_mul(16))?)
+            .map_err(|e| UsageError::Args(format!("{}: {e}", config.ca)))?;
+        let target = image::link_target(link, &config.endpoint).map_err(StepError::Image)?;
+        let ranges = Linked {
+            tls: &tls,
+            endpoint: &config.endpoint,
+            target,
+        };
+        let done = image::fetch(&ranges, &record, out, until).map_err(StepError::Image)?;
+        Ok(vec![
+            format!("read={}", done.read),
+            format!("written={}", done.written),
+            format!("again={}", done.again),
+        ])
+    }
+
     pub(crate) fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
@@ -150,7 +199,7 @@ mod linux {
                 let _ = writeln!(io::stderr(), "nl-backup: {e}\n{}", service::USAGE);
                 ExitCode::from(2)
             }
-            Err(StepError::Repo(e)) => {
+            Err(e @ (StepError::Repo(_) | StepError::Image(_))) => {
                 let _ = writeln!(io::stderr(), "nl-backup: {e}");
                 ExitCode::from(1)
             }

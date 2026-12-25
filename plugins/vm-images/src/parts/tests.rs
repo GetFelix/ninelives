@@ -61,7 +61,7 @@ const P: u64 = 64 << 10;
 #[test]
 fn parts_of_an_image_and_its_fetch() {
     let len = 2 * P + 4096;
-    let record = Parts::of_test(pattern(len), P).unwrap();
+    let record = Parts::of_with_part(pattern(len), P).unwrap();
     // Not a record: its parts are not PART.
     assert!(!record.check());
     assert_eq!(record.parts.len(), 3);
@@ -85,7 +85,7 @@ fn what_a_fetch_refuses_and_a_rewind() {
     let len = 2 * P + 4096;
     let mut all = Vec::new();
     pattern(len).read_to_end(&mut all).unwrap();
-    let record = Parts::of_test(&all[..], P).unwrap();
+    let record = Parts::of_with_part(&all[..], P).unwrap();
 
     // A byte changed in part 1: refused as that part, as it ends.
     let mut bad = all.clone();
@@ -128,4 +128,26 @@ fn a_four_gib_image() {
     assert!(record.check());
     assert_eq!(record.parts.len(), 16);
     assert_eq!(fetch(&record, pattern(len)), Ok(()));
+}
+
+#[test]
+fn a_record_as_text() {
+    let record = Parts {
+        id: crate::ImageId::from_digest([1; 32]),
+        length: PART + 512,
+        part: PART,
+        parts: vec![[2; 32], [3; 32]],
+    };
+    let text = record.to_text();
+    assert!(text.starts_with("id 0101"), "{text}");
+    assert_eq!(Parts::from_text(&text), Some(record.clone()));
+    // A part too few, another part size, no last newline, an extra line.
+    let short = text.rsplitn(3, '\n').nth(2).unwrap().to_owned() + "\n";
+    assert_eq!(Parts::from_text(&short), None);
+    assert_eq!(
+        Parts::from_text(&text.replace("part 268435456", "part 4096")),
+        None
+    );
+    assert_eq!(Parts::from_text(text.trim_end()), None);
+    assert_eq!(Parts::from_text(&(text + "x\n")), None);
 }

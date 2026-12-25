@@ -39,6 +39,7 @@ nl-backup --config PATH [--timeout SECS] STEP
   list
   delete --vm VM --backup ID
   collect
+  image-fetch --record-fd FD --link-fd FD --out-fd FD   a VM image by a signed link
 ```
 
 The config is `name value` lines: `endpoint`, `port` (optional), `region`, `bucket`, `prefix`, `ca`, and the paths of three secret files, `access-key-file`, `secret-key-file` and `repository-key-file` (64 hex digits). The config holds no secret itself, so the files can come from whichever secret source the cluster settles on (vm-backup.md, "Keys and credentials").
@@ -48,3 +49,15 @@ Not yet: the init service entry and user, and the host side that runs it (storag
 ```
 cargo test --features host
 ```
+
+### Images
+
+`image-fetch` puts a VM image into a descriptor storage-local made
+([vm-images.md](../../docs/components/vm-images.md), "Fetching onto a
+machine"). The image's record (`nl_vm_images::parts::Parts`, as text) and
+the signed link come on descriptors of their own; the link must name this
+machine's endpoint and bucket, or nothing is sent. It reads the object in
+8 MiB ranges, writes only those that hold data, checks each 256 MiB part as
+it ends and reads a part that does not match once more, then checks the
+whole against the id. It reads no key. `Request::presign` in the S3 module
+gives the links `nl-links` hands out.

@@ -101,12 +101,20 @@ fn main() {
 #[cfg(feature = "desktop")]
 fn main() {
     use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+    const TITLE: &str = "NineLives mission control";
     let window = WindowBuilder::new()
-        .with_title("NineLives mission control")
+        .with_title(TITLE)
         .with_inner_size(LogicalSize::new(1440.0, 900.0))
         .with_min_inner_size(LogicalSize::new(390.0, 600.0));
+    // The web build's page, so the desktop one also says its language. dx fills
+    // in the title there; here nothing does.
+    let index = include_str!("../index.html").replace("{app_title}", TITLE);
+    let config = Config::new()
+        .with_menu(None)
+        .with_window(window)
+        .with_custom_index(index);
     dioxus::LaunchBuilder::desktop()
-        .with_cfg(Config::new().with_menu(None).with_window(window))
+        .with_cfg(config)
         .launch(App);
 }
 

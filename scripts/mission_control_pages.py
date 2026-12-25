@@ -20,7 +20,8 @@ A page fails when it:
 - has no heading, so it did not render;
 - does not say "Sample data" (I1 in docs/components/mission-control.md);
 - logs an error, which is also where a Rust panic shows;
-- is wider than the screen, unless KNOWN_WIDE lists it.
+- is wider than the screen, unless KNOWN_WIDE lists it;
+- has a box that cuts off what does not fit, with no way to scroll to it.
 
 axe-core's WCAG 2.2 A and AA rules run on every page too. A rule that breaks
 fails the run unless KNOWN_RULES lists it. Both lists name the issue that will
@@ -75,14 +76,11 @@ PAGES = [
 # A laptop, a small window beside something else, and a phone.
 SIZES = [(1440, 900), (1024, 768), (390, 844)]
 
-# What is wrong today, each with the issue that will fix it: axe rules by page,
-# and pages wider than the screen by width. "*" is every page, for a fault in
-# what surrounds them.
-KNOWN_RULES = dict.fromkeys([
-    ("aria-required-children", "*"), ("html-has-lang", "*"), ("link-in-text-block", "*"), ("listitem", "*"),
-    ("scrollable-region-focusable", "capacity"), ("scrollable-region-focusable", "stats"),
-    ("scrollable-region-focusable", "workloads"), ("target-size", "cluster")], "#485")
-KNOWN_WIDE = dict.fromkeys([("access", 1024), ("access", 390), ("audit", 390), ("stats", 390), ("vm", 390)], "#485")
+# What is wrong and has to wait, each with the issue that will fix it: axe rules
+# by (rule, page), and pages wider than the screen by (page, width). The page
+# "*" is every page, for a fault in what surrounds them.
+KNOWN_RULES: dict[tuple[str, str], str] = {}
+KNOWN_WIDE: dict[tuple[str, int], str] = {}
 
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 
@@ -102,8 +100,10 @@ const screen = arguments[0];
 // The closed drawer is drawn beside the screen, so having a size is not enough.
 const shown = (e) => {
   const r = e.getBoundingClientRect();
-  return r.width > 0 && r.height > 0 && r.right > 0 && r.left < screen;
+  return r.width > 0 && r.height > 0 && r.right > 0 && r.left < screen
+    && e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
 };
+const name = (e) => e.tagName.toLowerCase() + (e.classList.length ? '.' + [...e.classList].join('.') : '');
 const doc = document.scrollingElement;
 const page = document.querySelector('.page');
 // Above phone size the page scrolls in its own box, which hides a page that is
@@ -114,16 +114,45 @@ const wide = [];
 if (over > 0) {
   for (const e of document.querySelectorAll('body *')) {
     if (e.getBoundingClientRect().right > edge + 1 && wide.length < 5) {
-      wide.push(e.tagName.toLowerCase() + (e.classList.length ? '.' + [...e.classList].join('.') : ''));
+      wide.push(name(e));
     }
   }
 }
+// A box that hides what does not fit cuts it off where nobody can scroll to
+// it. Text that ends in an ellipsis, and text only a screen reader gets, are
+// meant to be cut, and a field scrolls with its cursor. What CSS draws around
+// the content, such as a glow, is not content.
+// scrollWidth counts what CSS draws too, so the content is measured as well:
+// every box and text inside, down to the next box that clips or scrolls.
+const cutBy = (e) => {
+  const line = document.createRange();
+  let right = -Infinity;
+  const measure = (box) => {
+    for (const n of box.childNodes) {
+      if (n.nodeType === Node.TEXT_NODE && n.data.trim()) {
+        line.selectNodeContents(n);
+        right = Math.max(right, line.getBoundingClientRect().right);
+      } else if (n.nodeType === Node.ELEMENT_NODE) {
+        right = Math.max(right, n.getBoundingClientRect().right);
+        if (getComputedStyle(n).overflowX === 'visible') measure(n);
+      }
+    }
+  };
+  measure(e);
+  return Math.min(right - e.getBoundingClientRect().right, e.scrollWidth - e.clientWidth);
+};
+const cut = [...document.querySelectorAll('body *')].filter((e) => {
+  if (!(e instanceof HTMLElement) || e.closest('.sr') || e.matches('input, textarea, select')) return false;
+  const s = getComputedStyle(e);
+  return ['hidden', 'clip'].includes(s.overflowX) && s.textOverflow !== 'ellipsis' && cutBy(e) > 1;
+}).slice(0, 5).map((e) => `${name(e)} by ${Math.round(cutBy(e))} px`);
 const inner = page ? page.scrollHeight - page.clientHeight : 0;
 return {
   heading: (document.querySelector('h1')?.textContent || '').trim(),
   sample: [...document.querySelectorAll('.chip')].some((c) => c.textContent.trim() === 'Sample data' && shown(c)),
   over,
   wide,
+  cut,
   height: Math.max(doc.scrollHeight, window.innerHeight + inner),
 };
 """
@@ -276,6 +305,7 @@ def problems(look: dict, errors: list[str]) -> list[str]:
         out.append("no heading: the page did not render")
     if not look["sample"]:
         out.append('no visible "Sample data" chip (I1)')
+    out += [f"cut off with no way to scroll to it: {c}" for c in look["cut"]]
     return out + [f"console: {e[:400]}" for e in errors]
 
 
@@ -354,6 +384,7 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
            and browser.run("return document.getElementById('jump').value === 'l';"))
 
     saved = out / "saved"
+    shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's
     saved.mkdir(parents=True, exist_ok=True)
     browser.cdp("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(saved.resolve()))
     browser.call("POST", "/url", {"url": base + "/audit"})

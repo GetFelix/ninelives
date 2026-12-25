@@ -856,12 +856,13 @@ All under `$DATA`, through directories the init made
 |---|---|---|---|
 | `join/pending/` | 0700, `nl-join` | The join's own crash-recovery state | Created first, removed last |
 | `join/pending/keys` | 0600 | The private keys | Before the Proof is sent; removed once the keys are installed |
+| `join/pending/issuers` | 0600 | The join's own `join/env` lines: `NINELIVES_ISSUERS`, the config's issuer addresses comma-separated in its order, `NINELIVES_ISSUER_NAME`, and `NINELIVES_ATTESTED`, `1` if this join attested and `0` if not, each only where the image's `--join-env` lists it, since the init refuses a name no service takes. For the renewal helpers ([renew.md](renew.md)); saved here because the config partition is zeroed before the run ends | Right after the checks pass, before `issuer-root` |
 | `join/pending/issuer-root` | 0600 | The issuer root the connection was pinned to, DER. Issued does not carry it, and step 9 installs it | Right after the checks pass, before `issued` |
 | `join/pending/issued` | 0600 | The issuer's Issued answer, verbatim | Right after the checks pass |
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |
 | `credentials/<service>/*.key`, `*.pem` | 0640, group service (setgid directory) | As in the table above | After `issued` is saved |
 | `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
-| `join/env` | 0640, group init | `NAME=value` lines from the answer | After the credentials |
+| `join/env` | 0640, group init | `NAME=value` lines from the answer, then those in `join/pending/issuers`. An answer that sets either of the join's own names is refused | After the credentials |
 | `join/role` | 0640, group init | The role name | Last |
 | `join/fingerprint` | 0640, group init | A core join's key fingerprint as the console shows it, one line, which the init puts on the console | While a core join waits for an operator; removed after `role` |
 
@@ -886,7 +887,8 @@ place, and its directory `fsync`ed. Before `role`, the join calls `syncfs` on
 7. If `join/pending/keys` exists and covers exactly the kinds asked for,
    load it; if it exists and does not, permanent failure; otherwise generate
    the keys and save them. Then send the Proof.
-8. Check the answer, save the pinned issuer root as
+8. Check the answer, save the join's own env lines as
+   `join/pending/issuers` and the pinned issuer root as
    `join/pending/issuer-root`, then save the answer as
    `join/pending/issued`.
 9. Write every credential file, the four root files in `trust/`, and `env`.

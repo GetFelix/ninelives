@@ -97,6 +97,12 @@ pub(crate) fn lists(route: &Route, noun: &str) -> bool {
     )
 }
 
+/// Whether `route` lists the requests itself, so the strip at the bottom would
+/// only repeat its rows.
+pub(crate) fn lists_requests(route: &Route) -> bool {
+    matches!(route, Route::Activity {})
+}
+
 /// A page that shares its sidebar entry with others.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
@@ -322,6 +328,14 @@ mod tests {
             assert!(lists(&route, "vm"));
             assert!(!lists(&route, "volume"));
             assert_eq!(Item::of(&route), None);
+        }
+    }
+
+    #[test]
+    fn only_the_page_of_requests_goes_without_the_strip() {
+        assert!(lists_requests(&Route::Activity {}));
+        for route in [Item::Overview.route(), why(""), Route::Audit {}] {
+            assert!(!lists_requests(&route), "{route:?}");
         }
     }
 

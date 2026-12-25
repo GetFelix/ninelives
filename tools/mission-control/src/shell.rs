@@ -16,6 +16,7 @@ use crate::library;
 use crate::names::{self, Known, Nothing, Row, Thing};
 use crate::nav::{self, Found, Item};
 use crate::teams::{self, Session};
+use crate::ui::Scroll;
 use crate::view::View;
 use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
 
@@ -745,183 +746,6 @@ pub(crate) fn Shell() -> Element {
                         }
                     }
                 }
-                div {
-                    class: "seg tree-by",
-                    role: "group",
-                    "aria-label": "Group the tree",
-                    for (by , label) in tree_groupings {
-                        button {
-                            key: "{label}",
-                            class: if tree_by() == by { "btn on" } else { "btn" },
-                            "aria-pressed": tree_by() == by,
-                            onclick: move |_| tree_by.set(by),
-                            {label}
-                        }
-                    }
-                }
-                ul { class: "tree-list",
-                    if tree_by() == TreeBy::Name {
-                        for n in tree_notices {
-                            li { key: "{n.title}", class: "t-note", title: "{n.detail}", "{n.title}" }
-                        }
-                    } else {
-                        if let Some(n) = workloads_notice {
-                            li { class: "t-note", title: "{n.detail}", "{n.title}" }
-                        }
-                        if let (Some(n), true) = (machines_notice, datacenter) {
-                            li { class: "t-note", title: "{n.detail}", "{n.title}" }
-                        }
-                    }
-                    match tree_by() {
-                        TreeBy::Name => rsx! {
-                            li { class: "t0",
-                                Link {
-                                    class: "t-row",
-                                    active_class: "active",
-                                    to: Route::names("/"),
-                                    onclick: move |_| tree_open.set(false),
-                                    span { class: "t-name mono strong", "/" }
-                                    span { class: "t-word", {place.name()} }
-                                }
-                            }
-                            for row in named {
-                                NameRow { key: "{row.path}-{row.name}", row, whole, turned }
-                            }
-                        },
-                        TreeBy::Machine if datacenter => rsx! {
-                            li { class: "t0",
-                                Link {
-                                    class: "t-row",
-                                    to: Route::Machines { view: View::default() },
-                                    onclick: move |_| tree_open.set(false),
-                                    span { class: if any_lost { "t-dot warn" } else { "t-dot {healthy}" } }
-                                    span { class: "t-name strong", {place.name()} }
-                                    span { class: "t-word",
-                                        if machines_known {
-                                            "{machines.len()} machines"
-                                        } else {
-                                            "not known"
-                                        }
-                                    }
-                                }
-                            }
-                            for group in groups(&machines) {
-                                li { key: "{group}", class: "t-h", "{group}" }
-                                for m in machines.iter().filter(|m| m.group == group) {
-                                    li { key: "{m.id}", class: "t1",
-                                        Link {
-                                            class: "t-row",
-                                            to: machine_link(&m.id),
-                                            onclick: move |_| tree_open.set(false),
-                                            span { class: if m.lost { "t-dot bad" } else { "t-dot {healthy}" } }
-                                            span { class: "t-name", "{m.id}" }
-                                            span { class: if m.lost { "t-word bad" } else { "t-word" }, "{m.word}" }
-                                        }
-                                    }
-                                    for w in held_by(&m.id) {
-                                        WorkloadRow {
-                                            key: "{m.id}-{w}",
-                                            name: w.clone(),
-                                            state: ("dim", ""),
-                                            depth: 2,
-                                        }
-                                    }
-                                    for o in crate::plugins::on_machine(&plugins, &resources, &m.id) {
-                                        ResourceRow {
-                                            key: "{m.id}-{o.name}",
-                                            noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
-                                            name: o.name.to_string(),
-                                            state: o.state.to_string(),
-                                        }
-                                    }
-                                }
-                            }
-                            if !crate::plugins::cluster(&plugins, &resources).is_empty() {
-                                li { class: "t-h", "Cluster" }
-                            }
-                            for o in crate::plugins::cluster(&plugins, &resources) {
-                                ResourceRow {
-                                    key: "cluster-{o.name}",
-                                    noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
-                                    name: o.name.to_string(),
-                                    state: o.state.to_string(),
-                                }
-                            }
-                        },
-                        TreeBy::Machine => rsx! {
-                            li { class: "t-note",
-                                "Machines are cluster scope. Your role in {s.tenant} shows its programs only."
-                            }
-                            for w in workloads.iter().filter(|w| !w.system) {
-                                WorkloadRow {
-                                    key: "{w.name}",
-                                    name: w.name.to_string(),
-                                    state: seen_as(w),
-                                    depth: 1,
-                                }
-                            }
-                        },
-                        TreeBy::State => rsx! {
-                            for (cls , head) in tree_states {
-                                li { key: "{head}", class: "t-h", "{head}" }
-                                if cls == "bad" && datacenter {
-                                    for m in machines.iter().filter(|m| m.lost) {
-                                        li { key: "{m.id}", class: "t1",
-                                            Link {
-                                            class: "t-row",
-                                            to: machine_link(&m.id),
-                                            onclick: move |_| tree_open.set(false),
-                                                span { class: "t-dot bad" }
-                                                span { class: "t-name", "{m.id}" }
-                                                span { class: "t-word bad", "lost" }
-                                            }
-                                        }
-                                    }
-                                }
-                                for w in workloads.iter().filter(|w| workload_state(w).0 == cls) {
-                                    WorkloadRow {
-                                        key: "{w.name}",
-                                        name: w.name.to_string(),
-                                        state: seen_as(w),
-                                        depth: 1,
-                                    }
-                                }
-                            }
-                        },
-                        TreeBy::Tenant => rsx! {
-                            // What other tenants have is the sample's alone.
-                            for t in tenants.iter().filter(|t| whole || t.id == s.tenant) {
-                                li { key: "{t.id}", class: "t0",
-                                    div { class: "t-row",
-                                        span { class: if t.id == s.tenant { "t-dot ok" } else { "t-dot dim" } }
-                                        span { class: "t-name strong", "{t.id}" }
-                                        span { class: "t-word",
-                                            if t.id != s.tenant {
-                                                "{t.workloads} programs"
-                                            } else if workloads_known {
-                                                "{workloads.len()} programs"
-                                            } else {
-                                                "not known"
-                                            }
-                                        }
-                                    }
-                                }
-                                if t.id == s.tenant {
-                                    for w in workloads.iter() {
-                                        WorkloadRow {
-                                            key: "{t.id}-{w.name}",
-                                            name: w.name.to_string(),
-                                            state: seen_as(w),
-                                            depth: 1,
-                                        }
-                                    }
-                                } else {
-                                    li { key: "{t.id}-note", class: "t-note", "Switch tenant to see it: {t.about}." }
-                                }
-                            }
-                        },
-                    }
-                }
                 for (group , items) in nav::GROUPS {
                     nav { class: "nav", "aria-label": group,
                         for item in items.iter().copied() {
@@ -946,6 +770,185 @@ pub(crate) fn Shell() -> Element {
                                     {crate::ui::capitalize(k.plural)}
                                 }
                             }
+                        }
+                    }
+                }
+                div {
+                    class: "seg tree-by",
+                    role: "group",
+                    "aria-label": "Group the tree",
+                    for (by , label) in tree_groupings {
+                        button {
+                            key: "{label}",
+                            class: if tree_by() == by { "btn on" } else { "btn" },
+                            "aria-pressed": tree_by() == by,
+                            onclick: move |_| tree_by.set(by),
+                            {label}
+                        }
+                    }
+                }
+                Scroll { label: "Tree",
+                    ul { class: "tree-list",
+                        if tree_by() == TreeBy::Name {
+                            for n in tree_notices {
+                                li { key: "{n.title}", class: "t-note", title: "{n.detail}", "{n.title}" }
+                            }
+                        } else {
+                            if let Some(n) = workloads_notice {
+                                li { class: "t-note", title: "{n.detail}", "{n.title}" }
+                            }
+                            if let (Some(n), true) = (machines_notice, datacenter) {
+                                li { class: "t-note", title: "{n.detail}", "{n.title}" }
+                            }
+                        }
+                        match tree_by() {
+                            TreeBy::Name => rsx! {
+                                li { class: "t0",
+                                    Link {
+                                        class: "t-row",
+                                        active_class: "active",
+                                        to: Route::names("/"),
+                                        onclick: move |_| tree_open.set(false),
+                                        span { class: "t-name mono strong", "/" }
+                                        span { class: "t-word", {place.name()} }
+                                    }
+                                }
+                                for row in named {
+                                    NameRow { key: "{row.path}-{row.name}", row, whole, turned }
+                                }
+                            },
+                            TreeBy::Machine if datacenter => rsx! {
+                                li { class: "t0",
+                                    Link {
+                                        class: "t-row",
+                                        to: Route::Machines { view: View::default() },
+                                        onclick: move |_| tree_open.set(false),
+                                        span { class: if any_lost { "t-dot warn" } else { "t-dot {healthy}" } }
+                                        span { class: "t-name strong", {place.name()} }
+                                        span { class: "t-word",
+                                            if machines_known {
+                                                "{machines.len()} machines"
+                                            } else {
+                                                "not known"
+                                            }
+                                        }
+                                    }
+                                }
+                                for group in groups(&machines) {
+                                    li { key: "{group}", class: "t-h", "{group}" }
+                                    for m in machines.iter().filter(|m| m.group == group) {
+                                        li { key: "{m.id}", class: "t1",
+                                            Link {
+                                                class: "t-row",
+                                                to: machine_link(&m.id),
+                                                onclick: move |_| tree_open.set(false),
+                                                span { class: if m.lost { "t-dot bad" } else { "t-dot {healthy}" } }
+                                                span { class: "t-name", "{m.id}" }
+                                                span { class: if m.lost { "t-word bad" } else { "t-word" }, "{m.word}" }
+                                            }
+                                        }
+                                        for w in held_by(&m.id) {
+                                            WorkloadRow {
+                                                key: "{m.id}-{w}",
+                                                name: w.clone(),
+                                                state: ("dim", ""),
+                                                depth: 2,
+                                            }
+                                        }
+                                        for o in crate::plugins::on_machine(&plugins, &resources, &m.id) {
+                                            ResourceRow {
+                                                key: "{m.id}-{o.name}",
+                                                noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
+                                                name: o.name.to_string(),
+                                                state: o.state.to_string(),
+                                            }
+                                        }
+                                    }
+                                }
+                                if !crate::plugins::cluster(&plugins, &resources).is_empty() {
+                                    li { class: "t-h", "Cluster" }
+                                }
+                                for o in crate::plugins::cluster(&plugins, &resources) {
+                                    ResourceRow {
+                                        key: "cluster-{o.name}",
+                                        noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
+                                        name: o.name.to_string(),
+                                        state: o.state.to_string(),
+                                    }
+                                }
+                            },
+                            TreeBy::Machine => rsx! {
+                                li { class: "t-note",
+                                    "Machines are cluster scope. Your role in {s.tenant} shows its programs only."
+                                }
+                                for w in workloads.iter().filter(|w| !w.system) {
+                                    WorkloadRow {
+                                        key: "{w.name}",
+                                        name: w.name.to_string(),
+                                        state: seen_as(w),
+                                        depth: 1,
+                                    }
+                                }
+                            },
+                            TreeBy::State => rsx! {
+                                for (cls , head) in tree_states {
+                                    li { key: "{head}", class: "t-h", "{head}" }
+                                    if cls == "bad" && datacenter {
+                                        for m in machines.iter().filter(|m| m.lost) {
+                                            li { key: "{m.id}", class: "t1",
+                                                Link {
+                                                class: "t-row",
+                                                to: machine_link(&m.id),
+                                                onclick: move |_| tree_open.set(false),
+                                                    span { class: "t-dot bad" }
+                                                    span { class: "t-name", "{m.id}" }
+                                                    span { class: "t-word bad", "lost" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    for w in workloads.iter().filter(|w| workload_state(w).0 == cls) {
+                                        WorkloadRow {
+                                            key: "{w.name}",
+                                            name: w.name.to_string(),
+                                            state: seen_as(w),
+                                            depth: 1,
+                                        }
+                                    }
+                                }
+                            },
+                            TreeBy::Tenant => rsx! {
+                                // What other tenants have is the sample's alone.
+                                for t in tenants.iter().filter(|t| whole || t.id == s.tenant) {
+                                    li { key: "{t.id}", class: "t0",
+                                        div { class: "t-row",
+                                            span { class: if t.id == s.tenant { "t-dot ok" } else { "t-dot dim" } }
+                                            span { class: "t-name strong", "{t.id}" }
+                                            span { class: "t-word",
+                                                if t.id != s.tenant {
+                                                    "{t.workloads} programs"
+                                                } else if workloads_known {
+                                                    "{workloads.len()} programs"
+                                                } else {
+                                                    "not known"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if t.id == s.tenant {
+                                        for w in workloads.iter() {
+                                            WorkloadRow {
+                                                key: "{t.id}-{w.name}",
+                                                name: w.name.to_string(),
+                                                state: seen_as(w),
+                                                depth: 1,
+                                            }
+                                        }
+                                    } else {
+                                        li { key: "{t.id}-note", class: "t-note", "Switch tenant to see it: {t.about}." }
+                                    }
+                                }
+                            },
                         }
                     }
                 }
@@ -983,91 +986,94 @@ pub(crate) fn Shell() -> Element {
                     Outlet::<Route> {}
                 }
             }
-            footer { class: "reqs", "aria-label": "Requests",
-                div { class: "reqs-head",
-                    // Two buttons, one per width, so each says what a press
-                    // does there while the strip is still left to the width.
-                    button {
-                        class: "btn reqs-wide",
-                        "aria-expanded": strip() != Strip::Closed,
-                        onclick: move |_| {
-                            let next = if strip() == Strip::Closed { Strip::Open } else { Strip::Closed };
-                            strip.set(next);
-                        },
-                        if strip() == Strip::Closed {
-                            "Show"
-                        } else {
-                            "Hide"
-                        }
-                    }
-                    span { class: "strong reqs-title", "Requests" }
-                    span { class: "muted xs reqs-sum",
-                        if requests_known {
-                            if place.sample() {
-                                "{requests.len()} in {tenant} · "
+            // A page that lists the requests itself has no strip under it.
+            if !nav::lists_requests(&route) {
+                footer { class: "reqs", "aria-label": "Requests",
+                    div { class: "reqs-head",
+                        // Two buttons, one per width, so each says what a press
+                        // does there while the strip is still left to the width.
+                        button {
+                            class: "btn reqs-wide",
+                            "aria-expanded": strip() != Strip::Closed,
+                            onclick: move |_| {
+                                let next = if strip() == Strip::Closed { Strip::Open } else { Strip::Closed };
+                                strip.set(next);
+                            },
+                            if strip() == Strip::Closed {
+                                "Show"
                             } else {
-                                "the last {requests.len()} in {tenant} · "
+                                "Hide"
                             }
-                            span { class: if refused > 0 { "bad" } else { "" }, "{refused} refused" }
-                            if requests_stale {
-                                " · out of date"
+                        }
+                        span { class: "strong reqs-title", "Requests" }
+                        span { class: "muted xs reqs-sum",
+                            if requests_known {
+                                if place.sample() {
+                                    "{requests.len()} in {tenant} · "
+                                } else {
+                                    "the last {requests.len()} in {tenant} · "
+                                }
+                                span { class: if refused > 0 { "bad" } else { "" }, "{refused} refused" }
+                                if requests_stale {
+                                    " · out of date"
+                                }
+                            } else {
+                                "not known"
                             }
-                        } else {
-                            "not known"
+                            span { class: "reqs-note", " · each request and admission's answer is a record" }
                         }
-                        span { class: "reqs-note", " · each request and admission's answer is a record" }
-                    }
-                    Link { class: "xs reqs-all", to: Route::Activity {}, "All in Activity" }
-                    button {
-                        class: "icon-btn reqs-narrow",
-                        "aria-label": "Requests",
-                        "aria-expanded": strip() == Strip::Open,
-                        onclick: move |_| {
-                            let next = if strip() == Strip::Open { Strip::Closed } else { Strip::Open };
-                            strip.set(next);
-                        },
-                        svg {
-                            class: "chev",
-                            view_box: "0 0 24 24",
-                            width: "18",
-                            height: "18",
-                            fill: "none",
-                            stroke: "currentColor",
-                            stroke_width: "2",
-                            "aria-hidden": "true",
-                            path { d: "M6 15l6-6 6 6" }
+                        Link { class: "xs reqs-all", to: Route::Activity {}, "All in Activity" }
+                        button {
+                            class: "icon-btn reqs-narrow",
+                            "aria-label": "Requests",
+                            "aria-expanded": strip() == Strip::Open,
+                            onclick: move |_| {
+                                let next = if strip() == Strip::Open { Strip::Closed } else { Strip::Open };
+                                strip.set(next);
+                            },
+                            svg {
+                                class: "chev",
+                                view_box: "0 0 24 24",
+                                width: "18",
+                                height: "18",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "2",
+                                "aria-hidden": "true",
+                                path { d: "M6 15l6-6 6 6" }
+                            }
                         }
                     }
-                }
-                if strip() != Strip::Closed {
-                    if let Some(n) = requests_notice {
-                        p { class: "xs muted", role: "status", style: "margin:0;padding:0 var(--space-4) var(--space-2)", "{n.title} {n.detail}" }
-                    }
-                    div { class: "scroll reqs-body",
-                        table { class: "table dense",
-                            tbody {
-                                for e in requests.iter().take(5) {
-                                    tr { key: "{e.source.name()}{e.seq}",
-                                        td { class: "r-time mono xs muted", "{teams::hms(e.at_ms)}" }
-                                        td { class: "r-who xs", "{e.who}" }
-                                        td { class: "r-what xs strong", "{e.what}" }
-                                        td { class: "r-obj mono xs", "{e.object}" }
-                                        td { class: "r-out",
-                                            span {
-                                                class: match e.outcome {
-                                                    Outcome::Refused => "chip danger",
-                                                    Outcome::Done => "chip ok",
-                                                    Outcome::Waiting | Outcome::Unknown => "chip",
-                                                },
-                                                "{e.outcome.name()}"
+                    if strip() != Strip::Closed {
+                        if let Some(n) = requests_notice {
+                            p { class: "xs muted", role: "status", style: "margin:0;padding:0 var(--space-4) var(--space-2)", "{n.title} {n.detail}" }
+                        }
+                        div { class: "scroll reqs-body",
+                            table { class: "table dense",
+                                tbody {
+                                    for e in requests.iter().take(5) {
+                                        tr { key: "{e.source.name()}{e.seq}",
+                                            td { class: "r-time mono xs muted", "{teams::hms(e.at_ms)}" }
+                                            td { class: "r-who xs", "{e.who}" }
+                                            td { class: "r-what xs strong", "{e.what}" }
+                                            td { class: "r-obj mono xs", "{e.object}" }
+                                            td { class: "r-out",
+                                                span {
+                                                    class: match e.outcome {
+                                                        Outcome::Refused => "chip danger",
+                                                        Outcome::Done => "chip ok",
+                                                        Outcome::Waiting | Outcome::Unknown => "chip",
+                                                    },
+                                                    "{e.outcome.name()}"
+                                                }
                                             }
-                                        }
-                                        td { class: "r-detail xs muted ell", "{e.detail}" }
-                                        td { class: "r-why",
-                                            Link {
-                                                class: "xs",
-                                                to: Route::Why { from: e.why.clone().unwrap_or_default() },
-                                                "Why"
+                                            td { class: "r-detail xs muted ell", "{e.detail}" }
+                                            td { class: "r-why",
+                                                Link {
+                                                    class: "xs",
+                                                    to: Route::Why { from: e.why.clone().unwrap_or_default() },
+                                                    "Why"
+                                                }
                                             }
                                         }
                                     }

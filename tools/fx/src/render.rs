@@ -14,7 +14,7 @@ use crate::run::{Settled, Submitted};
 use crate::whatif::Compared;
 use felixd_core::whatif::{ChangeKind, Tally, show};
 use ninelives_reader::walk::{
-    Bytes, Claim, End, Hop, Meta, SpecFrom, Step, StepResult, Via, Walk, What,
+    Bytes, Claim, End, Hop, Meta, Said, SpecFrom, Step, StepResult, Via, Walk, What,
 };
 
 /// Payload bytes shown in text. JSON shows all the walk kept.
@@ -122,6 +122,22 @@ pub(crate) fn text(walk: &Walk) -> String {
         .collect()
 }
 
+/// A field's value. The record's own bytes are cut and quoted, with quotes in
+/// them escaped, so a value cannot pass for the next field.
+fn said(value: &Said) -> String {
+    match value {
+        Said::Word(word) => name(word),
+        Said::Text(text) => {
+            let shown = text
+                .kept
+                .get(..TEXT_BYTES.min(text.kept.len()))
+                .unwrap_or_default();
+            let cut = if text.len > shown.len() { "..." } else { "" };
+            format!("\"{}\"{cut}", escape(shown).replace('"', "\\x22"))
+        }
+    }
+}
+
 fn hop_text(out: &mut String, hop: &Hop) {
     match &hop.what {
         What::Source { payload } => {
@@ -147,7 +163,7 @@ fn hop_text(out: &mut String, hop: &Hop) {
                 name(kind)
             );
             for (field, value) in says {
-                let _ = write!(line, ", {field} {}", name(value));
+                let _ = write!(line, ", {field} {}", said(value));
             }
             if body.len > 0 {
                 let _ = write!(line, ": {}", preview(body, TEXT_BYTES));
@@ -359,7 +375,13 @@ fn hop_json(hop: &Hop) -> Value {
         } => {
             let says: serde_json::Map<String, Value> = says
                 .iter()
-                .map(|(field, value)| ((*field).to_owned(), name(value).into()))
+                .map(|(field, value)| {
+                    let value = match value {
+                        Said::Word(word) => name(word).into(),
+                        Said::Text(text) => bytes_json(text),
+                    };
+                    ((*field).to_owned(), value)
+                })
                 .collect();
             json!({ "felixd": { "workload": workload, "epoch": epoch, "kind": name(kind), "says": says, "body": bytes_json(body) } })
         }
@@ -965,6 +987,15 @@ mod tests {
             parsed["hops"][0]["felixd"]["says"]["reason"],
             "module missing"
         );
+    }
+
+    #[test]
+    fn i2_a_nodes_name_is_cut_and_cannot_pass_for_a_field() {
+        assert_eq!(said(&Said::Word("17".into())), "17");
+        let text = |b: &[u8]| said(&Said::Text(Bytes::of(b)));
+        assert_eq!(text(b"node-a"), "\"node-a\"");
+        assert_eq!(text(b"a\", spec 99\n"), "\"a\\x22, spec 99\\x0a\"");
+        assert_eq!(text(&[b'n'; 9000]), format!("\"{}\"...", "n".repeat(64)));
     }
 
     #[test]

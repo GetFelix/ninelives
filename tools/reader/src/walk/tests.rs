@@ -349,8 +349,9 @@ fn a_record_felixd_wrote_keeps_every_field() {
             other => panic!("{other:?}"),
         }
     };
-    let field = |(name, value): (&'static str, &str)| (name, value.to_owned());
-    assert_eq!(says("claim").0, [field(("node", "node-a"))]);
+    let field = |(name, value): (&'static str, &str)| (name, Said::Word(value.to_owned()));
+    let node = |text: &str| ("node", Said::Text(Bytes::of(text.as_bytes())));
+    assert_eq!(says("claim").0, [node("node-a")]);
     let (fields, body) = says("failure");
     assert_eq!(fields[1], field(("spec version", "17")));
     assert_eq!(body, b"trap");
@@ -363,10 +364,61 @@ fn a_record_felixd_wrote_keeps_every_field() {
     let (fields, _) = says("degraded");
     assert_eq!(fields.len(), 3);
     assert_eq!(fields[1], field(("spec", "17")));
-    assert!(fields[2].1.starts_with("node"), "{fields:?}");
+    assert!(
+        matches!(&fields[2], ("node", Said::Text(n)) if n.kept.starts_with(b"node")),
+        "{fields:?}"
+    );
     let (fields, _) = says("host-trap");
     assert_eq!(fields[0], field(("spec", "17")));
     assert_eq!(fields.len(), 3);
+}
+
+#[test]
+fn a_divergence_names_the_builds_that_disagree() {
+    let record = felixd_core::output::encode_divergence(
+        3,
+        &felixd_core::output::Diverged {
+            spec: 17,
+            header: felixd_core::output::OutputHeader {
+                input_offset: 41,
+                index: 1,
+            },
+            snapshot: Some(30),
+            node: b"node-a",
+            abi: felixd_core::output::Abi {
+                contract: b"0.4",
+                wasmtime: b"50.0.5",
+                felixd: b"0.2.0-preview.3",
+            },
+            expected: Some(&[0xab; 32]),
+            actual: None,
+            detail: b"an output is missing",
+        },
+    );
+    let mut log = pipeline();
+    log.put("wl.stats.out", 2, record);
+    let w = walk(&log, "/proc/stats@2");
+    let What::Marker { says, body, .. } = &w.hops[0].what else {
+        panic!("{:?}", w.hops[0].what)
+    };
+    let word = |s: &str| Said::Word(s.to_owned());
+    let text = |s: &str| Said::Text(Bytes::of(s.as_bytes()));
+    assert_eq!(
+        *says,
+        [
+            ("spec", word("17")),
+            ("input", word("41")),
+            ("output", word("1")),
+            ("node", text("node-a")),
+            ("recorded", word(&"ab".repeat(32))),
+            ("replayed", word("nothing")),
+            ("contract", text("0.4")),
+            ("wasmtime", text("50.0.5")),
+            ("felixd", text("0.2.0-preview.3")),
+            ("snapshot", word("30")),
+        ]
+    );
+    assert_eq!(body.kept, b"an output is missing");
 }
 
 #[test]

@@ -109,8 +109,17 @@ fn i6_unknown_versions_and_kinds_are_refused_everywhere() {
         assert!(refused(&response::decode(&changed("response-ok", at, to)).unwrap_err()).0);
         assert!(refused(&merge::decode(&changed("merge-entry", at, to)).unwrap_err()).0);
     }
-    assert!(spec_record(br#"{"format":99,"id":"a","spec":{}}"#).is_err());
-    assert!(workloads_value(br#"{"format":99,"value":{}}"#).is_err());
+    // Only the format differs from what felixd wrote.
+    let of = |name: &str, format: &str| {
+        let written = String::from_utf8(fixture(name)).unwrap();
+        assert!(written.contains("\"format\":1"), "{written}");
+        written.replacen("\"format\":1", format, 1).into_bytes()
+    };
+    let name = "spec-record-several-inputs";
+    assert!(spec_record(&of(name, "\"format\":1")).is_ok());
+    assert!(spec_record(&of(name, "\"format\":99")).is_err());
+    assert!(workloads_value(&of("workloads-value", "\"format\":1")).is_ok());
+    assert!(workloads_value(&of("workloads-value", "\"format\":99")).is_err());
 }
 
 #[test]
@@ -186,13 +195,19 @@ fn i6_hostile_fields_are_refused() {
     assert!(response::decode(&detail).is_err());
 
     let module = "a".repeat(64);
+    let read = |rest: &str| {
+        let spec = format!(
+            r#"{{"format":1,"id":"a","spec":{{"module":"{module}","output":"wl.a.out","state":"running",{rest}}}}}"#
+        );
+        spec_record(spec.as_bytes()).is_ok()
+    };
+    assert!(read(r#""input":"s""#));
     for rest in [
         r#""input":"s","inputs":["a","b"]"#,
         r#""input":"s","effects":[]"#,
         r#""input":"s","effects":{"kinds":"x"}"#,
     ] {
-        let spec = format!(r#"{{"format":1,"id":"a","spec":{{"module":"{module}",{rest}}}}}"#);
-        assert!(spec_record(spec.as_bytes()).is_err(), "{spec}");
+        assert!(!read(rest), "{rest}");
     }
 }
 

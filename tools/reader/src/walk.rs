@@ -171,7 +171,8 @@ pub struct Bytes {
 }
 
 impl Bytes {
-    fn of(bytes: &[u8]) -> Self {
+    /// `bytes`, cut to what a walk keeps.
+    pub fn of(bytes: &[u8]) -> Self {
         Self {
             kept: bytes.iter().take(KEEP_BYTES).copied().collect(),
             len: bytes.len(),
@@ -203,6 +204,15 @@ pub struct Hop {
     pub what: What,
 }
 
+/// The value of a field of a record felixd wrote itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// A number, a digest or one of felixd's own names for something.
+    Word(String),
+    /// Bytes from the record, which may be anything.
+    Text(Bytes),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
     /// A step's output or rejection.
@@ -213,8 +223,7 @@ pub enum What {
         epoch: u64,
         kind: String,
         /// Its fields, named, such as the node or the class of an error.
-        /// Values come from the record.
-        says: Vec<(&'static str, String)>,
+        says: Vec<(&'static str, Said)>,
         /// Its text for people, which may be empty.
         body: Bytes,
     },
@@ -618,7 +627,7 @@ fn response_hop(at: &At, meta: Meta, workload: &str, payload: &[u8]) -> Result<(
                 workload,
                 epoch,
                 kind: "an executor's claim".to_owned(),
-                says: vec![("node", node.to_owned())],
+                says: vec![("node", Said::Text(Bytes::of(node.as_bytes())))],
                 body: Bytes::of(b""),
             },
             End::Marker,
@@ -661,14 +670,15 @@ fn undecoded(error: &DecodeError) -> Stop {
 
 /// A record felixd wrote itself: what it is, its fields and its text.
 fn marker_of(workload: String, record: &OutRecord<'_>) -> What {
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    let (kind, says, body): (&str, Vec<(&'static str, String)>, &[u8]) = match record {
+    let text = |bytes: &[u8]| Said::Text(Bytes::of(bytes));
+    let word = |value: &dyn std::fmt::Display| Said::Word(value.to_string());
+    let (kind, says, body): (&str, Vec<(&'static str, Said)>, &[u8]) = match record {
         OutRecord::Claim {
             node, spec, floor, ..
         } => {
             let mut says = vec![("node", text(node))];
-            says.extend(spec.map(|s| ("spec", s.to_string())));
-            says.extend(floor.map(|f| ("floor", f.to_string())));
+            says.extend(spec.map(|s| ("spec", word(&s))));
+            says.extend(floor.map(|f| ("floor", word(&f))));
             ("a claim", says, b"")
         }
         OutRecord::Failure {
@@ -678,10 +688,7 @@ fn marker_of(workload: String, record: &OutRecord<'_>) -> What {
             ..
         } => (
             "a failure record",
-            vec![
-                ("class", class.to_string()),
-                ("spec version", spec_version.to_string()),
-            ],
+            vec![("class", word(class)), ("spec version", word(spec_version))],
             reason,
         ),
         OutRecord::NeedsOperator {
@@ -691,7 +698,7 @@ fn marker_of(workload: String, record: &OutRecord<'_>) -> What {
             ..
         } => (
             "a needs-operator record",
-            vec![("reason", reason.to_string()), ("spec", spec.to_string())],
+            vec![("reason", word(reason)), ("spec", word(spec))],
             detail,
         ),
         OutRecord::Trim { body, .. } => ("a trim record", Vec::new(), body),
@@ -704,28 +711,31 @@ fn marker_of(workload: String, record: &OutRecord<'_>) -> What {
         } => (
             "a degraded record",
             vec![
-                ("class", class.to_string()),
-                ("spec", spec.to_string()),
+                ("class", word(class)),
+                ("spec", word(spec)),
                 ("node", text(node)),
             ],
             detail,
         ),
         OutRecord::Divergence { found, .. } => {
             let digest = |d: Option<&[u8; 32]>| {
-                d.map_or_else(
+                Said::Word(d.map_or_else(
                     || "nothing".to_owned(),
                     |d| d.iter().map(|b| format!("{b:02x}")).collect(),
-                )
+                ))
             };
             let mut says = vec![
-                ("spec", found.spec.to_string()),
-                ("input", found.header.input_offset.to_string()),
-                ("output", found.header.index.to_string()),
+                ("spec", word(&found.spec)),
+                ("input", word(&found.header.input_offset)),
+                ("output", word(&found.header.index)),
                 ("node", text(found.node)),
                 ("recorded", digest(found.expected)),
                 ("replayed", digest(found.actual)),
+                ("contract", text(found.abi.contract)),
+                ("wasmtime", text(found.abi.wasmtime)),
+                ("felixd", text(found.abi.felixd)),
             ];
-            says.extend(found.snapshot.map(|s| ("snapshot", s.to_string())));
+            says.extend(found.snapshot.map(|s| ("snapshot", word(&s))));
             ("a divergence record", says, found.detail)
         }
         OutRecord::HostTrap {
@@ -737,8 +747,8 @@ fn marker_of(workload: String, record: &OutRecord<'_>) -> What {
         } => (
             "a host trap record",
             vec![
-                ("spec", spec.to_string()),
-                ("step", step.to_string()),
+                ("spec", word(spec)),
+                ("step", word(step)),
                 ("node", text(node)),
             ],
             detail,

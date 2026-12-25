@@ -126,7 +126,8 @@ fn main() {
 fn App() -> Element {
     // The first screen, until the person goes on to the console.
     let mut first = use_signal(connect::first);
-    use_context_provider(|| connect::First(first));
+    let last = use_signal(|| None);
+    use_context_provider(|| connect::First { open: first, last });
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );
@@ -135,7 +136,7 @@ fn App() -> Element {
         document::Stylesheet { href: APP_CSS }
         document::Style { {font} }
         if let Some(form) = first() {
-            connect::Connect { form, onsample: move |()| first.set(None) }
+            connect::Connect { form, onsample: move |form| connect::leave(form) }
         } else {
             Console {}
         }

@@ -19,9 +19,17 @@ pub fn files(conn: &Conn) -> Vec<(Setting, String)> {
     let opens = |_: &Path| Ok(());
     let mut faults = Vec::new();
     let mut look = |at: Setting, path: &Path, then: &dyn Fn(&Path) -> Result<(), String>| {
-        let opened = std::fs::File::open(path)
-            .map_err(|e| format!("This file cannot be opened: {}.", e.kind()));
-        if let Err(why) = opened.and_then(|_| then(path)) {
+        // Opening a pipe would wait for someone to write to it.
+        let opened = std::fs::metadata(path)
+            .and_then(|m| match m.is_file() {
+                true => std::fs::File::open(path).map(drop),
+                false => Err(std::io::ErrorKind::InvalidInput.into()),
+            })
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidInput => "This is not a regular file.".to_owned(),
+                kind => format!("This file cannot be opened: {kind}."),
+            });
+        if let Err(why) = opened.and_then(|()| then(path)) {
             faults.push((at, why));
         }
     };
@@ -136,6 +144,18 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_not_a_regular_file_is_not_opened() {
+        let dir = std::env::temp_dir().display().to_string();
+        let faults = files(&conn(&dir, "/dev/null"));
+        assert_eq!(faults.len(), 2, "{faults:?}");
+        assert!(
+            faults
+                .iter()
+                .all(|(_, why)| why == "This is not a regular file.")
+        );
     }
 
     #[test]

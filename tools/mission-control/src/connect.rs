@@ -183,17 +183,30 @@ impl Form {
 /// Whether this build can connect to a cluster.
 pub(crate) const CONNECTS: bool = cfg!(all(feature = "desktop", unix));
 
-/// The first screen, while it is open.
+/// The first screen, while it is open, and as it was left.
 #[derive(Clone, Copy)]
-pub(crate) struct First(pub(crate) Signal<Option<Form>>);
+pub(crate) struct First {
+    pub(crate) open: Signal<Option<Form>>,
+    pub(crate) last: Signal<Option<Form>>,
+}
 
-/// Back to the first screen from the console, without a check.
+/// On to the console.
+pub(crate) fn leave(mut form: Form) {
+    let First { mut open, mut last } = consume_context();
+    // The check ends with the screen.
+    if form.check == Check::Running {
+        form.check = Check::Ready;
+    }
+    form.begin = false;
+    last.set(Some(form));
+    open.set(None);
+}
+
+/// Back to the first screen from the console, as it was left.
 pub(crate) fn again() {
-    let First(mut open) = consume_context();
-    open.set(first().map(|form| Form {
-        begin: false,
-        ..form
-    }));
+    let First { mut open, last } = consume_context();
+    let form = last.peek().clone();
+    open.set(form);
 }
 
 /// The first screen, or `None` to open the console at once.
@@ -220,7 +233,7 @@ async fn run(form: Form) -> Check {
 }
 
 #[component]
-pub(crate) fn Connect(form: Form, onsample: EventHandler<()>) -> Element {
+pub(crate) fn Connect(form: Form, onsample: EventHandler<Form>) -> Element {
     let mut form = use_signal(|| form);
     let mut task = use_signal(|| None::<Task>);
     let mut stop = move || {
@@ -301,7 +314,10 @@ pub(crate) fn Connect(form: Form, onsample: EventHandler<()>) -> Element {
                     button {
                         class: "btn",
                         r#type: "button",
-                        onclick: move |_| onsample.call(()),
+                        onclick: move |_| {
+                            let now = form.peek().clone();
+                            onsample.call(now);
+                        },
                         "Open the sample cluster"
                     }
                 }

@@ -8,6 +8,7 @@
 //! hands it out, for `fx run`.
 
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,20 +54,35 @@ pub async fn client(conn: &Conn) -> Result<Arc<Client>> {
     open(conn).await
 }
 
-/// The message on top alone. The reason under a file that does not parse can
-/// quote the file, which may be a key.
-fn outer(error: anyhow::Error) -> anyhow::Error {
-    anyhow::Error::msg(error.to_string())
+/// The message on top alone, and why `path` cannot be opened when that is it.
+/// The reason under a file that does not parse can quote the file, which may
+/// be a key.
+fn outer(error: &anyhow::Error, path: &Path) -> anyhow::Error {
+    let opened = std::fs::metadata(path).and_then(|m| match m.is_file() {
+        true => std::fs::File::open(path).map(drop),
+        false => Ok(()),
+    });
+    match opened {
+        Ok(()) => anyhow::Error::msg(error.to_string()),
+        Err(why) => anyhow::anyhow!("{error}: {why}"),
+    }
+}
+
+/// Whether loading an identity failed at its key, not its certificate.
+fn of_key(error: &anyhow::Error) -> bool {
+    error.to_string().contains("private key")
 }
 
 async fn open(conn: &Conn) -> Result<Arc<Client>> {
     // The CA file is the only trust root: fx never passes `None`, which
     // would mean the platform's roots.
-    let roots = Arc::new(root_store_from_pem_file(&conn.ca_file).map_err(outer)?);
+    let roots =
+        Arc::new(root_store_from_pem_file(&conn.ca_file).map_err(|e| outer(&e, &conn.ca_file))?);
     let quinn = match &conn.identity {
         Some((cert, key)) => quic_client_config_with_identity(
             Some(roots),
-            ClientIdentity::from_pem_files(cert, key).map_err(outer)?,
+            ClientIdentity::from_pem_files(cert, key)
+                .map_err(|e| outer(&e, if of_key(&e) { key } else { cert }))?,
             true,
         )?,
         None => quic_client_config(Some(roots), true)?,
@@ -118,14 +134,12 @@ impl Felix {
             .map_err(|e| one(Setting::CaFile, e.to_string()))?;
         if let Some((cert, key)) = &conn.identity {
             let identity = ClientIdentity::from_pem_files(cert, key).map_err(|e| {
-                let why = e.to_string();
-                let of_key = why.contains("private key");
-                let at = if of_key {
+                let at = if of_key(&e) {
                     Setting::KeyFile
                 } else {
                     Setting::CertFile
                 };
-                one(at, why)
+                one(at, e.to_string())
             })?;
             quic_client_config_with_identity(Some(Arc::new(roots)), identity, true).map_err(
                 |_| {

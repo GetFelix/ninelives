@@ -11,22 +11,25 @@ publish = false
 anyhow = "1.0.104"
 # felixd's driver runtime: claims, the action log, observed entries, the
 # desired tracker and the reconcile loop (felixd docs/driver-workloads.md).
-# The commit on felixd's main that added the reconcile loop (felixd #440).
-# Moves to a tag once a release has it.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912" }
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912" }
-# The client felixd-driver links, for the host loop's connection.
-felix-client = "0.8.0-preview.4"
+# A commit on felixd's main (felixd PR 440 and the move to Felix 0.8.1), until
+# a felixd tag holds it.
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
+# The client felixd-driver links, for the host loop's connection, at the
+# version felixd's main pins.
+felix-client = "0.8.1"
 nl-vm-qemu = { path = "../vm-qemu" }
+# The pool socket's SCM_RIGHTS and its non-blocking flag, without unsafe.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
-tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
 # Paused time, for the host loop's waits.
 tokio = { version = "1.54.1", features = ["test-util"] }
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912", features = ["test-util"] }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad", features = ["test-util"] }
 
 [lints]
 workspace = true

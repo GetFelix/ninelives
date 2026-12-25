@@ -67,7 +67,19 @@ fn decisions() {
         d(set(3, "on"), Qemu::Running { version: 3 }, false),
         Next::Step("power-down".to_owned())
     );
-    assert_eq!(d(set(3, "on"), Qemu::Absent, false), Next::Release);
+    // Its volumes are open here still: closed before the claim goes.
+    assert_eq!(
+        d(set(3, "on"), Qemu::Absent, false),
+        Next::Step("drain".to_owned())
+    );
+    let closed = Seen {
+        disks_open: None,
+        ..seen(Qemu::Absent)
+    };
+    assert_eq!(
+        decide(VM, set(3, "on").as_ref(), &closed, &held, 3, false).1,
+        Next::Release
+    );
     // Deleted while still listed: stopped, but the claim stays.
     assert_eq!(
         d(Some(desired::Desired::Deleted), Qemu::Absent, true),
@@ -170,11 +182,17 @@ fn a_newer_entry_restarts_only_for_another_machine() {
 struct FakeHost {
     qemu: StdMutex<Option<Qemu>>,
     calls: StdMutex<Vec<String>>,
+    /// Its volumes were closed.
+    closed: StdMutex<bool>,
 }
 
 impl Hypervisor for FakeHost {
     async fn see(&self, _: &VmId) -> Result<Seen> {
-        Ok(seen(self.qemu.lock().unwrap().unwrap_or(Qemu::Absent)))
+        let mut seen = seen(self.qemu.lock().unwrap().unwrap_or(Qemu::Absent));
+        if *self.closed.lock().unwrap() {
+            seen.disks_open = None;
+        }
+        Ok(seen)
     }
     async fn running(&self) -> Result<Vec<VmId>> {
         Ok(Vec::new())
@@ -209,6 +227,7 @@ impl Hypervisor for FakeHost {
     }
     async fn drain(&self, _: &VmId, e: u64, k: &ActionKey) -> Result<Verdict> {
         self.calls.lock().unwrap().push(format!("drain e{e} {k}"));
+        *self.closed.lock().unwrap() = true;
         Ok(Verdict::Done)
     }
     async fn probe(&self, _: &VmId, i: &Intent, k: &ActionKey) -> Result<Verdict> {
@@ -351,12 +370,20 @@ async fn a_vm_starts_reports_and_stops_through_the_loop() {
     assert_eq!(observed.status["state"], "running");
     assert_eq!(observed.status["version"], 3);
 
-    // Taken off the host's index: powered down, then finished.
+    // Taken off the host's index: powered down, its volumes closed, then
+    // finished.
     vm.placed = false;
     assert_eq!(
         vm.round().await.unwrap(),
         Round::Took {
             step: "power-down".to_owned(),
+            verdict: Verdict::Done
+        }
+    );
+    assert_eq!(
+        vm.round().await.unwrap(),
+        Round::Took {
+            step: "drain".to_owned(),
             verdict: Verdict::Done
         }
     );
@@ -372,7 +399,7 @@ async fn a_vm_starts_reports_and_stops_through_the_loop() {
             _ => None,
         })
         .collect();
-    assert_eq!(steps, ["start", "power-down"]);
+    assert_eq!(steps, ["start", "power-down", "drain"]);
 }
 
 #[tokio::test]

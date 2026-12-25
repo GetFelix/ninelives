@@ -46,7 +46,10 @@ fn fds_are_named_where_the_pool_puts_them() {
     let a = args(&s).unwrap();
     assert_eq!(
         after(&a, "-chardev"),
-        ["socket,id=qmp,fd=0", "socket,id=console,fd=3"]
+        [
+            "socket,id=qmp,fd=0,server=on,wait=off",
+            "socket,id=console,fd=3,server=on,wait=off"
+        ]
     );
     assert_eq!(
         after(&a, "-add-fd"),
@@ -82,11 +85,11 @@ fn the_whole_command_line() {
         "-msg",
         "timestamp=on",
         "-chardev",
-        "socket,id=qmp,fd=0",
+        "socket,id=qmp,fd=0,server=on,wait=off",
         "-mon",
         "chardev=qmp,mode=control",
         "-chardev",
-        "socket,id=console,fd=3",
+        "socket,id=console,fd=3,server=on,wait=off",
         "-serial",
         "chardev:console",
         "-blockdev",

@@ -14,9 +14,12 @@ pub const MAX_ARG_BYTES: usize = 4096;
 /// What one passed fd is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fd {
-    /// A connected Unix socket the driver speaks QMP on.
+    /// A listening Unix socket the driver connects to for QMP. The driver
+    /// binds it under its own run directory and keeps the path, so a driver
+    /// that restarts connects again to a QEMU it did not start.
     Control,
-    /// A connected Unix socket that carries the guest's serial console.
+    /// A listening Unix socket for the guest's serial console, the same
+    /// way.
     Console,
     /// The VM's UEFI variable store, a file opened read-write.
     FirmwareVars,
@@ -101,11 +104,17 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     ]);
     push(&["-msg", "timestamp=on"]);
 
-    push(&["-chardev", &format!("socket,id=qmp,fd={}", n(Fd::Control))]);
+    // Listening sockets QEMU accepts one connection on at a time, and
+    // another once that one closes: a restarted driver connects again.
+    // wait=off, so QEMU does not stop until the driver connects.
+    push(&[
+        "-chardev",
+        &format!("socket,id=qmp,fd={},server=on,wait=off", n(Fd::Control)),
+    ]);
     push(&["-mon", "chardev=qmp,mode=control"]);
     push(&[
         "-chardev",
-        &format!("socket,id=console,fd={}", n(Fd::Console)),
+        &format!("socket,id=console,fd={},server=on,wait=off", n(Fd::Console)),
     ]);
     push(&["-serial", "chardev:console"]);
 

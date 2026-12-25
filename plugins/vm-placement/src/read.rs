@@ -3,11 +3,11 @@
 //! with serde_json alone, so the controller links nothing of felixd's host
 //! side and builds for a Wasm workload.
 //!
-//! Events of two machines have no order between them, and a driver that has
-//! just lost a resource can still publish one, so per resource only the
-//! event with the highest claim epoch counts, and the latest of those
-//! (driver-workloads.md, "Reporting observed state"). [`Placement`] keeps
-//! that epoch.
+//! A driver that has just lost a resource can still publish one, so per
+//! resource only the event with the highest claim epoch counts, and the
+//! latest of those (driver-workloads.md, "Reporting observed state").
+//! [`Placement`] keeps that epoch per machine, and takes an event only from
+//! the stream of the machine it speaks for.
 //!
 //! [`Placement`]: crate::Placement
 

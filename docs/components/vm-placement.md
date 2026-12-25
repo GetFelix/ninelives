@@ -42,7 +42,7 @@ All read in the workload's merge order.
 | storage-local's observed volumes | A volume on a machine at a length (`present`), or gone (`absent`, `deleted`) |
 | vm-qemu's observed VMs | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes) |
 
-Observed events are felixd-driver's, on `obs.<host>.<plugin>`. Per resource only the event with the highest claim epoch counts, and the latest of those, since events of two machines have no order between them and a driver that has just lost a resource can still publish one.
+Observed events are felixd-driver's, on `obs.<host>.<plugin>`. One counts only from the stream of the machine it speaks for, and only for a VM or volume placed on that machine, so a machine that is broken into says nothing of what runs on the others. Per machine and resource only the event with the highest claim epoch counts, and the latest of those, since a driver that has just lost a resource can still publish one.
 
 The request bodies are in the table in
 [plan-request-shapes](https://github.com/GetFelix/ninelives/issues/504)

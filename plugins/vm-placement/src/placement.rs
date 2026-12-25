@@ -256,8 +256,9 @@ pub struct Placement {
     volume_lists: BTreeMap<String, Vec<u8>>,
     /// The next MAC's number.
     next_mac: u32,
-    /// The highest claim epoch an observed event carried, per resource.
-    epochs: BTreeMap<String, u64>,
+    /// The highest claim epoch an observed event carried, per machine and
+    /// resource, for what is placed there.
+    epochs: BTreeMap<(String, String), u64>,
 }
 
 /// The `desired` key of a volume, a VM and a machine's list.
@@ -291,23 +292,44 @@ impl Placement {
         Self::default()
     }
 
-    /// Steps one observed event from a driver (`crate::read`): passed over
-    /// if it does not read, says nothing the controller uses, or was
-    /// written under an older claim than an event already read for the
-    /// same resource.
-    pub fn observed(&mut self, bytes: &[u8]) -> Vec<Output> {
+    /// Steps one observed event from the stream of `host`, `obs.<host>.<plugin>`
+    /// (`crate::read`). Passed over if it does not read, says nothing the
+    /// controller uses, speaks for another machine or of something not
+    /// placed on this one, or was written under an older claim than an event
+    /// already read from it for the same resource. Only the machine itself
+    /// may write its stream, so one that is broken into says nothing of
+    /// what runs on the others.
+    pub fn observed(&mut self, host: &str, bytes: &[u8]) -> Vec<Output> {
         let Ok(event) = crate::read::event(bytes) else {
             return Vec::new();
         };
-        let seen = self.epochs.get(&event.resource).copied().unwrap_or(0);
+        let key = (host.to_owned(), event.resource.clone());
+        if event.host != host || !self.placed().contains(&key) {
+            return Vec::new();
+        }
+        let seen = self.epochs.get(&key).copied().unwrap_or(0);
         if event.epoch < seen {
             return Vec::new();
         }
-        self.epochs.insert(event.resource.clone(), event.epoch);
+        self.epochs.insert(key, event.epoch);
         match crate::read::input(&event) {
             Some(input) => self.step(input),
             None => Vec::new(),
         }
+    }
+
+    /// The `desired` keys of every VM and volume, each with its machine.
+    fn placed(&self) -> BTreeSet<(String, String)> {
+        let vms = self.vms.iter().flat_map(|(name, vm)| {
+            std::iter::once(vm_key(name))
+                .chain(vm.volume_ids().map(|(id, _)| volume_key(id)))
+                .map(|key| (vm.host.clone(), key))
+        });
+        let kept = self
+            .kept
+            .iter()
+            .flat_map(|(host, volumes)| volumes.keys().map(|id| (host.clone(), volume_key(id))));
+        vms.chain(kept).collect()
     }
 
     /// Steps one input.
@@ -707,6 +729,7 @@ impl Placement {
             })
             .collect();
         self.deleted.retain(|k| waited.contains(k));
+        let over = !done.is_empty();
         for (name, cause) in done {
             self.vms.remove(&name);
             out.push(Output::Answer(Answer {
@@ -715,6 +738,10 @@ impl Placement {
                 outcome: Outcome::Deleted,
                 passed: Vec::new(),
             }));
+        }
+        if over {
+            let placed = self.placed();
+            self.epochs.retain(|key, _| placed.contains(key));
         }
         let mut lists: BTreeMap<String, Vec<&str>> = BTreeMap::new();
         for host in self.listed.keys() {
@@ -771,8 +798,10 @@ impl Placement {
     }
 
     #[cfg(test)]
-    pub(crate) fn epochs_of(&self, resource: &str) -> Option<u64> {
-        self.epochs.get(resource).copied()
+    pub(crate) fn epochs_of(&self, host: &str, resource: &str) -> Option<u64> {
+        self.epochs
+            .get(&(host.to_owned(), resource.to_owned()))
+            .copied()
     }
 
     #[cfg(test)]

@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_images", "vm_import", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "figures", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "figures", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 

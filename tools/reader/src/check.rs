@@ -42,6 +42,12 @@ pub fn files(conn: &Conn) -> Vec<(Setting, String)> {
     faults
 }
 
+/// Whether a broker said the token was revoked. The client gives that no kind
+/// of its own (https://github.com/GetFelix/felix/issues/4182), only the words.
+pub(crate) fn token_revoked(why: &str) -> bool {
+    why.contains("credential revoked")
+}
+
 /// The setting to look at first when no broker let us in. The client gives
 /// the TLS library's words and no kind, so this goes by those; the whole
 /// message is shown beside it.
@@ -109,6 +115,16 @@ mod tests {
             identity: None,
             timeout: Duration::from_secs(1),
         }
+    }
+
+    #[test]
+    fn a_revoked_token_is_known_among_several_answers() {
+        // As felix-client 0.8.1 puts it.
+        let why = "connect to Felix: no broker answered (10.0.0.1:5000: connection refused; 10.0.0.2:5000: auth rejected: credential revoked)";
+        assert!(token_revoked(why));
+        assert!(!token_revoked(
+            "connect to Felix: no broker answered (10.0.0.1:5000: auth rejected: overloaded)"
+        ));
     }
 
     #[test]

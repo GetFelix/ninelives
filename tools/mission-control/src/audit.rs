@@ -62,6 +62,9 @@ pub(crate) enum Outcome {
     Done,
     Refused,
     Waiting,
+    /// Answered, and the answer was not found or could not be read.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Unknown,
 }
 
 impl Outcome {
@@ -70,6 +73,7 @@ impl Outcome {
             Outcome::Done => "done",
             Outcome::Refused => "refused",
             Outcome::Waiting => "waiting",
+            Outcome::Unknown => "not known",
         }
     }
 }

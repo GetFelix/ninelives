@@ -1051,6 +1051,7 @@ dependencies = [
  "anyhow",
  "felix-client",
  "felixd-core",
+ "futures-util",
  "rustix",
  "serde_json",
  "tokio",

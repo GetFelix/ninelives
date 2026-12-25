@@ -8,8 +8,8 @@ use dioxus::prelude::*;
 use crate::access::{self, Act};
 use crate::audit::Outcome;
 use crate::connect;
-use crate::data;
-use crate::feed::{Feed, Host};
+use crate::data::{self, Stand};
+use crate::feed::{Feed, Host, Place};
 use crate::teams::{self, Session};
 use crate::view::View;
 use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
@@ -233,12 +233,15 @@ fn position(whole: bool, current: bool, at: u32) -> Position {
 
 /// Where a workload stands, for the tree's dots and its state grouping.
 fn workload_state(w: &data::Workload) -> (&'static str, &'static str) {
-    if w.needs_operator {
-        ("bad", "needs you")
-    } else if w.state.contains("waiting") || w.lag != "0" {
-        ("warn", "behind")
-    } else {
-        ("ok", "ok")
+    match w.stand {
+        Stand::NeedsYou => ("bad", "needs you"),
+        Stand::Runs if w.falls_behind() => ("warn", "behind"),
+        // Whether it keeps up is not known.
+        Stand::Runs if w.may_be_behind() => ("ok", "runs"),
+        Stand::Runs => ("ok", "ok"),
+        Stand::Waits => ("dim", "waiting"),
+        Stand::Stopped => ("dim", "stopped"),
+        Stand::Unknown => ("dim", "not known"),
     }
 }
 
@@ -336,7 +339,10 @@ pub(crate) fn Shell() -> Element {
     let s = session.read().clone();
     let tenants = teams::tenants();
     let roles = access::templates(&s.scope());
-    let datacenter = s.may(&Act::Datacenter).is_ok();
+    let place = use_context::<Place>();
+    let tenant = place.tenant(&s).to_string();
+    // On a cluster the token decides, and a refused read says so.
+    let datacenter = !place.sample() || s.may(&Act::Datacenter).is_ok();
     let role_name = roles
         .iter()
         .find(|t| t.id == s.role)
@@ -378,6 +384,24 @@ pub(crate) fn Shell() -> Element {
             holds(id, &workloads)
         }
     };
+
+    // A token is for one tenant, so a cluster has none to group by.
+    let tree_groupings = [
+        (TreeBy::Machine, "Machines"),
+        (TreeBy::State, "State"),
+        (TreeBy::Tenant, "Tenants"),
+    ]
+    .into_iter()
+    .filter(|(by, _)| place.sample() || *by != TreeBy::Tenant);
+    let any_dim = workloads.iter().any(|w| workload_state(w).0 == "dim");
+    let tree_states = [
+        ("bad", "Needs you"),
+        ("warn", "Behind"),
+        ("ok", "Healthy"),
+        ("dim", "Not running or not known"),
+    ]
+    .into_iter()
+    .filter(move |(cls, _)| *cls != "dim" || any_dim);
 
     // The request strip: requests made in this tenant, newest first.
     let read = feed.requests.read();
@@ -427,20 +451,24 @@ pub(crate) fn Shell() -> Element {
                     }
                 }
                 div { class: "scope",
-                    span { class: "chip", title: "Cluster", "lab-west" }
-                    label { class: "select-chip", title: "Tenant: switching signs in to that tenant",
-                        select {
-                            "aria-label": "Tenant",
-                            onchange: move |e| {
-                                session.write().switch_tenant(&e.value());
-                                moment.workload.set(None);
-                            },
-                            for t in tenants.iter() {
-                                option {
-                                    key: "{t.id}",
-                                    value: t.id,
-                                    selected: t.id == s.tenant,
-                                    "{t.id}"
+                    span { class: "chip", title: "Cluster", {place.name()} }
+                    if let Place::Cluster { tenant, namespace, .. } = &place {
+                        span { class: "chip", title: "Tenant and namespace", "{tenant} / {namespace}" }
+                    } else {
+                        label { class: "select-chip", title: "Tenant: switching signs in to that tenant",
+                            select {
+                                "aria-label": "Tenant",
+                                onchange: move |e| {
+                                    session.write().switch_tenant(&e.value());
+                                    moment.workload.set(None);
+                                },
+                                for t in tenants.iter() {
+                                    option {
+                                        key: "{t.id}",
+                                        value: t.id,
+                                        selected: t.id == s.tenant,
+                                        "{t.id}"
+                                    }
                                 }
                             }
                         }
@@ -501,7 +529,14 @@ pub(crate) fn Shell() -> Element {
                         }
                         span { class: "needs-word", " need you" }
                     }
-                    if connect::CONNECTS {
+                    if !place.sample() {
+                        button {
+                            class: "chip",
+                            title: "Go to the connection settings",
+                            onclick: move |_| connect::again(),
+                            "Connection"
+                        }
+                    } else if connect::CONNECTS {
                         button {
                             class: "chip new",
                             title: "Every figure is a fixed sample. Go to the connection settings",
@@ -511,7 +546,7 @@ pub(crate) fn Shell() -> Element {
                     } else {
                         span {
                             class: "chip new",
-                            title: "Every figure in this build is a fixed sample; it reads no cluster yet",
+                            title: "Every figure in this build is a fixed sample",
                             "Sample data"
                         }
                     }
@@ -546,21 +581,24 @@ pub(crate) fn Shell() -> Element {
                             path { d: "M20 20l-4-4" }
                         }
                     }
-                    div { class: "who",
-                        span { class: "avatar", "{initial}" }
-                        span { class: "who-text",
-                            span { class: "who-name", "{s.who}" }
-                            select {
-                                class: "who-role",
-                                "aria-label": "Preview as role",
-                                title: "Preview what each role sees. A real build reads your token.",
-                                onchange: move |e| session.write().role = e.value(),
-                                for t in roles.iter() {
-                                    option {
-                                        key: "{t.id}",
-                                        value: t.id,
-                                        selected: t.id == s.role,
-                                        "{t.name}"
+                    // On a cluster it knows the token works, not whose it is.
+                    if place.sample() {
+                        div { class: "who",
+                            span { class: "avatar", "{initial}" }
+                            span { class: "who-text",
+                                span { class: "who-name", "{s.who}" }
+                                select {
+                                    class: "who-role",
+                                    "aria-label": "Preview as role",
+                                    title: "Preview what each role sees. A real build reads your token.",
+                                    onchange: move |e| session.write().role = e.value(),
+                                    for t in roles.iter() {
+                                        option {
+                                            key: "{t.id}",
+                                            value: t.id,
+                                            selected: t.id == s.role,
+                                            "{t.name}"
+                                        }
                                     }
                                 }
                             }
@@ -614,52 +652,58 @@ pub(crate) fn Shell() -> Element {
                 }
                 // On a phone the top bar has no room for the tenant and the
                 // role, so they sit at the head of the drawer.
-                div { class: "drawer-ctx",
-                    label { class: "drawer-field",
-                        span { class: "label", "Tenant" }
-                        select {
-                            class: "drawer-select",
-                            "aria-label": "Tenant",
-                            onchange: move |e| {
-                                session.write().switch_tenant(&e.value());
-                                moment.workload.set(None);
-                            },
-                            for t in tenants.iter() {
-                                option {
-                                    key: "{t.id}",
-                                    value: t.id,
-                                    selected: t.id == s.tenant,
-                                    "{t.id}"
+                if let Place::Cluster { name, tenant, namespace } = &place {
+                    div { class: "drawer-ctx",
+                        p { class: "xs muted", "{name} · {tenant} / {namespace}" }
+                    }
+                } else {
+                    div { class: "drawer-ctx",
+                        label { class: "drawer-field",
+                            span { class: "label", "Tenant" }
+                            select {
+                                class: "drawer-select",
+                                "aria-label": "Tenant",
+                                onchange: move |e| {
+                                    session.write().switch_tenant(&e.value());
+                                    moment.workload.set(None);
+                                },
+                                for t in tenants.iter() {
+                                    option {
+                                        key: "{t.id}",
+                                        value: t.id,
+                                        selected: t.id == s.tenant,
+                                        "{t.id}"
+                                    }
                                 }
                             }
                         }
-                    }
-                    label { class: "drawer-field",
-                        span { class: "label", "Preview as" }
-                        select {
-                            class: "drawer-select",
-                            "aria-label": "Preview as role",
-                            onchange: move |e| session.write().role = e.value(),
-                            for t in roles.iter() {
-                                option {
-                                    key: "{t.id}",
-                                    value: t.id,
-                                    selected: t.id == s.role,
-                                    "{t.name}"
+                        label { class: "drawer-field",
+                            span { class: "label", "Preview as" }
+                            select {
+                                class: "drawer-select",
+                                "aria-label": "Preview as role",
+                                onchange: move |e| session.write().role = e.value(),
+                                for t in roles.iter() {
+                                    option {
+                                        key: "{t.id}",
+                                        value: t.id,
+                                        selected: t.id == s.role,
+                                        "{t.name}"
+                                    }
                                 }
                             }
                         }
-                    }
-                    p { class: "xs muted",
-                        span { class: "chip new", "Sample data" }
-                        " Every figure is a fixed sample; it reads no cluster yet."
+                        p { class: "xs muted",
+                            span { class: "chip new", "Sample data" }
+                            " Every figure is a fixed sample."
+                        }
                     }
                 }
                 div {
                     class: "seg tree-by",
                     role: "group",
                     "aria-label": "Group the tree",
-                    for (by , label) in [(TreeBy::Machine, "Machines"), (TreeBy::State, "State"), (TreeBy::Tenant, "Tenants")] {
+                    for (by , label) in tree_groupings {
                         button {
                             key: "{label}",
                             class: if tree_by() == by { "btn on" } else { "btn" },
@@ -671,10 +715,10 @@ pub(crate) fn Shell() -> Element {
                 }
                 ul { class: "tree-list",
                     if let Some(n) = workloads_notice {
-                        li { class: "t-note", "{n.title} {n.detail}" }
+                        li { class: "t-note", title: "{n.detail}", "{n.title}" }
                     }
                     if let (Some(n), true) = (machines_notice, datacenter) {
-                        li { class: "t-note", "{n.title} {n.detail}" }
+                        li { class: "t-note", title: "{n.detail}", "{n.title}" }
                     }
                     match tree_by() {
                         TreeBy::Machine if datacenter => rsx! {
@@ -684,7 +728,7 @@ pub(crate) fn Shell() -> Element {
                                     to: Route::Machines { view: View::default() },
                                     onclick: move |_| tree_open.set(false),
                                     span { class: if any_lost { "t-dot warn" } else { "t-dot {healthy}" } }
-                                    span { class: "t-name strong", "lab-west" }
+                                    span { class: "t-name strong", {place.name()} }
                                     span { class: "t-word",
                                         if machines_known {
                                             "{machines.len()} machines"
@@ -751,7 +795,7 @@ pub(crate) fn Shell() -> Element {
                             }
                         },
                         TreeBy::State => rsx! {
-                            for (cls , head) in [("bad", "Needs you"), ("warn", "Behind"), ("ok", "Healthy")] {
+                            for (cls , head) in tree_states {
                                 li { key: "{head}", class: "t-h", "{head}" }
                                 if cls == "bad" && datacenter {
                                     for m in machines.iter().filter(|m| m.lost) {
@@ -842,7 +886,11 @@ pub(crate) fn Shell() -> Element {
                     }
                 }
                 div { class: "me",
-                    "Signed in through {teams::ISSUER} as {role_name} in {s.tenant}."
+                    if place.sample() {
+                        "Signed in through {teams::ISSUER} as {role_name} in {tenant}."
+                    } else {
+                        "Reading {tenant} with your own token."
+                    }
                 }
             }
             main { class: "page",
@@ -877,7 +925,11 @@ pub(crate) fn Shell() -> Element {
                     span { class: "strong reqs-title", "Requests" }
                     span { class: "muted xs reqs-sum",
                         if requests_known {
-                            "{requests.len()} in {s.tenant} · "
+                            if place.sample() {
+                                "{requests.len()} in {tenant} · "
+                            } else {
+                                "the last {requests.len()} in {tenant} · "
+                            }
                             span { class: "bad", "{refused} refused" }
                             if requests_stale {
                                 " · out of date"
@@ -927,7 +979,7 @@ pub(crate) fn Shell() -> Element {
                                                 class: match e.outcome {
                                                     Outcome::Refused => "chip danger",
                                                     Outcome::Done => "chip ok",
-                                                    Outcome::Waiting => "chip",
+                                                    Outcome::Waiting | Outcome::Unknown => "chip",
                                                 },
                                                 "{e.outcome.name()}"
                                             }

@@ -207,7 +207,10 @@ impl Hypervisor for FakeHost {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("open {} v{v} e{e} {k}", spec.disks[0].volume));
+            .push(match &spec.disks[0].source {
+                nl_vm_qemu::Source::Volume(volume) => format!("open {volume} v{v} e{e} {k}"),
+                nl_vm_qemu::Source::Image { id, .. } => format!("open image {id} v{v} e{e} {k}"),
+            });
         Ok(Verdict::Done)
     }
     async fn start(&self, spec: &VmSpec, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {

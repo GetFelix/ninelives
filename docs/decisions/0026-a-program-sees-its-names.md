@@ -1,6 +1,6 @@
 # 0026: What a program may touch is the list of names in its spec
 
-**Status:** Proposed. The felixd side is
+**Status:** Accepted, 2026-12-25. The felixd side is
 [felixd #454](https://github.com/GetFelix/felixd/issues/454). Nothing in it is
 built.
 

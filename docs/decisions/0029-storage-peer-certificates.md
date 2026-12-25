@@ -1,6 +1,6 @@
 # 0029: The storage peer link has a certificate kind and a root of its own
 
-**Status:** Proposed. It adds a seventh certificate kind to
+**Status:** Accepted, 2026-12-25. It adds a seventh certificate kind to
 [0008](0008-ca-keys-and-machine-certificates.md) and the join's table, for
 [0022](0022-vm-disks-on-two-machines.md)'s link between a volume's two copies.
 

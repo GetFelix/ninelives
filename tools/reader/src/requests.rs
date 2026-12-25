@@ -23,6 +23,8 @@ pub struct Asked {
     /// not decode; anyone who may publish there can write anything.
     pub what: Option<(String, Change)>,
     pub answer: Answer,
+    /// The answer's offset on admission's output stream.
+    pub answered_at: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +57,11 @@ pub async fn latest<L: Log>(log: &L, most: u64) -> Result<Vec<Asked>, ReadError>
     let answers = names::output_stream(names::ADMISSION);
     let look = most.saturating_mul(ANSWERS_PER_REQUEST);
     let (_, answered) = end_of(log, &answers, look).await?;
-    let answered: Vec<(u64, Answer)> = answered.iter().filter_map(answer).collect();
-    let upto = answered.iter().map(|(request, _)| *request).max();
+    let answered: Vec<(u64, u64, Answer)> = answered
+        .iter()
+        .filter_map(|r| answer(r).map(|(request, answer)| (request, r.offset, answer)))
+        .collect();
+    let upto = answered.iter().map(|(request, ..)| *request).max();
     Ok(asked
         .iter()
         .rev()
@@ -64,7 +69,7 @@ pub async fn latest<L: Log>(log: &L, most: u64) -> Result<Vec<Asked>, ReadError>
             let found = answered
                 .iter()
                 .rev()
-                .find(|(request, _)| *request == r.offset);
+                .find(|(request, ..)| *request == r.offset);
             Asked {
                 offset: r.offset,
                 micros: r.timestamp_micros,
@@ -77,11 +82,12 @@ pub async fn latest<L: Log>(log: &L, most: u64) -> Result<Vec<Asked>, ReadError>
                     (request.id, change)
                 }),
                 answer: match found {
-                    Some((_, answer)) => answer.clone(),
+                    Some((_, _, answer)) => answer.clone(),
                     // Admission takes requests in order.
                     None if upto.is_some_and(|upto| r.offset < upto) => Answer::Unknown,
                     None => Answer::Waiting,
                 },
+                answered_at: found.map(|(_, at, _)| *at),
             }
         })
         .collect())
@@ -180,6 +186,10 @@ mod tests {
         assert_eq!(
             (&found[0].what, &found[0].answer),
             (&None, &Answer::Waiting)
+        );
+        assert_eq!(
+            (found[0].answered_at, found[1].answered_at),
+            (None, Some(2))
         );
         assert_eq!(found[1].what, Some(("b".to_owned(), Change::Stop)));
         assert_eq!(

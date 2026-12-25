@@ -90,7 +90,7 @@ pub(crate) fn Audit() -> Element {
                 r#type: "search",
                 placeholder: "Filter: a person, an object, refused…",
                 "aria-label": "Filter the audit",
-                value: "{text}",
+                initial_value: "{text}",
                 oninput: move |e| text.set(e.value()),
             }
             div { class: "seg", role: "group", "aria-label": "Sources",

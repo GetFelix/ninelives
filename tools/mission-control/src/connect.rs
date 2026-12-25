@@ -296,6 +296,7 @@ pub(crate) fn Connect(form: Form) -> Element {
         task.set(Some(running));
     };
     use_hook(|| {
+        crate::page::name("Connect to a cluster");
         let now = form.peek().begin;
         if now {
             begin();
@@ -426,7 +427,9 @@ fn Setting(
             input {
                 class: "input",
                 id: var,
-                value,
+                // Not `value`, which would undo fast typing (see the search
+                // field in shell.rs).
+                initial_value: value,
                 spellcheck: "false",
                 autocomplete: "off",
                 "autocapitalize": "off",

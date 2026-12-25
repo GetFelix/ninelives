@@ -19,6 +19,8 @@ felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15
 # version felixd's main pins.
 felix-client = "0.8.1"
 nl-vm-qemu = { path = "../vm-qemu" }
+# The host loop, shared with storage-local's driver.
+nl-driver-host = { path = "../driver-host" }
 # The attach socket's messages, from the side that answers them.
 nl-storage-local = { path = "../storage-local" }
 # The taps socket's messages, from the side that answers them.

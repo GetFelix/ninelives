@@ -124,8 +124,10 @@ mod tests {
 
     #[test]
     fn a_slow_look_is_said_before_it_is_given_up() {
-        let mut log = MemLog::default();
-        log.delay = Duration::from_secs(12);
+        let log = MemLog {
+            delay: Duration::from_secs(12),
+            ..MemLog::default()
+        };
         let news = heard(&log, Duration::from_secs(100));
         assert_eq!(news[0], (10, News::Slow));
         assert!(matches!(news.last(), Some((30, News::Lost(_)))), "{news:?}");
@@ -133,8 +135,10 @@ mod tests {
 
     #[test]
     fn a_failed_connection_ends_it_and_a_refusal_does_not() {
-        let mut log = MemLog::default();
-        log.broken = Some(ReadError::Failed("closed".into()));
+        let mut log = MemLog {
+            broken: Some(ReadError::Failed("closed".into())),
+            ..MemLog::default()
+        };
         let news = heard(&log, Duration::from_secs(9));
         assert_eq!(news.len(), 2, "{news:?}");
         log.broken = Some(ReadError::Refused("no".into()));

@@ -691,3 +691,51 @@ fn cgroup_events_read() {
     assert_eq!(events_populated("frozen 0\npopulated 0\n"), Some(false));
     assert_eq!(events_populated("frozen 0\n"), None);
 }
+
+#[tokio::test]
+async fn a_power_down_qmp_does_not_hear_still_counts_as_asked() {
+    // #475: QEMU answered once, then its QMP is out of reach.
+    let (h, _launcher) = host("powerdown-hangs");
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    std::fs::remove_file(h.dir(&spec().id).join("qmp.sock")).unwrap();
+    assert!(h.power_down(&spec().id, &key("power-down")).await.is_err());
+    // Stopping from the ask, so the kill after the grace follows.
+    assert!(matches!(
+        h.see(&spec().id).await.unwrap().qemu,
+        Qemu::Stopping { .. }
+    ));
+}
+
+#[test]
+fn a_connect_to_a_socket_that_does_not_accept_gives_up() {
+    use rustix::net::{
+        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, listen, socket_with,
+    };
+    let dir = run_dir("connect-limit");
+    let path = dir.join("qmp.sock");
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .unwrap();
+    bind(&fd, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+    listen(&fd, 0).unwrap();
+    // Fill the backlog; nothing ever accepts.
+    let mut held = Vec::new();
+    let started = Instant::now();
+    let refused = loop {
+        match connect_within(&path, Duration::from_millis(200)) {
+            Ok(s) => held.push(s),
+            Err(e) => break e,
+        }
+        assert!(held.len() < 64, "the backlog never filled");
+    };
+    assert!(
+        refused.to_string().contains("no connection within"),
+        "{refused}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

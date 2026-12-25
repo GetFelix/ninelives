@@ -291,14 +291,46 @@ fn drop_record_of(dir: &Path, slot: u16) -> std::io::Result<()> {
     }
 }
 
+/// Connects to a Unix socket, giving up after `limit`. A QEMU that stops
+/// accepting leaves its listen backlog full, and a blocking connect would
+/// then wait for ever (#475); a non-blocking one is refused with `EAGAIN`
+/// and tried again until the limit.
+fn connect_within(path: &Path, limit: Duration) -> Result<UnixStream> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use rustix::io::Errno;
+    use rustix::net::{
+        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with,
+    };
+    let address = SocketAddrUnix::new(path).with_context(|| format!("{}", path.display()))?;
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )?;
+    let asked = Instant::now();
+    loop {
+        match connect(&fd, &address) {
+            Ok(()) => break,
+            Err(Errno::AGAIN | Errno::INTR) if asked.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(Errno::AGAIN) => bail!("{}: no connection within {limit:?}", path.display()),
+            Err(e) => return Err(e).with_context(|| format!("{}", path.display())),
+        }
+    }
+    fcntl_setfl(&fd, fcntl_getfl(&fd)?.difference(OFlags::NONBLOCK))?;
+    Ok(UnixStream::from(fd))
+}
+
 /// One QMP session: connect, handshake, `then`, close. On a blocking
-/// thread, with the socket's own timeouts at QMP's reply limit.
+/// thread, with the connect and each reply limited to QMP's reply limit.
 async fn qmp_session<T: Send + 'static>(
     path: PathBuf,
     then: impl FnOnce(&mut Session<UnixStream>) -> Result<T, qmp::QmpError> + Send + 'static,
 ) -> Result<T> {
     tokio::task::spawn_blocking(move || {
-        let stream = UnixStream::connect(&path).with_context(|| format!("{}", path.display()))?;
+        let stream = connect_within(&path, qmp::REPLY_LIMIT)?;
         stream.set_read_timeout(Some(qmp::REPLY_LIMIT))?;
         stream.set_write_timeout(Some(qmp::REPLY_LIMIT))?;
         let mut session = Session::handshake(stream).map_err(|e| anyhow!("QMP: {e}"))?;
@@ -811,14 +843,16 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         if !self.settle(id).await {
             return Ok(Verdict::Done);
         }
-        qmp_session(self.dir(id).join("qmp.sock"), |s| {
-            s.execute(Command::SystemPowerdown).map(|_| ())
-        })
-        .await?;
+        // Stopping from the ask, before QMP: a QEMU that answered once and
+        // then hangs still reaches the kill after the stop's grace (#475).
         let now = self.now();
         if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str()) {
             vm.stopping.get_or_insert(now);
         }
+        qmp_session(self.dir(id).join("qmp.sock"), |s| {
+            s.execute(Command::SystemPowerdown).map(|_| ())
+        })
+        .await?;
         Ok(Verdict::Done)
     }
 

@@ -260,7 +260,14 @@ pub(crate) fn Shell() -> Element {
 
     let live = moment.live();
     let at = *moment.at.read();
-    let (pos_mode, pos_time, pos_title, live_dot) = if live {
+    let (pos_mode, pos_time, pos_title, live_dot) = if !feed.whole && !feed.current() {
+        (
+            "NOT LIVE",
+            String::new(),
+            "Something on this page is old, missing or still being read".to_string(),
+            false,
+        )
+    } else if live {
         (
             "LIVE",
             "14:05:00".to_string(),
@@ -312,6 +319,11 @@ pub(crate) fn Shell() -> Element {
             "This count may be wrong: not everything is read or current",
             format!("{needs_you} need you, but this may be wrong"),
         )
+    };
+    let needs_count = match (needs_you, needs.sure) {
+        (n, true) => n.to_string(),
+        (0, false) => "?".to_string(),
+        (n, false) => format!("{n}?"),
     };
     let held_by = |id: &str| {
         if feed.whole {
@@ -438,10 +450,7 @@ pub(crate) fn Shell() -> Element {
                         title: "{needs_title}",
                         "aria-label": "{needs_label}",
                         span {
-                            "{needs_you}"
-                            if !needs.sure {
-                                "?"
-                            }
+                            {needs_count}
                         }
                         span { class: "needs-word", " need you" }
                     }
@@ -456,7 +465,9 @@ pub(crate) fn Shell() -> Element {
                         onclick: move |_| moment.at.set(data::SPAN_S),
                         span { class: if live_dot { "live-dot" } else { "replay-dot" } }
                         span { class: "pos-mode", {pos_mode} }
-                        span { class: "pos-sep", " · " }
+                        if !pos_hm.is_empty() {
+                            span { class: "pos-sep", " · " }
+                        }
                         span { class: "pos-time",
                             {pos_hm}
                             span { class: "pos-sec", {pos_sec} }

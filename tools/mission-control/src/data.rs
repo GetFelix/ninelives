@@ -485,7 +485,7 @@ fn w(name: &str, holder: &str, epoch: u32, state: &str, lag: &str, last: &str) -
 }
 
 /// More records behind than this, and a workload counts as behind.
-const KEEPS_UP: u64 = 10;
+pub(crate) const KEEPS_UP: u64 = 10;
 
 /// How a cluster's workloads stand, counted.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]

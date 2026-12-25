@@ -119,9 +119,11 @@ pub(crate) fn Workloads() -> Element {
     rsx! {
         PageHead {
             title: "Workloads",
-            lede: "Every workload, its holder and how far behind it is. Pick one to see its records, lease history, effects, spec and state.",
+            lede: if whole { "Every workload, its holder and how far behind it is. Pick one to see its records, lease history, effects, spec and state.".to_string() } else { "Every workload, its holder and how far behind it is.".to_string() },
             actions: rsx! {
-                Link { class: "btn", to: Route::Run {}, "Run new work" }
+                if whole {
+                    Link { class: "btn", to: Route::Run {}, "Run new work" }
+                }
             },
         }
 
@@ -157,6 +159,12 @@ pub(crate) fn Workloads() -> Element {
                     value: "2",
                     spark: vec![0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0],
                     "p95 1.4 s"
+                }
+            } else {
+                Kpi {
+                    label: "Behind",
+                    value: "{tally.behind}",
+                    "by more than {data::KEEPS_UP} records"
                 }
             }
         }

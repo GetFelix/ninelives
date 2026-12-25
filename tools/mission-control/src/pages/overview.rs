@@ -5,6 +5,7 @@ use dioxus::prelude::*;
 
 use super::PageHead;
 use crate::Route;
+use crate::audit::Outcome;
 use crate::data::{Tally, Workload};
 use crate::feed::{Feed, Host, Read};
 use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
@@ -164,7 +165,6 @@ fn sample_needs() -> Vec<Need> {
 
 /// The workloads and machines that need a person, as far as they were read.
 fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> Needs {
-    let current = |stale: bool, known: bool| known && !stale;
     let stuck = workloads
         .value()
         .into_iter()
@@ -175,7 +175,7 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
         items: stuck
             .map(|w| Need {
                 what: format!("{} needs an operator.", w.name),
-                detail: format!("It is {}.", w.state),
+                detail: format!("State: {}.", w.state),
                 since: "–".to_string(),
                 page: Route::Workloads {},
                 page_name: "Workloads",
@@ -188,8 +188,7 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
                 page_name: "Workloads",
             }))
             .collect(),
-        sure: current(workloads.stale(), workloads.value().is_some())
-            && current(machines.stale(), machines.value().is_some()),
+        sure: workloads.current() && machines.current(),
     }
 }
 
@@ -230,6 +229,19 @@ pub(crate) fn Overview() -> Element {
         Some(None) => ("0".to_string(), "every workload keeps up".to_string()),
         None => ("–".to_string(), "not known".to_string()),
     };
+    let most_unit = if tally.is_some() { "records" } else { "" }.to_string();
+    let requests = feed.requests.read();
+    let (waiting, refused) = match requests.value() {
+        Some(all) => {
+            let count = |o: Outcome| all.iter().filter(|e| e.outcome == o).count();
+            (
+                count(Outcome::Waiting).to_string(),
+                format!("{} refused", count(Outcome::Refused)),
+            )
+        }
+        None => ("–".to_string(), "not known".to_string()),
+    };
+    drop(requests);
     let none = tally.as_ref().is_some_and(|t| t.all == 0);
     let parts = tally.map(|tally| {
         vec![
@@ -253,7 +265,7 @@ pub(crate) fn Overview() -> Element {
     rsx! {
         PageHead {
             title: "Mission control",
-            lede: "Where the cluster stands and what needs you. Each section below sums up one page; open it for the detail.",
+            lede: if whole { "Where the cluster stands and what needs you. Each section below sums up one page; open it for the detail.".to_string() } else { "Where the cluster stands and what needs you.".to_string() },
         }
 
         ReadNotice { notice }
@@ -300,8 +312,13 @@ pub(crate) fn Overview() -> Element {
                 Kpi {
                     label: "Most behind",
                     value: most,
-                    small: "records".to_string(),
+                    small: most_unit,
                     {most_by}
+                }
+                Kpi {
+                    label: "Requests waiting",
+                    value: waiting,
+                    {refused}
                 }
             }
         }
@@ -309,7 +326,7 @@ pub(crate) fn Overview() -> Element {
         div { class: "cols",
             Panel {
                 title: "Needs you",
-                meta: if whole { format!("{} items · newest first", needs.len()) } else { format!("{} items", needs.len()) },
+                meta: if whole { format!("{} items · newest first", needs.len()) } else if sure || !needs.is_empty() { format!("{} items", needs.len()) } else { "not known".to_string() },
                 style: "margin-bottom:0".to_string(),
                 if !sure {
                     p { class: "note", "Workloads or machines are not read or not current, so this list may be wrong." }

@@ -44,6 +44,15 @@ impl Feed {
     }
 }
 
+impl Feed {
+    /// Whether every read is current.
+    pub(crate) fn current(&self) -> bool {
+        self.machines.read().current()
+            && self.workloads.read().current()
+            && self.requests.read().current()
+    }
+}
+
 /// One machine, as its last report left it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Host {
@@ -139,6 +148,11 @@ impl<T> Hollow for Vec<T> {
 }
 
 impl<T> Read<T> {
+    /// Whether the value is there and not an old one.
+    pub(crate) fn current(&self) -> bool {
+        matches!(self, Read::Ready { .. })
+    }
+
     /// What is known after reading again at `at`. A failure keeps the last
     /// value and says how old it is. A refusal drops it: a person who may no
     /// longer read something is not shown it.
@@ -308,6 +322,7 @@ mod tests {
         for before in states {
             let read = before.then(Ok(vec![2]), AT + 1);
             assert_eq!(read.value(), Some(&vec![2]));
+            assert!(read.current());
             assert_eq!(read.notice("workloads"), None);
         }
     }

@@ -71,10 +71,13 @@ PAGES = [
 # A laptop, a small window beside something else, and a phone.
 SIZES = [(1440, 900), (1024, 768), (390, 844)]
 
-# What is wrong today, each with the issue that will fix it: axe rules, and
-# pages wider than the screen as (screenshot name, width).
-KNOWN_RULES = dict.fromkeys(["aria-required-children", "html-has-lang", "link-in-text-block", "listitem",
-                             "scrollable-region-focusable", "target-size"], "#485")
+# What is wrong today, each with the issue that will fix it: axe rules by page,
+# and pages wider than the screen by width. "*" is every page, for a fault in
+# what surrounds them.
+KNOWN_RULES = dict.fromkeys([
+    ("aria-required-children", "*"), ("html-has-lang", "*"), ("link-in-text-block", "*"), ("listitem", "*"),
+    ("scrollable-region-focusable", "capacity"), ("scrollable-region-focusable", "stats"),
+    ("scrollable-region-focusable", "workloads"), ("target-size", "cluster")], "#485")
 KNOWN_WIDE = dict.fromkeys([("access", 390), ("audit", 390), ("stats", 390), ("vm", 390)], "#485")
 
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
@@ -90,15 +93,23 @@ return !!(h && h.textContent.trim()) && document.fonts.status === 'loaded'
 """
 
 LOOK = """
-const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-const doc = document.scrollingElement;
-const page = document.querySelector('.page');
 // The screen's width: a phone's innerWidth grows with a page that is too wide.
 const screen = arguments[0];
+// The closed drawer is drawn beside the screen, so having a size is not enough.
+const shown = (e) => {
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && r.right > 0 && r.left < screen;
+};
+const doc = document.scrollingElement;
+const page = document.querySelector('.page');
+// Above phone size the page scrolls in its own box, which hides a page that is
+// too wide from the document's width.
+const over = Math.max(doc.scrollWidth - screen, page ? page.scrollWidth - page.clientWidth : 0);
+const edge = page && page.scrollWidth > page.clientWidth ? page.getBoundingClientRect().right : screen;
 const wide = [];
-if (doc.scrollWidth > screen) {
+if (over > 0) {
   for (const e of document.querySelectorAll('body *')) {
-    if (e.getBoundingClientRect().right > screen + 1 && wide.length < 5) {
+    if (e.getBoundingClientRect().right > edge + 1 && wide.length < 5) {
       wide.push(e.tagName.toLowerCase() + (e.classList.length ? '.' + [...e.classList].join('.') : ''));
     }
   }
@@ -107,7 +118,7 @@ const inner = page ? page.scrollHeight - page.clientHeight : 0;
 return {
   heading: (document.querySelector('h1')?.textContent || '').trim(),
   sample: [...document.querySelectorAll('.chip')].some((c) => c.textContent.trim() === 'Sample data' && shown(c)),
-  width: doc.scrollWidth,
+  over,
   wide,
   height: Math.max(doc.scrollHeight, window.innerHeight + inner),
 };
@@ -118,7 +129,7 @@ const done = arguments[arguments.length - 1];
 axe.run(document, { runOnly: { type: 'tag', values: arguments[0] }, resultTypes: ['violations'] })
   .then((r) => done({ violations: r.violations.map((v) => ({
     id: v.id, impact: v.impact, help: v.help,
-    nodes: v.nodes.map((n) => ({ target: n.target.join(' '), why: (n.failureSummary || '').split('\\n').slice(1).join(' ').trim() })),
+    nodes: v.nodes.map((n) => ({ target: n.html.slice(0, 160), why: (n.failureSummary || '').split('\\n').slice(1).join(' ').trim() })),
   })) }), (e) => done({ error: String(e) }));
 """
 
@@ -243,7 +254,7 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
     browser.errors()
     browser.call("POST", "/url", {"url": base + address})
     deadline = time.monotonic() + 20
-    while not browser.run(READY) and time.monotonic() < deadline:
+    while not (ready := browser.run(READY)) and time.monotonic() < deadline:
         time.sleep(0.1)
     time.sleep(0.3)  # for transitions to end
     folder = out / str(width)
@@ -258,10 +269,12 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
     browser.run(axe + "\n;window.axe = axe;")
     found = browser.run(AXE, AXE_TAGS, wait=True)
     bad = problems(look, browser.errors())
+    if not ready:
+        bad.append("not ready after 20 s: the heading, a font or an image is missing")
     if "error" in found:
         bad.append(f"axe: {found['error']}")
     return {"page": name, "address": address, "width": width, "heading": look["heading"], "problems": bad,
-            "wide": f"{look['width']} px wide: {', '.join(look['wide'])}" if look["width"] > width else "",
+            "wide": f"{look['over']} px too wide: {', '.join(look['wide'])}" if look["over"] > 0 else "",
             "axe": found.get("violations", [])}
 
 
@@ -286,11 +299,14 @@ def cell(text: str) -> str:
 def report(results: list[dict], known_rules: dict, known_wide: dict) -> tuple[str, bool]:
     """The report as Markdown, and whether nothing is wrong but what is known."""
     rules = by_rule(results)
+    broken = {(v["id"], r["page"]) for r in results for v in r["axe"]}
+    unknown = sorted((i, p) for i, p in broken if (i, p) not in known_rules and (i, "*") not in known_rules)
     wide = {(r["page"], r["width"]): r["wide"] for r in results if r["wide"]}
     problems = [(r["page"], r["width"], p, "no") for r in results for p in r["problems"]]
     problems += [(*view, text, known_wide.get(view, "no")) for view, text in wide.items()]
-    fixed = [i for i in known_rules if i not in rules] + [f"{p}@{w}" for p, w in known_wide if (p, w) not in wide]
-    new = sum(p[3] == "no" for p in problems) + sum(i not in known_rules for i in rules)
+    fixed = [f"{i} on {p}" for i, p in known_rules if not (i in rules if p == "*" else (i, p) in broken)]
+    fixed += [f"{p} at {w}" for p, w in known_wide if (p, w) not in wide]
+    new = sum(p[3] == "no" for p in problems) + len(unknown)
     lines = ["## Mission control pages", "",
              f"{len(results)} views of {len({r['page'] for r in results})} pages: {len(problems)} problems and "
              f"{len(rules)} broken accessibility rules, {new} of them new."]
@@ -298,11 +314,11 @@ def report(results: list[dict], known_rules: dict, known_wide: dict) -> tuple[st
         lines += ["", "| Page | Width | Problem | Known |", "|---|---|---|---|"]
         lines += [f"| {page} | {width} | {cell(text)} | {known} |" for page, width, text, known in problems]
     if rules:
-        lines += ["", "| Rule | Impact | Elements | Views | What it says | Known | For example |", "|---|---|---|---|---|---|---|"]
+        lines += ["", "| Rule | Impact | Elements | Views | What it says | New on | For example |", "|---|---|---|---|---|---|---|"]
         for i, v in sorted(rules.items(), key=lambda kv: -kv[1]["nodes"]):
             example = "; ".join(f"{e['target']}: {e['why']}" for e in v["examples"][:2])
             lines.append(f"| {i} | {v['impact']} | {v['nodes']} | {len(v['pages'])} | {cell(v['help'])} | "
-                         f"{known_rules.get(i, 'no')} | {cell(example)[:500]} |")
+                         f"{', '.join(p for rule, p in unknown if rule == i) or 'none'} | {cell(example)[:500]} |")
     if fixed:
         lines += ["", f"Fixed, so take them out of the known lists: {', '.join(fixed)}."]
     return "\n".join(lines) + "\n", not (new or fixed)

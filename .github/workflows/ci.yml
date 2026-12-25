@@ -279,7 +279,7 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         # Default features build the web client, which needs no system
-        # libraries. The desktop feature needs WebKitGTK and is checked locally (0012).
+        # libraries. mission-control.yml compiles the desktop feature.
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
@@ -297,7 +297,8 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
-  # Every page opened in a browser, with screenshots (#481).
+  # Every page opened in a browser, with screenshots, and the desktop app
+  # compiled (#481).
   mission-control-pages:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.mission_control == 'true'

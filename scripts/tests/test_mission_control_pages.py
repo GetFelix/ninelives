@@ -59,21 +59,29 @@ class Report(unittest.TestCase):
         text, ok = mp.report(broken, {}, {})
         self.assertFalse(ok)
         self.assertIn("a \\| b", text)
-        self.assertTrue(mp.report(broken, {"color-contrast": "#1"}, {})[1])
+        self.assertTrue(mp.report(broken, {("color-contrast", "*"): "#1"}, {})[1])
+
+    def test_a_rule_known_on_one_page_is_new_on_another(self):
+        broken = [result("a", "target-size"), result("b", "target-size")]
+        text, ok = mp.report(broken, {("target-size", "a"): "#1"}, {})
+        self.assertFalse(ok)
+        self.assertIn("| b |", text)
 
     def test_a_page_wider_than_the_screen_fails_unless_it_is_known_at_that_width(self):
-        wide = [result("a", wide="700 px wide: table.x")]
+        wide = [result("a", wide="310 px too wide: table.x")]
         self.assertFalse(mp.report(wide, {}, {})[1])
         self.assertFalse(mp.report(wide, {}, {("a", 1024): "#1"})[1])
         self.assertTrue(mp.report(wide, {}, {("a", 390): "#1"})[1])
 
     def test_what_is_fixed_has_to_leave_its_list(self):
-        text, ok = mp.report([result("a")], {"color-contrast": "#1"}, {("a", 390): "#1"})
+        text, ok = mp.report([result("a"), result("b", "listitem")],
+                             {("color-contrast", "*"): "#1", ("listitem", "a"): "#1", ("listitem", "b"): "#1"},
+                             {("a", 390): "#1"})
         self.assertFalse(ok)
-        self.assertIn("known lists: color-contrast, a@390.", text)
+        self.assertIn("known lists: color-contrast on *, listitem on a, a at 390.", text)
 
     def test_a_known_problem_does_not_hide_another(self):
-        self.assertFalse(mp.report([result("a", "listitem", problems=["no heading"])], {"listitem": "#1"}, {})[1])
+        self.assertFalse(mp.report([result("a", "listitem", problems=["no heading"])], {("listitem", "a"): "#1"}, {})[1])
 
 
 class Serve(unittest.TestCase):

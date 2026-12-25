@@ -2,7 +2,8 @@ name: Mission control
 
 # Builds mission control's web app, opens every page in Chrome at three
 # widths, and keeps the screenshots and an accessibility report as an
-# artifact (scripts/mission_control_pages.py). CI calls it.
+# artifact (scripts/mission_control_pages.py). Compiles the desktop app. CI
+# calls it.
 
 on:
   workflow_call:
@@ -69,3 +70,27 @@ jobs:
           name: mission-control-pages
           path: ${{ runner.temp }}/pages
           retention-days: 14
+
+  # Nothing else in CI compiles the desktop app.
+  desktop:
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: tools/mission-control
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: WebKitGTK
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
+      - name: Toolchain
+        run: rustup toolchain install
+      - name: clippy
+        run: cargo clippy --locked --all-targets --no-default-features --features desktop -- -D warnings

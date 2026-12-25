@@ -56,10 +56,11 @@ fn refusal() -> Produced {
 
 impl Story {
     fn step(&mut self, given: Given, was: &[Produced], now: &[Produced]) -> u64 {
+        let at = given.at;
         self.inputs.push(given);
         self.recorded.push(was.to_vec());
         self.candidate.push(now.to_vec());
-        self.inputs.len() as u64 - 1
+        at
     }
 
     fn next(&self) -> u64 {
@@ -207,10 +208,7 @@ fn what_a_person_said_belongs_to_the_call_that_asked() {
     let wanted = [("a", Verdict::Different), ("b", Verdict::Same)];
     assert_eq!(verdicts(&told), wanted);
     assert_eq!((told.between, told.between_changed), (1, 1));
-    assert_eq!(
-        Call::answer(&told.calls[0].candidate),
-        Some(&b"refused"[..])
-    );
+    assert_eq!(told.calls[0].candidate.last(), refused.last());
 }
 
 #[test]
@@ -290,7 +288,7 @@ fn order_and_refusals_are_told() {
     story.sent("fails", "ana", &ab, &[refusal()]);
     story.sent("failed then too", "ana", &[refusal()], &[refusal()]);
     story.sent("no longer fails", "ana", &[refusal()], &ab);
-    story.sent("fewer", "ana", &ab, &[a.clone()]);
+    story.sent("fewer", "ana", &ab, &ab[..1]);
     story.sent("twice", "ana", &ab, &[a.clone(), a.clone()]);
     let told = story.told(Keys::Together);
     assert_eq!(

@@ -8,7 +8,8 @@ The workloads considered are in
 
 **Nothing can be started from it yet.** Built so far: the check of a manifest,
 and mission control's two pages, on the four entries kept in `library/entries/`.
-What the rest needs, and what is missing, was read from the code on 2026-12-25 and is in [What can run today](#what-can-run-today).
+What the rest needs, and what is missing, was read from the code on 2026-12-25
+and is in [What can run today](#what-can-run-today).
 
 ## Contents
 

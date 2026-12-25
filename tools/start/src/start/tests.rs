@@ -365,6 +365,10 @@ fn a_module_the_cluster_lacks_is_uploaded_first() {
         ("readings", false)
     );
     assert_eq!(*cluster.puts.borrow(), [wasm().hash]);
+    // Given again for another cluster that has it, it stays here.
+    let cluster = Cluster::new(Admission::Decides);
+    try_start(&cluster, &alert(), &given(Stream::New), Some(&wasm())).unwrap();
+    assert!(cluster.puts.borrow().is_empty());
 }
 
 #[test]

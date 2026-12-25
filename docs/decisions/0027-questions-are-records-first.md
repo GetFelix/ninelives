@@ -1,8 +1,10 @@
 # 0027: A question between programs is a record before anything acts on it
 
-**Status:** Proposed. It applies [0013](0013-actuation-contract.md) and
+**Status:** Accepted, 2026-12-25. It applies [0013](0013-actuation-contract.md) and
 felixd's effect rules to calls between programs, into VMs and from the web.
 Nothing new in it is built.
+**Exception, 2026-12-25:** web software in a VM is passed through after sign-in
+without a record per request ([0030](0030-web-software-in-a-vm.md)).
 
 ## Context
 

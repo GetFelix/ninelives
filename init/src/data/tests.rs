@@ -381,7 +381,9 @@ fn the_image_config_gets_only_the_fixed_directories() {
             "credentials",
             "trust",
             "tpm",
-            "credentials/time"
+            "credentials/time",
+            "credentials/network",
+            "credentials/network-parse"
         ]
     );
 }

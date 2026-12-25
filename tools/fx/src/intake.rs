@@ -209,7 +209,7 @@ mod tests {
             ("at.rs", include_str!("at.rs")),
             ("cat.rs", include_str!("cat.rs")),
             ("ls.rs", include_str!("ls.rs")),
-            ("tree.rs", include_str!("tree.rs")),
+            ("names.rs", include_str!("../../reader/src/names.rs")),
             ("config.rs", include_str!("config.rs")),
             ("conn.rs", include_str!("../../reader/src/conn.rs")),
             ("felix.rs", include_str!("../../reader/src/felix.rs")),

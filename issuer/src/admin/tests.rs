@@ -809,14 +809,14 @@ fn list_shows_nodes_by_id_with_their_last_certificate_s_end() {
 }
 
 #[test]
-fn list_shows_the_three_intermediates() {
+fn list_shows_the_four_intermediates() {
     let mut lab = Lab::new();
     let rows = page(lab.run("ana", &list(Table::Intermediates, None), NOW).0).rows;
     let expected: Vec<Row> = {
         let cas = lab.cas.read().unwrap();
-        [Ca::Cluster, Ca::Internal, Ca::Raft]
+        [Ca::Cluster, Ca::Internal, Ca::Raft, Ca::Storage]
             .into_iter()
-            .zip([&cas.cluster, &cas.internal, &cas.raft])
+            .zip([&cas.cluster, &cas.internal, &cas.raft, &cas.storage])
             .map(|(ca, key)| Row::Intermediate {
                 ca,
                 fingerprint: Sha256::digest(key.intermediate()).into(),
@@ -828,7 +828,7 @@ fn list_shows_the_three_intermediates() {
     let after = lab
         .run("ana", &list(Table::Intermediates, Some(&[2])), NOW)
         .0;
-    assert_eq!(page_keys(after), [vec![3]]);
+    assert_eq!(page_keys(after), [vec![3], vec![4]]);
 }
 
 #[test]

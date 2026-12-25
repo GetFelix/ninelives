@@ -92,6 +92,7 @@ fn steps() -> Steps {
                 &[c.cluster.clone(), new_cluster.clone()],
                 std::slice::from_ref(&c.internal),
                 std::slice::from_ref(&c.raft),
+                std::slice::from_ref(&c.storage),
             ],
             next_signer: &c.issuer.spki,
         })
@@ -106,6 +107,7 @@ fn steps() -> Steps {
                 std::slice::from_ref(&new_cluster),
                 std::slice::from_ref(&c.internal),
                 std::slice::from_ref(&c.raft),
+                std::slice::from_ref(&c.storage),
             ],
             next_signer: &c.issuer.spki,
         })
@@ -248,6 +250,7 @@ fn a_machine_that_joins_after_a_rotation_starts_at_the_issuers_generation() {
                 std::slice::from_ref(&s.c.cluster),
                 std::slice::from_ref(&s.c.internal),
                 std::slice::from_ref(&s.c.raft),
+                std::slice::from_ref(&s.c.storage),
             ],
             next_signer: &s.c.issuer.spki,
         })

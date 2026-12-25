@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_images", "vm_console", "net_bridge", "guest_dhcp", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "volume_copies", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_images", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -46,16 +46,20 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
+        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library"})
+        # The network service is in every image: its own job and the image's.
+        self.assertEqual(ran("pull_request", "network/src/client.rs"), {"network", "run"})
         # The responder links net-bridge's taps socket messages, and the VM
         # driver asks that socket for its taps.
         self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge", "guest_dhcp", "vm_driver"})
         self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "guest_boot"})
         # The placement controller checks the spec it writes with vm-qemu's.
         self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement"})
-        # The name service is a workload of its own, in no image yet; fx
-        # reads names by the program's own crate.
-        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx"})
+        # The name service is a workload of its own, in no image yet; fx and
+        # mission control read names by the program's own crate.
+        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
+        self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
@@ -83,7 +87,7 @@ class Outputs(unittest.TestCase):
 
     def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
         for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
-                  "tools/boot.sh", "rootfs/x", "join/src/renewd.rs"):
+                  "tools/boot.sh", "rootfs/x", "join/src/renewd.rs", "network/src/client.rs"):
             self.assertIn("run", ran("pull_request", f), f)
             self.assertNotIn("full", ran("pull_request", f), f)
             self.assertEqual(arches("pull_request", f), ["x86_64"], f)
@@ -101,8 +105,9 @@ class Outputs(unittest.TestCase):
 
     def test_the_image_paths_are_the_ones_the_workflow_had(self):
         # The regex the kernel-changes job ran inline before #276, kept whole.
-        # join/ was added with #5, when the images started holding its programs.
-        before = (r"^(kernel/|images/|rootfs/|init/|join/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
+        # join/ was added with #5, when the images started holding its programs,
+        # and network/ with the network service's.
+        before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"
                   r"sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)")

@@ -168,6 +168,12 @@ jobs:
           for w in counter window admission; do
             "$RUNNER_TEMP/wasm-tools" component new "target/wasm32-unknown-unknown/release/$w.wasm" -o "$RUNNER_TEMP/wasm/$w.wasm"
           done
+      - name: The name service, with the test's operator
+        working-directory: system/names
+        run: |
+          rustup toolchain install
+          cargo build --release --locked --target wasm32-unknown-unknown --lib --features test-operators
+          "$RUNNER_TEMP/wasm-tools" component new target/wasm32-unknown-unknown/release/nl_names.wasm -o "$RUNNER_TEMP/wasm/names.wasm"
       - name: The follow example
         working-directory: tools/fx
         run: rustup toolchain install && cargo build --locked -p ninelives-reader --example follow

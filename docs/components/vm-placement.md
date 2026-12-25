@@ -75,7 +75,9 @@ not a volume anyone names. An id is never used again and stays inside the
 64-byte rule whatever the name. A new disk is named `<vm>-disk<n>`, the
 first free `n` from its place in the list, unless the request names it. Its
 serial is the one asked for, else the volume's name if it is 1 to 20 of
-`A-Z`, `a-z`, `0-9` and `-`, else `disk<n>`. A NIC's MAC is `02:4e:` and a 32-bit number the
+`A-Z`, `a-z`, `0-9` and `-`, else the `disk<n>` that a default name ends in,
+else the volume's id, so it stays with the volume whatever its place in the
+list. A NIC's MAC is `02:4e:` and a 32-bit number the
 controller counts up: locally administered, unicast, and never given twice.
 
 ## The rule
@@ -153,6 +155,9 @@ the volumes made for it; the rest are detached.
 - **A volume made at once on the machine chosen with `on`.** Its room is
   promised then, and its file is made with the first VM that uses it, since
   storage-local's file always belongs to a VM.
+- **One owner.** 0032 lets a VM use only volumes of its own owner. The step
+  isn't told who a request is from yet, so whoever may make a VM could name
+  anybody's volume and read it. It has to be told, and refuse, before it runs.
 - **The workload.** The step is a pure Rust crate. Running it needs
   felixd's Rust SDK ([felixd#458](https://github.com/GetFelix/felixd/issues/458)),
   the readers of each input's records, and its snapshot.

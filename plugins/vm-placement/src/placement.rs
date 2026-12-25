@@ -1028,6 +1028,7 @@ impl Placement {
                 _ => None,
             })
             .collect();
+        let over = !done.is_empty() || !gone.is_empty();
         for (name, cause) in gone {
             if let Some(v) = self.vols.remove(&name)
                 && let Some(host) = v.host
@@ -1058,7 +1059,6 @@ impl Placement {
             }))
             .collect();
         self.deleted.retain(|k| waited.contains(k));
-        let over = !done.is_empty();
         for (name, cause) in done {
             self.vms.remove(&name);
             out.push(Output::Answer(Answer {
@@ -1332,12 +1332,20 @@ fn nics_out(name: &str, vm: &Vm) -> Output {
 }
 
 /// The serial a disk's guest sees: the one asked for, else the volume's
-/// name if vm-qemu takes it, else `disk<n>`.
-fn serial(asked: Option<&str>, volume: &str, i: usize) -> String {
+/// name if vm-qemu takes it, else the `disk<n>` that a default name ends in,
+/// else the volume's id. It is never the disk's place in the list: a guest
+/// mounts by it, and would find another disk under it once one before it is
+/// detached.
+fn serial(asked: Option<&str>, volume: &str, id: &str) -> String {
+    let numbered = || {
+        let (_, n) = volume.rsplit_once("-disk")?;
+        let ok = !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit());
+        ok.then(|| format!("disk{n}"))
+    };
     match asked {
         Some(s) => s.to_owned(),
         None if body::serial_ok(volume) => volume.to_owned(),
-        None => format!("disk{i}"),
+        None => numbered().unwrap_or_else(|| id.to_owned()),
     }
 }
 
@@ -1362,10 +1370,9 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
         disks: disks
             .iter()
             .zip(&vm.ask.disks)
-            .enumerate()
-            .map(|(i, ((volume, id), d))| Disk {
+            .map(|((volume, id), d)| Disk {
                 source: Source::Volume(id.clone()),
-                serial: serial(d.serial.as_deref(), volume, i),
+                serial: serial(d.serial.as_deref(), volume, id),
                 read_only: d.read_only,
                 boot: d.boot,
             })

@@ -54,8 +54,8 @@ pub struct DiskAsk {
     #[serde(default)]
     pub image: Option<String>,
     /// What the guest sees, `/dev/disk/by-id/virtio-<serial>`: 1 to 20 of
-    /// `A-Z`, `a-z`, `0-9` and `-`. The volume's name when that fits, else
-    /// `disk<n>`.
+    /// `A-Z`, `a-z`, `0-9` and `-`. The volume's name when that fits, else the
+    /// `disk<n>` a default name ends in, else the volume's id.
     #[serde(default)]
     pub serial: Option<String>,
     #[serde(default)]

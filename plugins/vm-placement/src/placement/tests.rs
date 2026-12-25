@@ -803,3 +803,45 @@ fn the_same_inputs_write_the_same_desired_state() {
     };
     assert_eq!(run(), run());
 }
+
+/// A guest mounts by the serial, so it stays with the volume when a disk
+/// before it goes.
+#[test]
+fn a_disks_serial_is_its_volumes_and_not_its_places() {
+    let mut p = cluster();
+    let name = "production-database-1";
+    let long = "the-orders-of-last-year";
+    p.step(vm(
+        1,
+        name,
+        "ninelives:vm/create@1",
+        2048,
+        json!([{"size_gib": 1, "boot": true}, {"size_gib": 1}, {"size_gib": 1},
+               {"size_gib": 1, "name": long}]),
+    ));
+    let ids = ["v1-vars", "v1-d0", "v1-d1", "v1-d2", "v1-d3"];
+    let serials = |out: &[Output]| -> Vec<serde_json::Value> {
+        let entry = desired(out)
+            .into_iter()
+            .find(|(k, _)| k.starts_with("vm-qemu.vm."))
+            .and_then(|(_, v)| v)
+            .unwrap();
+        let disks = entry["spec"]["disks"].as_array().unwrap().clone();
+        disks.iter().map(|d| d["serial"].clone()).collect()
+    };
+    let host = p.host_of(name).unwrap().to_owned();
+    let mut out = Vec::new();
+    for id in ids {
+        out = p.step(volume(&host, id, Some(1 << 30), name));
+    }
+    assert_eq!(serials(&out), ["disk0", "disk1", "disk2", "v1-d3"]);
+    let disk = |n: u8| format!("{name}-disk{n}");
+    let out = p.step(vm(
+        2,
+        name,
+        "ninelives:vm/reconfigure@1",
+        2048,
+        json!([{"volume": disk(0), "boot": true}, {"volume": disk(2)}, {"volume": long}]),
+    ));
+    assert_eq!(serials(&out), ["disk0", "disk2", "v1-d3"]);
+}

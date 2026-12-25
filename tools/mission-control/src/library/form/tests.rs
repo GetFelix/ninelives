@@ -1,0 +1,116 @@
+use super::*;
+use crate::library::sample;
+
+fn entry(name: &str) -> Entry {
+    let mut all = sample().into_iter();
+    all.find(|e| e.id.name == name).unwrap()
+}
+
+fn filled(entry: &Entry, pairs: &[(&str, &str)]) -> Form {
+    let program = entry.programs.first().unwrap();
+    let mut form = Form::of(entry, |_| false);
+    for (id, value) in pairs {
+        form.settings
+            .insert(setting(program, id), (*value).to_string());
+    }
+    form
+}
+
+#[test]
+fn it_opens_under_a_name_that_is_free() {
+    let alert = entry("threshold-alert");
+    assert_eq!(Form::of(&alert, |_| false).app, "threshold-alert");
+    let taken = ["threshold-alert-alert", "threshold-alert-2-alert"];
+    let form = Form::of(&alert, |id| taken.contains(&id));
+    assert_eq!(form.app, "threshold-alert-3");
+}
+
+#[test]
+fn every_entry_in_the_library_can_be_filled_in() {
+    let needed: &[(&str, &[(&str, &str)])] = &[
+        ("check-records", &[("schema", r#"{"type":"object"}"#)]),
+        (
+            "filter-and-route",
+            &[("field", "/level"), ("routes", "a=b")],
+        ),
+        ("latest-value", &[("key", "/id")]),
+        ("mask-fields", &[("remove", "/email")]),
+        ("only-changes", &[]),
+        ("remove-duplicates", &[]),
+        ("rolling-summary", &[]),
+        ("threshold-alert", &[("above", " 80 ")]),
+    ];
+    assert_eq!(needed.len(), sample().len());
+    for (name, pairs) in needed {
+        let entry = entry(name);
+        let problems = filled(&entry, pairs).problems(&entry);
+        assert_eq!(problems, BTreeMap::new(), "{name}");
+    }
+}
+
+#[test]
+fn a_problem_is_beside_its_field_once_it_is_time() {
+    let alert = entry("threshold-alert");
+    let program = alert.programs.first().unwrap();
+    let above = setting(program, "above");
+    let mut form = filled(&alert, &[]);
+    let problems = form.problems(&alert);
+    assert!(problems.contains_key(&above), "{problems:?}");
+    assert_eq!(form.said(&problems, &above), None, "nobody was in it yet");
+    form.tried = true;
+    assert!(form.said(&problems, &above).is_some());
+
+    let mut form = filled(&alert, &[("above", "hot")]);
+    form.seen.insert(above.clone());
+    let problems = form.problems(&alert);
+    assert_eq!(form.said(&problems, &above), Some("is not a number"));
+}
+
+#[test]
+fn a_name_and_a_stream_are_checked_too() {
+    let alert = entry("threshold-alert");
+    let program = alert.programs.first().unwrap();
+    let mut form = filled(&alert, &[("above", "80")]);
+    form.app = "Boiler room".to_string();
+    let from = stream(program, "in");
+    form.streams.insert(from.clone(), "sys.specs".to_string());
+    let problems = form.problems(&alert);
+    assert!(problems.contains_key(APP), "{problems:?}");
+    assert_eq!(
+        problems.get(&from).map(String::as_str),
+        Some("is one of the system's own streams")
+    );
+}
+
+#[test]
+fn a_module_the_cluster_lacks_is_no_mistake_in_the_form() {
+    let alert = entry("threshold-alert");
+    let form = filled(&alert, &[("above", "80")]);
+    assert_eq!(form.problems(&alert), BTreeMap::new());
+    let given = form.given(&alert, &BTreeMap::new());
+    assert!(given.values().all(|g| g.module_bytes == 0));
+}
+
+#[test]
+fn the_command_starts_the_same() {
+    let alert = entry("threshold-alert");
+    let program = alert.programs.first().unwrap();
+    let mut form = filled(&alert, &[("above", "80"), ("for", "3m"), ("below", " ")]);
+    form.app = "boiler".to_string();
+    assert_eq!(
+        form.command(&alert),
+        "fx library start getfelix/threshold-alert --as boiler --set above=80 --set for=3m"
+    );
+    let from = stream(program, "in");
+    form.streams.insert(from, "plant.temp".to_string());
+    assert!(form.command(&alert).contains("--in in=plant.temp"));
+
+    let check = entry("check-records");
+    let form = filled(&check, &[("schema", r#"{"title":"it's"}"#)]);
+    assert!(
+        form.command(&check)
+            .ends_with(r#"--set 'schema={"title":"it'\''s"}'"#),
+        "{}",
+        form.command(&check)
+    );
+}

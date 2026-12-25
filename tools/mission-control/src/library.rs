@@ -12,6 +12,7 @@ use crate::Route;
 use crate::data::thousands;
 
 pub(crate) mod find;
+pub(crate) mod form;
 
 /// The entries kept in the repository. No cluster serves any yet.
 const SAMPLE: [&str; 8] = [

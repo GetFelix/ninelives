@@ -14,7 +14,7 @@ use felixd_core::output::{self, Addressed, OutputHeader};
 use felixd_core::spec::SpecRecord;
 
 use super::*;
-use crate::at::tests::{COUNTER, FAULTY};
+use crate::at::tests::{COUNTER, FAULTY, THRESHOLD, set};
 use ninelives_reader::testing::{MemLog, run as on_paused_clock};
 use ninelives_reader::walk::{Page, ReadError};
 use ninelives_start::writes::{Published, WriteError};
@@ -357,6 +357,45 @@ fn a_module_felixd_would_refuse_is_refused_before_connecting() {
 }
 
 #[test]
+fn a_module_that_takes_settings_is_not_run_without_them() {
+    let dir = std::env::temp_dir().join(format!("fx-run-set-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let (threshold, counter) = (file("t.wasm", THRESHOLD), file("c.wasm", COUNTER));
+    let error = read_plain_module(&threshold).unwrap_err().to_string();
+    assert!(
+        error.contains("contract 0.5.0, which takes settings"),
+        "{error}"
+    );
+    assert!(read_plain_module(&counter).is_ok());
+    // A library entry gives them, so its module is taken.
+    assert!(read_module(&threshold).is_ok());
+}
+
+#[test]
+fn the_name_service_is_not_run_through_admission() {
+    // It is a system workload, which may read its own requests, so felixd-core
+    // lets the inputs pass and admission says no.
+    let cluster = Cluster::new(Admission::Decides);
+    let names = Ask {
+        id: names::NAME_SERVICE.to_owned(),
+        ..ask(&["sys.names.in"])
+    };
+    let submitted = submit(&cluster, &names, &counter()).unwrap();
+    assert!(
+        matches!(submitted.settled, Settled::Rejected { .. }),
+        "{submitted:?}"
+    );
+    // Another workload may still read no system stream.
+    let other = submit(&cluster, &ask(&["sys.names.in"]), &counter());
+    assert!(matches!(other, Err(Stopped::Unasked(_))));
+}
+
+#[test]
 fn a_refused_publish_is_tried_again_at_the_tail_it_carries() {
     let cluster = Cluster::new(Admission::Decides);
     // Someone publishes before each of fx's next two writes.
@@ -537,4 +576,23 @@ fn settings_fx_run_cannot_send_are_not_reset_without_a_word() {
     assert!(why.contains("sets limits, snapshot every"), "{why}");
     assert!(!why.contains("owner"), "{why}");
     assert!(cluster.publishes.borrow().is_empty());
+}
+
+#[test]
+fn settings_are_kept_whether_or_not_the_workload_ran() {
+    for (ran, said) in [
+        (true, "it began with other settings"),
+        (false, "sets reads, settings"),
+    ] {
+        let cluster = Cluster::new(Admission::Decides);
+        let mut spec = spec_of(ID, &module::hash(COUNTER), vec!["orders".into()]);
+        spec.settings = set(&[("above", "80")]);
+        existing(&cluster, &spec, ran);
+        let Err(Stopped::Unasked(why)) = submit(&cluster, &ask(&["orders"]), &counter()) else {
+            panic!()
+        };
+        let why = format!("{why:#}");
+        assert!(why.contains(said), "{why}");
+        assert!(cluster.publishes.borrow().is_empty());
+    }
 }

@@ -10,8 +10,8 @@ use felixd_runtime::{Input, Runtime, Workload};
 
 use super::*;
 use crate::at::tests::{
-    BASE, COUNTER, COUNTER_CHANGED, FAULTY, ID, WINDOW, effects_log, log_with, put_inputs,
-    put_whole, spec, stepped,
+    BASE, COUNTER, COUNTER_CHANGED, FAULTY, ID, THRESHOLD, WINDOW, effects_log, input_of, log_with,
+    padded, put_chunked, put_inputs, put_whole, raised_at, readings, set, spec, stepped,
 };
 use crate::render;
 use ninelives_reader::testing::{MemLog, run};
@@ -271,6 +271,64 @@ fn a_what_if_that_compares_nothing_fails() {
     // A workload that has decided nothing yet.
     let none = counter_log(0);
     assert!(error(&none, options()).contains("no decision is recorded"));
+}
+
+/// `threshold` over inputs its limit changed among, with what it decided, and a
+/// snapshot of input 3, on either side of which 85 is judged differently.
+fn threshold_log() -> MemLog {
+    let spec = raised_at(3);
+    let inputs = readings(&[70, 85, 70, 85, 70, 85, 95]);
+    let mut log = log_with(&spec, &[THRESHOLD]);
+    put_inputs(&mut log, "in", &inputs);
+    let runtime = Runtime::new().unwrap();
+    let under = |limit| {
+        let settings = set(&[("above", limit)]);
+        runtime.load_with(THRESHOLD, Limits::default(), &settings)
+    };
+    let mut owner = under("80").unwrap();
+    let mut offset = 0;
+    for (at, payload) in inputs.iter().enumerate() {
+        if at == 3 {
+            let state = owner.snapshot().unwrap();
+            let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
+            owner = under("90").unwrap();
+            owner.restore(&state).unwrap();
+        }
+        let input = input_of("in", at as u64, payload, "in-writer");
+        offset = record_step(&mut log, &mut owner, at as u64, input, offset);
+        if at == 3 {
+            put_chunked(&mut log, 0, 3, &mut owner);
+        }
+    }
+    // The alert of input 1, its end, and the alert of input 6.
+    assert_eq!(offset, 3);
+    log
+}
+
+#[test]
+fn i12_another_module_is_compared_under_the_recorded_settings() {
+    // The same code under another hash decides as recorded, over the change of
+    // the limit and from a snapshot after it.
+    let log = threshold_log();
+    let other = padded(THRESHOLD, THRESHOLD.len() + 64);
+    let whole = compare(&log, &other, options()).unwrap();
+    assert_eq!(whole.start, Start::Initial(Initial::NoSnapshot));
+    let late = Options {
+        from: Target::Offset(4),
+        ..options()
+    };
+    let late = compare(&log, &other, late).unwrap();
+    assert_eq!(late.start.snapshot().map(|h| h.input_offset), Some(3));
+    for c in [whole, late] {
+        assert!(c.report.changed.is_empty(), "{:?}", c.report.changed);
+        assert_eq!(c.report.end, 7);
+    }
+}
+
+#[test]
+fn a_module_that_takes_no_settings_is_not_compared_without_them() {
+    let error = compare(&threshold_log(), COUNTER, options()).unwrap_err();
+    assert!(error.to_string().contains("takes none"), "{error}");
 }
 
 #[test]

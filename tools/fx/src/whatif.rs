@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::check::{self, Produced};
+use felixd_core::guest_settings::GuestSettings;
 use felixd_core::module::{self, ModuleInfo};
 use felixd_core::names;
 use felixd_core::output;
@@ -107,6 +108,7 @@ pub(crate) async fn what_if<L: Log>(
     let (judged, limits) = judged(log, id, &spec, &payloads, held.trimmed.is_some()).await?;
     let runtime = Runtime::new().map_err(|e| anyhow!("start the Wasm host: {e}"))?;
     let (mut workload, start) = start(log, &runtime, id, &judged, &candidate, from).await?;
+    let mut changes = Changes::after(&runtime, &judged, &candidate, &start);
     let first = replay::first_input(start.snapshot());
     // Every decision from the restored state on: requests asked before
     // `from` decide which responses after it the module steps.
@@ -132,7 +134,7 @@ pub(crate) async fn what_if<L: Log>(
     let steps = run(
         log,
         &mut feed,
-        &mut workload,
+        (&mut workload, &mut changes),
         &judged,
         &limits,
         first..end,
@@ -249,8 +251,9 @@ async fn judged<L: Log>(
 /// A fresh instance of `candidate` under the spec's limits and effects, with
 /// the nearest snapshot of an input below `before` restored when the
 /// candidate declares it can read it ([`module::can_restore`]), or the
-/// initial state. As felixd's `start` with another module: the spec's
-/// upgrades do not apply, since the candidate runs every input.
+/// initial state. As felixd's `start` with another module: the candidate runs
+/// every input, under the settings recorded for it, so of the spec's upgrades
+/// only their settings apply ([`Changes`]).
 async fn start<L: Log>(
     log: &L,
     runtime: &Runtime,
@@ -259,10 +262,10 @@ async fn start<L: Log>(
     candidate: &Candidate,
     before: u64,
 ) -> Result<(Workload, Start)> {
-    let load = || -> Result<Workload> {
-        let mut workload = runtime
-            .load(&candidate.bytes, spec.limits)
-            .map_err(|e| anyhow!("load module {}: {e}", candidate.hash))?;
+    let load = |at: u64| -> Result<Workload> {
+        let settings = spec.settings_at(at);
+        let Candidate { hash, bytes } = candidate;
+        let mut workload = at::instance(runtime, hash, bytes, spec.limits, settings)?;
         workload.set_effects(spec.effects.clone());
         Ok(workload)
     };
@@ -273,7 +276,7 @@ async fn start<L: Log>(
     let Some(chosen) = replay::nearest_snapshot(found.iter().map(|s| s.taken().header), before)
         .and_then(|index| found.get(index))
     else {
-        return Ok((load()?, Start::Initial(Initial::NoSnapshot)));
+        return Ok((load(0)?, Start::Initial(Initial::NoSnapshot)));
     };
     let header = chosen.taken().header;
     let taken = header.input_offset;
@@ -281,9 +284,9 @@ async fn start<L: Log>(
     if recorded != candidate.hash
         && let Some(why) = unreadable(log, recorded, &candidate.bytes).await?
     {
-        return Ok((load()?, Start::Initial(Initial::Unreadable(why))));
+        return Ok((load(0)?, Start::Initial(Initial::Unreadable(why))));
     }
-    let mut workload = load()?;
+    let mut workload = load(taken)?;
     let state = at::chunks(log, &stream, chosen).await?;
     let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
     workload.restore(&state).map_err(|e| {
@@ -307,15 +310,59 @@ async fn unreadable<L: Log>(
     Ok(module::can_restore(&recorded, &candidate).err())
 }
 
+/// The changes of settings a what-if has yet to reach. The settings of an input
+/// are not the candidate's doing, so it is compared under those the workload
+/// ran under there, handed its own state at each change.
+struct Changes<'a> {
+    runtime: &'a Runtime,
+    candidate: &'a Candidate,
+    /// All the settings in force from each input on, the next one last.
+    pending: Vec<(u64, GuestSettings)>,
+}
+
+impl<'a> Changes<'a> {
+    fn after(
+        runtime: &'a Runtime,
+        spec: &WorkloadSpec,
+        candidate: &'a Candidate,
+        start: &Start,
+    ) -> Changes<'a> {
+        let taken = start.snapshot().map(|h| h.input_offset);
+        let changed = spec.upgrades_after(taken).iter().rev();
+        let pending = changed
+            .filter_map(|u| Some((u.at, u.settings.clone()?)))
+            .collect();
+        Changes {
+            runtime,
+            candidate,
+            pending,
+        }
+    }
+
+    /// Moves `workload` to the settings of each change at or below input `at`
+    /// it has not reached yet, in order.
+    fn reach(&mut self, workload: &mut Workload, at: u64) -> Result<()> {
+        while let Some((from, settings)) = self.pending.pop_if(|(from, _)| *from <= at) {
+            let Candidate { hash, bytes } = self.candidate;
+            let limits = workload.limits();
+            let mut next = at::instance(self.runtime, hash, bytes, limits, &settings)?;
+            next.set_effects(workload.effects().clone());
+            at::hand_over(workload, &mut next, from)?;
+            *workload = next;
+        }
+        Ok(())
+    }
+}
+
 /// Runs the feed's steps at `steps` through `workload`, as felixd's
 /// `run_admitted` does: a skipped input is left unread, each input runs
-/// under the limits its spec set, and a response is stepped only when the
-/// tracker admits it. Each step's decisions go to the tracker. Returns the
-/// inputs run.
+/// under the limits and settings its spec set, and a response is stepped only
+/// when the tracker admits it. Each step's decisions go to the tracker.
+/// Returns the inputs run.
 async fn run<L: Log>(
     log: &L,
     feed: &mut Feed,
-    workload: &mut Workload,
+    (workload, changes): (&mut Workload, &mut Changes<'_>),
     spec: &WorkloadSpec,
     limits: &[(u64, RunsUnder)],
     steps: std::ops::Range<u64>,
@@ -336,7 +383,13 @@ async fn run<L: Log>(
             while let Some((_, applied)) = limits.next_if(|(from, _)| *from <= at) {
                 workload.run_under(applied);
             }
-            let Fed::Input(input) = feed.input(log, record).await? else {
+            let input = match feed.input(log, record).await? {
+                Fed::NoStep => continue,
+                Fed::Passed => None,
+                Fed::Input(input) => Some(input),
+            };
+            changes.reach(workload, at)?;
+            let Some(input) = input else {
                 continue;
             };
             if let Some(response) = &input.response

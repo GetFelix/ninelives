@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::at::Replayed;
 use crate::run::{Settled, Submitted};
 use crate::whatif::Compared;
+use felixd_core::guest_settings::GuestSettings;
 use felixd_core::whatif::{ChangeKind, Tally, show};
 use ninelives_reader::walk::{
     Bytes, Claim, End, Hop, Meta, Said, SpecFrom, Step, StepResult, Via, Walk, What,
@@ -511,6 +512,11 @@ pub(crate) fn at_text(r: &Replayed) -> String {
     for (from, module) in &r.modules {
         let _ = writeln!(out, "module {} from input {from}", name(module));
     }
+    if r.settings.iter().any(|(_, settings)| !settings.is_empty()) {
+        for (from, settings) in &r.settings {
+            let _ = writeln!(out, "{} from input {from}", settings_line(settings));
+        }
+    }
     for note in notes(r) {
         let _ = writeln!(out, "note: {note}");
     }
@@ -527,6 +533,18 @@ pub(crate) fn at_text(r: &Replayed) -> String {
     out
 }
 
+/// Settings on one line. A spec holds no secret, so the values are shown.
+fn settings_line(settings: &GuestSettings) -> String {
+    if settings.is_empty() {
+        return "no settings".to_owned();
+    }
+    let each: Vec<String> = settings
+        .iter()
+        .map(|(name, value)| format!("{name}=\"{}\"", escape(value.as_bytes())))
+        .collect();
+    format!("settings {}", each.join(", "))
+}
+
 /// A rebuilt state as one JSON object.
 pub(crate) fn at_json(r: &Replayed) -> String {
     let (state, more) = state_shown(&r.state);
@@ -534,6 +552,17 @@ pub(crate) fn at_json(r: &Replayed) -> String {
         .modules
         .iter()
         .map(|(from, module)| json!({ "from": from, "module": name(module) }))
+        .collect();
+    let settings: Vec<Value> = r
+        .settings
+        .iter()
+        .map(|(from, settings)| {
+            let each = settings.iter();
+            let each: serde_json::Map<String, Value> = each
+                .map(|(name, value)| (name.to_owned(), json!(escape(value.as_bytes()))))
+                .collect();
+            json!({ "from": from, "settings": each })
+        })
         .collect();
     let other_abis: Vec<Value> = r
         .other_abis
@@ -549,6 +578,7 @@ pub(crate) fn at_json(r: &Replayed) -> String {
         "snapshot_of": r.start.snapshot().map(|h| h.input_offset),
         "inputs_run": r.steps,
         "modules": modules,
+        "settings": settings,
         "provisional_upgrade": r.provisional,
         "abi": felixd_runtime::abi(),
         "other_abis": other_abis,
@@ -1033,6 +1063,7 @@ mod tests {
             start: Start::Initial(Initial::NoSnapshot),
             steps: 42,
             modules: vec![(0, "ab".repeat(32))],
+            settings: vec![(0, GuestSettings::default())],
             provisional: None,
             other_abis: Vec::new(),
             state,

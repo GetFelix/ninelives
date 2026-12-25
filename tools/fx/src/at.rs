@@ -12,23 +12,24 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use anyhow::{Context, Result, anyhow, bail};
+use felixd_core::guest_settings::GuestSettings;
 use felixd_core::module::{self, Head};
 use felixd_core::output::{self, DEFAULT_NAME};
 use felixd_core::replay::{self, Initial, Start};
 use felixd_core::response::{self, Response};
 use felixd_core::snapshot::{self, Manifest, Record as SnapRecord, Taken};
-use felixd_core::spec::{SpecRecord, WorkloadSpec};
+use felixd_core::spec::{Limits, SpecRecord, WorkloadSpec};
 use felixd_core::{merge, names};
 use felixd_runtime::{Input, Runtime, Workload};
 
-use ninelives_reader::error::{Trimmed, failed};
+use ninelives_reader::error::{Trimmed, failed, said};
 use ninelives_reader::path::{BadPath, StreamRef, rfc3339_micros, valid_id};
 use ninelives_reader::walk::{self, Log, ReadError, Rec};
 
 /// The felixd release whose felixd-core and felixd-runtime fx links, by its
 /// tag (Cargo.toml). A test checks it against Cargo.lock and against the
 /// releases fx decodes records of.
-pub(crate) const LINKED: &str = "0.2.0-preview.3";
+pub(crate) const LINKED: &str = "0.2.0-preview.4";
 
 /// Where a replay stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +103,9 @@ pub(crate) struct Replayed {
     pub(crate) steps: u64,
     /// Each module that ran, from the step it took over at.
     pub(crate) modules: Vec<(u64, String)>,
+    /// The settings the inputs ran under, from the first of them on, and from
+    /// each input that changed them. One empty entry for a workload with none.
+    pub(crate) settings: Vec<(u64, GuestSettings)>,
     /// The input of a provisional upgrade the replay went past. No node steps
     /// that input until the upgrade is settled, so none has held this state.
     pub(crate) provisional: Option<u64>,
@@ -159,10 +163,25 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         start,
         steps: ran.steps,
         modules,
+        settings: settings_between(&spec, first, end),
         provisional: upgrades.provisional,
         other_abis,
         state,
     })
+}
+
+/// The settings of `spec` in force over the inputs `first..end`, each from
+/// where it began there. With no input to run, those of the restored state.
+fn settings_between(spec: &WorkloadSpec, first: u64, end: u64) -> Vec<(u64, GuestSettings)> {
+    let start = spec.settings_at(first.min(end.saturating_sub(1)));
+    let mut found = vec![(first, start.clone())];
+    for upgrade in spec.upgrades.iter().filter(|u| first < u.at && u.at < end) {
+        let now = spec.settings_at(upgrade.at);
+        if found.last().is_some_and(|(_, before)| before != now) {
+            found.push((upgrade.at, now.clone()));
+        }
+    }
+    found
 }
 
 /// Refuses a replay that would run more inputs than asked for (I11).
@@ -450,7 +469,10 @@ pub(crate) fn restorable(stream: &StreamRef, records: &[Rec]) -> Result<Vec<Snap
                     found.push(Snapshot::Chunked(manifest));
                 }
             }
-            SnapRecord::Chunk { .. } | SnapRecord::Upgrade(_) | SnapRecord::Rendering { .. } => {}
+            SnapRecord::Chunk { .. }
+            | SnapRecord::Upgrade(_)
+            | SnapRecord::Rendering { .. }
+            | SnapRecord::Stamp { .. } => {}
         }
     }
     Ok(found)
@@ -491,15 +513,13 @@ pub(crate) async fn chunks<L: Log>(
 }
 
 /// Module `hash` from the `modules` cache, whole and checked against its
-/// hash (I11).
+/// hash (I11). The chunks of a large one are where its manifest says: in
+/// `modules` too, or in `chunks` under keyed addresses, which a reader follows
+/// without the namespace's secret (felixd #77).
 pub(crate) async fn module_bytes<L: Log>(log: &L, hash: &str) -> Result<Vec<u8>> {
-    let get = |key: String| async move {
-        log.cache_get(names::MODULES, &key)
-            .await
-            .map_err(|e| anyhow!("read modules/{key}: {e:?}"))
-    };
-    let value = get(hash.to_owned())
-        .await?
+    let value = cached(log, names::MODULES, hash)
+        .await
+        .with_context(|| format!("read module {hash}"))?
         .with_context(|| format!("module {hash} is not in the modules cache"))?;
     let manifest = match module::read_head(hash, &value).map_err(|e| anyhow!("{e}"))? {
         Head::Whole => return Ok(value),
@@ -507,9 +527,11 @@ pub(crate) async fn module_bytes<L: Log>(log: &L, hash: &str) -> Result<Vec<u8>>
     };
     let mut joined = Vec::new();
     for n in 0..manifest.len() {
-        let chunk = get(module::chunk_key(hash, n))
-            .await?
-            .with_context(|| format!("chunk {n} of module {hash} is not in the modules cache"))?;
+        let (cache, key) = manifest.chunk_at(hash, n);
+        let chunk = cached(log, cache, &key)
+            .await
+            .with_context(|| format!("read chunk {n} of module {hash}"))?
+            .with_context(|| format!("chunk {n} of module {hash} is not in the {cache} cache"))?;
         manifest
             .check_chunk(hash, n, &chunk)
             .map_err(|e| anyhow!("{e}"))?;
@@ -519,17 +541,62 @@ pub(crate) async fn module_bytes<L: Log>(log: &L, hash: &str) -> Result<Vec<u8>>
     Ok(joined)
 }
 
-/// Loads module `hash` into a fresh instance under `spec`'s limits.
+/// The value of `key` in `cache`. A refusal names the grant, so a cache the
+/// person may not read is not taken for one that lacks the key.
+async fn cached<L: Log>(log: &L, cache: &str, key: &str) -> Result<Option<Vec<u8>>> {
+    log.cache_get(cache, key)
+        .await
+        .map_err(|error| match error {
+            ReadError::Refused(why) => anyhow!(
+                "you may not read the {cache} cache, which takes the grant cache.read on it: {why}"
+            ),
+            error => said(error).context(format!("{cache}/{key}")),
+        })
+}
+
+/// A fresh instance of module `hash` under `limits`, given `settings`.
+/// Settings decide what a module makes of an input as its code does, so every
+/// instance here is made with those of the input it runs from.
+pub(crate) fn instance(
+    runtime: &Runtime,
+    hash: &str,
+    bytes: &[u8],
+    limits: Limits,
+    settings: &GuestSettings,
+) -> Result<Workload> {
+    let workload = runtime
+        .load_with(bytes, limits, settings)
+        .map_err(|e| anyhow!("load module {hash}: {e}"))?;
+    if let Some(failure) = workload.failure() {
+        bail!("module {hash} fails on its settings: {}", failure.message);
+    }
+    Ok(workload)
+}
+
+/// Hands the state of `from` to `next`, which takes over at input `at`, with
+/// the effect requests outstanding: a request asked at the bound is held.
+pub(crate) fn hand_over(from: &mut Workload, next: &mut Workload, at: u64) -> Result<()> {
+    let state = from
+        .snapshot()
+        .map_err(|e| anyhow!("snapshot the state to hand to the module of input {at}: {e}"))?;
+    let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
+    next.restore(&state)
+        .map_err(|e| anyhow!("the module of input {at} could not restore the state: {e}"))?;
+    next.set_outstanding(from.outstanding());
+    Ok(())
+}
+
+/// Loads the module of input `at` into a fresh instance under `spec`'s limits
+/// and the settings in force there.
 async fn load<L: Log>(
     log: &L,
     runtime: &Runtime,
-    hash: &str,
     spec: &WorkloadSpec,
+    at: u64,
 ) -> Result<Workload> {
+    let hash = spec.module_at(at);
     let bytes = module_bytes(log, hash).await?;
-    let mut workload = runtime
-        .load(&bytes, spec.limits)
-        .map_err(|e| anyhow!("load module {hash}: {e}"))?;
+    let mut workload = instance(runtime, hash, &bytes, spec.limits, spec.settings_at(at))?;
     workload.set_effects(spec.effects.clone());
     Ok(workload)
 }
@@ -557,7 +624,7 @@ async fn start<L: Log>(
 ) -> Result<Begun> {
     let initial = |why: Initial, kept: Vec<u64>| async move {
         Ok::<_, anyhow::Error>(Begun {
-            workload: load(log, runtime, spec.module_at(0), spec).await?,
+            workload: load(log, runtime, spec, 0).await?,
             module: spec.module_at(0).to_owned(),
             start: Start::Initial(why),
             kept,
@@ -583,7 +650,7 @@ async fn start<L: Log>(
     let header = chosen.taken().header;
     let taken = header.input_offset;
     let module = spec.module_at(taken).to_owned();
-    let mut workload = load(log, runtime, &module, spec).await?;
+    let mut workload = load(log, runtime, spec, taken).await?;
     let state = chunks(log, &stream, chosen).await?;
     let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
     workload
@@ -601,7 +668,7 @@ async fn start<L: Log>(
     })
 }
 
-/// The module upgrades a replay has yet to reach.
+/// The upgrades a replay has yet to reach: a new module, new settings or both.
 struct Upgrades {
     runtime: Runtime,
     id: String,
@@ -616,6 +683,8 @@ struct Pending {
     at: u64,
     hash: String,
     module: Vec<u8>,
+    /// All the settings in force from `at` on.
+    settings: GuestSettings,
     from_start: bool,
     provisional: bool,
 }
@@ -634,6 +703,7 @@ impl Upgrades {
                 at: upgrade.at,
                 hash: upgrade.module.clone(),
                 module: module_bytes(log, &upgrade.module).await?,
+                settings: spec.settings_at(upgrade.at).clone(),
                 from_start: upgrade.from_start,
                 provisional: upgrade.provisional,
             });
@@ -656,8 +726,9 @@ impl Upgrades {
             .fold(0, |sum, p| sum.saturating_add(p.at))
     }
 
-    /// Moves `workload` to the module of each upgrade at or below input `at`
-    /// it has not reached yet, in order, as felixd does: each restores the
+    /// Moves `workload` to the module and settings of each upgrade at or below
+    /// input `at` it has not reached yet, in order, as felixd does, also where
+    /// the module is the one already running: each restores the
     /// state of the one before it, or, from the start, builds its own.
     async fn reach<L: Log>(
         &mut self,
@@ -677,10 +748,13 @@ impl Upgrades {
             } else {
                 workload.limits()
             };
-            let mut next = self
-                .runtime
-                .load(&upgrade.module, limits)
-                .map_err(|e| anyhow!("load module {}: {e}", upgrade.hash))?;
+            let mut next = instance(
+                &self.runtime,
+                &upgrade.hash,
+                &upgrade.module,
+                limits,
+                &upgrade.settings,
+            )?;
             next.set_effects(workload.effects().clone());
             if upgrade.from_start {
                 rebuild(log, &self.id, &self.spec, &mut next, from)
@@ -691,13 +765,7 @@ impl Upgrades {
                         )
                     })?;
             } else {
-                let state = workload.snapshot().map_err(|e| {
-                    anyhow!("snapshot the state to hand to the module of input {from}: {e}")
-                })?;
-                let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
-                next.restore(&state).map_err(|e| {
-                    anyhow!("the module of input {from} could not restore the state: {e}")
-                })?;
+                hand_over(workload, &mut next, from)?;
             }
             *workload = next;
             if upgrade.provisional {

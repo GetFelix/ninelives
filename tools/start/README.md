@@ -29,6 +29,9 @@ the machines when the person may not list them; a start goes ahead with those.
 - A request whose answer was lost is never sent again.
 - What admission accepted is compared, as JSON, with what was sent. An older
   felixd drops settings it does not know, and the start says so.
+- A module the cluster keeps in the `chunks` cache is started only by a felixd
+  that reads it from there (record level 13). `ready` looks for its last
+  chunk, and a person who may not read that cache is told which grant it takes.
 
 Not here: compiling a module. That takes a Wasm engine, which a desktop app
 should not carry, so a caller that uploads one compiles it first. Changing or

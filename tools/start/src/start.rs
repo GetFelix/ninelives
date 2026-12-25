@@ -5,13 +5,13 @@
 //! with more programs waits for that: started one by one, it could stop
 //! halfway.
 //!
-//! The felixd-core this links is older than specs with settings (felixd
-//! #459) and would drop them. So the request is sent, and the accepted spec
-//! compared, as JSON.
+//! felixd-core reads past the fields of a newer felixd than the one linked
+//! here. So the request is sent, and the accepted spec compared, as JSON.
 
 use std::time::Duration;
 
 use anyhow::{Error, Result, anyhow, bail};
+use felixd_core::module::KEYED_READS;
 use felixd_core::names;
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::walk::Log;
@@ -42,7 +42,7 @@ pub struct Start<'a> {
 impl Start<'_> {
     /// Everything wrong with what was filled in, by its place in the entry.
     pub fn problems(&self) -> Vec<Problem> {
-        self.request(1).err().unwrap_or_default()
+        self.request(1, false).err().unwrap_or_default()
     }
 
     /// What keeps the entry from starting on any cluster, such as a module
@@ -51,9 +51,10 @@ impl Start<'_> {
         never(self.entry, module)
     }
 
-    /// The request, for a module of `module_bytes` bytes: what felixd's
-    /// admission reads on `sys.intake`.
-    fn request(&self, module_bytes: u64) -> Result<Value, Vec<Problem>> {
+    /// The request, for a module of `module_bytes` bytes, whose chunks are
+    /// under keyed addresses when `keyed`: what felixd's admission reads on
+    /// `sys.intake`.
+    fn request(&self, module_bytes: u64, keyed: bool) -> Result<Value, Vec<Problem>> {
         // With several programs what was filled in has no one place, and
         // `never` refuses the entry.
         let given = self.entry.programs.first().map(|program| {
@@ -66,7 +67,14 @@ impl Start<'_> {
         let given = given.into_iter().collect();
         let mut body = body(self.entry, self.manifest, self.app, &given, self.copies)?;
         let workload = body.pointer_mut("/items/0/workload").map(Value::take);
-        Ok(workload.unwrap_or_default())
+        let mut workload = workload.unwrap_or_default();
+        // A machine below this level would take the workload and fail on its
+        // module, so felixd's own submit asks for it too.
+        if keyed && let Some(reads) = workload.pointer_mut("/spec/reads") {
+            let level = reads.as_u64().unwrap_or(0).max(u64::from(KEYED_READS));
+            *reads = level.into();
+        }
+        Ok(workload)
     }
 }
 
@@ -141,7 +149,9 @@ pub async fn start<L: Log + Caches, I: Intake>(
     ) else {
         return Err(unasked(anyhow!("the entry's module was not found")));
     };
-    let request = start.request(bytes).map_err(NotStarted::Form)?;
+    let request = start
+        .request(bytes, found.keyed)
+        .map_err(NotStarted::Form)?;
     let sent = request.get("spec").cloned().unwrap_or_default();
     let id = id(start.app, &program.name);
     let payload = serde_json::to_vec(&request).map_err(|e| unasked(e.into()))?;

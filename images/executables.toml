@@ -14,6 +14,52 @@ path = "/usr/lib/ninelives/init"
 origin = "ninelives-init (this commit)"
 requirement = "S1"
 
+# The join's programs (scripts/init-build.sh build --join), in every
+# variant: nl-join, the first-boot join (#5); nl-tpm, which signs with the
+# cluster key (#268); nl-renew, the renewal helper (#63). No service runs
+# them yet. As for nl-issuer, the loader is a DT_NEEDED entry on x86_64 only.
+[[executable]]
+path = "/usr/lib/ninelives/nl-join"
+origin = "ninelives-join (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-join"
+origin = "ninelives-join (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-tpm"
+origin = "ninelives-join (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-tpm"
+origin = "ninelives-join (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-renew"
+origin = "ninelives-join (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-renew"
+origin = "ninelives-join (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
 # Components. Their shared libraries are pinned, so a new one fails the build.
 [[executable]]
 path = "/usr/lib/felix/felix-broker"

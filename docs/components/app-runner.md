@@ -114,7 +114,7 @@ are not carried over, and the flattener lists the files that had some.
 | Runner | `runner` | The boot disk, read-only, shared: an EFI partition with one signed kernel image that has `nl-runner` in its initial file system. Named by image id |
 | Description | `app` | At most 64 KiB, read-only: a sealed memory file the VM driver writes from the VM's entry, as it does the cloud-init seed |
 | Images | `c0` to `c3` | One flattened image per container, read-only, shared |
-| Volumes | `v-<name>` | The program's volumes, as many as the 8 disks of a VM leave room for |
+| Volumes | `v-<name>` | The program's volumes, as many as the 8 disks of a VM leave room for. A volume's name is 1 to 18 characters, so its serial fits vm-qemu's 20 |
 
 `ninelives:vm/create@1` gains `app`, the description, in place of `cloud_init`,
 and a disk may name an image of kind `disk` read-only instead of copying it into

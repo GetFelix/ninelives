@@ -24,6 +24,8 @@ pub const MAX_CONTAINERS: usize = 4;
 pub const MAX_DISKS: usize = 8;
 /// Questions a description may answer: the channel names one by a byte.
 pub const MAX_ANSWERS: usize = 32;
+/// Longest volume name: its disk's serial, `v-<name>`, is at most 20.
+pub const MAX_VOLUME_NAME: usize = 18;
 const MAX_ARGS: usize = 256;
 const MAX_ENV: usize = 256;
 const MAX_TEXT: usize = 4096;
@@ -140,9 +142,10 @@ impl Description {
         }
         let mut volumes = BTreeSet::new();
         for v in &self.volumes {
-            if !name_ok(v) || !volumes.insert(v.as_str()) {
+            // Its disk's serial is `v-<name>`, and vm-qemu takes 20.
+            if !name_ok(v) || v.len() > MAX_VOLUME_NAME || !volumes.insert(v.as_str()) {
                 return Err(no(format!(
-                    "volume {v:?}: a name twice, or not a-z, 0-9, -"
+                    "volume {v:?}: a name twice, or not 1 to 18 of a-z, 0-9, -"
                 )));
             }
         }

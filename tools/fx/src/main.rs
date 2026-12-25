@@ -1,5 +1,6 @@
 //! `fx`: asks a NineLives cluster's log why a record exists, what a
-//! workload held after an input, and what another module would have decided,
+//! workload held after an input, what another module would have decided and
+//! what a path in the name service's tree names,
 //! asks its admission to run a module, and reads the issuer's registry as an
 //! operator.
 //!
@@ -13,9 +14,11 @@ mod config;
 mod controlplane;
 mod intake;
 mod issuer;
+mod ls;
 mod render;
 mod replace;
 mod run;
+mod tree;
 mod whatif;
 
 use std::io::Write;
@@ -145,6 +148,41 @@ fn main() -> ExitCode {
                     ExitCode::from(1)
                 };
                 out(&text, code)
+            })
+        }
+        Command::Ls { path, json, conn } => {
+            let ask = match ls::parse(&path) {
+                Ok(ask) => ask,
+                Err(error) => return fail(&error),
+            };
+            // fx's own paths and the computed ones are answered before
+            // connecting: they work with no name service, or no cluster.
+            if let Some(answer) = ls::unread(&ask) {
+                return listed(answer, json);
+            }
+            if let Err(error) = conn::check_files(&conn) {
+                return fail(&error);
+            }
+            let principal = match std::fs::read_to_string(&conn.token_file) {
+                Ok(token) => tree::principal(&token),
+                Err(error) => {
+                    return fail(&format!("{}: {error}", conn.token_file.display()));
+                }
+            };
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let felix = match felix::Felix::connect(&conn).await {
+                    Ok(felix) => felix,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                let viewer = ls::Viewer::of(principal);
+                listed(ls::ls(&felix, viewer, &ask).await, json)
             })
         }
         Command::At {
@@ -397,6 +435,23 @@ fn main() -> ExitCode {
                 }
             })
         }
+    }
+}
+
+/// Prints what `fx ls` found, or why it found nothing, with exit status 1.
+fn listed(answer: Result<ls::Listing, String>, json: bool) -> ExitCode {
+    match answer {
+        Ok(listing) => {
+            let text = if json {
+                let mut j = ls::json(&listing);
+                j.push('\n');
+                j
+            } else {
+                ls::text(&listing)
+            };
+            out(&text, ExitCode::SUCCESS)
+        }
+        Err(why) => stopped("ls", &why, json),
     }
 }
 

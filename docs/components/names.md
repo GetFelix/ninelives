@@ -1,6 +1,6 @@
 # Name service
 
-Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built on branch `names/program` ([`system/names/`](../../system/names/)); it is not deployed yet, and no client resolves names.
+Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built on branch `names/program` ([`system/names/`](../../system/names/)); it is not deployed yet. Slice 2, `fx ls`, which resolves and lists names read only, is built on branch `names/fx` ([fx ls](fx.md#fx-ls)).
 
 ## What it does
 
@@ -177,6 +177,13 @@ A client resolving path `P` for principal `U`:
 2. Otherwise read `u:<U>:P`, with `U` written as a segment, then `root:P`. The first found is the target.
 3. Neither: the name is not bound. The client says so and stops.
 
+`U` is the principal the client connects as. fx takes it from the `sub` claim
+of its Felix token, which is the principal the broker records for what that
+token publishes; it does not verify the token, since the principal only picks
+which view to read and every view is readable by the tenant. A client that
+cannot tell its principal, or whose principal has no view of its own, reads
+the root view alone and says so.
+
 With the cache, that is at most two reads. A directory lists the names in
 both views under it, the principal's shadowing the root's, with the
 built-ins at `/`; a cache has no prefix read, so a directory listing comes
@@ -205,7 +212,13 @@ as a system workload of the namespace, like admission, until then.
    `names/program`; the deployment is not.
 2. fx resolves any path, read only, from the rendering and the outputs after
    it, and `fx ls <dir>` lists a directory. fx's paths keep working with no
-   name service running.
+   name service running. Built on branch `names/fx` as `fx ls <path>`
+   ([fx ls](fx.md#fx-ls)): a directory, or what one path names. fx links this
+   crate natively for the path rules, the principal's segment, the keys
+   (`own_view`, `entry_key`, `split_key`) and the fold of `entry` outputs
+   (`Tree::apply`), so a client reads the tree by the rules the program
+   writes it by. `fx cat`, showing what a name's target holds, is left for a
+   slice of its own.
 3. `fx bind` and `fx unbind`, which publish requests the way `fx run` does,
    through the same writer, extended by one call (I13 is widened, in that
    slice's design change).

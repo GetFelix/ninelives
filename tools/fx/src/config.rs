@@ -57,6 +57,14 @@ pub(crate) enum Command {
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
+    /// `fx ls <path>`: a directory of the name service's tree, or what a
+    /// path names.
+    Ls {
+        /// The path, as given.
+        path: String,
+        json: bool,
+        conn: Box<Conn>,
+    },
     Run {
         /// The component file's path, as given.
         module: String,
@@ -79,6 +87,7 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
+       fx ls <path> [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
@@ -99,6 +108,13 @@ usage: fx why <path>@<offset> [--json] [settings]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
+
+ls lists a directory of the name service's tree, / or a path ending in /,
+in your view and then the root view, yours shadowing the root's; at / it
+lists fx's own paths too. Given a path with no trailing /, it lists the
+names under it, or else shows what that one name is bound to. Each name
+shows its view and who bound it. fx's own paths answer with no read, and
+work with no name service running. It reads only.
 
 at replays a workload's module over its recorded inputs, from the nearest
 snapshot, and prints its state after the input at <offset>, or after every
@@ -151,7 +167,10 @@ machine's Felix principals there. It stops with exit 2 at the first step fx
 does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
-Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
+Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
+fx maps itself; /vm, /vol, /net, /node, /app and /lib, kept for computed paths
+not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+name in the name service's tree, which only fx ls reads so far.
 
 Settings, each a flag or the environment variable beside it:
   --brokers <host:port,...>  FX_BROKERS       required
@@ -179,8 +198,9 @@ host is the name on its certificate, with --tenant, --token-file and
 certificate.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
-comparison ran, whatever it found, or the workload was accepted and
-recorded; 1 when any stopped early, or the request was rejected, not
+comparison ran, whatever it found, the workload was accepted and recorded,
+or ls showed the path; 1 when any stopped early, or ls found nothing bound
+or no name service, or the request was rejected, not
 settled in time or may have been published with its answer lost, or
 admission does not run, or the issuer answered refused or not found; 2 for a
 usage, settings or connection error, a module refused before anything was
@@ -197,6 +217,7 @@ pub(crate) fn parse(
         None | Some("help" | "-h" | "--help") => return Ok(Command::Help),
         Some("--version" | "version") => return Ok(Command::Version),
         Some("why") => "why",
+        Some("ls") => "ls",
         Some("at") => "at",
         Some("what-if") => "what-if",
         Some("run") => "run",
@@ -291,6 +312,8 @@ pub(crate) fn parse(
         ("why", [record]) => Shape::Why(record.clone()),
         ("why", []) => return Err("give a record, such as /proc/stats@41".to_owned()),
         ("why", _) => return Err("give one record".to_owned()),
+        ("ls", [path]) => Shape::Ls(path.clone()),
+        ("ls", _) => return Err("give one path, such as / or /svc/orders".to_owned()),
         ("at", [position, path, verb]) if verb == "inspect" => {
             Shape::At(position.clone(), path.clone())
         }
@@ -333,6 +356,7 @@ pub(crate) fn parse(
     let conn = Box::new(conn);
     Ok(match shape {
         Shape::Why(record) => Command::Why { record, json, conn },
+        Shape::Ls(path) => Command::Ls { path, json, conn },
         Shape::At(position, path) => Command::At {
             position,
             path,
@@ -644,6 +668,7 @@ fn hex32(text: &str) -> Option<[u8; 32]> {
 /// The words a command was given.
 enum Shape {
     Why(String),
+    Ls(String),
     At(String, String),
     WhatIf(String, String),
     Run(String, String),
@@ -1306,5 +1331,24 @@ mod tests {
         let mut a = full();
         a.extend(args(&["--in", "/stream/orders"]));
         assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
+    fn ls_takes_one_path_and_the_usual_settings() {
+        let ls = |words: &[&str]| {
+            let mut a = args(&["ls"]);
+            a.extend(args(words));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        let Ok(Command::Ls { path, json, conn }) = ls(&["/svc/", "--json"]) else {
+            panic!("ls parses");
+        };
+        assert_eq!((path.as_str(), json), ("/svc/", true));
+        assert_eq!(conn.tenant, "t1");
+        assert!(ls(&[]).is_err());
+        assert!(ls(&["/a", "/b"]).is_err());
+        assert!(ls(&["/a", "--from-start"]).is_err());
+        assert!(USAGE.contains("fx ls <path>"));
     }
 }

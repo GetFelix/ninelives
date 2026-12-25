@@ -48,8 +48,9 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "guest_boot"})
         # The placement controller checks the spec it writes with vm-qemu's.
         self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement"})
-        # The name service is a workload of its own, in no image yet.
-        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names"})
+        # The name service is a workload of its own, in no image yet; fx
+        # reads names by the program's own crate.
+        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
         # The VM driver runs on the shared host loop.

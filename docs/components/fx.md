@@ -7,7 +7,8 @@ inputs produced a record. It is a client on the user's own computer
 [#12](https://github.com/GetFelix/ninelives/issues/12).
 
 Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/),
-and `fx issuer`'s commands but Log.
+and `fx issuer`'s commands but Log. `fx ls`, which reads the name service's
+tree, is built on branch `names/fx` ([`fx ls`](#fx-ls)).
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)).
 
@@ -33,7 +34,7 @@ names point, not how people write them.
   admission token, not the control plane token. Operator commands that need
   them (`felixd init`, `felixd drain`, `felixd run --upgrade-at`, system
   workloads) stay with `felixd`, run by an operator.
-- **It writes nothing but intake requests.** `fx why`, `fx at` and `fx what-if` make no
+- **It writes nothing but intake requests.** `fx why`, `fx ls`, `fx at` and `fx what-if` make no
   write call at all. `fx run` publishes one request on `sys.intake` and uploads
   its module, which is what felixd's submitter role allows. It never writes a
   spec, a lease or a workload's streams.
@@ -47,9 +48,12 @@ names point, not how people write them.
   the log. Nothing reaches an executor, and no request history never made is
   sent anywhere.
 - **It keeps no state.** No cache, no history file, no config it writes.
-- **It is not the name service.** Until #11, paths map to felixd's names by a
-  fixed rule (below). Per-user views of the tree come with #11, whose
-  [design](names.md) keeps these paths as built-ins that no name shadows.
+- **It is not the name service.** fx's own paths map to felixd's names by a
+  fixed rule (below), with no read. Any other path is a name in the name
+  service's tree ([#11](https://github.com/GetFelix/ninelives/issues/11),
+  [design](names.md)), which `fx ls` reads; the tree keeps fx's paths as
+  built-ins that no name shadows. fx never writes the tree; `fx bind` and
+  `fx unbind` are the name service's slice 3.
 - **No `ps`, `kill` or `check`.** felixd's `ps` and `check` cover them; fx
   adds only what felixd does not have.
 
@@ -57,11 +61,13 @@ names point, not how people write them.
 
 ### Paths
 
-| Path | Means, until the name service ([#11](https://github.com/GetFelix/ninelives/issues/11)) |
+| Path | Means |
 |---|---|
 | `/proc/<id>` | Workload `<id>`. Where a stream is meant, its output stream `wl.<id>.out`. `<id>` follows felixd's id rule: 1 to 64 bytes of `a-z`, `0-9` and `-`. |
 | `/stream/<name>` | Stream `<name>` in the workload namespace. `<name>` is 1 to 255 bytes of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and does not start with `sys.`. |
 | `/sys/<name>` | System stream `sys.<name>`, in the system namespace (`<namespace>.sys`), such as `/sys/specs` or `/sys/intake`. |
+| `/vm`, `/vol`, `/net`, `/node`, `/app`, `/lib` and paths under them | Kept for the computed paths [#505](https://github.com/GetFelix/ninelives/issues/505) adds. Not built yet: fx says so. |
+| Any other path, such as `/svc/orders` or `/u/<you>/today` | A name in the name service's tree, in your view and then the root view ([names.md](names.md#resolution)). Only `fx ls` reads names so far; `why`, `at`, `what-if` and `run` take fx's own paths. |
 
 A position follows a path after `@`: `@<offset>`, a decimal offset on the
 stream. `fx at` takes its position as its own argument instead, an offset or a
@@ -73,6 +79,7 @@ refused. A path names exactly one stream.
 
 | Command | What it reads | What it writes | Slice |
 |---|---|---|---|
+| `fx ls <path>` | For a name: `workloads` (whether `names` runs), the `names` workload's latest snapshot and its rendering, and the `entry` outputs after it. Nothing for fx's own paths | Nothing | names.md, slice 2 |
 | `fx why <path>@<offset>` | The record, the claim of its epoch, the spec record that claim names, the merge log entry for a step with several inputs or bound effects, and the same for each upstream workload | Nothing | 1 |
 | `fx at <offset\|time> /proc/<id> inspect` | The workload's spec, its first claim, the nearest snapshot, the modules and the inputs after the snapshot, as `felixd replay --to` does | Nothing | 2 |
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
@@ -86,6 +93,67 @@ How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 `fx what-if <module> /proc/<id>` answers "what would this change have decided
 over that history" ([#263](https://github.com/GetFelix/ninelives/issues/263)).
 How it reuses felixd's `replay --what-if` is below, after `fx at`.
+
+### `fx ls`
+
+`fx ls <path> [--json]` shows a directory of the name service's tree, or what
+one path names. It reads only, and answers fx's own paths and the computed
+ones with no read at all, so they work with no name service running
+([names.md](names.md#resolution), step 1).
+
+- `/`, or a path ending in `/`, is a directory: the names bound directly in
+  it and the directories under it, in your view and in the root view, yours
+  shadowing the root's for the same path. At `/` the built-ins are listed
+  too: `proc/`, `stream/` and `sys/` as fx's own paths, and #505's six as
+  computed, not built yet.
+- A path with no trailing `/` lists the names under it, if there are any,
+  and otherwise shows what that one name is bound to: your view first, then
+  the root view.
+- `/proc/<id>`, `/stream/<name>` and `/sys/<name>` show the stream fx maps
+  them to. `/proc/`, `/stream/` and `/sys/` themselves are not listed yet
+  (they would be felixd's workloads and Felix's streams), and the computed
+  paths say they are not built.
+
+Every name shows its target, the view it came from and who bound it at which
+`sys.names.in` offset, and says when it shadows the root view's name, so a
+person can tell a name someone else chose for them ([names.md,
+Security](names.md#security)). The last line says where the tree was read
+from.
+
+**Whose view.** fx reads the view of the principal it connects as: the `sub`
+claim of the Felix token in `--token-file`, which is the principal the broker
+records for what that token publishes. fx does not verify the token, the
+broker does; the claim only picks which view to read, and every view is
+readable by the tenant anyway. A token fx cannot read a `sub` from, or a
+principal too long to have a view of its own, reads the root view alone, and
+the output says so.
+
+**Reading the tree**, until NineLives ships a felixd with views (names.md,
+slice 5): `workloads` must hold `names`, or the name service is not running.
+fx reads `wl.names.snap` back from its tail to the latest snapshot and the
+rendering felixd wrote right after it, by the same owner for the same input,
+as `felixd at` matches them. It starts from that rendering's tree and folds
+the `entry` outputs on `wl.names.out` from the snapshot's output tail on,
+passing over those of requests the snapshot already holds. With no snapshot,
+or a latest snapshot with no rendering, it folds every `entry` output from
+offset 0. The paths, the principal's segment, the keys and the fold are the
+program's own code, from its crate `nl-names`, which fx links natively.
+
+**Output.** Text: a first line with the path and whose view, a line per
+entry, and a last line naming the snapshot (or the start of the stream) and
+how many outputs were folded after it. `--json`: one object with `path`,
+`directory`, `principal`, `view`, `names` (`running`, `snapshot`,
+`unrendered`, `folded`, `through`; `null` when nothing was read) and
+`entries`, each with `name`, `path` and `kind` (`name`, `directory`,
+`built-in` or `computed`), and for a name its `view` (`own` or `root`),
+`target`, `bound_by`, `request` and `shadows_root`. Every string from the log
+is escaped (I2). Exit status: 0 when it showed the path; 1 when nothing is
+bound there, the name service is not running (except at `/`, which lists the
+built-ins and says so), the path is computed and not built, or the tree
+could not be read; 2 for a usage, settings or connection error.
+
+There is no `fx cat` yet: showing what a name's stream holds, a record at a
+time, or a cache entry's value, is left for a slice of its own.
 
 ### `fx at`
 
@@ -513,7 +581,7 @@ Anything else is refused, never guessed.
 
 ## Invariants
 
-- **I1.** `fx why`, `fx at` and `fx what-if` make no Felix call that writes. The interface
+- **I1.** `fx why`, `fx ls`, `fx at` and `fx what-if` make no Felix call that writes. The interface
   they read through has no write method, and the Felix adapter calls only
   `read`, `offset_for_time`, `cache_get` and, for mission control,
   `cache_get_versioned` and `watch_cache_retained`.
@@ -586,6 +654,8 @@ Anything else is refused, never guessed.
 | `fx what-if` has no input with a recorded decision to compare: `--from` past the stream or past the last decision, `--to` before `--from`, or a workload that has decided nothing | Exit 1, saying which | A report that every decision matches, over no decisions, reads as a pass |
 | `fx what-if`'s `--to` is past the last recorded decision | It compares to that decision and the output names both inputs (`to_asked` in JSON) | Outputs the new module adds after that point are not compared, and the reader should know |
 | A what-if changes many inputs | The summary counts all; the first 1,000 are listed | A history of a million inputs must not flood a terminal |
+| The name service is not running (`workloads` has no `names`) | `fx ls` answers fx's own paths as ever, lists only the built-ins at `/`, and for any other path exits 1 saying the name service isn't running | The built-ins are the paths people use today (names.md, "Failure modes") |
+| `fx ls` finds the `entry` outputs it needs trimmed, with no rendered snapshot after them | Exit 1, naming the stream and offset | The program keeps its outputs untrimmed for that; a tree missing changes would look right and not be |
 | `fx run`'s module imports something or is not a component | Exit 2 before connecting | Nothing was written, and felixd would refuse it on every node |
 | Admission does not run (`workloads` has no entry for it) | Exit 1 before writing anything | Nothing would decide the request |
 | The workload has output and the request changes its module or inputs, or its spec sets what `fx run` would send as the default | Exit 2 before writing anything, naming what differs | Admission would accept it and the node would park it, or the settings would be reset without a word |
@@ -673,6 +743,7 @@ answered by I2.
 | I6 | Unknown versions and kinds end the walk; truncated records are refused | unit |
 | I7 | Configuration with each required setting missing; token and key files with group or other read bits | unit |
 | I8 | The path grammar, its refusals, and `/proc/<id>` against felixd's name | unit |
+| `fx ls` | Against an in-memory log of snapshot, rendering and `entry` records felixd-core's encoders write: resolution order and shadowing; a rendering plus the outputs after it, with an unbind of a name the snapshot holds; no snapshot, a snapshot with no rendering, a rendering of another writer; trimmed snapshots and outputs; no `names` workload; built-ins with no read; `/` and nested directories; text and JSON, escaped | unit |
 | I9 | Decoding the records felixd-core wrote at v0.1.0 and v0.2.0-preview.1 to preview.3, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails, and against the release fx links, which is the same one or the next | unit, CI |
 | I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, effects, upgrades alone and due together, whole and chunked snapshots, trimmed input, snapshot and output streams, short and empty reads. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches. For a merge and for effects, a component whose state is everything each step was given must hold the timestamps, keys, publishers and answers a node gives | unit |
 | I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |

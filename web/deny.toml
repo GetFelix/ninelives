@@ -21,6 +21,8 @@ exceptions = [
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+# The join crate, by path. Both are publish = false.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

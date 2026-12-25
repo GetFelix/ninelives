@@ -9,6 +9,15 @@ use crate::audit::Outcome;
 use crate::feed::{Feed, stamp};
 use crate::ui::{Panel, ReadNotice, Scroll};
 
+/// What the table of `count` requests is called.
+fn listed(count: usize) -> String {
+    match count {
+        0 => "None yet".to_string(),
+        1 => "The only one".to_string(),
+        n => format!("The last {n}, newest first"),
+    }
+}
+
 #[component]
 pub(crate) fn Activity() -> Element {
     let feed = use_context::<Feed>();
@@ -28,26 +37,21 @@ pub(crate) fn Activity() -> Element {
         ReadNotice { notice }
         if known {
             Panel {
-                title: "Requests",
-                meta: match all.len() {
-                    0 => "none yet".to_string(),
-                    1 => "the only one".to_string(),
-                    n => format!("the last {n} · newest first"),
-                },
+                title: listed(all.len()),
                 if all.is_empty() {
                     p { class: "muted", style: "margin:0", "Nobody has asked this cluster for anything yet." }
                 } else {
                     Scroll { label: "Requests",
-                        table { class: "table", style: "min-width:760px",
+                        table { class: "table fitted",
                             thead {
                                 tr {
-                                    th { style: "width:22%", "Time" }
-                                    th { style: "width:16%", "Who" }
-                                    th { style: "width:10%", "Request" }
-                                    th { style: "width:16%", "Object" }
-                                    th { style: "width:12%", "Answer" }
-                                    th { "Detail" }
-                                    th { style: "width:16%", "Record" }
+                                    th { "Time" }
+                                    th { "Who" }
+                                    th { "Request" }
+                                    th { "Object" }
+                                    th { "Answer" }
+                                    th { class: "rest", "Detail" }
+                                    th { "Record" }
                                 }
                             }
                             tbody {
@@ -67,7 +71,7 @@ pub(crate) fn Activity() -> Element {
                                                 "{e.outcome.name()}"
                                             }
                                         }
-                                        td { class: "muted", "{e.detail}" }
+                                        td { class: "rest muted", "{e.detail}" }
                                         td { class: "mono",
                                             if let Some(from) = e.why {
                                                 Link { to: Route::Why { from: from.clone() }, title: "Why", "{from}" }
@@ -81,5 +85,17 @@ pub(crate) fn Activity() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_is_called_by_what_it_holds() {
+        assert_eq!(listed(0), "None yet");
+        assert_eq!(listed(1), "The only one");
+        assert_eq!(listed(6), "The last 6, newest first");
     }
 }

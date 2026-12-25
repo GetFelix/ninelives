@@ -192,6 +192,8 @@ ul.plain{list-style:disc;margin:var(--space-2) 0;padding-left:var(--space-5);dis
 .table{width:100%;border-collapse:collapse}
 .table th{font:var(--weight-medium) var(--text-xs)/1.3 var(--font-sans);color:var(--muted);text-align:left;padding:var(--space-2);border-bottom:1px solid var(--line);white-space:nowrap;text-transform:uppercase;letter-spacing:var(--tracking-label)}
 .table td{padding:var(--space-2);height:var(--row-height);border-bottom:1px solid var(--line);vertical-align:middle}
+/* each column as wide as what it holds, on one line, and the rest to one */
+.table.fitted :is(th,td):not(.rest){width:1%;white-space:nowrap}.table.fitted .rest{min-width:240px}
 .table .num{text-align:right;font-family:var(--font-mono);font-variant-numeric:tabular-nums}
 .table tbody tr:hover td{background:var(--hover)}
 .table tr.sel td{background:var(--accent-soft)}

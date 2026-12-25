@@ -124,6 +124,12 @@ impl<S: Read + Write> Volume<S> {
         self.state
     }
 
+    /// Whether a write or flush failed on this machine's copy: the volume is
+    /// over here, and the service marks the copy (`Store`, V11).
+    pub fn disk_failed(&self) -> bool {
+        self.gate.failed()
+    }
+
     fn event(&mut self, event: Event) {
         self.state = self.state.after(event);
         if matches!(self.state, State::Hold | State::One | State::Over) {

@@ -2,7 +2,8 @@
 //! with the file, so a machine whose disk was replaced does not pass for
 //! the copy it lost; and the highest epoch the copy has seen, written and
 //! synced before a higher epoch is answered, so a restart never takes an
-//! older holder's writes again.
+//! older holder's writes again. A copy a write or flush failed on is marked
+//! there too, so it stays refused after a restart (V11).
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -13,13 +14,21 @@ use std::path::{Path, PathBuf};
 pub struct State {
     pub copy: String,
     pub epoch: u64,
+    /// A write or flush failed on the copy: it is never used again (V11).
+    /// Linux reports a failed flush once, so after a restart nothing else
+    /// would say that the file may lack what it answered for.
+    pub failed: bool,
 }
 
 const FORMAT: &str = "ninelives storage-replicated state 1";
 
 impl State {
     fn text(&self) -> String {
-        format!("{FORMAT}\ncopy {}\nepoch {}\n", self.copy, self.epoch)
+        let failed = if self.failed { "failed\n" } else { "" };
+        format!(
+            "{FORMAT}\ncopy {}\nepoch {}\n{failed}",
+            self.copy, self.epoch
+        )
     }
 
     /// Parses the file's text strictly: anything else is an error, never a
@@ -31,6 +40,11 @@ impl State {
         }
         let copy = lines.next()?.strip_prefix("copy ")?;
         let epoch = lines.next()?.strip_prefix("epoch ")?;
+        let failed = match lines.next() {
+            None => false,
+            Some("failed") => true,
+            Some(_) => return None,
+        };
         if lines.next().is_some()
             || copy.is_empty()
             || !copy.bytes().all(|b| b.is_ascii_hexdigit())
@@ -41,6 +55,7 @@ impl State {
         Some(State {
             copy: copy.to_owned(),
             epoch: epoch.parse().ok()?,
+            failed,
         })
     }
 }
@@ -101,6 +116,20 @@ impl States {
         }
         state.epoch = epoch;
         self.write(volume, &state)
+    }
+
+    /// Marks the copy as failed, for good. A copy with no file is none.
+    pub fn fail(&self, volume: &str) -> io::Result<()> {
+        match self.read(volume)? {
+            Some(state) if !state.failed => self.write(
+                volume,
+                &State {
+                    failed: true,
+                    ..state
+                },
+            ),
+            _ => Ok(()),
+        }
     }
 }
 

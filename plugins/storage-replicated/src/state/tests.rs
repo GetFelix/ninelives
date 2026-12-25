@@ -14,13 +14,20 @@ fn parses_strictly() {
     let good = State {
         copy: "9f3a".into(),
         epoch: 12,
+        failed: false,
     };
     assert_eq!(State::parse(&good.text()), Some(good.clone()));
+    let failed = State {
+        failed: true,
+        ..good
+    };
+    assert_eq!(State::parse(&failed.text()), Some(failed));
     for bad in [
         "",
         "ninelives storage-replicated state 1\ncopy 9f3a\nepoch 12",
         "ninelives storage-replicated state 2\ncopy 9f3a\nepoch 12\n",
         "ninelives storage-replicated state 1\ncopy 9f3a\nepoch 12\nmore\n",
+        "ninelives storage-replicated state 1\ncopy 9f3a\nepoch 12\nfailed\nmore\n",
         "ninelives storage-replicated state 1\ncopy ../x\nepoch 12\n",
         "ninelives storage-replicated state 1\ncopy \nepoch 12\n",
         "ninelives storage-replicated state 1\ncopy 9f3a\nepoch +12\n",
@@ -43,6 +50,7 @@ fn written_read_and_raised_only_upward() {
             &State {
                 copy: "ab".into(),
                 epoch: 3,
+                failed: false,
             },
         )
         .unwrap();
@@ -53,7 +61,8 @@ fn written_read_and_raised_only_upward() {
         states.read("v").unwrap(),
         Some(State {
             copy: "ab".into(),
-            epoch: 5
+            epoch: 5,
+            failed: false,
         })
     );
     // No temporary file is left behind.

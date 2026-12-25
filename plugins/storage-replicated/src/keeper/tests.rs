@@ -69,6 +69,9 @@ impl Volumes for One {
         self.persisted.lock().unwrap().push(epoch);
         Ok(())
     }
+    fn failed(&self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
     fn process(&self) -> u64 {
         7
     }

@@ -23,6 +23,9 @@ impl Volumes for Kept {
     fn persist(&self, _: &str, _: u64) -> io::Result<()> {
         Ok(())
     }
+    fn failed(&self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
     fn process(&self) -> u64 {
         self.process.load(std::sync::atomic::Ordering::SeqCst)
     }

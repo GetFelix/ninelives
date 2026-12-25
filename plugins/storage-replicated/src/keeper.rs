@@ -27,6 +27,10 @@ pub trait Volumes {
     ) -> Option<(Arc<Gate>, Arc<CopyFile>)>;
     /// Makes `epoch` durable in the copy's state file.
     fn persist(&self, volume: &str, epoch: u64) -> io::Result<()>;
+    /// A write or flush failed on the copy: marks it so that it stays
+    /// refused after a restart too (V11). The holder's service calls it as
+    /// well, when its own copy fails.
+    fn failed(&self, volume: &str) -> io::Result<()>;
     /// This start of the service: random, made when the service starts.
     fn process(&self) -> u64;
 }
@@ -165,6 +169,9 @@ fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<En
             }
             Err(_) => {
                 gate.fail();
+                // The gate refuses it from here; the mark is for the next
+                // start, and a disk that can't take it is refused now.
+                let _ = volumes.failed(&volume);
                 return Err(refused(stream, Refused::Failed));
             }
         }

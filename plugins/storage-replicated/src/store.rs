@@ -82,10 +82,14 @@ impl Store {
                 continue;
             };
             let copy = CopyFile::open(&volumes.join(format!("{volume}.raw")), *length)?;
+            let gate = Gate::new(state.epoch);
+            if state.failed {
+                gate.fail();
+            }
             kept.insert(
                 volume.to_owned(),
                 Kept {
-                    gate: Arc::new(Gate::new(state.epoch)),
+                    gate: Arc::new(gate),
                     copy: Arc::new(copy),
                 },
             );
@@ -125,6 +129,7 @@ impl Store {
             &State {
                 copy: id.clone(),
                 epoch: 0,
+                failed: false,
             },
         )?;
         let path = self.volumes.join(format!("{volume}.raw"));
@@ -178,6 +183,13 @@ impl Store {
         Ok(self.states.read(volume)?.map(|s| s.copy))
     }
 
+    /// Whether a write or flush failed on this machine's copy, now or before
+    /// a restart. The service doesn't ask to open such a copy: it deletes it
+    /// and makes it again under a new id once the record allows (V11).
+    pub fn has_failed(&self, volume: &str) -> bool {
+        self.kept().get(volume).is_some_and(|k| k.gate.failed())
+    }
+
     /// The copies kept here.
     pub fn volumes(&self) -> Vec<String> {
         self.kept().keys().cloned().collect()
@@ -206,6 +218,13 @@ impl Volumes for Store {
 
     fn persist(&self, volume: &str, epoch: u64) -> io::Result<()> {
         self.states.raise(volume, epoch)
+    }
+
+    fn failed(&self, volume: &str) -> io::Result<()> {
+        if let Some(kept) = self.kept().get(volume) {
+            kept.gate.fail();
+        }
+        self.states.fail(volume)
     }
 
     fn process(&self) -> u64 {

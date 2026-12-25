@@ -215,6 +215,8 @@ def check(a, stack, work, processes):
     # "Why its last output" on the workload's page, then Run in the menu.
     shot("2a-why", (1317, 610), "Why")
     shot("2b-run", (75, 577), "Run")
+    shot("2c-records", "counter", "Workloads")
+    shot("2c-records", "down")
 
     state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]
     victim = re.search(r"counter@(node-\d)", state)[1]
@@ -275,6 +277,8 @@ def screens(a, env, processes):
         if go == "home":
             # The logo, at the top left.
             run("xdotool", "mousemove", "60", "25", "click", "1", env=env)
+        elif go == "down":
+            run("xdotool", "mousemove", "830", "600", "click", "--repeat", "20", "5", env=env)
         elif isinstance(go, tuple):
             # A page in the menu, by where it is.
             run("xdotool", "mousemove", *go, "click", "1", env=env)

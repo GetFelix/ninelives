@@ -57,6 +57,94 @@ pub(crate) async fn follow(on: Option<Form>, start: String) -> Result<Trail, Str
     }
 }
 
+/// What a workload wrote last.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct History {
+    /// Newest first.
+    pub(crate) rows: Vec<Row>,
+    /// Each claim among the records read, newest first.
+    pub(crate) moves: Vec<Move>,
+    /// What was read of the stream.
+    pub(crate) read: String,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Row {
+    /// As `fx why` takes it.
+    pub(crate) at: String,
+    pub(crate) time: String,
+    pub(crate) kind: String,
+    /// The start of its payload, in one line.
+    pub(crate) body: String,
+}
+
+/// A workload started on a machine, or went there from another.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Move {
+    pub(crate) at: String,
+    pub(crate) time: String,
+    pub(crate) node: String,
+    pub(crate) epoch: u64,
+}
+
+/// The last records of `workload`, on the cluster `on` names or on the sample.
+pub(crate) async fn history(on: Option<Form>, workload: String) -> Result<History, String> {
+    match on {
+        #[cfg(all(feature = "desktop", unix))]
+        Some(form) => crate::walk::history(&form, &workload).await,
+        _ => sample_history(&workload),
+    }
+}
+
+fn sample_history(workload: &str) -> Result<History, String> {
+    let of = format!("/proc/{workload}@");
+    let mut hops: Vec<Hop> = Vec::new();
+    for hop in sample().into_iter().flat_map(|t| t.hops) {
+        if hop.at.starts_with(&of) && !hops.iter().any(|h| h.at == hop.at) {
+            hops.push(hop);
+        }
+    }
+    if hops.is_empty() {
+        return Err(format!("The sample has no records of {workload}."));
+    }
+    hops.sort_by_key(|h| std::cmp::Reverse(offset(&h.at)));
+    Ok(History {
+        moves: hops
+            .iter()
+            .filter(|h| h.kind.contains("claim"))
+            .map(|h| Move {
+                at: h.at.clone(),
+                time: h.time.clone(),
+                node: h.publisher.clone(),
+                epoch: 2,
+            })
+            .collect(),
+        read: format!("the sample's {}", hops.len()),
+        rows: hops.into_iter().map(row).collect(),
+    })
+}
+
+/// The offset in a record's place.
+pub(crate) fn offset(at: &str) -> Option<u64> {
+    at.rsplit_once('@')?.1.replace(',', "").parse().ok()
+}
+
+pub(crate) fn row(hop: Hop) -> Row {
+    /// Enough to tell records apart; the record's page has the rest.
+    const LONG: usize = 80;
+    let line = hop.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut body: String = line.chars().take(LONG).collect();
+    if body.len() < line.len() {
+        body.push('…');
+    }
+    Row {
+        at: hop.at,
+        time: hop.time,
+        kind: hop.kind,
+        body,
+    }
+}
+
 /// `text` as a record's place, `/proc/<workload>@<offset>` or the like, if it
 /// has only the characters one can have.
 pub(crate) fn place(text: &str) -> Option<String> {

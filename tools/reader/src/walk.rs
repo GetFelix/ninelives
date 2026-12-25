@@ -190,7 +190,7 @@ pub struct Meta {
 }
 
 impl Meta {
-    fn of(rec: &Rec) -> Self {
+    pub(crate) fn of(rec: &Rec) -> Self {
         Self {
             timestamp_micros: rec.timestamp_micros,
             publisher: rec.publisher.as_deref().map(|p| Bytes::of(p.as_bytes())),
@@ -460,39 +460,9 @@ async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Pa
         };
         return Ok((hop, Next::Done(End::Source)));
     };
-    let workload = workload.to_owned();
-    let record = output::decode(&rec.payload).map_err(|e| Box::new((None, undecoded(&e))))?;
-    let (written, result) = match record {
-        OutRecord::Output(written, output) => (
-            written,
-            StepResult::Output {
-                index: written.header.index,
-                name: output.name.to_owned(),
-                key: output.key.map(Bytes::of),
-                payload: Bytes::of(output.payload),
-            },
-        ),
-        OutRecord::Rejection(written, rejected) => (
-            written,
-            StepResult::Rejection {
-                code: rejected.code,
-                detail: Bytes::of(rejected.detail),
-            },
-        ),
-        OutRecord::Request(written, request) => (
-            written,
-            StepResult::Request {
-                index: written.header.index,
-                kind: request.kind.to_owned(),
-                credential: request.credential.map(str::to_owned),
-                target: request.target.map(str::to_owned),
-                key: request.key.map(str::to_owned),
-                held: request.held,
-                body: Bytes::of(request.body),
-            },
-        ),
-        marker => {
-            let what = marker_of(workload, &marker);
+    let mut found = match written(workload, &rec.payload) {
+        Ok(What::Step(step)) => *step,
+        Ok(what) => {
             let hop = Hop {
                 at: at.clone(),
                 meta,
@@ -500,15 +470,7 @@ async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Pa
             };
             return Ok((hop, Next::Done(End::Marker)));
         }
-    };
-    let mut found = Step {
-        workload,
-        epoch: written.epoch,
-        step: written.header.input_offset,
-        result,
-        claim: None,
-        spec: None,
-        via: None,
+        Err(why) => return Err(Box::new((None, why))),
     };
     let partial = |found: &Step| {
         Some(Hop {
@@ -518,7 +480,7 @@ async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Pa
         })
     };
 
-    found.claim = match find_claim(log, &at.stream, at.offset, written.epoch, limits).await {
+    found.claim = match find_claim(log, &at.stream, at.offset, found.epoch, limits).await {
         Ok(claim) => claim,
         Err(why) => return Err(Box::new((partial(&found), why))),
     };
@@ -589,6 +551,53 @@ async fn hop<L: Log>(log: &L, at: &At, limits: Limits) -> Result<(Hop, Next), Pa
         what: What::Step(Box::new(found)),
     };
     Ok((hop, Next::Upstream(next)))
+}
+
+/// What a record on a workload's output stream says of itself. A step comes
+/// without its claim, spec and input, which are in other records.
+pub(crate) fn written(workload: &str, payload: &[u8]) -> Result<What, Stop> {
+    let workload = workload.to_owned();
+    let record = output::decode(payload).map_err(|e| undecoded(&e))?;
+    let (written, result) = match record {
+        OutRecord::Output(written, output) => (
+            written,
+            StepResult::Output {
+                index: written.header.index,
+                name: output.name.to_owned(),
+                key: output.key.map(Bytes::of),
+                payload: Bytes::of(output.payload),
+            },
+        ),
+        OutRecord::Rejection(written, rejected) => (
+            written,
+            StepResult::Rejection {
+                code: rejected.code,
+                detail: Bytes::of(rejected.detail),
+            },
+        ),
+        OutRecord::Request(written, request) => (
+            written,
+            StepResult::Request {
+                index: written.header.index,
+                kind: request.kind.to_owned(),
+                credential: request.credential.map(str::to_owned),
+                target: request.target.map(str::to_owned),
+                key: request.key.map(str::to_owned),
+                held: request.held,
+                body: Bytes::of(request.body),
+            },
+        ),
+        marker => return Ok(marker_of(workload, &marker)),
+    };
+    Ok(What::Step(Box::new(Step {
+        workload,
+        epoch: written.epoch,
+        step: written.header.input_offset,
+        result,
+        claim: None,
+        spec: None,
+        via: None,
+    })))
 }
 
 /// A hop at a record on a workload's response stream: an answer ends the
@@ -670,6 +679,9 @@ fn undecoded(error: &DecodeError) -> Stop {
     }
 }
 
+/// What [`What::Marker`] calls the claim of a workload's epoch.
+pub(crate) const CLAIM: &str = "a claim";
+
 /// A record felixd wrote itself: what it is, its fields and its text.
 fn marker_of(workload: String, record: &OutRecord<'_>) -> What {
     let text = |bytes: &[u8]| Said::Text(Bytes::of(bytes));
@@ -681,7 +693,7 @@ fn marker_of(workload: String, record: &OutRecord<'_>) -> What {
             let mut says = vec![("node", text(node))];
             says.extend(spec.map(|s| ("spec", word(&s))));
             says.extend(floor.map(|f| ("floor", word(&f))));
-            ("a claim", says, b"")
+            (CLAIM, says, b"")
         }
         OutRecord::Failure {
             spec_version,
@@ -780,7 +792,7 @@ async fn read_one<L: Log>(log: &L, at: &At) -> Result<Rec, Stop> {
         .ok_or(Stop::Absent)
 }
 
-fn read_stop(error: ReadError) -> Stop {
+pub(crate) fn read_stop(error: ReadError) -> Stop {
     match error {
         ReadError::Trimmed { oldest } => Stop::Trimmed { oldest },
         ReadError::NotWritten => Stop::NotWritten,

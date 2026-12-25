@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use ninelives_reader::path::parse_at;
+use ninelives_reader::records::{Listed, Recent, read_recent};
 use ninelives_reader::walk::{
     self, Bytes, Claim, End, Limits, Meta, Said, SpecFrom, Step, StepResult, Via, What,
 };
@@ -13,7 +14,7 @@ use crate::connect::Form;
 use crate::data::{hex, thousands};
 use crate::feed::stamp;
 use crate::follow::{clean, hides};
-use crate::trail::{Held, Hop, Trail};
+use crate::trail::{Held, History, Hop, Move, Row, Trail, row};
 
 /// Less than `fx why` reads, as a person waits for the page. A claim further
 /// back than this is said not to be found.
@@ -37,6 +38,76 @@ pub(crate) async fn walk(form: &Form, from: &str) -> Result<Trail, String> {
     walked
         .map(|w| trail(&w))
         .map_err(|why| format!("Reading it failed: {}.", clean(&why)))
+}
+
+/// Records read for a workload's page: one read, as Felix takes it.
+const LAST: u64 = 256;
+/// The most of them the page lists.
+const LISTED: usize = 50;
+
+/// Connects as the form says, and reads what `workload` wrote last.
+pub(crate) async fn history(form: &Form, workload: &str) -> Result<History, String> {
+    let conn =
+        crate::live::conn(form).map_err(|_| "The connection's settings changed.".to_string())?;
+    read_recent(&conn, workload, LAST, WITHIN)
+        .await
+        .map(|r| listed(&r))
+        .map_err(|why| format!("Reading its records failed: {}.", clean(&why)))
+}
+
+fn listed(recent: &Recent) -> History {
+    let newest = || recent.records.iter().rev();
+    let moves = newest().filter_map(|r| {
+        let (epoch, node) = r.claim()?;
+        Some(Move {
+            at: r.at.path(),
+            time: stamp(r.meta.timestamp_micros / 1000),
+            node: line(node),
+            epoch,
+        })
+    });
+    let looked = recent.tail.saturating_sub(recent.from);
+    let read = if recent.from == 0 {
+        format!("all {}", thousands(looked))
+    } else if recent.trimmed {
+        format!("the last {}, all Felix still holds", thousands(looked))
+    } else {
+        format!(
+            "the last {} of {}",
+            thousands(looked),
+            thousands(recent.tail)
+        )
+    };
+    History {
+        rows: newest().take(LISTED).map(said_of).collect(),
+        moves: moves.collect(),
+        read,
+    }
+}
+
+fn said_of(record: &Listed) -> Row {
+    let what = match &record.what {
+        Ok(what) => what.clone(),
+        Err(why) => {
+            return Row {
+                at: record.at.path(),
+                time: stamp(record.meta.timestamp_micros / 1000),
+                kind: format!("not read: {}", clean(&why.to_string())),
+                body: String::new(),
+            };
+        }
+    };
+    let found = walk::Hop {
+        at: record.at.clone(),
+        meta: record.meta.clone(),
+        what,
+    };
+    let mut hop = hop(&found, 0);
+    // A claim has no payload, so its node stands in for one.
+    if let Some((epoch, node)) = record.claim() {
+        hop.body = format!("{}, epoch {epoch}", line(node));
+    }
+    row(hop)
 }
 
 fn trail(walk: &walk::Walk) -> Trail {
@@ -319,6 +390,26 @@ mod tests {
         assert!(first.body.starts_with("1b 5b 33 31"), "{}", first.body);
         assert_eq!(t.hops[2].body, "21.5");
         assert_eq!(t.hops[2].workload, None);
+    }
+
+    #[test]
+    fn a_workloads_last_records_are_listed_newest_first() {
+        let read = |n| run(ninelives_reader::records::recent(&pipeline(), "stats", n)).unwrap();
+        let all = listed(&read(LAST));
+        let offsets: Vec<_> = all
+            .rows
+            .iter()
+            .map(|r| crate::trail::offset(&r.at))
+            .collect();
+        assert!(offsets.is_sorted_by(|a, b| a > b) && !offsets.is_empty());
+        assert!(all.read.starts_with("all "), "{}", all.read);
+        let first = all.moves.last().unwrap();
+        assert_eq!(first.at, "/proc/stats@0");
+        assert!(first.node.starts_with("node-"), "{first:?}");
+        assert!(all.rows.last().unwrap().body.starts_with(&first.node));
+        let one = listed(&read(1));
+        assert_eq!(one.rows.len(), 1);
+        assert!(one.read.starts_with("the last 1 of "), "{}", one.read);
     }
 
     #[test]

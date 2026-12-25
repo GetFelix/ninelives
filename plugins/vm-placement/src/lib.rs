@@ -15,6 +15,7 @@ pub use body::{BodyError, VmAsk};
 pub use pick::{Machine, Reason};
 pub use placement::{Action, Answer, Cause, Input, NicOut, Outcome, Output, Placement, Refusal};
 
-/// The firmware's variable store: one 4 MiB volume per VM, as OVMF's 4M
-/// build has.
-pub const VARS_BYTES: u64 = 4 << 20;
+/// The firmware's variable store: one volume per VM, of
+/// `OVMF_VARS_4M.fd`'s size (storage-local.md), which QEMU's flash device
+/// needs exactly.
+pub const VARS_BYTES: u64 = 540_672;

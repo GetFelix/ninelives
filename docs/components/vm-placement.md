@@ -61,7 +61,7 @@ guest's addresses, is never in a body.
 | `answers` | the decision's offset | The VM, what came of it (`placed` on a machine, `changed`, `deleting`, `deleted`, or `refused` with the reason), and each machine passed over with why |
 
 Volumes are named from the create decision's offset, `v<hex>-d<i>` and
-`v<hex>-vars` (the firmware's 4 MiB variable store), so they never collide
+`v<hex>-vars` (the firmware's variable store, 540672 bytes as storage-local.md says), so they never collide
 with a deleted VM's kept volumes and stay inside the 64-byte id rule
 whatever the VM is called. A NIC's MAC is `02:4e:` and a 32-bit number the
 controller counts up: locally administered, unicast, and never given twice.

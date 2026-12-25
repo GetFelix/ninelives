@@ -107,7 +107,9 @@ fn a_vm_is_created_started_stopped_and_deleted() {
         [
             (
                 "storage-local.volume.v1a-vars",
-                Some(json!({"format": 1, "host": "pve-2", "owner": "web-1", "length": 4 << 20}))
+                Some(
+                    json!({"format": 1, "host": "pve-2", "owner": "web-1", "length": crate::VARS_BYTES})
+                )
             ),
             (
                 "storage-local.volume.v1a-d0",
@@ -127,7 +129,7 @@ fn a_vm_is_created_started_stopped_and_deleted() {
     }));
     // The VM's entry waits for its volumes.
     assert!(
-        p.step(volume("pve-2", "v1a-vars", Some(4 << 20)))
+        p.step(volume("pve-2", "v1a-vars", Some(crate::VARS_BYTES)))
             .is_empty()
     );
     // A volume reported on another machine is not its.
@@ -301,7 +303,7 @@ fn requests_that_cannot_be_acted_on_are_refused() {
 fn a_reconfigure_waits_for_its_grown_disks_and_stays_on_its_machine() {
     let mut p = cluster();
     p.step(create(1, "web-1", 2048, 20));
-    p.step(volume("pve-2", "v1-vars", Some(4 << 20)));
+    p.step(volume("pve-2", "v1-vars", Some(crate::VARS_BYTES)));
     p.step(volume("pve-2", "v1-d0", Some(20 << 30)));
     let out = p.step(decision(
         2,
@@ -397,7 +399,7 @@ fn the_same_inputs_write_the_same_desired_state() {
         vec![
             create(1, "a", 1024, 1),
             create(2, "b", 4096, 2),
-            volume("pve-2", "v1-vars", Some(4 << 20)),
+            volume("pve-2", "v1-vars", Some(crate::VARS_BYTES)),
             volume("pve-2", "v1-d0", Some(1 << 30)),
             decision(3, "a", "ninelives:vm/stop@1", json!({"how": "forced"})),
             create(4, "c", 2048, 3),

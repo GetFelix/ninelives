@@ -1,9 +1,13 @@
-//! Bringing a VM over from Proxmox (docs/components/vm-import.md), the parts
-//! that need no cluster and do no I/O of their own:
+//! Bringing a VM over from Proxmox, ESXi or VirtualBox
+//! (docs/components/vm-import.md), the parts that need no cluster and open no
+//! file themselves:
 //!
 //! - [`vma`]: a bounded reader for the file `vzdump` writes, which holds the
 //!   VM's configuration and the blocks of all its disks, mixed.
 //! - [`conf`]: the VM's configuration, `qemu-server.conf`.
+//! - [`export`]: an export in the form of an OVF with its disks: the sums in its
+//!   manifest, what it says of the VM ([`ovf`]), and the disks ([`vmdk`]). An
+//!   `.ova` is one in a [`tar`] archive.
 //! - [`plan`]: what of it comes over, what will differ, what stays behind and
 //!   what isn't possible, before anything is sent.
 //!
@@ -13,9 +17,14 @@
 #![deny(unsafe_code)]
 
 pub mod conf;
+pub mod export;
 mod md5;
+pub mod ovf;
 pub mod plan;
+pub mod tar;
 pub mod vma;
+pub mod vmdk;
+mod xml;
 
 /// Text from a backup, safe to put on a terminal: at most `max` characters,
 /// with everything that isn't printable replaced.

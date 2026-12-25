@@ -198,3 +198,88 @@ fn what_is_asked() {
             .starts_with("/not/there.vma: ")
     );
 }
+
+fn ova() -> String {
+    format!(
+        "{}/tests/fixtures/vm-import/shop.ova",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+#[test]
+fn an_export_says_what_comes_over() {
+    let line = format!("vm import {} --dry-run --network NAT=office", ova());
+    let (plan, text) = report(&line).unwrap();
+    assert!(plan.possible());
+    assert_eq!(
+        text,
+        "\
+shop, from an OVF export of \"shop\"
+
+Comes over     1 vCPU, 2 GiB memory
+               1 disk: 5 MiB (256.5 KiB of data)
+               1 network card with its MAC address
+               BIOS firmware
+Will differ    The disk sata0 grows from 5 MiB to 1 GiB
+               net0 is a virtio card, was e1000. Linux has its driver, and
+                 Windows needs it installed first
+               Network cards may get other names in Linux (such as ens18
+                 before). A guest that sets its address by that name starts
+                 without a network. Its console works
+Stays behind   The CD drive
+               These settings and devices: a sound card
+Not possible   nothing
+"
+    );
+    let (_, text) = report(&format!("{line} --json")).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["from"],
+        json!({"kind": "ovf", "id": null, "name": "shop", "taken": null})
+    );
+    assert_eq!(v["vm"]["nics"][0]["mac"], "08:00:27:4e:a1:0b");
+}
+
+#[test]
+fn an_ovf_is_read_with_the_files_beside_it() {
+    let dir = std::env::temp_dir().join(format!("fx-ovf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let raw = std::fs::read(ova()).unwrap();
+    // The archive's files, which are in this order.
+    let mut at = 0;
+    for name in ["shop.ovf", "shop-disk001.vmdk", "shop.mf"] {
+        assert!(raw[at..].starts_with(name.as_bytes()));
+        let size = std::str::from_utf8(&raw[at + 124..at + 135]).unwrap();
+        let size = usize::from_str_radix(size, 8).unwrap();
+        std::fs::write(dir.join(name), &raw[at + 512..at + 512 + size]).unwrap();
+        at += 512 + size.next_multiple_of(512);
+    }
+    let line = |file: &str| {
+        format!(
+            "vm import {} --dry-run --network NAT=office",
+            dir.join(file).display()
+        )
+    };
+    let in_one = report(&format!(
+        "vm import {} --dry-run --network NAT=office",
+        ova()
+    ));
+    assert_eq!(report(&line("shop.ovf")).unwrap(), in_one.unwrap());
+
+    // A link beside it could be to any file.
+    let disk = dir.join("shop-disk001.vmdk");
+    std::fs::rename(&disk, dir.join("elsewhere")).unwrap();
+    let error = report(&line("shop.ovf")).unwrap_err();
+    assert!(
+        error.ends_with("shop.ovf: shop-disk001.vmdk is missing"),
+        "{error}"
+    );
+    std::os::unix::fs::symlink(dir.join("elsewhere"), &disk).unwrap();
+    let error = report(&line("shop.ovf")).unwrap_err();
+    assert!(error.contains("it is a link or a folder"), "{error}");
+    let error = report(&line("not.ovf")).unwrap_err();
+    assert!(error.contains("not.ovf is missing"), "{error}");
+    let error = report(&line("not.ova")).unwrap_err();
+    assert!(error.contains("not.ova: "), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

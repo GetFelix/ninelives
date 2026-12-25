@@ -1,0 +1,63 @@
+use super::*;
+
+fn entry(stream: &str, request: u64) -> Entry {
+    Entry {
+        target: Target::Stream {
+            stream: stream.to_owned(),
+        },
+        bound_by: "p:operator".to_owned(),
+        request,
+    }
+}
+
+#[test]
+fn views_are_counted_by_their_key_prefix() {
+    let mut tree = Tree::default();
+    tree.bind("root:/svc/a".to_owned(), entry("a", 0));
+    tree.bind("root:/svc/b".to_owned(), entry("b", 1));
+    tree.bind("u:alice:/svc/a".to_owned(), entry("c", 2));
+    tree.bind("u:alice.b:/svc/a".to_owned(), entry("d", 3));
+    tree.bind("u:alice_3a:/svc/a".to_owned(), entry("e", 4));
+    assert_eq!(tree.len(), 5);
+    assert_eq!(tree.view_len("root"), 2);
+    assert_eq!(tree.view_len("u:alice"), 1);
+    assert_eq!(tree.view_len("u:alice.b"), 1);
+    assert_eq!(tree.view_len("u:bob"), 0);
+    tree.unbind("root:/svc/a");
+    assert_eq!(tree.view_len("root"), 1);
+}
+
+#[test]
+fn the_rendering_is_the_snapshot_and_reads_back() {
+    let mut tree = Tree::default();
+    tree.bind("root:/svc/a".to_owned(), entry("a", 7));
+    tree.bind(
+        "u:p_3aalice:/u/p_3aalice/today".to_owned(),
+        Entry {
+            target: Target::Cache {
+                cache: "prices".to_owned(),
+                key: "eur".to_owned(),
+            },
+            bound_by: "p:alice".to_owned(),
+            request: 9,
+        },
+    );
+    let bytes = tree.encode().unwrap();
+    assert_eq!(
+        String::from_utf8(bytes.clone()).unwrap(),
+        r#"{"format":1,"entries":{"root:/svc/a":{"target":{"stream":"a"},"bound_by":"p:operator","request":7},"u:p_3aalice:/u/p_3aalice/today":{"target":{"cache":"prices","key":"eur"},"bound_by":"p:alice","request":9}}}"#
+    );
+    assert_eq!(Tree::decode(&bytes).unwrap(), tree);
+    assert_eq!(
+        Tree::default().encode().unwrap(),
+        br#"{"format":1,"entries":{}}"#
+    );
+}
+
+#[test]
+fn a_tree_of_another_format_or_shape_is_refused() {
+    assert!(Tree::decode(br#"{"format":2,"entries":{}}"#).is_err());
+    assert!(Tree::decode(br#"{"format":1}"#).is_err());
+    assert!(Tree::decode(br#"{"format":1,"entries":{},"more":1}"#).is_err());
+    assert!(Tree::decode(b"not json").is_err());
+}

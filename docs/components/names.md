@@ -1,6 +1,6 @@
 # Name service
 
-Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Nothing here is built.
+Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built on branch `names/program` ([`system/names/`](../../system/names/)); it is not deployed yet, and no client resolves names.
 
 ## What it does
 
@@ -29,9 +29,12 @@ program gives the tree at any past offset.
   and only clients resolve them. Nothing in Felix or felixd reads the tree.
 - **It does not move the built-in paths.** `/proc/<id>`, `/stream/<name>` and
   `/sys/<name>` keep the meaning fx gives them today
-  ([fx paths](fx.md#paths)). They are computed, not stored, and no bind can
-  shadow them, in the root view or any other. So a path that works with fx
-  now works the same once the name service runs.
+  ([fx paths](fx.md#paths)), and `/vm`, `/vol`, `/net`, `/node`, `/app` and
+  `/lib` are kept for the computed paths
+  [#505](https://github.com/GetFelix/ninelives/issues/505) adds. They are
+  computed, not stored, and no bind can shadow them, in the root view or any
+  other. So a path that works with fx now works the same once the name
+  service runs.
 - **It is not a file system.** No file contents, no 9P, no mount of a remote
   server. A name's target is a Felix stream, a cache entry or a workload.
 - **No per-process views.** A view belongs to a principal, as Felix
@@ -52,10 +55,14 @@ A path is `/` followed by 1 to 16 segments joined by `/`. A segment is 1 to
 64 bytes of `a-z`, `0-9`, `-`, `_` and `.`, and is not `.` or `..`. A whole
 path is at most 255 bytes. A trailing `/` names the directory itself.
 
-The top-level segments `proc`, `stream` and `sys` are the built-ins. `u` is
-for principals' own subtrees: `/u/<principal>/...` can be bound only in that
-principal's view and by that principal. Every other top-level segment, such
-as `svc` or `net`, is open to the root view, by an operator.
+The top-level segments `proc`, `stream` and `sys` are the built-ins, and so
+are `vm`, `vol`, `net`, `node`, `app` and `lib`, which
+[#505](https://github.com/GetFelix/ninelives/issues/505) reserves for
+computed paths before the first name is stored, so that none is ever
+shadowed. `u` is for principals' own subtrees: `/u/<principal>/<name>...`
+can be bound only in that principal's view and by that principal. Every
+other top-level segment, such as `svc`, is open to the root view, by an
+operator.
 
 A Felix principal is a string with no rule on its characters: `p:alice`, or
 the hex of `sha256(iss + "|" + sub)` (0009). In a path and in a key it is
@@ -75,7 +82,9 @@ one is `bad_path`, and its own view holds no names.
 | Workload | A workload by id; where a stream is meant, its output stream | `{"workload": "stats"}` |
 | Cache entry | One key of one cache in the workload namespace | `{"cache": "prices", "key": "eur"}` |
 
-A target is checked for its form (felixd's id and stream name rules), not for
+A target is checked for its form (felixd's id rule; fx's stream name rule,
+1 to 255 bytes of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, not `sys.`; a cache
+name by the stream name rule and a key of 1 to 255 bytes), not for
 existing: a name can be bound before its stream is created, and a stream can
 be deleted under a name. A client that resolves a name to a missing stream
 says so.
@@ -93,7 +102,9 @@ On `sys.names.in`, in the system namespace, as JSON:
 principal the broker recorded as the record's publisher, never a field of
 the request, as admission does with intake. A bind to a path already bound in
 that view replaces it; an unbind of a path not bound is rejected as
-`not_bound`.
+`not_bound`. A request's path names a name, never a directory, so a trailing
+`/` is `bad_path`; so is `/u/<principal>` with no name under it. Fields not
+listed here make a request `unreadable`.
 
 ### Decisions
 
@@ -106,9 +117,12 @@ its `sys.names.in` offset in decimal, in the shape of admission's decisions:
 ```
 
 Reasons: `unreadable`, `no_requester`, `bad_path`, `bad_target`, `built_in`
-(a path under `/proc`, `/stream` or `/sys`), `not_yours` (`/u/<p>` from
-anyone but `p`), `not_operator` (the root view from anyone but an operator),
-`not_bound`, `over_limit`.
+(a path under a built-in top-level segment), `not_yours` (`/u/<p>` from
+anyone but `p`, or in the root view), `not_operator` (the root view from
+anyone but an operator), `not_bound`, `over_limit`. A request wrong in
+several ways gets the first that applies, in the order `unreadable`,
+`no_requester`, `bad_path`, `built_in`, `not_yours`, `not_operator`,
+`bad_target`, `not_bound`, `over_limit`.
 
 ### The tree, as outputs and a cache
 
@@ -148,9 +162,9 @@ carries the tree as text (its `inspect` is the tree as JSON), and a client
 resolves from the latest snapshot's rendering plus the `entry` outputs after
 it, as `fx at` reads a workload's state. felixd leaves a rendering over 4 MiB
 out of a snapshot with only a warning, so the tree is bounded to fit (N8):
-at most 3,072 names in all views together, each entry at most 1 KiB, which
-renders well under 4 MiB. A client that still finds a snapshot with no
-rendering folds the `entry` outputs from the start of `wl.names.out`, which
+at most 3,072 names in all views together, each entry, its key and payload
+together, at most 1 KiB, which renders in about 3 MiB. A client that still
+finds a snapshot with no rendering folds the `entry` outputs from the start of `wl.names.out`, which
 the program keeps untrimmed for that reason. That costs a read of the snapshot
 stream and of the outputs since it, bounded by the snapshot cadence, instead
 of one cache read.
@@ -159,7 +173,7 @@ of one cache read.
 
 A client resolving path `P` for principal `U`:
 
-1. `P` under `/proc`, `/stream` or `/sys`: the built-in rule, with no read.
+1. `P` under a built-in top-level segment: the built-in rule, with no read.
 2. Otherwise read `u:<U>:P`, with `U` written as a segment, then `root:P`. The first found is the target.
 3. Neither: the name is not bound. The client says so and stops.
 
@@ -187,7 +201,8 @@ as a system workload of the namespace, like admission, until then.
 
 1. The program (`system/names/`), its decisions and `entry` outputs, with
    replay tests; deployed beside admission in the test image's smoke cluster,
-   with `render`.
+   with `render`. The program and its tests are built on branch
+   `names/program`; the deployment is not.
 2. fx resolves any path, read only, from the rendering and the outputs after
    it, and `fx ls <dir>` lists a directory. fx's paths keep working with no
    name service running.
@@ -200,8 +215,9 @@ as a system workload of the namespace, like admission, until then.
 
 ## Invariants
 
-- **N1.** No path under `/proc`, `/stream` or `/sys` is ever in the
-  `names` view, and a request for one is rejected as `built_in`.
+- **N1.** No path under a built-in top-level segment (`proc`, `stream`,
+  `sys`, and #505's `vm`, `vol`, `net`, `node`, `app` and `lib`) is ever in
+  the tree, and a request for one is rejected as `built_in`.
 - **N2.** The root view changes only on requests from a principal the policy
   lists as an operator.
 - **N3.** `/u/<p>/...` changes only on requests published by `p`, where
@@ -217,7 +233,7 @@ as a system workload of the namespace, like admission, until then.
 - **N7.** A name's target is never read, written or checked by the program;
   with the cache, resolution reads at most two keys.
 - **N8.** No view holds more than 1,024 names, the tree no more than 3,072,
-  no entry is over 1 KiB, and no request above 4 KiB is read.
+  no entry is over 1 KiB with its key, and no request above 4 KiB is read.
 
 ## Failure modes
 

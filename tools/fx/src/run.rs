@@ -23,7 +23,7 @@ use ninelives_reader::walk::{self, Log, ReadError};
 /// asks by default.
 pub(crate) const REPLICATION_FACTOR: u32 = 3;
 
-/// The pause between reads of admission's output while waiting. As felixd's.
+/// The pause between reads of a program's output while waiting. As felixd's.
 const POLL: Duration = Duration::from_millis(50);
 
 /// A component file, read and compiled.
@@ -341,45 +341,76 @@ async fn put_module<I: Intake>(intake: &I, module: &Module) -> Result<()> {
         })
 }
 
-/// Step 6: one request on `sys.intake`, at its tail. A submitter may publish
-/// there but not read it, so the tail comes from a refused write at an
-/// offset no stream reaches. A refused write is tried again at the tail it
-/// carries; one whose answer is lost is not, as it may have landed.
+/// Step 6: one request on `sys.intake`, at its tail.
 async fn publish<I: Intake>(intake: &I, payload: Vec<u8>) -> Result<u64, Stopped> {
-    let mut tail = match intake
-        .publish_request(payload.clone(), u64::MAX)
+    let decisions = decisions_stream();
+    publish_at_tail(
+        names::INTAKE,
+        &decisions.name,
+        payload,
+        async |payload, expected| intake.publish_request(payload, expected).await,
+    )
+    .await
+    .map_err(|unpublished| match unpublished {
+        Unpublished::Not(why) => Stopped::Unasked(why),
+        Unpublished::Maybe { asked_at, why } => Stopped::MayHaveAsked { asked_at, why },
+    })
+}
+
+/// Why a request was not published at a stream's tail.
+#[derive(Debug)]
+pub(crate) enum Unpublished {
+    /// Felix answered that nothing was written.
+    Not(anyhow::Error),
+    /// The answer to the publish at this offset was lost, so the request
+    /// may have been published there. Asking again could ask twice.
+    Maybe { asked_at: u64, why: anyhow::Error },
+}
+
+/// One request on `stream`, which `write` publishes conditionally, at its
+/// tail, for a program whose decisions are on `decisions`. A requester may
+/// publish there but not read it, so the tail comes from a refused write at
+/// an offset no stream reaches. A refused write is tried again at the tail
+/// it carries; one whose answer is lost is not, as it may have landed.
+pub(crate) async fn publish_at_tail(
+    stream: &str,
+    decisions: &str,
+    payload: Vec<u8>,
+    mut write: impl AsyncFnMut(Vec<u8>, u64) -> Result<Published, WriteError>,
+) -> Result<u64, Unpublished> {
+    let mut tail = match write(payload.clone(), u64::MAX)
         .await
         .map_err(written)
-        .context("find where sys.intake ends; no request was published")
-        .map_err(Stopped::Unasked)?
+        .with_context(|| format!("find where {stream} ends; no request was published"))
+        .map_err(Unpublished::Not)?
     {
         Published::Refused(tail) => tail,
         Published::Written(offset) => {
-            return Err(Stopped::MayHaveAsked {
+            return Err(Unpublished::Maybe {
                 asked_at: offset,
                 why: anyhow::anyhow!(
-                    "a write to sys.intake meant to be refused landed at offset {offset}"
+                    "a write to {stream} meant to be refused landed at offset {offset}"
                 ),
             });
         }
     };
     loop {
-        match intake.publish_request(payload.clone(), tail).await {
+        match write(payload.clone(), tail).await {
             Ok(Published::Written(offset)) => return Ok(offset),
             Ok(Published::Refused(now)) => tail = now,
             Err(WriteError::Unknown(why)) => {
-                return Err(Stopped::MayHaveAsked {
+                return Err(Unpublished::Maybe {
                     asked_at: tail,
                     why: anyhow::anyhow!(
-                        "{why}; the request may have been published at sys.intake:{tail}, so look \
-                         for a decision on wl.admission.out naming that offset before asking again"
+                        "{why}; the request may have been published at {stream}:{tail}, so look \
+                         for a decision on {decisions} naming that offset before asking again"
                     ),
                 });
             }
             Err(WriteError::NotWritten(e)) => {
-                return Err(Stopped::Unasked(read(e).context(
-                    "publish the request on sys.intake; no request was published",
-                )));
+                return Err(Unpublished::Not(read(e).context(format!(
+                    "publish the request on {stream}; no request was published"
+                ))));
             }
         }
     }
@@ -471,7 +502,7 @@ async fn settle<L: Log>(
 
 /// The first record on `stream` from `from` that `find` takes, waiting until
 /// `deadline`. `None` when there was none by then.
-async fn wait_for<L: Log, T>(
+pub(crate) async fn wait_for<L: Log, T>(
     log: &L,
     stream: &StreamRef,
     mut from: u64,
@@ -496,7 +527,7 @@ async fn wait_for<L: Log, T>(
     }
 }
 
-fn read(error: ReadError) -> anyhow::Error {
+pub(crate) fn read(error: ReadError) -> anyhow::Error {
     match error {
         ReadError::Trimmed { oldest } => {
             anyhow::anyhow!("Felix holds the stream only from offset {oldest}")

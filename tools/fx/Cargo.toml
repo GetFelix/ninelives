@@ -26,6 +26,13 @@ ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.49", default-features = false }
 rustls-pki-types = { version = "1.16.0", default-features = false }
 zeroize = { version = "1.9.2", default-features = false }
+# The name service's paths, keys and tree, from the program's own crate, so fx
+# reads names by the rules the program writes them by (names.md). Natively it
+# is plain Rust over serde_json; its Wasm bindings are for wasm32 only.
+nl-names = { path = "../../system/names" }
+# Reads the principal fx connects as from the token's sub claim, as
+# felix-client reads its exp. The version felix-client uses.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # For `fx run`, the one command that writes. The version ninelives-reader uses.
 felix-client = "=0.8.1"
 # The commit of felixd's tag v0.2.0-preview.3. A tag can be moved.

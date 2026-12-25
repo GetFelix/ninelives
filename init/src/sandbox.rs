@@ -127,6 +127,15 @@ impl Rule<'_> {
             self.access & FILE_RIGHTS
         }
     }
+
+    /// Whether the launcher does without this rule when nothing is at its
+    /// path: only for the TPM's device, which a machine with no TPM does not
+    /// have and whose services say so themselves (attested-join.md, "How the
+    /// join reaches the TPM"). Leaving a rule out only takes access away, so
+    /// a device that turned up later would still be refused.
+    pub(crate) fn may_be_absent(&self) -> bool {
+        self.access == DEVICE && self.path == crate::tpm::DEVICE
+    }
 }
 
 /// The service's rules, one per path in the order first listed, a path in

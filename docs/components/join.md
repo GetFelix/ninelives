@@ -1114,12 +1114,13 @@ credentials a machine could resolve), is ordered in
 |---|---|---|
 | [init design](init.md) | Boot step 4 opens `ninelives-config` read-write on first boot only, after checking its size is exactly 2048 sectors and it overlaps no other partition; the join's launcher keeps that fd, passes it as fd 3 and closes it once the join exits 0; I11 and I20 name this one exception; the join's `run_timeout_s` is 300 | Built |
 | [init design](init.md) | Trust roots in `$DATA/trust/`, read-only to every service and helper, as 0008 step 5 says; `FELIX_CA_FILE` points there | Updated in this change |
-| Time client config | chrony runs with `rtcsync`, so it clears `STA_UNSYNC` ([Time](#time)) | For #59 |
+| Time client config | chrony runs with `rtcsync`, so it clears `STA_UNSYNC` ([Time](#time)) | Built: `images/chrony.conf`, required by `check_image.py` (#59) |
 | [topology.md](../topology.md), S7's port list | Core machines are internal-only: the core role has no broker client port, and a cluster that serves clients has storage machines. The cluster size table changes | With the formation design |
 | Image config check | Fails if `FELIX_CONTROLPLANE_LEGACY_UNSCOPED_GROUPS` is set; added to S10's never-set list | Requirement updated in this change; built in `init check`, which refuses every never-set setting ([init design](init.md#the-config)) |
 | [init design](init.md) | Exit 78 from the join means `failed`, no restart | Updated in this change |
 | [init design](init.md) | The join's fingerprint line for a core join reaches the console, which the operator compares before approving. The join has an output pipe, not the console, so it writes `join/fingerprint` and the init shows that file's exact form ([The fingerprint on the console](init.md#the-fingerprint-on-the-console)) | Built |
 | `init check` | The `first_boot` service's `exec` passes `--data` equal to `data_mount` and `--join-env` equal to the union of every service's `join_env` | Built |
+| [image design](image.md) | The production image runs the join as its `first_boot` service, phase 2, at a uid of its own, with Landlock writing only `$DATA/join`, `$DATA/trust` and `$DATA/credentials`, reading `/usr`, `/proc` and `$DATA`, opening `/dev/null` and `/dev/tpmrm0`, and `connect` limited to the issuer's port; the issuer, test and development images have no join | Built: `images/production/` (#5). `--join-env` is empty until the services that take the join's outputs are in the image (#6) |
 | [image design](image.md) | The config partition is written once more on the machine: zeroed by the join after a successful join | Updated in this change |
 | [image design](image.md) | The packet filter allows the join's uid TCP to the issuer port and, on cloud images, the metadata address, and nothing else | For the packet filter's ruleset (S18, [#62](https://github.com/GetFelix/ninelives/issues/62)) |
 | `nl-issuer` design | Every issuer check and message above; re-delivery; assertions for renewal helpers; inline assertion keys exported for formation | Written: [issuer.md](issuer.md), in review |
@@ -1336,7 +1337,7 @@ J17 and the T72 row close when that pin lands.
 | uid | `nl-join`, its own | T71: the uid runs once, so nothing later shares it |
 | Capabilities | none | Everything it writes is in directories the init made for it |
 | fds | 0, 1, 2, and fd 3, the config partition, on first boot only | [Reading it without root](#reading-it-without-root) |
-| Landlock read | `/usr/lib/ninelives/nl-join`, the libraries it links, `/proc/self`, `$DATA/join`, `$DATA/trust`, each `$DATA/credentials/<service>` | Its own outputs, to resume and to check installed keys. No system trust store, no `/etc`, no DNS config |
+| Landlock read | `/usr/lib/ninelives/nl-join`, the libraries it links, `/proc/self`, `$DATA` itself, `$DATA/join`, `$DATA/trust`, each `$DATA/credentials/<service>` | Its own outputs, to resume and to check installed keys. `$DATA` itself because the join opens it to resolve beneath it and to `syncfs`; every other service's directory there is 0700 and not the join's. The image grants all of `/usr` and `/proc`, as its other services have them (`images/production/init.toml`). No system trust store, no `/etc`, no DNS config |
 | Landlock write | `$DATA/join`, `$DATA/trust`, each `$DATA/credentials/<service>` | Exactly its outputs. Every file call is confined here by Landlock, not by seccomp, which cannot read paths |
 | Landlock devices | `/dev/null` | Randomness comes from `getrandom`, not a device node |
 | Network | TCP connect, IPv4 and IPv6 | To the issuer; on a cloud image also to the metadata address |

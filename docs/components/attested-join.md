@@ -396,7 +396,8 @@ join runs at its own uid after the privilege drop:
   after it succeeds (T71), holds one only on its own boot.
   `/dev/tpm0`, the raw device without the resource manager, stays
   `root:root 0600`: nothing uses it. A machine with no TPM has no
-  `/dev/tpmrm0`, and the join sends version 1 (above).
+  `/dev/tpmrm0`: the launcher leaves the device's Landlock rule out, and
+  the join sends version 1 (above).
 - **The firmware's event log**, `/sys/kernel/security/tpm0/binary_bios_measurements`,
   which securityfs makes `root:root 0440`. Right after the device is given,
   and only then, so securityfs is never mounted on a machine with no TPM,

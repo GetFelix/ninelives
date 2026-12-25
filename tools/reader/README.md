@@ -11,7 +11,8 @@ same thing for the same record.
 | `settings` | The settings a connection takes, and what is wrong with each |
 | `felix` | The connection, over TLS 1.3 with the cluster CA as the only trust root |
 | `check` | Which setting to look at when a connection does not work |
-| `cluster` | Every workload and node, as `felixd ps` shows them |
+| `cluster` | Every workload and node, as `felixd ps` shows them; the machines alone for fx's `/node` |
+| `resources` | Plugins' resources from the `desired` and `observed` caches, for fx's `/vm` and a resource tree |
 | `follow` | A cluster looked at again and again, for a page that is live |
 | `records` | The last records a workload wrote, for its page |
 | `walk_back` | One walk with a time limit, for a page that shows why |

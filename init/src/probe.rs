@@ -202,8 +202,9 @@ pub(crate) enum Probe {
     /// when they are, otherwise with a bit for each part that is not
     /// ([`fill::FILL_OTHER_ERROR`] to [`fill::FILL_SETUP`]).
     Fill(u64),
-    /// Write this many MiB to stdout as fast as the pipe takes them, then
-    /// exit (init.md, I14 and the I15 size bound; #50): PID 1 must keep its
+    /// Write this many MiB to stdout, the first of them as fast as the pipe
+    /// takes them and the rest paced so that they are kept, then exit
+    /// (init.md, I14 and the I15 size bound; #50): PID 1 must keep its
     /// loop going and `$DATA/init/output` within its bound however much a
     /// service writes. Exits 0 when every byte was written, otherwise
     /// [`flood::FLOOD_WRITE`].

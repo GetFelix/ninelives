@@ -18,8 +18,12 @@ anything aarch64 or a workflow; a push to main and the daily run run them all
 build on a Linux host with docker or podman:
 
 ```sh
-tools/image.sh --kernel <kernel-qemu-x86_64 artifact dir> --init <init binary> --out <dir>
+tools/image.sh --kernel <kernel-qemu-x86_64 artifact dir> --init <init binary> \
+  --join <dir with nl-join, nl-tpm and nl-renew> --out <dir>
 ```
+
+`--join` takes the directory `scripts/init-build.sh build --work <dir> --join`
+leaves its three programs in (`<dir>/out`); every variant installs them.
 
 For aarch64 set `NL_ARCH=aarch64`, on an arm64 host: the build is native, so the
 host, the kernel and the init must all be aarch64.

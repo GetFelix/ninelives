@@ -532,7 +532,10 @@ pub fn finish(data: &impl Data, config: Option<&impl Device>, role: Role) -> Res
     line.push('\n');
     data.write(ROLE, line.as_bytes(), MODE_SHARED)
         .map_err(|e| classify(&e))?;
+    // Every file step 8 saved goes before the directory, or the directory
+    // stays: `issued` last, since a run resumes from it.
     let _ = data.remove(ISSUERS);
+    let _ = data.remove(ISSUER_ROOT);
     if data.remove(ISSUED).is_ok() {
         let _ = data.remove_dir(PENDING);
     }

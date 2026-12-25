@@ -30,3 +30,23 @@ fn writing_all_passes_and_less_fails() {
     assert_eq!(flood_problems((8 << 20) - 1, 8 << 20), FLOOD_WRITE);
     assert_eq!(flood_problems(0, 8 << 20), FLOOD_WRITE);
 }
+
+#[test]
+fn the_first_part_is_not_paced_and_the_rest_is() {
+    assert_eq!(pause(64 << 10), None);
+    assert_eq!(pause(FAST_MIB << 20), None);
+    assert_eq!(pause((FAST_MIB << 20) + 1), Some(PAUSE));
+    assert_eq!(pause(48 << 20), Some(PAUSE));
+}
+
+#[test]
+fn the_paced_part_alone_is_twice_what_one_output_file_holds() {
+    // The test image asks for 48 MiB, and a file is renamed at 16 MiB.
+    let paced = 48 - FAST_MIB;
+    assert!(paced >= 2 * 16);
+    let writes = (paced << 20) / (LINE * LINES_PER_WRITE) as u64;
+    assert_eq!(
+        PAUSE * u32::try_from(writes).unwrap(),
+        Duration::from_millis(2048)
+    );
+}

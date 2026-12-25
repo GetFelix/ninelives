@@ -325,7 +325,7 @@ fn SectionView(
                 Widget::Why => rsx! {
                     p {
                         "fx why {kind.noun}/{o.name} walks from its observed state to the request, the placement decision and each driver step. "
-                        Link { to: Route::Why {}, "Open Why" }
+                        Link { to: Route::why(), "Open Why" }
                     }
                 },
                 Widget::Console => rsx! {

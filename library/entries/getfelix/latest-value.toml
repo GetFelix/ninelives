@@ -1,0 +1,43 @@
+# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+format = 1
+id = "getfelix/latest-value"
+version = "1.0.0"
+name = "Latest value"
+summary = "Keeps the newest record of each thing where one lookup finds it."
+licence = "MIT"
+for = ["home", "company"]
+needs-client = 1
+
+[needs]
+level = 12
+
+[[program]]
+name = "latest"
+kind = "stream"
+module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+view = "latest"
+
+[program.names]
+in = { read = "?", label = "Records" }
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the thing"
+help = "Where a record says which thing it is about."
+required = true
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Part to keep"
+help = "Only this part of the record."
+default = "the whole record"
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "things"
+label = "Things kept"
+show = "count"

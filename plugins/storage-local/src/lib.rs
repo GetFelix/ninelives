@@ -14,12 +14,15 @@
 //!   guest's disk size.
 //! - `state/<id>`: the volume's record (epoch, length, deleted, recent keys),
 //!   replaced whole by rename, so a crash leaves the old record or the new.
+//! - `images/`: the machine's image cache ([`images`]).
 
 #![deny(unsafe_code)]
 
 #[cfg(target_os = "linux")]
 pub mod attach;
 mod id;
+#[cfg(target_os = "linux")]
+pub mod images;
 mod state;
 #[cfg(target_os = "linux")]
 mod store;
@@ -27,4 +30,6 @@ mod store;
 pub use id::{IdError, Key, VolumeId};
 pub use state::{MAX_KEYS, MAX_SNAPSHOTS, Record, RecordError};
 #[cfg(target_os = "linux")]
-pub use store::{ALIGN, Action, Facts, Observed, Outcome, Step, StepError, Store};
+pub use store::{
+    ALIGN, Action, DEFAULT_IMAGE_LIMIT, Facts, Observed, Outcome, Step, StepError, Store,
+};

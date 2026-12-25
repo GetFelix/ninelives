@@ -11,7 +11,11 @@
 //! stream needs a read and a write timeout of its own, no longer than that,
 //! since nothing here can end a blocked read.
 
-use std::io::{Read, Write};
+use std::io::{IoSlice, Read, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, BorrowedFd};
+
+use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -36,7 +40,16 @@ pub enum Command {
     SystemPowerdown,
     /// QEMU exits at once.
     Quit,
+    /// Keeps the descriptor sent with the command as [`SCREEN_FD`].
+    GetScreenFd,
+    /// Makes [`SCREEN_FD`] a client of the VNC server, with no password:
+    /// the descriptor is the only way in (vm-console.md).
+    AddScreenClient,
 }
+
+/// The name the screen's descriptor goes by between `getfd` and
+/// `add_client`, which takes it.
+pub const SCREEN_FD: &str = "nl-screen";
 
 impl Command {
     fn name(self) -> &'static str {
@@ -45,6 +58,8 @@ impl Command {
             Self::QueryStatus => "query-status",
             Self::SystemPowerdown => "system_powerdown",
             Self::Quit => "quit",
+            Self::GetScreenFd => "getfd",
+            Self::AddScreenClient => "add_client",
         }
     }
 
@@ -53,6 +68,21 @@ impl Command {
         let mut m = Map::new();
         m.insert("execute".to_owned(), Value::from(self.name()));
         m.insert("id".to_owned(), Value::from(id));
+        let mut args = Map::new();
+        match self {
+            Self::GetScreenFd => {
+                args.insert("fdname".to_owned(), Value::from(SCREEN_FD));
+            }
+            Self::AddScreenClient => {
+                args.insert("protocol".to_owned(), Value::from("vnc"));
+                args.insert("fdname".to_owned(), Value::from(SCREEN_FD));
+                args.insert("skipauth".to_owned(), Value::from(true));
+            }
+            Self::Capabilities | Self::QueryStatus | Self::SystemPowerdown | Self::Quit => {}
+        }
+        if !args.is_empty() {
+            m.insert("arguments".to_owned(), Value::Object(args));
+        }
         let mut s = Value::Object(m).to_string();
         s.push('\n');
         s
@@ -274,12 +304,21 @@ impl<S: Read + Write> Session<S> {
     /// Sends `command` and waits for its reply, keeping the events that
     /// arrive first.
     pub fn execute(&mut self, command: Command) -> Result<Value, QmpError> {
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        let id = self.take_id();
         self.stream
             .write_all(command.line(id).as_bytes())
             .and_then(|()| self.stream.flush())
             .map_err(QmpError::Io)?;
+        self.reply(id)
+    }
+
+    fn take_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+
+    fn reply(&mut self, id: u64) -> Result<Value, QmpError> {
         let until = limit();
         loop {
             match self.read_message(until)? {
@@ -301,6 +340,40 @@ impl<S: Read + Write> Session<S> {
                 Message::Greeting { .. } => return Err(QmpError::Message("a second greeting")),
             }
         }
+    }
+
+    /// Opens a client of the VM's screen: `getfd` with `client` as
+    /// `SCM_RIGHTS`, then `add_client`. QEMU keeps its own copy; the
+    /// caller's can be closed.
+    pub fn add_screen_client(&mut self, client: BorrowedFd<'_>) -> Result<(), QmpError>
+    where
+        S: AsFd,
+    {
+        let id = self.take_id();
+        let line = Command::GetScreenFd.line(id);
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        let fds = [client];
+        if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+            return Err(QmpError::Message("no room for the descriptor"));
+        }
+        let sent = sendmsg(
+            self.stream.as_fd(),
+            &[IoSlice::new(line.as_bytes())],
+            &mut control,
+            SendFlags::NOSIGNAL,
+        )
+        .map_err(|e| QmpError::Io(e.into()))?;
+        // A short send carried the descriptor with its first byte; the
+        // rest of the line follows on its own.
+        let rest = line.as_bytes().get(sent..).unwrap_or_default();
+        self.stream
+            .write_all(rest)
+            .and_then(|()| self.stream.flush())
+            .map_err(QmpError::Io)?;
+        self.reply(id)?;
+        self.execute(Command::AddScreenClient)?;
+        Ok(())
     }
 
     pub fn status(&mut self) -> Result<RunState, QmpError> {

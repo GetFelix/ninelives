@@ -5,8 +5,8 @@ desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
-The desktop app shows a real cluster on Overview, Workloads, the resource tree
-and the request strip. The web build shows a fixed sample cluster
+The desktop app shows a real cluster on Overview, Workloads, Why, Run, the
+resource tree and the request strip. The web build shows a fixed sample cluster
 (`src/data.rs`), marked "Sample data" in the top bar of every page. Nothing in
 either writes: Submit on Run and Stop on a workload show the request they would
 write and are switched off.
@@ -43,8 +43,8 @@ the token instead.
 | Cluster | Which machines are up and what each runs, at any past moment |
 | Capacity | How much room is left, and what happens if a machine is lost |
 | Workloads | Is each workload keeping up: records, lease history, effects, spec, state |
-| Why | What caused a record, step by step (the walk `fx why` does) |
-| Run | Start new work: plan it against admission, then submit |
+| Why (`/why?from=<record>`) | What caused a record, step by step (the walk `fx why` does) |
+| Run | Start new work: plan it against admission, then submit. On a cluster, for now, the last 50 requests and their answers |
 | Stats | How the last hour, day or week went; each machine's CPU, memory, disk and network; alert rules, whether each is firing now, and where they notify |
 | Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set |
 | Node (`/machines/<id>`) | One machine: summary, workloads, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only |
@@ -58,7 +58,7 @@ so a view is a link.
 
 The moment is shared: move Cluster's timeline, or pick a step in Why, and
 every page shows that moment. `[` and `]` step 30 seconds, `L` returns to
-live, `Ctrl K` jumps to a workload, machine or record.
+live, `Ctrl K` jumps to a workload, machine or path.
 
 ## Look
 
@@ -122,6 +122,9 @@ Xcode and has not been built yet.
   build only.
 - `src/feed.rs`: what the pages read, and how much is known of it.
 - `src/follow.rs`: fills that from a cluster, in the desktop build only.
+- `src/trail.rs`: what Why shows, and a workload's last records. `src/walk.rs` reads it from a cluster, in the
+  desktop build only.
+- `src/spec.rs`: a workload's spec in the page's words, in the desktop build only.
 - `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,
   and the role templates.

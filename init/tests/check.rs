@@ -115,7 +115,7 @@ fn the_test_images_config_passes() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 27 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 28 services"));
 }
 
 /// A production init refuses the test image's config, and only for the
@@ -147,7 +147,7 @@ fn accounts(variant: Option<&str>) -> (String, String) {
         Some("test") => files.push(include_str!("../../images/test/users.toml")),
         Some("development") => files.push(include_str!("../../images/development/users.toml")),
         Some("issuer") => files.push(include_str!("../../images/issuer/users.toml")),
-        _ => {}
+        _ => files.push(include_str!("../../images/production/users.toml")),
     }
     for text in files {
         let table: toml::Table = text.parse().unwrap();
@@ -197,11 +197,17 @@ fn variant_config(variant: Option<&str>) -> String {
         Some("test") => include_str!("../../images/test/init.toml"),
         Some("development") => include_str!("../../images/development/init.toml"),
         Some("issuer") => include_str!("../../images/issuer/init.toml"),
-        _ => return base.to_string(),
+        _ => include_str!("../../images/production/init.toml"),
     };
     let base = if variant == Some("issuer") {
         assert_eq!(base.matches("\n[machine]\n").count(), 1);
+        // As scripts/image_common.py's fix_issuer_role: the base config's
+        // services run on every machine, so on the issuer's on its role.
         base.replacen("\n[machine]\n", "\n[machine]\nrole = \"issuer\"\n", 1)
+            .replace(
+                "\nroles = [\"core\", \"storage\", \"worker\"]\n",
+                "\nroles = [\"issuer\"]\n",
+            )
     } else {
         base.to_string()
     };
@@ -222,7 +228,7 @@ fn the_issuer_images_config_passes_and_opens_only_the_issuer_port() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 2 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 3 services"));
     let out = Command::new(INIT)
         .args([
             "firewall".as_ref(),

@@ -145,7 +145,7 @@ pub(crate) fn Create(noun: String) -> Element {
                                     id: "f-{f.name}",
                                     class: "input mono",
                                     rows: 6,
-                                    value: value_of(&values.read(), f.name),
+                                    initial_value: value_of(&values.read(), f.name),
                                     oninput: move |e| set(&mut values, f.name, e.value()),
                                 }
                             },
@@ -156,7 +156,7 @@ pub(crate) fn Create(noun: String) -> Element {
                                     r#type: "number",
                                     min: "{min}",
                                     max: "{max}",
-                                    value: value_of(&values.read(), f.name),
+                                    initial_value: value_of(&values.read(), f.name),
                                     oninput: move |e| set(&mut values, f.name, e.value()),
                                 }
                             },
@@ -164,7 +164,7 @@ pub(crate) fn Create(noun: String) -> Element {
                                 input {
                                     id: "f-{f.name}",
                                     class: "input",
-                                    value: value_of(&values.read(), f.name),
+                                    initial_value: value_of(&values.read(), f.name),
                                     oninput: move |e| set(&mut values, f.name, e.value()),
                                 }
                             },

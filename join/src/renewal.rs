@@ -38,6 +38,8 @@ pub enum Service {
     Broker,
     /// The control plane.
     ControlPlane,
+    /// The link between a VM disk's two copies (0029).
+    StorageReplicated,
 }
 
 impl Service {
@@ -49,6 +51,7 @@ impl Service {
             "felixd" => Some(Self::Felixd),
             "broker" => Some(Self::Broker),
             "control-plane" => Some(Self::ControlPlane),
+            "storage-replicated" => Some(Self::StorageReplicated),
             _ => None,
         }
     }
@@ -60,6 +63,7 @@ impl Service {
             Self::Felixd => "felixd",
             Self::Broker => "broker",
             Self::ControlPlane => "control-plane",
+            Self::StorageReplicated => "storage-replicated",
         }
     }
 
@@ -74,6 +78,7 @@ impl Service {
                 Kind::BrokerControlPlaneClient,
             ],
             Self::ControlPlane => &[Kind::ControlPlaneApi, Kind::ControlPlaneRaft],
+            Self::StorageReplicated => &[Kind::StoragePeer],
         }
     }
 
@@ -85,6 +90,7 @@ impl Service {
             Self::Felixd => Kind::FelixdClient,
             Self::Broker => Kind::BrokerInternal,
             Self::ControlPlane => Kind::ControlPlaneRaft,
+            Self::StorageReplicated => Kind::StoragePeer,
         }
     }
 
@@ -334,6 +340,7 @@ fn root_file(data: &impl Data, kind: Kind) -> String {
         Ca::Cluster => "cluster",
         Ca::Internal => "internal",
         Ca::Raft => "raft",
+        Ca::Storage => "storage",
     };
     match data.pointed(crate::trustdir::CURRENT) {
         Ok(Some(generation)) => format!("{TRUST}/{generation}/{name}.pem"),

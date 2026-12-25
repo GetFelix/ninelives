@@ -70,6 +70,12 @@ fn a_look_shows_every_workload_and_node() {
     assert_eq!(at.state, State::Running);
     assert_eq!((at.outputs, at.behind), (2, range(0, 1)));
     assert_eq!(at.last_micros, Some(1_700_000_000_000_001));
+    assert_eq!(at.last_written, Some(1));
+    // A claim after it is not its output.
+    let mut log = log;
+    log.put("wl.stats.out", 2, claim(2, None, "node-b"));
+    let at = standing_of(&log, "stats");
+    assert_eq!((at.outputs, at.last_written), (3, Some(1)));
 
     // Nothing has run it, so everything on its input is ahead of it.
     let idle = standing_of(&log, "idle");
@@ -85,6 +91,15 @@ fn a_node_whose_entry_is_gone_is_not_there() {
     assert!(found.nodes.unwrap().is_empty());
     // Its lease can outlive the entry, and is still the workload's holder.
     assert!(row(&log, "stats").holder.unwrap().is_some());
+}
+
+#[test]
+fn machines_are_the_nodes_a_look_lists() {
+    let mut log = cluster();
+    cached(&mut log, "drains", "node-a", b"{}".to_vec());
+    let look = run(look(&log, &Memory::default())).unwrap().nodes.unwrap();
+    assert_eq!(run(machines(&log)).unwrap(), look);
+    assert_eq!(look["node-a"].leases, 1);
 }
 
 #[test]

@@ -23,3 +23,26 @@ metadata = []
 target = "/tmp"
 fstype = "tmpfs"
 options = "nosuid,nodev,noexec,size=64m,mode=1777"
+
+# The time service (init.md, "Programs it starts"; #59, S15): chronyd in
+# the foreground (-d), non-root with CAP_SYS_TIME alone (-U), with its own
+# seccomp filter (-F 1), reading /etc/chrony/chrony.conf, whose one source
+# is the hypervisor's clock. It runs on every machine, the issuer's
+# included, with or without the data partition, and needs nothing on it.
+# It reads /etc/passwd for its own account's name (chrony.conf, `user`).
+# The init's program is allow-all: chronyd's own filter is the one that
+# limits it, until a profile from the traces of #49 replaces it.
+[[service]]
+name = "time"
+roles = ["core", "storage", "worker"]
+phase = 1
+kind = "long-running"
+exec = ["/usr/sbin/chronyd", "-d", "-U", "-F", "1", "-f", "/etc/chrony/chrony.conf"]
+uid = 910
+gid = 910
+ambient = ["CAP_SYS_TIME"]
+seccomp = "/usr/lib/ninelives/seccomp/time.bpf"
+landlock = { read = ["/usr", "/etc/chrony", "/etc/passwd"], execute = ["/usr"], devices = ["/dev/ptp0"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+

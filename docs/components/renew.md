@@ -25,6 +25,7 @@ a long-running service at that service's uid and gid
 | felixd | `renew-felixd` | felixd client | felixd client (`client.pem`) |
 | broker | `renew-broker` | broker client listener, broker internal, broker control-plane client | broker internal (`internal.pem`) |
 | control plane | `renew-controlplane` | control-plane API, control-plane Raft | control-plane Raft (`raft.pem`) |
+| storage-replicated | `renew-storage-replicated` | storage peer | storage peer (`peer.pem`), [0029](../decisions/0029-storage-peer-certificates.md) |
 
 `nl-renew <service> --data PATH`. The service name picks the row; nothing
 else on the command line or in the environment changes what it renews.
@@ -215,7 +216,7 @@ learns the place is open, below; the stagger lands with the restart.
 | Landlock read | `/usr/lib/ninelives/nl-renew` and its libraries, `$DATA/credentials/<service>`, `$DATA/trust/` |
 | Landlock write | `$DATA/credentials/<service>`, `$DATA/trust-inbox/<service>`; the control plane's helper also its restart FIFO |
 | Network | TCP to the issuer port (7443) only (S7); the `nl-tpm` socket, a Unix socket, needs no network rule |
-| Seccomp | Its own profile, recorded as the join's is |
+| Seccomp | [`images/seccomp/renew.toml`](../../images/seccomp/renew.toml): recorded from a real renewal ([init design](init.md#service-profiles)); `socket` Unix, IPv4 or IPv6 streams only, no `listen` |
 
 ## Slices
 

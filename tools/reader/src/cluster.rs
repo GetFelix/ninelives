@@ -92,8 +92,13 @@ impl From<ReadError> for Unread {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Standing {
     pub state: State,
+    /// What it runs, as the `workloads` cache holds it.
+    pub spec: WorkloadSpec,
     /// The output stream's next offset.
     pub outputs: u64,
+    /// Its last output, rejection or request there, if a look finds it. The
+    /// very last record can be a claim or a mark of felixd's.
+    pub last_written: Option<u64>,
     /// When the last record there was written, in microseconds since 1970.
     pub last_micros: Option<u64>,
     /// Input records it has not taken yet, over all its inputs. `None` when
@@ -121,10 +126,7 @@ pub struct Memory {
 pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, ReadError> {
     let specs = log.entries(names::WORKLOADS).await?;
     let leases = log.entries(names::LEASES).await?;
-    let leases: BTreeMap<&str, Result<Lease, String>> = leases
-        .iter()
-        .map(|(id, v)| (id.as_str(), Lease::decode(v).map_err(|e| e.to_string())))
-        .collect();
+    let leases = decoded(&leases);
     let rows = specs.iter().map(|(id, spec)| {
         let lease = leases.get(id.as_str());
         async move {
@@ -155,6 +157,23 @@ pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, Rea
         workloads: stream::iter(rows).buffered(AT_ONCE).collect().await,
         nodes,
     })
+}
+
+/// The machines alone, as [`look`] lists them: the `nodes` cache, each with
+/// its mark in `drains` and the live leases that name it. fx's `/node` paths
+/// read them here, so `fx ls /node` and mission control's machines are the
+/// same records (#505).
+pub async fn machines<L: Caches>(log: &L) -> Result<BTreeMap<String, Node>, ReadError> {
+    let leases = log.entries(names::LEASES).await?;
+    nodes(log, &decoded(&leases)).await
+}
+
+/// The `leases` cache's values, decoded, by workload id.
+fn decoded(leases: &BTreeMap<String, Vec<u8>>) -> BTreeMap<&str, Result<Lease, String>> {
+    leases
+        .iter()
+        .map(|(id, v)| (id.as_str(), Lease::decode(v).map_err(|e| e.to_string())))
+        .collect()
 }
 
 async fn nodes<L: Caches>(
@@ -195,6 +214,11 @@ async fn standing<L: Log + Caches>(
         }
         _ => None,
     };
+    let written = last_of(log, &spec.output, outputs, |r| {
+        written(&r.payload).map(|header| (r.offset, header))
+    })
+    .await?;
+    let (last_written, written) = written.unzip();
     Ok(Standing {
         state: status::state(Found {
             spec: &spec,
@@ -203,8 +227,10 @@ async fn standing<L: Log + Caches>(
             spec_version,
         }),
         outputs,
+        last_written,
         last_micros: last.map(|r| r.timestamp_micros),
-        behind: behind(log, memory, id, &spec, outputs).await?,
+        behind: behind(log, memory, id, &spec, outputs, written).await?,
+        spec,
     })
 }
 
@@ -214,8 +240,8 @@ async fn behind<L: Log>(
     id: &str,
     spec: &WorkloadSpec,
     outputs: u64,
+    written: Option<OutputHeader>,
 ) -> Result<Option<Behind>, Unread> {
-    let written = last_of(log, &spec.output, outputs, written).await?;
     let (snaps, taken) = snapshot(log, memory, id).await?;
     // With none on a stream it starts at the first input, unless the bound
     // hid one.
@@ -264,7 +290,7 @@ async fn snapshot<L: Log>(
     if let Some((_, taken)) = known.filter(|(at, _)| *at == tail) {
         return Ok((tail, taken));
     }
-    let found = last_of(log, &stream, tail, taken).await?;
+    let found = last_of(log, &stream, tail, |r| taken(&r.payload)).await?;
     let mut snapshots = memory.snapshots.borrow_mut();
     snapshots.insert(id.to_owned(), (tail, found));
     Ok((tail, found))
@@ -277,12 +303,12 @@ async fn last_of<L: Log, T>(
     log: &L,
     name: &str,
     tail: u64,
-    pick: impl Fn(&[u8]) -> Option<T>,
+    pick: impl Fn(&Rec) -> Option<T>,
 ) -> Result<Option<T>, ReadError> {
     let last = tail.saturating_sub(1);
     for (from, end) in [(last, tail), (tail.saturating_sub(LOOK_BACK), last)] {
         let records = held(log, name, from, end).await?;
-        if let Some(found) = records.iter().rev().find_map(|r| pick(&r.payload)) {
+        if let Some(found) = records.iter().rev().find_map(&pick) {
             return Ok(Some(found));
         }
     }

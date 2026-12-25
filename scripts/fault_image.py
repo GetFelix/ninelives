@@ -54,8 +54,8 @@ flood (init.md, I15, $DATA/init within its size bound): the first boot
 has the fault switch, a read-only second disk with serial `ninelives-fault`
 whose first sector says `records-flood`. The test init reads it at boot
 and writes FLOOD_RECORDS records to the records file alone, past its
-rotation more than once, while probe-flood writes 48 MiB to its output,
-three times that output's bound. The button is pressed once the flood's
+rotation more than once, while probe-flood writes 48 MiB to its output, the
+last 32 slowly enough to be kept, which is twice what one file holds. The button is pressed once the flood's
 done record is on the console and probe-flood has exited 0, and the
 machine must power off after the ordered shutdown. The second boot, with
 no switch, must read `forced` with `boot_count` 2: the flood rotated the

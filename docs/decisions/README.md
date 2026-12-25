@@ -30,10 +30,11 @@ the system does. These files say why it is built the way it is.
 | [0021](0021-vm-disks-are-files.md) | A VM's disks are sparse raw files on the data partition, made with no capability and handed to QEMU as descriptors | Accepted | Until a measured need for block-device speed or live snapshots |
 | [0022](0022-vm-disks-on-two-machines.md) | A VM's disk can live on two machines: a service of our own writes both copies, and the log records which are current | Accepted; not offered until measured on real hardware | Until our kernel has DRBD 9, or volumes need more than two copies |
 | [0024](0024-workload-library.md) | The workload library is signed data that the cluster keeps: entries hold no code, are pinned by hash and add no ability | Accepted | Until felixd isolates containers well enough, or entries need logic |
-| [0025](0025-apps-are-directories.md) | An app is a directory of programs, started by one request and answered by one decision; nothing below admission knows that apps exist | Proposed | Until an app needs something none of its programs can hold |
-| [0026](0026-a-program-sees-its-names.md) | What a program may touch is the list of names in its spec, bound once and turned into limits by admission | Proposed | Until a program has to lend a permission to another |
-| [0027](0027-questions-are-records-first.md) | A question between programs, into a VM or to and from the web is a record before anything acts on it, and so is its answer | Proposed | Until its measured cost rules out a common kind of app |
-| [0028](0028-small-vms-before-the-native-tier.md) | Existing software runs in VMs, small ones of our own for container images; felixd's native tier waits for a measured need | Proposed | Until small VMs measurably cost more than what they run |
+| [0025](0025-apps-are-directories.md) | An app is a directory of programs, started by one request and answered by one decision; nothing below admission knows that apps exist | Accepted | Until an app needs something none of its programs can hold |
+| [0026](0026-a-program-sees-its-names.md) | What a program may touch is the list of names in its spec, bound once and turned into limits by admission | Accepted | Until a program has to lend a permission to another |
+| [0027](0027-questions-are-records-first.md) | A question between programs, into a VM or to and from the web is a record before anything acts on it, and so is its answer | Accepted | Until its measured cost rules out a common kind of app |
+| [0028](0028-small-vms-before-the-native-tier.md) | Existing software runs in VMs, small ones of our own for container images; felixd's native tier waits for a measured need | Accepted | Until small VMs measurably cost more than what they run |
+| [0029](0029-storage-peer-certificates.md) | The storage peer link between a volume's two copies has a certificate kind and a root of its own | Accepted | Until a link between machines can share a root without resting on a name check |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

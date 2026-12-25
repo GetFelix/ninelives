@@ -21,9 +21,14 @@ mod pages;
 mod plan;
 mod plugins;
 mod shell;
+#[cfg(all(feature = "desktop", unix))]
+mod spec;
 mod teams;
+mod trail;
 mod ui;
 mod view;
+#[cfg(all(feature = "desktop", unix))]
+mod walk;
 mod wizard;
 
 use dioxus::prelude::*;
@@ -56,8 +61,9 @@ pub(crate) enum Route {
         Capacity {},
         #[route("/workloads")]
         Workloads {},
-        #[route("/why")]
-        Why {},
+        // The record to follow, as `fx why` takes it.
+        #[route("/why?:from")]
+        Why { from: String },
         #[route("/run")]
         Run {},
         // A plugin's create wizard, on Run (#334).
@@ -80,6 +86,15 @@ pub(crate) enum Route {
         Access {},
         #[route("/audit")]
         Audit {},
+}
+
+impl Route {
+    /// Why, with no record picked.
+    pub(crate) fn why() -> Route {
+        Route::Why {
+            from: String::new(),
+        }
+    }
 }
 
 /// What every page reads: the moment on the timeline, and the workload picked

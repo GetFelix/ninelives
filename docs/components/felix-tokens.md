@@ -1,6 +1,7 @@
 # Felix tokens for machine services
 
-Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not built yet. Part of
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Slices 2 and 3
+are built (`join/src/felixtoken.rs`, `nl-renew`); the image runs no helper for them yet. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6), and the `nl-renew`
 row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere)
@@ -62,9 +63,10 @@ and failed (the chain ended, was revoked, or the files were lost).
 ## One exchange
 
 1. **Is the tenant there?** `GET {control plane}/v1/tenants/{t}/.well-known/jwks.json`,
-   which Felix serves without a token. Anything but 200 means the cluster
-   has not formed yet, and the helper waits for the next check without
-   asking the issuer. This keeps a machine that joined before formation
+   which Felix serves without a token. Anything but 200, or no answer,
+   means the cluster has not formed yet, and the helper looks again at the
+   next check without asking the issuer. It never waits longer, so a machine
+   takes its tokens within a minute of its cluster forming. This keeps a machine that joined before formation
    from spending its daily assertions (24 per principal) on a control plane
    that cannot use them.
 2. **Assert.** Over a new issuer connection with the certificate in the
@@ -97,7 +99,10 @@ and failed (the chain ended, was revoked, or the files were lost).
 the issuer yet, the principal is revoked, the certificate does not match)
 is logged with Felix's message and retried at the next check, with the
 same doubling backoff as a failed renewal, up to an hour. A refused Assert
-follows the issuer's `retry` delay. Nothing is written on any failure.
+follows the issuer's `retry` delay. Nothing is written on any failure. A
+failure that lasts is logged once. A request to the control plane, its
+connection and handshake included, ends within a minute whatever the server
+does, since the helper's certificate renewals wait behind it.
 
 ## Privileges
 

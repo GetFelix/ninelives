@@ -83,6 +83,9 @@ class Outputs(unittest.TestCase):
         self.assertIn("fx", ran("pull_request", "images/components.toml"))
         for f in ("scripts/mission_control_pages.py", "scripts/mission_control_live.py", ".github/workflows/mission-control.yml"):
             self.assertEqual(ran("pull_request", f), {"mission_control"}, f)
+        # The issuer job joins a machine to it with these.
+        self.assertEqual(ran("pull_request", "scripts/join_test.py"), {"issuer"})
+        self.assertIn("issuer", ran("pull_request", "scripts/check_image.py"))
 
     def test_the_workflow_and_the_unsafe_check_run_every_crate_job(self):
         for f in (".github/workflows/ci.yml", "scripts/check_unsafe.py"):

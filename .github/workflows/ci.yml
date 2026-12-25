@@ -1364,6 +1364,33 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
+      # The test ceremony (issuer.md, "A test ceremony") is built only with
+      # its feature, which no image build turns on, so it is linted and
+      # tested on its own.
+      - name: clippy, with the test ceremony
+        run: cargo clippy --locked --all-targets --features test-ceremony -- -D warnings
+      - name: test, with the test ceremony
+        run: cargo test --locked --features test-ceremony
+      # A machine joins a real issuer (#5; join.md, "Test plan"): nl-issuer
+      # built as the image builds it, with no features, provisioned by the
+      # test ceremony; nl-join with the config on a loop device as its fd 3.
+      # Root for the loop devices. No image: the qemu test waits on a
+      # join_env in the production image (join.md).
+      - name: A storage machine joins the issuer
+        run: |
+          cargo build --locked --bin nl-issuer
+          cp target/debug/nl-issuer "$RUNNER_TEMP/nl-issuer"
+          cargo build --locked --features test-ceremony --bin nl-test-ceremony
+          (cd ../join && rustup toolchain install && cargo build --locked --bin nl-join)
+          sudo python3 -I ../scripts/join_test.py host --issuer-bin "$RUNNER_TEMP/nl-issuer" \
+            --join-bin ../join/target/debug/nl-join --ceremony-bin target/debug/nl-test-ceremony \
+            --work "$RUNNER_TEMP/join-test/work" --out "$RUNNER_TEMP/join-test/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: join-test-logs
+          path: ${{ runner.temp }}/join-test/out/
+          if-no-files-found: warn
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:

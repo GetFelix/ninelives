@@ -38,18 +38,18 @@ pub const BACKDATE: u64 = 5 * 60;
 /// The longest a certificate lives from the issuer's time.
 pub const LIFETIME: u64 = 24 * 3600;
 
-const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
+pub(crate) const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
 const OID_SERIAL_NUMBER: &[u8] = &[0x55, 0x04, 0x05];
-const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
-const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
-const OID_EKU: &[u8] = &[0x55, 0x1d, 0x25];
-const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
+pub(crate) const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+pub(crate) const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
+pub(crate) const OID_EKU: &[u8] = &[0x55, 0x1d, 0x25];
+pub(crate) const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
 const OID_AKI: &[u8] = &[0x55, 0x1d, 0x23];
-const OID_SKI: &[u8] = &[0x55, 0x1d, 0x0e];
+pub(crate) const OID_SKI: &[u8] = &[0x55, 0x1d, 0x0e];
 /// basicConstraints with `cA` left at its default, false: an empty SEQUENCE.
-const BASIC_CONSTRAINTS_LEAF: &[u8] = &[0x30, 0x00];
+pub(crate) const BASIC_CONSTRAINTS_LEAF: &[u8] = &[0x30, 0x00];
 /// keyUsage `digitalSignature` only: one bit, seven unused.
-const KEY_USAGE_DIGITAL_SIGNATURE: &[u8] = &[0x03, 0x02, 0x07, 0x80];
+pub(crate) const KEY_USAGE_DIGITAL_SIGNATURE: &[u8] = &[0x03, 0x02, 0x07, 0x80];
 /// The prefix of Felix's principal URI (felix-common's TLS binding).
 pub const PRINCIPAL_URI_PREFIX: &str = "felix:principal:";
 
@@ -644,7 +644,7 @@ fn plan(leaf: &Leaf<'_>, start: &Start, ca: &CaKey) -> Result<Plan, SignError> {
     })
 }
 
-fn extension(oid: &[u8], critical: bool, value: &[u8]) -> Result<Vec<u8>, DerError> {
+pub(crate) fn extension(oid: &[u8], critical: bool, value: &[u8]) -> Result<Vec<u8>, DerError> {
     let oid = der::tlv(OID, oid)?;
     let value = der::tlv(OCTET_STRING, value)?;
     if critical {

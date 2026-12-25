@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "figures", "figures_service", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "figures", "figures_service", "models", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -51,6 +51,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
         self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "fx", "mission_control"})
+        self.assertEqual(ran("pull_request", "system/models/src/ledger.rs"), {"models"})
         self.assertEqual(ran("pull_request", "web/src/site.rs"), {"web"})
         # The network service is in every image: its own job and the image's.
         self.assertEqual(ran("pull_request", "network/src/client.rs"), {"network", "run"})

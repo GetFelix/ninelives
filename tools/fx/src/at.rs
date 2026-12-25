@@ -22,6 +22,7 @@ use felixd_core::spec::{Limits, SpecRecord, WorkloadSpec};
 use felixd_core::{merge, names, node};
 use felixd_runtime::{Input, Runtime, Workload};
 
+use ninelives_reader::by_call::Given;
 use ninelives_reader::error::{Trimmed, failed, said};
 use ninelives_reader::path::{BadPath, StreamRef, rfc3339_micros, valid_id};
 use ninelives_reader::walk::{self, Log, ReadError, Rec};
@@ -956,6 +957,19 @@ impl StepInput {
             publisher,
             response: None,
         }))
+    }
+
+    /// Which call it may belong to, as the step at `at`.
+    pub(crate) fn given(&self, at: u64) -> Given {
+        match &self.response {
+            Some(response) => Given::answer(at, response.request.header),
+            None => Given::record(
+                at,
+                self.publisher.as_deref(),
+                self.key.as_deref(),
+                &self.payload,
+            ),
+        }
     }
 
     pub(crate) fn as_input(&self) -> Input<'_> {

@@ -231,17 +231,17 @@ jobs:
           persist-credentials: false
       - name: unsafe only in mod sys (0005)
         working-directory: .
-        run: python3 scripts/check_unsafe.py tools/fx
+        run: python3 scripts/check_unsafe.py tools/fx tools/reader
       - name: Toolchain
         # Installs the version rust-toolchain.toml pins.
         run: rustup toolchain install
       - name: rustfmt
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: test
         # Includes the check that fx decodes the felixd images/components.toml pins.
-        run: cargo test --locked
+        run: cargo test --locked --workspace
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:

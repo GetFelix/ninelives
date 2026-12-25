@@ -11,9 +11,11 @@ use serde_json::{Value, json};
 
 use crate::at::Replayed;
 use crate::run::{Settled, Submitted};
-use crate::walk::{Bytes, Claim, End, Hop, Meta, SpecFrom, Step, StepResult, Via, Walk, What};
 use crate::whatif::Compared;
 use felixd_core::whatif::{ChangeKind, Tally, show};
+use ninelives_reader::walk::{
+    Bytes, Claim, End, Hop, Meta, Said, SpecFrom, Step, StepResult, Via, Walk, What,
+};
 
 /// Payload bytes shown in text. JSON shows all the walk kept.
 pub(crate) const TEXT_BYTES: usize = 64;
@@ -101,11 +103,14 @@ pub(crate) fn text(walk: &Walk) -> String {
             out,
             "reached an effect's answer, which felixd's executor brought in from outside the log"
         ),
-        End::Stopped { at: Some(at), why } => writeln!(out, "stopped at {at}: {why}"),
-        End::Stopped { at: None, why } => writeln!(out, "stopped: {why}"),
+        // A reason can quote the record it is about, line feeds included.
+        End::Stopped { at: Some(at), why } => {
+            writeln!(out, "stopped at {at}: {}", name(&why.to_string()))
+        }
+        End::Stopped { at: None, why } => writeln!(out, "stopped: {}", name(&why.to_string())),
     };
-    // Names and errors are checked or escaped where they are made; this
-    // keeps the promise whatever reached here.
+    // Everything from the log is escaped above; this keeps the promise
+    // whatever reached here.
     out.chars()
         .map(|c| {
             if c == '\n' || (' '..='~').contains(&c) {
@@ -115,6 +120,22 @@ pub(crate) fn text(walk: &Walk) -> String {
             }
         })
         .collect()
+}
+
+/// A field's value. The record's own bytes are cut and quoted, with quotes in
+/// them escaped, so a value cannot pass for the next field.
+fn said(value: &Said) -> String {
+    match value {
+        Said::Word(word) => name(word),
+        Said::Text(text) => {
+            let shown = text
+                .kept
+                .get(..TEXT_BYTES.min(text.kept.len()))
+                .unwrap_or_default();
+            let cut = if text.len > shown.len() { "..." } else { "" };
+            format!("\"{}\"{cut}", escape(shown).replace('"', "\\x22"))
+        }
+    }
 }
 
 fn hop_text(out: &mut String, hop: &Hop) {
@@ -133,14 +154,21 @@ fn hop_text(out: &mut String, hop: &Hop) {
             workload,
             epoch,
             kind,
+            says,
             body,
         } => {
-            let _ = writeln!(
-                out,
-                "{}  {kind} by felixd for workload {workload}, epoch {epoch}: {}",
+            let mut line = format!(
+                "{}  {} by felixd for workload {workload}, epoch {epoch}",
                 hop.at,
-                preview(body, TEXT_BYTES)
+                name(kind)
             );
+            for (field, value) in says {
+                let _ = write!(line, ", {field} {}", said(value));
+            }
+            if body.len > 0 {
+                let _ = write!(line, ": {}", preview(body, TEXT_BYTES));
+            }
+            let _ = writeln!(out, "{line}");
             let _ = writeln!(out, "  {}", appended(&hop.meta));
         }
         What::Response {
@@ -165,7 +193,7 @@ fn hop_text(out: &mut String, hop: &Hop) {
             let _ = writeln!(
                 out,
                 "  it answers the effect request of step {step}, output {index}, epoch {request_epoch}, on {}",
-                crate::path::output_stream(workload)
+                ninelives_reader::path::output_stream(workload)
             );
             let _ = writeln!(out, "  {}", appended(&hop.meta));
         }
@@ -203,6 +231,8 @@ fn step_text(out: &mut String, at: &str, meta: &Meta, step: &Step) {
             index,
             kind,
             credential,
+            target,
+            key,
             held,
             body,
         } => {
@@ -210,13 +240,21 @@ fn step_text(out: &mut String, at: &str, meta: &Meta, step: &Step) {
                 .as_ref()
                 .map(|c| format!(" with credential {c}"))
                 .unwrap_or_default();
+            let target = target
+                .as_ref()
+                .map(|t| format!(" on {}", name(t)))
+                .unwrap_or_default();
+            let key = key
+                .as_ref()
+                .map(|k| format!(" under key {}", name(k)))
+                .unwrap_or_default();
             let held = if *held {
                 ", held at the bound on outstanding requests"
             } else {
                 ""
             };
             format!(
-                "effect request {index} {kind}{credential}{held} of step {} by workload {}, {} bytes: {}",
+                "effect request {index} {kind}{target}{key}{credential}{held} of step {} by workload {}, {} bytes: {}",
                 step.step,
                 step.workload,
                 body.len,
@@ -332,9 +370,20 @@ fn hop_json(hop: &Hop) -> Value {
             workload,
             epoch,
             kind,
+            says,
             body,
         } => {
-            json!({ "felixd": { "workload": workload, "epoch": epoch, "kind": kind, "body": bytes_json(body) } })
+            let says: serde_json::Map<String, Value> = says
+                .iter()
+                .map(|(field, value)| {
+                    let value = match value {
+                        Said::Word(word) => name(word).into(),
+                        Said::Text(text) => bytes_json(text),
+                    };
+                    ((*field).to_owned(), value)
+                })
+                .collect();
+            json!({ "felixd": { "workload": workload, "epoch": epoch, "kind": name(kind), "says": says, "body": bytes_json(body) } })
         }
         What::Response {
             workload,
@@ -372,11 +421,13 @@ fn step_json(step: &Step) -> Value {
             index,
             kind,
             credential,
+            target,
+            key,
             held,
             body,
         } => json!({ "request": {
             "index": index, "kind": kind, "credential": credential,
-            "held": held, "body": bytes_json(body),
+            "target": target, "key": key, "held": held, "body": bytes_json(body),
         }}),
     };
     let claim = step.claim.as_ref().map(|c| {
@@ -754,9 +805,9 @@ pub(crate) fn stopped_json(why: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::path::parse_at;
-    use crate::walk::tests::{pipeline, run};
-    use crate::walk::{Limits, why};
+    use ninelives_reader::path::parse_at;
+    use ninelives_reader::testing::{effects_pipeline, entry, fixture, pipeline, run};
+    use ninelives_reader::walk::{Limits, why};
 
     #[test]
     fn fx_run_prints_admissions_words_escaped() {
@@ -841,6 +892,110 @@ mod tests {
         let parsed: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["complete"], true);
         assert_eq!(parsed["hops"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn effects_are_shown_with_what_they_asked_and_what_came_back() {
+        let log = effects_pipeline();
+        let walked = |at: &str| run(why(&log, parse_at(at).unwrap(), Limits::default()));
+        let answer = walked("/proc/weather@2");
+        let out = text(&answer);
+        assert!(out.contains("response ok"), "{out}");
+        assert!(
+            out.contains("effect request of step 30, output 1, epoch 6, on wl.weather.out"),
+            "{out}"
+        );
+        let parsed: Value = serde_json::from_str(&json(&answer)).unwrap();
+        assert_eq!(parsed["end"]["reached"], "effect-response");
+        assert_eq!(parsed["hops"][1]["is"]["response"]["request"]["step"], 30);
+        let out = text(&walked("/proc/weather@1"));
+        assert!(
+            out.contains("effect request 1 felixd:http/fetch@0.1.0 with credential weather-api"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_request_is_shown_with_its_target_and_key() {
+        let mut log = effects_pipeline();
+        log.put("wl.weather.merge", 32, entry(6, 0, 7));
+        log.put("wl.weather.out", 3, fixture("effect-request-addressed"));
+        let w = run(why(
+            &log,
+            parse_at("/proc/weather@3").unwrap(),
+            Limits::default(),
+        ));
+        let out = text(&w);
+        assert!(
+            out.contains(
+                "effect request 0 acme:vm/start@0.1.0 on vm/7f3c under key vm/7f3c/start/4"
+            ),
+            "{out}"
+        );
+        let parsed: Value = serde_json::from_str(&json(&w)).unwrap();
+        assert!(json(&w).contains(r#""target":"vm/7f3c""#), "{parsed}");
+    }
+
+    #[test]
+    fn i2_a_spec_cannot_add_lines_to_the_answer() {
+        // Refused by felixd's decoder, whose error quotes the input's name.
+        let forged = "x\\nreached a record no workload wrote";
+        let spec = format!(
+            r#"{{"format":1,"id":"stats","spec":{{"module":"{}","inputs":["{forged}","{forged}"],"output":"wl.stats.out","state":"running"}}}}"#,
+            "a".repeat(64)
+        );
+        let mut log = pipeline();
+        for records in log.streams.get_mut("sys.specs").into_iter() {
+            for record in records {
+                record.payload = spec.clone().into_bytes();
+            }
+        }
+        for value in log.caches.values_mut() {
+            *value = spec.clone().into_bytes();
+        }
+        let walked = run(why(
+            &log,
+            parse_at("/proc/stats@1").unwrap(),
+            Limits::default(),
+        ));
+        let out = text(&walked);
+        assert!(out.contains("stopped at"), "{out}");
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("reached a record no workload wrote")),
+            "{out}"
+        );
+        assert!(!json(&walked).contains("\\nreached"), "{}", json(&walked));
+    }
+
+    #[test]
+    fn what_felixd_wrote_is_shown_with_its_fields() {
+        let mut log = pipeline();
+        log.put("wl.stats.out", 2, fixture("needs-operator"));
+        let w = run(why(
+            &log,
+            parse_at("/proc/stats@2").unwrap(),
+            Limits::default(),
+        ));
+        let out = text(&w);
+        assert!(
+            out.contains("a needs-operator record by felixd for workload stats, epoch 3, reason module missing, spec 17"),
+            "{out}"
+        );
+        let parsed: Value = serde_json::from_str(&json(&w)).unwrap();
+        assert_eq!(
+            parsed["hops"][0]["is"]["felixd"]["says"]["reason"],
+            "module missing"
+        );
+    }
+
+    #[test]
+    fn i2_a_nodes_name_is_cut_and_cannot_pass_for_a_field() {
+        assert_eq!(said(&Said::Word("17".into())), "17");
+        let text = |b: &[u8]| said(&Said::Text(Bytes::of(b)));
+        assert_eq!(text(b"node-a"), "\"node-a\"");
+        assert_eq!(text(b"a\", spec 99\n"), "\"a\\x22, spec 99\\x0a\"");
+        assert_eq!(text(&[b'n'; 9000]), format!("\"{}\"...", "n".repeat(64)));
     }
 
     #[test]

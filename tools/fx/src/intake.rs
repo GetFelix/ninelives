@@ -12,9 +12,9 @@ use std::time::Duration;
 use felix_client::{Client, ConditionalWrite};
 use felixd_core::names;
 
-use crate::config::Conn;
-use crate::felix::read_error;
-use crate::walk::ReadError;
+use ninelives_reader::conn::Conn;
+use ninelives_reader::felix::read_error;
+use ninelives_reader::walk::ReadError;
 
 /// What a conditional publish on `sys.intake` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub(crate) struct Submitter {
 }
 
 impl Submitter {
-    /// Writes through `client`, a connection [`crate::felix::connect`] made.
+    /// Writes through `client`, a connection [`ninelives_reader::felix::client`] made.
     pub(crate) fn over(client: Arc<Client>, conn: &Conn) -> Submitter {
         Submitter {
             client,
@@ -169,11 +169,12 @@ mod tests {
         for (file, source) in [
             ("at.rs", include_str!("at.rs")),
             ("config.rs", include_str!("config.rs")),
-            ("felix.rs", include_str!("felix.rs")),
-            ("path.rs", include_str!("path.rs")),
-            ("records.rs", include_str!("records.rs")),
+            ("conn.rs", include_str!("../../reader/src/conn.rs")),
+            ("felix.rs", include_str!("../../reader/src/felix.rs")),
+            ("path.rs", include_str!("../../reader/src/path.rs")),
+            ("formats.rs", include_str!("../../reader/src/formats.rs")),
             ("render.rs", include_str!("render.rs")),
-            ("walk.rs", include_str!("walk.rs")),
+            ("walk.rs", include_str!("../../reader/src/walk.rs")),
             ("whatif.rs", include_str!("whatif.rs")),
         ] {
             let code = code(source);
@@ -190,7 +191,9 @@ mod tests {
         // main.rs makes the writer only for fx run.
         let main = code(include_str!("main.rs"));
         assert_eq!(main.matches("Submitter::over").count(), 1);
+        assert_eq!(main.matches("felix::client(").count(), 1);
         let run_arm = &main[main.find("Command::Run{").unwrap()..];
         assert!(run_arm.contains("Submitter::over"));
+        assert!(run_arm.contains("felix::client("));
     }
 }

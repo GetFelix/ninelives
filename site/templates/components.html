@@ -72,3 +72,34 @@
   {%- endif %}
 </figure>
 {% endcomponent figure %}
+
+{# One box of the architecture drawings. With href it is a link, on the overview. thing is its entry
+   in data/architecture_view.json, which scripts/check_architecture.py writes. #}
+{% component arch_box(b, thing, tone: string = "", href: string = "", area: string = "") %}
+{%- if href %}<a href="{{ href }}" id="at-{{ b.id }}"{% else %}<div{% endif %} class="ab{% if area %} {{ area }}{% endif %}{% if tone %} t-{{ tone }}{% endif %}" data-state="{{ thing.is }}">
+  <b>{{ b.name }}</b>
+  {%- if b.code %} <code>{{ b.code }}</code>{% endif %}
+  {%- if b.text %} <span>{{ b.text }}</span>{% endif %}
+  <i class="as"><span class="sr-only">({{ thing.label }})</span></i>
+{%- if href %}</a>{% else %}</div>{% endif %}
+{% endcomponent arch_box %}
+
+{# What to show. Plain radio buttons that css/architecture.css reads, so it needs no script. #}
+{% component arch_show(show: array) %}
+<fieldset class="arch-show">
+  <legend class="sr-only">What to show</legend>
+  <div class="seg">
+    {%- for s in show %}
+    <label><input type="radio" name="show" value="{{ s.id }}"{% if loop.first %} checked{% endif %}><span>{% if not loop.first %}<i class="as" data-state="{{ s.id }}" aria-hidden="true"></i>{% endif %}{{ s.name }}</span></label>
+    {%- endfor %}
+  </div>
+  {%- for s in show %}
+  <p data-for="{{ s.id }}">{{ s.note }}</p>
+  {%- endfor %}
+</fieldset>
+{% endcomponent arch_show %}
+
+{# An arrow of the request, with its number. #}
+{% component arch_step(n: number, name: string, up: bool = false) %}
+<a class="wire w{{ n }}{% if up %} up{% endif %}" style="--n:{{ n }}" id="step-{{ n }}" href="#step-{{ n }}" aria-label="Step {{ n }}: {{ name }}"><b>{{ n }}</b><i></i></a>
+{% endcomponent arch_step %}

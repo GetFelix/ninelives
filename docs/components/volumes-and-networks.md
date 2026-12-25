@@ -1,0 +1,485 @@
+# Volumes and networks
+
+Status: **Proposed** ([0032](../decisions/0032-volumes-and-networks-stand-alone.md)). Not built. The parts under it are: [storage-local.md](storage-local.md) keeps the files, [net-bridge.md](net-bridge.md) and [guest-network.md](guest-network.md) make and guard the devices, [vm-placement.md](vm-placement.md) writes desired state, and the address controller ([#331](https://github.com/GetFelix/ninelives/issues/331)) hands out addresses. This page adds what a person does with them.
+
+## What it does
+
+A person makes a volume or a network by name, in Mission Control or with `fx`,
+and then gives it to a VM or an app. Both are things of their own: they have an
+owner, a history and a path, and they stay when the VM that used them is gone.
+
+```
+fx volume create pgdata --size 100GiB
+fx network create office --lan --range 192.168.1.200-192.168.1.239
+fx vm create db --image debian-13 --disk new:20GiB --disk pgdata --network office
+fx vm create db2 --image debian-13 --disk new:20GiB --network office
+fx volume attach pgdata db2          # refused: pgdata is attached to db
+```
+
+| Path | What is there |
+|---|---|
+| `/vol/pgdata` | The volume: its size, where it is, what it is attached to |
+| `/vol/pgdata/snapshots/before-16` | A snapshot of it |
+| `/net/office` | The network: its range, VLAN, gateway and DNS servers |
+| `/net/office/leases` | Which card of which VM has which address, and which decision gave it |
+| `/vm/db/disks`, `/vm/db/cards` | The same things seen from the VM |
+
+All of it is computed from records on the log, as `/proc` and `/vm` are
+([names.md](names.md)). So `fx why /net/office/leases/192.168.1.201` answers with
+the request that made the VM, and `fx at` shows what was attached to what last
+Tuesday.
+
+## What it does not do
+
+- **No shared file system.** A volume is a disk, and one VM at a time writes to
+  it. Two VMs that need the same files put a file server in a third.
+- **No moving a local volume** between machines in the first version. A copy
+  comes from a backup.
+- **No router, NAT or load balancer in the host.** A host never routes for its
+  guests (guest-network.md, G4). [Ways in and out](#ways-in-and-out) says what
+  takes that place.
+- **No attaching to a Wasm program.** It has no files and no sockets, by design.
+  [What attaching means](#what-attaching-means) says what it gets instead.
+- **No IPv6 for guests**, as guest-network.md says.
+
+## Volumes
+
+### One kind of thing
+
+Every disk that holds data is a volume with a name. There are two ways to get
+one:
+
+- **By itself:** `ninelives:volume/create@1`. Nothing uses it yet.
+- **With a VM:** a new disk in `vm/create`. It is a volume like any other, named
+  `<vm>-disk<n>` unless the request says otherwise, and it is marked as *made for*
+  that VM.
+
+The mark matters once: deleting the VM offers to delete the volumes made for it
+and never offers to delete another. A volume that is detached loses the mark, and
+so does one that is attached to a second VM.
+
+The variable store of a VM's firmware is not listed. It belongs to the VM.
+
+### Requests
+
+One intake and one form, as for every request
+([0031](../decisions/0031-one-intake.md)). The key is the volume's name.
+
+| Type | Body | Grant on `volume:<name>` | First version |
+|---|---|---|---|
+| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot or a backup); `copies`? (1); `on`? (`machine` or `labels`) | `volume.create` | Yes. `from` comes with backups |
+| `ninelives:volume/grow@1` | `size_gib`, larger than now | `volume.grow` | Yes, seen by the VM at its next start |
+| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes, while no VM has it open |
+| `ninelives:volume/rollback@1` | `name` | `volume.rollback` | Yes, while no VM has it open |
+| `ninelives:volume/delete-snapshot@1` | `name` | `volume.snapshot` | Yes |
+| `ninelives:volume/delete@1` | nothing | `volume.delete` | Yes. Refused while attached, `attached` with the VM's name |
+
+A volume's name is 1 to 80 of `a-z`, `0-9` and `-`, so that `<vm>-disk<n>` fits
+for every VM. Inside, a volume keeps an id that is never used again, `v<hex>`, and
+a file is named by that. A name can be used again after a delete, an id can't.
+
+A volume does not shrink. A snapshot is a full copy that takes the volume's whole
+size of the pool (0021), and Mission Control says so beside the button.
+
+### Where a volume is
+
+A volume with one copy is on one machine, and only a VM on that machine can use
+it. So where it goes is decided as late as possible:
+
+1. **Made by itself, it is on no machine yet.** It has a name, a size and an
+   owner, and its room is promised nowhere. Its state is `not placed`.
+2. **The first VM that uses it decides.** `vm-placement` picks a machine with room
+   for the VM and all its disks together, and the volume is made there.
+3. **From then on it stays.** A VM that names it goes to its machine, or is
+   refused with that machine's reason: `no_room: pgdata is on node-2, which has 4
+   GiB of memory left and db needs 8`.
+4. **A person may decide earlier**, with `on: {"machine": "node-2"}` or labels.
+   The volume is then made at once.
+
+Making a volume from an image or a snapshot follows the same rules, except that
+one from a snapshot goes to the snapshot's machine.
+
+Two volumes on different machines can't be given to one VM. The request is
+refused as `apart` and names both machines.
+
+**When its machine is down**, a volume with one copy is out of reach: state
+`machine down`, and a VM that uses it waits. Nothing makes an empty one in its
+place. The ways on are waiting, or a new volume `from` the last backup.
+
+**Two copies.** `copies: 2` is part of the form now, so that a volume made later
+needs no new type, and is refused as `not_offered` until replicated volumes have
+been measured on real disks (0022). Such a volume then has two machines a VM can
+be on.
+
+### Attaching
+
+There is no attach request. What a VM has is in the VM's own description, whole,
+and attaching is a change of it: `ninelives:vm/reconfigure@1`. That keeps one
+place that says which disks a VM has, and one lock against two people editing it
+(`if`, the decision they were looking at).
+
+A disk in `vm/create@1` and `vm/reconfigure@1` is one of two things and never both:
+
+```json
+"disks": [{"size_gib": 20, "image": "debian/13", "boot": true},
+          {"volume": "pgdata", "serial": "pgdata"}]
+```
+
+- **`size_gib`** (with `image`?, `name`?) makes a new volume for this VM.
+- **`volume`** uses one that exists. It can be the boot disk, which is how a VM is
+  made again around the disk of an old one.
+
+A `reconfigure` names every disk the VM keeps by its volume. One that is no longer
+named is detached, never deleted. Today's rule, that a disk is known by its place
+in the list, goes: nothing on main sends the request yet, so the type keeps its
+number.
+
+`serial` is what the guest sees, in Linux as `/dev/disk/by-id/virtio-<serial>`. It
+is 1 to 20 characters. Without one it is the volume's name if that fits, else
+`disk<n>`.
+
+`fx volume attach pgdata db` and the button in Mission Control read the VM's
+description, add the disk, and send the `reconfigure` with `if`.
+
+- **It takes effect at the VM's next start** in the first version, and the answer
+  says so. The button offers *Attach and restart*. Doing it while the VM runs is
+  the next step.
+- **One VM at a time.** A second one is refused as `attached`, with the holder's
+  name. Under that rule is a lock on the file itself (storage-local.md, L6), so
+  that even a mistake in a controller never puts two writers on a disk.
+- **Same owner.** A VM and the volumes it uses have one owner. Giving a volume to
+  another owner is later.
+
+### Detaching
+
+Also a `reconfigure`, without that disk. The volume is free once storage-local
+reports that no QEMU has its file. Until then it reads `detaching from db`, and a
+VM that asks for it is refused as `attached`. A VM has exactly one boot disk, so a
+`reconfigure` that leaves it out and marks no other is refused.
+
+## Networks
+
+### Requests
+
+The key is the network's name, 1 to 32 of `a-z`, `0-9` and `-`.
+
+| Type | Body | Grants |
+|---|---|---|
+| `ninelives:network/create@1` | `kind` (`private` or `lan`); `subnet`; `pool`; `gateway`?; `dns`?; `vlan`? | `network.create` on `network:<name>`; with `kind: lan` also `network.lan`; with `vlan` also `network.vlan` |
+| `ninelives:network/change@1` | The same, whole, without `kind` | `network.change`, and as above |
+| `ninelives:network/delete@1` | nothing | `network.delete` |
+
+The address controller of #331 is the only writer of networks and leases. It
+refuses a range that overlaps another network's, a delete while a card has a
+lease, and a change of range or VLAN that would strand one.
+
+Every guest gets its address by DHCP from NineLives. A card may ask for a fixed
+one, `{"network": "office", "address": "192.168.1.210"}`, from inside the subnet.
+Because each address is a record, there is no other way to have one: a guest that
+takes an address by itself sends nothing (guest-network.md, G2).
+
+### Two kinds
+
+**Private.** VMs on it reach each other, on every machine, and nobody else. Each
+private network is a VLAN between the machines.
+
+- **Nobody has to pick the VLAN.** The controller takes the lowest free one from a
+  range that the cluster's settings reserve, 3000 to 3999 unless changed. Someone
+  whose switches are set up by hand names one, which needs `network.vlan`.
+- **With a plain switch it works too.** Most unmanaged switches pass frames with a
+  VLAN tag on unchanged. Some drop them, and a managed switch does until told
+  otherwise. So the machines check: `nl-guest-dhcp` already has a port on each
+  network's bridge, sends a small frame there now and then, and listens for the
+  other machines'. One more fixed rule lets that frame out, and no guest's port gets
+  or sends it. The network's page then says `node-3 does not hear node-1 and node-2 on
+  VLAN 3000: allow it on their switch ports`, in place of VMs that silently can't
+  talk.
+- **What it keeps apart.** VMs on one private network can't reach another's. A VLAN
+  isn't encrypted: someone who can plug a computer into the switch can join it.
+  The page says so.
+
+**LAN.** VMs are on the network the machines themselves are on, and get addresses
+beside the laptops and printers. This is what most home labs want, and what a
+bridge does in Proxmox. A cluster has at most one.
+
+- **Its range has to be set aside.** The home's router gives out addresses too, so
+  the person reserves a part in the router and gives that part to NineLives as
+  `pool`. The form says this and suggests the top of the range. The router stays
+  the gateway and the DNS server.
+- **A LAN card always has a MAC that NineLives made** (`02:4e:…`). The rules below
+  rest on it. An imported VM that has to keep its MAC goes on a private network;
+  on the LAN it gets a new one, and `fx vm import` says so.
+
+### LAN: how
+
+A machine with one network port has no port to spare for a bridge, so the port
+joins a bridge, `nll0`, and the machine's own address moves onto that.
+
+- `nl-init` makes `nll0` in phase 0, with the port's MAC, when the image's profile
+  says `guest.lan = true`. The default is `false`. `nl-network` then treats `nll0`
+  as the machine's port.
+- `nl-net-bridge` makes a guest's port on `nll0` when a card's VLAN is `0`, with
+  the same steps as on any other bridge. Without `nll0` it refuses.
+- **A guest doesn't reach a machine of the cluster directly.** Three fixed rules,
+  loaded at boot like the others and never changed after:
+  1. what comes in on a guest's port and would go up to the host is dropped;
+  2. a guest's port on `nll0` sends only from a `02:4e:…` MAC;
+  3. every machine drops what comes in from such a MAC.
+- Pins, DHCP and the check on addresses are guest-network.md's, unchanged. One of its
+  rules can't hold here: it drops what a guest sends to the network the machines
+  are on, and on the LAN that is everyone. On `nll0` the three rules above stand in
+  for it.
+
+Tried on Dec 25 in network namespaces, with one port per machine and a switch
+between them ([lan-bridge](../experiments/lan-bridge/README.md)): a laptop reaches
+a guest and a guest the laptop, two guests on two machines reach each other, the
+machines reach each other, and a guest reaches neither its own machine nor the
+other. That is without `nl-network`, without the pins and without a real switch.
+
+**The way around, by the router.** A guest can hand the home's router a packet for
+a machine. The router passes it back onto the same wire with its own MAC, and
+rule 3 lets it in: in the same trial the guest reached the other machine that way.
+To that machine the guest is then what any computer in the home is. It finds the
+ports that are open to the LAN and gets no further without a certificate, but the
+rules alone don't keep it out. [Open questions](#open-questions) has a fourth rule
+that closes most of it.
+
+What it costs: a VM on the LAN can't open Mission Control or an app published by
+the web gateway on a machine's own address. The gateway's address for guests is an
+[open question](#open-questions).
+
+This changes guest-network.md, whose rule G4 says that no guest bridge has an
+address. It holds for private networks. For `nll0` the rule becomes: nothing that
+comes in on a guest's port goes up to the host, whatever address the host has there.
+
+### Ways in and out
+
+| | Private | LAN |
+|---|---|---|
+| Out to the internet | No, unless a `gateway` is given: the company's own router on that VLAN, or a router VM | Through the home's router, as a laptop does |
+| In from the LAN | No, unless through that router | Yes, at its address |
+| In from the internet | The web gateway for web pages ([web-gateway.md](web-gateway.md)) | The same, or a port forward in the home's router |
+| To another private network | Only through a router that has a card in both | Not |
+
+**A router VM** is an entry in the library: a small VM with one card on the LAN and
+one on a private network, which gives that network its way out and forwards the
+ports a person names. It is an ordinary VM, so a mistake in it is the mistake of a
+VM and not of a host.
+
+It needs one thing the floor forbids today. What it passes back to a VM comes from an
+address out on the internet, and a guest's port sends only from its own (G2). So a
+card can be made as a router's: its port keeps its MAC and may send from any address
+but a cluster machine's, on that one network. That is a port name of its own with one
+more fixed rule, and a grant of its own, `network.route`. It comes with the second
+version.
+
+### Firewall rules
+
+Each VM's own rules are record 0023's, which is not accepted yet. Until then **the
+network is the boundary**: what is on one network can talk, and what isn't can't.
+A database that only one program should reach goes on a private network with it.
+
+When 0023 is accepted, a card gets `allow`, a list such as `tcp 5432 from office`,
+in the same description and the same request.
+
+## What attaching means
+
+| | A volume | A network |
+|---|---|---|
+| **VM** | A disk | A network card |
+| **Container app** (in a small VM of ours) | A directory that its description names | A card. Its containers share it |
+| **Wasm program** | Neither | Neither |
+
+**Container apps.** A library entry says which volumes a program needs
+([app-runner.md](app-runner.md)). The Start form shows each one with a choice: *new*,
+with the size the entry suggests, or *one I have*. The runner never formats a disk
+that isn't blank (R3), so a volume from an earlier install of the app comes back
+with its data. One with something else on it makes the program fail with that
+reason and stays as it was. Deleting the app leaves its volumes (0025).
+
+**Wasm programs.** Their state is their stream on the log, which is what makes them
+restartable, movable and possible to ask about. A disk or a socket would end that.
+What a person wants from one is there under other names:
+
+| Wanted | In a Wasm program |
+|---|---|
+| Keep data | Its own state, a cache or the chunk store, by a name in its view (0026) |
+| Read a VM's files | A question to a program in that VM (0027) |
+| Call a web address | An `http` name in its view, which says which hosts |
+| Be called from outside | A name under the web gateway |
+
+A program's page in Mission Control has a *Names* tab where a VM's has *Hardware*.
+It is the same idea: everything it can touch, listed, and nothing else.
+
+## Who may do what
+
+Grants are per action and per name, with patterns, as for VMs.
+
+| Who | Holds |
+|---|---|
+| At home, one person | Everything, from the first sign-in |
+| Operators of a small company | `network.*`, `volume.*`, `network.lan`, `network.vlan` |
+| A team | `volume.*` on `volume:web-*`, `vm.*` on `vm:web-*`, and `network.attach` on the networks made for it |
+
+A VM's description that names a network, a volume or an image needs a grant on that
+too: `network.attach`, `volume.attach`, `image.read`. Without it, anyone who may
+make a VM could read any volume by naming it. Admission checks all of them in one
+request and names the first that is missing.
+
+**Quotas** are counted per owner in admission: number of volumes, GiB of volumes,
+number of networks, beside the VMs and memory it plans already. They are off
+until an operator sets one.
+
+## What comes when
+
+| | When | Why |
+|---|---|---|
+| Volumes by themselves: create, attach, detach, grow, snapshot, delete | First | The point of this page |
+| Private networks and the LAN | First | Without one of them a VM is alone. The LAN is what a home lab needs, the VLAN what a company needs |
+| DHCP and fixed addresses | First | The controller's step and the responder are built |
+| Images | First | Built ([vm-images.md](vm-images.md)); they get a page beside these |
+| SSH keys | First, small | `cloud_init.ssh_keys` exists. The form remembers a person's own keys and fills them in |
+| Who may do what | First | A grant that comes later is a hole until then |
+| Quotas | First, off | Counting later would start from a wrong number |
+| Attach while a VM runs | Second | QEMU can do it, and the driver needs one more step for it. A restart does until then |
+| Volumes from a backup or a snapshot | Second | Needs the backup program that is being built |
+| Router VM: a way out and forwarded ports | Second | A private network at home is of little use without one |
+| Firewall rules per VM | After 0023 | Its design exists and isn't decided |
+| DNS names for VMs (`db.office.internal`) | Later | Leases have the names. It needs a small server on each network |
+| Volumes with two copies | Later | Built in parts, waits for measurements (0022) |
+| Moving a volume or a running VM | Later | Moving is two copies for a while, so it comes with 0022 |
+| Load balancing for web | Later | The web gateway on several machines |
+| Load balancing for other protocols | Not planned | A library entry in a VM can do it |
+| Networks across sites (VXLAN, WireGuard) | Not planned | Needs a kernel we don't build, and a design for keys. A router VM can do it |
+| Shared volumes, object storage | Not planned here | A library entry can offer both |
+
+## In Mission Control
+
+One group in the side bar, **Infrastructure**: Virtual machines, Volumes, Networks,
+Images. Each list has *Create*, and each page has what the thing is attached to at
+the top, with *Attach* or *Detach* there.
+
+- **A volume's page:** size and use, its machine, attached to, snapshots, history.
+- **A network's page:** range with how much is used, VLAN, whether each machine
+  hears the others, and the leases.
+- **A VM's Hardware tab:** disks and cards as rows. *Add* offers new or existing.
+- **The Start form of an app:** each volume and the network as a choice.
+
+The kinds are declared by their plugins (plugins.md), so these pages are drawn from
+declarations. Two things are missing there: a field that picks **one resource of a
+kind**, and an action that is **sent as another kind's request**, since attaching is
+a VM's.
+
+Mockups are with the review.
+
+## Who decides, and where
+
+```
+request ─► admission ─► vm-placement ─► desired: volumes, VMs ─► storage-local, vm-qemu
+                    └─► address controller ─► networks, leases ─► net-bridge, guest-dhcp, vm-placement
+```
+
+- **Admission** checks the form, the grants and the quotas. It doesn't know what
+  exists beyond names it has decided itself.
+- **`vm-placement`** decides everything about volumes, since a volume's machine and
+  a VM's are one question. It stays the only writer of `desired` for both.
+- **The address controller** decides everything about networks and addresses.
+- **storage-local** changes in one place: a volume's `owner`, set when it is made
+  and never changed, becomes the VM it is attached to. `vm-placement` changes it,
+  and storage-local refuses the change while a QEMU has the file. L2 then reads: a
+  volume is handed only for the VM it is attached to.
+
+## Invariants
+
+- **V1.** A volume has at most one VM that may write to it, at every point of the log.
+- **V2.** A volume is deleted only by a request that names it, or by a VM's delete
+  that says so, for volumes made for that VM.
+- **V3.** A VM never starts with fewer or other disks than its description names.
+- **V4.** Losing a machine never makes an empty volume under an existing name.
+- **V5.** An address, and an entry under `/net`, always leads to the decision that
+  made it.
+- **V6.** No frame from a guest's port reaches a cluster machine's own address, on
+  either kind of network. On the LAN that is the guest's own frames, not what a
+  router passes on for it.
+- **V7.** Nothing writes the packet filter after boot (G1).
+
+## Failure modes
+
+| Failure | What happens | Why that is acceptable |
+|---|---|---|
+| A volume's machine is down | The volume and its VM wait, and both pages say for what | One copy means one place. Backup and later two copies are the answers |
+| Its machine is full when the VM needs to go there | The VM is refused with the numbers | Moving a volume is later. Growing over the pool's size would stop every VM on it |
+| A detach while the VM hangs | The volume stays `detaching` until QEMU is gone. *Stop at once* on the VM ends it | V1 |
+| The router hands out an address from the pool | Two devices have it, and both lose connections now and then | The form asks for the range to be set aside. A probe before a lease is an open question |
+| The switch drops the VLAN | The network's page names the machines that don't hear each other | Otherwise it looks like a broken VM |
+| The address controller is down | Networks can't change and new VMs wait for an address. Running ones keep theirs | #331 |
+| A program is started with someone else's data on the volume | The program fails and says what it found | R3 |
+
+## Security
+
+- **The LAN is the bigger step.** A guest there shares a wire with the machines. V6
+  rests on three rules in the filter that is loaded at boot, and on every machine
+  having them, those without VMs too. So `guest.lan` puts rule 3 into every image
+  of the cluster, issuers included. By way of the home's router a guest still
+  reaches the machines' open ports, as a laptop there does. So what keeps it out is
+  what keeps the laptop out: certificates and tokens.
+  The check on who may join is still by certificate, not by address.
+- **A guest on the LAN reaches the home's other devices**, as any computer there
+  does. That is why it needs `network.lan`, and why the form names it.
+- **A volume keeps what was on it** when it goes from one VM to another. Same owner
+  only, in the first version. A deleted volume's blocks are given back to the file
+  system and read as zeros by the next one.
+- **Names in a request are checked against grants**, see above.
+
+New rows for the threat model come with the build: a guest that claims a machine's
+address on the LAN (its frames are dropped at its port, by the pin), and a guest
+that answers for the router there (the same).
+
+## Test plan
+
+| Check | Where |
+|---|---|
+| V1, V2, V4: random requests, crashes and machine losses, against a model | `vm-placement`'s step, property test |
+| Bodies: new or existing, never both; every refusal | Unit |
+| A volume's life: made alone, attached, written, detached, attached to a second VM, read | qemu, compute image |
+| V6, on both kinds, from a guest that sets its own address and MAC | qemu, three machines |
+| A guest on the LAN gets its lease from us and not from another DHCP server there | qemu |
+| The switch check says the right thing with a switch that drops tags | network namespaces |
+| `fx why` from an address to its request | Integration, with a broker |
+
+## Order of work
+
+1. Request types and grants in admission's rules for VMs, volumes and networks.
+2. Volumes in `vm-placement`: by themselves, attach, detach, `made for`; the new
+   `owner` in storage-local.
+3. The address controller picks a VLAN when none is named, and takes `kind`.
+4. `/vol` and `/net` in the reader and `fx volume`, `fx network`.
+5. The LAN: `nll0` in the init, `nl-network` on it, the rules, VLAN `0` in net-bridge.
+6. The switch check.
+7. Mission Control: the pages, the picker, the Start form.
+8. Second version: attach while running, volumes from backups, the router VM.
+
+Steps 1 to 4 need nothing that isn't on main or in review. A VM runs from an image
+once [#331](https://github.com/GetFelix/ninelives/issues/331) and the workload
+around `vm-placement` do, which this page doesn't change.
+
+## Open questions
+
+- **Which private ranges a cluster allows.** The filter's list of guest subnets is
+  compiled into the image today, so a network outside it needs a new image. Either
+  the profile allows a wide block (10.0.0.0/8 less the machines' own), or the list
+  becomes a signed setting read at boot. Proposed: the wide block.
+- **What a guest on the LAN sends by way of the router.** Rule 3 knows a guest by
+  its MAC, which the router replaces. Proposed: the setting that turns the LAN on
+  also names the guests' range, every address given to a LAN card is from that range,
+  fixed ones too, and each machine drops what comes from it. The range is then in the
+  image and a new one needs a new image. A router that puts its own address on what
+  it passes back would still get through.
+- **An address of the web gateway that guests on the LAN may reach.** Rule 3 drops
+  them today. One port let through would do.
+- **A probe before a LAN address is leased**, so that one the router gave out is
+  passed over.
+- **The switch check's frame**: how often it is sent, and what it holds. Proposed: a
+  type set aside for local use (`0x88b5`), every 30 seconds, with a random number per
+  machine and boot and nothing else, so that it tells a listener nothing.
+- **Attaching read-only to several VMs.** The lock allows it. Nobody has asked.

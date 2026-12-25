@@ -53,6 +53,8 @@ the next start fills it again, and a half-written store is never booted.
 Every volume records the VM it belongs to (`owner`, set at create and never
 changed). A request for a volume names the VM, and a volume whose owner is
 another VM is refused.
+[0032](../decisions/0032-volumes-and-networks-stand-alone.md) (Proposed) would make
+it the VM the volume is attached to, changed only while no QEMU has the file.
 
 ### The attach socket
 

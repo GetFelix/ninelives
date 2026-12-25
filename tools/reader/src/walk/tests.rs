@@ -253,6 +253,32 @@ fn a_trimmed_or_missing_record_ends_the_walk_with_the_reason() {
 }
 
 #[test]
+fn a_stream_is_unknown_when_felix_says_so_twice() {
+    let log = pipeline();
+    let stats = StreamRef::named("wl.stats.out");
+    let nobody = StreamRef::named("wl.nobody.out");
+    let tail = log.streams["wl.stats.out"].len() as u64;
+    let after = |times| {
+        let mut unserved = log.unserved.borrow_mut();
+        unserved.insert(stats.name.clone(), times);
+        drop(unserved);
+        run(known_tail(&log, &stats)).unwrap()
+    };
+    assert_eq!(
+        [after(0), after(1), after(2)],
+        [Some(tail), Some(tail), None]
+    );
+    // Several take as long as one.
+    let (tails, took) = run(async {
+        let began = Instant::now();
+        let tails = known_tails(&log, &[nobody.clone(), stats.clone(), nobody]).await;
+        (tails, began.elapsed())
+    });
+    assert_eq!(tails, [Ok(None), Ok(Some(tail)), Ok(None)]);
+    assert!(took < SERVED_PAUSE * 2, "{took:?}");
+}
+
+#[test]
 fn short_and_empty_pages_are_read_on_from() {
     // The claim and the record it is searched back from are on one page
     // of wl.stats.out; a page that stops short must not hide it.

@@ -141,18 +141,23 @@ jobs:
           # Of the version images/tools.toml names.
           WASM_TOOLS_SHA256: 655b8df67d54c3ef9b52fc237c4e94bbfbb5f5f43825245cb0940a7002a9ed65
         run: |
-          read -r url sha commit wasm_tools < <(python3 -I - <<'P'
+          read -r url sha commit wasm_tools module < <(python3 -I - <<'P'
           import tomllib
           c = next(c for c in tomllib.load(open("images/components.toml", "rb"))["component"] if c["name"] == "felixd")
           s = tomllib.load(open("images/tools.toml", "rb"))["smoke"]
           x = c["artifacts"]["x86_64"]
-          print(x["url"], x["sha256"], s["felixd_commit"], s["wasm_tools"])
+          entry = tomllib.load(open("library/entries/getfelix/threshold-alert.toml", "rb"))
+          module = entry["program"][0]["module"].removeprefix("sha256:")
+          print(x["url"], x["sha256"], s["felixd_commit"], s["wasm_tools"], module)
           P
           )
           cd "$RUNNER_TEMP"
           curl -fsSLo felixd.tgz "$url"
           echo "$sha  felixd.tgz" | sha256sum -c -
           mkdir -p release wasm felixd-src
+          # The module of the entry the check starts, from the same release.
+          curl -fsSLo threshold.wasm "${url%/*}/threshold.wasm"
+          echo "$module  threshold.wasm" | sha256sum -c -
           tar -xzf felixd.tgz -C release --strip-components=1
           git init -q felixd-src
           git -C felixd-src fetch -q --depth 1 https://github.com/GetFelix/felixd "$commit"
@@ -174,9 +179,12 @@ jobs:
           rustup toolchain install
           cargo build --release --locked --target wasm32-unknown-unknown --lib --features test-operators
           "$RUNNER_TEMP/wasm-tools" component new target/wasm32-unknown-unknown/release/nl_names.wasm -o "$RUNNER_TEMP/wasm/names.wasm"
-      - name: The follow example
+      - name: fx and the follow example
         working-directory: tools/fx
-        run: rustup toolchain install && cargo build --locked -p ninelives-reader --example follow
+        run: |
+          rustup toolchain install
+          cargo build --locked -p ninelives-fx --bin fx
+          cargo build --locked -p ninelives-reader --example follow
       - name: The desktop app
         working-directory: tools/mission-control
         run: rustup toolchain install && dx build --platform desktop --locked
@@ -185,7 +193,8 @@ jobs:
           app=$(find "$PWD/tools/mission-control/target/dx" -type f -name 'mission-control' -perm -u+x | head -1)
           echo "app: $app"
           python3 -I scripts/mission_control_live.py --felixd-src "$RUNNER_TEMP/felixd-src" --felixd "$RUNNER_TEMP/release/felixd" \
-            --wasm "$RUNNER_TEMP/wasm" --follow tools/fx/target/debug/examples/follow --app "$app" --out "$RUNNER_TEMP/live"
+            --wasm "$RUNNER_TEMP/wasm" --follow tools/fx/target/debug/examples/follow \
+            --fx tools/fx/target/debug/fx --module "$RUNNER_TEMP/threshold.wasm" --app "$app" --out "$RUNNER_TEMP/live"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

@@ -54,7 +54,7 @@ fn an_entry_starts_as_the_workload_felixd_reads() {
                 "format": 1,
                 "id": "boiler-alert",
                 "spec": {
-                    "module": "0".repeat(64),
+                    "module": entry(ALERT).programs[0].module,
                     "input": "wl.boiler-alert.in",
                     "output": "wl.boiler-alert.out",
                     "settings": {"above": "80", "for": "3m"},
@@ -113,7 +113,7 @@ fn everything_wrong_with_the_form_is_said_by_its_place() {
         [
             "app: is 1 to 48 of a-z, 0-9 and -",
             "program.alert.module: is not in this cluster, so sync the library first",
-            "program.alert.setting.above: one of above, below is needed",
+            r#"program.alert.setting.above: one of "Alert above" (above), "Alert below" (below) is needed"#,
             "program.alert.names.in: is needed",
         ]
     );

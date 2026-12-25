@@ -108,6 +108,9 @@ pub struct Program {
     pub settings: Vec<Setting>,
     /// Sets of settings of which at least one is given.
     pub one_of: Vec<Vec<String>>,
+    /// Pairs of number settings of which the first is not over the second,
+    /// when both are given.
+    pub ordered: Vec<[String; 2]>,
 }
 
 /// A name a program sees, and what is behind it. So far each is a stream the
@@ -160,6 +163,8 @@ pub enum Kind {
     Fields,
     /// `value=output` pairs, separated by commas.
     Pairs,
+    /// The name of one output: 1 to 64 of `a-z`, `0-9` and `-`.
+    Output,
     /// A JSON object, such as a schema.
     Json,
 }
@@ -173,6 +178,7 @@ impl Kind {
             Kind::Field => "field",
             Kind::Fields => "fields",
             Kind::Pairs => "pairs",
+            Kind::Output => "output",
             Kind::Json => "json",
         }
     }

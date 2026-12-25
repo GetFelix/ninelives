@@ -142,6 +142,7 @@ pub(crate) fn takes(setting: &Setting) -> String {
         Kind::Fields => "Fields of the record, such as /name,/people/*/email".to_string(),
         Kind::Json => "A JSON object".to_string(),
         Kind::Pairs => "Pairs, such as error=errors,warn=warnings".to_string(),
+        Kind::Output => "An output's name, 1 to 64 of a-z, 0-9 and -".to_string(),
     }
 }
 
@@ -293,12 +294,9 @@ mod tests {
 
     #[test]
     fn a_start_that_is_off_names_what_is_missing() {
-        let mut entry = entry("threshold-alert");
-        assert!(start_off(&entry).is_some_and(|w| w.contains("not published")));
-        for p in &mut entry.programs {
-            p.module = "ab".to_string();
-        }
-        assert_eq!(start_off(&entry), None);
+        let off = start_off(&entry("mask-fields"));
+        assert!(off.is_some_and(|w| w.contains("not published")));
+        assert_eq!(start_off(&entry("threshold-alert")), None);
     }
 
     #[test]
@@ -328,7 +326,10 @@ mod tests {
             ["Give at least one of: Alert above, Alert below."]
         );
         assert_eq!(gives(&alert), ["Readings", "Alert above or Alert below"]);
-        assert_eq!(module(program), None, "zeros are no module");
+        assert_eq!(module(program).map(|m| m.len()), Some(64));
+        let off = entry("mask-fields");
+        let unpublished = off.programs.first().unwrap();
+        assert_eq!(module(unpublished), None, "zeros are no module");
         assert_eq!(audience(&alert), "homes and companies");
     }
 

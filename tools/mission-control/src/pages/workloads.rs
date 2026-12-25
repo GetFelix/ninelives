@@ -86,14 +86,14 @@ pub(crate) fn Workloads() -> Element {
         "renewed under 10 s ago"
     };
     let submitted = if is_ta {
-        "gabriel@getfelix at sys.intake@1,031"
+        "gabriel@getfelix at /sys/intake@1031"
     } else if is_cam {
-        "gabriel@getfelix at sys.intake@1,040"
+        "gabriel@getfelix at /sys/intake@1040"
     } else {
         "sample"
     };
     let spec = if is_ta {
-        "sys.specs@311"
+        "/sys/specs@311"
     } else if is_cam {
         "none: rejected before a spec was written"
     } else {
@@ -218,15 +218,24 @@ pub(crate) fn Workloads() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
+                if !whole {
+                    if let Some(from) = w.written.clone() {
+                        div { class: "actions",
+                            Link { class: "btn", to: Route::Why { from }, "Why its last output" }
+                        }
+                    }
+                }
                 if whole {
                     div { class: "actions",
-                        Link { class: "btn", to: Route::Why {}, "Why" }
+                        Link { class: "btn", to: Route::why(), "Why" }
                         Link { class: "btn", to: Route::Run {}, "Change spec" }
                         button { class: "btn", onclick: move |_| stop_open.set(true), "Stop" }
                     }
                 }
             }
             dl { class: "kv",
+                dt { "Path" }
+                dd { class: "mono", "/proc/{w.name}" }
                 dt { "State" }
                 dd { {state} }
                 dt { "Holder" }
@@ -342,7 +351,7 @@ fn RecordsView(rec_sel: Signal<u32>, show_hex: Signal<bool>) -> Element {
             div { class: "panel-head",
                 h2 { class: "panel-title", "Records" }
                 span { class: "panel-meta",
-                    "wl.temp-alerts.out · showing 10 of 9,413, @9,403 to @9,412"
+                    "/proc/temp-alerts · showing 10 of 9,413, @9,403 to @9,412"
                 }
             }
             div { class: "cols-even",
@@ -407,7 +416,7 @@ fn LeasesView() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title", "Lease history" }
-                span { class: "panel-meta", "newest first · from claim records on wl.temp-alerts.out" }
+                span { class: "panel-meta", "newest first · from claim records on /proc/temp-alerts" }
             }
             Scroll { label: "Lease history",
                 table { class: "table", style: "min-width:640px",
@@ -429,7 +438,7 @@ fn LeasesView() -> Element {
                             td { class: "mono strong", "holding" }
                             td { "worker-1 was drained by gabriel@getfelix" }
                             td { class: "num",
-                                Link { to: Route::Why {}, "@8,120" }
+                                Link { to: Route::why(), "@8,120" }
                             }
                         }
                         tr {
@@ -520,7 +529,7 @@ fn EffectsView() -> Element {
 fn SpecView() -> Element {
     let rows = [
         ("Module", "sha256:9c1f…e07a · 2.4 MiB"),
-        ("Input", "wl.temp-stats.out"),
+        ("Input", "/proc/temp-stats"),
         ("Fuel per record", "50,000,000"),
         ("Memory", "64 MiB"),
         ("Snapshot", "every 1,000 records"),
@@ -531,7 +540,7 @@ fn SpecView() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title", "Spec" }
-                span { class: "panel-meta", "sys.specs@311 · admitted at wl.admission.out@408" }
+                span { class: "panel-meta", "/sys/specs@311 · admitted at /proc/admission@408" }
             }
             dl { class: "kv",
                 for (k , v) in rows {

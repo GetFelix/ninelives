@@ -13,6 +13,7 @@ fn found(id: &str, holder: Option<&str>, state: State) -> Found {
         found: Ok(Standing {
             state,
             outputs: 1_235,
+            last_written: Some(1_233),
             last_micros: None,
             behind: Some(Behind {
                 at_least: 12,
@@ -134,12 +135,14 @@ fn a_request_has_its_asker_and_its_answer() {
         by: Some("sam@acme".to_string()),
         what: Some(("stats".to_string(), Change::Stop)),
         answer,
+        answered_at: Some(3),
     };
     let refused = entry(asked(Answer::Refused {
         reason: "not_owner".to_string(),
         detail: "owned by lee".to_string(),
     }));
     assert_eq!(refused.outcome, Outcome::Refused);
+    assert_eq!(refused.why.as_deref(), Some("/proc/admission@3"));
     assert_eq!(refused.detail, "not_owner: owned by lee");
     assert_eq!((refused.who.as_str(), refused.at_ms), ("sam@acme", AT));
     assert_eq!(

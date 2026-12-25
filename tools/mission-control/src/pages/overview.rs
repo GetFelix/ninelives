@@ -72,7 +72,7 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
         },
         Section {
             name: "Why",
-            to: Route::Why {},
+            to: Route::why(),
             q: "What caused this record?",
             kv: [
                 ("Start from", "any record".to_string()),
@@ -485,7 +485,7 @@ pub(crate) fn Overview() -> Element {
                     kbd { "L" }
                     " back to live, "
                     kbd { "Ctrl K" }
-                    " jump to a workload, machine or record from the search box."
+                    " jump to a workload, machine or path from the search box."
                 }
             }
             p { class: "note",

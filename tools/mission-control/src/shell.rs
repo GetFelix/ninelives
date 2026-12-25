@@ -158,7 +158,10 @@ fn route_of(which: Icon) -> Route {
 fn inside(which: Icon, route: &Route) -> bool {
     match which {
         Icon::Why => matches!(route, Route::Why { .. }),
-        Icon::Library => matches!(route, Route::Library { .. } | Route::Entry { .. }),
+        Icon::Library => matches!(
+            route,
+            Route::Library { .. } | Route::Entry { .. } | Route::Start { .. }
+        ),
         _ => false,
     }
 }
@@ -416,7 +419,7 @@ pub(crate) fn Shell() -> Element {
             // Elsewhere than at a record, Why says how to write one.
             let from = crate::trail::place(&query.peek()).unwrap_or_default();
             nav.push(Route::Why { from });
-        } else if let Some(entry) = feed.whole.then(|| library::named(&q)).flatten() {
+        } else if let Some(entry) = library::named(&q) {
             nav.push(entry);
         } else {
             miss.set(true);
@@ -538,12 +541,7 @@ pub(crate) fn Shell() -> Element {
     } else {
         (Vec::new(), Vec::new())
     };
-    // No cluster keeps a library yet.
-    let jumps_to = if feed.whole {
-        "Jump to anything by name: a workload, machine, path or library entry"
-    } else {
-        "Jump to anything by name: a workload, machine or path"
-    };
+    let jumps_to = "Jump to anything by name: a workload, machine, path or library entry";
     let waits = if feed.whole {
         None
     } else {

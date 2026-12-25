@@ -157,12 +157,17 @@ pub(crate) fn hides(c: char) -> bool {
 /// Text from a record or a peer, safe to show in a line: no control
 /// characters, none that turn or hide the text around them, and not too long.
 pub(crate) fn clean(text: &str) -> String {
+    cut(text, MOST)
+}
+
+/// [`clean`], of `most` characters.
+pub(crate) fn cut(text: &str, most: usize) -> String {
     let mut out: String = text
         .chars()
-        .take(MOST)
+        .take(most)
         .map(|c| if hides(c) { '\u{fffd}' } else { c })
         .collect();
-    if text.chars().nth(MOST).is_some() {
+    if text.chars().nth(most).is_some() {
         out.push('…');
     }
     out

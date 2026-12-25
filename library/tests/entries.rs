@@ -139,7 +139,7 @@ fn what_the_module_would_refuse_is_found_first() {
         ),
         [
             "abvoe: is not a setting of this program",
-            "key: says where a field is, such as /sensor/id",
+            "key: is not a field such as /sensor/id",
             "above: is not a number",
             "for: is a length of time such as 90s, 5m, 2h or 1d",
             "max-keys: is at least 1",

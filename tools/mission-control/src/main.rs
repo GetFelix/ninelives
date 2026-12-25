@@ -25,6 +25,9 @@ mod plugins;
 mod shell;
 #[cfg(all(feature = "desktop", unix))]
 mod spec;
+mod start;
+#[cfg(all(feature = "desktop", unix))]
+mod starting;
 mod teams;
 mod trail;
 mod ui;
@@ -38,7 +41,7 @@ use dioxus::prelude::*;
 use library::find::Find;
 use pages::{
     Access, Audit, Capacity, Cluster, Create, Entry, Library, Machines, Names, Node, Overview,
-    Resource, Resources, Run, Stats, Why, Workloads,
+    Resource, Resources, Run, Start, Stats, Why, Workloads,
 };
 use shell::Shell;
 use view::View;
@@ -69,6 +72,8 @@ pub(crate) enum Route {
         Library { find: Find },
         #[route("/library/:publisher/:name")]
         Entry { publisher: String, name: String },
+        #[route("/library/:publisher/:name/start")]
+        Start { publisher: String, name: String },
         // The record to follow, as `fx why` takes it.
         #[route("/why?:from")]
         Why { from: String },
@@ -168,6 +173,10 @@ fn App() -> Element {
         last,
         cluster,
     });
+    // Here and not in the console, which goes when the person goes back to the
+    // first screen: a request that was sent still gets its answer.
+    let starter = start::use_starter(cluster);
+    use_context_provider(|| starter);
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );

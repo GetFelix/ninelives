@@ -3540,8 +3540,10 @@ dependencies = [
  "dioxus",
  "js-sys",
  "ninelives-reader",
+ "ninelives-start",
  "nl-library",
  "sha2 0.10.9",
+ "tokio",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -3557,6 +3559,19 @@ dependencies = [
  "futures-util",
  "nl-names",
  "rustix",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ninelives-start"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
+ "ninelives-reader",
+ "nl-library",
  "serde_json",
  "tokio",
 ]

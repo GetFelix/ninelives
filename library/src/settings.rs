@@ -69,9 +69,7 @@ fn problem_with(setting: &Setting, value: &str) -> Option<String> {
     }
     match &setting.kind {
         Kind::Text => None,
-        Kind::Field => {
-            (!is_pointer(value)).then(|| "says where a field is, such as /sensor/id".to_owned())
-        }
+        Kind::Field => (!is_pointer(value)).then(|| "is not a field such as /sensor/id".to_owned()),
         Kind::Duration { min } => {
             let Some(length) = seconds(value) else {
                 return Some("is a length of time such as 90s, 5m, 2h or 1d".to_owned());

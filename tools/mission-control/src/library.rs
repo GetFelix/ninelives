@@ -12,8 +12,10 @@ use crate::Route;
 use crate::data::thousands;
 
 pub(crate) mod find;
+pub(crate) mod form;
 
-/// The entries kept in the repository. No cluster serves any yet.
+/// The entries kept in the repository, which come with the app. No cluster
+/// serves any yet.
 const SAMPLE: [&str; 8] = [
     include_str!("../../../library/entries/getfelix/threshold-alert.toml"),
     include_str!("../../../library/entries/getfelix/rolling-summary.toml"),
@@ -30,6 +32,13 @@ pub(crate) fn sample() -> Vec<Entry> {
     SAMPLE.iter().filter_map(read).collect()
 }
 
+/// The manifest `entry` was read from, whose hash its request names.
+#[cfg(all(feature = "desktop", unix))]
+pub(crate) fn source(entry: &Entry) -> Option<&'static str> {
+    let same = |text: &&str| manifest::read(text.as_bytes()).is_ok_and(|e| e.id == entry.id);
+    SAMPLE.into_iter().find(same)
+}
+
 /// The page of the first entry whose name holds `words`, in lower case.
 pub(crate) fn named(words: &str) -> Option<Route> {
     let entries = sample();
@@ -40,6 +49,14 @@ pub(crate) fn named(words: &str) -> Option<Route> {
 /// The address of an entry's page.
 pub(crate) fn page(entry: &Entry) -> Route {
     Route::Entry {
+        publisher: entry.id.publisher.clone(),
+        name: entry.id.name.clone(),
+    }
+}
+
+/// The address of the form that starts an entry.
+pub(crate) fn start(entry: &Entry) -> Route {
+    Route::Start {
         publisher: entry.id.publisher.clone(),
         name: entry.id.name.clone(),
     }
@@ -61,13 +78,12 @@ pub(crate) fn module(program: &Program) -> Option<&str> {
     built.then_some(program.module.as_str())
 }
 
-/// Why it can't be started, naming what is missing.
-pub(crate) fn start_off(entry: &Entry) -> &'static str {
-    if entry.programs.iter().any(|p| module(p).is_none()) {
-        "It can't be started yet: its module is not published, and mission control only reads."
-    } else {
-        "It can't be started here yet: mission control only reads."
-    }
+/// Why it can't be started on any cluster, if it can't.
+pub(crate) fn start_off(entry: &Entry) -> Option<&'static str> {
+    let unpublished = entry.programs.iter().any(|p| module(p).is_none());
+    unpublished.then_some(
+        "It can't be started yet, because its program is not published. You can fill in the form to see what it asks for.",
+    )
 }
 
 /// All a program sees: each name, and what is behind it.
@@ -278,11 +294,11 @@ mod tests {
     #[test]
     fn a_start_that_is_off_names_what_is_missing() {
         let mut entry = entry("threshold-alert");
-        assert!(start_off(&entry).contains("module is not published"));
+        assert!(start_off(&entry).is_some_and(|w| w.contains("not published")));
         for p in &mut entry.programs {
             p.module = "ab".to_string();
         }
-        assert!(!start_off(&entry).contains("module"));
+        assert_eq!(start_off(&entry), None);
     }
 
     #[test]

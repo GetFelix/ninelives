@@ -1,0 +1,184 @@
+use super::*;
+use crate::library::sample;
+use nl_library::entry::{Kind, Setting};
+
+fn entry(name: &str) -> Entry {
+    let mut all = sample().into_iter();
+    all.find(|e| e.id.name == name).unwrap()
+}
+
+fn filled(entry: &Entry, pairs: &[(&str, &str)]) -> Form {
+    let program = entry.programs.first().unwrap();
+    let mut form = Form::of(entry, |_| false);
+    for (id, value) in pairs {
+        form.settings
+            .insert(setting(program, id), (*value).to_string());
+    }
+    form
+}
+
+#[test]
+fn it_opens_under_a_name_that_is_free() {
+    let alert = entry("threshold-alert");
+    assert_eq!(Form::of(&alert, |_| false).app, "threshold");
+    assert_eq!(
+        Form::of(&entry("check-records"), |_| false).app,
+        "check-records"
+    );
+    let taken = ["threshold-alert", "threshold-2-alert"];
+    let form = Form::of(&alert, |id| taken.contains(&id));
+    assert_eq!(form.app, "threshold-3");
+}
+
+#[test]
+fn every_entry_in_the_library_can_be_filled_in() {
+    let needed: &[(&str, &[(&str, &str)])] = &[
+        ("check-records", &[("schema", r#"{"type":"object"}"#)]),
+        (
+            "filter-and-route",
+            &[("field", "/level"), ("routes", "a=b")],
+        ),
+        ("latest-value", &[("key", "/id")]),
+        ("mask-fields", &[("remove", "/email")]),
+        ("only-changes", &[]),
+        ("remove-duplicates", &[]),
+        ("rolling-summary", &[]),
+        ("threshold-alert", &[("above", " 80 ")]),
+    ];
+    assert_eq!(needed.len(), sample().len());
+    for (name, pairs) in needed {
+        let entry = entry(name);
+        let problems = filled(&entry, pairs).problems(&entry);
+        assert_eq!(problems, BTreeMap::new(), "{name}");
+    }
+}
+
+#[test]
+fn a_problem_is_beside_its_field_once_it_is_time() {
+    let alert = entry("threshold-alert");
+    let program = alert.programs.first().unwrap();
+    let above = setting(program, "above");
+    let mut form = filled(&alert, &[]);
+    let problems = form.problems(&alert);
+    assert!(problems.contains_key(&above), "{problems:?}");
+    assert_eq!(form.said(&problems, &above), None, "nobody was in it yet");
+    form.tried = true;
+    assert!(form.said(&problems, &above).is_some());
+
+    let mut form = filled(&alert, &[("above", "hot")]);
+    form.seen.insert(above.clone());
+    let problems = form.problems(&alert);
+    assert_eq!(form.said(&problems, &above), Some("is not a number"));
+}
+
+#[test]
+fn a_name_and_a_stream_are_checked_too() {
+    let alert = entry("threshold-alert");
+    let program = alert.programs.first().unwrap();
+    let mut form = filled(&alert, &[("above", "80")]);
+    form.app = "Boiler room".to_string();
+    let from = stream(program, "in");
+    form.streams.insert(from.clone(), "sys.specs".to_string());
+    let problems = form.problems(&alert);
+    assert!(problems.contains_key(APP), "{problems:?}");
+    assert_eq!(
+        problems.get(&from).map(String::as_str),
+        Some("is one of the system's own streams")
+    );
+}
+
+#[test]
+fn a_module_the_cluster_lacks_is_no_mistake_in_the_form() {
+    let alert = entry("threshold-alert");
+    let form = filled(&alert, &[("above", "80")]);
+    assert_eq!(form.problems(&alert), BTreeMap::new());
+    let given = form.given(&alert, &BTreeMap::new());
+    assert!(given.values().all(|g| g.module_bytes == 0));
+}
+
+#[test]
+fn the_command_starts_the_same() {
+    let alert = entry("threshold-alert");
+    let program = alert.programs.first().unwrap();
+    let mut form = filled(&alert, &[("above", "80"), ("for", "3m"), ("below", " ")]);
+    form.app = "boiler".to_string();
+    assert_eq!(
+        form.command(&alert),
+        "fx library start getfelix/threshold-alert \\\n  --as boiler \\\n  --set above=80 \\\n  --set for=3m"
+    );
+    let from = stream(program, "in");
+    form.streams.insert(from, "plant.temp".to_string());
+    assert!(form.command(&alert).contains("--in in=plant.temp"));
+
+    let check = entry("check-records");
+    let form = filled(&check, &[("schema", r#"{"title":"it's"}"#)]);
+    assert!(
+        form.command(&check)
+            .ends_with(r#"--set 'schema={"title":"it'\''s"}'"#),
+        "{}",
+        form.command(&check)
+    );
+}
+
+#[test]
+fn copies_are_a_whole_number_above_zero() {
+    let alert = entry("threshold-alert");
+    let mut form = filled(&alert, &[("above", "80")]);
+    assert_eq!(form.copies(), Some(3));
+    assert!(!form.command(&alert).contains("--copies"));
+    form.copies = " 1 ".to_string();
+    assert_eq!(form.problems(&alert), BTreeMap::new());
+    assert!(form.command(&alert).contains("  --copies 1 "));
+    for wrong in ["", "0", "-1", "two", "1.5", "100"] {
+        form.copies = wrong.to_string();
+        assert!(form.problems(&alert).contains_key(COPIES), "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_name_that_makes_too_long_an_id_is_said_at_the_name() {
+    let alert = entry("threshold-alert");
+    let mut form = filled(&alert, &[("above", "80")]);
+    form.app = "a".repeat(48);
+    let problems = form.problems(&alert);
+    // The app's own bound is the shorter one for this entry.
+    assert_eq!(problems, BTreeMap::new());
+    form.app = "a".repeat(49);
+    assert!(form.problems(&alert).contains_key(APP));
+}
+
+#[test]
+fn a_fault_is_a_sentence() {
+    assert_eq!(fault("is needed"), "This is needed.");
+    assert_eq!(
+        fault("one of above, below is needed"),
+        "One of above, below is needed."
+    );
+    assert_eq!(fault("holds no pair"), "This holds no pair.");
+}
+
+#[test]
+fn settings_that_are_too_long_together_are_not_the_names_fault() {
+    let mut alert = entry("threshold-alert");
+    let program = alert.programs.first_mut().unwrap();
+    program.one_of.clear();
+    let text = Setting {
+        kind: Kind::Text,
+        ..program.settings.remove(0)
+    };
+    program.settings = (0..9)
+        .map(|n| Setting {
+            id: format!("text-{n}"),
+            ..text.clone()
+        })
+        .collect();
+    let program = program.clone();
+    let mut form = Form::of(&alert, |_| false);
+    for s in &program.settings {
+        form.settings
+            .insert(setting(&program, &s.id), "a".repeat(4000));
+    }
+    let problems = form.problems(&alert);
+    let places: Vec<&String> = problems.keys().collect();
+    assert_eq!(places, [&super::program(&program)]);
+}

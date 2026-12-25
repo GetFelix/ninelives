@@ -7,6 +7,7 @@ use super::PageHead;
 use super::records::Records;
 use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Tally};
 use crate::feed::Feed;
+use crate::trail;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::{Moment, Route};
 
@@ -284,7 +285,7 @@ pub(crate) fn Workloads() -> Element {
             }
             if !whole {
                 p { class: "note",
-                    "Its effects, spec and state are not available here yet."
+                    "Its effect calls and its state are not available here yet."
                 }
             }
             if whole && !is_ta && !is_cam {
@@ -294,6 +295,22 @@ pub(crate) fn Workloads() -> Element {
             }
         }
 
+        if !whole && !w.spec.is_empty() {
+            Panel { title: "Spec",
+                dl { class: "kv",
+                    for (name , value) in w.spec.iter() {
+                        dt { "{name}" }
+                        dd { class: "mono",
+                            if let Some(from) = trail::place(value) {
+                                Link { to: Route::Why { from }, "{value}" }
+                            } else {
+                                "{value}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if !whole {
             // Its key starts it afresh for another workload.
             for name in [w.name.clone()] {

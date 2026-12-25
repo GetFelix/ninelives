@@ -180,6 +180,10 @@ fn row(found: Found) -> Workload {
             )
         }
     };
+    let spec = found
+        .found
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |at| crate::spec::facts(&at.spec));
     let known = stand != Stand::Unknown;
     let (holder, epoch) = match &found.holder {
         Ok(Some(lease)) => (clean(&lease.owner), lease.epoch.to_string()),
@@ -200,6 +204,7 @@ fn row(found: Found) -> Workload {
             None => "not known".to_string(),
         },
         written,
+        spec,
         system: found.system,
     }
 }

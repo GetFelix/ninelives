@@ -21,6 +21,8 @@ mod pages;
 mod plan;
 mod plugins;
 mod shell;
+#[cfg(all(feature = "desktop", unix))]
+mod spec;
 mod teams;
 mod trail;
 mod ui;

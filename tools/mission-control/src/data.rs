@@ -488,6 +488,8 @@ pub(crate) struct Workload {
     pub(crate) last: String,
     /// Its last output as a path, for Why. `last` can be a claim.
     pub(crate) written: Option<String>,
+    /// What its spec says, named, in the order to show it.
+    pub(crate) spec: Vec<(&'static str, String)>,
     pub(crate) system: bool,
 }
 
@@ -543,6 +545,16 @@ fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -
         written: last
             .strip_prefix('@')
             .map(|at| format!("/proc/{name}@{}", at.replace(',', ""))),
+        spec: vec![
+            ("Reads", "/stream/sensors.temp".to_string()),
+            ("Module", crate::trail::MODULE.to_string()),
+            ("Owner", "jo@acme.example".to_string()),
+            ("May ask for", "nothing outside the log".to_string()),
+            (
+                "Limits",
+                "64 MiB of memory, 50,000,000 fuel a call".to_string(),
+            ),
+        ],
         system: false,
     }
 }

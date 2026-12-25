@@ -13,6 +13,7 @@
 //! - [`cluster`]: every workload and node, as `felixd ps` shows them.
 //! - [`follow`]: a cluster looked at again and again, for a page that is live.
 //! - [`resources`]: plugins' resources, from the `desired` and `observed` caches.
+//! - [`names`]: the name service's tree, and what a path names in it.
 //! - [`requests`]: the latest requests, and what admission answered.
 //! - [`path`]: the paths people type, and the streams they name.
 //! - [`formats`]: felixd's records, through felixd's own decoders.
@@ -31,6 +32,7 @@ pub mod conn;
 pub mod felix;
 pub mod follow;
 pub mod formats;
+pub mod names;
 mod once;
 pub mod path;
 pub mod records;

@@ -20,7 +20,7 @@ use nl_names::{Policy, Reason, Tree, decide};
 
 use super::*;
 use crate::intake::{Published, WriteError};
-use crate::tree::tests::running;
+use ninelives_reader::testing::names::running;
 
 const ME: &str = "p:alice";
 const OPERATOR: &str = "p:operator";

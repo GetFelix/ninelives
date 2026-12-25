@@ -3,16 +3,19 @@
 //! It polls. Felix can push a cache's changes, but how far behind a workload
 //! is comes from the ends of its streams, and those have to be asked for.
 
+use std::cell::RefCell;
 use std::pin::pin;
 use std::time::Duration;
 
-use futures_util::future::join;
+use futures_util::future::{join, select};
 use tokio::time::{sleep, timeout};
 
 use crate::cluster::{self, Caches, Look, Memory, Unread};
 use crate::conn::{self, Conn};
 use crate::felix::Felix;
+use crate::names::{self, Names};
 use crate::requests::{self, Asked};
+use crate::resources::{self, Kind, Listed};
 use crate::walk::{Log, ReadError};
 
 /// Between two looks.
@@ -26,12 +29,23 @@ const SLOW: Duration = Duration::from_secs(10);
 const TOO_LONG: Duration = Duration::from_secs(30);
 /// How many of the latest requests a look reads.
 const REQUESTS: u64 = 50;
+/// Names or a kind's resources that take longer to read are said to be late.
+const PART: Duration = Duration::from_secs(5);
 
 /// What came of following the cluster.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     Cluster(Result<Look, ReadError>),
     Requests(Result<Vec<Asked>, ReadError>),
+    /// The name service's tree.
+    Names {
+        /// The view of the principal the token names, as [`names::list`] takes
+        /// it, when it has one of its own.
+        own: Option<String>,
+        found: Result<Names, names::Unread>,
+    },
+    /// Every resource of a kind that has computed paths.
+    Resources(&'static Kind, Result<Listed, ReadError>),
     /// A look is still under way, and what was last found is getting old.
     Slow,
     /// Nothing can be read, and why. It connects again.
@@ -46,7 +60,13 @@ pub async fn follow(conn: &Conn, mut tell: impl FnMut(News)) -> ! {
         let files = conn::changed(conn);
         let renewed = || conn::changed(conn) != files;
         match Felix::check(conn).await {
-            Ok(felix) => watch(&felix, &memory, conn.timeout, &renewed, &mut tell).await,
+            Ok(felix) => {
+                let token = conn::read_token(&conn.token_file).ok();
+                let own = token
+                    .and_then(|token| names::principal(&token))
+                    .and_then(|principal| names::own_view(&principal));
+                watch(&felix, &memory, own, conn.timeout, &renewed, &mut tell).await;
+            }
             Err(faults) => {
                 let why: Vec<String> = faults.into_iter().map(|(_, why)| why).collect();
                 tell(News::Lost(why.join(" ")));
@@ -58,7 +78,6 @@ pub async fn follow(conn: &Conn, mut tell: impl FnMut(News)) -> ! {
 
 /// Whether the token may not read something a look reads.
 fn refused(look: &Result<Look, ReadError>, asked: &Result<Vec<Asked>, ReadError>) -> bool {
-    let no = |e: &ReadError| matches!(e, ReadError::Refused(_));
     asked.as_ref().is_err_and(no)
         || match look {
             Err(e) => no(e),
@@ -73,20 +92,41 @@ fn refused(look: &Result<Look, ReadError>, asked: &Result<Vec<Asked>, ReadError>
         }
 }
 
+fn no(error: &ReadError) -> bool {
+    matches!(error, ReadError::Refused(_))
+}
+
 /// Looks again and again until the connection fails, or something is refused
-/// and the files the connection reads are `renewed`.
+/// and the files the connection reads are `renewed`. The names and the
+/// resources are read apart from the workloads, so neither holds them up.
 async fn watch<L: Log + Caches>(
+    log: &L,
+    memory: &Memory,
+    own: Option<String>,
+    answer: Duration,
+    renewed: &impl Fn() -> bool,
+    tell: &mut impl FnMut(News),
+) {
+    let tell = RefCell::new(tell);
+    let tell = |news| tell.borrow_mut()(news);
+    let cluster = pin!(watch_cluster(log, memory, answer, renewed, &tell));
+    let names = pin!(watch_names(log, own, renewed, &tell));
+    let kinds = pin!(watch_kinds(log, renewed, &tell));
+    select(cluster, select(names, kinds)).await;
+}
+
+async fn watch_cluster<L: Log + Caches>(
     log: &L,
     memory: &Memory,
     answer: Duration,
     renewed: &impl Fn() -> bool,
-    tell: &mut impl FnMut(News),
+    tell: &impl Fn(News),
 ) {
     let most = answer.max(TOO_LONG);
     loop {
         let mut looking = pin!(join(
             cluster::look(log, memory),
-            requests::latest(log, REQUESTS)
+            requests::latest(log, REQUESTS),
         ));
         let found = match timeout(SLOW, &mut looking).await {
             Ok(found) => Ok(found),
@@ -102,10 +142,18 @@ async fn watch<L: Log + Caches>(
             )));
             return;
         };
-        let again =
-            matches!(look, Err(ReadError::Failed(_))) || (refused(&look, &asked) && renewed());
+        let failed = match &look {
+            Err(ReadError::Failed(why)) => Some(why.clone()),
+            _ => None,
+        };
+        let again = refused(&look, &asked) && renewed();
         tell(News::Cluster(look));
         tell(News::Requests(asked));
+        if let Some(why) = failed {
+            // This ends the other reads too, so what they gave gets old.
+            tell(News::Lost(why));
+            return;
+        }
         if again {
             return;
         }
@@ -113,11 +161,90 @@ async fn watch<L: Log + Caches>(
     }
 }
 
+/// The name service's tree, each time from what was last read of it.
+async fn watch_names<L: Log>(
+    log: &L,
+    own: Option<String>,
+    renewed: &impl Fn() -> bool,
+    tell: &impl Fn(News),
+) {
+    let mut tree: Option<names::Read> = None;
+    loop {
+        let reading = async {
+            match tree.clone() {
+                Some(read) => names::again(log, read).await,
+                None => names::read(log).await,
+            }
+        };
+        let say = |found| {
+            tell(News::Names {
+                own: own.clone(),
+                found,
+            });
+        };
+        let found = patient(reading, || {
+            say(Err(names::Unread::Read {
+                what: format!("the outputs of {}", names::WORKLOAD),
+                error: late(),
+            }));
+        })
+        .await;
+        let again = matches!(&found, Err(names::Unread::Read { error, .. }) if no(error));
+        match &found {
+            Ok(Names::Read(read)) => tree = Some(read.clone()),
+            Ok(Names::NotRunning) => tree = None,
+            // The next look goes on from what is known.
+            Err(_) => {}
+        }
+        say(found);
+        if again && renewed() {
+            return;
+        }
+        sleep(EVERY).await;
+    }
+}
+
+/// The resources of every kind that has computed paths.
+async fn watch_kinds<L: Caches>(log: &L, renewed: &impl Fn() -> bool, tell: &impl Fn(News)) {
+    loop {
+        let mut again = false;
+        for kind in &resources::KINDS {
+            let listing = resources::list(log, kind);
+            let listed = patient(listing, || tell(News::Resources(kind, Err(late())))).await;
+            again |= listed.as_ref().is_err_and(no);
+            tell(News::Resources(kind, listed));
+        }
+        if again && renewed() {
+            return;
+        }
+        sleep(EVERY).await;
+    }
+}
+
+/// Waits for `reading` however long it takes, and calls `late` once if that
+/// is longer than [`PART`]. Giving up would start it over at each look, and
+/// what takes that long once would never be read.
+async fn patient<T>(reading: impl Future<Output = T>, late: impl FnOnce()) -> T {
+    let mut reading = pin!(reading);
+    match timeout(PART, &mut reading).await {
+        Ok(found) => found,
+        Err(_) => {
+            late();
+            reading.await
+        }
+    }
+}
+
+fn late() -> ReadError {
+    ReadError::NotReady(format!("no answer within {} seconds", PART.as_secs()))
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::time::Instant;
 
     use super::*;
+    use crate::testing::names::{put_change, running};
     use crate::testing::{MemLog, run};
 
     /// What `watch` says of `log` in its first `within`, and when.
@@ -129,7 +256,7 @@ mod tests {
             let memory = Memory::default();
             let answer = Duration::from_secs(5);
             let renewed = || renewed;
-            let watching = watch(log, &memory, answer, &renewed, &mut tell);
+            let watching = watch(log, &memory, None, answer, &renewed, &mut tell);
             let _ = timeout(within, watching).await;
         });
         news
@@ -147,13 +274,89 @@ mod tests {
     }
 
     #[test]
+    fn each_look_has_the_names_and_the_resources() {
+        let mut log = running();
+        put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
+        let key = ("desired".to_owned(), "vm-qemu.vm.db".to_owned());
+        log.caches.insert(key, b"{}".to_vec());
+        let news = heard(&log, Duration::from_secs(5), true);
+        let of = |at: u64| {
+            let mine = news.iter().filter(move |(t, _)| *t == at);
+            mine.map(|(_, n)| n)
+        };
+        for at in [0, 2, 4] {
+            let names = of(at).find_map(|n| match n {
+                News::Names {
+                    found: Ok(Names::Read(read)),
+                    ..
+                } => Some(read.tree.len()),
+                _ => None,
+            });
+            assert_eq!(names, Some(1), "{at}");
+            let vms = of(at).find_map(|n| match n {
+                News::Resources(kind, Ok(listed)) => Some((kind.dir, listed.resources.len())),
+                _ => None,
+            });
+            assert_eq!(vms, Some(("vm", 1)), "{at}");
+        }
+    }
+
+    #[test]
+    fn names_that_do_not_answer_do_not_hold_up_the_workloads() {
+        // The spec is there and its streams are not served.
+        let mut log = running();
+        log.streams.clear();
+        let news = heard(&log, Duration::from_secs(6), true);
+        assert!(
+            [0, 2, 4].iter().all(|look| news
+                .iter()
+                .any(|(at, n)| at == look && matches!(n, News::Cluster(Ok(_))))),
+            "{news:?}"
+        );
+        assert!(
+            news.iter()
+                .any(|(_, n)| matches!(n, News::Names { found: Err(_), .. }))
+        );
+    }
+
+    /// The names said each time, by how many there are.
+    fn names_heard(news: &[(u64, News)]) -> Vec<(u64, Option<usize>)> {
+        let names = news.iter().filter_map(|(at, n)| match n {
+            News::Names { found, .. } => Some((*at, found)),
+            _ => None,
+        });
+        names
+            .map(|(at, found)| match found {
+                Ok(Names::Read(read)) => (at, Some(read.tree.len())),
+                _ => (at, None),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tree_that_takes_long_to_read_is_said_late_and_then_read() {
+        let mut log = running();
+        put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
+        let out = "wl.names.out".to_owned();
+        log.slow.insert(out, Duration::from_secs(12));
+        let news = heard(&log, Duration::from_secs(15), true);
+        // Only what is new is read the second time.
+        assert_eq!(
+            names_heard(&news),
+            [(5, None), (12, Some(1)), (14, Some(1))]
+        );
+        let looks = news.iter().filter(|(_, n)| matches!(n, News::Cluster(_)));
+        assert_eq!(looks.count(), 8);
+    }
+
+    #[test]
     fn a_slow_look_is_said_before_it_is_given_up() {
         let log = MemLog {
             delay: Duration::from_secs(12),
             ..MemLog::default()
         };
         let news = heard(&log, Duration::from_secs(100), false);
-        assert_eq!(news[0], (10, News::Slow));
+        assert!(news.contains(&(10, News::Slow)), "{news:?}");
         assert!(matches!(news.last(), Some((30, News::Lost(_)))), "{news:?}");
     }
 
@@ -164,10 +367,15 @@ mod tests {
             ..MemLog::default()
         };
         let news = heard(&log, Duration::from_secs(9), false);
-        assert_eq!(news.len(), 2, "{news:?}");
+        assert_eq!(news.last(), Some(&(0, News::Lost("closed".into()))));
         log.broken = Some(ReadError::Refused("no".into()));
-        assert!(heard(&log, Duration::from_secs(9), false).len() > 4);
+        let last = |renewed| {
+            heard(&log, Duration::from_secs(9), renewed)
+                .last()
+                .map(|(at, _)| *at)
+        };
+        assert_eq!(last(false), Some(8));
         // Until there may be a token that is allowed to.
-        assert_eq!(heard(&log, Duration::from_secs(9), true).len(), 2);
+        assert_eq!(last(true), Some(0));
     }
 }

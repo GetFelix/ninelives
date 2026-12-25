@@ -477,7 +477,8 @@ pub enum Table {
     Tokens,
     /// `2`: nodes, by node id.
     Nodes,
-    /// `3`: the issuing CAs' intermediates, cluster, internal then Raft.
+    /// `3`: the issuing CAs' intermediates, cluster, internal, Raft then
+    /// storage.
     Intermediates,
     /// `4`: the images allowed for attested joins, by the UKI's hash. Its
     /// rows are of kind 7, since kind 4 is an alert's.
@@ -556,10 +557,12 @@ pub enum Ca {
     Internal,
     /// `3`: the Raft CA.
     Raft,
+    /// `4`: the storage CA (0029).
+    Storage,
 }
 
 impl Ca {
-    const ALL: [Ca; 3] = [Ca::Cluster, Ca::Internal, Ca::Raft];
+    const ALL: [Ca; 4] = [Ca::Cluster, Ca::Internal, Ca::Raft, Ca::Storage];
 
     /// The byte List carries, which is also the intermediates table's key.
     #[must_use]
@@ -568,6 +571,7 @@ impl Ca {
             Ca::Cluster => 1,
             Ca::Internal => 2,
             Ca::Raft => 3,
+            Ca::Storage => 4,
         }
     }
 

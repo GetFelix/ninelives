@@ -11,8 +11,8 @@ check 1 to 10 and does not repeat them.
 ## What it does
 
 `nl-issuer` is a long-running Rust service on an issuer machine, and on a
-development machine's single core. It holds the three machine intermediates
-(cluster, internal, Raft) and the assertion-signing key. It keeps a registry
+development machine's single core. It holds the four machine intermediates
+(cluster, internal, Raft, storage; [0029](../decisions/0029-storage-peer-certificates.md)) and the assertion-signing key. It keeps a registry
 of tokens, nodes, incarnations and current serials in one append-only file
 on its data partition. It serves one TLS port, with five kinds of request on
 it:
@@ -70,8 +70,8 @@ cannot start an issuer on a core machine.
 
 | Path | Mode | Holds |
 |---|---|---|
-| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one) |
-| `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
+| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key`, `storage.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one) |
+| `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft, storage), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
 Decided: the issuer port is **TCP 7443**, on S7's list for the `issuer` role
@@ -93,8 +93,8 @@ what is required:
 | Renew, Assert, Fetch | A current certificate of an active node, as in [Which certificates are current](#which-certificates-are-current) |
 | Admin | An operator certificate, as in [Operators](#operators) |
 
-rustls checks only that a client certificate chains to the cluster, internal
-or Raft root and is valid now, or that it is a lone self-signed P-256
+rustls checks only that a client certificate chains to the cluster, internal,
+Raft or storage root and is valid now, or that it is a lone self-signed P-256
 certificate whose signature its own key made, as an operator's is. The
 issuer then checks every certificate against the registry before acting on
 anything: an Admin's key against the operator list, everything else against
@@ -208,8 +208,9 @@ plus up to an hour of jitter from issue (0008), it does three things:
    `renew/pending.key` in the service's directory before it connects. The
    save is so that a lost answer can be retried with the same keys (below).
 2. It connects with the service's client certificate. That is the felixd
-   client for felixd, the broker internal certificate for a broker, and the
-   Raft certificate for a control plane. Each has the client EKU.
+   client for felixd, the broker internal certificate for a broker, the
+   Raft certificate for a control plane, and the storage peer certificate
+   for storage-replicated. Each has the client EKU.
 3. It sends one Renew for every kind the service holds.
 
 Each entry's two signatures are made over the same 158 bytes: the 18-byte
@@ -444,7 +445,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 
 | Entry | Type | Fields |
 |---|---|---|
-| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the four roots' fingerprints; the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
+| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the five roots' fingerprints, the storage root's last ([0029](../decisions/0029-storage-peer-certificates.md)); the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
 | TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)) |
 | TokenRevoked | 3 | Token id; operator; time |
 | Held | 4 | Token id; the proven kinds and public keys; time; for an attested join, the cluster key |
@@ -530,7 +531,7 @@ Decided, for the Admin wire:
   `done` answer carries it.
 - An operator list on the wire is 1 to 16 KiB, read by the issuer.
 - List's table is tag 3, 1 byte: `1` tokens by token id, `2` nodes by node
-  id, `3` intermediates (cluster, internal, Raft). Tag 4, optional, is the
+  id, `3` intermediates (cluster, internal, Raft, storage). Tag 4, optional, is the
   cursor: the key of the last row read, 1 to 63 bytes. A page is
   AdminAnswer tag 4, the rows, each a record whose tag is the table's code
   and whose fields are records from tag 1; and tag 5, only when more rows
@@ -583,7 +584,7 @@ Intermediate:
   one row of kind 6, the CA and the key's SubjectPublicKeyInfo. Asking again
   shows the same key until a prepare uses it. Writing a key changes nothing
   the cluster relies on, so the step writes no entry.
-- On the wire: tag 3 the CA (`1` cluster, `2` internal, `3` Raft, as List);
+- On the wire: tag 3 the CA (`1` cluster, `2` internal, `3` Raft, `4` storage, as List);
   tag 4 the step (`1` key, `2` prepare, `3` activate, `4` retire); tag 5, only
   with prepare, the certificate, 1 to 2 KiB.
 - Prepare takes the certificate only for the next key, under the root Start
@@ -792,7 +793,7 @@ Decided, for provisioning:
   version `1`, 2 bytes of flags `0`, 4-byte body length, the body, the
   SHA-256 of all before it, zeros to the 1 MiB end), with their own magic
   and limit: the request is `NLISSU01` with a body of at most 4 KiB, the
-  answer `NLISSA01` with a body of at most 64 KiB, room for eight
+  answer `NLISSA01` with a body of at most 64 KiB, room for ten
   certificates and a 16 KiB operator list. A flipped byte anywhere,
   padding included, refuses the whole partition.
 - The request's records: tag 1 the issuer name, 2 the broker name, 3 the
@@ -801,19 +802,21 @@ Decided, for provisioning:
   storage brokers' Felix client port; 10 development, `0` or `1`; 11,
   repeated, `NAME=value` for the env every machine gets, by the join
   policy's rules; 12, repeated one to four times, the addresses machines
-  reach the issuer at, written and checked as a join config's. These are
+  reach the issuer at, written and checked as a join config's; 13 the
+  storage root's SHA-256 fingerprint ([0029](../decisions/0029-storage-peer-certificates.md)). These are
   what `config` holds, so the ceremony sets them and nothing on the
   machine can.
 - The block's records: tag 1 the code, then the SubjectPublicKeyInfos of
   the server key (2), the cluster, internal and Raft intermediate keys (3
-  to 5) and the first assertion key (6). The console shows a first line,
+  to 5), the first assertion key (6) and the storage intermediate key (7). The console shows a first line,
   `nl-issuer provisioning block v1`, the records in base64url at 64
   characters to a line, and `fingerprint` with the first 16 bytes of the
   records' SHA-256 in eight groups of four hex digits. The fingerprint
   covers the code, so a block from another provisioning never matches.
 - The answer's records: tag 1 the code; 2 the server leaf; 3 the issuer
   root's certificate; 4 and 5 the cluster intermediate and root; 6 and 7
-  the internal pair; 8 and 9 the Raft pair; 10 the first operator list.
+  the internal pair; 8 and 9 the Raft pair; 10 the first operator list;
+  11 and 12 the storage pair.
 - The issuer refuses an answer whose code is not the request's, any
   certificate that is not for a key it made, a root whose key is not the
   fingerprint the request pins, an issuer certificate not valid now or

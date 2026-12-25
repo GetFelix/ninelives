@@ -27,6 +27,7 @@ fn records() -> Vec<(u16, Vec<u8>)> {
         (6, vec![0x66; 32]),
         (7, vec![0x77; 32]),
         (8, vec![0x88; 32]),
+        (9, vec![0x99; 32]),
     ]
 }
 
@@ -233,17 +234,17 @@ fn records_must_fill_the_body_exactly() {
     b.push(0);
     assert_eq!(error(&partition(&b)), ConfigError::Truncated);
     let mut b = body(&records());
-    b.extend_from_slice(&[0, 9, 0]);
+    b.extend_from_slice(&[0, 10, 0]);
     assert_eq!(error(&partition(&b)), ConfigError::Truncated);
     // A length that runs past the body.
     let mut b = body(&records());
-    b.extend_from_slice(&[0, 9, 0, 10, 1, 2]);
+    b.extend_from_slice(&[0, 10, 0, 10, 1, 2]);
     assert_eq!(error(&partition(&b)), ConfigError::Truncated);
 }
 
 #[test]
 fn unknown_tags_are_refused() {
-    for tag in [0u16, 9, 255, u16::MAX] {
+    for tag in [0u16, 10, 255, u16::MAX] {
         let mut r = records();
         r.push((tag, vec![0; 4]));
         assert_eq!(
@@ -604,6 +605,7 @@ impl Rng {
             cluster: self.bytes(),
             internal: self.bytes(),
             raft: self.bytes(),
+            storage: self.bytes(),
         };
         JoinConfig::new(
             self.bytes(),
@@ -669,6 +671,7 @@ fn new_holds_the_parser_rules() {
         cluster: [6; 32],
         internal: [7; 32],
         raft: [8; 32],
+        storage: [8; 32],
     };
     let address: SocketAddr = "192.0.2.10:7443".parse().unwrap();
     let make = |addresses: Vec<SocketAddr>, name: &str| {
@@ -744,6 +747,7 @@ fn the_unpadded_config_is_the_partition_without_its_zeros() {
             cluster: [4; 32],
             internal: [5; 32],
             raft: [6; 32],
+            storage: [6; 32],
         },
     )
     .unwrap();

@@ -1,0 +1,47 @@
+[package]
+name = "nl-library"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "NineLives' workload library: a manifest read and checked, and the entry clients draw (library.md, 0024)"
+publish = false
+
+# No serde derive, as in the init: a manifest is walked key by key, so every
+# problem in it is found in one pass and says where it is.
+[dependencies]
+serde_json = "1.0.157"
+# The hash a manifest is named by. RustCrypto, as in the join.
+sha2 = { version = "0.11.3", default-features = false }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "std", "serde"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

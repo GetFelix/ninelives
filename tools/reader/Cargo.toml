@@ -13,18 +13,25 @@ workspace = "../fx"
 # client of another minor version.
 [dependencies]
 anyhow = "1.0.100"
+# Reads the principal a token names from its sub claim, as felix-client reads
+# its exp. The version felix-client uses.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 felix-client = "=0.8.1"
 # The commit of felixd's tag v0.2.0-preview.3. A tag can be moved.
 felixd-core = { version = "=0.2.0-preview.3", git = "https://github.com/GetFelix/felixd", rev = "d641ef94a55cd1d68a77cc77af1404bdf0c5ce38" }
 # Already under felix-client; reads several workloads at once.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+# The name service's paths, keys and tree, from the program's own crate, so a
+# client reads names by the rules the program writes them by (names.md).
+nl-names = { path = "../../system/names" }
+# A token's claims. Already under nl-names.
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
-serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["test-util"] }
 
 [features]

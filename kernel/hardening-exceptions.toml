@@ -80,8 +80,8 @@ reason = "glibc registers rseq for every thread (kernel.md, EXPERT options)."
 [[exception]]
 option = "CONFIG_SCHED_CORE"
 arch = ["x86_64", "aarch64"]
-profiles = ["base"]
-reason = "Core scheduling only acts on tasks given a cookie, and nothing in the base image sets one; it would add a prctl interface for nothing. The compute profile builds it, where the VM driver gives each VM a cookie (#347). SMT is reopened with bare metal (M5)."
+profiles = ["base", "guest"]
+reason = "Core scheduling only acts on tasks given a cookie, and nothing in the base image sets one; it would add a prctl interface for nothing. The compute profile builds it, where the VM driver gives each VM a cookie (#347). SMT is reopened with bare metal (M5). The guest profile's VM belongs to one program, and the host's cookie keeps it off other VMs' SMT threads."
 
 [[exception]]
 option = "CONFIG_SLUB_DEBUG"

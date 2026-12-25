@@ -3,10 +3,12 @@
 //! felixd-driver's reconcile loop, with each step taken by the volume store.
 //!
 //! - [`wire`]: the desired entries it reads and the status it reports.
+//! - [`host`]: its side of the shared host loop.
 //! - [`plugin`]: the volume plugin: what a volume is, what to report and
 //!   what to do next, and the store's side of each step.
 
 #![deny(unsafe_code)]
 
+pub mod host;
 pub mod plugin;
 pub mod wire;

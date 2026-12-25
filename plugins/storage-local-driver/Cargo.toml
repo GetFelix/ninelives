@@ -13,6 +13,8 @@ anyhow = "1.0.104"
 felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
 # The volume store whose steps the driver takes.
 nl-storage-local = { path = "../storage-local" }
+# The host loop, shared with the VM driver.
+nl-driver-host = { path = "../driver-host" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 

@@ -32,6 +32,8 @@ struct Qemus {
     /// Slots whose cgroup still holds a process with no launcher to say
     /// so: left out of `busy` (#473).
     orphans: Mutex<Vec<u16>>,
+    /// Slots emptied before a start, in order.
+    resets: Mutex<Vec<u16>>,
 }
 
 #[derive(Clone, Default)]
@@ -89,14 +91,26 @@ impl Launcher for FakeLauncher {
         args: Vec<String>,
         mut fds: Vec<OwnedFd>,
         note: Note,
+        pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
-        let slot = self
-            .0
-            .slot
-            .lock()
-            .unwrap()
-            .unwrap_or(self.0.starts.lock().unwrap().len() as u16);
+        let busy = self.0.busy.lock().unwrap().clone();
+        let slot = match &pick {
+            Pick::Slot(s) if busy.contains(s) => return Err(PoolError::Full),
+            Pick::Slot(s) => *s,
+            Pick::Any { except } => match *self.0.slot.lock().unwrap() {
+                Some(s) => s,
+                None => {
+                    let first = self.0.starts.lock().unwrap().len() as u16;
+                    (first..u16::MAX)
+                        .find(|s| !except.contains(s) && !busy.contains(s))
+                        .ok_or(PoolError::Full)?
+                }
+            },
+        };
         note(slot).map_err(|e| PoolError::Note(e.to_string()))?;
+        if matches!(pick, Pick::Any { .. }) {
+            self.0.resets.lock().unwrap().push(slot);
+        }
         if *self.0.ends.lock().unwrap() {
             self.0.busy.lock().unwrap().push(slot);
             return Err(PoolError::Closed);
@@ -330,7 +344,7 @@ async fn an_exit_nobody_asked_for_is_a_crash() {
     assert_eq!(seen.crashes, 1);
     // Started again and crashed again: two in a row.
     h.start(&spec(), 3, 5, &key("start")).await.unwrap();
-    launcher.exit(1, Exit::Code(1));
+    launcher.exit(0, Exit::Code(1));
     let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: false, .. })).await;
     assert_eq!(seen.crashes, 2);
     let _ = id;
@@ -494,9 +508,22 @@ async fn a_slot_used_again_is_the_new_vms_alone() {
         ..spec()
     };
     h.start(&spec(), 3, 5, &key("start")).await.unwrap();
-    // web-1 ends, and before anything looks, db-1 starts in its slot.
+    // web-1 ends. Its disks are still here, so its slot stays its own
+    // (decision 0017): db-1 is not started there.
     launcher.exit(2, Exit::Signal(11));
+    assert_eq!(
+        h.start(&db, 1, 6, &key("start")).await.unwrap(),
+        Verdict::Failed
+    );
+    assert!(launcher.0.resets.lock().unwrap().eq(&[2]));
+    // Once web-1 is drained from here, db-1 starts in its slot, emptied
+    // first.
+    assert_eq!(
+        h.drain(&web, 5, &key("drain")).await.unwrap(),
+        Verdict::Done
+    );
     h.start(&db, 1, 6, &key("start")).await.unwrap();
+    assert!(launcher.0.resets.lock().unwrap().eq(&[2, 2]));
     assert!(!h.dir(&web).join("record").exists());
     // A driver that starts now takes the slot for db-1's.
     let h2 = again(&launcher, &h.run);
@@ -759,4 +786,35 @@ async fn a_restarted_driver_knows_the_spec_its_qemu_runs() {
     let h3 = again(&launcher, &h.run);
     h3.adopt().await.unwrap();
     assert_eq!(h3.see(&spec().id).await.unwrap().spec, None);
+}
+
+#[tokio::test]
+async fn a_vm_keeps_its_slot_while_its_disks_are_here() {
+    // #477: started again after an exit, and after a driver restart, it
+    // goes back to its own slot, not emptied; a new VM passes it over.
+    let (h, launcher) = host("kept-slot");
+    let db = VmSpec {
+        id: VmId::new("db-1").unwrap(),
+        ..spec()
+    };
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    launcher.exit(0, Exit::Signal(11));
+    eventually(&h, |q| matches!(q, Qemu::Exited { .. })).await;
+    let h2 = again(&launcher, &h.run);
+    h2.adopt().await.unwrap();
+    h2.start(&db, 1, 6, &key("start")).await.unwrap();
+    assert_eq!(
+        h2.start(&spec(), 3, 7, &key("start")).await.unwrap(),
+        Verdict::Done
+    );
+    let slots: Vec<u16> = launcher
+        .0
+        .starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(slots, [0, 1, 0]);
+    assert!(launcher.0.resets.lock().unwrap().eq(&[0, 1]));
 }

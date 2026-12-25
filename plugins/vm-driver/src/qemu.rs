@@ -43,7 +43,7 @@ use nl_vm_qemu::{Fd, Qemu, VmId, VmSpec};
 use tokio::sync::oneshot;
 
 use crate::plugin::{Hypervisor, Seen};
-use crate::pool::{Exit, Note, PoolError};
+use crate::pool::{Exit, Note, Pick, PoolError};
 
 /// How long a VM runs before a crash counts as the first again.
 pub const STEADY: Duration = Duration::from_secs(600);
@@ -115,6 +115,7 @@ pub trait Launcher: Send + Sync {
         args: Vec<String>,
         fds: Vec<OwnedFd>,
         note: Note,
+        pick: Pick,
     ) -> impl Future<Output = Result<(u16, oneshot::Receiver<Exit>), PoolError>> + Send;
     /// The slots that run a child.
     fn busy(&self) -> impl Future<Output = Result<Vec<u16>, PoolError>> + Send;
@@ -151,8 +152,9 @@ impl Launcher for PoolLauncher {
         args: Vec<String>,
         fds: Vec<OwnedFd>,
         note: Note,
+        pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
-        let child = self.pool.start_noted(args, fds, note).await?;
+        let child = self.pool.start_picked(args, fds, note, pick).await?;
         Ok((child.slot, child.exited))
     }
     async fn busy(&self) -> Result<Vec<u16>, PoolError> {
@@ -243,6 +245,9 @@ pub struct QemuHost<L, V, T> {
     /// The VM each slot was last started for. A slot is used again as soon
     /// as its child is gone, so a kill looks here first, with the lock held.
     owners: Arc<Mutex<BTreeMap<u16, String>>>,
+    /// The slot each VM keeps while its disks are here (until `drain`), by
+    /// VM: its `slot` file, read back by `adopt`.
+    pins: Arc<Mutex<BTreeMap<String, u16>>>,
     clock: Instant,
     /// Set once [`Self::adopt`] has run: nothing is started before the
     /// driver knows what an earlier one left running (#474).
@@ -299,9 +304,14 @@ fn kept_spec(dir: &Path, id: &VmId, version: u64) -> Option<VmSpec> {
 
 /// Writes a VM's record whole or not at all.
 fn write_record(dir: &Path, text: &str) -> std::io::Result<()> {
-    let temp = dir.join(".record.tmp");
-    std::fs::write(&temp, text)?;
-    std::fs::rename(&temp, dir.join("record"))
+    write_whole(dir, "record", text.as_bytes())
+}
+
+/// Writes `dir/name` whole or not at all.
+fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&temp, bytes)?;
+    std::fs::rename(&temp, dir.join(name))
 }
 
 /// Removes `dir`'s record if it names `slot`.
@@ -411,6 +421,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             crashes: Mutex::new(BTreeMap::new()),
             fenced: Mutex::new(BTreeMap::new()),
             owners: Arc::new(Mutex::new(BTreeMap::new())),
+            pins: Arc::new(Mutex::new(BTreeMap::new())),
             clock: Instant::now(),
             adopted: std::sync::atomic::AtomicBool::new(false),
         }
@@ -464,6 +475,17 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             let Some(id) = entry.file_name().to_str().and_then(|n| VmId::new(n).ok()) else {
                 continue;
             };
+            match std::fs::read_to_string(entry.path().join("slot")) {
+                Ok(text) => {
+                    let slot = text
+                        .trim()
+                        .parse::<u16>()
+                        .with_context(|| format!("{}'s slot", id.as_str()))?;
+                    Self::lock(&self.pins).insert(id.as_str().to_owned(), slot);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("{}'s slot", id.as_str())),
+            }
             let text = match std::fs::read_to_string(entry.path().join("record")) {
                 Ok(text) => text,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -771,9 +793,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         if self.adopted.load(std::sync::atomic::Ordering::Acquire) && !self.settle(&spec.id).await {
             let dir = self.dir(&spec.id);
             std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
-            let temp = dir.join(".entry.tmp");
-            std::fs::write(&temp, entry_text(version, entry))?;
-            std::fs::rename(&temp, dir.join("entry"))?;
+            write_whole(&dir, "entry", &entry_text(version, entry))?;
         }
         self.start(spec, version, epoch, key).await
     }
@@ -841,10 +861,31 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         }
         // Before the start is sent, so a driver that ends right after it
         // leaves word of the QEMU it started.
+        let pinned = Self::lock(&self.pins).get(id.as_str()).copied();
+        let pick = match pinned {
+            Some(slot) => Pick::Slot(slot),
+            None => Pick::Any {
+                except: Self::lock(&self.pins).values().copied().collect(),
+            },
+        };
         let note: Note = {
-            let (owners, run, dir) = (self.owners.clone(), self.run.clone(), dir.clone());
+            let (owners, pins, run, dir) = (
+                self.owners.clone(),
+                self.pins.clone(),
+                self.run.clone(),
+                dir.clone(),
+            );
             let id = id.as_str().to_owned();
             Box::new(move |slot| {
+                // Another VM's since this start was asked: not taken.
+                let mut pins = Self::lock(&pins);
+                if pins.iter().any(|(vm, s)| *s == slot && *vm != id) {
+                    return Err(std::io::Error::other("the slot is another VM's"));
+                }
+                if pins.get(&id) != Some(&slot) {
+                    write_whole(&dir, "slot", format!("{slot}\n").as_bytes())?;
+                    pins.insert(id.clone(), slot);
+                }
                 let mut owners = Self::lock(&owners);
                 // The slot is free, so whatever VM had it has ended, though
                 // its loop may not have looked since: its record must not
@@ -859,7 +900,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 Ok(())
             })
         };
-        let (slot, exited) = match self.launcher.start(args, fds, note).await {
+        let (slot, exited) = match self.launcher.start(args, fds, note, pick).await {
             Ok(started) => started,
             // Whether it started is not known: the record stays for the
             // next driver.
@@ -936,7 +977,10 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         Self::lock(&self.fenced).remove(id.as_str());
         Self::lock(&self.vms).remove(id.as_str());
         Self::lock(&self.crashes).remove(id.as_str());
+        // Its disks are gone from here: its slot may pass to another VM,
+        // emptied first.
         let _ = std::fs::remove_dir_all(self.dir(id));
+        Self::lock(&self.pins).remove(id.as_str());
         Ok(Verdict::Done)
     }
 

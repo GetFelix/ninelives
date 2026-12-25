@@ -34,8 +34,12 @@ import threading
 import time
 
 IMAGE = "localhost/felixd:local"
-DOCKERFILE = """FROM public.ecr.aws/docker/library/ubuntu:24.04
-RUN groupadd --gid 65532 felixd && useradd --uid 65532 --gid 65532 --create-home felixd
+# On the brokers' image, which the stack needs anyway: one registry less to
+# fail. Its libraries are those felixd's own Dockerfile runs it with.
+DOCKERFILE = """FROM {base}
+USER 0:0
+RUN install -d -o 65532 -g 65532 /home/felixd && usermod --home /home/felixd felix
+HEALTHCHECK NONE
 COPY felixd /usr/local/bin/felixd
 COPY *.wasm /usr/local/share/felixd/
 USER 65532:65532
@@ -141,10 +145,19 @@ def main():
     shutil.copy(a.felixd, build / "felixd")
     for module in a.wasm.glob("*.wasm"):
         shutil.copy(module, build)
-    (build / "Dockerfile").write_text(DOCKERFILE)
+    stack = Stack(a.felixd_src)
+    base = json.loads(stack("config", "--format", "json"))["services"]["broker-1"]["image"]
+    for left in reversed(range(3)):
+        try:
+            stack("pull", "-q", "broker-1", "felix-controlplane", "producer")
+            break
+        except SystemExit:
+            if not left:
+                raise
+            time.sleep(20)
+    (build / "Dockerfile").write_text(DOCKERFILE.format(base=base))
     run("docker", "build", "-q", "-t", IMAGE, build)
 
-    stack = Stack(a.felixd_src)
     processes = []
     try:
         check(a, stack, work, processes)

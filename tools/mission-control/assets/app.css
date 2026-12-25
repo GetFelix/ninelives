@@ -169,7 +169,7 @@ a.chip,button.chip{cursor:pointer}
 .btn,.icon-btn,.chip,.pos,.nav a,.t-row,.list-row,.tabbar a{transition:background-color var(--speed) var(--ease-fade),color var(--speed) var(--ease-fade),border-radius var(--speed-move) var(--ease-move)}
 .btn:not(.off):active,.icon-btn:active,button.chip:active,a.chip:active,.pos:active,.tabbar a:active{border-radius:var(--radius-xs)}
 /* forced colours drop every fill, so what is chosen gets a line */
-@media (forced-colors:active){.seg .btn,.tabbar a{border:1px solid ButtonText}:is(.seg .btn.on,.tabbar a.on,.nav a.on,.t-row.active,.list-row.sel,.table tr.sel):not(:focus-visible){outline:2px solid Highlight;outline-offset:-2px}}
+@media (forced-colors:active){.seg .btn,.tabbar a{border:1px solid ButtonText}:is(.btn.on,.tabbar a.on,.nav a.on,.t-row.active,.list-row.sel,.table tr.sel):not(:focus-visible){outline:2px solid Highlight;outline-offset:-2px}}
 /* data */
 .table{width:100%;border-collapse:collapse}
 .table th{font:var(--weight-medium) var(--text-xs)/1.3 var(--font-sans);color:var(--muted);text-align:left;padding:var(--space-2);border-bottom:1px solid var(--line);white-space:nowrap;text-transform:uppercase;letter-spacing:var(--tracking-label)}
@@ -177,7 +177,7 @@ a.chip,button.chip{cursor:pointer}
 .table .num{text-align:right;font-family:var(--font-mono);font-variant-numeric:tabular-nums}
 .table tbody tr:hover td{background:var(--hover)}
 .table tr.sel td{background:var(--accent-soft)}
-.table tr.sel td:first-child{font-weight:var(--weight-bold)}
+.table tr.sel :is(td:first-child,td.check+td){font-weight:var(--weight-bold)}
 .table tr.click{cursor:pointer}
 .scroll{overflow-x:auto}
 .count-row{display:grid;grid-template-columns:170px minmax(0,1fr) 260px;gap:var(--space-3);align-items:center;border-top:1px solid var(--line);padding:var(--space-1) 0}

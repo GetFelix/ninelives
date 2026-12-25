@@ -528,7 +528,9 @@ fn kind(r: &mut Reader<'_>) -> Option<Kind> {
     match kind.as_str() {
         "text" => Some(Kind::Text),
         "field" => Some(Kind::Field),
+        "fields" => Some(Kind::Fields),
         "pairs" => Some(Kind::Pairs),
+        "json" => Some(Kind::Json),
         "number" => {
             let (min, max) = (r.maybe_number("min"), r.maybe_number("max"));
             if let (Some(min), Some(max)) = (min, max)
@@ -552,7 +554,7 @@ fn kind(r: &mut Reader<'_>) -> Option<Kind> {
         _ => {
             r.problem(
                 "type",
-                format!("{kind:?} is not text, number, duration, field or pairs"),
+                format!("{kind:?} is not text, number, duration, field, fields, pairs or json"),
             );
             None
         }

@@ -93,7 +93,22 @@ fn problem_with(setting: &Setting, value: &str) -> Option<String> {
                 None
             }
         }
+        Kind::Fields => fields_problem(value),
         Kind::Pairs => pairs_problem(value),
+        Kind::Json => match serde_json::from_str(value) {
+            Ok(serde_json::Value::Object(_)) => None,
+            Ok(_) => Some("is JSON, but not an object".to_owned()),
+            Err(why) => Some(format!("is not JSON: {why}")),
+        },
+    }
+}
+
+/// Places of fields as the `mask` workload reads them.
+fn fields_problem(text: &str) -> Option<String> {
+    let mut places = text.split(',').map(str::trim).filter(|p| !p.is_empty());
+    match places.clone().find(|place| !is_pointer(place)) {
+        Some(place) => Some(format!("{place:?} is not a field such as /user/email")),
+        None => places.next().is_none().then(|| "holds no field".to_owned()),
     }
 }
 

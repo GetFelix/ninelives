@@ -152,8 +152,13 @@ pub enum Kind {
     },
     /// Where a field is in a JSON record, as a JSON pointer.
     Field,
+    /// Places of fields, separated by commas. `*` in one is every element of
+    /// a list or every field of an object.
+    Fields,
     /// `value=output` pairs, separated by commas.
     Pairs,
+    /// A JSON object, such as a schema.
+    Json,
 }
 
 impl Kind {
@@ -163,7 +168,9 @@ impl Kind {
             Kind::Number { .. } => "number",
             Kind::Duration { .. } => "duration",
             Kind::Field => "field",
+            Kind::Fields => "fields",
             Kind::Pairs => "pairs",
+            Kind::Json => "json",
         }
     }
 }

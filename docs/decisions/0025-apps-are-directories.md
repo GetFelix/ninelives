@@ -1,6 +1,6 @@
 # 0025: An app is a directory of programs, not a new kind of thing
 
-**Status:** Proposed. Extends [0024](0024-workload-library.md), whose entries
+**Status:** Accepted, 2026-12-25. Extends [0024](0024-workload-library.md), whose entries
 start one workload each. Nothing in it is built.
 
 ## Context

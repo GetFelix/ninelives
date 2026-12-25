@@ -1,0 +1,326 @@
+# Web gateway (`nl-web`, `nl-web-certs`)
+
+Status: design, in review, for the plan's step after the app runner. It builds on
+[0025](../decisions/0025-apps-are-directories.md),
+[0026](../decisions/0026-a-program-sees-its-names.md) and
+[0027](../decisions/0027-questions-are-records-first.md), and on felixd's
+[requests with answers](https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md).
+Nothing in it is built.
+
+## What it does
+
+It gives an app an address on the web. A person opens
+`https://receipts.example.org`, signs in once, and uses a program that lives on
+the log. The gateway ends TLS, checks who is there, writes each request to the
+program's input as a call, waits for the answer, and sends it back. It keeps the
+certificates valid. It holds nothing that the log doesn't have, so any number of
+gateways can stand side by side, and one can be switched off at any time.
+
+## What it does not do
+
+- **Serve Mission control, `fx` or Felix.** A browser gets no way to the
+  cluster's own records through it
+  ([0020](../decisions/0020-browser-read-path.md)). It serves apps.
+- **Hold a person's Felix token.** It never asks for one. It publishes as
+  itself and says who it checked.
+- **Balance, rewrite or cache.** No rules language, no header rewriting, no
+  shared cache.
+- **Put two apps on one host name.** A browser separates sites by host name, and
+  two apps under one could read each other's pages.
+- **Carry raw TCP or UDP.** A VM that serves something else has an address on its
+  network, as today.
+- **Replace felix-gateway.** That one gives a signed-in person's page a
+  WebSocket to the streams of one scope, with the person's own Felix rights
+  narrowed to it. It is right for a page that works on streams itself, such as a
+  shared board. This one takes plain HTTP, from people and programs that Felix
+  doesn't know, and gives them no Felix rights.
+- **Call out.** That is `felixd-http` (felixd #455).
+- **Pass web software in a VM through unrecorded.** 0027 doesn't allow it. See
+  the first open question.
+
+## Interfaces
+
+### Where it runs
+
+On machines of a profile of their own, `edge`: `base` with the plugin
+`ninelives:web`, no VMs, no broker and no felixd. It is the one kind of machine
+that strangers may reach, so what a break-in there gets is kept small. An edge
+machine has two network cards: one on the machines' network, one facing out.
+Ports 443 and 80 are open on the second only, the join and Felix's client on the
+first.
+
+It can be a very small machine. A home with a single machine has none, and keeps
+to addresses inside until it adds one.
+
+### Opening an address
+
+A request to admission, like any other
+([0025](../decisions/0025-apps-are-directories.md)):
+
+```json
+{"format": 2, "type": "ninelives:web/open@1", "key": "receipts.example.org",
+ "body": {"app": "receipts",
+          "site": "sha256:77c1…",
+          "calls": [{"path": "/api/", "to": "desk", "what": "receipts:desk/web@1"}],
+          "live": [{"path": "/live/totals", "program": "desk", "view": "totals"}],
+          "who": {"groups": ["accounting"]},
+          "limits": {"per_person_s": 20, "body_kib": 1024}}}
+```
+
+- The key is the whole host name. `ninelives:web/close@1` closes it.
+- `site`: files the browser loads, fixed by their hash. Optional.
+- `calls`: which program of the app hears what is under a path. The longest path
+  wins.
+- `live`: outputs of a program that a page may follow.
+- `who`: `"anyone"`, `{"people": true}` for everyone who can sign in, or groups.
+  There is no default. A request without it is refused.
+
+Grants: `web.open` on the host name, so the policy says which team may use which
+domain, and `app.update` on the app. A name another app holds is refused as
+`exists`. The library fills in the body from the entry and the person adds the
+host name and `who`.
+
+The path of an open address is `/web/receipts.example.org`, computed from the
+decision.
+
+### A request becomes a call
+
+For a request under a `calls` path the gateway publishes to the program's input
+(457, section 2). The head is a call's, with what came from the web under `web`:
+
+```json
+{"call": 1, "id": "01JG…", "what": "receipts:desk/web@1",
+ "by": 1798190400000000, "as": "p:okta|ana",
+ "web": {"method": "POST", "path": "/api/receipts", "query": "draft=1",
+         "headers": [["content-type", "application/json"]]}}
+```
+
+- **`as`** is the person the gateway checked, under the same name Felix gives
+  them ([#338](https://github.com/GetFelix/ninelives/issues/338)), or
+  `anyone`. The program believes it because its settings name the gateway's
+  principal, and from no other publisher. What a browser sends can't set it.
+- **`id`** is new for each request. If the page sent `Idempotency-Key`, it is the
+  SHA-256 of the person, the host and that key instead, each with its length in
+  front, so a page that tries
+  again gets the first answer. For `anyone` the header is ignored, or a stranger
+  could ask for another's answer.
+- **`by`** is 30 s from now, or less if the address says so.
+- **Headers** passed on: `accept`, `accept-language`, `content-type`,
+  `if-none-match`, `if-match`, and those the address lists. Never `cookie`,
+  `authorization` or the browser's address, since a call stays on the log.
+- **The path, the query and the body do stay on the log**, for as long as the
+  stream keeps them. The page that asks for the address says so. A program whose
+  pages take passwords or put secrets in a link shouldn't be opened this way.
+- **Bodies** are at most 1 MiB by default and 4 MiB at most. A larger file goes
+  beside the log, which waits for the chunk store to take other writers
+  (felixd #77).
+
+The answer has a head `{"status": 200, "headers": [...]}` and the bytes.
+`set-cookie` and the security headers below are dropped from it.
+
+| What the gateway reads | What the browser gets |
+|---|---|
+| `answered` | The status, headers and body |
+| `refused` | 409 with `code` and `detail` as JSON. 403 for the code `not_allowed` |
+| `expired`, or nothing by `by` | 504 with the call's id. It says that the call may still be carried out if it was taken up in time |
+| The publish was refused or unsure | 503 with the id |
+
+A `GET` is a call like the others. A page that shows a lot should read a live
+view, which costs the log nothing.
+
+### Live views
+
+`GET /live/totals` answers with server-sent events: the newest value of each key
+of that output, then every change. The gateway follows the cache `views`, which
+felixd already keeps. Nothing is asked of the program, so there is nothing to
+record. The connection is closed after an hour and the browser opens it again,
+so who may read is checked at least that often.
+
+This is one way only, for readers who have no rights in Felix. A page that needs
+both ways uses felix-gateway, as 0027 says.
+
+### Files
+
+`site` is a tar of at most 32 MiB and 2,000 files, kept with the images
+([vm-images.md](vm-images.md)) and fetched and checked by the gateway. Files are
+sent with their hash as `etag`. `/` is `index.html`. There is no directory
+listing and no file whose name starts with a dot, apart from
+`.well-known/`.
+
+Every answer of every kind carries `strict-transport-security`,
+`x-content-type-options: nosniff`, `referrer-policy: same-origin`,
+`frame-ancestors 'none'`, and for files a `content-security-policy` that allows
+only the address itself. An entry that needs more says so, and the page that asks
+for the address shows it.
+
+### Sign-in
+
+The cluster's identity provider and its groups are #338's. The gateway is one
+more client of that provider, with the code flow and PKCE.
+
+1. A person without a session is sent to one host, `sign-in.<domain>`, and from
+   there to the provider. So the provider knows one return address, whatever is
+   opened later. The sign-in host sends people back only to a host that is open
+   now, over HTTPS and to its fixed return path, so it can't be used to send them
+   or their note anywhere else.
+2. The sign-in host checks the provider's token and sends the person back to the
+   app's host with a sealed note: who, their groups, the host it is for, valid for
+   60 s, and tied to a cookie the app's host set at the start.
+3. The app's host sets its own session cookie, `__Host-nl`, `Secure`, `HttpOnly`,
+   `SameSite=Lax`: who, their groups, and when it ends, sealed with a key the
+   gateways share. 12 hours, and groups are asked for again after one hour, or
+   the session ends.
+
+No gateway keeps a session. Signing a person out everywhere is a record,
+`ninelives:web/sign-out@1` with a person and a time. Every gateway refuses
+sessions older than it. A session of a person whose provider account is closed
+ends within the hour.
+
+A request that isn't `GET` or `HEAD` needs an `Origin` that is the address
+itself, so another site can't act for a person who is signed in.
+
+Programs that call without a browser use Felix, or a call of their own with a
+token from the provider as `Authorization: Bearer`, checked for this address as
+its audience.
+
+### Certificates
+
+`nl-web-certs`, a second service on the same machine with a user of its own,
+gets certificates by ACME.
+
+- **Each edge machine makes its own keys**, for its account and for each host
+  name, and no key leaves it. So nothing secret is on the log, and a machine that
+  is replaced takes nothing with it.
+- **Port 80** answers nothing but an authority's question. Everything else there
+  is sent to the same address on HTTPS.
+- **HTTP-01.** The authority asks for a file on port 80, and may ask any of the
+  edge machines. The answer to it isn't secret, so the machine writes it as an
+  observed record and all of them serve it.
+- **DNS-01**, for a host that the internet can't reach: the machine writes the
+  record it needs as an observed record, and a small workload for the DNS
+  provider sets it by a web call. It is what makes a certificate possible for a
+  name inside a home.
+- It asks again when a third of the life is left, at a time chosen at random in
+  that day, and orders at most 5 an hour. It uses the authority's test service
+  until an address was opened successfully once.
+- Each machine reports, per name, when its certificate ends and who issued it.
+  Mission control warns when less than a fifth of its life is left.
+
+Host names in public certificates are published in public logs. The request page
+says so before it is sent.
+
+## Invariants
+
+- **W1.** A program does nothing for a request before the request is on its input
+  stream, and a browser gets no program's answer that isn't on its output.
+- **W2.** `as` is a person whose session or token this gateway checked for this
+  host, or `anyone`.
+- **W3.** A gateway can publish only to programs that an accepted `web/open`
+  names, and can read only its own answers and the views named there.
+- **W4.** No cookie, bearer token, client address or key is in a record.
+- **W5.** Gateways hold no state that matters: stopping one loses at most the
+  connections it had, and a page that tries again with its key gets its answer
+  from another.
+- **W6.** No private key leaves the machine it was made on.
+- **W7.** An address is never open to `anyone` unless the request said so.
+
+## Failure modes
+
+| Failure | What happens | Why that is acceptable |
+|---|---|---|
+| A gateway stops with requests waiting | The browser's connection breaks. The calls stand, and the program answers them | A page that sent a key asks again and gets the same answer |
+| Felix can't be reached | 503. Files are still served | The gateway knows no other truth |
+| A program is slow or down | 504 at `by`. At most 256 requests wait per address, then 503 at once | One slow app doesn't hold up the others |
+| The identity provider is down | Nobody new signs in. Sessions last until their groups are due | As Mission control |
+| The authority is down | Nothing until the certificate ends, which is weeks. Then the browser refuses the page | A warning has stood for days |
+| A clock is wrong | S15's clock service comes first: without a checked time the gateway doesn't start | Sessions and certificates both need the time |
+| A flood from outside | Limits per address and per person, a cap on open connections and header sizes, 10 s to send a head. Past that it is the network's | Behind it only the edge machine is slow |
+| Someone opens a name that isn't theirs in DNS | The certificate is refused, and the address says so | The name's owner decides |
+
+## Security
+
+- **Runs as.** `nl-web`: a user of its own with the ports handed to it by the
+  init, no capability, no file beyond its cache and its certificates' keys, which
+  it can read and not write. `nl-web-certs`: another user, port 443 out to the
+  authority, and no port in.
+- **Reaches.** `nl-web`: Felix, the store of files, the identity provider. Not
+  another machine's services, a guest, or the deployment's other networks (S18).
+- **Trusts.** Nothing from a browser. The HTTP parser is a widely used Rust one,
+  behind size and time limits. Request smuggling needs two parsers that differ,
+  and there is one: what goes on is a record.
+- **What a break-in gets.** Whoever takes over an edge machine can act as anyone
+  who may use the addresses there, towards those apps, and see what goes by until
+  it is found. They can't read other streams, start or stop anything, reach a
+  guest or sign in to Felix as a person. Every call they made is on the log with
+  that machine as its publisher. The answer is to revoke the machine
+  ([replace-compromised.md](replace-compromised.md)) and to change the key for
+  sessions.
+- **The key for sessions** is the one secret the edge machines share. Until the
+  cluster has a source for secrets ([plugins.md](../plugins.md), open), one is
+  put in the join configuration of edge machines. The join wipes that
+  configuration once it has read it, so changing the key takes a new join of each
+  edge machine: slow for the day it is needed most ([below](#open-questions)).
+- **Requirements.** S7: two ports, on one interface of one profile. S8, S15, S18,
+  S19.
+- **Threats.** The threat model has no attacker who comes from the web, since
+  nothing listened there. It gains one before anything here is built, with rows
+  for a request that forges who sent it, an edge machine that is taken over and
+  acts for people, and another site that acts for a person who is signed in.
+
+## Test plan
+
+| Test | Where |
+|---|---|
+| W1, W5: two gateways, one killed between publish and answer; the page's second try gets the first answer | felixd's test cluster |
+| W2: every header and body that could set `as`; a session for one host used on another; a note used twice, late or without its cookie | Unit, and a browser in CI |
+| W3: with the gateway's own token, publish to a program that isn't named and read another's answer | felixd's test cluster |
+| W4: known secrets in cookies and headers, then a search of every record | felixd's test cluster |
+| W6, renewal, a failed order, a wrong clock | Against a local ACME test server |
+| Sign-in, sign-out everywhere, a person taken out of a group | Against a small provider in the test |
+| Limits: slow heads, large heads, many connections, a program that never answers | Load test in CI |
+| Two ports open and no more, from both sides | qemu, `edge` image |
+| What a request costs, browser to answer, and how many a small edge machine carries | Real hardware |
+
+## Order of work
+
+1. `nl-web` with one address, `anyone`, calls and answers, a certificate from a
+   file. Needs requests with answers.
+2. `web/open` and `web/close` in admission, the path, the page in Mission
+   control.
+3. Files and live views.
+4. `nl-web-certs` with HTTP-01.
+5. The `edge` profile and image.
+6. Sign-in, after #338.
+7. DNS-01, after web calls.
+
+## Open questions
+
+- **Web software in a VM.** Most of what people want to run, such as Nextcloud or
+  Vaultwarden, is a web site already, with uploads, long downloads and
+  WebSockets. As calls it would be slow, large on the log, and partly
+  impossible. The proposal is a third kind of path, `pages`: the gateway checks
+  who is there as for any address, then passes the connection to the VM's port.
+  The log has the address, who may use it, and who signed in when, and not each
+  request. The program in the VM is as recorded as it is today when its VM has an
+  address on the network. **This is an exception to 0027 and needs a decision
+  record.** Without it, such a VM keeps an address of its own and gets no sign-in
+  or certificate from the cluster. It also needs a way in: a guest may not talk to
+  the machines' network ([guest-network.md](guest-network.md)), so the edge
+  machine's outer card would be the one that reaches guests.
+- **Who writes the gateway's grants.** Each open address needs two: publish to
+  the program's input, and read its answers for the gateway. A standing grant on
+  every program would break W3. Pick: what acts on admission's decision writes
+  them into one Felix role, and may change nothing but that role. Felix has to be
+  able to limit it so.
+- **How the key for sessions changes.** After a break-in it has to, within
+  minutes and on every edge machine. It waits for the cluster's source for
+  secrets, and sign-in isn't offered before there is a way.
+- **A home with one machine.** `edge` and `compute` in one image would put the
+  internet's port beside the VMs. Pick: not offered until someone has weighed it
+  for that case, and a home starts with addresses inside its network.
+- **felix-gateway on the same machines.** A path of kind `scope` could pass a
+  WebSocket to a felix-gateway beside `nl-web`, so that a shared board and its
+  sign-in have one address. Pick: after sign-in works, since both use the same
+  provider.
+- **Passkeys without an identity provider**, for a home that has none. The
+  library has entries that are one. Left out.

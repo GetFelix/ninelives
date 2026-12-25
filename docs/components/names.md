@@ -200,11 +200,12 @@ writes as an `entry` output too, at most 1,024 names, once the cache exists.
 
 ### Computed paths
 
-Built for `/vm`, `/vol` and `/node`, the part of
-[#505](https://github.com/GetFelix/ninelives/issues/505) that rests on
-accepted records ([fx's computed paths](fx.md#computed-paths)). `/net`,
-`/app` and `/lib` stay reserved and not built: no record they would read
-exists yet ([Not yet](#not-yet)).
+Built for `/vm`, `/vol`, `/node`, `/lib` and `/app`
+([#505](https://github.com/GetFelix/ninelives/issues/505), [fx's computed
+paths](fx.md#computed-paths)). `/net` stays reserved and not built: no
+record it would read exists yet ([Not yet](#not-yet)). `/lib` and `/app`
+are built against the formats their accepted designs give, and nothing on
+main writes those records yet, so on a cluster today they are empty.
 
 **A kind's directory.** A resource kind gets a top-level directory from its
 plugin's declaration ([plugins.md](../plugins.md#what-a-declaration-says)):
@@ -299,15 +300,63 @@ must not. storage-local's id rule (1 to 64 bytes of `a-z`, `0-9` and `-`)
 fits a path segment as it is. Which VM a volume belongs to is in its
 listing line and its `spec` (`owner`); a VM's own disks are in its `spec`.
 
+#### The library and apps
+
+Neither is a plugin's kind, so neither is in the reader's `KINDS`. Each has a
+module of its own in the reader, `library` and `apps`, which fx reads
+through and mission control can too.
+
+| Path | Points at | On the log? |
+|---|---|---|
+| `/lib/` | the publishers with an entry in the library program's view | |
+| `/lib/<publisher>/` | that publisher's entries, the newest version of each, with its name, version and state | |
+| `/lib/<publisher>/<entry>` | `views`, key `library/entry/<publisher>/<entry>`, in `system`: the entry's JSON ([library.md](library.md#the-view)) | Yes: the program's `entry` output keyed `<publisher>/<entry>` on `wl.library.out`, which the view entry names |
+| `/app/` | every app an accepted `ninelives:app/start@1` made | |
+| `/app/<name>/spec` | admission's accepted start or update for the app, a record on `wl.admission.out` | Yes: `fx at` reads admission's decisions about the app, start, update and stop |
+| `/app/<name>/<program>` | the workload `/proc/<name>-<program>` or the VM `/vm/<name>-<program>` the decision started | That path's own |
+
+**The library** runs in `system` (0019), so `/lib` is read there: the
+`views` cache, and its output stream for `fx at` and `fx why`. An entry is
+one name, not a directory: it is the newest version, and the older versions
+the view keeps (`@<version>` keys) are counted in its line, not given paths,
+since `@` already means a position in fx's paths. An entry never leaves the
+view (library.md's L5), so a withdrawn one keeps its path and says
+`withdrawn`. One too large for the cache is read from the output record the
+view names.
+
+**An app** is what admission accepted for it (0025): a start makes it, an
+update replaces what it holds, a stop marks it stopped. Stopping deletes no
+stream and no volume, so a stopped app keeps its path, and its line says when
+it was stopped. An app's names are its items' names with `<name>-` taken off,
+as `/app/receipts/reader` is `receipts-reader`; an item whose name is not the
+app's own (admission refuses one, `not_its_own`) is not shown. fx reads a
+program's path in its place, so `fx cat /app/receipts/db/state` is
+`fx cat /vm/receipts-db/state`, and says so on stderr. An item named `spec`
+is reached by its own path, since `spec` is the decision.
+
+Admission decides only workload specs today, and the typed decision #504
+adds is not defined in code yet. The reader takes the fields #504 gives a
+decision, spelled as felixd's `Decision` spells its own: `request`,
+`outcome` (`accepted`), and the request's `type`, `key` and `body` quoted
+beside them, the body being what `nl-library`'s `request.rs` checks. That is
+one function, `apps::decided`, to check against admission's format when it
+lands. There is no view of apps yet, so the reader folds admission's last
+65,536 records, and a listing says when the stream holds more than that, or
+Felix has trimmed it, and an app started before may be missing. The `apps`
+program 0025 describes, which carries out an update's steps, is the place
+for a view of apps; once it keeps one, `/app` reads that.
+
 #### Not yet
 
 The rest of #505, and why each waits:
 
 - **Mission control's tree** ([#507](https://github.com/GetFelix/ninelives/issues/507))
-  still shows its sample's VMs, volumes and networks. It lists machines from
-  the same `nodes` read as `/node`, and is to list VMs and volumes through
-  the reader's `resources::list(control, drivers, kind)`, which `fx ls /vm`
-  and `fx ls /vol` use, with the same two namespaces.
+  lists machines from the same `nodes` read as `/node`, and VMs through the
+  reader's `follow`, which reads each kind with
+  `resources::list(control, drivers, kind)` in the same two namespaces as
+  `fx ls /vm`. Volumes, library entries and apps are not in its tree yet:
+  it can list them through `resources::list` for `vol`,
+  `library::catalog(system)` and `apps::read(connected)`.
 - **Nothing writes `desired` yet.** `vm-placement`'s workload and the
   projector that puts its `desired` outputs in `desired` are not built
   (vm-placement.md, "Not yet"), so on a cluster today `/vm` and `/vol` are
@@ -325,15 +374,15 @@ The rest of #505, and why each waits:
   [#331](https://github.com/GetFelix/ninelives/issues/331), not built). A network is not a driver resource either: no `desired` key, no
   driver. `/net/<name>` reads that record once it exists; until then there is
   nothing to compute it from.
-- **`/lib`.** The library program ([library.md](library.md)) is not built and
-  no index is on main. `/lib/<publisher>/<entry>` will read the program's
-  `entry` outputs in `views` (`library/entry/<publisher>/<name>`, and
-  `@<version>` for older ones), with their history on its output stream.
-- **`/app`.** Decision [0025](../decisions/0025-apps-are-directories.md) is
-  Proposed, and nothing here is built on it. If it is accepted, `/app/<name>`
-  is computed from admission's accepted app decisions, as `/proc` is from
-  specs, and its names point at the same programs, streams and VMs as
-  `/proc`, `/stream` and `/vm`.
+- **Nothing writes `/lib`'s or `/app`'s records yet.** The `library`
+  program that keeps the view needs felixd's settings and typed requests
+  (library.md), and admission decides no app requests until #504. Both are
+  built and tested on fixtures in the formats their designs give.
+- **An app's own streams.** 0025 puts the streams an app makes under its
+  directory. Today an entry's programs read `wl.<id>.in` and write
+  `wl.<id>.out`, which are under each program's `/proc/<id>`; a stream
+  between programs, or one 0026's names bind, gets a name under
+  `/app/<name>/` when the spec holds names (felixd #454).
 - **The `plugins` cache.** The first-party kinds are held as values in the
   reader until it exists; then a kind gets a path from its declaration with
   no change to fx.

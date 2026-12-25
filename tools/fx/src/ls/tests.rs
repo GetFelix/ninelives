@@ -91,6 +91,8 @@ fn with_no_name_service_the_root_lists_the_built_ins_and_other_paths_say_so() {
     assert!(shown.contains("\nvm/  computed (#505)\n"), "{shown}");
     assert!(shown.contains("\nnode/  computed (#505)\n"), "{shown}");
     assert!(shown.contains("\nvol/  computed (#505)\n"), "{shown}");
+    assert!(shown.contains("\nlib/  computed (#505)\n"), "{shown}");
+    assert!(shown.contains("\napp/  computed (#505)\n"), "{shown}");
     assert!(
         shown.contains("\nnet/  computed, not built yet (#505)\n"),
         "{shown}"
@@ -234,8 +236,10 @@ fn json_at_the_root_with_no_name_service_says_it_is_not_running() {
     assert_eq!(entries.len(), 9);
     assert_eq!(
         entries[0],
-        json!({"name": "app", "path": "/app/", "kind": "computed", "built": false})
+        json!({"name": "app", "path": "/app/", "kind": "computed", "built": true})
     );
+    let net = entries.iter().find(|e| e["name"] == "net").unwrap();
+    assert_eq!(net["built"], false);
     let vm = entries.iter().find(|e| e["name"] == "vm").unwrap();
     assert_eq!(vm["built"], true);
 }

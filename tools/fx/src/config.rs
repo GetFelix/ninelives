@@ -158,6 +158,14 @@ in the system namespace, where vm-placement runs; the rest in the namespace
 connected to. A deleted VM or volume has no path, and at before its delete
 still shows it.
 
+/lib and /app are computed too. /lib/<publisher>/<entry> is the newest
+version of a library entry, from the library program's view in system;
+at reads its history on wl.library.out and why walks back from the output
+it was folded from. /app/<name> is an app admission accepted: spec is the
+decision that set what it holds, on wl.admission.out, and /app/<name>/<program>
+is the workload /proc/<name>-<program> or the VM /vm/<name>-<program>, which
+fx reads in its place. A stopped app is still listed.
+
 cat shows what a path names, resolved as ls resolves it: a stream's last 10
 records (or --last, at most 1000), a workload's last 10 outputs, or a cache
 entry's value. It reads only.
@@ -223,8 +231,8 @@ does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
-fx maps itself; /vm and /node, computed as above; /vol, /net, /app and /lib,
-kept for computed paths not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+fx maps itself; /vm, /vol, /node, /lib and /app, computed as above; /net,
+kept for a computed path not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
 name in the name service's tree, which fx ls and fx cat read and fx bind and
 fx unbind change.
 
@@ -406,7 +414,7 @@ pub(crate) fn parse(
             Shape::At(position.clone(), path.clone())
         }
         // A computed path's state is read, not rebuilt: no export to call.
-        ("at", [position, path]) if crate::computed::parse(path).is_some() => {
+        ("at", [position, path]) if crate::computed::asked(path).is_some() => {
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),

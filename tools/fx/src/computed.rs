@@ -1,6 +1,7 @@
-//! #505's computed paths that are built: `/vm`, `/vol` and `/node`
-//! (names.md, "Computed paths"). They are computed from felixd's caches and
-//! streams, never bound, and need no name service.
+//! #505's computed paths that are built: `/vm`, `/vol` and `/node` here,
+//! `/lib` in [`library`] and `/app` in [`apps`] (names.md, "Computed paths").
+//! They are computed from felixd's caches and streams, never bound, and need
+//! no name service.
 //!
 //! A resource kind's paths come from its plugin's declaration: the
 //! directory its resources appear in and the key they have in `desired` and
@@ -53,7 +54,120 @@ pub(crate) const AT_SCAN: u64 = 65_536;
 /// Pages read at a time, as the walk reads.
 const PAGE: u64 = 256;
 
-/// A computed directory that is built.
+pub(crate) mod apps;
+pub(crate) mod library;
+
+/// A path under any built computed directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// Under `/vm`, `/vol` or `/node`.
+    Resource(Path),
+    /// Under `/lib`.
+    Lib(library::Path),
+    /// Under `/app`.
+    App(apps::Path),
+}
+
+impl Asked {
+    /// The namespace its records are read in, when it is not the one
+    /// connected to.
+    pub(crate) fn control(&self) -> Option<&'static str> {
+        match self {
+            Asked::Resource(path) => path.control(),
+            Asked::Lib(_) => Some(ninelives_reader::library::NAMESPACE),
+            Asked::App(_) => None,
+        }
+    }
+
+    /// The path as given.
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Asked::Resource(path) => &path.text,
+            Asked::Lib(path) => &path.text,
+            Asked::App(path) => &path.text,
+        }
+    }
+
+    /// Its top-level directory.
+    pub(crate) fn top(&self) -> &'static str {
+        match self {
+            Asked::Resource(path) => path.dir.top(),
+            Asked::Lib(_) => library::TOP,
+            Asked::App(_) => apps::TOP,
+        }
+    }
+}
+
+/// Parses `text` if it is under any built computed directory. `None` for any
+/// other path.
+pub(crate) fn asked(text: &str) -> Option<Result<Asked, String>> {
+    if let Some(path) = parse(text) {
+        return Some(path.map(Asked::Resource));
+    }
+    if let Some(path) = library::parse(text) {
+        return Some(path.map(Asked::Lib));
+    }
+    apps::parse(text).map(|path| path.map(Asked::App))
+}
+
+/// `fx ls` on any computed path but an app's program, which is read in its
+/// place ([`apps::followed`]). `control` reads [`Asked::control`]'s
+/// namespace, `log` the one connected to.
+pub(crate) async fn ls_any<L: Log + Caches, C: Log + Caches>(
+    log: &L,
+    control: &C,
+    asked: &Asked,
+) -> Result<Listing, String> {
+    match asked {
+        Asked::Resource(path) => ls(log, control, path).await,
+        Asked::Lib(path) => library::ls(control, path).await,
+        Asked::App(path) => apps::ls(log, path).await,
+    }
+}
+
+/// `fx cat` on any computed path but an app's program.
+pub(crate) async fn cat_any<L: Log, C: Log>(
+    log: &L,
+    control: &C,
+    asked: &Asked,
+    last: u64,
+) -> Result<Catted, String> {
+    match asked {
+        Asked::Resource(path) => cat(log, control, path, last).await,
+        Asked::Lib(path) => library::cat(control, path).await,
+        Asked::App(path) => apps::cat(log, path).await,
+    }
+}
+
+/// `fx at` on any computed path but an app's program.
+pub(crate) async fn at_any<L: Log, C: Log>(
+    log: &L,
+    control: &C,
+    asked: &Asked,
+    target: Target,
+) -> Result<Then> {
+    match asked {
+        Asked::Resource(path) => at(log, control, path, target).await,
+        Asked::Lib(path) => library::at(control, path, target).await,
+        Asked::App(path) => apps::at(log, path, target).await,
+    }
+}
+
+/// `fx why` on any computed path but an app's program: the record to walk
+/// back from, which is on a stream of `control`'s namespace.
+pub(crate) async fn why_any<L: Log, C: Log>(
+    log: &L,
+    control: &C,
+    asked: &Asked,
+) -> Result<(String, At), String> {
+    match asked {
+        Asked::Resource(path) => why_from(log, control, path).await,
+        Asked::Lib(path) => library::why_from(control, path).await,
+        Asked::App(path) => apps::why_from(log, path).await,
+    }
+}
+
+/// A computed directory of resources that is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dir {
     /// A plugin's resource kind.
@@ -89,7 +203,7 @@ impl Dir {
 
 /// Whether `top` is a computed directory that is built.
 pub(crate) fn built(top: &str) -> bool {
-    top == NODE || resources::kind_in(top).is_some()
+    top == NODE || top == library::TOP || top == apps::TOP || resources::kind_in(top).is_some()
 }
 
 /// One of the names in a resource's directory.
@@ -228,6 +342,13 @@ pub(crate) enum Points {
         stream: Option<String>,
         about: String,
     },
+    /// One record on a stream.
+    Record {
+        stream: String,
+        offset: u64,
+        /// What it is, in a few words.
+        about: String,
+    },
 }
 
 impl Points {
@@ -259,6 +380,11 @@ impl Points {
                 "no stream yet  (the records about {about} are on the stream of the host its \
                  driver reports from, and none has reported)"
             ),
+            Points::Record {
+                stream,
+                offset,
+                about,
+            } => format!("record {}@{offset}  ({about})", escape(stream.as_bytes())),
         }
     }
 
@@ -269,6 +395,11 @@ impl Points {
             Points::Stream { about, .. } => {
                 format!("the records about {}", escape(about.as_bytes()))
             }
+            Points::Record {
+                stream,
+                offset,
+                about,
+            } => format!("{about}, {}@{offset}", escape(stream.as_bytes())),
         }
     }
 
@@ -281,6 +412,11 @@ impl Points {
                 by,
             } => json!({ "cache": cache, "key": key, "there": there, "by": by }),
             Points::Stream { stream, about } => json!({ "stream": stream, "about": about }),
+            Points::Record {
+                stream,
+                offset,
+                about,
+            } => json!({ "stream": stream, "offset": offset, "about": about }),
         }
     }
 }
@@ -292,6 +428,11 @@ pub(crate) enum Item {
     Resource { name: String, says: String },
     /// A name in a resource's directory.
     File { file: File, points: Points },
+    /// A name that is one thing, not a directory, such as a library entry,
+    /// and what it says in a few words.
+    Entry { name: String, says: String },
+    /// A name that is another path, as an app's program is `/proc/<id>`.
+    Link { name: String, to: String },
 }
 
 /// What `fx ls` shows of a computed path.
@@ -586,6 +727,14 @@ pub(crate) fn text(listing: &Listing) -> String {
                 format!("{}  {}", file.word(), points.text())
             }
             Item::File { points, .. } => format!("{}  {}", listing.path, points.text()),
+            Item::Entry { name, says } if listing.directory => {
+                format!("{}  {says}", escape(name.as_bytes()))
+            }
+            Item::Entry { says, .. } => format!("{}  {says}", listing.path),
+            Item::Link { name, to } if listing.directory => {
+                format!("{}  -> {}", escape(name.as_bytes()), escape(to.as_bytes()))
+            }
+            Item::Link { to, .. } => format!("{}  -> {}", listing.path, escape(to.as_bytes())),
         };
         let _ = writeln!(out, "{line}");
     }
@@ -618,6 +767,18 @@ pub(crate) fn json(listing: &Listing) -> String {
                 "path": child(file.word()),
                 "kind": "computed",
                 "points": points.json(),
+            }),
+            Item::Entry { name, says } => json!({
+                "name": name,
+                "path": child(name),
+                "kind": "entry",
+                "says": says,
+            }),
+            Item::Link { name, to } => json!({
+                "name": name,
+                "path": child(name),
+                "kind": "link",
+                "to": to,
             }),
         })
         .collect();
@@ -689,6 +850,11 @@ pub(crate) async fn cat<L: Log, C: Log>(
             }
             Err(e) => return Err(read_error(cache, e)),
         },
+        // Only `/app` and `/lib` point at one record, and they are read in
+        // their own modules.
+        (Points::Record { .. }, _) => {
+            return Err(format!("{} is one record; fx why shows it", path.text));
+        }
         (Points::Stream { stream: None, .. }, _) => {
             return Err(format!(
                 "{} {name} has no log yet: no driver has reported it, so no host's stream \
@@ -985,12 +1151,17 @@ struct Picked {
 
 /// The `desired` output keyed `key` in an output record, if it is one.
 fn desired_output(payload: &[u8], key: &str) -> Option<Picked> {
+    keyed_output(payload, DESIRED_OUTPUT, key)
+}
+
+/// The output named `name` and keyed `key` in an output record, if it is one.
+fn keyed_output(payload: &[u8], name: &str, key: &str) -> Option<Picked> {
     let record = output::decode(payload).ok()?;
     let epoch = record.epoch();
     let OutRecord::Output(written, addressed) = record else {
         return None;
     };
-    (addressed.name == DESIRED_OUTPUT && addressed.key == Some(key.as_bytes())).then(|| Picked {
+    (addressed.name == name && addressed.key == Some(key.as_bytes())).then(|| Picked {
         step: Some((written.header.input_offset, epoch)),
         payload: addressed.payload.to_vec(),
     })

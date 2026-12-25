@@ -227,13 +227,14 @@ fn why_of(c: &Cluster, text: &str) -> Result<(String, At), String> {
     run(why_from(&c.log, &c.control, &path(text)))
 }
 
-fn names_of(listing: &Listing) -> Vec<String> {
+pub(super) fn names_of(listing: &Listing) -> Vec<String> {
     listing
         .items
         .iter()
         .map(|i| match i {
             Item::Resource { name, .. } => name.clone(),
             Item::File { file, .. } => file.word().to_owned(),
+            Item::Entry { name, .. } | Item::Link { name, .. } => name.clone(),
         })
         .collect()
 }
@@ -275,8 +276,8 @@ fn paths_under_vm_and_node_are_parsed_and_others_are_not_computed_here() {
         error.contains("a storage-local volume is named by its id"),
         "{error}"
     );
-    assert!(built("vm") && built("vol") && built("node"));
-    for not_built in ["net", "lib", "app", "proc"] {
+    assert!(built("vm") && built("vol") && built("node") && built("lib") && built("app"));
+    for not_built in ["net", "proc"] {
         assert!(!built(not_built), "{not_built}");
     }
 }
@@ -652,6 +653,8 @@ fn every_kind_is_in_a_reserved_directory() {
         assert!(built(kind.dir), "{}", kind.dir);
     }
     assert!(nl_names::BUILT_IN.contains(&NODE));
+    assert!(nl_names::BUILT_IN.contains(&library::TOP));
+    assert!(nl_names::BUILT_IN.contains(&apps::TOP));
 }
 
 #[test]

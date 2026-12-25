@@ -66,7 +66,15 @@ pub async fn follow(conn: &Conn, mut tell: impl FnMut(News)) -> ! {
                     .and_then(|token| names::principal(&token))
                     .and_then(|principal| names::own_view(&principal));
                 let beside = |namespace: &str| felix.beside(namespace);
-                let watching = watch(&felix, &beside, &memory, own, conn.timeout, &renewed, &mut tell);
+                let watching = watch(
+                    &felix,
+                    &beside,
+                    &memory,
+                    own,
+                    conn.timeout,
+                    &renewed,
+                    &mut tell,
+                );
                 watching.await;
             }
             Err(faults) => {

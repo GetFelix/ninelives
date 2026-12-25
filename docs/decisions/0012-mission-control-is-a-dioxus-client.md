@@ -97,7 +97,6 @@ by the cluster would run with the server's authority, the confused deputy
 
 - Dioxus 0.8 changes the component model enough that porting costs more than
   the shared web, desktop and mobile build saves.
-- The read path is designed: it needs a person's own Felix credentials in a
-  browser, which raises questions (where the client certificate lives, how a
-  token reaches the page) that fx does not have, and gets its own record.
+- A browser gets a read path to a cluster, which
+  [0020](0020-browser-read-path.md) turned down for now.
 - KBL leaves the shared design language, so the two products no longer share one look.

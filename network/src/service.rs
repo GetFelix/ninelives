@@ -222,6 +222,11 @@ impl<A: Apply> Applier<A> {
                 rustix::net::sockopt::Timeout::Recv,
                 Some(ANSWER_WAIT),
             )?;
+            rustix::net::sockopt::set_socket_timeout(
+                &fd,
+                rustix::net::sockopt::Timeout::Send,
+                Some(ANSWER_WAIT),
+            )?;
             Ok(fd)
         };
         if let Ok(fd) = attempt() {

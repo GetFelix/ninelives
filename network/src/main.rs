@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use nl_network::apply::{Apply, Netlink};
+use nl_network::apply::Netlink;
 use nl_network::nics::Selector;
 use nl_network::service::{Applier, listen_at, serve};
 
@@ -113,7 +113,3 @@ fn main() -> ExitCode {
         _ => usage(),
     }
 }
-
-// Keeps the trait in scope for `Netlink`'s methods above.
-#[allow(dead_code)]
-fn _uses(_: &dyn Apply) {}

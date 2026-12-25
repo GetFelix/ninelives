@@ -1,0 +1,5 @@
+
+## 2026-12-25T22:07Z
+- Dec 25 22:02Z Gabriel: 'Leave the room' (dm-integrity room in 0033): volumes partition XFS 4096-byte sectors, empty 1% partition right after; plan thread writes exact layout in issue-claims.md.
+- NL 598 ipam/kinds (#582 p4) opened; NL 600 storage-local/owner (#582 p3) opened. Both in pr-reviews.md, subscribed.
+- Next: #582 p2 vm-placement volumes by name (branch vm-placement/volumes).

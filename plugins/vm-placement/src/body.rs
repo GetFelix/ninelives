@@ -33,18 +33,74 @@ impl std::fmt::Display for BodyError {
     }
 }
 
-/// One disk a person asks for.
+/// Longest volume name: `<vm>-disk<n>` fits for every VM name.
+pub const MAX_VOLUME_NAME: usize = 80;
+
+/// One disk a person asks for (volumes-and-networks.md, "Attaching"): a new
+/// volume made for the VM (`size_gib`, with `image` and `name`), or one that
+/// exists (`volume`), never both.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskAsk {
-    pub size_gib: u32,
-    /// A NineLives image to fill it from (#328), as `namespace/id`.
+    #[serde(default)]
+    pub size_gib: Option<u32>,
+    /// A volume that exists, by its name.
+    #[serde(default)]
+    pub volume: Option<String>,
+    /// The new volume's name; `<vm>-disk<n>` when left out.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// A NineLives image to fill a new volume from (#328), as `namespace/id`.
     #[serde(default)]
     pub image: Option<String>,
+    /// What the guest sees, `/dev/disk/by-id/virtio-<serial>`: 1 to 20 of
+    /// `A-Z`, `a-z`, `0-9` and `-`. The volume's name when that fits, else
+    /// `disk<n>`.
+    #[serde(default)]
+    pub serial: Option<String>,
     #[serde(default)]
     pub boot: bool,
     #[serde(default)]
     pub read_only: bool,
+}
+
+/// Where a volume made by itself goes, when the person decides early.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnAsk {
+    #[serde(default)]
+    pub machine: Option<String>,
+    #[serde(default)]
+    pub labels: BTreeSet<String>,
+}
+
+/// The body of `volume/create@1`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeAsk {
+    pub size_gib: u32,
+    #[serde(default)]
+    pub image: Option<String>,
+    /// A snapshot or a backup to copy: not offered yet.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// How many machines hold it: 1, and 2 once replicated volumes are
+    /// measured (0022).
+    #[serde(default = "one")]
+    pub copies: u8,
+    #[serde(default)]
+    pub on: Option<OnAsk>,
+}
+
+fn one() -> u8 {
+    1
+}
+
+/// The body of `volume/grow@1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrowAsk {
+    pub size_gib: u32,
 }
 
 /// One NIC: the NineLives network it is on. Its VLAN is the network's.
@@ -142,8 +198,67 @@ pub fn start(value: &serde_json::Value) -> Result<Empty, BodyError> {
     parse(value)
 }
 
+/// A `volume/create@1` body, checked.
+pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
+    let ask: VolumeAsk = parse(value)?;
+    size_ok(ask.size_gib)?;
+    if ask.image.as_deref().is_some_and(|i| !image_ok(i)) {
+        return Err(BodyError::Limit("image is not namespace/id"));
+    }
+    if !(1..=2).contains(&ask.copies) {
+        return Err(BodyError::Limit("copies is not 1 or 2"));
+    }
+    if let Some(on) = &ask.on
+        && (on.machine.as_deref().is_some_and(|m| !name_ok(m))
+            || on.labels.len() > MAX_LABELS
+            || on.labels.iter().any(|l| !name_ok(l)))
+    {
+        return Err(BodyError::Limit(
+            "on.machine is not a name, or more than 16 labels or one not a name",
+        ));
+    }
+    Ok(ask)
+}
+
+/// A `volume/grow@1` body, checked.
+pub fn grow(value: &serde_json::Value) -> Result<GrowAsk, BodyError> {
+    let ask: GrowAsk = parse(value)?;
+    size_ok(ask.size_gib)?;
+    Ok(ask)
+}
+
+/// A `volume/delete@1` body: nothing.
+pub fn empty(value: &serde_json::Value) -> Result<Empty, BodyError> {
+    parse(value)
+}
+
 fn name_ok(s: &str) -> bool {
     nl_vm_qemu::VmId::new(s).is_ok()
+}
+
+/// A volume's name: 1 to 80 of `a-z`, `0-9` and `-`.
+pub fn volume_name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_VOLUME_NAME
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A disk serial vm-qemu takes.
+pub fn serial_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn image_ok(i: &str) -> bool {
+    i.split_once('/')
+        .is_some_and(|(n, id)| name_ok(n) && name_ok(id))
+}
+
+fn size_ok(gib: u32) -> Result<(), BodyError> {
+    if gib == 0 || gib > MAX_DISK_GIB {
+        return Err(BodyError::Limit("size_gib is not 1 to 65536"));
+    }
+    Ok(())
 }
 
 impl VmAsk {
@@ -167,20 +282,40 @@ impl VmAsk {
         if self.disks.iter().filter(|d| d.boot).count() != 1 {
             return Err(BodyError::Limit("not exactly one boot disk"));
         }
-        if self
-            .disks
-            .iter()
-            .any(|d| d.size_gib == 0 || d.size_gib > MAX_DISK_GIB)
-        {
-            return Err(BodyError::Limit("a disk's size_gib is not 1 to 65536"));
-        }
-        if self.disks.iter().any(|d| {
-            d.image.as_deref().is_some_and(|i| {
-                i.split_once('/')
-                    .is_none_or(|(n, id)| !name_ok(n) || !name_ok(id))
-            })
-        }) {
-            return Err(BodyError::Limit("a disk's image is not namespace/id"));
+        let mut named = BTreeSet::new();
+        for d in &self.disks {
+            match (d.size_gib, &d.volume) {
+                (Some(gib), None) => size_ok(gib)?,
+                (None, Some(v)) => {
+                    if !volume_name_ok(v) {
+                        return Err(BodyError::Limit("a disk's volume is not a volume name"));
+                    }
+                    if d.image.is_some() || d.name.is_some() {
+                        return Err(BodyError::Limit(
+                            "a disk that names a volume has no image or name of its own",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(BodyError::Limit("a disk is not one of size_gib or volume"));
+                }
+            }
+            if let Some(n) = d.volume.as_ref().or(d.name.as_ref()) {
+                if !volume_name_ok(n) {
+                    return Err(BodyError::Limit("a disk's name is not a volume name"));
+                }
+                if !named.insert(n) {
+                    return Err(BodyError::Limit("a volume is named twice"));
+                }
+            }
+            if d.image.as_deref().is_some_and(|i| !image_ok(i)) {
+                return Err(BodyError::Limit("a disk's image is not namespace/id"));
+            }
+            if d.serial.as_deref().is_some_and(|s| !serial_ok(s)) {
+                return Err(BodyError::Limit(
+                    "a disk's serial is not 1 to 20 of A-Z, a-z, 0-9 and '-'",
+                ));
+            }
         }
         if self.nics.len() > nl_vm_qemu::MAX_NICS {
             return Err(BodyError::Limit("more than 4 NICs"));
@@ -199,16 +334,26 @@ impl VmAsk {
         Ok(())
     }
 
-    /// The room on a machine this asks for: vCPUs, MiB and pool bytes.
+    /// The room on a machine this asks for beside the volumes it names:
+    /// vCPUs, MiB, and the pool bytes of its variable store and new disks.
     pub fn need(&self) -> Need {
         Need {
-            vcpus: u32::from(self.vcpus),
-            memory_mib: u64::from(self.memory_mib),
             pool_bytes: self
                 .disks
                 .iter()
-                .map(|d| gib(d.size_gib))
+                .filter_map(|d| d.size_gib.map(gib))
                 .fold(crate::VARS_BYTES, u64::saturating_add),
+            ..self.base()
+        }
+    }
+
+    /// What the VM itself takes, its volumes aside: vCPUs, MiB and its
+    /// variable store.
+    pub fn base(&self) -> Need {
+        Need {
+            vcpus: u32::from(self.vcpus),
+            memory_mib: u64::from(self.memory_mib),
+            pool_bytes: crate::VARS_BYTES,
         }
     }
 }

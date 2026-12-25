@@ -1,7 +1,8 @@
 # Felix tokens for machine services
 
 Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Slices 2 and 3
-are built (`join/src/felixtoken.rs`, `nl-renew`); the image runs no helper for them yet. Part of
+are built (`join/src/felixtoken.rs`, `nl-renew`), and the production image runs `renew-broker`
+and `renew-felixd` with what the exchange needs; slice 4's qemu test is not. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6), and the `nl-renew`
 row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere)

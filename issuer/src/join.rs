@@ -904,9 +904,11 @@ impl<D: Disk> Joins<'_, D> {
         }
         let mut env = self.policy.env.clone();
         env.push((NODE_ID_ENV.to_owned(), node.to_owned()));
-        if !list.is_empty() {
-            env.push((BROKERS_ENV.to_owned(), list));
-        }
+        // Always, empty on a core machine that joins before any storage
+        // machine: felixd lists it in its `join_env` on every role, and the
+        // init refuses a machine's whole join env when a value a service on
+        // its role lists is missing, the control plane's included.
+        env.push((BROKERS_ENV.to_owned(), list));
         // The broker's node id, on every role that runs one.
         if kinds_for(role).contains(&Kind::BrokerTls) {
             env.push((BROKER_NODE_ID_ENV.to_owned(), node.to_owned()));

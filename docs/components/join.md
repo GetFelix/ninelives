@@ -457,9 +457,9 @@ tokens in any order; the rule is applied once, at redemption (check 10). A
 redemption is refused with `retry` if the `FELIX_BROKERS` it would return is
 empty, counting active storage brokers plus the redeeming machine itself
 when it is a storage machine, so the first storage machine is never refused.
-Core joins never wait on storage: a core machine's join needs no broker
-list, and its felixd simply cannot connect, and is restarted with backoff,
-until a storage broker exists.
+Core joins never wait on storage: a core machine's join takes an empty
+broker list, and its felixd simply cannot connect, and is restarted with
+backoff, until a storage broker exists.
 
 `FELIX_BROKERS` is written once, into `$DATA/join/env`, and is only a seed
 list. felixd passes it to Felix's client as seeds
@@ -1411,25 +1411,16 @@ since neither image had a network when it was written, and the issuer
 image's own provisioning boot is `boot-issuer`'s. The machine joins as `storage`,
 since a worker's join waits until a storage machine has joined (check 10).
 
-The qemu rows wait on one thing the production image lacks. It has a
-network by now, from the network service ([network.md](network.md)).
-
-- **`join_env` for the answer's names.** The issuer always sends
-  `FELIXD_NODE_ID`, to storage and worker machines `FELIX_BROKERS`, and to
-  a machine that runs a broker `FELIX_NODE_ID`, and the join refuses an
-  answer with a name no service lists in `join_env` ([What the join checks in the
-  answer](#the-exchange-with-the-issuer)). The production image's join
-  runs with no `--join-env`, since no service there lists one until Felix
-  and felixd's services join it
-  ([#6](https://github.com/GetFelix/ninelives/issues/6)), so today it
-  would fail for good on any real issuer's answer, after the issuer has
-  spent the token. The host test passes
-  `--join-env FELIXD_NODE_ID,FELIX_BROKERS,FELIX_NODE_ID`, as such an image
-  will.
-
-`write_config` (the config onto a disk image's `ninelives-config`
-partition) and `join_errors` (the init's records of the join) in
-`join_test.py` are the qemu test's pieces that don't need it.
+The production image has what the qemu rows need by now: a network
+([network.md](network.md)), and services whose `join_env` names what a real
+issuer sends, `FELIXD_NODE_ID`, `FELIX_BROKERS` and `FELIX_NODE_ID` among it
+([#6](https://github.com/GetFelix/ninelives/issues/6)). Until it did, its join
+refused every such answer, as the join refuses one with a name no service
+lists ([What the join checks in the answer](#the-exchange-with-the-issuer)).
+The test that boots it against this issuer is not built yet. `write_config`
+(the config onto a disk image's `ninelives-config` partition) and
+`join_errors` (the init's records of the join) in `join_test.py` are pieces
+of it.
 
 | Test | Where | Proves |
 |---|---|---|

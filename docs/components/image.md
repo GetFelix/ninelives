@@ -676,9 +676,13 @@ image" has something to read. Only `production` is published. The
 production image appends `images/production/` to `images/init.toml` the
 same way the others append theirs: the first-boot join (`nl-join`, phase
 2, `first_boot`, its own uid `join`; [join design](join.md), #5), which
-only a machine that joins a cluster runs. Booted as built, with an
+only a machine that joins a cluster runs, and after it the services the
+join's role and values start (#6): `nl-tpm`, the renewal helpers, the
+control plane on core machines, the broker on core and storage machines
+and felixd on every role ([init design](init.md#programs-it-starts)). Booted as built, with an
 all-zero config partition, the join exits 78 and the machine is
-`degraded`; `boot_image.py` accepts that state only after that exit. *Built so
+`degraded`; `boot_image.py` accepts that state only after that exit, and
+only when no service that needs the join has started. *Built so
 far:* `production`, `test` for both architectures (`NL_VARIANT=test`) and
 `development` for both (`NL_VARIANT=development`). The test
 image's init is the same source built with the `test-image` feature, which

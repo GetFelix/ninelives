@@ -1150,6 +1150,22 @@ class Unprovisioned(unittest.TestCase):
             self.assertFalse(bi.unprovisioned(log), other)
             self.assertTrue(any("init state" in e for e in bi.verdict(log, "ready")), other)
 
+    def test_the_join_refusal_with_its_env_and_role_records_passes(self):
+        # What PID 1 records once the join has failed: no role and no join
+        # env, so nothing that needs them is started.
+        log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, rec("degraded", step="role", result="no role"),
+                          rec("degraded", step="join env", result="join wrote no env")])
+        self.assertTrue(bi.unprovisioned(log))
+        self.assertEqual(bi.verdict(log, "ready"), [])
+
+    def test_a_service_that_needs_the_join_starting_still_fails(self):
+        self.assertEqual(bi.AFTER_JOIN, {"nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
+                                         "control-plane", "broker", "felixd"})
+        for name in sorted(bi.AFTER_JOIN):
+            log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, rec("degraded", service=name, state="starting")])
+            self.assertFalse(bi.unprovisioned(log), name)
+            self.assertTrue(any("init state" in e for e in bi.verdict(log, "ready")), name)
+
     def test_a_degradation_before_the_joins_exit_still_fails(self):
         log = "\n".join([HEALTHY, DROP, READY, rec("degraded"), JOIN_REFUSED])
         self.assertFalse(bi.unprovisioned(log))

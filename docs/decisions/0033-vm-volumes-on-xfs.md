@@ -1,8 +1,9 @@
 # 0033: VM volumes are on an XFS partition of their own, so a snapshot is instant
 
-**Status:** Accepted, 2026-12-25. It changes two things in [0021](0021-vm-disks-are-files.md): where
-the files are, and that a snapshot is a copy of a stopped volume. The rest of 0021
-holds: raw files, no device-mapper, no capability, descriptors for QEMU.
+**Status:** Accepted, 2026-12-25. Room for checksums was added the same day. It changes
+two things in [0021](0021-vm-disks-are-files.md): where the files are, and that a
+snapshot is a copy of a stopped volume. The rest of 0021 holds: raw files, no
+device-mapper, no capability, descriptors for QEMU.
 
 ## Context
 
@@ -37,6 +38,13 @@ user and still without a capability. The data partition stays ext4.**
   it clones. Above a limit it says so and offers the snapshot with the VM stopped.
 - **Live snapshots are offered once they have been measured** with real guests on real
   disks. Clones for new VMs and snapshots of stopped VMs don't wait for that.
+- **Room is left for checksums (added 2026-12-25).** The XFS is made with 4,096 byte
+  sectors, and an empty partition of 1% of its size, rounded up to a MiB, comes right
+  after it. dm-integrity can then be put under the volumes later, with the data left
+  where it is. It isn't switched on now: a guest may change a page while it is being
+  written, and a good block then reads as damaged unless encryption sits above the
+  checksums. So it comes with S16
+  ([disk-checksums](../experiments/disk-checksums/README.md)).
 
 ## Options considered
 

@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `net_bridge`, `guest_dhcp`, `vm_qemu`, `security_relay`, `vm_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `net_bridge`, `guest_dhcp`, `library`, `vm_qemu`, `security_relay`, `vm_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
@@ -61,6 +61,7 @@ CRATES = {
     "vm_backup": re.compile(r"^plugins/vm-backup/"),
     "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge)/"),
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
+    "library": re.compile(r"^library/"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
     "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|storage-local|net-bridge)/"),

@@ -1,5 +1,6 @@
 //! What admission makes of each request about the library and about apps.
 
+#![deny(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::collections::BTreeSet;

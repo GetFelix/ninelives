@@ -37,6 +37,7 @@ enum Icon {
     Cluster,
     Capacity,
     Workloads,
+    Library,
     Why,
     Run,
     Stats,
@@ -77,6 +78,9 @@ fn icon(which: Icon) -> Element {
         Icon::Workloads => rsx! {
             path { d: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" }
         },
+        Icon::Library => rsx! {
+            path { d: "M5 4v16M10 4v16M14.5 4.5l4.5 15" }
+        },
         Icon::Why => rsx! {
             circle { cx: "6", cy: "5", r: "2" }
             circle { cx: "6", cy: "19", r: "2" }
@@ -112,6 +116,7 @@ const PAGES: [(&str, &[(Icon, &str)]); 2] = [
             (Icon::Cluster, "Cluster"),
             (Icon::Capacity, "Capacity"),
             (Icon::Workloads, "Workloads"),
+            (Icon::Library, "Library"),
             (Icon::Why, "Why"),
             (Icon::Run, "Run"),
             (Icon::Stats, "Stats"),
@@ -133,6 +138,7 @@ fn route_of(which: Icon) -> Route {
         Icon::Cluster => Route::Cluster {},
         Icon::Capacity => Route::Capacity {},
         Icon::Workloads => Route::Workloads {},
+        Icon::Library => Route::Library {},
         Icon::Why => Route::why(),
         Icon::Run => Route::Run {},
         Icon::Stats => Route::Stats {},
@@ -141,6 +147,16 @@ fn route_of(which: Icon) -> Route {
         },
         Icon::Access => Route::Access {},
         Icon::Audit => Route::Audit {},
+    }
+}
+
+/// Whether `route` is a page of `which` with more in its address than
+/// [`route_of`] gives.
+fn inside(which: Icon, route: &Route) -> bool {
+    match which {
+        Icon::Why => matches!(route, Route::Why { .. }),
+        Icon::Library => matches!(route, Route::Entry { .. }),
+        _ => false,
     }
 }
 
@@ -988,9 +1004,9 @@ pub(crate) fn Shell() -> Element {
                             Link {
                                 key: "{label}",
                                 to: route_of(which),
-                                // The router compares whole addresses, and Why's
-                                // has the record in it.
-                                class: if which == Icon::Why && matches!(route, Route::Why { .. }) { "on" },
+                                // The router compares whole addresses. Why's has the
+                                // record in it, and an entry is a page of its own.
+                                class: if inside(which, &route) { "on" },
                                 active_class: "on",
                                 onclick: move |_| tree_open.set(false),
                                 {icon(which)}

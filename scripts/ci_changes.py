@@ -56,7 +56,7 @@ CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
     "fx": re.compile(r"^(tools/(fx|reader)/|join/|system/names/|images/components\.toml$)"),
     "mission_control": re.compile(
-        r"^(tools/(mission-control|reader)/|system/names/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
+        r"^(tools/(mission-control|reader)/|system/names/|library/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),

@@ -1,7 +1,7 @@
 //! `fx`: asks a NineLives cluster's log why a record exists, what a
 //! workload held after an input, what another module would have decided and
-//! what a path in the name service's tree names and holds, asks its
-//! admission to run a module and its name service to bind a name, and reads
+//! what a path in the name service's tree names and holds, says what of a
+//! Proxmox backup would come over, asks its admission to run a module and its name service to bind a name, and reads
 //! the issuer's registry as an operator.
 //!
 //! A client run by a person on their own computer, with their own
@@ -15,6 +15,7 @@ mod cat;
 mod computed;
 mod config;
 mod controlplane;
+mod import;
 mod intake;
 mod issuer;
 mod ls;
@@ -52,6 +53,10 @@ fn run(command: Command) -> ExitCode {
             ),
             ExitCode::SUCCESS,
         ),
+        Command::Import(ask) => match import::run(&ask) {
+            Ok((plan, text)) => out(&text, ExitCode::from(u8::from(!plan.possible()))),
+            Err(error) => fail(&error),
+        },
         Command::Issuer {
             ask,
             json,

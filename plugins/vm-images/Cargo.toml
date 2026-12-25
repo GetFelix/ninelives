@@ -14,6 +14,22 @@ publish = false
 ring = { version = "0.17.14", default-features = false }
 # A qcow2's compressed clusters are raw deflate.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+# Flattening a container image (app-runner.md): its manifests and config
+# are JSON, its layers tar, gzip or zstd. Pure Rust, so fx builds them on
+# macOS too; gzip through miniz_oxide, which the qcow2 reader uses.
+# Only with the `flat` feature: no cluster machine parses a container image
+# (app-runner.md, R1), so the crates storage-local and nl-backup build carry
+# none of it.
+serde_json = { version = "1.0.157", optional = true }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"], optional = true }
+ruzstd = { version = "0.9.1", optional = true }
+
+[[example]]
+name = "flatten"
+required-features = ["flat"]
+
+[features]
+flat = ["dep:serde_json", "dep:flate2", "dep:ruzstd"]
 
 [lints]
 workspace = true

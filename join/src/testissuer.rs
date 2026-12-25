@@ -168,6 +168,7 @@ impl Cas {
                 ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
                 ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
             ],
+            seed: None,
         }))
     }
 }

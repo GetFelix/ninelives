@@ -1,0 +1,203 @@
+//! The control plane's bootstrap seed (formation.md, "The seed"):
+//! the body `nl-form` sends to its own control plane's
+//! `POST /internal/bootstrap/tenants/{t}/initialize`, built here so every
+//! founding member gets the same bytes and no machine composes it.
+//!
+//! The field names are Felix 0.8.1's `BootstrapInitializeRequest`,
+//! `IdpIssuerConfig`, `ClaimMappings`, `PolicyRule` and `GroupingRule`
+//! (felix-controlplane-service, `api/bootstrap.rs`, `auth/idp_registry.rs`,
+//! `auth/rbac/policy_store.rs`). The JSON is written by hand, in one fixed
+//! order, from strings checked to need no escaping, so it is the same bytes
+//! for the same registry and keys.
+
+use std::fmt;
+use std::fmt::Write as _;
+
+use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
+use ninelives_join::wire;
+
+use crate::assertion::base64url;
+use crate::entry::Founder;
+
+/// How long an assertion may live by the tenant's rule, in seconds: the
+/// issuer's own 60 (issuer.md, "Assertions").
+pub const MAX_TOKEN_LIFETIME_SECONDS: u64 = 60;
+
+/// The group whose members are tenant admins: the issuer's operators
+/// (formation.md, "Operators' Felix access").
+pub const OPERATORS_GROUP: &str = "operators";
+/// The group felixd's assertions carry (issuer.md, "Assertions").
+pub const FELIXD_GROUP: &str = "felixd";
+/// The group a broker's assertions carry.
+pub const BROKER_GROUP: &str = "broker";
+
+/// felixd's node role, which `felixd init` gives its policies: felixd
+/// names it `role:felixd.<namespace>.node`, and NineLives leaves
+/// `FELIX_NAMESPACE` at felixd's `default` (felixd-contract.md).
+pub const FELIXD_NODE_ROLE: &str = "role:felixd.default.node";
+/// The role the brokers' group is granted: `node.view` over `cluster:*`,
+/// which a broker's credential needs for the catalog feeds (Felix's
+/// control-plane.md, "Metadata API authorization"). Only the bootstrap can
+/// write a cluster-scope rule ("Day 0"), so the seed does.
+pub const BROKER_ROLE: &str = "role:ninelives.broker";
+/// The operators' cluster role: `tenant.manage`, `node.view` and
+/// `node.manage` over `cluster:*` (Felix's "Day 0"), beside tenant admin.
+pub const OPERATOR_ROLE: &str = "role:ninelives.operator";
+/// The cluster-scope rules the seed writes, by role.
+const CLUSTER_POLICIES: [(&str, &str); 4] = [
+    (BROKER_ROLE, "node.view"),
+    (OPERATOR_ROLE, "tenant.manage"),
+    (OPERATOR_ROLE, "node.view"),
+    (OPERATOR_ROLE, "node.manage"),
+];
+
+/// One assertion key, as the seed's inline JWKS carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeedKey {
+    /// The key's id before base64url: the first 16 bytes of the SHA-256 of
+    /// its SubjectPublicKeyInfo (issuer.md, "Assertions").
+    pub kid: [u8; 16],
+    /// Its P-256 SubjectPublicKeyInfo.
+    pub spki: [u8; SPKI_LEN],
+}
+
+/// What the seed is made from.
+#[derive(Clone, Copy, Debug)]
+pub struct Inputs<'a> {
+    /// The tenant's display name: the cluster id (`FELIX_RAFT_CLUSTER_ID`).
+    pub display_name: &'a str,
+    /// The cluster's issuer name, the assertions' `iss`.
+    pub issuer: &'a str,
+    /// The control plane's name, the assertions' `aud`.
+    pub audience: &'a str,
+    /// The assertion keys, active first.
+    pub keys: &'a [SeedKey],
+    /// The founding set, member 1 first.
+    pub founders: &'a [Founder],
+}
+
+/// A seed that cannot be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedError {
+    /// A string that would need escaping in JSON, or is empty.
+    Value,
+    /// No key, more than two, or one that is not an uncompressed P-256
+    /// point.
+    Keys,
+    /// No founder.
+    Founders,
+    /// Longer than an Issued answer may carry.
+    TooLong,
+}
+
+impl fmt::Display for SeedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SeedError::Value => "a seed value that would need escaping",
+            SeedError::Keys => "the seed's assertion keys are not one or two P-256 keys",
+            SeedError::Founders => "the seed has no founding member",
+            SeedError::TooLong => "the seed is longer than an Issued answer carries",
+        })
+    }
+}
+
+impl std::error::Error for SeedError {}
+
+/// A JSON string's content that needs no escaping: printable ASCII with no
+/// quote or backslash, and not empty.
+fn plain(s: &str) -> Result<&str, SeedError> {
+    let ok = !s.is_empty()
+        && s.bytes()
+            .all(|b| (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\');
+    ok.then_some(s).ok_or(SeedError::Value)
+}
+
+/// The P-256 point's x and y, from a SubjectPublicKeyInfo.
+fn point(spki: &[u8; SPKI_LEN]) -> Option<(&[u8], &[u8])> {
+    let rest = spki.strip_prefix(&SPKI_PREFIX)?.strip_prefix(&[4])?;
+    rest.split_at_checked(32)
+}
+
+/// Builds the seed.
+///
+/// # Errors
+///
+/// [`SeedError`].
+pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
+    if inputs.keys.is_empty() || inputs.keys.len() > 2 {
+        return Err(SeedError::Keys);
+    }
+    if inputs.founders.is_empty() {
+        return Err(SeedError::Founders);
+    }
+    let issuer = plain(inputs.issuer)?;
+    let mut keys = Vec::with_capacity(inputs.keys.len());
+    for k in inputs.keys {
+        let (x, y) = point(&k.spki).ok_or(SeedError::Keys)?;
+        keys.push(format!(
+            r#"{{"kty":"EC","crv":"P-256","x":"{}","y":"{}","kid":"{}","use":"sig","alg":"ES256"}}"#,
+            base64url(x),
+            base64url(y),
+            base64url(&k.kid),
+        ));
+    }
+    let group = |name: &str| format!("group:{issuer}#{name}");
+    let mut policies: Vec<String> = CLUSTER_POLICIES
+        .iter()
+        .map(|(role, action)| {
+            format!(r#"{{"subject":"{role}","object":"cluster:*","action":"{action}"}}"#)
+        })
+        .collect();
+    let mut groupings = vec![
+        (group(FELIXD_GROUP), FELIXD_NODE_ROLE.to_owned()),
+        (group(BROKER_GROUP), BROKER_ROLE.to_owned()),
+        (group(OPERATORS_GROUP), OPERATOR_ROLE.to_owned()),
+    ];
+    for f in inputs.founders {
+        let node = plain(&f.node)?;
+        if !wire::valid_node_id(node) {
+            return Err(SeedError::Value);
+        }
+        let role = format!("role:node-{node}");
+        policies.push(format!(
+            r#"{{"subject":"{role}","object":"node:{node}","action":"node.manage"}}"#
+        ));
+        groupings.push((group(&format!("node-{node}")), role));
+    }
+    let groupings: Vec<String> = groupings
+        .iter()
+        .map(|(user, role)| format!(r#"{{"user":"{user}","role":"{role}"}}"#))
+        .collect();
+
+    let mut out = String::new();
+    // Writing to a String cannot fail.
+    let _ = write!(
+        out,
+        concat!(
+            r#"{{"display_name":"{display}","#,
+            r#""idp_issuers":[{{"issuer":"{issuer}","audiences":["{audience}"],"#,
+            r#""jwks":{{"keys":[{keys}]}},"single_use_jti":true,"#,
+            r#""max_token_lifetime_seconds":{lifetime},"#,
+            r#""claim_mappings":{{"subject_claim":"sub","groups_claim":"groups"}}}}],"#,
+            r#""initial_admin_principals":["{admins}"],"#,
+            r#""policies":[{policies}],"#,
+            r#""groupings":[{groupings}]}}"#,
+        ),
+        display = plain(inputs.display_name)?,
+        issuer = issuer,
+        audience = plain(inputs.audience)?,
+        keys = keys.join(","),
+        lifetime = MAX_TOKEN_LIFETIME_SECONDS,
+        admins = group(OPERATORS_GROUP),
+        policies = policies.join(","),
+        groupings = groupings.join(","),
+    );
+    let out = out.into_bytes();
+    if !wire::valid_seed(&out) {
+        return Err(SeedError::TooLong);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests;

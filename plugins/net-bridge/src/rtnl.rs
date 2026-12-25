@@ -52,6 +52,10 @@ const NDA_LLADDR: u16 = 2;
 const NDA_MASTER: u16 = 9;
 
 pub const IFF_UP: u32 = 0x1;
+/// The link has carrier: for a tap, a queue is attached.
+pub const IFF_LOWER_UP: u32 = 0x1_0000;
+/// The multicast group of link changes, as a bind's group mask.
+pub const RTMGRP_LINK: u32 = 0x1;
 pub const NUD_NOARP: u16 = 0x40;
 pub const NTF_MASTER: u8 = 0x04;
 pub const NTF_STICKY: u8 = 0x40;
@@ -243,6 +247,13 @@ pub fn get_link(seq: u32, name: &str) -> Vec<u8> {
     Message::new(RTM_GETLINK, NLM_F_ACK, seq)
         .ifinfo(AF_UNSPEC, 0, 0, 0)
         .name(IFLA_IFNAME, name)
+        .finish()
+}
+
+/// Every link in the namespace.
+pub fn dump_links(seq: u32) -> Vec<u8> {
+    Message::new(RTM_GETLINK, NLM_F_DUMP, seq)
+        .ifinfo(AF_UNSPEC, 0, 0, 0)
         .finish()
 }
 

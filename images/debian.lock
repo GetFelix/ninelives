@@ -558,6 +558,307 @@ filename = "pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb"
 architecture = "amd64"
 source = "zlib"
 
+[[root.source]]
+name = "acl"
+version = "2.3.2-2"
+archive = "debian"
+directory = "pool/main/a/acl"
+dsc_sha256 = "1f42130ccb5442fe2db2aee1dcc03c51a31512dd2519a38e8fc9270c5abbc807"
+
+[[root.source]]
+name = "attr"
+version = "1:2.5.2-3"
+archive = "debian"
+directory = "pool/main/a/attr"
+dsc_sha256 = "c2ae3e15db059029030ddf4fdac179d8f90d423f2310a6ef8c745ba28ac18b0a"
+
+[[root.source]]
+name = "audit"
+version = "1:4.0.2-2+deb13u1"
+archive = "debian"
+directory = "pool/main/a/audit"
+dsc_sha256 = "f72198219d4a50967e328a143c9c0a7ba981c8f3790b2880465b8a80ac33850e"
+
+[[root.source]]
+name = "base-files"
+version = "13.8+deb13u8"
+archive = "debian"
+directory = "pool/main/b/base-files"
+dsc_sha256 = "034d399f488ceb536a407fd1138eb6b564ec709be4c19f636ff9166bb7295472"
+
+[[root.source]]
+name = "base-passwd"
+version = "3.6.7"
+archive = "debian"
+directory = "pool/main/b/base-passwd"
+dsc_sha256 = "23dafe71f85d7595d9e20efba17729c1c975a33bd469cf09bfad9e96b1f542f3"
+
+[[root.source]]
+name = "bash"
+version = "5.2.37-2"
+archive = "debian"
+directory = "pool/main/b/bash"
+dsc_sha256 = "7e5f6d5a26093e812f8841d5cf3245054102e86986017d8edd859417b03707f9"
+
+[[root.source]]
+name = "bzip2"
+version = "1.0.8-6"
+archive = "debian"
+directory = "pool/main/b/bzip2"
+dsc_sha256 = "cd3bfd77254a6b5ef1be144bdc90a0dd374bc8206afd98ba4abf828741b79820"
+
+[[root.source]]
+name = "cdebconf"
+version = "0.280"
+archive = "debian"
+directory = "pool/main/c/cdebconf"
+dsc_sha256 = "36cdaa45fca445d2164fbdd81faad9918d748fa703678d8af237354d5744b1d1"
+
+[[root.source]]
+name = "coreutils"
+version = "9.7-3"
+archive = "debian"
+directory = "pool/main/c/coreutils"
+dsc_sha256 = "c3a207e3aaad165765c7a6fab89045f5fd20035fea6830b9f9ebbb92ebfbff89"
+
+[[root.source]]
+name = "dash"
+version = "0.5.12-12"
+archive = "debian"
+directory = "pool/main/d/dash"
+dsc_sha256 = "589efc4d87a4ae4745c273bdb33198d7c4f28a71736a8ece81d3677cf9c6e5ce"
+
+[[root.source]]
+name = "db5.3"
+version = "5.3.28+dfsg2-9"
+archive = "debian"
+directory = "pool/main/d/db5.3"
+dsc_sha256 = "045f392c75dffc9d4f3bd44978b90ca8d45b935cf0ae4202bf79a760f2ce07b1"
+
+[[root.source]]
+name = "debconf"
+version = "1.5.91"
+archive = "debian"
+directory = "pool/main/d/debconf"
+dsc_sha256 = "1aa3ceaef24ef533cfffe7f9ca750c6325dbaea86a7abca77cb4439ceae930d8"
+
+[[root.source]]
+name = "debianutils"
+version = "5.23.2"
+archive = "debian"
+directory = "pool/main/d/debianutils"
+dsc_sha256 = "471b65deec232bb033f3e3e06d5bf64dac0ced474c6fd61d41538f3f3de876f8"
+
+[[root.source]]
+name = "diffutils"
+version = "1:3.10-4"
+archive = "debian"
+directory = "pool/main/d/diffutils"
+dsc_sha256 = "087b414ddfc92161a30186926bc4b4ac02c7cba589b0323561cacd54c8b48392"
+
+[[root.source]]
+name = "dpkg"
+version = "1.22.22"
+archive = "debian"
+directory = "pool/main/d/dpkg"
+dsc_sha256 = "fc481d9b87cd4416cd55673cc1fa716b57480a6b23253ac0d87c1abbfad4c964"
+
+[[root.source]]
+name = "findutils"
+version = "4.10.0-3"
+archive = "debian"
+directory = "pool/main/f/findutils"
+dsc_sha256 = "fa6b67056d9e5b4d8edbfc8ab95ac15ac769b140284426973f6a1ef07a4594ec"
+
+[[root.source]]
+name = "gcc-14"
+version = "14.2.0-19"
+archive = "debian"
+directory = "pool/main/g/gcc-14"
+dsc_sha256 = "7db1e202cce66617e9134a662c877a3a773de5b612fd52179815877e0ecfb847"
+
+[[root.source]]
+name = "glibc"
+version = "2.41-12+deb13u6"
+archive = "debian-security"
+directory = "pool/updates/main/g/glibc"
+dsc_sha256 = "9d517f8d3de5e02723cae4a72cecb6716c12124650a1a5b64512cea6b5193bb3"
+
+[[root.source]]
+name = "gmp"
+version = "2:6.3.0+dfsg-3"
+archive = "debian"
+directory = "pool/main/g/gmp"
+dsc_sha256 = "f7b64af28f52b7346bb8581e01d3c19daf769639345f234f8ae1e29c42171443"
+
+[[root.source]]
+name = "grep"
+version = "3.11-4"
+archive = "debian"
+directory = "pool/main/g/grep"
+dsc_sha256 = "dd6f8eb933bc05446e483f7792c8bf0a1aba9d498e65c6ccafe64e9bf27ac054"
+
+[[root.source]]
+name = "gzip"
+version = "1.13-1+deb13u1"
+archive = "debian"
+directory = "pool/main/g/gzip"
+dsc_sha256 = "0c25763da4f7242fbe7e9185b69bcb3f986011b04446b66a84c52bbdf731d308"
+
+[[root.source]]
+name = "hostname"
+version = "3.25"
+archive = "debian"
+directory = "pool/main/h/hostname"
+dsc_sha256 = "80aadf116c3423044be69a4cef8ba2766f412bd4d46a500aacb61f303c19c4ef"
+
+[[root.source]]
+name = "init-system-helpers"
+version = "1.69~deb13u1"
+archive = "debian"
+directory = "pool/main/i/init-system-helpers"
+dsc_sha256 = "873082d72727267b6207e38df47e3002aeb0ed554f876db17c7bbfeb26174ee6"
+
+[[root.source]]
+name = "libcap-ng"
+version = "0.8.5-4"
+archive = "debian"
+directory = "pool/main/libc/libcap-ng"
+dsc_sha256 = "a5745b7d68a11068ae5beddcc7fbc94cd87dd81cb2d7495e7d48610603be3526"
+
+[[root.source]]
+name = "libcap2"
+version = "1:2.75-10+deb13u1"
+archive = "debian"
+directory = "pool/main/libc/libcap2"
+dsc_sha256 = "cb6af220de216655ec55bb1f5abf3fa8f03e82c9956f120b313056e895c02ea6"
+
+[[root.source]]
+name = "libmd"
+version = "1.1.0-2"
+archive = "debian"
+directory = "pool/main/libm/libmd"
+dsc_sha256 = "46cc951cd6d71bbfeff4522de66f968fb92601ec4cc622b07f6ac0a2a36ac5f0"
+
+[[root.source]]
+name = "libselinux"
+version = "3.8.1-1"
+archive = "debian"
+directory = "pool/main/libs/libselinux"
+dsc_sha256 = "e430b782a396e266f86c32fa779efadebfd40e6a0d10ddbd786fc47905f723b9"
+
+[[root.source]]
+name = "libxcrypt"
+version = "1:4.4.38-1"
+archive = "debian"
+directory = "pool/main/libx/libxcrypt"
+dsc_sha256 = "feba1874a84616791c1c17f9a290c9e97562b2904b3b0200edc82a2db54f3f07"
+
+[[root.source]]
+name = "libzstd"
+version = "1.5.7+dfsg-1+deb13u1"
+archive = "debian-security"
+directory = "pool/updates/main/libz/libzstd"
+dsc_sha256 = "32f2d49685864a4f03f639ac59cfd19674b650e1f2b007705b01342cb0fd5cc3"
+
+[[root.source]]
+name = "mawk"
+version = "1.3.4.20250131-1"
+archive = "debian"
+directory = "pool/main/m/mawk"
+dsc_sha256 = "147dd01670e2ebf61f3c78470e0025b87d14e69c7ba9cfafd54da32a355dea84"
+
+[[root.source]]
+name = "ncurses"
+version = "6.5+20250216-2"
+archive = "debian"
+directory = "pool/main/n/ncurses"
+dsc_sha256 = "00539cc2bc6bb84be1b8a8a5decf606682e14b6f39b76b9aa090e65d2c2d4580"
+
+[[root.source]]
+name = "openssl"
+version = "3.5.10-1~deb13u1"
+archive = "debian-security"
+directory = "pool/updates/main/o/openssl"
+dsc_sha256 = "6f27da43277909bd1552ee6b8e3b004d42d49f3482366fb5a87338f354771b8f"
+
+[[root.source]]
+name = "pam"
+version = "1.7.0-5"
+archive = "debian"
+directory = "pool/main/p/pam"
+dsc_sha256 = "5c127aa18c7cb52ec9ee91fa2099453b3a851bcc0088e79045384a2a508b341c"
+
+[[root.source]]
+name = "pcre2"
+version = "10.46-1~deb13u3"
+archive = "debian"
+directory = "pool/main/p/pcre2"
+dsc_sha256 = "5f317534eff1e33f0a5690a866ba2f2c9399c60ce9b74c89039d4de372420c5c"
+
+[[root.source]]
+name = "perl"
+version = "5.40.1-6+deb13u1"
+archive = "debian"
+directory = "pool/main/p/perl"
+dsc_sha256 = "92d1cfb32167d77fada7284f1c291de72f93eb896f5cfd58247d020182b403a8"
+
+[[root.source]]
+name = "sed"
+version = "4.9-2+deb13u1"
+archive = "debian"
+directory = "pool/main/s/sed"
+dsc_sha256 = "9fcc5dffe5e712b4631757c057228ae57919aec1cca1c91a80e76719167f443b"
+
+[[root.source]]
+name = "sqlite3"
+version = "3.46.1-7+deb13u2"
+archive = "debian"
+directory = "pool/main/s/sqlite3"
+dsc_sha256 = "46e1eec171e11108fc436e45309b635b601029726b6ffd3bf435bb474e511638"
+
+[[root.source]]
+name = "systemd"
+version = "257.13-1~deb13u1"
+archive = "debian"
+directory = "pool/main/s/systemd"
+dsc_sha256 = "1b3405d671a82d1e20c9d99f52d4336aafe8543b28d04e91b7f1f586d3a667c7"
+
+[[root.source]]
+name = "sysvinit"
+version = "3.14-4"
+archive = "debian"
+directory = "pool/main/s/sysvinit"
+dsc_sha256 = "1cfe65682218077e6f76011f0c5caacc9f2ab214d55893307d4a54c93312ac92"
+
+[[root.source]]
+name = "tar"
+version = "1.35+dfsg-3.1"
+archive = "debian"
+directory = "pool/main/t/tar"
+dsc_sha256 = "5bb58d4966d94c99a9f1b182676089ecc05058d62fdb927f5c07539d9cda4077"
+
+[[root.source]]
+name = "util-linux"
+version = "2.41.5-0+deb13u1"
+archive = "debian"
+directory = "pool/main/u/util-linux"
+dsc_sha256 = "43e9b2cbebd10fdc598c4ad10217c8202c28de53af6eafc892c8e9b5cbf3a3a5"
+
+[[root.source]]
+name = "xz-utils"
+version = "5.8.1-1+deb13u2"
+archive = "debian"
+directory = "pool/main/x/xz-utils"
+dsc_sha256 = "f02574465dcb7da3d5b7bdfc20ea350248c3371b0df36bb005152af80d61cdfc"
+
+[[root.source]]
+name = "zlib"
+version = "1:1.3.dfsg+really1.3.1-1+deb13u1"
+archive = "debian"
+directory = "pool/main/z/zlib"
+dsc_sha256 = "7954224611bd043d62c094abf81cefcf9d97276479fc495767fcbc92cc6552f2"
+
 [tools]
 release = "trixie"
 

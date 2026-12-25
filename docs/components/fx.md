@@ -94,7 +94,7 @@ How it reuses felixd's `replay --what-if` is below, after `fx at`.
 every input appended before `<time>` (RFC 3339). For a workload with several
 inputs, offsets and times are those of its merge log, as for felixd. It gives
 the same answer `felixd replay <id> --to <offset|time>` gives at the release
-images pin, by the same steps:
+fx links, by the same steps:
 
 1. Read the workload's spec from the `workloads` cache, and the spec its
    output stream was written under from the first claim it still holds (or
@@ -148,8 +148,7 @@ problem.
 host are felixd's code, not copies, because a replay that differs from
 felixd's in any detail gives a wrong state that looks right. fx depends on
 `felixd-core` and `felixd-runtime` from felixd's repository at the commit of
-the release tag images pin. felixd-agent, which holds `replay`
-itself, is not linked: its Felix client writes to find stream ends, and it
+a release tag. felixd-agent, which holds `replay` itself, is not linked: its Felix client writes to find stream ends, and it
 brings felixd's command line and control plane client. fx carries its own
 port of the agent's replay steps above, about 800 lines, kept next to
 felixd's tests (below).
@@ -157,9 +156,12 @@ felixd's tests (below).
 fx links felixd 0.2.0-preview.3. Earlier releases pin a wasmtime or
 serde_json with advisories that fx's dependency check refuses (0.1.1
 excepted), and fx runs modules read from the log on a person's computer.
-`fx version` names the linked release. A test fails when it is not the one
-[`images/components.toml`](../../images/components.toml) pins, or not one fx
-reads the records of.
+`fx version` names the linked release. A test fails when
+[`images/components.toml`](../../images/components.toml) pins neither that
+release nor the one before it, or when fx does not read the records of the
+release it links. A pin moves in a pull request of its own (I12), so fx moves
+first. Until the images follow, `fx run` and `fx what-if` accept a module that
+needs the newer felixd, and nodes still on the older one refuse to run it.
 
 The replay follows that release's `felixd replay`:
 
@@ -259,8 +261,9 @@ authenticated, never a name in the request. The requester of a workload's
 first accepted request owns it, and admission rejects a change or stop from
 anyone else unless its policy lists them as an operator (felixd #380), so
 `fx run` on an existing workload's id is a request only its owner can make.
-Admission also rejects a workload that reads another owner's output, as
-`not_reader`, unless the policy shares that stream.
+From felixd 0.2.0-preview.3, admission also rejects a workload that reads
+another owner's output, as `not_reader`, unless the policy shares that
+stream. Earlier releases accept it.
 
 Admission does not compare a request with the workload's history, so `fx run`
 does, before writing anything, the way `felixd run` does. On a workload that
@@ -466,8 +469,8 @@ value, where other users and logs can see it.
 fx uses `felix-client` at the version the newest felixd it reads uses
 (0.8.1, for felixd 0.2.0-preview.3), with TLS 1.3 and the CA file
 as the only trust root. A 0.8 broker refuses a 0.7 client, so fx moves
-just before the Felix the images pin. The connection, the records and the `why` walk are
-in [`tools/reader`](../../tools/reader/), a crate mission control will read
+just before the Felix the images pin. The connection, the records and the
+`why` walk are in [`tools/reader`](../../tools/reader/), a crate mission control will read
 through too, so both show the same thing for the same record. The `why` walk calls only
 `read` (a range of one stream) and `cache_get` (`workloads`). `fx at` also
 calls `offset_for_time`, reads past a stream's end to learn where it ends,
@@ -537,7 +540,7 @@ Anything else is refused, never guessed.
 - **I9.** fx reads the bytes felixd-core wrote at each release it
   lists, and the felixd
   [`images/components.toml`](../../images/components.toml) pins is one of
-  them; `fx at` links the pinned release itself.
+  them; `fx at` links that release or the next one.
 - **I10.** `fx at` rebuilds the state `felixd replay --to` rebuilds at that
   release: the same lineage, snapshot, modules, upgrades, inputs and stopping
   point, in felixd's own host.

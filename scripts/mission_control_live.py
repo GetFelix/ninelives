@@ -194,6 +194,8 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     # The page asks the cluster whether it can start.
     time.sleep(10)
     shot("9b-ready", (634, 294))
+    # Over the name the form suggests.
+    run("xdotool", "key", "ctrl+a", env=shot.env)
     run("xdotool", "type", "boiler", env=shot.env)
     run("xdotool", "key", "--delay", "200", *["Tab"] * 5, env=shot.env)
     run("xdotool", "type", "80", env=shot.env)

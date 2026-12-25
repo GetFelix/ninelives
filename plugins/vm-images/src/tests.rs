@@ -26,6 +26,7 @@ fn entry(name: &str, kind: Kind, length: u64) -> Entry {
         name: name.into(),
         kind,
         length,
+        parts: vec![[0; 32]; parts::count(length) as usize],
         source: None,
     }
 }
@@ -49,4 +50,13 @@ fn an_entry_checks_its_name_and_length() {
         entry("x", Kind::Disk, MAX_LENGTH + 512).check(),
         Err(EntryError::Length)
     );
+}
+
+#[test]
+fn an_entry_has_a_sha256_per_part() {
+    let mut e = entry("x", Kind::Disk, parts::PART + 512);
+    assert_eq!(e.parts.len(), 2);
+    assert_eq!(e.check(), Ok(()));
+    e.parts.pop();
+    assert_eq!(e.check(), Err(EntryError::Parts));
 }

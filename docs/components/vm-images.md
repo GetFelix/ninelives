@@ -1,25 +1,24 @@
 # VM image library
 
-Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). The parts fx, `nl-images` and storage-local share (the entry, the stream's chunks and checks, the qcow2 reader) are built in [`plugins/vm-images/`](../../plugins/vm-images/); the service, fx's commands and the fetch are not.
+Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). **Decided 2026-12-25:** an image's bytes live in the cluster's S3-compatible object storage, one object per image; Felix keeps only the image's record (name, length, SHA-256 and its parts'); a machine fetches the bytes by a short-lived signed link issued when it asks and never kept in Felix, holds no key for the bucket, opens no port, and checks the SHA-256 before the image is used. Everything else on this page is proposed. The shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/); the signing service, fx's commands and the fetch are not.
 
 ## What it does
 
 A VM boots from an image: an installer ISO, or a cloud image whose bytes
-become its root disk. The image library keeps those images in the cluster,
-named by the SHA-256 of their bytes, and gets an image onto the machine that
-starts a VM that names it.
+become its root disk. The image library keeps those images in the cluster's
+object storage, named by the SHA-256 of their bytes, and gets an image onto
+the machine that starts a VM that names it.
 
 - A person uploads an image with `fx image upload`. fx turns a qcow2 into
-  raw on the person's computer, then sends the bytes over Felix to a stream
-  of the image's own, `images.<id>`, kept on the storage machines.
-- `nl-images`, a controller with no capabilities, reads each new stream end
-  to end, checks its SHA-256 and length against the image's entry, and only
-  then marks the image ready. An image that does not check is refused and
-  its stream deleted.
-- A VM's disk names an image by its id. Before a VM starts, storage-local on
-  its machine fetches the image from its stream into a cached file, checks
-  the SHA-256 again, and either makes the VM's root volume as a copy of it
-  (a cloud image) or hands it to QEMU read-only (an ISO).
+  raw on the person's computer, writes the image's record, and sends the
+  bytes to the bucket in parts, each by a link `nl-links` signed for it.
+  The store checks each part against the SHA-256 fx declared for it.
+- A VM's disk names an image by its id. Before a VM starts, its machine
+  asks `nl-links` for a link to read the image, fetches it into a cache
+  file, and checks each part and the whole against the record. The image
+  is ready once one machine's check has passed.
+- `nl-links` is the one service that holds the bucket's key. It signs
+  links and talks to nothing but Felix: signing is a local computation.
 
 ## What it does not do
 
@@ -27,70 +26,92 @@ starts a VM that names it.
   bytes reach QEMU, which presents them as a disk or a CD-ROM without
   reading them; the guest parses its own ISO. A qcow2 is converted on the
   uploading computer, where a bad file can only hurt the person who chose
-  it ([0021](../decisions/0021-vm-disks-are-files.md): "A qcow2 or other
-  format is parsed on the host by the QEMU that serves the guest, so it is
-  surface an imported image can reach").
-- Fetch from a URL. An image comes from a person's computer; a cluster
-  machine opens no connection to an image's publisher (S18).
-- Listen anywhere (S7). Bytes travel as Felix messages, both ways.
-- Keep images in the backups' bucket. A cluster can boot its first VM with
-  no object storage configured.
-- Share an image's chunks with another image, or with a backup. Each image
-  is a stream of its own.
+  it ([0021](../decisions/0021-vm-disks-are-files.md)).
+- Fetch from a publisher's URL. An image comes from a person's computer.
+- Put image bytes, or a readable link to them, in Felix. Felix holds the
+  record; the bytes are the bucket's, and a link goes only to the one that
+  asked, sealed to it.
+- Listen anywhere (S7). Machines reach the bucket outbound (S18, as
+  `nl-backup` does) and Felix as they already do.
+- Encrypt images in the bucket (see the open questions).
 
 ## Interfaces
 
-### An image
+### An image's record
 
-An image's **id** is the SHA-256 of its bytes, as the VM gets them, in
-lower-case hex (64 characters). Its desired entry, `images/<id>`, in the
-namespace of the tenant that uploaded it (or `system` for an image every
-tenant may use):
+An image's **id** is the SHA-256 of its bytes as the VM gets them, in
+lower-case hex. Its desired entry, `images/<id>`, in the namespace of the
+tenant that uploaded it (or `system` for an image every tenant may use):
 
 ```json
 {"name": "debian-13-genericcloud-amd64", "kind": "disk",
- "length": 3221225472,
+ "length": 3221225472, "part": 268435456,
+ "parts": ["5d1f…", "0b77…", "…"],
  "source": {"format": "qcow2", "sha256": "7c1b…", "length": 431816704}}
 ```
 
 - `kind` is `disk` (raw bytes that become a VM's disk) or `iso` (attached as
-  a read-only CD-ROM). Nothing else.
-- `length` is the raw length in bytes: a multiple of 512 for `disk`, of 2048
-  for `iso`; at most 2 TiB.
+  a read-only CD-ROM). `length` is the raw length: whole 512-byte sectors
+  for a disk, whole 2048-byte blocks for an ISO, at most 2 TiB.
+- `part` is the part size, 256 MiB, and `parts` the SHA-256 of each part
+  in order, the last one shorter. At most 8192 parts, which 2 TiB fills.
 - `name` is a label, 1 to 64 of `a-z`, `0-9`, `-`, `.`, unique in the
-  namespace. A VM never names an image by it, so renaming or reusing a
-  label never changes what a VM boots.
-- `source` is what was uploaded, when it was not the raw bytes themselves:
-  its format and its own SHA-256, which is what a publisher lists. fx checks
-  that one before it converts anything, when the person gives it
-  (`--sha256`).
+  namespace. A VM never names an image by it.
+- `source` is what was uploaded, when it was not the raw bytes: its format
+  and its own SHA-256, which is what a publisher lists. fx checks that one
+  before converting, when the person gives it (`--sha256`).
 
-The observed entry carries `state`: `uploading`, `ready` or `refused`, with
-a reason for the last (`length`, `checksum`, `layout`, `incomplete`).
+The object is `<prefix>/images/<id>` in the bucket. The observed entry has
+`state`: `uploading`, `uploaded`, `ready`, or `refused` with a reason
+(`checksum`, `length`, `incomplete`, `quota`).
 
-### The upload stream
+### Signed links (`nl-links`)
 
-`images.<id>` is a Quorum stream (replicated on the storage machines, kept
-until the image is deleted). Each message is one **chunk**:
+`nl-links` runs on the storage machines, its own user, no capabilities,
+with the bucket's key from the cluster's secret source (the same key, and
+the same open question, as backups: [vm-backup.md](vm-backup.md), "Keys
+and credentials"). It signs S3 requests with Signature Version 4's query
+form, valid for 15 minutes, and opens no connection to the bucket.
 
-| Field | Bytes |
+A request goes on `plg.vm.images.links` with Felix's publisher stamp:
+
+| Field | Value |
 |---|---|
-| offset | `u64`, little-endian, a multiple of the chunk size |
-| data | 1 MiB (1048576 bytes), the last one shorter |
+| request | 16 random bytes |
+| what | `read` (an image), `upload` (create a multipart upload, its parts and the completion), `abort`, `delete` |
+| image | its id and namespace |
+| upload id | for `upload` after the create, and `abort` |
+| key | an X25519 public key the requester made for this request only |
 
-Chunks go in offset order. A chunk that is all zeros is not sent: a gap in
-the offsets reads as zeros, so a sparse cloud image costs what it holds. The
-last message is a **seal**: offset `u64::MAX` and the image's length as
-eight bytes, so a reader tells a finished upload from one that stopped.
+`nl-links` checks the requester against the record and its grants:
 
-`nl-images` reads each stream once, in order, and refuses it (`layout`)
-when an offset goes backwards, is not aligned, or a chunk other than the
-last is short or reaches past `length`; `incomplete` when no seal comes
-within a day of the entry. It hashes the bytes with the gaps as zeros, and
-marks the image ready only if the seal's length and the SHA-256 match the
-entry. A refused image's stream is deleted. An upload names the id before
-any byte is sent, so a second upload of the same bytes finds the image
-already there and sends nothing.
+- `read`: a compute machine's principal, for an image whose state is
+  `uploaded` or `ready`. Machines run any tenant's VMs; which VM may name
+  which image is checked when the VM's entry is written (below).
+- `upload` and `abort`: a principal with `image.upload` on the image's
+  namespace, for an image whose record it wrote and whose state is
+  `uploading`. Each part's link signs that part's `x-amz-checksum-sha256`
+  header from the record, so the store refuses other bytes.
+- `delete`: a principal with `image.delete`, for an image whose entry is
+  gone.
+
+The answer goes on `plg.vm.images.links.reply`, an in-memory stream kept
+for a minute, sealed to the request's key: X25519 with an ephemeral key of
+`nl-links`'s own, HKDF-SHA256 to a ChaCha20-Poly1305 key, the request id as
+associated data. Only the requester can open it, and nothing keeps it once
+read. A refusal goes back the same way, with its reason.
+
+### fx
+
+| Command | What it does |
+|---|---|
+| `fx image upload <file> --name <name> [--kind disk\|iso] [--sha256 <hex>] [--system]` | Checks `--sha256` against the file, converts a qcow2 to raw, computes the id and each part's SHA-256, writes the record (`uploading`), gets links, sends the parts (four at a time) and completes the upload, then marks it `uploaded` |
+| `fx image list` | Name, kind, length, id, state, and the VMs that name each |
+| `fx image delete <name or id>` | Removes the record, then deletes the object by a link |
+| `fx image sweep` | Lists `images/` in the bucket by a link and deletes objects no record names |
+
+An upload that stops can start again from its record: fx asks the store
+which parts it holds and sends the rest.
 
 ### A VM names an image
 
@@ -103,108 +124,106 @@ A disk gains one of two sources beside `volume` (storage-local.md):
 
 - **A cloud image** is named when the volume is made: storage-local's
   `create` step takes `from_image: <id>`. The new volume is a copy of the
-  image, grown to the volume's size, and belongs to its VM like any other
-  volume. The VM then names only the volume; a later change to the image
-  library changes nothing about it.
-- **An ISO** is named on the disk itself (`image`), read-only, and the VM
-  sees it as a CD-ROM (`media=cdrom`). It is shared by every VM on the
-  machine that names it, so it is never written.
+  image, grown to the volume's size, and belongs to its VM.
+- **An ISO** is named on the disk itself, read-only, and the VM sees it as
+  a CD-ROM. It is shared by every VM on the machine that names it.
 
-A VM may name only an image that is `ready`, in its own tenant's namespace
-or in `system`. That is the VM controller's check when the entry is
-written; storage-local checks the namespace again when it opens the file.
+A VM may name only an image that is `uploaded` or `ready`, in its own
+tenant's namespace or in `system`: the VM controller's check when the entry
+is written. storage-local checks the namespace again when it opens the
+file.
 
 ### Fetching onto a machine
 
-storage-local keeps a cache of images under its state directory,
-`images/<id>`, a sparse file each. On a `create` with `from_image`, or an
-`open` of an ISO, it fetches the image if it is not cached: it reads
-`images.<id>` from the start, writes each chunk at its offset into a file
-under a temporary name, applies the same checks as `nl-images` and the
-SHA-256 at the seal, syncs, and renames it into place. A file is in the
-cache only once its bytes have checked; a fetch that fails or stops leaves
-nothing behind.
+storage-local keeps a cache under its state directory, `images/<id>`, a
+sparse file each, at most 64 GiB per machine (its config), least recently
+opened first out, never one a VM has open. A copy made from an image does
+not count against it and does not keep it.
 
-The attach socket gains one message:
+On a `create` with `from_image`, or an `open-image` on the attach socket,
+for an image it does not hold:
 
-| Type | From | Body |
-|---|---|---|
-| `open-image` (8) | driver | VM id, image id, the VM's namespace (each a `u8` length and bytes), epoch (`u64`) |
+1. storage-local makes a temporary file of the image's length and hands
+   its descriptor, with the record, to `nl-backup`'s `image-fetch` step,
+   the machine's one process that reaches the bucket (vm-backup.md).
+2. `nl-backup` asks `nl-links` for a read link and reads the object in
+   8 MiB ranges, writing each at its offset and skipping all-zero ranges,
+   so a sparse image stays sparse. Each part's SHA-256 is checked as it
+   completes; a part that does not match is read once more, then the fetch
+   fails. The link comes in on a pipe, never on the command line.
+3. storage-local reads the file back, checks the whole SHA-256 against the
+   id, syncs it and renames it into place. It then marks the image `ready`
+   if it was `uploaded`, or `refused: checksum` if the parts add up to
+   other bytes than the id.
 
-answered `opened` with the cached file opened `O_RDONLY` and a shared
-`flock`, or `refused` (no such image, another namespace's, not ready,
-failed). The epoch fences it as `open` does.
+The attach socket gains `open-image` (8): VM id, image id, the VM's
+namespace, epoch; answered `opened` with the cached file `O_RDONLY` under a
+shared `flock`, or `refused` (no such image, another namespace's, not
+ready, failed).
 
-The cache has a limit per machine (64 GiB to start, in storage-local's
-config). Past it, the least recently opened image that no VM here has open
-is removed. A copy made from an image does not count against the cache and
-does not keep it.
+### Limits and clean-up
 
-### Deleting an image
+- **Size.** 2 TiB an image. Each namespace has an image quota (1 TiB to
+  start, a cluster setting); the controller refuses a record past it
+  (`quota`).
+- **Unfinished uploads.** The bucket gets a lifecycle rule that aborts a
+  multipart upload a day after it started (`nl-links check` reports a
+  bucket without one). The controller refuses a record still `uploading`
+  after a day (`incomplete`), and fx's next run asks for an `abort` link.
+- **Deleted images.** `fx image delete` refuses while a VM entry names the
+  image as an ISO; a cloud image's copies are the VMs' own and do not hold
+  it. Once the record is gone, fx deletes the object by a `delete` link,
+  and each machine drops its cached file when no VM has it open. An object
+  whose delete never came is found by `fx image sweep`.
 
-`fx image delete <name or id>` removes the entry. `nl-images` refuses it
-while any VM entry names the image as an ISO; a cloud image's copies are
-the VMs' own and do not hold it. Once the entry is gone the stream is
-deleted, and each machine drops its cached file when no VM has it open.
-
-### fx
-
-| Command | What it does |
-|---|---|
-| `fx image upload <file> --name <name> [--kind disk\|iso] [--sha256 <hex>] [--system]` | Checks `--sha256` against the file, converts a qcow2 to raw, computes the id, writes the entry, sends the chunks and the seal, and waits for `ready` |
-| `fx image list` | Name, kind, length, id, state, and the VMs that name each |
-| `fx image delete <name or id>` | As above |
-
-The qcow2 reader lives in `nl-vm-images` (`plugins/vm-images/`), a library
-with no I/O of its own: version 2 and 3, zlib-compressed clusters, no
-backing file, no encryption, no external data file. It bounds what a file
-can make it do: the L1 table, each L2 table and each compressed cluster are
-read once, at most their declared sizes, and an image larger than 2 TiB, a
-cluster offset past the file, or an L2 entry that points into the header is
-refused. The same crate holds the chunk messages, the checks both readers
-of a stream apply, and the image entry's check, so fx, `nl-images` and
-storage-local read one definition.
+The qcow2 reader, the record's check, the part plan, the fetch's checks and
+the sealed link messages live in `nl-vm-images` (`plugins/vm-images/`), so
+fx, `nl-links`, `nl-backup` and storage-local read one definition. Signing
+is vm-backup's S3 module, which `nl-backup` already uses.
 
 ## Invariants
 
 - **G1.** No cluster machine parses qcow2 or any other image format.
-- **G2.** An image's bytes are checked against its id before the image is
-  ready, and again on each machine before its file is used.
+- **G2.** An image's bytes are checked against each part's SHA-256 by the
+  store when uploaded, and against the parts and the id on each machine
+  before its file is used.
 - **G3.** A VM names an image only by id. A label changes nothing a VM
   boots.
 - **G4.** A VM attaches only images of its own namespace or `system`.
 - **G5.** An ISO a VM entry names is never deleted.
-- **G6.** No listener and no outbound connection is added for images.
+- **G6.** No image byte, and no readable link, is kept in Felix.
+- **G7.** Only `nl-links` holds the bucket's key for images; compute
+  machines hold none.
 
 ## Failure modes
 
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
-| fx stops part way through an upload | The stream has no seal; after a day the image is refused `incomplete` and its stream deleted | Nothing used a byte of it; uploading again starts over |
-| The file was altered on the way, or fx is wrong about its bytes | `nl-images` refuses it (`checksum`) | The id is the check; no VM can name bytes that do not match it |
-| A storage machine is lost during an upload or a fetch | The Quorum stream is still readable from the others; the reader carries on from its position | A stream on one machine would be a single point of loss for every VM's boot |
-| A worker's fetch stops (crash, power cut) | The temporary file is dropped at the next start; the next `create` or `open-image` fetches again | The cache holds only checked files |
-| The data partition fills during a fetch | The fetch fails, the temporary file is removed, the step is refused and tried again | The cache's limit is below the partition's free space; a full disk is the machine's alert, not the image's |
-| An image is deleted while a VM is being made from it | The create's fetch finds no stream and fails; the VM's create is refused | A cloud image's copies are independent once made; only one being made can lose its source |
-| A qcow2 that would make the reader allocate or loop | Refused by its bounds before any read past them | It runs on the person's computer, but fx should not hang on a bad download |
+| fx stops part way through an upload | The record stays `uploading`; the next `fx image upload` of the same file goes on from the parts the store holds; after a day the record is refused and the bucket aborts the upload | Nothing used a byte of it |
+| A part's bytes are not what fx declared | The store refuses the part, since its checksum header is signed | G2 |
+| The parts add up to bytes whose SHA-256 is not the id | The first machine to fetch refuses it (`checksum`) and the VM's create fails | Only a broken fx can cause it, and no VM boots it |
+| The bucket is unreachable | Fetches fail and VM creates that need a new image wait; VMs with their image cached or copied are unaffected | A running VM never reads the bucket |
+| `nl-links` is down | No new links: uploads and fetches wait | As for the bucket |
+| Someone else reads the links stream | They read sealed answers they cannot open | G6 |
+| A fetch stops (crash, power cut) | The temporary file is dropped at storage-local's next start; the next step fetches again | The cache holds only checked files |
+| The data partition fills during a fetch | The fetch fails and its file goes | The cache's limit sits under the partition's free space |
 
 ## Security
 
-- **Runs as.** `nl-images` is a felixd workload with no capabilities and no
-  file access. The fetch is storage-local's own code, as storage-local's
-  user (storage-local.md "Security"), writing only under its state
-  directory.
-- **Reaches.** Felix only. No listener and no outbound connection is added
-  (S7, S18).
-- **Trusts.** Nothing about an image's bytes: they are checked against the
-  id twice, and only raw or ISO bytes reach QEMU (G1). The id in a VM's
-  entry is trusted as the VM controller admitted it. Who may upload is
-  Felix's grant on `images.*` and on the `images` entries of a namespace,
-  given to a tenant's admins; `system` images are the cluster admins'.
-- **Threats.** A malicious image is a step toward T86 in the [threat model](../threat-model.md): it
-  reaches only the guest that boots it, since QEMU gives its bytes to the guest
-  as a disk without reading them, and no host process parses a format. A
-  tenant naming another tenant's image to read its contents is G4.
+- **Runs as.** `nl-links`: its own user on storage machines, no
+  capabilities, Felix only. `nl-backup`'s `image-fetch`: as for backups,
+  its own user, outbound only to the bucket's endpoint, writing only the
+  descriptor it was given. storage-local as before.
+- **Trusts.** Nothing about an image's bytes: the store checks each part
+  against the record on upload, and each machine checks the parts and the
+  whole on fetch (G2). The id in a VM's entry is trusted as the VM
+  controller admitted it.
+- **Requirements.** S7 (no port), S18 (outbound to the bucket only, as for
+  backups), and the bucket's key on as few machines as possible (G7).
+- **Threats.** A malicious image reaches only the guest that boots it
+  (T86): no host process parses a format. A tenant naming another tenant's
+  image is G4. A link read off a machine reads one image for at most 15
+  minutes.
 
 ## Test plan
 
@@ -212,43 +231,28 @@ storage-local read one definition.
 |---|---|
 | A qcow2 v2 and v3, with and without compressed clusters, reads to the bytes qemu-img made it from | Unit, against files qemu-img made (`plugins/vm-images/testdata/`) |
 | A qcow2 with a cluster past the file, an L2 entry into the header, a backing file, encryption, or a declared size over 2 TiB is refused | Unit |
-| A stream with an offset backwards, unaligned, a short middle chunk, a chunk past the length, no seal, or the wrong SHA-256 is refused with its reason | Unit |
-| Gaps read as zeros and the SHA-256 matches the raw file's | Unit |
-| A VM boots from an uploaded ISO and from a cloud image, each named by id | The test image, with the driver and storage-local |
+| The part plan and each part's SHA-256; a record that does not check | Unit |
+| The fetch's checks: a part that does not match, the whole that does not, a short object | Unit |
+| A signed link matches AWS's published example | Unit, in vm-backup's S3 module |
+| A sealed answer opens only with its request's key and id | Unit |
+| A VM boots from an uploaded ISO and from a cloud image, each named by id | The test image, with the driver, storage-local and an S3-compatible store |
 | A fetch that stops part way leaves no cached file; the next fetch completes | Integration |
-| A VM of one tenant naming another tenant's image is refused | Integration |
-| Fetching a 2 GiB image onto a worker, timed | The test cluster |
+| A 4 GiB image uploaded and fetched onto two machines at once, timed | The test cluster |
 
 ## Open questions
 
-- **Where images live (Gabriel; reopened 2026-12-25).** This page proposes Felix
-  streams on the storage machines, so a cluster boots its first VM with nothing outside it,
-  workers keep no object storage keys, and no machine listens for image
-  bytes. The other two ways considered:
-  - *The backups' bucket*, in vm-backup.md's repository format: chunks
-    shared with backups and no image bytes on the storage machines, but an
-    S3 endpoint and its keys on every worker, outbound to it from every
-    worker (S18), and an upload path that holds the bucket's keys on the
-    person's computer or a service that receives bytes. It can come later
-    as a second place for images, behind the same entry.
-  - *Volumes copied from machine to machine*: every worker would listen for
-    its peers (S7).
-  - *One object per image in the S3-compatible store, fetched by a signed
-    link*: whatever holds the bucket's key signs a short-lived link to one
-    image's object for the one machine that needs it, and the machine reads
-    the object in ranges, checking each against the entry, with no key of
-    its own and no port opened. fx uploads the same way, with a signed
-    link per part. No image bytes pass through Felix, which has not carried
-    multi-GB objects before; the cost is the bucket as a dependency of a
-    VM's first boot, outbound to it from every worker (S18, as nl-backup
-    already has), and a link that works for whoever holds it until it
-    expires.
-
-  Needed before the fetch is built; the reader, the chunk checks and the
-  entry do not depend on it.
-- Whether storage machines need a quota for images, apart from Felix's
-  stream limits.
-- Whether a browser upload in mission control comes before or after the
-  WebAssembly build of the reader. A converter on the cluster
-  (`qemu-img convert` in a sandbox with no capabilities) would take a
-  browser's qcow2 too, but breaks G1.
+- **Where the bucket's key comes from (Gabriel).** Backups need it too, and
+  their secret source is still open. This page proposes that `nl-links`
+  alone holds it, on the storage machines, and that `nl-backup` gets its
+  bucket access by signed links from it as well, so no compute machine
+  holds a key for either.
+- **How a link reaches the machine that asked (Gabriel).** This page
+  proposes a sealed answer on an in-memory Felix stream: unreadable by
+  anyone else and gone in a minute. The other way is a port on the storage
+  machines that hands links over TLS, which keeps links off Felix entirely
+  but opens a port (S7).
+- **Images in plaintext (Gabriel).** A tenant's private image is readable
+  by whoever runs the bucket. Backups are encrypted for that reason; images
+  could be too, at the cost of per-part sealing that range reads follow.
+- Whether storage machines are the right home for `nl-links`, or the
+  issuer machines, which already hold the cluster's other keys.

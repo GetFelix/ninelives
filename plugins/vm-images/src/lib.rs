@@ -2,21 +2,21 @@
 //! `nl-images` and storage-local share, with no I/O of their own.
 //!
 //! - [`ImageId`], [`Kind`] and [`Entry`]: an image named by the SHA-256 of
-//!   its bytes, and its entry, checked.
-//! - [`stream`]: the upload stream's messages, the check every reader of a
-//!   stream applies, and the sender's side that makes them from raw bytes.
+//!   its bytes, and its record, checked.
+//! - [`parts`]: the 256 MiB parts and their SHA-256s, computed by fx and
+//!   checked by a fetch, part by part and whole.
+//! - [`links`]: asking `nl-links` for signed links, and its answer sealed
+//!   to the asker (G6).
 //! - [`qcow2`]: a bounded qcow2 reader, so fx converts on the person's
 //!   computer and no cluster machine parses an image format (G1).
 
 #![deny(unsafe_code)]
 
+pub mod links;
+pub mod parts;
 pub mod qcow2;
-pub mod stream;
 
 use std::fmt;
-
-/// The chunk size of the upload stream: 1 MiB.
-pub const CHUNK: u64 = 1 << 20;
 
 /// The largest image: 2 TiB.
 pub const MAX_LENGTH: u64 = 2 << 40;
@@ -108,6 +108,8 @@ pub struct Entry {
     pub kind: Kind,
     /// The raw length in bytes.
     pub length: u64,
+    /// Each part's SHA-256, in order ([`parts::PART`] bytes each).
+    pub parts: Vec<[u8; 32]>,
     pub source: Option<Source>,
 }
 
@@ -118,6 +120,8 @@ pub enum EntryError {
     Name,
     /// Zero, past [`MAX_LENGTH`], or not a multiple of the kind's block.
     Length,
+    /// Not as many parts as the length has.
+    Parts,
 }
 
 impl fmt::Display for EntryError {
@@ -125,6 +129,7 @@ impl fmt::Display for EntryError {
         f.write_str(match self {
             EntryError::Name => "the name is not 1 to 64 of a-z, 0-9, - and .",
             EntryError::Length => "the length is zero, over 2 TiB, or not whole blocks",
+            EntryError::Parts => "the parts do not fit the length",
         })
     }
 }
@@ -149,6 +154,9 @@ impl Entry {
             || self.length.checked_rem(self.kind.block()) != Some(0)
         {
             return Err(EntryError::Length);
+        }
+        if parts::count(self.length) != self.parts.len() as u64 {
+            return Err(EntryError::Parts);
         }
         Ok(())
     }

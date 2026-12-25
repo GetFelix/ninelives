@@ -407,6 +407,8 @@ jobs:
         # made; the runner has no qemu-img, so the comparison with a local
         # one is skipped here.
         run: cargo test --locked
+      - name: a 4 GiB image's parts and fetch, in release
+        run: cargo test --locked --release -- --ignored
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:

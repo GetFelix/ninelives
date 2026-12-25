@@ -8,8 +8,10 @@ description = "NineLives' VM image library: image entries, the upload stream's c
 publish = false
 
 [dependencies]
-# The image id. Pure Rust, so fx builds it on every platform it runs on.
-sha2 = { version = "0.10.9", default-features = false }
+# SHA-256 for ids and parts; X25519, HKDF and ChaCha20-Poly1305 for the
+# sealed link answers. The cryptography vm-backup, the join and the issuer
+# already carry.
+ring = { version = "0.17.14", default-features = false }
 # A qcow2's compressed clusters are raw deflate.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 

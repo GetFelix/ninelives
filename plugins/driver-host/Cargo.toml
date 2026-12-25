@@ -1,0 +1,52 @@
+[package]
+name = "nl-driver-host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "The host loop of a NineLives plugin's driver: claims a machine and runs a plugin's resources there, through felixd-driver (#264)"
+publish = false
+
+[dependencies]
+anyhow = "1.0.104"
+# felixd's driver runtime, at the commit the drivers pin.
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
+felix-client = "0.8.1"
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

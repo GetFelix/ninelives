@@ -95,7 +95,7 @@ Fixed layouts, one per datagram, little-endian, version byte first.
 
 | Message | From | Body |
 |---|---|---|
-| `frame` (1) | applier | the whole Ethernet frame, at most 1518 bytes |
+| `frame` (1) | applier | a flag byte, whose one bit says the kernel marked the frame's UDP checksum as not filled in yet (below), then the whole Ethernet frame, at most 1518 bytes |
 | `reply` (2) | parser | kind (offer, ack, nak), xid, chaddr, the frame's Ethernet source, yiaddr, server id, lease, T1, T2 (seconds, absent as 0), prefix length, router, up to 16 routes (destination, prefix, gateway), MTU, up to 3 DNS servers, each list with its count |
 | `ignored` (3) | parser | a reason code, for the record |
 
@@ -200,6 +200,15 @@ T20 and T70 are this service's. What it defends against:
   disagree and options past the frame. Long options split across several
   instances are joined as RFC 3396 says. Option 52 (overload) is not
   followed, so the `sname` and `file` fields are never read as options.
+  A UDP checksum the kernel marks as not filled in yet
+  (`TP_STATUS_CSUMNOTREADY` in the packet socket's `PACKET_AUXDATA`) is
+  not checked, as dhclient and dhcpcd do not check it: a reply from this
+  host's own stack, or from a virtio peer with checksum offload, such as a
+  DHCP server on the hypervisor or on a test host's bridge, carries its
+  checksum only once it leaves the host, so on a veth or a tap it is never
+  filled in. The applier reads that status from the kernel, not from the
+  frame, and passes it as the frame message's one flag; the IPv4 header's
+  checksum is checked either way.
 - **A hostile server on the segment.** It can give any lease the bounds
   allow, and so be the default gateway or the resolver. That is what any
   host on the link can already be by ARP; T2 holds it to availability:
@@ -232,8 +241,10 @@ T20 and T70 are this service's. What it defends against:
   built: a veth pair, a small server on one end, both services on the
   other: address, default route, MTU and resolv.conf as leased, `CAP_NET_RAW`
   gone from the applier, a renewal from the leased address at T1, and the
-  address and route removed when the server answers it with a NAK. The
-  parser refuses another uid and drops a malformed message.
+  address and route removed when the server answers it with a NAK. A
+  server that answers through the host's own UDP stack, whose checksum a
+  veth never fills in, still gives its lease. The parser refuses another
+  uid and drops a malformed message.
 - qemu: the test image's boot on qemu's user network gets 10.0.2.15/24 and
   a default route through 10.0.2.2, and the inspector sees `CAP_NET_RAW`
   gone from the applier and no capability in the parser.

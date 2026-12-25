@@ -164,6 +164,10 @@ const LEASED: &str = "10.77.9.20";
 struct Server {
     sock: OwnedFd,
     mac: [u8; 6],
+    /// Replies go out through this host's own UDP stack, which leaves
+    /// their checksum to the NIC (on a veth, never filled in), rather than
+    /// as whole frames on the packet socket.
+    via_stack: Option<std::net::UdpSocket>,
 }
 
 impl Server {
@@ -208,7 +212,16 @@ impl Server {
                 chaddr,
                 &opts,
             );
-            send(&self.sock, &f, SendFlags::empty()).unwrap();
+            match &self.via_stack {
+                // The UDP payload, after Ethernet and a 20-byte IPv4 header.
+                Some(udp) => {
+                    udp.send_to(&f[14 + 20 + 8..], "255.255.255.255:68")
+                        .unwrap();
+                }
+                None => {
+                    send(&self.sock, &f, SendFlags::empty()).unwrap();
+                }
+            }
         }
         seen
     }
@@ -231,6 +244,7 @@ fn a_lease_is_applied_renewed_and_taken_away_on_a_nak() {
         let server = Server {
             sock: sys::packet_socket(server_link.index, wire::SERVER_PORT).unwrap(),
             mac: server_link.mac.unwrap(),
+            via_stack: None,
         };
 
         let parser_path = temp("parse");
@@ -317,6 +331,75 @@ fn a_lease_is_applied_renewed_and_taken_away_on_a_nak() {
     };
 }
 
+/// A server on this host's own stack, as a test host's bridge or a
+/// hypervisor's DHCP server is to its guests, sends replies whose UDP
+/// checksum the NIC was to fill in; on a veth nothing does, and the
+/// kernel says so (`TP_STATUS_CSUMNOTREADY`). The lease is still taken.
+#[test]
+fn a_reply_whose_checksum_the_kernel_has_not_filled_in_is_leased() {
+    let Some(()) = in_netns(|| {
+        let mut nl = Netlink::new().unwrap();
+        veth(&mut nl, "nlc0", "nls0");
+        let links = nl.links().unwrap();
+        let client = links.iter().find(|l| l.name == "nlc0").unwrap().clone();
+        let s = links.iter().find(|l| l.name == "nls0").unwrap().clone();
+        nl.call(rtnl::link_up(0, s.index)).unwrap();
+        let server_ip: Ipv4Addr = SERVER_IP.parse().unwrap();
+        let own = crate::lease::Lease {
+            address: server_ip,
+            prefix: 24,
+            server: server_ip,
+            routes: vec![],
+            mtu: None,
+            dns: vec![],
+            lease_secs: 3600,
+            t1: 1800,
+            t2: 3000,
+        };
+        let nic = crate::apply::Nic {
+            index: s.index,
+            name: s.name.clone(),
+            mac: s.mac.unwrap(),
+            metric: 100,
+        };
+        nl.apply(&nic, None, &own).unwrap();
+        let udp = std::net::UdpSocket::bind((server_ip, wire::SERVER_PORT)).unwrap();
+        udp.set_broadcast(true).unwrap();
+        let server = Server {
+            sock: sys::packet_socket(s.index, wire::SERVER_PORT).unwrap(),
+            mac: s.mac.unwrap(),
+            via_stack: Some(udp),
+        };
+        let parser_path = temp("parse");
+        let listener = listen_at(&parser_path).unwrap();
+        let caller = rustix::process::geteuid().as_raw();
+        std::thread::spawn(move || serve(&listener, caller, &mut io::sink()));
+        let log = Log::default();
+        let mut applier = Applier::start(
+            Netlink::new().unwrap(),
+            &Selector::new(["name:nlc0"]).unwrap(),
+            |n| n.links(),
+            |n, index| n.call(rtnl::link_up(0, index)),
+            &parser_path,
+            &temp("resolv.conf"),
+            Box::new(log.clone()),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while addresses(&mut nl, client.index).is_empty() {
+            assert!(Instant::now() < deadline, "no lease: {}", log.text());
+            applier.turn(Duration::from_millis(50)).unwrap();
+            server.answer(|_| true);
+        }
+        assert_eq!(
+            addresses(&mut nl, client.index),
+            vec![(LEASED.parse().unwrap(), 24)]
+        );
+    }) else {
+        return;
+    };
+}
+
 /// A connection from a uid that is not the applier's is closed before
 /// anything it sent is answered.
 #[test]
@@ -337,7 +420,7 @@ fn the_parser_answers_only_its_caller() {
     connect(&fd, &SocketAddrUnix::new(path.as_path()).unwrap()).unwrap();
     let _ = send(
         &fd,
-        &ipc::encode_frame(&[0; 60]).unwrap(),
+        &ipc::encode_frame(&[0; 60], wire::UdpSum::Check).unwrap(),
         SendFlags::NOSIGNAL,
     );
     let mut buf = [0u8; 16];
@@ -375,7 +458,12 @@ fn the_parser_answers_each_frame_and_drops_a_bad_message() {
         vec![0u8; 60],
         crate::testutil::frame(3, "10.0.2.15", &crate::testutil::lease_options(5)),
     ] {
-        send(&fd, &ipc::encode_frame(&f).unwrap(), SendFlags::NOSIGNAL).unwrap();
+        send(
+            &fd,
+            &ipc::encode_frame(&f, wire::UdpSum::Check).unwrap(),
+            SendFlags::NOSIGNAL,
+        )
+        .unwrap();
         let (n, _) = recv(&fd, &mut buf, RecvFlags::empty()).unwrap();
         assert!(ipc::decode_answer(&buf[..n]).is_ok());
     }

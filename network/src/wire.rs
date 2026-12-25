@@ -351,8 +351,25 @@ fn classless(mut v: &[u8]) -> Result<Vec<Route>, Reason> {
     Ok(routes)
 }
 
+/// Whether a frame's UDP checksum is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UdpSum {
+    /// Checked, unless it is 0 (none sent).
+    Check,
+    /// Not checked: the kernel says it is not filled in yet, as for a frame
+    /// from this host's own stack or a virtio peer with checksum offload,
+    /// which fills it in only on the way out of the host. dhclient and
+    /// dhcpcd read the same status and skip the same check.
+    NotReady,
+}
+
 /// Reads a server's message out of a whole Ethernet frame.
 pub fn parse(b: &[u8]) -> Result<Reply, Reason> {
+    parse_as(b, UdpSum::Check)
+}
+
+/// [`parse`], with the UDP checksum checked or not as `sum` says.
+pub fn parse_as(b: &[u8], sum_check: UdpSum) -> Result<Reply, Reason> {
     let eth_src = get::<6>(b, 6)?;
     if u16_at(b, 12)? != ETH_IPV4 {
         return Err(Reason::NotIpv4);
@@ -387,7 +404,7 @@ pub fn parse(b: &[u8]) -> Result<Reply, Reason> {
         return Err(Reason::UdpLength);
     }
     let sum = u16_at(udp, 6)?;
-    if sum != 0 {
+    if sum != 0 && sum_check == UdpSum::Check {
         let mut zeroed = udp.to_vec();
         if let Some(s) = zeroed.get_mut(6..8) {
             s.copy_from_slice(&[0, 0]);

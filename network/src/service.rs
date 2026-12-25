@@ -237,9 +237,9 @@ impl<A: Apply> Applier<A> {
 
     /// The parser's answer to one frame, or `None` with the connection
     /// closed if it fails, is slow or breaks the layout.
-    fn ask(&mut self, frame: &[u8]) -> Option<Answer> {
+    fn ask(&mut self, frame: &[u8], sum: wire::UdpSum) -> Option<Answer> {
         let fd = self.parser.as_ref()?;
-        let message = ipc::encode_frame(frame).ok()?;
+        let message = ipc::encode_frame(frame, sum).ok()?;
         let mut buf = vec![0u8; MAX_MESSAGE];
         let answer = send(fd, &message, SendFlags::NOSIGNAL)
             .and_then(|_| recv(fd, &mut buf, RecvFlags::empty()))
@@ -356,14 +356,19 @@ impl<A: Apply> Applier<A> {
             let Some(p) = self.ports.get(i) else {
                 return Ok(());
             };
-            let n = match recv(&p.sock, &mut buf, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
-                Ok((_, n)) if n > MAX_FRAME => continue,
-                Ok((n, _)) => n,
-                Err(Errno::AGAIN) => return Ok(()),
-                Err(Errno::INTR) => continue,
-                Err(e) => return Err(e.into()),
+            let f = match sys::recv_frame(&p.sock, &mut buf) {
+                Ok(f) if f.length > MAX_FRAME => continue,
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
             };
-            let Some(answer) = self.ask(buf.get(..n).unwrap_or_default()) else {
+            let sum = if f.checksum_not_ready {
+                wire::UdpSum::NotReady
+            } else {
+                wire::UdpSum::Check
+            };
+            let Some(answer) = self.ask(buf.get(..f.copied).unwrap_or_default(), sum) else {
                 continue;
             };
             let Answer::Reply(reply) = answer else {

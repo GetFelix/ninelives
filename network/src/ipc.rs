@@ -8,7 +8,7 @@ mod tests;
 
 use std::net::Ipv4Addr;
 
-use crate::wire::{Kind, MAX_DNS, MAX_FRAME, MAX_ROUTES, Reason, Reply, Route};
+use crate::wire::{Kind, MAX_DNS, MAX_FRAME, MAX_ROUTES, Reason, Reply, Route, UdpSum};
 
 pub const VERSION: u8 = 1;
 const FRAME: u8 = 1;
@@ -32,7 +32,11 @@ pub const REPLY_LEN: usize = 2 // version, type
     + 1 + 4 * MAX_DNS; // the DNS servers' count and slots
 
 /// The largest message either side sends.
-pub const MAX_MESSAGE: usize = 2 + MAX_FRAME;
+pub const MAX_MESSAGE: usize = 3 + MAX_FRAME;
+
+/// A `frame`'s one flag: the kernel says its UDP checksum is not filled in
+/// yet ([`UdpSum::NotReady`]). Any other bit is refused.
+const SUM_NOT_READY: u8 = 1;
 
 const HAS_SERVER: u8 = 1;
 const HAS_LEASE: u8 = 2;
@@ -53,22 +57,32 @@ pub enum Answer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Malformed(pub &'static str);
 
-/// A `frame` message: the applier's, carrying bytes it has not read.
-pub fn encode_frame(frame: &[u8]) -> Result<Vec<u8>, Malformed> {
+/// A `frame` message: the applier's, carrying bytes it has not read and
+/// the kernel's word on their UDP checksum.
+pub fn encode_frame(frame: &[u8], sum: UdpSum) -> Result<Vec<u8>, Malformed> {
     if frame.len() > MAX_FRAME {
         return Err(Malformed("frame too long"));
     }
-    let mut m = Vec::with_capacity(2usize.saturating_add(frame.len()));
-    m.extend_from_slice(&[VERSION, FRAME]);
+    let flags = match sum {
+        UdpSum::Check => 0,
+        UdpSum::NotReady => SUM_NOT_READY,
+    };
+    let mut m = Vec::with_capacity(3usize.saturating_add(frame.len()));
+    m.extend_from_slice(&[VERSION, FRAME, flags]);
     m.extend_from_slice(frame);
     Ok(m)
 }
 
-/// The frame in a `frame` message.
-pub fn decode_frame(m: &[u8]) -> Result<&[u8], Malformed> {
+/// The frame in a `frame` message, and whether its UDP checksum is checked.
+pub fn decode_frame(m: &[u8]) -> Result<(&[u8], UdpSum), Malformed> {
     match m {
-        [VERSION, FRAME, frame @ ..] if frame.len() <= MAX_FRAME => Ok(frame),
-        [VERSION, FRAME, ..] => Err(Malformed("frame too long")),
+        [VERSION, FRAME, 0, frame @ ..] if frame.len() <= MAX_FRAME => Ok((frame, UdpSum::Check)),
+        [VERSION, FRAME, SUM_NOT_READY, frame @ ..] if frame.len() <= MAX_FRAME => {
+            Ok((frame, UdpSum::NotReady))
+        }
+        [VERSION, FRAME, 0 | SUM_NOT_READY, ..] => Err(Malformed("frame too long")),
+        [VERSION, FRAME, _, ..] => Err(Malformed("frame flags")),
+        [VERSION, FRAME] => Err(Malformed("frame flags")),
         [VERSION, ..] => Err(Malformed("not a frame")),
         _ => Err(Malformed("version")),
     }

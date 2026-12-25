@@ -11,7 +11,7 @@ NineLives' network service, `nl-network` ([network.md](../docs/components/networ
 | `client` | One NIC's RFC 2131 state machine on a clock the caller passes in: backoff from 4 to 64 s, no two DISCOVERs within 4 s, 10 s after a NAK, renewing to the server, rebinding by broadcast, the lease removed at its end |
 | `rtnl`, `apply` | The routing netlink requests (the address with the lease as its lifetime, routes marked DHCP's at the NIC's metric, the MTU) and the `Apply` trait, with `Netlink` doing it over a socket |
 | `nics` | `--nic any` (NICs on a device, nothing made in software), `name:` or `mac:` |
-| `filter` | The packet sockets' classic BPF program, attached and locked before the bind (`sys`) |
+| `filter` | The packet sockets' classic BPF program, attached and locked before the bind (`sys`), which also reads each frame with the kernel's word on whether its UDP checksum is filled in yet |
 | `resolv` | `/run/resolv/resolv.conf`, written whole by a rename |
 | `service` | The applier's loop and the parser's server |
 

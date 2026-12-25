@@ -54,15 +54,37 @@ fn ignored_carries_its_reason() {
 #[test]
 fn frames_go_unread_and_are_bounded() {
     let f = vec![0xab; MAX_FRAME];
-    let m = encode_frame(&f).unwrap();
-    assert_eq!(decode_frame(&m), Ok(f.as_slice()));
-    assert!(encode_frame(&[0; MAX_FRAME + 1]).is_err());
-    let mut long = vec![VERSION, FRAME];
+    let m = encode_frame(&f, UdpSum::Check).unwrap();
+    assert_eq!(decode_frame(&m), Ok((f.as_slice(), UdpSum::Check)));
+    assert!(encode_frame(&[0; MAX_FRAME + 1], UdpSum::Check).is_err());
+    let mut long = vec![VERSION, FRAME, 0];
     long.extend_from_slice(&[0; MAX_FRAME + 1]);
     assert!(decode_frame(&long).is_err());
-    assert!(decode_frame(&[2, FRAME, 1]).is_err());
+    assert!(decode_frame(&[2, FRAME, 0, 1]).is_err());
     assert!(decode_frame(&[VERSION, REPLY]).is_err());
-    assert_eq!(decode_frame(&[VERSION, FRAME]), Ok(&[][..]));
+    assert_eq!(
+        decode_frame(&[VERSION, FRAME, 0]),
+        Ok((&[][..], UdpSum::Check))
+    );
+}
+
+/// The kernel's word that a frame's UDP checksum is not filled in yet
+/// travels with it as the one flag; any other flag, or none, is refused.
+#[test]
+fn a_frame_carries_its_checksum_flag_and_nothing_else() {
+    let m = encode_frame(&[1, 2, 3], UdpSum::NotReady).unwrap();
+    assert_eq!(m, [VERSION, FRAME, 1, 1, 2, 3]);
+    assert_eq!(decode_frame(&m), Ok((&[1, 2, 3][..], UdpSum::NotReady)));
+    for flags in [2u8, 3, 0x80, 0xff] {
+        assert_eq!(
+            decode_frame(&[VERSION, FRAME, flags, 1]),
+            Err(Malformed("frame flags"))
+        );
+    }
+    assert_eq!(
+        decode_frame(&[VERSION, FRAME]),
+        Err(Malformed("frame flags"))
+    );
 }
 
 #[test]

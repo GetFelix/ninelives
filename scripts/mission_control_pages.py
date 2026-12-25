@@ -10,7 +10,8 @@ logs what the policy refuses as an error, so that fails the page. Each page in P
 
 Then the parts that reach outside Dioxus are used as a person would: the keys,
 a press on Cluster's timeline, the tabs above a page with the way back, a
-redirect, and an export saved from Audit.
+redirect, and an export saved from Audit. On a phone, the button that opens the
+drawer.
 
 Written to --out: a screenshot of what a person sees first, a second one of
 the whole page when it scrolls, report.json, and report.md, which also goes to
@@ -24,6 +25,8 @@ A page fails when it:
 - is wider than the screen, unless KNOWN_WIDE lists it;
 - has a box that cuts off what does not fit, with no way to scroll to it;
 - marks another tab or another entry of the sidebar than TABS says;
+- is the whole sample, wider than a phone, and has an entry of the sidebar
+  outside the window;
 - is shown in one state of its reads (`?state=`) and still has text only the
   whole sample may show, or says it is live when that state is not.
 
@@ -231,6 +234,15 @@ return {
 };
 """
 
+# Each entry of the sidebar, and whether all of it is inside the window.
+ENTRIES = """
+return [...document.querySelectorAll('.tree .nav a')].map((a) => {
+  const r = a.getBoundingClientRect();
+  return [a.textContent.trim(),
+    r.height > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth];
+});
+"""
+
 AXE = """
 const done = arguments[arguments.length - 1];
 axe.run(document, { runOnly: { type: 'tag', values: arguments[0] }, resultTypes: ['violations'] })
@@ -398,6 +410,13 @@ def nav_problems(route: str, look: dict) -> list[str]:
     return out
 
 
+def outside(entries: list) -> list[str]:
+    """What is wrong with where the sidebar's entries are, from what ENTRIES says."""
+    if not entries:
+        return ["the sidebar has no entries"]
+    return [f"the sidebar's entry {name} is outside the window" for name, inside in entries if not inside]
+
+
 # Text only the whole sample may show, and workloads that a list which was
 # empty, refused or never read cannot name.
 SAMPLE_ONLY = ["14:05:00", "REPLAY", "Effect time", "13:52", "CPU in use", "temp-alerts @"]
@@ -449,6 +468,9 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
     bad = problems(look, browser.errors()) + nav_problems(route, look)
     bad += state_problems(address, browser.run("return document.querySelector('.console')?.textContent ?? '';"),
                           browser.run("return document.querySelector('.pos')?.innerText ?? '';"))
+    # On a phone the sidebar is a drawer, closed until its button is pressed.
+    if width != SIZES[-1][0] and "state=" not in address:
+        bad += outside(browser.run(ENTRIES))
     if not ready:
         bad.append("not ready after 20 s: the heading, a font or an image is missing")
     if "error" in found:
@@ -488,6 +510,32 @@ OPEN = """
 return document.title.startsWith(arguments[0] + ' ') && location.pathname === arguments[1]
   && (document.querySelector('.page-tabs a[aria-current="page"]')?.textContent.trim() ?? '') === arguments[2];
 """
+
+
+# The middle of the button that opens the drawer.
+DRAWER = """
+const r = document.querySelector('.tree-toggle').getBoundingClientRect();
+return [r.left + r.width / 2, r.top + r.height / 2];
+"""
+
+
+def drawer(browser: Browser, base: str, out: pathlib.Path) -> dict:
+    """Opens the drawer on a phone, where every entry has to be in view."""
+    width, height = SIZES[-1]
+    browser.size(width, height)
+    browser.errors()
+    browser.call("POST", "/url", {"url": base + "/"})
+    bad = [] if browser.until(READY) else ["the page did not render"]
+    if not bad:
+        browser.click(*browser.run(DRAWER))
+        deadline = time.monotonic() + 5
+        while (wrong := outside(browser.run(ENTRIES))) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        bad += wrong
+        time.sleep(0.3)  # for the slide to end
+        browser.shot(out / str(width) / "drawer.png")
+    bad += [f"console: {e[:400]}" for e in browser.errors()]
+    return {"page": "drawer", "address": "/", "width": width, "heading": "", "problems": bad, "wide": "", "axe": []}
 
 
 def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
@@ -625,9 +673,9 @@ def main() -> int:
                 result = visit(browser, base, axe, page, size, args.out)
                 results.append(result)
                 print(f"{size[0]:>5} {result['address']:<28} {'; '.join(filter(None, [*result['problems'], result['wide']])) or 'ok'}", flush=True)
-        used = use(browser, base, args.out)
-        results.append(used)
-        print(f"{used['width']:>5} {used['page']:<28} {'; '.join(used['problems']) or 'ok'}", flush=True)
+        for used in (drawer(browser, base, args.out), use(browser, base, args.out)):
+            results.append(used)
+            print(f"{used['width']:>5} {used['page']:<28} {'; '.join(used['problems']) or 'ok'}", flush=True)
     text, ok = report(results, KNOWN_RULES, KNOWN_WIDE)
     (args.out / "report.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     (args.out / "report.md").write_text(text, encoding="utf-8")

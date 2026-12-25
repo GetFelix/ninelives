@@ -45,12 +45,14 @@ class Pages(unittest.TestCase):
     def test_each_screenshot_has_its_own_name(self):
         names = [p[2] for p in mp.PAGES]
         self.assertEqual(len(names), len(set(names)))
+        self.assertNotIn("drawer", names)
 
 
 class Scripts(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "no node to read them with")
     def test_what_runs_in_the_page_is_javascript(self):
-        for name in ("READY", "LOOK", "AXE", "MIDDLE", "PRESS", "SHOWS", "TAB", "PLACES", "OPEN"):
+        for name in ("READY", "LOOK", "AXE", "MIDDLE", "PRESS", "SHOWS", "TAB", "PLACES", "OPEN", "ENTRIES",
+                     "DRAWER"):
             with self.subTest(name):
                 read = subprocess.run(["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'))"],
                                       input=getattr(mp, name), text=True, capture_output=True, timeout=30)
@@ -96,6 +98,15 @@ class Tabs(unittest.TestCase):
     def test_a_page_that_is_alone_has_no_row(self):
         self.assertEqual(mp.nav_problems("/machines/:id", self.look(["Machines"], [])), [])
         self.assertIn("not []", mp.nav_problems("/machines/:id", self.look(["Machines"], ["Machines"]))[0])
+
+
+class Sidebar(unittest.TestCase):
+    def test_every_entry_has_to_be_inside_the_window(self):
+        self.assertEqual(mp.outside([["Overview", True], ["Access", True]]), [])
+        self.assertEqual(mp.outside([["Overview", True], ["Stats", False], ["Access", False]]),
+                         ["the sidebar's entry Stats is outside the window",
+                          "the sidebar's entry Access is outside the window"])
+        self.assertIn("no entries", mp.outside([])[0])
 
 
 class States(unittest.TestCase):

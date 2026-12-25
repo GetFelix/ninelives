@@ -334,7 +334,8 @@ Nothing is mounted and no kernel driver is added. For each open volume one jaile
 storage daemon speaks NFS, iSCSI or Ceph and gives the VM's QEMU a socket, as
 storage-replicated does (0022). It may reach that one box and nothing else.
 The drivers for all three are in the Debian build of the QEMU we pin (10.0.13), in a
-package that no image carries yet.
+package that no image carries yet. How its password reaches that daemon is in
+[credentials.md](credentials.md#the-first-user-a-storage-box) (proposed).
 
 A box can't tell an old holder from a new one as a file on our own machine can. So a VM
 is started elsewhere only when its old machine is shown to be off, which vm-ha asks for
@@ -437,7 +438,9 @@ and one log with every request, decision and change on it.
    same range. The controller
    allows a range twice only when one of the two is marked a copy's, without a gateway.
    Programs in the app start their copies from a point in their history, which
-   [trying-updates.md](trying-updates.md) already does for one program.
+   [trying-updates.md](trying-updates.md) already does for one program. The design is
+   [copies-and-undo.md](copies-and-undo.md) (proposed), and so is an answer on the room
+   ([0035](../decisions/0035-a-copy-is-promised-no-room.md)).
 2. **Put it back.** `fx undo /vm/db --to 14:00` compares what `/vm/db` and its cards were at
    14:00 with what they are now, shows the difference as requests, and sends them once a
    person agrees. It changes descriptions and never what is on a disk. For that it names

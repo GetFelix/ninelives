@@ -250,8 +250,9 @@ which restores from here when a volume's `hosts` leave it nowhere to start.
 ## Open questions
 
 - The cluster's secret source for the repository key and S3 credentials,
-  shared with plugins.md's open question. Decided before backups leave a
-  test cluster.
+  shared with plugins.md's open question. Proposed in
+  [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md). Decided before
+  backups leave a test cluster.
 - Freezing guest filesystems for consistent backups of a running VM,
   through QEMU's guest agent.
 - A shorter pause for a running VM: QEMU copying blocks before they are

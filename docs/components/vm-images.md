@@ -325,7 +325,8 @@ is vm-backup's S3 module, which `nl-backup` already uses.
 - Whether storage machines are the right home for `nl-links`, or the
   issuer machines, which already hold the cluster's other keys.
 - Where the cluster's secret source keeps the bucket's key and the images
-  key; plugins.md leaves the secret source open for every plugin.
+  key; plugins.md leaves the secret source open for every plugin. Proposed in
+  [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md).
 - How `nl-links` learns what a requester may do. Felix stamps the
   principal on each request but has no call that lists a principal's
   grants. Proposed: one request stream per purpose, so Felix's publish

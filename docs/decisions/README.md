@@ -39,6 +39,8 @@ the system does. These files say why it is built the way it is.
 | [0031](0031-one-intake.md) | Requests about machines go on `sys.intake` with every other request; there is no `sys.nodeops` | Accepted | Until felixd can give a running workload another input |
 | [0032](0032-volumes-and-networks-stand-alone.md) | Volumes and networks are made by name and outlive VMs; a VM's description says which it uses, so there is no request to attach; VMs may share the machines' LAN where the profile allows it | Accepted | Until volumes with two copies are offered |
 | [0033](0033-vm-volumes-on-xfs.md) | VM volumes are on an XFS partition of their own, so snapshots and copies are instant and still need no capability | Accepted | Until real guests wait more than a second for a snapshot |
+| [0034](0034-credentials-are-sealed-to-the-core-machines.md) | A credential's value is sealed on the person's device to the core machines' keys, and given to one service on one machine when the log says that its work needs it | Proposed | When Felix no longer keeps every tenant's signing keys on core machines, a company needs its own secrets server as the only source, or machines have a TPM-sealed key |
+| [0035](0035-a-copy-is-promised-no-room.md) | A copy made for a try is promised no room; storage-local deletes it when the free room falls under a line, so every other promise holds | Proposed | When real guests on real disks fill the room faster than a delete gives it back, or XFS counts shared blocks once |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

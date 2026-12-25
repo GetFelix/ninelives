@@ -38,7 +38,7 @@ All read in the workload's merge order.
 |---|---|
 | Admission's decisions (`wl.admission.out`) | Accepted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`) and the body. Other types are passed over. A body that does not read is refused with its reason |
 | Machine facts | Per compute machine: vCPUs and MiB VMs may have, storage-local's pool in bytes, labels, and the plugins it runs. A machine that leaves sends a removal |
-| Networks (`network/<name>`) | The VLAN of each NineLives network. A VM keeps the VLAN its NICs were given |
+| Networks (`network/<name>`) | The VLAN of each NineLives network. A VM keeps the VLAN its NICs were given until it is reconfigured |
 | storage-local's observed volumes | A volume on a machine at a length, or gone |
 | vm-qemu's observed VMs | Whether anything of a VM is left on a machine: a QEMU, a fence, open volumes |
 
@@ -88,9 +88,11 @@ plugin, a missing label, memory, vCPUs or pool, in that order.
    matters only through what was observed.
 3. **Start and stop.** The VM entry's power. A stop's `how` and `within_s`
    are kept for the driver that reads them; the first driver powers down
-   and kills after its own limit.
+   and kills after its own limit. Neither waits for the disks of a
+   reconfigure under way: the power is written on the spec the VM has.
 4. **Reconfigure.** The whole body again. Disks may grow, and new ones may
-   be added at the end; a shrink or a removal is refused. It stays on its
+   be added at the end; a shrink, a removal or another image for a disk
+   it has is refused. It stays on its
    machine: if that has no room, it is refused with the machine's reason,
    never moved. Grown and new volumes are asked for at once, and the VM's
    entry is written again once they are there.

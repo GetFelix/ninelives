@@ -298,6 +298,12 @@ fn requests_that_cannot_be_acted_on_are_refused() {
         refused(&mut p, reconf(6, json!([{"size_gib": 10, "boot": true}]))),
         Outcome::Refused(Refusal::Shrink(0))
     );
+    // Nor fill a disk again from another image.
+    let filled = json!([{"size_gib": 20, "boot": true, "image": "library/debian"}]);
+    assert_eq!(
+        refused(&mut p, reconf(6, filled)),
+        Outcome::Refused(Refusal::Image(0))
+    );
     p.step(decision(
         7,
         "web-1",
@@ -349,15 +355,31 @@ fn a_reconfigure_waits_for_its_grown_disks_and_stays_on_its_machine() {
             .any(|o| matches!(o, Output::Nics { nics: Some(n), .. }
         if n.len() == 2 && n[0].mac == [2, 0x4e, 0, 0, 0, 0] && n[1].mac == [2, 0x4e, 0, 0, 0, 1]))
     );
-    // Not before both are there at their sizes.
+    // Not before both are there at their sizes, but for its power: a stop
+    // does not wait for a disk, and a start after it neither.
     assert!(p.step(volume("pve-2", "v1-d0", Some(40 << 30))).is_empty());
+    for (offset, kind, body, power) in [
+        (3, "ninelives:vm/stop@1", json!({"how": "clean"}), "off"),
+        (4, "ninelives:vm/start@1", json!({}), "on"),
+    ] {
+        let out = p.step(decision(offset, "web-1", kind, body));
+        let d = desired(&out);
+        assert_eq!(d.len(), 1);
+        let entry = d[0].1.as_ref().unwrap();
+        assert_eq!(
+            (d[0].0, &entry["power"]),
+            ("vm-qemu.vm.web-1", &json!(power))
+        );
+        assert_eq!(entry["spec"]["memory_mib"], 2048);
+        assert_eq!(entry["spec"]["disks"].as_array().unwrap().len(), 1);
+    }
     let out = p.step(volume("pve-2", "v1-d1", Some(5 << 30)));
     let d = desired(&out);
     assert_eq!(d[0].0, "vm-qemu.vm.web-1");
     assert_eq!(d[0].1.as_ref().unwrap()["spec"]["memory_mib"], 4096);
     // More than its machine has left: refused, never moved.
     let out = p.step(decision(
-        3,
+        5,
         "web-1",
         "ninelives:vm/reconfigure@1",
         json!({"vcpus": 4, "memory_mib": 32_768, "disks": [{"size_gib": 40, "boot": true}, {"size_gib": 5}]}),

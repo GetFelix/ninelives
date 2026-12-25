@@ -65,6 +65,8 @@ pub enum ReadError {
     NoStream,
     /// No broker serves the stream right now, as while its leader moves.
     NotReady(String),
+    /// The token does not allow the read, as Felix said it.
+    Refused(String),
     /// Anything else, as Felix or the network said it.
     Failed(String),
 }
@@ -783,7 +785,9 @@ fn read_stop(error: ReadError) -> Stop {
         ReadError::Trimmed { oldest } => Stop::Trimmed { oldest },
         ReadError::NotWritten => Stop::NotWritten,
         ReadError::NoStream => Stop::NoStream,
-        ReadError::NotReady(e) | ReadError::Failed(e) => Stop::ReadFailed(e),
+        ReadError::NotReady(e) | ReadError::Refused(e) | ReadError::Failed(e) => {
+            Stop::ReadFailed(e)
+        }
     }
 }
 

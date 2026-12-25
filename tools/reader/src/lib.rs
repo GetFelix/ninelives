@@ -18,6 +18,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod check;
 pub mod conn;
 pub mod felix;
 pub mod formats;

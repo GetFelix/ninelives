@@ -8,8 +8,11 @@ mod access;
 mod alerts;
 mod audit;
 mod chart;
+mod connect;
 mod data;
 mod feed;
+#[cfg(feature = "desktop")]
+mod live;
 mod nodeops;
 mod page;
 mod pages;
@@ -121,6 +124,26 @@ fn main() {
 
 #[component]
 fn App() -> Element {
+    // The first screen, until the person goes on to the console.
+    let mut first = use_signal(connect::first);
+    let font = format!(
+        "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
+    );
+    rsx! {
+        document::Stylesheet { href: TOKENS }
+        document::Stylesheet { href: APP_CSS }
+        document::Style { {font} }
+        if let Some(form) = first() {
+            connect::Connect { form, onsample: move |()| first.set(None) }
+        } else {
+            Console {}
+        }
+    }
+}
+
+/// The console on the sample cluster.
+#[component]
+fn Console() -> Element {
     let at = use_signal(|| data::SPAN_S);
     let workload = use_signal(|| Some("temp-alerts".to_string()));
     use_context_provider(|| Moment { at, workload });
@@ -129,13 +152,7 @@ fn App() -> Element {
     });
     let session = use_signal(teams::Session::new);
     use_context_provider(|| session);
-    let font = format!(
-        "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
-    );
     rsx! {
-        document::Stylesheet { href: TOKENS }
-        document::Stylesheet { href: APP_CSS }
-        document::Style { {font} }
         Router::<Route> {}
     }
 }

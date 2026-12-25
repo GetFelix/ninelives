@@ -83,6 +83,8 @@ PAGES = [
     ("/workloads", "/workloads?state=stale", "workloads-stale"),
     ("/workloads", "/workloads?state=failed", "workloads-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
+    # The desktop app's first screen, with two settings at fault.
+    ("/", "/?state=connect", "connect"),
 ]
 
 # A laptop, a small window beside something else, and a phone.
@@ -332,7 +334,8 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
     the sample, or claims to be current when it is not. `text` is all there is
     on the page, `moment` what a person sees on the top bar's button."""
     _, asked, state = address.partition("?state=")
-    if not asked:
+    # The first screen is not a view of a cluster.
+    if not asked or state == "connect":
         return []
     wrong = [t for t in SAMPLE_ONLY if t in text]
     if state not in ("ready", "stale"):

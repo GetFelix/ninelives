@@ -13,13 +13,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use felix_client::{
-    BrokerError, Client, ClientConfig, ClientIdentity, CursorErrorReason, ErrorCode,
+    AuthError, BrokerError, Client, ClientConfig, ClientIdentity, CursorErrorReason, ErrorCode,
     ReconnectPolicy, Seed, SubscribeCursorError, TokenFuture, TokenProvider, quic_client_config,
     quic_client_config_with_identity, root_store_from_pem_file,
 };
 
+use crate::check;
 use crate::conn::{Broker, Conn, read_token};
 use crate::path::{Space, StreamRef};
+use crate::settings::Setting;
 use crate::walk::{Log, Page, ReadError, Rec};
 
 /// Streams have one shard, as felixd uses them.
@@ -96,6 +98,45 @@ impl Felix {
         Ok(Felix::reading(open(conn).await?, conn))
     }
 
+    /// Connects, and reads once to see that the token may. When something is
+    /// wrong, says which setting to look at. No message holds the token or
+    /// the key.
+    pub async fn check(conn: &Conn) -> Result<Felix, Vec<(Setting, String)>> {
+        let faults = check::files(conn);
+        if !faults.is_empty() {
+            return Err(faults);
+        }
+        let one = |setting, why: String| vec![(setting, why)];
+        root_store_from_pem_file(&conn.ca_file)
+            .map_err(|e| one(Setting::CaFile, format!("{e:#}")))?;
+        if let Some((cert, key)) = &conn.identity {
+            // The reason under a bad key can quote the file, so only the
+            // outer message is passed on.
+            ClientIdentity::from_pem_files(cert, key).map_err(|e| {
+                let why = e.to_string();
+                let of_key = why.contains("private key");
+                let at = if of_key {
+                    Setting::KeyFile
+                } else {
+                    Setting::CertFile
+                };
+                one(at, why)
+            })?;
+        }
+        let felix = Felix::connect(conn).await.map_err(|error| {
+            let why = format!("{error:#}");
+            let at = match error.downcast_ref::<AuthError>() {
+                Some(_) => Setting::TokenFile,
+                None => check::at_fault(&why),
+            };
+            one(at, why)
+        })?;
+        match felix.cache_get(check::CACHE, check::KEY).await {
+            Ok(_) => Ok(felix),
+            Err(error) => Err(vec![check::unread(conn, error)]),
+        }
+    }
+
     /// Reads through `client`, a connection [`client`] made.
     #[cfg(feature = "write")]
     pub fn over(client: Arc<Client>, conn: &Conn) -> Felix {
@@ -136,6 +177,7 @@ pub fn read_error(error: &anyhow::Error) -> ReadError {
     match error.downcast_ref::<BrokerError>().map(|b| &b.code) {
         Some(ErrorCode::NotFound) => ReadError::NoStream,
         Some(ErrorCode::ShardUnavailable) => ReadError::NotReady(format!("{error:#}")),
+        Some(ErrorCode::Forbidden) => ReadError::Refused(format!("{error:#}")),
         _ => ReadError::Failed(format!("{error:#}")),
     }
 }
@@ -239,10 +281,12 @@ mod tests {
     #[test]
     fn i1_no_other_module_reaches_the_client() {
         for (file, source) in [
+            ("check.rs", include_str!("check.rs")),
             ("conn.rs", include_str!("conn.rs")),
             ("formats.rs", include_str!("formats.rs")),
             ("lib.rs", include_str!("lib.rs")),
             ("path.rs", include_str!("path.rs")),
+            ("settings.rs", include_str!("settings.rs")),
             ("testing.rs", include_str!("testing.rs")),
             ("walk.rs", include_str!("walk.rs")),
         ] {

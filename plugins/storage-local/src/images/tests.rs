@@ -226,6 +226,37 @@ fn room_comes_back_least_recently_opened_first_never_from_an_open_image() {
 }
 
 #[test]
+fn an_image_has_one_fetch_at_a_time() {
+    let dir = TempDir::new();
+    let mut images = Images::open_dir(dir.root(), 64 * MIB).unwrap();
+    let (raw, record) = image(2, 1);
+    let first = images.begin(&record).unwrap();
+    fill(&first, &raw, &record);
+    // A second one neither empties the first's file nor holds it open.
+    assert!(matches!(images.begin(&record), Err(ImageError::Fetching)));
+    images.finish(first, &ns("acme")).unwrap();
+    // Ended, whichever way, the next may begin.
+    let bad = images.begin(&record).unwrap();
+    assert!(matches!(
+        images.finish(bad, &ns("beta")),
+        Err(ImageError::Checksum)
+    ));
+    let dropped = images.begin(&record).unwrap();
+    images.abandon(dropped).unwrap();
+    fetched(&mut images, &raw, &record, "beta");
+    // One refused for room leaves no file behind.
+    let mut small = Images::open_dir(dir.root(), MIB).unwrap();
+    let (_, other) = image(2, 2);
+    let _open = small.open(&ns("acme"), &record.id).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            small.begin(&other),
+            Err(ImageError::NoRoom { .. })
+        ));
+    }
+}
+
+#[test]
 fn a_fetch_a_crash_left_is_removed() {
     let dir = TempDir::new();
     let mut images = Images::open_dir(dir.root(), 64 * MIB).unwrap();

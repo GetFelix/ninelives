@@ -94,8 +94,9 @@ bucket"), with the same cipher and a layout a range read can follow:
   useless without `nl-links`, and one namespace's images key opens no
   other's records.
 - **Who sees a key.** `nl-links` unwraps it and puts it in its sealed
-  answer: to fx on `create`, with the wrapped form for the record, and to a
-  machine with each `read` link. fx and `nl-backup` hold it in memory for
+  answer: to fx on `create`, with the wrapped form for the record, and on
+  each `upload`, which only the record's writer gets; and to a machine with
+  each `read` link. fx and `nl-backup` hold it in memory for
   the upload or the fetch, and write it nowhere.
 - **Checksums on both sides.** `parts` are of the encrypted object, so the
   store checks what it holds; the id is of the image as the VM gets it, so
@@ -137,8 +138,8 @@ for a minute, sealed to the request's key: X25519 with an ephemeral key of
 `nl-links`'s own, HKDF-SHA256 to a ChaCha20-Poly1305 key, the request id as
 associated data. Only the requester can open it, and nothing keeps it once
 read. A refusal goes back the same way, with its reason. The answer to
-`create` carries the image's new key and its wrapped form; the answer to
-`read` carries the key.
+`create` carries the image's new key and its wrapped form; the answers to
+`upload` and `read` carry the key.
 
 ### fx
 
@@ -149,8 +150,12 @@ read. A refusal goes back the same way, with its reason. The answer to
 | `fx image delete <name or id>` | Removes the record, then deletes the object by a link |
 | `fx image sweep` | Lists `images/` in the bucket by a link and deletes objects no record names |
 
-An upload that stops can start again from its record: fx asks the store
-which parts it holds and sends the rest.
+An upload that stops can start again from its record, on any computer that
+has the file: the observed entry's `uploading` state names the writer and
+the store's upload id, which opens nothing without a link, and the `upload`
+answer has the image's key. fx asks the store which parts it holds and sends
+the rest. fx checks each part against the record before sending it, so a file
+that changed in between sends nothing under a nonce already used.
 
 ### A VM names an image
 
@@ -202,7 +207,8 @@ The cache keeps, beside each image, the namespaces it was fetched for, and
 opens an image only for one of them: a fetch is the proof, since `nl-links`
 signs a read link only for an image the namespace holds. The same image
 fetched for a second namespace is fetched again and adds the namespace; the
-file stays one. storage-local reads each fetched file back and keeps it
+file stays one. An image has one fetch at a time. storage-local reads each
+fetched file back and keeps it
 only if its SHA-256 is the id, whatever `nl-backup` reported.
 
 The attach socket gains `open-image` (8): VM id, image id, the image's

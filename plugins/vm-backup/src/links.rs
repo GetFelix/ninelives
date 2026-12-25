@@ -211,6 +211,12 @@ impl Signer {
                     Some(State::Uploading { .. }) => return refused("grant"),
                     _ => return refused("state"),
                 }
+                // The writer had the key from its `create`; one that stopped
+                // and starts again has it from here, since fx keeps it
+                // nowhere.
+                let Ok(image_key) = ns_key.unwrap(&entry.id, &entry.key) else {
+                    return refused("record");
+                };
                 let parts = u32::try_from(entry.parts.len()).unwrap_or(u32::MAX);
                 if *first >= parts {
                     return refused("record");
@@ -250,7 +256,7 @@ impl Signer {
                 match self.links(&requests, now) {
                     Some(links) => Answer::Granted(Granted {
                         links,
-                        key: None,
+                        key: Some(image_key.0),
                         wrapped: None,
                     }),
                     None => refused("failed"),

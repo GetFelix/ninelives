@@ -55,6 +55,8 @@ pub enum ImageError {
     Namespace,
     /// A VM still has the image open.
     InUse,
+    /// A fetch of the image is under way.
+    Fetching,
     /// The image needs more room than the cache can give back, with every
     /// image a VM has open kept.
     NoRoom { need: u64, free: u64 },
@@ -72,6 +74,7 @@ impl fmt::Display for ImageError {
             Self::Missing => f.write_str("the image is not on this machine"),
             Self::Namespace => f.write_str("the image was not fetched for this namespace"),
             Self::InUse => f.write_str("a VM still has the image open"),
+            Self::Fetching => f.write_str("a fetch of the image is under way"),
             Self::NoRoom { need, free } => {
                 write!(f, "image cache: needs {need} bytes, {free} can be freed")
             }
@@ -406,21 +409,33 @@ impl Images {
     }
 
     /// Starts a fetch of the image `record` describes: makes room for its
-    /// blocks that hold data, then an empty file of its length.
+    /// blocks that hold data, then an empty file of its length. One fetch of
+    /// an image at a time: a second would write to the file the first checks
+    /// and keeps. So every fetch begun is ended, with [`Images::finish`] or
+    /// [`Images::abandon`].
     pub fn begin(&mut self, record: &Record) -> Result<Pending, ImageError> {
         if !record.check() {
             return Err(ImageError::Record);
         }
-        let need = record.present.count().saturating_mul(BLOCK);
-        self.make_room(need)?;
         let name = fetch_name(&record.id);
-        let fd = openat(
+        let fd = match openat(
             &self.dir,
             &name,
-            OFlags::RDWR | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             PRIVATE,
-        )?;
-        ftruncate(&fd, record.length)?;
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::EXIST) => return Err(ImageError::Fetching),
+            Err(e) => return Err(e.into()),
+        };
+        let need = record.present.count().saturating_mul(BLOCK);
+        let ready = self
+            .make_room(need)
+            .and_then(|()| Ok(ftruncate(&fd, record.length)?));
+        if let Err(e) = ready {
+            self.remove(&name)?;
+            return Err(e);
+        }
         Ok(Pending {
             fd,
             id: record.id,
@@ -434,18 +449,19 @@ impl Images {
     /// already, for another namespace, keeps its file; the fetch only adds
     /// the namespace.
     pub fn finish(&mut self, pending: Pending, namespace: &VolumeId) -> Result<(), ImageError> {
+        let kept = self.keep(&pending, namespace);
+        if kept.is_err() {
+            // Gone already if it was renamed; otherwise the next fetch
+            // would find this one still under way.
+            self.remove(&fetch_name(&pending.id))?;
+        }
+        kept
+    }
+
+    fn keep(&self, pending: &Pending, namespace: &VolumeId) -> Result<(), ImageError> {
         let name = fetch_name(&pending.id);
-        let checked = Self::check(&pending.fd, &pending.id, pending.length);
-        match checked {
-            Ok(true) => {}
-            Ok(false) => {
-                self.remove(&name)?;
-                return Err(ImageError::Checksum);
-            }
-            Err(e) => {
-                self.remove(&name)?;
-                return Err(e.into());
-            }
+        if !Self::check(&pending.fd, &pending.id, pending.length)? {
+            return Err(ImageError::Checksum);
         }
         let id = pending.id;
         if self.open_image(&id)?.is_none() {

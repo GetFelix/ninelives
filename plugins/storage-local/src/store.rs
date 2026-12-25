@@ -460,7 +460,11 @@ impl Store {
         )?;
         regular_length(&fd).map_err(|e| StepError::Mismatch(e.to_string()))?;
         if let Some((image, image_length)) = source {
-            copy_sparse(&image, &fd, image_length)?;
+            // A copy that stops, on a full disk say, gives its room back.
+            if let Err(e) = copy_sparse(&image, &fd, image_length) {
+                ftruncate(&fd, 0)?;
+                return Err(e);
+            }
         } else {
             ftruncate(&fd, 0)?;
         }

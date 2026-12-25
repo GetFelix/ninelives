@@ -31,7 +31,8 @@ pub enum What {
     Create,
     /// The rest of an upload: a link for each of up to [`PARTS_PER_ANSWER`]
     /// parts from `first` (counted from 0), then one to list the parts the
-    /// store holds, and one to complete it.
+    /// store holds, and one to complete it. The image's key comes too, so an
+    /// upload whose fx stopped can go on.
     Upload { upload_id: String, first: u32 },
     /// Abort an upload.
     Abort { upload_id: String },
@@ -161,7 +162,7 @@ pub struct Link {
 }
 
 /// What `nl-links` grants: the signed links, in order, and the image's key
-/// where the request needs it (`read` and `create`), with its wrapped form
+/// where the request needs it (`read`, `create` and `upload`), with its wrapped form
 /// for the record on `create`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Granted {

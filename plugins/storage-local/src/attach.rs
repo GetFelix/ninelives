@@ -287,6 +287,7 @@ fn image_reason(e: &ImageError) -> Reason {
         ImageError::Namespace => Reason::ImageNamespace,
         ImageError::InUse => Reason::InUse,
         ImageError::NoRoom { .. }
+        | ImageError::Fetching
         | ImageError::Checksum
         | ImageError::Record
         | ImageError::Io(_) => Reason::Failed,

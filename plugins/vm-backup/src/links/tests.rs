@@ -202,7 +202,7 @@ fn a_create_makes_a_new_key_wrapped_for_the_namespace() {
 
 #[test]
 fn an_upload_gets_its_parts_in_batches_with_their_checksums() {
-    let (e, _) = entry("acme", 1201);
+    let (e, key) = entry("acme", 1201);
     let uploading = State::Uploading {
         writer: "user:ana".to_owned(),
     };
@@ -217,7 +217,9 @@ fn an_upload_gets_its_parts_in_batches_with_their_checksums() {
     };
     let ana = who(false, true, false);
     let g = granted(ask(&up(0), &ana, Some(&e), Some(&uploading)));
-    assert_eq!(g.key, None);
+    // With the key, for an fx that stopped after its create.
+    assert_eq!(g.key, Some(key.0));
+    assert_eq!(g.wrapped, None);
     assert_eq!(g.links.len(), 1000 + 2);
     assert!(g.links[..1000].iter().all(|l| l.method == "PUT"));
     assert!(g.links[0].url.contains("partNumber=1&"));

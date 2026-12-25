@@ -241,3 +241,27 @@ fn the_stores_answers_read() {
     assert!(parse_parts(b"<ListPartsResult><Part><PartNumber>0</PartNumber><ETag>x</ETag></Part></ListPartsResult>").is_err());
     assert!(parse_parts(b"<ListPartsResult><Part><ETag>x</ETag>").is_err());
 }
+
+#[test]
+fn a_file_that_changed_since_the_record_sends_nothing() {
+    let (file, raw, path) = image_file();
+    let (id, length, present) = blocks::scan(&raw[..]).unwrap();
+    let key = ImageKey::random(&SystemRandom::new()).unwrap();
+    let image = Image::new(&file, id, length, &present, &key).with_part(SMALL);
+    let parts = object_parts(&image).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"x")
+        .unwrap();
+    let fake = Fake::default();
+    let mut etags = vec![None; parts.parts.len()];
+    let total = parts.parts.len() as u32;
+    assert!(matches!(
+        send_batch(&fake, &image, &parts, &links(0, total), 0, &mut etags),
+        Err(UploadError::Changed)
+    ));
+    assert!(!fake.puts.lock().unwrap().contains(&1));
+    std::fs::remove_file(path).unwrap();
+}

@@ -26,6 +26,8 @@ use nl_vm_images::links::{Granted, Link, PARTS_PER_ANSWER};
 use nl_vm_images::parts::{PART, Parts};
 use nl_vm_images::record::{base64, unbase64};
 
+use ring::digest::{SHA256, digest};
+
 use crate::https::{self, Tls, TransportError};
 use crate::image::link_target;
 use crate::s3::{Endpoint, Method, Request};
@@ -161,9 +163,13 @@ impl<'a> Image<'a> {
         let base = first.saturating_mul(STORED);
         let from = usize::try_from(start.saturating_sub(base)).map_err(io::Error::other)?;
         let to = usize::try_from(end.saturating_sub(base)).map_err(io::Error::other)?;
-        buf.get(from..to)
-            .map(<[u8]>::to_vec)
-            .ok_or_else(|| io::Error::other("a range past the object"))
+        if to > buf.len() {
+            return Err(io::Error::other("a range past the object"));
+        }
+        // Cut in place: a part is 256 MiB, and four are held at once.
+        buf.truncate(to);
+        buf.drain(..from);
+        Ok(buf)
     }
 
     /// Part `n` (from 0) of the object.
@@ -323,6 +329,12 @@ pub fn send_batch(
                             .get(usize::try_from(n).unwrap_or(usize::MAX))
                             .ok_or(UploadError::Link)?;
                         let body = image.part(n)?;
+                        // Bytes that are not the record's never leave: a block
+                        // sealed twice with different contents would share its
+                        // nonce.
+                        if digest(&SHA256, &body).as_ref() != sum {
+                            return Err(UploadError::Changed);
+                        }
                         Ok((n, bucket.put(link, sum, &body)?))
                     })
                 })

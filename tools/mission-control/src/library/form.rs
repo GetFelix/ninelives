@@ -43,11 +43,18 @@ pub(crate) fn stream(program: &Program, name: &str) -> String {
 }
 
 impl Form {
-    /// The form as it opens: the entry's own name, or that name and a number
+    /// The form as it opens: the entry's name, or that name and a number
     /// when `taken` says a workload has it.
     pub(crate) fn of(entry: &Entry, taken: impl Fn(&str) -> bool) -> Form {
-        let first = std::iter::once(entry.id.name.clone());
-        let numbered = (2..100).map(|n| format!("{}-{n}", entry.id.name));
+        // threshold-alert's program is alert, and threshold-alert-alert says
+        // it twice.
+        let twice = entry.programs.iter().find_map(|p| {
+            let short = entry.id.name.strip_suffix(p.name.as_str())?;
+            short.strip_suffix('-')
+        });
+        let name = twice.unwrap_or(&entry.id.name);
+        let first = std::iter::once(name.to_string());
+        let numbered = (2..100).map(|n| format!("{name}-{n}"));
         let free = |app: &String| !ids(entry, app).iter().any(|id| taken(id));
         let app = first.chain(numbered).find(free).unwrap_or_default();
         Form {
@@ -129,7 +136,7 @@ impl Form {
         problems.get(place).filter(|_| shown).map(String::as_str)
     }
 
-    /// The command that starts the same.
+    /// The command that starts the same, a flag a line.
     pub(crate) fn command(&self, entry: &Entry) -> String {
         let mut words = vec![format!("fx library start {}", entry.id)];
         words.push(format!("--as {}", quoted(&self.app)));
@@ -146,7 +153,7 @@ impl Form {
                 words.push(format!("--set {}", quoted(&format!("{id}={value}"))));
             }
         }
-        words.join(" ")
+        words.join(" \\\n  ")
     }
 }
 

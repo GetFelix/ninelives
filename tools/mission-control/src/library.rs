@@ -36,7 +36,7 @@ pub(crate) fn sample() -> Vec<Entry> {
 #[cfg(all(feature = "desktop", unix))]
 pub(crate) fn source(entry: &Entry) -> Option<&'static str> {
     let same = |text: &&str| manifest::read(text.as_bytes()).is_ok_and(|e| e.id == entry.id);
-    SAMPLE.into_iter().find(|text| same(&text))
+    SAMPLE.into_iter().find(same)
 }
 
 /// The page of the first entry whose name holds `words`, in lower case.

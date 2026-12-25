@@ -102,11 +102,11 @@ async fn once(conn: &Conn, felix: &mut Option<Felix>, entry: &Entry, form: &Form
 /// Asks for the start, over a connection of its own.
 pub(crate) async fn send(on: connect::Form, ask: Ask) -> Sent {
     let Ok(conn) = crate::live::conn(&on) else {
-        return Sent::NotSent("The connection's settings are not complete.".to_string());
+        return Sent::Kept("The connection's settings are not complete.".to_string());
     };
     let (reader, intake) = match ninelives_start::connect(&conn).await {
         Ok(both) => both,
-        Err(why) => return Sent::NotSent(sentence(&format!("{why:#}"))),
+        Err(why) => return Sent::Kept(sentence(&format!("{why:#}"))),
     };
     let given = given(&ask.entry, &ask.form);
     let manifest = manifest(&ask.entry);
@@ -137,7 +137,7 @@ fn answer(answer: Result<Started, NotStarted>) -> Sent {
         },
         Err(NotStarted::NotReady(reasons)) => Sent::NotReady(said(&reasons)),
         // The page checks the form with the same code before it sends.
-        Err(NotStarted::Form(problems)) => Sent::NotSent(
+        Err(NotStarted::Form(problems)) => Sent::Kept(
             problems
                 .iter()
                 .map(|p| sentence(&p.to_string()))
@@ -145,7 +145,7 @@ fn answer(answer: Result<Started, NotStarted>) -> Sent {
                 .join(" "),
         ),
         Err(NotStarted::Stopped(stopped)) => match stopped {
-            Stopped::Unasked(why) => Sent::NotSent(sentence(&format!("{why:#}"))),
+            Stopped::Unasked(why) => Sent::Kept(sentence(&format!("{why:#}"))),
             Stopped::MayHaveAsked { why, .. } => Sent::Maybe(sentence(&format!("{why:#}"))),
             Stopped::Unsettled { why, .. } => Sent::Unsettled(sentence(&format!("{why:#}"))),
         },
@@ -236,7 +236,7 @@ mod tests {
         ));
         assert!(matches!(
             answer(Err(NotStarted::Stopped(Stopped::Unasked(lost())))),
-            Sent::NotSent(_)
+            Sent::Kept(_)
         ));
     }
 

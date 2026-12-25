@@ -160,6 +160,10 @@ pub(crate) enum State {
 
 impl State {
     pub(crate) fn named(name: &str) -> Option<State> {
+        // How a start stands (src/start.rs), on a cluster that answers.
+        if name.starts_with("start-") {
+            return Some(State::Ready);
+        }
         Some(match name {
             "ready" => State::Ready,
             "empty" => State::Empty,

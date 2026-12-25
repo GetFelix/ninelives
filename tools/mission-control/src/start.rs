@@ -65,8 +65,8 @@ pub(crate) enum Sent {
     },
     /// The cluster was not ready after all. Nothing was sent.
     NotReady(Vec<String>),
-    /// Nothing was sent.
-    NotSent(String),
+    /// Nothing was sent, and why.
+    Kept(String),
     /// It is not known whether the request arrived.
     Maybe(String),
     /// The request arrived, and was not answered as it should be.
@@ -88,6 +88,9 @@ pub(crate) struct Last {
 pub(crate) struct Starter {
     pub(crate) last: Signal<Option<Last>>,
     pub(crate) send: Callback<Ask>,
+    /// The state the page check asked the sample for. Read once: the router
+    /// writes the address anew without it.
+    shown: Signal<Option<String>>,
 }
 
 impl Starter {
@@ -99,7 +102,8 @@ impl Starter {
 
 /// A starter for the cluster `on` names. For the console alone.
 pub(crate) fn use_starter(on: Option<connect::Form>) -> Starter {
-    let mut last = use_signal(sample::sent);
+    let shown = use_signal(sample::asked);
+    let mut last = use_signal(|| shown.peek().as_deref().and_then(sample::sent));
     // A callback's tasks belong to the scope it was made in, the console.
     let send = use_callback(move |ask: Ask| {
         let asking = matches!(&*last.peek(), Some(l) if l.sent == Sent::Asking);
@@ -118,16 +122,17 @@ pub(crate) fn use_starter(on: Option<connect::Form>) -> Starter {
             last.set(Some(Last { sent, ..answered }));
         });
     });
-    Starter { last, send }
+    Starter { last, send, shown }
 }
 
 /// What the cluster says about starting `entry` as `form` has it, looked at
 /// again when that changes and every few seconds.
 pub(crate) fn use_look(entry: &Entry, form: Signal<Form>) -> Signal<Look> {
     let on = use_context::<connect::First>().cluster;
+    let shown = use_context::<Starter>().shown;
     let look = use_signal(|| match &*on.peek() {
         Some(_) => Look::Looking,
-        None => sample::look(entry),
+        None => sample::look(shown.peek().as_deref(), entry),
     });
     let entry = entry.clone();
     use_future(move || {
@@ -150,7 +155,7 @@ async fn follow(_: connect::Form, _: Entry, _: Signal<Form>, _: Signal<Look>) {}
 
 #[cfg(not(all(feature = "desktop", unix)))]
 async fn send(_: connect::Form, _: Ask) -> Sent {
-    Sent::NotSent("This build sends nothing.".to_string())
+    Sent::Kept("This build sends nothing.".to_string())
 }
 
 /// The first entry's module is not published, in the words of the look.
@@ -168,20 +173,12 @@ mod sample {
     const ENTRY: &str = "getfelix/threshold-alert";
     const APP: &str = "threshold-alert";
 
-    fn asked() -> Option<String> {
+    pub(super) fn asked() -> Option<String> {
         let state = crate::page::asked_state()?;
         state.strip_prefix("start-").map(str::to_string)
     }
 
-    pub(super) fn look(entry: &Entry) -> Look {
-        look_as(asked().as_deref(), entry)
-    }
-
-    pub(super) fn sent() -> Option<Last> {
-        sent_as(asked()?.as_str())
-    }
-
-    pub(super) fn look_as(asked: Option<&str>, entry: &Entry) -> Look {
+    pub(super) fn look(asked: Option<&str>, entry: &Entry) -> Look {
         let found = |missing: &[&str], unchecked: &[&str]| Look::Found {
             missing: missing.iter().map(|m| (*m).to_string()).collect(),
             unchecked: unchecked.iter().map(|m| (*m).to_string()).collect(),
@@ -206,7 +203,7 @@ mod sample {
         }
     }
 
-    pub(super) fn sent_as(asked: &str) -> Option<Last> {
+    pub(super) fn sent(asked: &str) -> Option<Last> {
         let sent = match asked {
             "asking" => Sent::Asking,
             "accepted" => Sent::Accepted {
@@ -255,16 +252,16 @@ mod tests {
     fn an_entry_without_its_module_is_not_ready_on_the_sample() {
         for entry in crate::library::sample() {
             let published = entry.programs.iter().all(|p| module(p).is_some());
-            assert_eq!(sample::look_as(None, &entry).ready(), published);
-            assert!(sample::look_as(Some("ready"), &entry).ready());
+            assert_eq!(sample::look(None, &entry).ready(), published);
+            assert!(sample::look(Some("ready"), &entry).ready());
         }
     }
 
     #[test]
     fn every_state_the_page_check_asks_for_is_there() {
         for state in ["asking", "accepted", "refused", "maybe"] {
-            assert!(sample::sent_as(state).is_some(), "{state}");
+            assert!(sample::sent(state).is_some(), "{state}");
         }
-        assert_eq!(sample::sent_as("ready"), None);
+        assert_eq!(sample::sent("ready"), None);
     }
 }

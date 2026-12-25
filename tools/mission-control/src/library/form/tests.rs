@@ -19,10 +19,14 @@ fn filled(entry: &Entry, pairs: &[(&str, &str)]) -> Form {
 #[test]
 fn it_opens_under_a_name_that_is_free() {
     let alert = entry("threshold-alert");
-    assert_eq!(Form::of(&alert, |_| false).app, "threshold-alert");
-    let taken = ["threshold-alert-alert", "threshold-alert-2-alert"];
+    assert_eq!(Form::of(&alert, |_| false).app, "threshold");
+    assert_eq!(
+        Form::of(&entry("check-records"), |_| false).app,
+        "check-records"
+    );
+    let taken = ["threshold-alert", "threshold-2-alert"];
     let form = Form::of(&alert, |id| taken.contains(&id));
-    assert_eq!(form.app, "threshold-alert-3");
+    assert_eq!(form.app, "threshold-3");
 }
 
 #[test]
@@ -99,7 +103,7 @@ fn the_command_starts_the_same() {
     form.app = "boiler".to_string();
     assert_eq!(
         form.command(&alert),
-        "fx library start getfelix/threshold-alert --as boiler --set above=80 --set for=3m"
+        "fx library start getfelix/threshold-alert \\\n  --as boiler \\\n  --set above=80 \\\n  --set for=3m"
     );
     let from = stream(program, "in");
     form.streams.insert(from, "plant.temp".to_string());
@@ -123,7 +127,7 @@ fn copies_are_a_whole_number_above_zero() {
     assert!(!form.command(&alert).contains("--copies"));
     form.copies = " 1 ".to_string();
     assert_eq!(form.problems(&alert), BTreeMap::new());
-    assert!(form.command(&alert).contains(" --copies 1 "));
+    assert!(form.command(&alert).contains("  --copies 1 "));
     for wrong in ["", "0", "-1", "two", "1.5", "100"] {
         form.copies = wrong.to_string();
         assert!(form.problems(&alert).contains_key(COPIES), "{wrong:?}");

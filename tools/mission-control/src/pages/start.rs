@@ -65,7 +65,7 @@ fn Fill(entry: Entry) -> Element {
     let problems = filled.problems(&entry);
     let asking = starter.asking();
     let mine = last.as_ref().is_some_and(|l| l.sent == Sent::Asking);
-    let ready = look.read().ready();
+    let off = sample || asking || !look.read().ready();
     let wrong = problems.len();
     let said = if sample {
         "This is sample data, so nothing is sent.".to_string()
@@ -110,12 +110,12 @@ fn Fill(entry: Entry) -> Element {
         }
         form { class: "cols start", novalidate: true, onsubmit,
             div {
-                Panel { title: "Name",
+                Panel { title: "The basics",
                     Input {
                         place: APP,
                         label: "Name",
                         hint: format!(
-                            "It will be listed as {}. a-z, 0-9 and - only.",
+                            "a-z, 0-9 and -. It will be listed as {}.",
                             form::ids(&entry, &filled.app).join(", "),
                         ),
                         value: filled.app.clone(),
@@ -124,18 +124,15 @@ fn Fill(entry: Entry) -> Element {
                         onchange: move |text: String| form.write().app = text,
                         onleave: move |(): ()| see(form, APP),
                     }
-                }
-                for program in entry.programs.iter() {
-                    Fields {
-                        key: "{program.name}",
-                        program: program.clone(),
-                        id: nl_library::start::id(&filled.app, &program.name),
-                        only: entry.programs.len() == 1,
-                        problems: problems.clone(),
-                        form,
+                    for program in entry.programs.iter() {
+                        Streams {
+                            key: "{program.name}",
+                            program: program.clone(),
+                            id: nl_library::start::id(&filled.app, &program.name),
+                            problems: problems.clone(),
+                            form,
+                        }
                     }
-                }
-                Panel { title: "Safety",
                     Input {
                         place: COPIES,
                         label: "Copies",
@@ -145,6 +142,15 @@ fn Fill(entry: Entry) -> Element {
                         needed: true,
                         onchange: move |text: String| form.write().copies = text,
                         onleave: move |(): ()| see(form, COPIES),
+                    }
+                }
+                for program in entry.programs.iter().filter(|p| !p.settings.is_empty()) {
+                    Settings {
+                        key: "{program.name}",
+                        program: program.clone(),
+                        only: entry.programs.len() == 1,
+                        problems: problems.clone(),
+                        form,
                     }
                 }
             }
@@ -162,9 +168,9 @@ fn Fill(entry: Entry) -> Element {
                     }
                     div { class: "acts",
                         button {
-                            class: "btn primary",
+                            class: if off { "btn off" } else { "btn primary" },
                             r#type: "submit",
-                            disabled: sample || asking || !ready,
+                            disabled: off,
                             "aria-describedby": "start-said",
                             if mine { "Starting…" } else { "Start" }
                         }
@@ -232,7 +238,7 @@ fn Answer(last: Last) -> Element {
             format!("{detail} Nothing was started."),
         ),
         Sent::NotReady(missing) => ("Nothing was sent.".to_string(), missing.join(" ")),
-        Sent::NotSent(why) => ("Nothing was sent.".to_string(), why),
+        Sent::Kept(why) => ("Nothing was sent.".to_string(), why),
         Sent::Maybe(why) => (
             format!("{} may have been asked for.", last.app),
             format!("{why} Look for it on Run before you try again."),
@@ -262,7 +268,7 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
     rsx! {
         PageHead {
             title: format!("{} is started", last.app),
-            lede: format!("Admission accepted it, and a machine takes it within seconds. It runs {}.", entry.name),
+            lede: format!("Admission accepted it, and a machine that can run {} takes it next.", entry.name),
             actions: rsx! {
                 Link { class: "btn primary", to: Route::names(&format!("/proc/{id}")), "See {id}" }
                 button { class: "btn", onclick: move |_| onagain.call(()), "Start another" }
@@ -304,60 +310,60 @@ fn Accepted(entry: Entry, last: Last, onagain: EventHandler<()>) -> Element {
     }
 }
 
-/// The streams and settings of one program.
+/// Where each stream one program asks for comes from.
 #[component]
-fn Fields(
+fn Streams(
     program: Program,
     id: String,
+    problems: BTreeMap<String, String>,
+    form: Signal<Form>,
+) -> Element {
+    let filled = form.read();
+    rsx! {
+        for name in program.names.iter().filter(|n| n.read == Source::Asked) {
+            StreamField {
+                key: "{name.name}",
+                place: form::stream(&program, &name.name),
+                name: name.clone(),
+                new: new_stream(&id),
+                fault: filled
+                    .said(&problems, &form::stream(&program, &name.name))
+                    .map(str::to_string),
+                form,
+            }
+        }
+    }
+}
+
+/// The settings of one program.
+#[component]
+fn Settings(
+    program: Program,
     only: bool,
     problems: BTreeMap<String, String>,
     form: Signal<Form>,
 ) -> Element {
-    let of = if only {
-        String::new()
+    let title = if only {
+        "Settings".to_string()
     } else {
-        format!(" · {}", program.name)
+        format!("Settings · {}", program.name)
     };
     let filled = form.read();
-    let asked: Vec<Name> = program
-        .names
-        .iter()
-        .filter(|n| n.read == Source::Asked)
-        .cloned()
-        .collect();
     rsx! {
-        if !asked.is_empty() {
-            Panel { title: "Records{of}",
-                for name in asked {
-                    StreamField {
-                        key: "{name.name}",
-                        place: form::stream(&program, &name.name),
-                        name: name.clone(),
-                        new: new_stream(&id),
-                        fault: filled
-                            .said(&problems, &form::stream(&program, &name.name))
-                            .map(str::to_string),
-                        form,
-                    }
-                }
+        Panel { title,
+            for line in library::needed(&program) {
+                p { class: "muted", "{line}" }
             }
-        }
-        if !program.settings.is_empty() {
-            Panel { title: "Settings{of}",
-                for line in library::needed(&program) {
-                    p { class: "muted", "{line}" }
-                }
-                for s in program.settings.iter() {
-                    SettingField {
-                        key: "{s.id}",
-                        place: form::setting(&program, &s.id),
-                        setting: s.clone(),
-                        one_of: program.one_of.iter().any(|ids| ids.contains(&s.id)),
-                        fault: filled
-                            .said(&problems, &form::setting(&program, &s.id))
-                            .map(str::to_string),
-                        form,
-                    }
+            for s in program.settings.iter() {
+                SettingField {
+                    key: "{s.id}",
+                    place: form::setting(&program, &s.id),
+                    setting: s.clone(),
+                    one_of: program.one_of.iter().any(|ids| ids.contains(&s.id)),
+                    fault: filled
+                        .said(&problems, &form::setting(&program, &s.id))
+                        .map(str::to_string),
+                    form,
                 }
             }
         }
@@ -449,16 +455,20 @@ fn SettingField(
     let mut form = form;
     let value = form.read().settings.get(&place).cloned();
     let (at, left) = (place.clone(), place.clone());
-    let default = setting.default.as_ref().map(|d| format!("{d} if left out"));
-    let hint: Vec<String> = [
-        setting.help.clone(),
-        Some(library::takes(&setting)),
-        default,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|part| format!("{}.", part.trim_end_matches('.')))
-    .collect();
+    let left_out = setting.default.as_ref();
+    let left_out = left_out.map(|d| format!("If left out: {d}"));
+    // "A number" alone says nothing the setting's own words don't.
+    let any = Kind::Number {
+        min: None,
+        max: None,
+        whole: false,
+    };
+    let takes = (setting.kind != any).then(|| library::takes(&setting));
+    let hint: Vec<String> = [setting.help.clone(), takes, left_out]
+        .into_iter()
+        .flatten()
+        .map(|part| format!("{}.", part.trim_end_matches('.')))
+        .collect();
     rsx! {
         Input {
             place,

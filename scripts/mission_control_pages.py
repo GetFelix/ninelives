@@ -374,6 +374,9 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
     # The first screen is not a view of a cluster.
     if not asked or state == "connect":
         return []
+    # How a start stands, on a cluster that answers (src/start.rs).
+    if state.startswith("start-"):
+        state = "ready"
     wrong = [t for t in SAMPLE_ONLY if t in text]
     if state not in ("ready", "stale"):
         wrong += [t for t in SAMPLE_WORKLOADS if t in text]

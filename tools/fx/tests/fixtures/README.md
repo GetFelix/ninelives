@@ -15,6 +15,7 @@ sandbox. `components/SHA256SUMS` lists them, and a test checks each against it.
 | `counter-changed.wasm` | the same with its `changed` feature: counts by two from ten on | felixd v0.1.1 |
 | `window.wasm` | felixd's `workloads/window` | felixd v0.1.1 |
 | `faulty.wasm` | felixd's `workloads/faulty`: asks for effects, keeps counters | felixd v0.2.0-preview.2 |
+| `threshold.wasm` | felixd's `workloads/threshold`: its limits are settings | felixd v0.2.0-preview.4 |
 | `witness.wasm` | `witness.rs` here: its state is everything each step was given | felixd v0.2.0-preview.2 |
 
 `fx_components.rs` is the program that builds them, as a felixd-testkit
@@ -32,7 +33,7 @@ cargo run --locked -q -p felixd-testkit --example fx_components -- \
   $fixtures/components counter.wasm counter-changed.wasm window.wasm
 ```
 
-For the last two, `witness` joins felixd's workloads first:
+For `faulty.wasm` and `witness.wasm`, `witness` joins felixd's workloads first:
 
 ```sh
 git checkout v0.2.0-preview.2
@@ -45,7 +46,14 @@ cargo run --locked -q -p felixd-testkit --example fx_components -- \
   $fixtures/components faulty.wasm witness.wasm
 ```
 
-These were built on x86_64 Linux, where the commands above give the same
+`threshold.wasm` is the file of that name in felixd's release:
+
+```sh
+gh release download v0.2.0-preview.4 -R GetFelix/felixd -p threshold.wasm \
+  -D $fixtures/components
+```
+
+The others were built on x86_64 Linux, where the commands above give the same
 bytes. A Mac gives components that do the same with other bytes. Then update
 the sums:
 

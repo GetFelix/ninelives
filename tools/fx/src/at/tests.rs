@@ -10,6 +10,8 @@ use felixd_core::merge::{self, Entry};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use felixd_core::class::ErrorClass;
+use felixd_core::keyed::Secret;
+use felixd_core::node;
 use felixd_core::output::{self, Addressed, EffectId, OutputHeader};
 use felixd_core::response::{self, Outcome, Response};
 use felixd_core::snapshot::{ChunkRef, SnapshotHeader};
@@ -18,12 +20,15 @@ use felixd_core::trim::Trim;
 
 use super::*;
 use crate::render;
-use ninelives_reader::testing::{MemLog, run};
+use ninelives_reader::testing::{MemLog, claim, run};
 
 pub(crate) const COUNTER: &[u8] = include_bytes!("../../tests/fixtures/components/counter.wasm");
 pub(crate) const COUNTER_CHANGED: &[u8] =
     include_bytes!("../../tests/fixtures/components/counter-changed.wasm");
 pub(crate) const WINDOW: &[u8] = include_bytes!("../../tests/fixtures/components/window.wasm");
+/// On workload contract 0.5: its limits are settings.
+pub(crate) const THRESHOLD: &[u8] =
+    include_bytes!("../../tests/fixtures/components/threshold.wasm");
 pub(crate) const FAULTY: &[u8] = include_bytes!("../../tests/fixtures/components/faulty.wasm");
 /// Its state is everything each step was given (tests/fixtures/witness).
 const WITNESS: &[u8] = include_bytes!("../../tests/fixtures/components/witness.wasm");
@@ -40,8 +45,11 @@ pub(crate) fn spec(module: &[u8], inputs: &[&str]) -> WorkloadSpec {
         snapshot_every_ms: None,
         snapshot_every_fuel: None,
         keep_snapshots: None,
+        archive_every: None,
+        keep_archive: None,
         restart_intensity: None,
         upgrades: Vec::new(),
+        settings: GuestSettings::default(),
         state: WorkloadState::Running,
         group: None,
         limits: Limits::default(),
@@ -66,7 +74,31 @@ pub(crate) fn upgrade(at: u64, module: &[u8]) -> Upgrade {
         abi: None,
         provisional: false,
         from_start: false,
+        settings: None,
     }
+}
+
+/// Settings as `felixd run --set` gives them.
+pub(crate) fn set(each: &[(&str, &str)]) -> GuestSettings {
+    let each = each.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned()));
+    each.collect::<BTreeMap<_, _>>().try_into().unwrap()
+}
+
+/// `threshold` over `in`, told of what is above 80 from the first input on, and
+/// above 90 from input `at` on: the module stays, its settings change.
+pub(crate) fn raised_at(at: u64) -> WorkloadSpec {
+    let mut spec = spec(THRESHOLD, &["in"]);
+    spec.settings = set(&[("above", "80")]);
+    let mut raised = upgrade(at, THRESHOLD);
+    raised.settings = Some(set(&[("above", "90")]));
+    spec.upgrades = vec![raised];
+    spec
+}
+
+/// What `threshold` reads.
+pub(crate) fn readings(values: &[u64]) -> Vec<Vec<u8>> {
+    let reading = |v: &u64| format!(r#"{{"value":{v}}}"#).into_bytes();
+    values.iter().map(reading).collect()
 }
 
 /// A log with `spec` cached for workload `ID` and `modules` in the cache.
@@ -170,8 +202,30 @@ pub(crate) fn put_whole(log: &mut MemLog, offset: u64, input: u64, workload: &mu
 
 /// Appends a chunked snapshot of `workload` taken after input `input`: its
 /// chunk records from `offset`, then the manifest. Returns the next offset.
-fn put_chunked(log: &mut MemLog, offset: u64, input: u64, workload: &mut Workload) -> u64 {
-    let stream = names::snapshot_stream(ID);
+pub(crate) fn put_chunked(
+    log: &mut MemLog,
+    offset: u64,
+    input: u64,
+    workload: &mut Workload,
+) -> u64 {
+    put_chunked_on(log, names::snapshot_stream(ID), offset, input, workload)
+}
+
+/// As felixd archives a snapshot: whole again on the archive, and stamped.
+pub(crate) fn put_archived(log: &mut MemLog, input: u64, workload: &mut Workload) {
+    let stream = names::archive_stream(ID);
+    let next = put_chunked_on(log, stream.clone(), 0, input, workload);
+    let stamp = snapshot::encode_stamp(1, input, BASE + input);
+    log.put(&stream, next, stamp);
+}
+
+fn put_chunked_on(
+    log: &mut MemLog,
+    stream: String,
+    offset: u64,
+    input: u64,
+    workload: &mut Workload,
+) -> u64 {
     let mut refs = Vec::new();
     let mut next = offset;
     for chunk in workload.snapshot().unwrap() {
@@ -464,6 +518,153 @@ fn i11_a_chunked_module_is_joined_and_checked() {
     assert!(error.contains("chunk 1"), "{error}");
 }
 
+/// A log of a module of more than one cache value, whose chunks are under keyed
+/// addresses, and the addresses.
+fn keyed_log() -> (MemLog, Vec<String>) {
+    let padded = padded(COUNTER, module::MAX_WHOLE_BYTES + 4096);
+    let mut log = log_with(&spec(&padded, &["in"]), &[]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); 3]);
+    let parts = module::split_keyed(&padded, &Secret::new([7; 32]));
+    let mut put = |cache: &str, key: &str, value: &[u8]| {
+        let at = (cache.to_owned(), key.to_owned());
+        log.caches.insert(at, value.to_vec());
+    };
+    put(names::MODULES, &module::hash(&padded), &parts.head);
+    let mut keys = Vec::new();
+    for (key, chunk) in &parts.chunks {
+        put(names::CHUNKS, key, chunk);
+        keys.push(key.clone());
+    }
+    (log, keys)
+}
+
+#[test]
+fn i11_a_module_with_keyed_chunks_is_read_without_the_secret() {
+    let (mut log, keys) = keyed_log();
+    log.refused = vec![names::SECRETS.to_owned()];
+    assert_eq!(at_offset(&log, 2).unwrap().state, r#"{"count":3}"#);
+
+    // Checked like any other, and named where it is missing.
+    let chunk = (names::CHUNKS.to_owned(), keys[1].clone());
+    log.caches.insert(chunk.clone(), vec![0; 4096]);
+    let error = at_offset(&log, 2).unwrap_err().to_string();
+    assert!(error.contains("chunk 1"), "{error}");
+    log.caches.remove(&chunk);
+    let error = at_offset(&log, 2).unwrap_err().to_string();
+    assert!(error.ends_with("is not in the chunks cache"), "{error}");
+}
+
+#[test]
+fn a_cache_nobody_let_the_person_read_is_not_a_missing_module() {
+    for cache in [names::CHUNKS, names::MODULES] {
+        let (mut log, _) = keyed_log();
+        log.refused = vec![cache.to_owned()];
+        let error = format!("{:#}", at_offset(&log, 2).unwrap_err());
+        let grant = format!("you may not read the {cache} cache");
+        assert!(error.contains(&grant), "{error}");
+        assert!(!error.contains("is not in"), "{error}");
+    }
+}
+
+/// A field felixd adds later is dropped by the decoder, and may change how an
+/// input runs.
+#[test]
+fn a_spec_above_the_level_fx_reads_is_refused() {
+    let newer = node::READS + 1;
+    let spec = spec(COUNTER, &["in"]);
+    let mut above = spec.clone();
+    above.reads = newer;
+    // The spec the output was written under, and the one in force now, whose
+    // upgrades and skips apply.
+    for (written, cached) in [(&above, &spec), (&spec, &above)] {
+        let mut log = log_with(cached, &[COUNTER]);
+        put_inputs(&mut log, "in", &vec![Vec::new(); 3]);
+        let record = SpecRecord::new(ID, written.clone());
+        log.put(names::SPECS, 7, record.encode());
+        log.put(&names::output_stream(ID), 0, claim(1, Some(7), "node-1"));
+        let error = at_offset(&log, 2).unwrap_err().to_string();
+        let says = format!(
+            "record level {newer}, and this fx reads up to level {}",
+            node::READS
+        );
+        assert!(
+            error.contains(&says) && error.ends_with("use a newer fx"),
+            "{error}"
+        );
+    }
+    let mut log = log_with(&spec, &[COUNTER]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); 3]);
+    assert!(at_offset(&log, 2).is_ok());
+}
+
+/// `keep_snapshots` drops what the archive keeps.
+#[test]
+fn an_archived_snapshot_is_where_the_snapshot_stream_no_longer_reaches() {
+    let mut spec = spec(COUNTER, &["in"]);
+    let inputs = vec![Vec::new(); 12];
+    for archives in [Some(1), None] {
+        spec.archive_every = archives;
+        let mut log = log_with(&spec, &[COUNTER]);
+        put_inputs(&mut log, "in", &inputs);
+        put_archived(&mut log, 3, &mut stepped(COUNTER, "in", &inputs, 4));
+        put_whole(&mut log, 0, 9, &mut stepped(COUNTER, "in", &inputs, 10));
+        // The inputs before the archived one are gone too.
+        log.floors.insert("in".to_owned(), 4);
+        log.streams.get_mut("in").unwrap().retain(|r| r.offset >= 4);
+        let replayed = at_offset(&log, 6).unwrap();
+        assert_eq!(replayed.start.snapshot().map(|h| h.input_offset), Some(3));
+        assert_eq!(
+            (replayed.steps, replayed.state.as_str()),
+            (3, r#"{"count":7}"#)
+        );
+        let late = at_offset(&log, 10).unwrap();
+        assert_eq!(late.start.snapshot().map(|h| h.input_offset), Some(9));
+    }
+}
+
+#[test]
+fn a_snapshot_on_both_streams_is_read_from_the_snapshot_stream() {
+    // As a node resumes. The archived copy here holds another state.
+    let spec = spec(COUNTER, &["in"]);
+    let mut log = log_with(&spec, &[COUNTER]);
+    let inputs = vec![Vec::new(); 6];
+    put_inputs(&mut log, "in", &inputs);
+    put_archived(&mut log, 3, &mut stepped(COUNTER, "in", &inputs, 1));
+    put_whole(&mut log, 0, 3, &mut stepped(COUNTER, "in", &inputs, 4));
+    assert_eq!(at_offset(&log, 4).unwrap().state, r#"{"count":5}"#);
+}
+
+#[test]
+fn an_archive_the_spec_keeps_is_waited_for_and_not_taken_for_none() {
+    let mut spec = spec(COUNTER, &["in"]);
+    spec.archive_every = Some(1);
+    let mut log = log_with(&spec, &[COUNTER]);
+    let inputs = vec![Vec::new(); 6];
+    put_inputs(&mut log, "in", &inputs);
+    let archive = names::archive_stream(ID);
+    let error = at_offset(&log, 4).unwrap_err().to_string();
+    assert!(error.contains(&archive), "{error}");
+    put_archived(&mut log, 3, &mut stepped(COUNTER, "in", &inputs, 4));
+    log.unserved.borrow_mut().insert(archive, 3);
+    let replayed = at_offset(&log, 4).unwrap();
+    assert_eq!(replayed.start.snapshot().map(|h| h.input_offset), Some(3));
+}
+
+#[test]
+fn a_stamp_is_no_snapshot() {
+    // felixd writes them after archived snapshots, one a record.
+    let spec = spec(COUNTER, &["in"]);
+    let mut log = log_with(&spec, &[COUNTER]);
+    let inputs = vec![Vec::new(); 6];
+    put_inputs(&mut log, "in", &inputs);
+    put_whole(&mut log, 0, 3, &mut stepped(COUNTER, "in", &inputs, 4));
+    let stamp = snapshot::encode_stamp(1, 3, BASE + 3);
+    log.put(&names::snapshot_stream(ID), 1, stamp);
+    let replayed = at_offset(&log, 5).unwrap();
+    assert_eq!(replayed.start.snapshot().map(|h| h.input_offset), Some(3));
+    assert_eq!(replayed.state, r#"{"count":6}"#);
+}
+
 #[test]
 fn i11_a_replay_over_max_inputs_runs_nothing() {
     let spec = spec(COUNTER, &["in"]);
@@ -692,6 +893,126 @@ fn an_upgrade_from_the_start_runs_the_new_module_over_every_earlier_input() {
     assert!(error.contains("would run 27 inputs"), "{error}");
 }
 
+/// What `threshold` holds: whether the last reading is past the limit, and how
+/// many alerts it has written.
+fn alerts(past: u8, alerts: u8) -> String {
+    format!(r#"{{"alerting":{past},"alerts":{alerts},"past-limit":{past}}}"#)
+}
+
+#[test]
+fn i10_each_input_runs_under_the_settings_in_force() {
+    let spec = raised_at(3);
+    let mut log = log_with(&spec, &[THRESHOLD]);
+    put_inputs(&mut log, "in", &readings(&[85, 70, 85, 85, 85, 95]));
+    // 85 is past 80 and not past 90, so from input 3 on it is no alert, and the
+    // state of the inputs before is kept.
+    let expected = [(1, 1), (0, 1), (1, 2), (0, 2), (0, 2), (1, 3)];
+    for (target, (past, count)) in expected.into_iter().enumerate() {
+        let replayed = at_offset(&log, target as u64).unwrap();
+        assert_eq!(replayed.state, alerts(past, count), "input {target}");
+    }
+
+    // Both are said, each from where it began.
+    let replayed = at_offset(&log, 4).unwrap();
+    let (first, then) = (set(&[("above", "80")]), set(&[("above", "90")]));
+    assert_eq!(replayed.settings, [(0, first.clone()), (3, then.clone())]);
+    let text = render::at_text(&replayed);
+    assert!(
+        text.contains("settings above=\"80\" from input 0\nsettings above=\"90\" from input 3\n"),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&render::at_json(&replayed)).unwrap();
+    assert_eq!(
+        json["settings"][1],
+        serde_json::json!({"from": 3, "settings": {"above": "90"}})
+    );
+    // The state after input 2 has not seen the change.
+    assert_eq!(at_offset(&log, 2).unwrap().settings, [(0, first)]);
+}
+
+#[test]
+fn i10_a_snapshot_is_restored_under_the_settings_of_its_input() {
+    // Taken after input 3, which ran under the new limit. The next reading is an
+    // alert under the first one only.
+    let spec = raised_at(3);
+    let mut log = log_with(&spec, &[THRESHOLD]);
+    let inputs = readings(&[70, 70, 70, 70, 85]);
+    put_inputs(&mut log, "in", &inputs);
+    let runtime = Runtime::new().unwrap();
+    let mut owner = runtime
+        .load_with(THRESHOLD, Limits::default(), &set(&[("above", "90")]))
+        .unwrap();
+    put_chunked(&mut log, 0, 3, &mut owner);
+    let replayed = at_offset(&log, 4).unwrap();
+    assert_eq!(replayed.start.snapshot().map(|h| h.input_offset), Some(3));
+    assert_eq!(replayed.state, alerts(0, 0));
+    assert_eq!(replayed.settings, [(4, set(&[("above", "90")]))]);
+    // With nothing to run, the settings are still those of the snapshot.
+    let held = at_offset(&log, 3).unwrap();
+    assert_eq!((held.steps, held.settings), (0, replayed.settings));
+}
+
+#[test]
+fn settings_no_input_ran_under_are_not_said() {
+    // The input they start at is skipped, and nothing after it ran.
+    let mut spec = raised_at(3);
+    spec.skips = BTreeSet::from([3]);
+    let mut log = log_with(&spec, &[THRESHOLD]);
+    put_inputs(&mut log, "in", &readings(&[85, 70, 85, 85, 85]));
+    let (first, then) = (set(&[("above", "80")]), set(&[("above", "90")]));
+    let replayed = at_offset(&log, 3).unwrap();
+    assert_eq!(replayed.state, alerts(1, 2));
+    assert_eq!(replayed.settings, [(0, first.clone())]);
+    assert_eq!(replayed.modules.len(), 1);
+    let replayed = at_offset(&log, 4).unwrap();
+    assert_eq!(replayed.settings, [(0, first), (3, then)]);
+}
+
+#[test]
+fn i10_an_upgrade_from_the_start_runs_every_input_under_its_settings() {
+    // Restored, the state has the alert of input 0 under the old limit.
+    let mut spec = raised_at(2);
+    let mut log = log_with(&spec, &[THRESHOLD]);
+    put_inputs(&mut log, "in", &readings(&[85, 70, 95]));
+    assert_eq!(at_offset(&log, 2).unwrap().state, alerts(1, 2));
+    spec.upgrades[0].from_start = true;
+    log.cache.insert(ID.to_owned(), spec.encode());
+    assert_eq!(at_offset(&log, 2).unwrap().state, alerts(1, 1));
+}
+
+#[test]
+fn an_upgrade_with_no_settings_of_its_own_keeps_the_ones_before() {
+    let other = padded(THRESHOLD, THRESHOLD.len() + 64);
+    let mut spec = raised_at(1);
+    spec.upgrades.push(upgrade(3, &other));
+    let mut log = log_with(&spec, &[THRESHOLD, &other]);
+    put_inputs(&mut log, "in", &readings(&[70, 70, 70, 85]));
+    let replayed = at_offset(&log, 3).unwrap();
+    assert_eq!(replayed.state, alerts(0, 0));
+    assert_eq!(replayed.modules.last(), Some(&(3, module::hash(&other))));
+    assert_eq!(replayed.settings.len(), 2);
+}
+
+#[test]
+fn settings_a_module_does_not_take_stop_the_replay() {
+    let mut spec = spec(COUNTER, &["in"]);
+    spec.settings = set(&[("above", "80")]);
+    let mut log = log_with(&spec, &[COUNTER]);
+    put_inputs(&mut log, "in", &[Vec::new()]);
+    let error = at_offset(&log, 0).unwrap_err().to_string();
+    assert!(error.contains("takes none"), "{error}");
+}
+
+#[test]
+fn an_upgrade_carries_the_outstanding_requests() {
+    let runtime = Runtime::new().unwrap();
+    let mut before = runtime.load(FAULTY, Limits::default()).unwrap();
+    before.set_outstanding(3);
+    let mut next = runtime.load(FAULTY, Limits::default()).unwrap();
+    hand_over(&mut before, &mut next, 7).unwrap();
+    assert_eq!(next.outstanding(), 3);
+}
+
 #[test]
 fn upgrades_reached_together_switch_through_each_module_in_turn() {
     // Input 11 is skipped, so both upgrades are due at input 12. The first
@@ -711,27 +1032,16 @@ fn upgrades_reached_together_switch_through_each_module_in_turn() {
 
 /// `module` with a custom section appended so it is `len` bytes long, still
 /// the same component, as felixd-testkit pads one.
-fn padded(module: &[u8], len: usize) -> Vec<u8> {
+pub(crate) fn padded(module: &[u8], len: usize) -> Vec<u8> {
     const NAME: &[u8] = b"padding";
-    let leb = |mut n: usize| {
-        let mut bytes = Vec::new();
-        loop {
-            let byte = (n & 0x7f) as u8;
-            n >>= 7;
-            if n == 0 {
-                bytes.push(byte);
-                return bytes;
-            }
-            bytes.push(byte | 0x80);
-        }
-    };
-    // A section id, four size bytes at this length, the name's length and
+    // A section id, four size bytes whatever the length, the name's length and
     // the name.
     let data = len - module.len() - 1 - 4 - 1 - NAME.len();
     let size = 1 + NAME.len() + data;
     let mut out = module.to_vec();
     out.push(0);
-    out.extend(leb(size));
+    let seven = |n: usize| (size >> (7 * n)) as u8 & 0x7f;
+    out.extend([seven(0) | 0x80, seven(1) | 0x80, seven(2) | 0x80, seven(3)]);
     out.push(NAME.len() as u8);
     out.extend_from_slice(NAME);
     out.extend(std::iter::repeat_n(0xa5, data));
@@ -790,9 +1100,9 @@ fn may_ship(pinned: &str) -> bool {
 #[test]
 fn i9_the_images_are_at_most_one_felixd_behind_fx() {
     assert!(may_ship(LINKED));
-    assert!(may_ship("0.2.0-preview.2"));
-    assert!(!may_ship("0.2.0-preview.1"));
-    assert!(!may_ship("0.2.0-preview.4"));
+    assert!(may_ship("0.2.0-preview.3"));
+    assert!(!may_ship("0.2.0-preview.2"));
+    assert!(!may_ship("0.2.0-preview.5"));
 }
 
 #[test]
@@ -1231,6 +1541,7 @@ fn the_components_are_those_their_sums_name() {
         ("counter.wasm", COUNTER),
         ("counter-changed.wasm", COUNTER_CHANGED),
         ("faulty.wasm", FAULTY),
+        ("threshold.wasm", THRESHOLD),
         ("window.wasm", WINDOW),
         ("witness.wasm", WITNESS),
     ];

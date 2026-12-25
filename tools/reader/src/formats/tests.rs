@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use felixd_core::output::{Record, decode as output};
-use felixd_core::{merge, response};
+use felixd_core::{merge, module, response, snapshot};
 
 use super::*;
 use crate::testing::{FIXTURES, fixture, pinned_felixd, records};
@@ -15,6 +15,10 @@ fn i9_every_record_of_every_release_is_read() {
                 n if n.starts_with("merge-") => merge::decode(&bytes).map(|_| ()).is_ok(),
                 n if n.starts_with("response-") => response::decode(&bytes).is_ok(),
                 n if n.starts_with("spec-record-") => spec_record(&bytes).is_ok(),
+                n if n.starts_with("snapshot-") => snapshot::decode(&bytes).is_ok(),
+                "module-head-keyed" => {
+                    module::read_head("m", &bytes).is_ok_and(|head| head != module::Head::Whole)
+                }
                 "workloads-value" => workloads_value(&bytes).is_ok(),
                 _ => output(&bytes).is_ok(),
             };
@@ -68,6 +72,15 @@ fn i9_specs_name_the_module_and_the_streams_of_each_step() {
     let owned = spec_record(&fixture("spec-record-owned")).unwrap();
     assert_eq!(owned.spec.owner.as_deref(), Some("alice"));
     assert_eq!(owned.spec.module_at(99), "a".repeat(64));
+
+    // An upgrade can change the settings alone.
+    let set = spec_record(&fixture("spec-record-settings")).unwrap().spec;
+    assert_eq!(set.module_at(10), set.module_at(9));
+    assert_eq!(set.settings_at(9).get("above"), Some("80"));
+    assert_eq!(set.settings_at(10).get("above"), Some("90"));
+
+    let archived = spec_record(&fixture("spec-record-archive")).unwrap().spec;
+    assert_eq!((archived.archive_every, archived.reads), (Some(10), 11));
 
     let viewed = spec_record(&fixture("spec-record-view")).unwrap();
     assert_eq!(viewed.spec.view.as_deref(), Some("latest"));
@@ -245,7 +258,7 @@ fn i9_the_pinned_felixd_is_one_whose_records_are_read() {
         releases()
     );
     assert_eq!(FELIXD.last(), Some(&NEWEST));
-    assert!(releases().ends_with(" and 0.2.0-preview.3"));
+    assert!(releases().ends_with(" and 0.2.0-preview.4"));
 }
 
 #[test]

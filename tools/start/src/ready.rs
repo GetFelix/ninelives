@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use felixd_core::admission::Decision;
 use felixd_core::labels::Labels;
 use felixd_core::lease::Lease;
+use felixd_core::module::{Head, Manifest};
 use felixd_core::node::{Needs, NodeInfo};
 use felixd_core::spec::{WorkloadSpec, WorkloadState};
 use felixd_core::{DecodeError, module, names, output};
@@ -190,6 +191,10 @@ pub struct Ready {
     pub unchecked: Vec<String>,
     /// The module's length, when the cluster has it.
     pub module_bytes: Option<u64>,
+    /// The cluster keeps the module's chunks under keyed addresses, which a
+    /// machine reads from [`module::KEYED_READS`] on, so the start asks for
+    /// that level.
+    pub keyed: bool,
 }
 
 /// What keeps `entry` from starting on any cluster.
@@ -222,10 +227,34 @@ pub(crate) fn never(entry: &Entry, module: Option<&Module>) -> Vec<Reason> {
 /// [`Start::problems`], which needs no cluster.
 ///
 /// An error means a read failed, so nothing is known.
+///
+/// Of a module in chunks this looks at one, as a page asks often and they may
+/// be 64 MiB. [`start()`](crate::start()) looks at all of them.
 pub async fn ready<L: Log + Caches>(
     log: &L,
     start: &Start<'_>,
     module: Option<&Module>,
+) -> Result<Ready> {
+    look(log, start, module, Chunks::Last).await
+}
+
+/// The chunks of a stored module a look reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chunks {
+    /// The last, which is the shortest.
+    Last,
+    /// Every one, against its hash. The machine that runs admission does the
+    /// same after the decision, and passes over the request for good when one
+    /// is missing or wrong.
+    All,
+}
+
+/// As [`ready`], reading `chunks` of the module.
+pub(crate) async fn look<L: Log + Caches>(
+    log: &L,
+    start: &Start<'_>,
+    module: Option<&Module>,
+    chunks: Chunks,
 ) -> Result<Ready> {
     let mut found = Ready {
         reasons: never(start.entry, module),
@@ -237,34 +266,16 @@ pub async fn ready<L: Log + Caches>(
     if !found.reasons.is_empty() {
         return Ok(found);
     }
-    let needs = level(start.entry, start.given);
-    let runs = admission(log, needs, &mut found).await?;
-    let stored = log.cache_get(names::MODULES, &program.module).await;
-    let stored = match stored {
-        // felixd's submitter role may write this cache and not read it.
-        Err(ReadError::Refused(why)) if module.is_some() => {
-            let why = format!("whether the cluster has the module, so it is uploaded: {why}");
-            found.unchecked.push(why);
-            None
-        }
-        Err(ReadError::Refused(_)) => {
-            found.reasons.push(Reason::ModulesUnread);
-            None
-        }
-        stored => stored
-            .map_err(said)
-            .context("read the entry's module in the modules cache")?,
-    };
-    match stored.map(|value| length(&program.module, &value)) {
-        Some(Ok(bytes)) => found.module_bytes = Some(bytes),
-        // The caller has it, and uploads it.
-        _ if module.is_some() => {}
-        Some(Err(why)) => found.reasons.push(Reason::BadModule { why }),
-        None if found.reasons.contains(&Reason::ModulesUnread) => {}
-        None => found.reasons.push(Reason::NoModule {
-            hash: program.module.clone(),
-        }),
+    let held = held(log, &program.module, module.is_some(), chunks).await?;
+    let mut needs = level(start.entry, start.given);
+    if held.keyed {
+        needs = needs.max(module::KEYED_READS);
     }
+    let runs = admission(log, needs, &mut found).await?;
+    found.module_bytes = held.bytes;
+    found.keyed = held.keyed;
+    found.reasons.extend(held.reason);
+    found.unchecked.extend(held.unchecked);
     let holder = if runs {
         holder(log, &mut found).await
     } else {
@@ -369,12 +380,101 @@ fn decision(record: &[u8]) -> Option<Decision> {
     }
 }
 
+/// What the cluster has of an entry's module.
+#[derive(Debug, Default)]
+struct Held {
+    /// Its length, when all that was looked at is there.
+    bytes: Option<u64>,
+    keyed: bool,
+    reason: Option<Reason>,
+    unchecked: Option<String>,
+}
+
+/// Looks for module `hash`. When it was `given` too, what the cluster lacks is
+/// uploaded, chunks and all, and is no reason against the start.
+async fn held<L: Log>(log: &L, hash: &str, given: bool, chunks: Chunks) -> Result<Held> {
+    let missing = |reason: Reason| Held {
+        reason: (!given).then_some(reason),
+        ..Held::default()
+    };
+    let value = match log.cache_get(names::MODULES, hash).await {
+        // felixd's submitter role may write this cache and not read it.
+        Err(ReadError::Refused(why)) if given => return Ok(uploaded(&why)),
+        Err(ReadError::Refused(_)) => return Ok(missing(Reason::ModulesUnread)),
+        value => value
+            .map_err(said)
+            .context("read the entry's module in the modules cache")?,
+    };
+    let Some(value) = value else {
+        let hash = hash.to_owned();
+        return Ok(missing(Reason::NoModule { hash }));
+    };
+    let (bytes, manifest) = match head(hash, &value) {
+        Ok(head) => head,
+        Err(why) => return Ok(missing(Reason::BadModule { why })),
+    };
+    let mut held = Held {
+        bytes: Some(bytes),
+        ..Held::default()
+    };
+    let Some(manifest) = manifest else {
+        return Ok(held);
+    };
+    held.keyed = manifest.keyed();
+    let last = manifest.len().saturating_sub(1);
+    let first = match chunks {
+        Chunks::Last => last,
+        Chunks::All => 0,
+    };
+    for n in first..=last {
+        let (cache, key) = manifest.chunk_at(hash, n);
+        let chunk = match log.cache_get(cache, &key).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => {
+                let why = format!("its chunk {n} is not in the {cache} cache");
+                return Ok(missing(Reason::BadModule { why }));
+            }
+            Err(ReadError::Refused(why)) if given => return Ok(uploaded(&why)),
+            // The machine reads them with its own grant, so the start goes
+            // ahead.
+            Err(ReadError::Refused(why)) => {
+                held.unchecked = Some(format!(
+                    "whether the cluster has all of the module: you may not read the {cache} \
+                     cache, where its chunks are, which takes the grant cache.read on it: {why}"
+                ));
+                return Ok(held);
+            }
+            Err(why) => {
+                let read = || format!("read chunk {n} of the entry's module in the {cache} cache");
+                return Err(said(why)).with_context(read);
+            }
+        };
+        if let Err(why) = manifest.check_chunk(hash, n, &chunk) {
+            let why = why.to_string();
+            return Ok(missing(Reason::BadModule { why }));
+        }
+    }
+    Ok(held)
+}
+
+/// What is found of a module the caller has, and may not look for.
+fn uploaded(why: &str) -> Held {
+    let why = format!("whether the cluster has the module, so it is uploaded: {why}");
+    Held {
+        unchecked: Some(why),
+        ..Held::default()
+    }
+}
+
 /// The length of module `hash` whose key in the `modules` cache holds
-/// `value`.
-fn length(hash: &str, value: &[u8]) -> Result<u64, String> {
+/// `value`, and the manifest of one kept in chunks.
+fn head(hash: &str, value: &[u8]) -> Result<(u64, Option<Manifest>), String> {
     match module::read_head(hash, value) {
-        Ok(module::Head::Whole) => u64::try_from(value.len()).map_err(|e| e.to_string()),
-        Ok(module::Head::Chunked(manifest)) => Ok(manifest.bytes()),
+        Ok(Head::Whole) => {
+            let bytes = u64::try_from(value.len()).map_err(|e| e.to_string())?;
+            Ok((bytes, None))
+        }
+        Ok(Head::Chunked(manifest)) => Ok((manifest.bytes(), Some(manifest))),
         Err(why) => Err(why.to_string()),
     }
 }

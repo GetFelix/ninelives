@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 use felixd_core::admission::{self, Outcome, Owners, Policy};
 use felixd_core::lease::Lease;
 use felixd_core::output::{self, Addressed, OutputHeader};
-use felixd_core::spec::SpecRecord;
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::testing::{MemLog, run};
 use ninelives_reader::walk::{Page, ReadError};
@@ -30,6 +29,8 @@ const ME: &str = "alice";
 /// What a felixd with settings reads, and the one before it.
 pub(crate) const NEW: u32 = 12;
 pub(crate) const OLD: u32 = 10;
+/// The level that one writes a plain spec at.
+const PLAIN: u32 = 8;
 
 /// Enough of a module for the `modules` cache, which checks only its hash.
 pub(crate) fn wasm() -> Module {
@@ -60,8 +61,7 @@ pub(crate) fn given(stream: Stream) -> Given {
 pub(crate) enum Admission {
     /// Decides it as a felixd with settings does, and records it.
     Decides,
-    /// Decides it with a module from before settings, which drops them. This
-    /// is what the felixd-core linked here does by itself.
+    /// Decides it with a module from before settings, which drops them.
     OldModule,
     /// Decides it as the first, on a machine from before settings, which
     /// drops them from the record.
@@ -148,14 +148,11 @@ impl Cluster {
         let decision = admission::decide(&policy, owners, offset, Some(who), payload);
         let accepted = matches!(decision.outcome, Outcome::Accepted { .. });
         let mut decided = serde_json::to_value(&decision).unwrap();
-        decided["reads"] = json!(OLD);
-        if admission != Admission::OldModule {
-            decided["reads"] = json!(NEW);
-            let asked: Value = serde_json::from_slice(payload).unwrap();
-            for key in ["settings", "reads"] {
-                if accepted && asked["spec"].get(key).is_some() {
-                    decided["spec"][key] = asked["spec"][key].clone();
-                }
+        if admission == Admission::OldModule {
+            decided["reads"] = json!(OLD);
+            if accepted {
+                drop_settings(&mut decided["spec"]);
+                decided["spec"]["reads"] = json!(PLAIN);
             }
         }
         let mut log = self.log.borrow_mut();
@@ -171,12 +168,11 @@ impl Cluster {
             if admission == Admission::Skips {
                 record["skipped"] = json!(true);
             }
-            let mut record = record.to_string().into_bytes();
             if admission == Admission::OldNode {
-                record = SpecRecord::decode(&record).unwrap().encode();
+                drop_settings(&mut record["spec"]);
             }
             let at = log.streams[names::SPECS].len() as u64;
-            log.put(names::SPECS, at, record);
+            log.put(names::SPECS, at, record.to_string().into_bytes());
         }
         offset
     }
@@ -184,6 +180,10 @@ impl Cluster {
     fn nothing_written(&self) -> bool {
         self.puts.borrow().is_empty() && self.publishes.borrow().is_empty()
     }
+}
+
+fn drop_settings(spec: &mut Value) {
+    spec.as_object_mut().unwrap().remove("settings");
 }
 
 /// `decision` as admission's step at `offset` writes it.
@@ -633,6 +633,120 @@ fn i13_a_level_an_older_admission_would_lower_is_not_asked_of_it() {
         other => panic!("{other:?}"),
     }
     assert!(cluster.nothing_written());
+}
+
+/// A module past one cache value, and the start of it on a cluster that has it
+/// as felixd stores one with the namespace's secret.
+fn keyed() -> (Module, Entry, Cluster) {
+    let module = Module::new(vec![7; felixd_core::module::MAX_WHOLE_BYTES + 1]);
+    let entry = entry(&ALERT.replace(&"0".repeat(64), &module.hash));
+    let cluster = Cluster::new(Admission::Decides);
+    put_keyed(&mut cluster.log.borrow_mut(), &module);
+    (module, entry, cluster)
+}
+
+/// Stores `module` in chunks under keyed addresses, and returns the addresses.
+pub(crate) fn put_keyed(log: &mut MemLog, module: &Module) -> Vec<String> {
+    let secret = felixd_core::keyed::Secret::new([7; 32]);
+    let parts = felixd_core::module::split_keyed(&module.bytes, &secret);
+    put(log, names::MODULES, &module.hash, parts.head.into_owned());
+    let mut keys = Vec::new();
+    for (key, chunk) in parts.chunks {
+        put(log, names::CHUNKS, &key, chunk.to_vec());
+        keys.push(key);
+    }
+    keys
+}
+
+/// A machine that does not know the form would take the workload and then fail
+/// on its module, so the start asks for the level that does.
+#[test]
+fn i13_a_module_with_keyed_chunks_is_asked_of_a_felixd_that_reads_them() {
+    let (module, entry, cluster) = keyed();
+    match try_start(&cluster, &entry, &given(Stream::New), None) {
+        Err(NotStarted::NotReady(reasons)) => {
+            let old = Reason::NodesRead {
+                reads: NEW,
+                needs: 13,
+            };
+            assert_eq!(reasons, [old]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(cluster.nothing_written());
+    for name in ["node-a", "node-b"] {
+        put(&mut cluster.log.borrow_mut(), "nodes", name, node(13));
+    }
+    let started = try_start(&cluster, &entry, &given(Stream::New), None).unwrap();
+    assert!(matches!(started.settled, Settled::Accepted { .. }));
+    assert_eq!(started.module_bytes, module.len());
+    let sent: Value = serde_json::from_slice(&cluster.intake.borrow()[2]).unwrap();
+    assert_eq!(sent["spec"]["reads"], json!(13));
+    assert!(cluster.puts.borrow().is_empty());
+}
+
+/// The machine that runs admission checks every chunk after the decision and
+/// passes over the request for good, so a start looks at them all first.
+#[test]
+fn i13_a_start_looks_at_every_chunk_and_uploads_a_module_that_lacks_one() {
+    type Harm = fn(&mut MemLog, &(String, String));
+    let harms: [Harm; 2] = [
+        |log, first| drop(log.caches.remove(first).unwrap()),
+        |log, first| drop(log.caches.insert(first.clone(), vec![0; 9])),
+    ];
+    for harm in harms {
+        let (module, entry, cluster) = keyed();
+        let mut log = cluster.log.borrow_mut();
+        for name in ["node-a", "node-b"] {
+            put(&mut log, "nodes", name, node(13));
+        }
+        let keys = put_keyed(&mut log, &module);
+        harm(&mut log, &(names::CHUNKS.to_owned(), keys[0].clone()));
+        drop(log);
+        // A page that asks often looks at the last chunk only.
+        let new = given(Stream::New);
+        let asked = asked(&entry, &new);
+        assert_eq!(run(ready(&cluster, &asked, None)).unwrap().reasons, []);
+        match try_start(&cluster, &entry, &new, None) {
+            Err(NotStarted::NotReady(reasons)) => {
+                let [Reason::BadModule { why }] = reasons.as_slice() else {
+                    panic!("{reasons:?}")
+                };
+                assert!(why.contains("chunk 0"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(cluster.nothing_written());
+        // With the module in hand it is stored whole again.
+        let started = try_start(&cluster, &entry, &new, Some(&module)).unwrap();
+        assert!(matches!(started.settled, Settled::Accepted { .. }));
+        assert_eq!(cluster.puts.borrow().last(), Some(&module.hash));
+        try_start_again(&cluster, &entry);
+    }
+}
+
+/// The module the cluster has now is whole.
+fn try_start_again(cluster: &Cluster, entry: &Entry) {
+    let new = given(Stream::New);
+    let again = Start {
+        app: "second",
+        ..asked(entry, &new)
+    };
+    let wait = Duration::from_secs(60);
+    let started = run(start(cluster, cluster, &again, None, wait)).unwrap();
+    assert!(matches!(started.settled, Settled::Accepted { .. }));
+}
+
+/// The person may not see the chunks, so with the module in hand they are
+/// written again.
+#[test]
+fn chunks_a_person_may_not_read_are_uploaded_with_the_module() {
+    let (module, entry, cluster) = keyed();
+    cluster.log.borrow_mut().refused = vec![names::CHUNKS.to_owned()];
+    let new = given(Stream::New);
+    let started = try_start(&cluster, &entry, &new, Some(&module)).unwrap();
+    assert!(started.unchecked[0].contains("so it is uploaded"));
+    assert_eq!(cluster.puts.borrow().last(), Some(&module.hash));
 }
 
 /// felixd's submitter role writes the `modules` cache and cannot read it.

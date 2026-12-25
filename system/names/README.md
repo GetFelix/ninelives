@@ -38,6 +38,6 @@ The toolchain is felixd's (1.97.1, with `wasm32-unknown-unknown`), which builds 
 cargo test
 ```
 
-The unit tests run the logic natively. `tests/replay.rs` builds the module with the `test-operators` feature (one operator, `p:operator`), wraps it as a component and runs it in felixd's runtime at the commit of felixd's tag v0.2.0-preview.3, as fx pins it: it decides as the native logic does, the same on every run, the same after a restore, and its rendering is its `entry` outputs folded by key.
+The unit tests run the logic natively. `tests/replay.rs` builds the module with the `test-operators` feature (one operator, `p:operator`), wraps it as a component and runs it in felixd's runtime at the commit of felixd's tag v0.2.0-preview.4, as fx pins it: it decides as the native logic does, the same on every run, the same after a restore, and its rendering is its `entry` outputs folded by key.
 
 **Not yet:** its spec beside admission in the test image's smoke cluster (with `render`). Its clients, `fx ls` and `fx cat` (slices 2 and 3) and `fx bind` and `fx unbind` (slice 3), are in [`tools/fx`](../../tools/fx/).

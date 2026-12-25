@@ -1,5 +1,5 @@
-//! Runs the built `names` module in felixd's runtime, at the release the
-//! image pins, as felixd's own tests run its workloads: the component must
+//! Runs the built `names` module in felixd's runtime, at the release fx
+//! links, as felixd's own tests run its workloads: the component must
 //! decide as the native logic does, give the same outputs on every run,
 //! carry on identically from a snapshot, and render the tree its `entry`
 //! outputs fold to (N4 to N6).

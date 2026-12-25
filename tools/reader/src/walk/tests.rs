@@ -388,7 +388,7 @@ fn a_divergence_names_the_builds_that_disagree() {
             abi: felixd_core::output::Abi {
                 contract: b"0.4",
                 wasmtime: b"50.0.5",
-                felixd: b"0.2.0-preview.3",
+                felixd: b"0.2.0-preview.4",
             },
             expected: Some(&[0xab; 32]),
             actual: None,
@@ -414,7 +414,7 @@ fn a_divergence_names_the_builds_that_disagree() {
             ("replayed", word("nothing")),
             ("contract", text("0.4")),
             ("wasmtime", text("50.0.5")),
-            ("felixd", text("0.2.0-preview.3")),
+            ("felixd", text("0.2.0-preview.4")),
             ("snapshot", word("30")),
         ]
     );
@@ -529,7 +529,7 @@ fn an_unknown_response_outcome_stops_as_too_new() {
             why: Stop::Unknown(why),
             ..
         } => assert!(
-            why.contains("felixd's formats up to 0.2.0-preview.3"),
+            why.contains("felixd's formats up to 0.2.0-preview.4"),
             "{why}"
         ),
         other => panic!("{other:?}"),

@@ -251,18 +251,6 @@ name = "probe-writer"
 gid = 1920
 
 [[user]]
-name = "network"
-uid = 1930
-gid = 1930
-home = "/nonexistent"
-shell = "/usr/sbin/nologin"
-requirement = "test image: the network service's stand-in, a static address per NIC for multi-machine tests (#265)"
-
-[[group]]
-name = "network"
-gid = 1930
-
-[[user]]
 name = "smoke-controlplane"
 uid = 1931
 gid = 1931

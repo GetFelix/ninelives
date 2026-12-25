@@ -16,6 +16,7 @@
 //! - [`path`]: the paths people type, and the streams they name.
 //! - [`formats`]: felixd's records, through felixd's own decoders.
 //! - [`walk`]: the walk from a record back to its source.
+//! - [`records`]: the last records a workload wrote.
 //!
 //! Records come from workloads and nodes that may be hostile. What this crate
 //! returns is checked against felixd's formats and not made safe to print: a
@@ -29,7 +30,9 @@ pub mod conn;
 pub mod felix;
 pub mod follow;
 pub mod formats;
+mod once;
 pub mod path;
+pub mod records;
 pub mod requests;
 pub mod settings;
 #[cfg(any(test, feature = "testing"))]

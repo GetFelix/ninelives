@@ -122,7 +122,7 @@ Xcode and has not been built yet.
   build only.
 - `src/feed.rs`: what the pages read, and how much is known of it.
 - `src/follow.rs`: fills that from a cluster, in the desktop build only.
-- `src/trail.rs`: what Why shows. `src/walk.rs` reads it from a cluster, in the
+- `src/trail.rs`: what Why shows, and a workload's last records. `src/walk.rs` reads it from a cluster, in the
   desktop build only.
 - `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,

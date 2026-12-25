@@ -206,7 +206,7 @@ impl TestCa {
         }
     }
 
-    fn ca_key(&self) -> CaKey {
+    pub(crate) fn ca_key(&self) -> CaKey {
         CaKey::new(
             &self.root_key.fingerprint(),
             &self.root,

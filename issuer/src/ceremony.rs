@@ -1,8 +1,10 @@
 //! A throwaway ceremony, for tests and development only (issuer.md,
-//! "Provisioning an issuer", and "A test ceremony"): five roots made on the
+//! "Provisioning an issuer", and "A test ceremony"): six roots made on the
 //! spot, the provisioning request that pins them, the answer that signs the
 //! keys an issuer's block shows, a first operator list with one operator,
-//! and that operator's Make token, Form and Approve over the issuer's port.
+//! and that operator's Make token, Form and Approve over the issuer's port. For `nl-people`
+//! (sign-in.md): its request, the answer for its block under the People
+//! root, and the operator's Certify over its port.
 //!
 //! It exists so a test can provision a real `nl-issuer` and join a real
 //! machine to it by the production code path: the issuer cannot tell these
@@ -45,6 +47,10 @@ use crate::der::{
 };
 use crate::entry::{Hash, Roots};
 use crate::operators::{self, Operator, Unsigned};
+use crate::people::provision::{
+    Answer as PeopleAnswer, BLOCK_HEADER as PEOPLE_BLOCK_HEADER, Block as PeopleBlock,
+    Request as PeopleRequest,
+};
 use crate::provision::{Answer, BLOCK_HEADER, Block, Code, ProvisionError, Request};
 
 /// A day, in seconds.
@@ -212,12 +218,14 @@ pub struct Keys {
     pub raft: Key,
     /// The storage CA's root (0029).
     pub storage: Key,
+    /// The People CA's root (sign-in.md).
+    pub people: Key,
     /// The one operator's key.
     pub operator: Key,
 }
 
 impl Keys {
-    /// Six new keys.
+    /// Seven new keys.
     ///
     /// # Errors
     ///
@@ -229,6 +237,7 @@ impl Keys {
             internal: Key::generate(rng)?,
             raft: Key::generate(rng)?,
             storage: Key::generate(rng)?,
+            people: Key::generate(rng)?,
             operator: Key::generate(rng)?,
         })
     }
@@ -457,26 +466,7 @@ pub fn answer(
         until,
         rng,
     )?;
-    let list_key = EcdsaKeyPair::from_pkcs8(
-        &ECDSA_P256_SHA256_FIXED_SIGNING,
-        keys.issuer.pkcs8(),
-        &ring::rand::SystemRandom::new(),
-    )
-    .map_err(|_| CeremonyError::Key)?;
-    let operators = operators::sign(
-        &Unsigned {
-            issuer: request.issuer.clone(),
-            sequence: 1,
-            expiry: now.saturating_add(LIST_LIFETIME).saturating_mul(1000),
-            operators: vec![Operator {
-                name: OPERATOR.to_owned(),
-                key: keys.operator.fingerprint(),
-            }],
-        },
-        &list_key,
-        rng,
-    )
-    .map_err(CeremonyError::Operators)?;
+    let operators = operator_list(keys, &request.issuer, now, rng)?;
     let answer = Answer {
         code: block.code,
         server,
@@ -612,6 +602,192 @@ fn command(
         return Err(CeremonyError::Answered(answer.outcome));
     }
     Ok(answer)
+}
+
+/// The request for `nl-people` beside the issuer `request` describes,
+/// pinning `keys`' issuer and People roots, with a fresh one-time code.
+///
+/// # Errors
+///
+/// [`CeremonyError`]: no randomness, or a field provisioning refuses.
+pub fn people_request(
+    keys: &Keys,
+    request: &Request,
+    rng: &dyn SecureRandom,
+) -> Result<PeopleRequest, CeremonyError> {
+    let mut code: Code = [0; 16];
+    rng.fill(&mut code).map_err(|_| CeremonyError::Key)?;
+    let people = PeopleRequest {
+        issuer: request.issuer.clone(),
+        issuer_root: keys.issuer.fingerprint(),
+        people_root: keys.people.fingerprint(),
+        code,
+    };
+    people.write()?;
+    Ok(people)
+}
+
+/// Reads the block `nl-people` wrote, in exactly the form it writes it.
+///
+/// # Errors
+///
+/// [`CeremonyError::Block`].
+pub fn read_people_block(text: &str) -> Result<PeopleBlock, CeremonyError> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let Some((&header, rest)) = lines.split_first() else {
+        return Err(CeremonyError::Block("empty"));
+    };
+    if header != PEOPLE_BLOCK_HEADER {
+        return Err(CeremonyError::Block("no header line"));
+    }
+    let Some((_, body)) = rest.split_last() else {
+        return Err(CeremonyError::Block("no fingerprint line"));
+    };
+    let bytes = base64url_decode(&body.concat()).ok_or(CeremonyError::Block("not base64url"))?;
+    let block = PeopleBlock::from_records(&bytes).map_err(|_| CeremonyError::Block("records"))?;
+    let mut given = lines.join("\n");
+    given.push('\n');
+    if block.text() != given {
+        return Err(CeremonyError::Block(
+            "the fingerprint or the line breaks are not nl-people's",
+        ));
+    }
+    Ok(block)
+}
+
+/// The answer for the block `nl-people` showed for `request`: its server
+/// leaf under the issuer root for `people.<issuer>`, the People
+/// intermediate under the People root, both roots, and the one-operator
+/// list, all valid from a day before `now`.
+///
+/// # Errors
+///
+/// [`CeremonyError::Code`] for a block of another request; otherwise a
+/// signing or encoding failure.
+pub fn people_answer(
+    keys: &Keys,
+    request: &PeopleRequest,
+    block: &PeopleBlock,
+    now: u64,
+    rng: &dyn SecureRandom,
+) -> Result<PeopleAnswer, CeremonyError> {
+    if block.code != request.code {
+        return Err(CeremonyError::Code);
+    }
+    let from = now.saturating_sub(BACKDATE);
+    let until = now.saturating_add(ISSUER_LIFETIME);
+    let root = |label: &str, key: &Key| -> Result<Vec<u8>, CeremonyError> {
+        let name = format!("ninelives test {label} root");
+        ca_cert(
+            &Ca {
+                subject: &name,
+                spki: key.spki(),
+                issuer: &name,
+                signer: key,
+                not_before: from,
+                not_after: now.saturating_add(ROOT_LIFETIME),
+            },
+            rng,
+        )
+    };
+    let server = server_leaf(
+        "ninelives test issuer root",
+        &keys.issuer,
+        &block.server,
+        &crate::people::server_name(&request.issuer),
+        from,
+        until,
+        rng,
+    )?;
+    let intermediate = ca_cert(
+        &Ca {
+            subject: "ninelives test people intermediate",
+            spki: &block.intermediate,
+            issuer: "ninelives test people root",
+            signer: &keys.people,
+            not_before: from,
+            not_after: until,
+        },
+        rng,
+    )?;
+    let answer = PeopleAnswer {
+        code: block.code,
+        server,
+        issuer_root: root("issuer", &keys.issuer)?,
+        intermediate,
+        people_root: root("people", &keys.people)?,
+        operators: operator_list(keys, &request.issuer, now, rng)?,
+    };
+    answer.write()?;
+    Ok(answer)
+}
+
+/// The one-operator list both answers carry.
+fn operator_list(
+    keys: &Keys,
+    issuer: &str,
+    now: u64,
+    rng: &dyn SecureRandom,
+) -> Result<Vec<u8>, CeremonyError> {
+    let list_key = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        keys.issuer.pkcs8(),
+        &ring::rand::SystemRandom::new(),
+    )
+    .map_err(|_| CeremonyError::Key)?;
+    operators::sign(
+        &Unsigned {
+            issuer: issuer.to_owned(),
+            sequence: 1,
+            expiry: now.saturating_add(LIST_LIFETIME).saturating_mul(1000),
+            operators: vec![Operator {
+                name: OPERATOR.to_owned(),
+                key: keys.operator.fingerprint(),
+            }],
+        },
+        &list_key,
+        rng,
+    )
+    .map_err(CeremonyError::Operators)
+}
+
+/// The operator's Certify at `nl-people` on `addresses`, checked against
+/// the issuer root for `people.<issuer>`, with the operator's certificate:
+/// the leaf and the intermediate it answered.
+///
+/// # Errors
+///
+/// See [`CeremonyError`].
+pub fn certify(
+    keys: &Keys,
+    request: &PeopleRequest,
+    certificate: &[u8],
+    addresses: &[SocketAddr],
+) -> Result<(Vec<u8>, Vec<u8>), CeremonyError> {
+    let name = crate::people::server_name(&request.issuer);
+    let config = tls::client_config_as(
+        &name,
+        request.issuer_root,
+        CertificateDer::from(certificate.to_vec()),
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(keys.operator.pkcs8().to_vec())),
+    )
+    .map_err(|_| CeremonyError::Key)?;
+    let mut session =
+        tls::connect(addresses, Arc::new(config), &name).map_err(|_| CeremonyError::Connect)?;
+    session
+        .send(&Message::Certify)
+        .map_err(|_| CeremonyError::Connect)?;
+    match session.receive() {
+        Ok(Message::Certified {
+            leaf, intermediate, ..
+        }) => Ok((leaf, intermediate)),
+        Ok(Message::Refused(_)) => Err(CeremonyError::Refused),
+        Ok(_) | Err(_) => Err(CeremonyError::Protocol),
+    }
 }
 
 /// A CA certificate's fields.

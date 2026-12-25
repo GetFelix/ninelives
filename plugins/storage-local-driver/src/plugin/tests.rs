@@ -1,0 +1,263 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
+use std::sync::Mutex as StdMutex;
+
+use super::*;
+use crate::wire::tests::record;
+
+const RES: &str = "storage-local.volume.v1a-d0";
+
+fn id() -> VolumeId {
+    VolumeId::new("v1a-d0").unwrap()
+}
+
+fn seen(record: Option<nl_storage_local::Record>) -> Observed {
+    let file_length = record.as_ref().map(|r| r.length);
+    Observed {
+        volume: id(),
+        record,
+        file_length,
+    }
+}
+
+fn set(version: u64, host: &str, owner: &str, length: u64) -> Desired {
+    Desired::Set {
+        version,
+        value: format!(r#"{{"format":1,"host":"{host}","owner":"{owner}","length":{length}}}"#)
+            .into_bytes(),
+    }
+}
+
+fn d(desired: Option<&Desired>, seen: &Observed) -> Next {
+    decide(RES, desired, seen, &State::Held, "pve-2", true)
+}
+
+fn step(s: &str) -> Next {
+    Next::Step(s.to_owned())
+}
+
+#[test]
+fn decisions() {
+    let want = set(3, "pve-2", "web-1", 8192);
+    assert_eq!(d(Some(&want), &seen(None)), step("create"));
+    assert_eq!(
+        d(Some(&want), &seen(Some(record(4096, "web-1")))),
+        step("grow")
+    );
+    assert_eq!(
+        d(Some(&want), &seen(Some(record(8192, "web-1")))),
+        Next::Settled
+    );
+    // Never shrunk: longer than wanted is as wanted.
+    assert_eq!(
+        d(Some(&want), &seen(Some(record(16_384, "web-1")))),
+        Next::Settled
+    );
+    // A file a crash left longer than its record: grown to its length.
+    let mut s = seen(Some(record(8192, "web-1")));
+    s.file_length = Some(12_288);
+    assert_eq!(d(Some(&want), &s), step("grow"));
+    // Another VM's, another machine's, or deleted: left as it is.
+    assert_eq!(d(Some(&want), &seen(Some(record(8192, "db")))), Next::Wait);
+    assert_eq!(
+        d(Some(&set(3, "pve-1", "web-1", 8192)), &seen(None)),
+        Next::Wait
+    );
+    let mut gone = record(0, "web-1");
+    gone.deleted = true;
+    assert_eq!(d(Some(&want), &seen(Some(gone.clone()))), Next::Wait);
+    // A deleted entry deletes it once.
+    assert_eq!(
+        d(Some(&Desired::Deleted), &seen(Some(record(8192, "web-1")))),
+        step("delete")
+    );
+    assert_eq!(d(Some(&Desired::Deleted), &seen(Some(gone))), Next::Wait);
+    assert_eq!(d(Some(&Desired::Deleted), &seen(None)), Next::Wait);
+    // Off the list: let go, never deleted.
+    assert_eq!(
+        decide(
+            RES,
+            Some(&Desired::Deleted),
+            &seen(Some(record(8192, "web-1"))),
+            &State::Held,
+            "pve-2",
+            false
+        ),
+        Next::Release
+    );
+    // Not held, or nothing read yet: nothing.
+    assert_eq!(
+        decide(
+            RES,
+            Some(&want),
+            &seen(None),
+            &State::InDoubt,
+            "pve-2",
+            true
+        ),
+        Next::Wait
+    );
+    assert_eq!(d(None, &seen(None)), Next::Wait);
+    // An image this build cannot fill: no empty disk in its place.
+    let image = Desired::Set {
+        version: 3,
+        value:
+            br#"{"format":1,"host":"pve-2","owner":"web-1","length":8192,"image":"library/debian"}"#
+                .to_vec(),
+    };
+    assert_eq!(d(Some(&image), &seen(None)), Next::Wait);
+}
+
+#[test]
+fn a_store_key_is_from_the_log_alone() {
+    let key = |step: &str, v, i| ActionKey {
+        resource: RES.to_owned(),
+        desired_version: v,
+        step: step.to_owned(),
+        intent: i,
+    };
+    let a = store_key(&key("create", 3, 9)).unwrap();
+    assert_eq!(a, store_key(&key("create", 3, 9)).unwrap());
+    assert_ne!(a, store_key(&key("grow", 3, 9)).unwrap());
+    assert_ne!(a, store_key(&key("create", 3, 10)).unwrap());
+    assert_eq!(a.hex().len(), 34);
+    assert!(store_key(&key("snapshot", 3, 9)).is_err());
+}
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("nl-sl-driver-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn key(step: &str, version: u64, intent: u64) -> ActionKey {
+    ActionKey {
+        resource: RES.to_owned(),
+        desired_version: version,
+        step: step.to_owned(),
+        intent,
+    }
+}
+
+#[tokio::test]
+async fn steps_on_a_real_store() {
+    let dir = temp("store");
+    let store = Store::open(&dir, 1 << 30).unwrap();
+    let plugin = VolumePlugin {
+        volumes: StoreVolumes(Arc::new(Mutex::new(store))),
+        host: "pve-2".to_owned(),
+    };
+    let want = set(3, "pve-2", "web-1", 8192);
+    let k = key("create", 3, 10);
+    assert_eq!(
+        plugin
+            .act(RES, "create", Some(&want), 3, 5, &k)
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let s = plugin.see(RES).await.unwrap();
+    assert_eq!(s.record.as_ref().unwrap().length, 8192);
+    assert_eq!(d(Some(&want), &s), Next::Settled);
+    assert_eq!(plugin.status(&s)["state"], "present");
+    // The probe finds the step by its key; another key it does not.
+    let intent = Intent {
+        resource: RES.to_owned(),
+        desired_version: 3,
+        step: "create".to_owned(),
+        epoch: 5,
+    };
+    assert_eq!(plugin.probe(&intent, &k).await.unwrap(), Verdict::Done);
+    assert_eq!(
+        plugin.probe(&intent, &key("create", 3, 11)).await.unwrap(),
+        Verdict::Failed
+    );
+    // Grown for a newer entry.
+    let bigger = set(4, "pve-2", "web-1", 16_384);
+    assert_eq!(
+        d(Some(&bigger), &plugin.see(RES).await.unwrap()),
+        step("grow")
+    );
+    assert_eq!(
+        plugin
+            .act(RES, "grow", Some(&bigger), 4, 5, &key("grow", 4, 12))
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    // An older epoch is refused: a later holder has acted.
+    assert_eq!(
+        plugin
+            .act(
+                RES,
+                "delete",
+                Some(&Desired::Deleted),
+                5,
+                4,
+                &key("delete", 5, 13)
+            )
+            .await
+            .unwrap(),
+        Verdict::Failed
+    );
+    assert_eq!(
+        plugin
+            .act(
+                RES,
+                "delete",
+                Some(&Desired::Deleted),
+                5,
+                6,
+                &key("delete", 5, 14)
+            )
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let s = plugin.see(RES).await.unwrap();
+    assert_eq!(plugin.status(&s)["state"], "deleted");
+    assert!(plugin.destructive("delete") && !plugin.destructive("grow"));
+    // A step with no entry at its version is an error, not a guess.
+    assert!(
+        plugin
+            .act(RES, "create", Some(&want), 9, 6, &key("create", 9, 15))
+            .await
+            .is_err()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A store that fails with a system call's error, so whether it acted is
+/// not known.
+struct Broken(StdMutex<u32>);
+
+impl Volumes for Broken {
+    async fn see(&self, volume: &VolumeId) -> Result<Observed> {
+        Ok(Observed {
+            volume: volume.clone(),
+            record: None,
+            file_length: None,
+        })
+    }
+    async fn step(&self, _: Step) -> Result<Result<(), StepError>> {
+        *self.0.lock().unwrap() += 1;
+        Err(anyhow!("EIO"))
+    }
+}
+
+#[tokio::test]
+async fn a_step_that_may_have_acted_is_an_error_for_the_loop_to_probe() {
+    let plugin = VolumePlugin {
+        volumes: Broken(StdMutex::new(0)),
+        host: "pve-2".to_owned(),
+    };
+    let want = set(3, "pve-2", "web-1", 8192);
+    assert!(
+        plugin
+            .act(RES, "create", Some(&want), 3, 5, &key("create", 3, 1))
+            .await
+            .is_err()
+    );
+    assert_eq!(*plugin.volumes.0.lock().unwrap(), 1);
+}

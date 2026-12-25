@@ -126,6 +126,7 @@ fn main() {
 fn App() -> Element {
     // The first screen, until the person goes on to the console.
     let mut first = use_signal(connect::first);
+    use_context_provider(|| connect::First(first));
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );

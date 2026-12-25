@@ -96,6 +96,7 @@ pub(crate) enum Check {
     /// What is wrong, by the setting's variable.
     Failed(Vec<(&'static str, String)>),
     /// It read from the cluster. The text says what as.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
     Passed(String),
 }
 
@@ -104,6 +105,8 @@ pub(crate) struct Form {
     /// In the order of [`FIELDS`].
     pub(crate) values: Vec<String>,
     pub(crate) check: Check,
+    /// Check at once, without a press.
+    pub(crate) begin: bool,
     /// Fixed answers for the page check.
     pub(crate) sample: bool,
 }
@@ -117,6 +120,7 @@ impl Form {
                 .map(|f| get(f.var).unwrap_or_default())
                 .collect(),
             check: Check::Ready,
+            begin: false,
             sample: false,
         }
     }
@@ -175,6 +179,22 @@ impl Form {
     }
 }
 
+/// Whether this build can connect to a cluster.
+pub(crate) const CONNECTS: bool = cfg!(all(feature = "desktop", unix));
+
+/// The first screen, while it is open.
+#[derive(Clone, Copy)]
+pub(crate) struct First(pub(crate) Signal<Option<Form>>);
+
+/// Back to the first screen from the console, without a check.
+pub(crate) fn again() {
+    let First(mut open) = consume_context();
+    open.set(first().map(|form| Form {
+        begin: false,
+        ..form
+    }));
+}
+
 /// The first screen, or `None` to open the console at once.
 #[cfg(not(all(feature = "desktop", unix)))]
 pub(crate) fn first() -> Option<Form> {
@@ -201,21 +221,25 @@ async fn run(form: Form) -> Check {
 #[component]
 pub(crate) fn Connect(form: Form, onsample: EventHandler<()>) -> Element {
     let mut form = use_signal(|| form);
-    let mut begin = move || {
-        if form.peek().check == Check::Running {
-            return;
+    let mut task = use_signal(|| None::<Task>);
+    let mut stop = move || {
+        if let Some(t) = task.write().take() {
+            t.cancel();
         }
+    };
+    let mut begin = move || {
+        stop();
         let asked = form.peek().clone();
         form.write().check = Check::Running;
-        spawn(async move {
+        let running = spawn(async move {
             let answer = run(asked).await;
             form.write().check = answer;
         });
+        task.set(Some(running));
     };
-    // With every setting known from before, there is nothing to ask first.
     use_hook(|| {
-        let known = form.peek().complete() && !form.peek().sample;
-        if known {
+        let now = form.peek().begin;
+        if now {
             begin();
         }
     });
@@ -243,8 +267,9 @@ pub(crate) fn Connect(form: Form, onsample: EventHandler<()>) -> Element {
                         field,
                         value: f.values.get(i).cloned().unwrap_or_default(),
                         fault: f.fault(field.var).map(str::to_string),
-                        disabled: running,
                         onchange: move |text: String| {
+                            // The check that runs is of the old settings.
+                            stop();
                             let mut form = form.write();
                             if let Some(v) = form.values.get_mut(i) {
                                 *v = text;
@@ -259,8 +284,18 @@ pub(crate) fn Connect(form: Form, onsample: EventHandler<()>) -> Element {
                     }
                 }
                 div { class: "acts",
-                    button { class: "btn primary", r#type: "submit", disabled: running,
-                        if running { "Checking…" } else { "Check the connection" }
+                    if running {
+                        button {
+                            class: "btn primary",
+                            r#type: "button",
+                            onclick: move |_| {
+                                stop();
+                                form.write().check = Check::Ready;
+                            },
+                            "Stop checking"
+                        }
+                    } else {
+                        button { class: "btn primary", r#type: "submit", "Check the connection" }
                     }
                     button {
                         class: "btn",
@@ -271,6 +306,9 @@ pub(crate) fn Connect(form: Form, onsample: EventHandler<()>) -> Element {
                 }
                 div { role: "status",
                     match &f.check {
+                        Check::Running => rsx! {
+                            div { class: "callout calm", "Checking the connection…" }
+                        },
                         Check::Failed(all) if !all.is_empty() => rsx! {
                             div { class: "callout",
                                 span { class: "strong", "Not connected." }
@@ -296,7 +334,6 @@ fn Setting(
     field: Field,
     value: String,
     #[props(!optional)] fault: Option<String>,
-    disabled: bool,
     onchange: EventHandler<String>,
 ) -> Element {
     let Field {
@@ -319,7 +356,6 @@ fn Setting(
                 class: "input",
                 id: var,
                 value,
-                disabled,
                 spellcheck: "false",
                 autocomplete: "off",
                 "autocapitalize": "off",
@@ -352,6 +388,12 @@ mod tests {
         assert!(form.complete());
         assert_eq!(form.get("FX_TENANT").as_deref(), Some("x"));
         assert_eq!(form.get("FX_NAMESPACE"), None);
+    }
+
+    #[test]
+    fn a_screen_with_a_form_starts_no_check_unless_asked() {
+        assert!(!Form::of(|_| Some("x".to_string())).begin);
+        assert!(!Form::sample().begin);
     }
 
     #[test]

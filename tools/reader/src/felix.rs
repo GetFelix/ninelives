@@ -107,12 +107,12 @@ impl Felix {
             return Err(faults);
         }
         let one = |setting, why: String| vec![(setting, why)];
-        root_store_from_pem_file(&conn.ca_file)
-            .map_err(|e| one(Setting::CaFile, format!("{e:#}")))?;
+        // The reason under a file that does not parse can quote the file, so
+        // only the outer message is passed on.
+        let roots = root_store_from_pem_file(&conn.ca_file)
+            .map_err(|e| one(Setting::CaFile, e.to_string()))?;
         if let Some((cert, key)) = &conn.identity {
-            // The reason under a bad key can quote the file, so only the
-            // outer message is passed on.
-            ClientIdentity::from_pem_files(cert, key).map_err(|e| {
+            let identity = ClientIdentity::from_pem_files(cert, key).map_err(|e| {
                 let why = e.to_string();
                 let of_key = why.contains("private key");
                 let at = if of_key {
@@ -122,11 +122,23 @@ impl Felix {
                 };
                 one(at, why)
             })?;
+            quic_client_config_with_identity(Some(Arc::new(roots)), identity, true).map_err(
+                |_| {
+                    let why = "This key does not belong to the certificate, or is of a kind Felix cannot use.";
+                    one(Setting::KeyFile, why.to_owned())
+                },
+            )?;
         }
         let felix = Felix::connect(conn).await.map_err(|error| {
             let why = format!("{error:#}");
             let at = match error.downcast_ref::<AuthError>() {
-                Some(_) => Setting::TokenFile,
+                Some(_) => {
+                    let why = format!(
+                        "The brokers refused this token. It may have expired or been revoked, or be for another tenant than {}: {why}",
+                        conn.tenant
+                    );
+                    return one(Setting::TokenFile, why);
+                }
                 None => check::at_fault(&why),
             };
             one(at, why)

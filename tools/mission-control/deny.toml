@@ -44,6 +44,10 @@ confidence-threshold = 0.93
 # asks for nothing unless its files are changed. Allowed for that crate only.
 exceptions = [
     { allow = ["MPL-2.0"], crate = "option-ext" },
+    # Mozilla's root certificates as data, under felix-client's platform
+    # verifier. Only Windows and WebAssembly use it, and neither build links
+    # felix-client; cargo-deny looks at each crate for every target above.
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
 ]
 
 [bans]

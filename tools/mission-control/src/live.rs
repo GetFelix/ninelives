@@ -14,16 +14,52 @@ pub(crate) fn settings() -> Form {
     let kept = kept_at()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
-    Form::of(|var| {
+    let mut form = Form::of(|var| {
         std::env::var(var)
             .ok()
             .filter(|v| !v.is_empty())
             .or_else(|| kept_value(&kept, var))
-    })
+    });
+    // With every setting known, there is nothing to ask first.
+    form.begin = form.complete();
+    form
+}
+
+/// The settings that name a file.
+const PATHS: [Setting; 4] = [
+    Setting::TokenFile,
+    Setting::CaFile,
+    Setting::CertFile,
+    Setting::KeyFile,
+];
+
+/// The settings with every path whole, so they mean the same the next time,
+/// wherever the app is started from. `~/` is the home directory, as in a
+/// shell.
+fn whole(form: &Form, home: Option<&Path>, here: Option<&Path>) -> Form {
+    let mut out = form.clone();
+    for (field, value) in FIELDS.iter().zip(out.values.iter_mut()) {
+        let text = value.trim();
+        if text.is_empty() || !PATHS.iter().any(|p| p.var() == field.var) {
+            continue;
+        }
+        let base = match text.strip_prefix("~/") {
+            Some(rest) => home.map(|h| h.join(rest)),
+            // An absolute path replaces the directory it is joined to.
+            None => here.map(|h| h.join(text)),
+        };
+        if let Some(path) = base.as_deref().and_then(Path::to_str) {
+            *value = path.to_string();
+        }
+    }
+    out
 }
 
 /// Connects and reads once.
 pub(crate) async fn check(form: &Form) -> Check {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let here = std::env::current_dir().ok();
+    let form = &whole(form, home.as_deref(), here.as_deref());
     let conn = match settings::conn(&|s: Setting| form.get(s.var())) {
         Ok(conn) => conn,
         Err(faults) => {
@@ -113,6 +149,35 @@ mod tests {
         for f in FIELDS {
             assert_eq!(missed.contains(&f.var), f.required, "{}", f.var);
         }
+    }
+
+    #[test]
+    fn a_path_is_made_whole_and_nothing_else_is() {
+        let form = Form::of(|var| {
+            Some(
+                match var {
+                    "FX_TOKEN_FILE" => "~/felix/token",
+                    "FX_CA_FILE" => "ca.pem",
+                    "FX_CERT_FILE" => "/etc/cert.pem",
+                    "FX_TENANT" => "acme",
+                    _ => return None,
+                }
+                .to_string(),
+            )
+        });
+        let got = whole(
+            &form,
+            Some(Path::new("/home/sam")),
+            Some(Path::new("/work")),
+        );
+        assert_eq!(
+            got.get("FX_TOKEN_FILE").as_deref(),
+            Some("/home/sam/felix/token")
+        );
+        assert_eq!(got.get("FX_CA_FILE").as_deref(), Some("/work/ca.pem"));
+        assert_eq!(got.get("FX_CERT_FILE").as_deref(), Some("/etc/cert.pem"));
+        assert_eq!(got.get("FX_TENANT").as_deref(), Some("acme"));
+        assert_eq!(got.get("FX_KEY_FILE"), None);
     }
 
     #[test]

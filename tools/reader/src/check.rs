@@ -1,6 +1,8 @@
 //! What is wrong with a connection, by the setting to look at. The part that
 //! dials is [`crate::felix::Felix::check`].
 
+use std::path::Path;
+
 use crate::conn::{Conn, check_private, read_token};
 use crate::settings::Setting;
 use crate::walk::ReadError;
@@ -10,25 +12,24 @@ use crate::walk::ReadError;
 pub(crate) const CACHE: &str = "workloads";
 pub(crate) const KEY: &str = "mission-control";
 
-/// Every file that cannot be used, before anything is dialled (I7).
+/// Every file that cannot be used, before anything is dialled (I7). A path
+/// that opens nothing is not repeated: people paste the token itself there.
 pub fn files(conn: &Conn) -> Vec<(Setting, String)> {
+    let token = |path: &Path| read_token(path).map(drop);
+    let opens = |_: &Path| Ok(());
     let mut faults = Vec::new();
-    if let Err(why) = read_token(&conn.token_file) {
-        faults.push((Setting::TokenFile, why));
-    }
-    if let Err(why) = std::fs::File::open(&conn.ca_file) {
-        faults.push((
-            Setting::CaFile,
-            format!("{}: {why}", conn.ca_file.display()),
-        ));
-    }
+    let mut look = |at: Setting, path: &Path, then: &dyn Fn(&Path) -> Result<(), String>| {
+        let opened = std::fs::File::open(path)
+            .map_err(|e| format!("This file cannot be opened: {}.", e.kind()));
+        if let Err(why) = opened.and_then(|_| then(path)) {
+            faults.push((at, why));
+        }
+    };
+    look(Setting::TokenFile, &conn.token_file, &token);
+    look(Setting::CaFile, &conn.ca_file, &opens);
     if let Some((cert, key)) = &conn.identity {
-        if let Err(why) = std::fs::File::open(cert) {
-            faults.push((Setting::CertFile, format!("{}: {why}", cert.display())));
-        }
-        if let Err(why) = check_private(key) {
-            faults.push((Setting::KeyFile, why));
-        }
+        look(Setting::CertFile, cert, &opens);
+        look(Setting::KeyFile, key, &check_private);
     }
     faults
 }
@@ -38,19 +39,19 @@ pub fn files(conn: &Conn) -> Vec<(Setting, String)> {
 /// message is shown beside it.
 pub(crate) fn at_fault(why: &str) -> Setting {
     let has = |any: &[&str]| any.iter().any(|t| why.contains(t));
-    if has(&["not valid for name", "NotValidForName"]) {
-        Setting::ServerName
-    } else if has(&["UnknownIssuer", "invalid peer certificate"]) {
-        Setting::CaFile
+    let certificate = ["ertificate", "UnknownIssuer", "UnknownCA", "unknown ca"];
+    if has(&["aborted by peer", "closed by peer"]) && has(&certificate) {
+        // The broker looked at our certificate, and sends its own reason.
+        Setting::CertFile
     } else if has(&[
-        "CertificateRequired",
-        "certificate required",
-        "peer sent no certificates",
-        "UnknownCA",
-        "unknown ca",
-        "BadCertificate",
-        "bad certificate",
+        "invalid server name",
+        "not valid for name",
+        "NotValidForName",
     ]) {
+        Setting::ServerName
+    } else if has(&["invalid peer certificate", "UnknownIssuer"]) {
+        Setting::CaFile
+    } else if has(&certificate) {
         Setting::CertFile
     } else {
         Setting::Brokers
@@ -63,7 +64,9 @@ pub(crate) fn unread(conn: &Conn, error: ReadError) -> (Setting, String) {
     match error {
         ReadError::Refused(why) => (
             Setting::TokenFile,
-            format!("The brokers accept this token, but it may not read {CACHE} of {place}: {why}"),
+            format!(
+                "The brokers accept this token, but it may not read {CACHE} of {place}. Check the namespace too: {why}"
+            ),
         ),
         ReadError::NoStream => (
             Setting::Namespace,
@@ -136,6 +139,19 @@ mod tests {
     }
 
     #[test]
+    fn a_token_pasted_as_a_path_is_not_repeated() {
+        let pasted = "eyJhbGciOiJFZERTQSJ9".repeat(40);
+        let mut c = conn(&pasted, &pasted);
+        c.identity = Some((pasted.clone().into(), pasted.into()));
+        let faults = files(&c);
+        assert_eq!(faults.len(), 4);
+        assert!(
+            faults.iter().all(|(_, why)| !why.contains("eyJ")),
+            "{faults:?}"
+        );
+    }
+
+    #[test]
     fn a_refused_handshake_points_at_its_setting() {
         for (why, setting) in [
             (
@@ -147,9 +163,18 @@ mod tests {
                 Setting::CaFile,
             ),
             (
-                "the cryptographic handshake failed: error 116: peer sent no certificates",
+                "no broker answered (10.0.0.1:7443: aborted by peer: the cryptographic handshake failed: error 116: peer sent no certificates)",
                 Setting::CertFile,
             ),
+            (
+                "aborted by peer: the cryptographic handshake failed: error 48: invalid peer certificate: UnknownIssuer",
+                Setting::CertFile,
+            ),
+            (
+                "aborted by peer: the cryptographic handshake failed: error 45: invalid peer certificate: certificate expired",
+                Setting::CertFile,
+            ),
+            ("invalid server name: brokers:7443", Setting::ServerName),
             ("connecting to Felix took too long", Setting::Brokers),
         ] {
             assert_eq!(at_fault(why), setting, "{why}");

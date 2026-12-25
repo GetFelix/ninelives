@@ -1993,3 +1993,178 @@ fn state_of_is_one_long_running_service_with_nothing_of_its_own() {
         "more than one service takes `issuer-provision`'s state",
     );
 }
+
+// Role variants (init.md, "Role variants").
+
+/// `felix-broker` on core alone, and its role variant on storage, with a
+/// renewal helper for both.
+const BROKER_STORAGE: &str = r#"
+[[service]]
+name = "felix-broker-storage"
+roles = ["storage"]
+role_variant_of = "felix-broker"
+phase = 4
+kind = "long-running"
+exec = ["/usr/lib/felix/felix-broker"]
+uid = 1102
+gid = 1102
+state_dir = "felix-broker-storage"
+on_launcher_loss = "reboot"
+seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock.write = ["/var/lib/ninelives/felix-broker-storage", "/var/lib/ninelives/credentials/felix-broker"]
+listen = ["tcp/7000", "udp/7000", "udp/7001"]
+connect = ["tcp/8443"]
+stop_timeout_s = 60
+cgroup = { cpu_weight = 1000, memory_min = "1G", memory_low = "1G", memory_max = "max", io_weight = 1000, pids_max = 4096 }
+quota = "100G"
+
+[[service]]
+name = "renew-felix-broker"
+roles = ["core", "storage"]
+phase = 3
+kind = "long-running"
+renews = "felix-broker"
+exec = ["/usr/lib/ninelives/nl-renew", "broker"]
+uid = 1102
+gid = 1102
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock.write = ["/var/lib/ninelives/credentials/felix-broker"]
+connect = ["tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+"#;
+
+/// `VALID` with the broker on core alone and [`BROKER_STORAGE`] after it.
+pub(crate) fn with_role_variant() -> String {
+    let core = with(
+        "name = \"felix-broker\"\nroles = [\"core\", \"storage\"]",
+        "name = \"felix-broker\"\nroles = [\"core\"]",
+    );
+    format!("{core}{BROKER_STORAGE}")
+}
+
+/// One substring of [`with_role_variant`]'s config replaced, exactly once.
+fn variant_with(from: &str, to: &str) -> String {
+    let text = with_role_variant();
+    assert_eq!(text.matches(from).count(), 1, "`{from}` must occur once");
+    text.replacen(from, to, 1)
+}
+
+#[test]
+fn a_role_variant_shares_its_services_account_and_credentials_on_other_roles() {
+    let c = load(with_role_variant().as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    // One uid, two services, never on one machine: no uid problem, and
+    // each role's ruleset has the one broker that runs there, with its own
+    // ports.
+    for (role, name, ports) in [
+        (Role::Core, "felix-broker", 2),
+        (Role::Storage, "felix-broker-storage", 3),
+    ] {
+        let running = crate::firewall::services(&c, crate::firewall::Scope::Role(role));
+        let brokers: Vec<&str> = running
+            .iter()
+            .filter(|s| s.uid == 1102 && s.renews.is_none())
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(brokers, [name], "{role:?}");
+        let listen = running
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.listen.len());
+        assert_eq!(listen, Some(ports));
+    }
+    // The init makes the service's credential directory and none for the
+    // variant, which uses the service's: the join writes it by that name.
+    let dirs: Vec<String> = crate::data::dirs(&c).into_iter().map(|d| d.path).collect();
+    assert!(dirs.iter().any(|d| d == "credentials/felix-broker"));
+    assert!(!dirs.iter().any(|d| d == "credentials/felix-broker-storage"));
+    assert!(dirs.iter().any(|d| d == "felix-broker-storage"));
+}
+
+#[test]
+fn a_role_variant_is_its_service_on_roles_no_other_form_runs_on() {
+    for (from, to, want) in [
+        (
+            "role_variant_of = \"felix-broker\"",
+            "role_variant_of = \"felix-brokers\"",
+            "is not a service",
+        ),
+        (
+            "role_variant_of = \"felix-broker\"",
+            "role_variant_of = \"felix-broker-storage\"",
+            "not a service a role variant can vary",
+        ),
+        (
+            "role_variant_of = \"felix-broker\"",
+            "role_variant_of = \"renew-felix-broker\"",
+            "not a service a role variant can vary",
+        ),
+        (
+            "role_variant_of = \"felix-broker\"",
+            "role_variant_of = \"join\"",
+            "not a service a role variant can vary",
+        ),
+        // Its own roles: none the service, or another variant, runs on.
+        (
+            "roles = [\"storage\"]\nrole_variant_of",
+            "roles = [\"core\", \"storage\"]\nrole_variant_of",
+            "runs on no role felix-broker",
+        ),
+        // The service's account, program, filter, kind and phase.
+        (
+            "uid = 1102\ngid = 1102\nstate_dir = \"felix-broker-storage\"",
+            "uid = 1103\ngid = 1102\nstate_dir = \"felix-broker-storage\"",
+            "runs at felix-broker's uid and gid",
+        ),
+        (
+            "exec = [\"/usr/lib/felix/felix-broker\"]\nuid = 1102\ngid = 1102\nstate_dir = \"felix-broker-storage\"",
+            "exec = [\"/usr/lib/felix/felix-broker\", \"x\"]\nuid = 1102\ngid = 1102\nstate_dir = \"felix-broker-storage\"",
+            "runs felix-broker's `exec` under its `seccomp`",
+        ),
+        (
+            "seccomp = \"/usr/lib/ninelives/seccomp/felix-broker.bpf\"\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
+            "seccomp = \"/usr/lib/ninelives/seccomp/felixd.bpf\"\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
+            "runs felix-broker's `exec` under its `seccomp`",
+        ),
+        (
+            "phase = 4\nkind = \"long-running\"\nexec = [\"/usr/lib/felix/felix-broker\"]\nuid = 1102\ngid = 1102\nstate_dir = \"felix-broker-storage\"",
+            "phase = 5\nkind = \"long-running\"\nexec = [\"/usr/lib/felix/felix-broker\"]\nuid = 1102\ngid = 1102\nstate_dir = \"felix-broker-storage\"",
+            "has felix-broker's `kind` and `phase`",
+        ),
+        // Nothing one machine's service may not share.
+        (
+            "role_variant_of = \"felix-broker\"",
+            "role_variant_of = \"felix-broker\"\nambient = [\"CAP_NET_ADMIN\"]",
+            "`role_variant_of` is refused with",
+        ),
+        // A helper renews the service, on every role a form of it runs on.
+        (
+            "renews = \"felix-broker\"",
+            "renews = \"felix-broker-storage\"",
+            "a role variant",
+        ),
+        (
+            "roles = [\"core\", \"storage\"]\nphase = 3\nkind = \"long-running\"\nrenews = \"felix-broker\"",
+            "roles = [\"core\"]\nphase = 3\nkind = \"long-running\"\nrenews = \"felix-broker\"",
+            "its role variants' included",
+        ),
+    ] {
+        refused(&variant_with(from, to), want);
+    }
+    // Without `role_variant_of`, the same uid and ports are another
+    // service's.
+    let unrelated = variant_with("role_variant_of = \"felix-broker\"\n", "");
+    refused(&unrelated, "uid 1102 is also");
+    refused(
+        &unrelated,
+        "listens on tcp/7000 as service felix-broker does",
+    );
+    // A variant still lists a port once.
+    refused(
+        &variant_with(
+            "listen = [\"tcp/7000\", \"udp/7000\", \"udp/7001\"]",
+            "listen = [\"tcp/7000\", \"udp/7000\", \"udp/7001\"]\nlisten_local = [\"udp/7001\"]",
+        ),
+        "in both `listen` and `listen_local`",
+    );
+}

@@ -363,3 +363,22 @@ fn a_pool_has_its_own_group_and_no_named_user_in_its_uids() {
         "{found:#?}"
     );
 }
+
+#[test]
+fn a_role_variant_runs_as_its_services_user() {
+    // The broker's storage variant and their renewal helper all run as
+    // felix-broker: the same files pass, and no account is the variant's.
+    let c = config::load(config::tests::with_role_variant().as_bytes())
+        .unwrap_or_else(|p| panic!("{p:#?}"));
+    let found = |passwd: &str| match parse(passwd.as_bytes(), GROUP.as_bytes()) {
+        Ok(a) => compare(&c, &a).0,
+        Err(p) => p.0,
+    };
+    assert_eq!(found(PASSWD), Vec::<String>::new());
+    let own =
+        format!("{PASSWD}felix-broker-storage:x:1102:1102:x:/nonexistent:/usr/sbin/nologin\n");
+    assert_eq!(
+        found(&own),
+        ["passwd: uid 1102 is both felix-broker's and felix-broker-storage's"]
+    );
+}

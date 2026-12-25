@@ -272,6 +272,13 @@ pub(crate) struct Service {
     /// that service has provisioned (init.md, "The config partition for
     /// provisioning"). It has no `state_dir` of its own.
     pub(crate) state_of: Option<String>,
+    /// `role_variant_of = "<service>"`: the same program as that service,
+    /// configured for other roles (init.md, "Role variants"): it runs as
+    /// that service's user, uid and gid, with its credential directory and
+    /// its renewal helper, on roles none of the service's other forms run
+    /// on, so no machine ever runs two of them. Its env, ports, Landlock
+    /// rules and `state_dir` are its own.
+    pub(crate) role_variant_of: Option<String>,
     /// Where the service may open connections to (S18).
     pub(crate) connect: Vec<Port>,
     /// What the service accepts from other machines (S7).
@@ -592,7 +599,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 31] = [
+const SERVICE_KEYS: [&str; 32] = [
     "name",
     "roles",
     "phase",
@@ -616,6 +623,7 @@ const SERVICE_KEYS: [&str; 31] = [
     "config_partition",
     "renews",
     "state_of",
+    "role_variant_of",
     "connect",
     "listen",
     "listen_local",
@@ -676,6 +684,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let config_partition = f.string("config_partition", false, p);
     let renews = f.string("renews", false, p);
     let state_of = f.string("state_of", false, p);
+    let role_variant_of = f.string("role_variant_of", false, p);
     let connect = parse_ports(&f, "connect", p);
     let listen = parse_ports(&f, "listen", p);
     let listen_local = parse_ports(&f, "listen_local", p);
@@ -721,6 +730,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         config_partition,
         renews,
         state_of,
+        role_variant_of,
         connect: connect?,
         listen: listen?,
         listen_local: listen_local?,
@@ -999,7 +1009,9 @@ fn check_network(c: &Config, p: &mut Problems) {
             );
         }
     }
-    let mut listened: BTreeMap<Port, &str> = BTreeMap::new();
+    // Each port with the service that listens on it, and the service whose
+    // role variants share its ports.
+    let mut listened: BTreeMap<Port, (&str, &str)> = BTreeMap::new();
     for s in &c.services {
         let at = format!("service {}", s.name);
         // Phase 0 runs before any interface is configured, and the packet
@@ -1036,11 +1048,15 @@ fn check_network(c: &Config, p: &mut Problems) {
             );
         }
         // One port is one listener, whether the network or only this
-        // machine reaches it.
+        // machine reaches it. A service and its role variants may listen on
+        // one port: they never run on one machine.
+        let family = s.role_variant_of.as_deref().unwrap_or(&s.name);
         for port in s.listen.iter().chain(&s.listen_local) {
-            if let Some(other) = listened.insert(*port, &s.name) {
+            if let Some((other, theirs)) = listened.insert(*port, (&s.name, family)) {
                 let whose = if other == s.name {
                     "in both `listen` and `listen_local`".to_string()
+                } else if theirs == family {
+                    continue;
                 } else {
                     format!("as service {other} does")
                 };
@@ -1317,6 +1333,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if let Some(target) = &s.state_of {
         check_state_of(c, s, target, at, p);
     }
+    if let Some(target) = &s.role_variant_of {
+        check_role_variant(c, s, target, at, p);
+    }
     if let Some(children) = &s.children {
         pool::check(s, children, at, p);
     }
@@ -1572,7 +1591,9 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
 }
 
 /// A renewal helper runs at its service's uid and may write only that
-/// service's credential directory.
+/// service's credential directory. It renews the service, never one of its
+/// role variants, which share the service's credentials, and runs on every
+/// role any of them runs on.
 fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Problems) {
     let Some(t) = c.services.iter().find(|t| t.name == target) else {
         p.add(at, format!("renews `{target}`, which is not a service"));
@@ -1582,6 +1603,12 @@ fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Proble
         p.add(
             at,
             format!("renews `{target}`, which is itself a renewal helper"),
+        );
+    }
+    if let Some(of) = &t.role_variant_of {
+        p.add(
+            at,
+            format!("renews `{target}`, a role variant: a helper renews `{of}`, whose credentials it uses"),
         );
     }
     // The join's uid never runs again after it succeeds (T71), and helpers
@@ -1601,10 +1628,20 @@ fn check_renewal(c: &Config, s: &Service, target: &str, at: &str, p: &mut Proble
             format!("a renewal helper runs at {target}'s uid and gid"),
         );
     }
-    if s.roles != t.roles {
+    let mut roles: Vec<Role> = c
+        .services
+        .iter()
+        .filter(|v| v.name == target || v.role_variant_of.as_deref() == Some(target))
+        .flat_map(|v| v.roles.iter().copied())
+        .collect();
+    roles.sort();
+    roles.dedup();
+    if s.roles != roles {
         p.add(
             at,
-            format!("a renewal helper runs on exactly {target}'s roles"),
+            format!(
+                "a renewal helper runs on exactly {target}'s roles, its role variants' included"
+            ),
         );
     }
     let dir = format!("{}/credentials/{target}", c.machine.data_mount);
@@ -1689,9 +1726,80 @@ fn check_state_of(c: &Config, s: &Service, target: &str, at: &str, p: &mut Probl
     }
 }
 
+/// A role variant (init.md, "Role variants") is its service on other
+/// roles: the same program under the same filter, of the same kind and
+/// phase, at its uid and gid, so it shares the service's account, its
+/// credential directory, which the join writes under the service's name,
+/// and its renewal helper. Its roles are its own and meet neither the
+/// service's nor another variant's, so no machine runs two of them and a
+/// uid is still one service's on any one machine. It varies one service,
+/// never another variant, a helper or a provisioning step, and holds
+/// nothing a single machine's service may not share: no capability, no
+/// partition, no console and no pool.
+fn check_role_variant(c: &Config, s: &Service, target: &str, at: &str, p: &mut Problems) {
+    let Some(t) = c.services.iter().find(|t| t.name == target) else {
+        p.add(at, format!("`role_variant_of` `{target}` is not a service"));
+        return;
+    };
+    if t.name == s.name
+        || t.role_variant_of.is_some()
+        || t.renews.is_some()
+        || t.state_of.is_some()
+        || t.first_boot
+        || t.config_partition.is_some()
+    {
+        p.add(
+            at,
+            format!("`role_variant_of` `{target}` is not a service a role variant can vary"),
+        );
+    }
+    if s.uid != t.uid || s.gid != t.gid {
+        p.add(at, format!("a role variant runs at {target}'s uid and gid"));
+    }
+    if s.exec != t.exec || s.seccomp != t.seccomp {
+        p.add(
+            at,
+            format!("a role variant runs {target}'s `exec` under its `seccomp`"),
+        );
+    }
+    if s.kind != t.kind || s.phase != t.phase {
+        p.add(
+            at,
+            format!("a role variant has {target}'s `kind` and `phase`"),
+        );
+    }
+    let overlaps = c
+        .services
+        .iter()
+        .filter(|o| {
+            o.name != s.name && (o.name == target || o.role_variant_of.as_deref() == Some(target))
+        })
+        .any(|o| o.roles.iter().any(|r| s.roles.contains(r)));
+    if overlaps {
+        p.add(
+            at,
+            format!("a role variant runs on no role {target} or another of its variants runs on"),
+        );
+    }
+    if s.first_boot
+        || s.config_partition.is_some()
+        || s.renews.is_some()
+        || s.state_of.is_some()
+        || s.console
+        || s.children.is_some()
+        || !s.ambient.is_empty()
+    {
+        p.add(
+            at,
+            "`role_variant_of` is refused with `first_boot`, `config_partition`, `renews`, `state_of`, `console`, `children` or `ambient`",
+        );
+    }
+}
+
 /// No service uid or gid may be 0, the init's, or another service's, except
-/// a renewal helper's, which is its service's, and a `state_of` service's,
-/// which is its provisioning service's.
+/// a renewal helper's, which is its service's, a `state_of` service's,
+/// which is its provisioning service's, and a role variant's, which is the
+/// service's it varies.
 fn check_ids(c: &Config, p: &mut Problems) {
     let mut uids: BTreeMap<u32, &str> = BTreeMap::new();
     let mut gids: BTreeMap<u32, &str> = BTreeMap::new();
@@ -1726,7 +1834,7 @@ fn check_ids(c: &Config, p: &mut Problems) {
                 ),
             );
         }
-        if s.renews.is_some() || s.state_of.is_some() {
+        if s.renews.is_some() || s.state_of.is_some() || s.role_variant_of.is_some() {
             continue;
         }
         if let Some(other) = uids.insert(s.uid, &s.name) {

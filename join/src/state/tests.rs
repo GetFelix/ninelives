@@ -215,6 +215,8 @@ fn installed() -> World {
     let w = World::new();
     w.put(PENDING, Entry::Dir(MODE_PENDING_DIR));
     w.file(KEYS, b"private keys");
+    w.file(ISSUERS, b"NINELIVES_ISSUERS=10.0.0.2:7443\n");
+    w.file(ISSUER_ROOT, b"the issuer root");
     w.file(ISSUED, b"the answer");
     w.file("credentials/felixd/client.pem", b"cert");
     w.file("credentials/felixd/client.key", b"key");
@@ -385,11 +387,17 @@ fn finishing_runs_steps_ten_to_twelve_in_order() {
     assert_eq!(log[role - 1], "syncfs");
     assert_eq!(
         &log[role + 1..],
-        ["remove join/pending/issued", "rmdir join/pending"]
+        [
+            "remove join/pending/issuers",
+            "remove join/pending/issuer-root",
+            "remove join/pending/issued",
+            "rmdir join/pending"
+        ]
     );
 
     assert!(w.zeroed());
     assert!(!w.has(KEYS) && !w.has(ISSUED) && !w.has(PENDING));
+    assert!(!w.has(ISSUERS) && !w.has(ISSUER_ROOT));
     assert_eq!(
         w.get(ROLE),
         Some(Entry::File(b"core\n".to_vec(), MODE_SHARED))

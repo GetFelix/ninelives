@@ -29,6 +29,10 @@ struct Qemus {
     slot: Mutex<Option<u16>>,
     /// Kills that leave QEMU running.
     unkillable: Mutex<bool>,
+    /// Each start's console socket, as QEMU would hold it.
+    consoles: Mutex<Vec<OwnedFd>>,
+    /// Every QMP command, by name, in order.
+    commands: Mutex<Vec<String>>,
     /// Slots whose cgroup still holds a process with no launcher to say
     /// so: left out of `busy` (#473).
     orphans: Mutex<Vec<u16>>,
@@ -64,6 +68,11 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                 let Ok(line) = line else { break };
                 let v: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let id = v["id"].clone();
+                qemus
+                    .commands
+                    .lock()
+                    .unwrap()
+                    .push(v["execute"].as_str().unwrap().to_owned());
                 let reply = match v["execute"].as_str().unwrap() {
                     "query-status" => {
                         serde_json::json!({"return": {"status": "running", "running": true}, "id": id})
@@ -132,6 +141,7 @@ impl Launcher for FakeLauncher {
         self.0.exits.lock().unwrap().insert(slot, tx);
         self.0.busy.lock().unwrap().push(slot);
         serve_qmp(fds.remove(0), self.0.clone(), slot, self.clone());
+        self.0.consoles.lock().unwrap().push(fds.remove(0));
         Ok((slot, rx))
     }
     async fn busy(&self) -> Result<Vec<u16>, PoolError> {
@@ -870,4 +880,62 @@ async fn a_launcher_that_dies_after_it_started_qemu_leaves_the_vm_there() {
         h.see(&spec().id).await.unwrap().qemu,
         Qemu::Exited { .. }
     ));
+}
+
+#[tokio::test]
+async fn the_console_is_only_a_running_vms() {
+    use nl_vm_console::wire::{Reason, Request, Which};
+    use std::io::{Read as _, Write as _};
+
+    let (h, launcher) = host("console");
+    assert!(h.console_vms().is_empty());
+    let ask = |which| Request {
+        vm: "web-1".into(),
+        which,
+    };
+    assert_eq!(
+        h.console(&ask(Which::Serial)).unwrap_err(),
+        Reason::NotRunning
+    );
+    h.open_disks(&spec(), 3, 5, &key("open-disks"))
+        .await
+        .unwrap();
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    // The proxy reads its in stream now.
+    assert_eq!(h.console_vms(), vec!["web-1".to_owned()]);
+    // The serial console is a connection to the socket QEMU holds.
+    let mut console = UnixStream::from(h.console(&ask(Which::Serial)).unwrap());
+    let qemu = UnixListener::from(launcher.0.consoles.lock().unwrap().remove(0));
+    let (mut guest, _) = qemu.accept().unwrap();
+    guest.write_all(b"login: ").unwrap();
+    let mut buf = [0u8; 7];
+    console.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"login: ");
+    // The screen: a socket pair, the other end given to QEMU over QMP.
+    h.console(&ask(Which::Screen)).unwrap();
+    let commands = launcher.0.commands.lock().unwrap().clone();
+    assert!(
+        commands.ends_with(&[
+            "qmp_capabilities".into(),
+            "getfd".into(),
+            "add_client".into()
+        ]),
+        "{commands:?}"
+    );
+    assert_eq!(
+        h.console(&Request {
+            vm: "web-2".into(),
+            which: Which::Serial
+        })
+        .unwrap_err(),
+        Reason::NotRunning
+    );
+    // Not once it is asked to stop.
+    h.power_down(&spec().id, &key("power-down")).await.unwrap();
+    assert_eq!(
+        h.console(&ask(Which::Serial)).unwrap_err(),
+        Reason::NotRunning
+    );
+    assert!(h.console_vms().is_empty());
 }

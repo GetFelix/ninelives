@@ -46,8 +46,9 @@ FS_TOOL_NAME = re.compile(r"^(mke2fs|mkfs(\..*)?|e2fsck|fsck(\..*)?|resize2fs|tu
                           r"mklost\+found|xfs_.*|btrfs.*)$")
 BANNED_PACKAGES = {"apt", "dpkg", "aptitude", "gcc", "g++", "clang", "make", "openssh-server", "openssh-client", "bash", "dash",
                    "perl", "perl-base", "python3", "sudo", "login", "passwd"}
+PRIVATE_KEY = re.compile(rb"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY")
 SECRET_PATTERNS = [
-    re.compile(rb"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY"),
+    PRIVATE_KEY,
     re.compile(rb"\bghp_[A-Za-z0-9]{36}\b"),
     re.compile(rb"\bgithub_pat_[A-Za-z0-9_]{50,}\b"),
     re.compile(rb"\bAKIA[0-9A-Z]{16}\b"),
@@ -329,6 +330,59 @@ def check_modules(entries):
             if e.kind != "dir" and (MODULE_NAME.search(e.path) or e.path.startswith(MODULE_DIRS))]
 
 
+CHRONY_CONF = "/etc/chrony/chrony.conf"
+# Directives the config must hold exactly (join.md, "Time"; init.md,
+# "Bounding the clock and the network helpers"): rtcsync, without which
+# chrony never clears STA_UNSYNC on Linux and the join waits for ever; the
+# step and slew limits that keep an honest client inside PID 1's clock
+# policy; no port and no command socket (S7). `user` names the service's own
+# account: chronyd stops at start if /etc/passwd lacks the one it was built
+# with, Debian's `_chrony`.
+CHRONY_REQUIRED = {
+    "user": "time",
+    "rtcsync": "",
+    "makestep": "1 3",
+    "maxchange": "1000 1 2",
+    "maxslewrate": "500",
+    "port": "0",
+    "cmdport": "0",
+    "bindcmdaddress": "/",
+}
+# Sources that take time from the network. S15 allows only NTS among them.
+CHRONY_NETWORK_SOURCES = ("server", "pool", "peer")
+# Directives that read a file of sources or more config from elsewhere.
+CHRONY_INCLUDES = ("include", "confdir", "sourcedir")
+
+
+def check_chrony(entries) -> list[str]:
+    """chronyd's config (#59, S15): every directive in CHRONY_REQUIRED with
+    exactly its value, each once; a network source only with `nts`, so an
+    unauthenticated server can never move the clock; nothing included from
+    elsewhere, so this one file is the whole config."""
+    by_path = {e.path: e for e in entries}
+    e = by_path.get(CHRONY_CONF)
+    if e is None or e.kind != "file":
+        return [f"chrony: {CHRONY_CONF} is not a file in the sealed root"]
+    out, seen = [], {}
+    for n, raw in enumerate(e.content().decode("utf-8", "replace").splitlines(), 1):
+        line = raw.split("#", 1)[0].split("!", 1)[0].strip()
+        if not line:
+            continue
+        name, _, value = line.partition(" ")
+        name, value = name.lower(), " ".join(value.split())
+        seen.setdefault(name, []).append(value)
+        if name in CHRONY_NETWORK_SOURCES and "nts" not in value.split():
+            out.append(f"chrony: line {n}: `{name}` without `nts` is an unauthenticated source (S15)")
+        if name in CHRONY_INCLUDES:
+            out.append(f"chrony: line {n}: `{name}` reads config from elsewhere; the image's file is the whole config")
+    for name, want in CHRONY_REQUIRED.items():
+        got = seen.get(name, [])
+        if got != [want]:
+            shown = ", ".join(f"`{name} {v}`".replace(" `", "`") for v in got) or "nothing"
+            out.append(f"chrony: needs `{name}{' ' + want if want else ''}` once, has {shown}")
+    return out
+
+
 INIT = "/usr/lib/ninelives/init"
 INIT_CONFIG = "/usr/lib/ninelives/init.toml"
 PASSWD = "/etc/passwd"
@@ -413,14 +467,31 @@ def check_filters(entries, work: pathlib.Path, run=subprocess.run):
     return errors
 
 
-def check_secrets(entries):
+def check_secrets(entries, public_keys=(), origins=None):
+    """No private key and no token. public_keys is images/public-keys.toml:
+    private keys a Debian package publishes, such as a library's self-test
+    keys. One is let through only in the file it lists, unchanged from the
+    package it names, and only that many of them."""
     out = []
+    listed = {k["path"]: k for k in public_keys}
     for e in entries:
-        if e.kind == "file":
-            data = e.content()
-            for pat in SECRET_PATTERNS:
-                if pat.search(data):
+        if e.kind != "file":
+            continue
+        data = e.content()
+        for pat in SECRET_PATTERNS:
+            found = len(pat.findall(data))
+            known = listed.get(e.path) if pat is PRIVATE_KEY else None
+            if known is None:
+                if found:
                     out.append(f"secret: {e.path} matches {pat.pattern[:30]!r}")
+                continue
+            o = (origins or {}).get(e.path, {})
+            if (o.get("origin"), o.get("package"), o.get("sha256")) != ("deb", known["package"], e.sha256()):
+                out.append(f"secret: {e.path} is in images/public-keys.toml, but is not {known['package']}'s file")
+            elif found != known["keys"]:
+                out.append(f"secret: {e.path} holds {found} private keys, images/public-keys.toml says {known['keys']}")
+    out += [f"secret: {p} is in images/public-keys.toml and not in the image"
+            for p in sorted(set(listed) - {e.path for e in entries if e.kind == "file"})]
     return out
 
 
@@ -672,6 +743,7 @@ def main() -> int:
     shell_paths, shell_packages = (frozenset(x) for x in ic.variant_shells(args.variant, target))
     links = {l["path"]: l["target"] for l in (ic.load_toml(ic.IMAGES / "symlinks.toml").get("symlink", [])
                                               if (ic.IMAGES / "symlinks.toml").exists() else [])}
+    public_keys = ic.load_for_target(ic.IMAGES / "public-keys.toml", target)["file"]
     budget = ic.load_toml(ic.IMAGES / "budget.toml")[arch]
 
     errors: list[str] = list(range_errors)
@@ -745,8 +817,9 @@ def main() -> int:
         errors += check_setuid(entries) + check_times(entries, args.source_date_epoch) + check_xattrs(entries) + check_ownership(entries)
         errors += check_special(entries, links) + check_users(entries, users)
         errors += check_executables(entries, execs, shell_paths) + check_elf(entries) + check_needed(entries, execs) + check_needed_resolve(entries)
-        errors += check_packages(stage, keep, removals, lock, shell_packages) + check_origins(entries, origins) + check_faketime(entries) + check_secrets(entries)
-        errors += check_modules(entries)
+        errors += check_packages(stage, keep, removals, lock, shell_packages) + check_origins(entries, origins) + check_faketime(entries)
+        errors += check_secrets(entries, public_keys, origins)
+        errors += check_modules(entries) + check_chrony(entries)
         initdir = d / "init"
         initdir.mkdir()
         errors += check_init_config(entries, initdir, variant=args.variant)

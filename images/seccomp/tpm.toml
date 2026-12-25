@@ -1,0 +1,87 @@
+# nl-tpm's seccomp profile (docs/components/attested-join.md, "Who opens
+# the TPM"; docs/components/init.md, "Service profiles").
+# scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/tpm.bpf for each architecture once a service
+# names it; a call not listed here is refused with EKEYREJECTED.
+#
+# Recorded from nl-tpm under strace on glibc 2.39 (x86_64), every path run
+# for real: loading a cluster key made on swtpm and serving its socket,
+# with /dev/tpmrm0 a pty whose commands went to that swtpm, while a real
+# nl-renew asked for a signature and a stranger's uid was turned away; a
+# socket an earlier run left, replaced; no cluster key, where it waits for
+# good; a key but no device; and bad arguments. A pty and the kernel's
+# resource manager take the same calls from it: one write per command and
+# one read per response, no ioctl. It starts no thread. Calls only aarch64
+# has are listed beside their x86_64 forms; scripts/image_seccomp.py leaves
+# out what an architecture lacks.
+#
+# Not allowed, though a run outside the image makes it: sched_getaffinity,
+# which glibc's pthread_getattr_np makes for std's main-thread stack guard
+# after reading /proc/self/maps. nl-tpm's Landlock rules give it no /proc,
+# so glibc stops before it, and std goes on without the guard's bounds when
+# either fails.
+
+program = "/usr/lib/ninelives/nl-tpm"
+
+[[allow]]
+why = "$DATA/tpm/cluster-key, read once through RESOLVE_BENEATH (join/src/data.rs), and /dev/tpmrm0, opened once read-write: one write per command, one read per response (join/src/tpm/command.rs); write is also the one stderr line per event"
+calls = ["open", "openat", "openat2", "close", "read", "write", "fstat", "newfstatat"]
+
+[[allow]]
+why = "The dynamic loader reads its libraries with pread64"
+calls = ["pread64"]
+
+[[allow]]
+why = "Its socket, /run/ninelives/tpm/sign: one Unix stream listener, made after a socket an earlier run left is checked (statx) and removed, then set 0666"
+calls = ["socket"]
+args = [{ arg = 0, in = [1] }, { arg = 1, mask = 0xf, in = [1] }]   # AF_UNIX, SOCK_STREAM
+
+[[allow]]
+why = "Binding, listening on and accepting the socket; the old socket's removal, its mode"
+calls = ["bind", "listen", "accept4", "statx", "unlink", "unlinkat", "chmod", "fchmodat"]
+
+[[allow]]
+why = "One request and one answer per connection (std's UnixStream reads with recv and writes with send)"
+calls = ["recvfrom", "sendto"]
+
+[[allow]]
+why = "The caller's uid, which decides whether it is answered"
+calls = ["getsockopt"]
+args = [{ arg = 1, in = [1] }, { arg = 2, in = [17] }]   # SOL_SOCKET; SO_PEERCRED
+
+[[allow]]
+why = "Each connection's read and write timeouts"
+calls = ["setsockopt"]
+args = [{ arg = 1, in = [1] }, { arg = 2, in = [20, 21] }]   # SOL_SOCKET; SO_RCVTIMEO_OLD, SO_SNDTIMEO_OLD
+
+[[allow]]
+why = "A stranger's connection is set nonblocking before its one-byte refusal; no other ioctl"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421] }]   # FIONBIO
+
+[[allow]]
+why = "With no cluster key it waits for good in std's thread::park; no other futex operation, since it has one thread"
+calls = ["futex"]
+args = [{ arg = 1, in = [137] }]   # FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG
+
+[[allow]]
+why = "Instant through the vDSO, a real call where the clock source has none; the rate limit and read deadline use it"
+calls = ["clock_gettime", "gettimeofday"]
+
+[[allow]]
+why = "The TPM session's nonce comes from getrandom(2)"
+calls = ["getrandom"]
+
+[[allow]]
+why = "std's start checks fds 0 to 2 with poll"
+calls = ["poll", "ppoll"]
+
+[[allow]]
+why = "Memory: glibc's allocator; madvise and mremap were not seen in the runs, but a long-running process's allocator makes them for large or freed blocks"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup (stack guard, SIGPIPE), the launcher's execve; a panic aborts through glibc's abort (blocked signals, SIGABRT to itself)"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "rt_sigaction",
+         "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "access", "faccessat", "faccessat2", "getpid", "gettid",
+         "tgkill", "exit", "exit_group"]

@@ -81,6 +81,25 @@ fn a_path_in_two_lists_gets_both_and_one_rule() {
 }
 
 #[test]
+fn only_the_tpms_device_may_be_absent() {
+    let l = landlock(
+        &["/usr", "/var/lib/ninelives"],
+        &["/usr"],
+        &["/var/lib/ninelives/join"],
+        &["/dev/null", "/dev/tpmrm0"],
+    );
+    let absent: Vec<&str> = rules(&l)
+        .iter()
+        .filter(|r| r.may_be_absent())
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(absent, ["/dev/tpmrm0"]);
+    // In another list it is a path like any other.
+    let l = landlock(&["/dev/tpmrm0"], &[], &[], &["/dev/tpmrm0"]);
+    assert!(rules(&l).iter().all(|r| !r.may_be_absent()));
+}
+
+#[test]
 fn a_rule_on_a_file_keeps_only_file_rights() {
     let l = landlock(&[], &[], &["/var/lib/x/state"], &[]);
     let rule = &rules(&l)[0];

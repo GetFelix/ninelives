@@ -41,7 +41,26 @@ const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// The config every image ships (init.md, "The config").
-const IMAGE_TOML: &str = include_str!("../../images/init.toml");
+const IMAGE_TOML_WHOLE: &str = include_str!("../../images/init.toml");
+
+/// The image's config without its own `[[service]]` tables: they run
+/// programs only the image has (the time service is Debian's chronyd), so
+/// each test adds the stand-in services it needs, as `TIME_SERVICE` does.
+/// The machine settings and mounts are the image's.
+fn image_toml() -> String {
+    let mut out = String::new();
+    let mut in_service = false;
+    for line in IMAGE_TOML_WHOLE.lines() {
+        if line.starts_with('[') {
+            in_service = line == "[[service]]";
+        }
+        if !in_service {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
 /// The machine's state once booted here. The test's root is not on a disk
 /// with a `ninelives-data` partition, so step 4 finds none and every boot
 /// is `degraded`; the qemu boot job is the one that sees `up`.
@@ -55,8 +74,9 @@ const PROGRAM: &str = r"\006\000\000\000\000\000\377\177";
 
 fn image_config() -> String {
     let wait = "data_wait_s = 60";
-    assert!(IMAGE_TOML.contains(wait), "the image's data_wait_s changed");
-    IMAGE_TOML.replace(wait, "data_wait_s = 1")
+    let image = image_toml();
+    assert!(image.contains(wait), "the image's data_wait_s changed");
+    image.replace(wait, "data_wait_s = 1")
 }
 
 /// The filters the image build compiles from the image's config
@@ -70,7 +90,7 @@ fn filters() -> &'static str {
         let dir = base.join("filters");
         std::fs::create_dir_all(&dir).unwrap();
         let config = base.join("init.toml");
-        std::fs::write(&config, IMAGE_TOML).unwrap();
+        std::fs::write(&config, image_toml()).unwrap();
         let out = Command::new(INIT)
             .arg("filters")
             .args([&config, &dir])
@@ -990,6 +1010,47 @@ const TIME_SERVICE: &str = "\n\
     stop_timeout_s = 5\n\
     cgroup = { cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
     memory_max = \"64M\", io_weight = 100, pids_max = 16 }\n";
+
+/// On a machine with no hypervisor clock the service whose sandbox names it
+/// is not started and has no launcher, which its record says in place of a
+/// failure; the next service in the config still gets its own launcher and
+/// runs. Skipped where the machine under the test has that clock; another
+/// one, as Hyper-V's, is not given either.
+#[test]
+fn without_a_hypervisor_clock_the_time_service_is_not_started() {
+    let clock = std::fs::read_to_string("/sys/class/ptp/ptp0/clock_name");
+    if !root_available() || clock.is_ok_and(|name| name == "KVM virtual PTP\n") {
+        return;
+    }
+    let landlock = "landlock = { read = [\"/usr\"], execute = [\"/usr\"]";
+    let time = TIME_SERVICE.replace(landlock, &format!("{landlock}, devices = [\"/dev/ptp0\"]"));
+    assert_ne!(time, TIME_SERVICE);
+    let network = TIME_SERVICE
+        .replace("\"time\"", "\"network\"")
+        .replace("1002", "1003")
+        .replace("\"CAP_SYS_TIME\"", "\"CAP_NET_ADMIN\"");
+    let config = format!("{}{time}{network}", image_config());
+    let mut init = Pid1::spawn_with(Some(&config), &["/dev", "/sys", "/proc"]);
+    let ptp = init.expect(|l| l.contains(r#""step":"ptp device""#));
+    assert!(!ptp.contains(r#""result":"given""#), "{ptp}");
+    init.expect(|l| {
+        l.contains(
+            r#""service":"time","step":"launcher","result":"not forked: no hypervisor clock""#,
+        )
+    });
+    init.expect(|l| l.contains(r#""service":"network""#) && l.contains(r#""state":"running""#));
+    assert_eq!(launcher_of(&init, "network").len(), 1);
+    assert!(launcher_of(&init, "time").is_empty());
+    init.signal("USR2");
+    init.expect(|l| l.contains(r#""service":"network""#) && l.contains(r#""state":"stopped""#));
+    let states: Vec<_> = init
+        .seen
+        .iter()
+        .filter(|l| l.contains(r#""service":"time""#) && l.contains(r#""state":"#))
+        .collect();
+    assert!(states.is_empty(), "{states:?}");
+    assert!(powered_off(init.wait()));
+}
 
 /// The pids in a service's `launcher/` group under this init's own root:
 /// its launcher, while it runs. Other tests run inits with services of

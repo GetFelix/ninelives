@@ -30,8 +30,9 @@ pub(crate) struct Built {
 }
 
 /// Builds the service's sandbox, opening every path it needs now, so no
-/// start opens one. Any path that is missing, is reached through a symlink,
-/// or has the wrong type fails it, and so does a kernel without
+/// start opens one. Any path that is missing ([`Rule::may_be_absent`]'s
+/// aside), is reached through a symlink, or has the wrong type fails it, and
+/// so does a kernel without
 /// [`MIN_ABI`], a prefix that fails `filters::check` (`EINVAL`), or a
 /// program too long to leave room for the longer prefix (`E2BIG`).
 pub(crate) fn build(service: &Service) -> Result<Built, Errno> {
@@ -93,7 +94,10 @@ fn build_from(
     }
     let root = open_root()?;
     for rule in rules(landlock).iter().chain(extra) {
-        let path = beneath_root(&root, rule.path, OFlags::PATH)?;
+        let path = match beneath_root(&root, rule.path, OFlags::PATH) {
+            Err(Errno::NOENT) if rule.may_be_absent() => continue,
+            path => path?,
+        };
         let is_dir = FileType::from_raw_mode(fstat(&path)?.st_mode) == FileType::Directory;
         if rule.file_only && is_dir {
             return Err(Errno::ISDIR);

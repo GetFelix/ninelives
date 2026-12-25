@@ -10,6 +10,7 @@ enum Call {
     OpenConfigPartition,
     DataDir(String),
     TpmDevice(tpm::Access),
+    PtpDevice(u32),
     EventLog(tpm::Holder),
     RunNode(&'static str),
     Cgroup(cgroups::Step),
@@ -27,6 +28,7 @@ enum Call {
     OpenPowerButtons,
     OpenRequest,
     Launcher(String),
+    NoLauncher,
     // Boxed: a record is far larger than the other calls.
     Record(Box<Record>),
 }
@@ -59,6 +61,7 @@ struct Fake {
     absent: bool,
     config_partition: Result<(), Failure>,
     tpm_device: Result<tpm::Device, i32>,
+    ptp_device: Result<ptp::Device, i32>,
     event_log: Result<tpm::Log, i32>,
 }
 
@@ -87,6 +90,7 @@ impl Default for Fake {
             absent: true,
             config_partition: Ok(()),
             tpm_device: Ok(tpm::Device::Given),
+            ptp_device: Ok(ptp::Device::Given),
             event_log: Ok(tpm::Log::Copied),
         }
     }
@@ -128,6 +132,10 @@ impl BootOps for Fake {
     fn tpm_device(&mut self, holder: tpm::Access) -> Result<tpm::Device, i32> {
         self.calls.push(Call::TpmDevice(holder));
         self.tpm_device
+    }
+    fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {
+        self.calls.push(Call::PtpDevice(gid));
+        self.ptp_device
     }
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {
         self.calls.push(Call::EventLog(holder));
@@ -214,6 +222,9 @@ impl BootOps for Fake {
             _ => Ok(()),
         }
     }
+    fn no_launcher(&mut self) {
+        self.calls.push(Call::NoLauncher);
+    }
     fn record(&mut self, record: &Record) {
         self.calls.push(Call::Record(Box::new(*record)));
     }
@@ -267,6 +278,13 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::DataDir("credentials".to_owned()),
             Call::DataDir("trust".to_owned()),
             Call::DataDir("tpm".to_owned()),
+            Call::DataDir("credentials/time".to_owned()),
+            Call::PtpDevice(910),
+            Call::Record(Box::new(Record {
+                step: Some(ptp::STEP),
+                result: Some("given"),
+                ..Record::new(MachineState::Booting)
+            })),
             Call::RunNode("ninelives"),
             Call::RunNode("ninelives/init"),
             Call::RunNode("ninelives/init/request"),
@@ -288,6 +306,13 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::Record(Box::new(button_record(Ok("watching")))),
             Call::OpenRequest,
             Call::Record(Box::new(request_record(Ok(())))),
+            Call::Launcher("time".to_owned()),
+            Call::Record(Box::new(Record {
+                service: Some("time"),
+                step: Some("launcher"),
+                result: Some("up"),
+                ..Record::new(MachineState::Booting)
+            })),
         ]
     );
 }
@@ -927,8 +952,8 @@ fn a_failed_cgroup_write_or_chown_names_its_file() {
         .unwrap();
     for (index, step) in [
         (0, "cgroup write cgroup.subtree_control"),
-        (write, "cgroup write ninelives/system/one/memory.max"),
-        (own, "cgroup chown ninelives/system/one/cgroup.procs"),
+        (write, "cgroup write ninelives/system/time/memory.max"),
+        (own, "cgroup chown ninelives/system/time/cgroup.procs"),
     ] {
         let mut fake = Fake {
             config: Ok(with_services()),
@@ -1119,14 +1144,16 @@ fn every_service_gets_a_launcher_after_the_power_button() {
         ..Fake::default()
     };
     assert_eq!(emergency(&mut fake), None);
+    // The image's own time service comes first, then the test's two.
+    let time = position(&fake.calls, &Call::Launcher("time".to_owned()));
     let one = position(&fake.calls, &Call::Launcher("one".to_owned()));
     let two = position(&fake.calls, &Call::Launcher("two".to_owned()));
-    assert!(position(&fake.calls, &Call::OpenPowerButtons) < one);
+    assert!(position(&fake.calls, &Call::OpenPowerButtons) < time);
     assert!(position(&fake.calls, &Call::RaiseNofile(65536)) < one);
-    assert!(one < two);
+    assert!(time < one && one < two);
     let records = launcher_records(&fake.calls);
-    assert_eq!(records.len(), 2);
-    for (record, name) in records.iter().zip(["one", "two"]) {
+    assert_eq!(records.len(), 3);
+    for (record, name) in records.iter().zip(["time", "one", "two"]) {
         assert_eq!(record.service, Some(name));
         assert_eq!(record.step, Some("launcher"));
         assert_eq!(record.result, Some("up"));
@@ -1152,11 +1179,12 @@ fn a_failed_launcher_is_recorded_and_boot_goes_on() {
     assert_eq!(emergency(&mut fake), None);
     assert!(fake.calls.contains(&Call::Launcher("two".to_owned())));
     let records = launcher_records(&fake.calls);
-    assert_eq!(records[0].service, Some("one"));
-    assert_eq!(records[0].step, Some("launcher: setresuid"));
-    assert_eq!(records[0].result, None);
-    assert_eq!(records[0].error, Some(1));
-    assert_eq!(records[1].result, Some("up"));
+    let one = records.iter().find(|r| r.service == Some("one")).unwrap();
+    assert_eq!(one.step, Some("launcher: setresuid"));
+    assert_eq!(one.result, None);
+    assert_eq!(one.error, Some(1));
+    let two = records.iter().find(|r| r.service == Some("two")).unwrap();
+    assert_eq!(two.result, Some("up"));
 }
 
 /// No launcher in an emergency: a machine that runs nothing needs none, and
@@ -1763,4 +1791,57 @@ fn a_present_provisioning_file_opens_nothing() {
     );
     assert!(!fake.calls.contains(&Call::OpenConfigPartition));
     assert!(config_partition_records(&fake.calls).is_empty());
+}
+
+fn ptp_records(calls: &[Call]) -> Vec<Record> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Record(r) if r.step == Some(ptp::STEP) => Some(**r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The hypervisor's clock goes to the time service's group on every boot,
+/// with or without the data partition, before any service runs; whatever
+/// came of it, boot goes on, neither degraded nor an emergency.
+#[test]
+fn the_ptp_clock_goes_to_the_time_service_and_never_stops_boot() {
+    for (device, result, error) in [
+        (Ok(ptp::Device::Given), Some("given"), None),
+        (Ok(ptp::Device::Absent), Some("absent"), None),
+        (Ok(ptp::Device::NotKvm), Some("not the KVM clock"), None),
+        (Err(19), None, Some(19)),
+    ] {
+        for fail_data in [
+            None,
+            Some(Failure {
+                step: "mount data",
+                errno: 5,
+            }),
+        ] {
+            let mut fake = Fake {
+                ptp_device: device,
+                fail_data,
+                ..Fake::default()
+            };
+            let planned = run(&mut fake);
+            assert_eq!(planned.emergency, None);
+            assert!(fake.calls.contains(&Call::PtpDevice(910)));
+            let records = ptp_records(&fake.calls);
+            assert_eq!(records.len(), 1);
+            assert_eq!((records[0].result, records[0].error), (result, error));
+            // The time service's sandbox names the device, so it has a
+            // launcher only where the clock was given.
+            let given = device == Ok(ptp::Device::Given);
+            assert_eq!(planned.clock, given);
+            let forked = fake.calls.contains(&Call::Launcher("time".to_owned()));
+            assert_eq!(forked, given);
+            assert_eq!(fake.calls.contains(&Call::NoLauncher), !given);
+            if fail_data.is_none() {
+                assert_eq!(planned.degraded, None);
+            }
+        }
+    }
 }

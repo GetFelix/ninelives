@@ -12,10 +12,12 @@
 //! - [`check`]: which setting to look at when a connection does not work.
 //! - [`cluster`]: every workload and node, as `felixd ps` shows them.
 //! - [`follow`]: a cluster looked at again and again, for a page that is live.
+//! - [`resources`]: plugins' resources, from the `desired` and `observed` caches.
 //! - [`requests`]: the latest requests, and what admission answered.
 //! - [`path`]: the paths people type, and the streams they name.
 //! - [`formats`]: felixd's records, through felixd's own decoders.
 //! - [`walk`]: the walk from a record back to its source.
+//! - [`records`]: the last records a workload wrote.
 //!
 //! Records come from workloads and nodes that may be hostile. What this crate
 //! returns is checked against felixd's formats and not made safe to print: a
@@ -29,17 +31,22 @@ pub mod conn;
 pub mod felix;
 pub mod follow;
 pub mod formats;
+mod once;
 pub mod path;
+pub mod records;
 pub mod requests;
+pub mod resources;
 pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod walk;
+pub mod walk_back;
 
 /// felixd's own types in what [`cluster`] returns.
 pub mod status {
     pub use felixd_core::class::{ErrorClass, Failure};
     pub use felixd_core::lease::Lease;
     pub use felixd_core::node::NodeInfo;
+    pub use felixd_core::spec::WorkloadSpec;
     pub use felixd_core::status::{Degraded, Parked, State};
 }

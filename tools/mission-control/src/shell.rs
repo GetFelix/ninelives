@@ -130,7 +130,7 @@ fn route_of(which: Icon) -> Route {
         Icon::Cluster => Route::Cluster {},
         Icon::Capacity => Route::Capacity {},
         Icon::Workloads => Route::Workloads {},
-        Icon::Why => Route::Why {},
+        Icon::Why => Route::why(),
         Icon::Run => Route::Run {},
         Icon::Stats => Route::Stats {},
         Icon::Machines => Route::Machines {
@@ -251,7 +251,11 @@ pub(crate) fn Shell() -> Element {
     let mut session = use_context::<Signal<Session>>();
     let nav = use_navigator();
     let route = use_route::<Route>();
+    // The search field keeps its own text (no `value`): the desktop webview gets
+    // a render a moment after a key, and would put back what was there before
+    // the next one. A new field, by its number, is how it is emptied.
     let mut query = use_signal(String::new);
+    let mut searches = use_signal(|| 0u32);
     let mut miss = use_signal(|| false);
     let mut tree_by = use_signal(|| TreeBy::Machine);
     let mut tree_open = use_signal(|| false);
@@ -299,25 +303,35 @@ pub(crate) fn Shell() -> Element {
     drop(read);
     let known = workloads.clone();
 
-    let mut jump = move || {
+    let jump = use_callback(move |()| {
         let q = query.read().trim().to_lowercase();
         if q.is_empty() {
             return;
         }
-        if let Some(w) = known.iter().find(|w| w.name.contains(q.as_str())) {
+        // A workload's path names one, and a word may be part of its name.
+        let path = q.strip_prefix("/proc/");
+        let asked = |name: &str| match path {
+            Some(id) => name.eq_ignore_ascii_case(id),
+            None => name.contains(q.as_str()),
+        };
+        if let Some(w) = known.iter().find(|w| asked(&w.name)) {
             moment.workload.set(Some(w.name.clone()));
             nav.push(Route::Workloads {});
         } else if let Some(m) = known_machines.iter().find(|m| m.id.contains(q.as_str())) {
             nav.push(machine_link(&m.id));
         } else if q.contains('@') {
-            nav.push(Route::Why {});
+            // Elsewhere than at a record, Why says how to write one.
+            let from = crate::trail::place(&query.peek()).unwrap_or_default();
+            nav.push(Route::Why { from });
         } else {
             miss.set(true);
             return;
         }
         query.set(String::new());
+        let n = *searches.peek();
+        searches.set(n.wrapping_add(1));
         miss.set(false);
-    };
+    });
 
     let at = *moment.at.read();
     let live = !feed.whole || moment.live();
@@ -334,7 +348,7 @@ pub(crate) fn Shell() -> Element {
     };
     // With no time to show, a phone shows the word instead.
     let pos_class = if pos_hm.is_empty() { "pos bare" } else { "pos" };
-    let replays_here = matches!(route, Route::Cluster {} | Route::Why {});
+    let replays_here = matches!(route, Route::Cluster {} | Route::Why { .. });
 
     let s = session.read().clone();
     let tenants = teams::tenants();
@@ -486,21 +500,29 @@ pub(crate) fn Shell() -> Element {
                         circle { cx: "11", cy: "11", r: "6" }
                         path { d: "M20 20l-4-4" }
                     }
-                    input {
-                        id: "jump",
-                        r#type: "search",
-                        placeholder: "Jump to a workload, machine or record",
-                        "aria-label": "Jump to a workload, machine or record",
-                        value: "{query}",
-                        oninput: move |e| {
-                            query.set(e.value());
-                            miss.set(false);
-                        },
-                        onkeydown: move |e| {
-                            if e.key() == Key::Enter {
-                                jump();
-                            }
-                        },
+                    for n in [searches()] {
+                        input {
+                            key: "{n}",
+                            id: "jump",
+                            r#type: "search",
+                            // Focus stays in the field after a jump.
+                            onmounted: move |e| async move {
+                                if n > 0 {
+                                    let _ = e.set_focus(true).await;
+                                }
+                            },
+                            placeholder: "Jump to a workload, machine or path",
+                            "aria-label": "Jump to a workload, machine or path",
+                            oninput: move |e| {
+                                query.set(e.value());
+                                miss.set(false);
+                            },
+                            onkeydown: move |e| {
+                                if e.key() == Key::Enter {
+                                    jump(());
+                                }
+                            },
+                        }
                     }
                     if miss() {
                         span { class: "xs muted",
@@ -862,6 +884,9 @@ pub(crate) fn Shell() -> Element {
                             Link {
                                 key: "{label}",
                                 to: route_of(which),
+                                // The router compares whole addresses, and Why's
+                                // has the record in it.
+                                class: if which == Icon::Why && matches!(route, Route::Why { .. }) { "on" },
                                 active_class: "on",
                                 onclick: move |_| tree_open.set(false),
                                 {icon(which)}
@@ -939,7 +964,11 @@ pub(crate) fn Shell() -> Element {
                         }
                         span { class: "reqs-note", " · each request and admission's answer is a record" }
                     }
-                    Link { class: "xs reqs-all", to: Route::Audit {}, "All in Audit" }
+                    if feed.whole {
+                        Link { class: "xs reqs-all", to: Route::Audit {}, "All in Audit" }
+                    } else {
+                        Link { class: "xs reqs-all", to: Route::Run {}, "All in Run" }
+                    }
                     button {
                         class: "icon-btn reqs-narrow",
                         "aria-label": "Requests",
@@ -986,7 +1015,11 @@ pub(crate) fn Shell() -> Element {
                                         }
                                         td { class: "r-detail xs muted ell", "{e.detail}" }
                                         td { class: "r-why",
-                                            Link { class: "xs", to: Route::Why {}, "Why" }
+                                            Link {
+                                                class: "xs",
+                                                to: Route::Why { from: e.why.clone().unwrap_or_default() },
+                                                "Why"
+                                            }
                                         }
                                     }
                                 }

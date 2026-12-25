@@ -57,6 +57,38 @@ pub(crate) enum Command {
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
+    /// `fx ls <path>`: a directory of the name service's tree, or what a
+    /// path names.
+    Ls {
+        /// The path, as given.
+        path: String,
+        json: bool,
+        conn: Box<Conn>,
+    },
+    /// `fx bind <path> <target>`, or with no target `fx unbind <path>`: a
+    /// request to the name service.
+    Bind {
+        /// The name's path, as given.
+        path: String,
+        /// The target, as given (`stream:<name>`, `workload:<id>` or
+        /// `cache:<cache>/<key>`); `None` for an unbind.
+        target: Option<String>,
+        /// In the root view rather than the requester's own.
+        root: bool,
+        /// How long to wait for the decision.
+        wait: Duration,
+        json: bool,
+        conn: Box<Conn>,
+    },
+    /// `fx cat <path>`: what a path names, shown.
+    Cat {
+        /// The path, as given.
+        path: String,
+        /// Records of a stream shown, the latest.
+        last: u64,
+        json: bool,
+        conn: Box<Conn>,
+    },
     Run {
         /// The component file's path, as given.
         module: String,
@@ -71,7 +103,8 @@ pub(crate) enum Command {
     },
 }
 
-/// How long `fx run` waits for admission unless `--wait-secs` says otherwise.
+/// How long `fx run` waits for admission, and `fx bind` and `fx unbind` for
+/// the name service, unless `--wait-secs` says otherwise.
 pub(crate) const WAIT_SECS: u64 = 60;
 
 /// Inputs `fx at` and `fx what-if` run at most unless `--max-inputs` says otherwise (I11).
@@ -79,8 +112,14 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
+       fx why /vm/<name>[/spec] [--json] [settings]
+       fx ls <path> [--json] [settings]
+       fx cat <path> [--last <n>] [--json] [settings]
+       fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
+       fx unbind <path> [--root] [--wait-secs <n>] [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
+       fx at <offset|time> /vm/<name>[/spec]|/node/<id>[/log] [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
@@ -99,6 +138,34 @@ usage: fx why <path>@<offset> [--json] [settings]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
+
+ls lists a directory of the name service's tree, / or a path ending in /,
+in your view and then the root view, yours shadowing the root's; at / it
+lists fx's own paths too. Given a path with no trailing /, it lists the
+names under it, or else shows what that one name is bound to. Each name
+shows its view and who bound it. fx's own paths answer with no read, and
+work with no name service running. It reads only.
+
+/vm and /node are computed: /vm/<name> is a VM vm-qemu's desired state
+holds, /node/<id> a machine in felixd's nodes cache. Under each, state is
+what was last seen, spec what is wanted (VMs only) and log the records
+about it. ls lists them, cat shows one; at <offset|time> shows a VM's spec
+as of an offset or time on vm-placement's output stream, or a machine's
+last fact on sys.facts; why walks back from the output that set a VM's
+spec. A deleted VM has no path, and at before its delete still shows it.
+
+cat shows what a path names, resolved as ls resolves it: a stream's last 10
+records (or --last, at most 1000), a workload's last 10 outputs, or a cache
+entry's value. It reads only.
+
+bind asks the name service to bind <path> to <target> in your own view, or
+with --root in the root view (operators only), and waits up to 60 seconds
+(or --wait-secs) for its decision; unbind asks it to unbind <path>. A target
+is stream:<name>, workload:<id> or cache:<cache>/<key>, such as
+stream:orders, workload:stats or cache:prices/eur. Each publishes one
+request to sys.names.in and nothing else, and refuses before publishing what
+the name service rejects from anyone, such as a path under /proc, /stream or
+/sys (built_in).
 
 at replays a workload's module over its recorded inputs, from the nearest
 snapshot, and prints its state after the input at <offset>, or after every
@@ -151,7 +218,11 @@ machine's Felix principals there. It stops with exit 2 at the first step fx
 does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
-Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
+Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
+fx maps itself; /vm and /node, computed as above; /vol, /net, /app and /lib,
+kept for computed paths not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+name in the name service's tree, which fx ls and fx cat read and fx bind and
+fx unbind change.
 
 Settings, each a flag or the environment variable beside it:
   --brokers <host:port,...>  FX_BROKERS       required
@@ -179,12 +250,15 @@ host is the name on its certificate, with --tenant, --token-file and
 certificate.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
-comparison ran, whatever it found, or the workload was accepted and
-recorded; 1 when any stopped early, or the request was rejected, not
+comparison ran, whatever it found, the workload was accepted and recorded,
+the name service accepted the request, or ls or cat showed the path; 1 when
+any stopped early, or ls or cat found nothing bound or no name service, or
+cat's stream or cache entry is not there, or the request was rejected, not
 settled in time or may have been published with its answer lost, or
-admission does not run, or the issuer answered refused or not found; 2 for a
-usage, settings or connection error, a module refused before anything was
-written, a write Felix refused, or an issuer answer that breaks the protocol.
+admission or the name service does not run, or the issuer answered refused
+or not found; 2 for a usage, settings or connection error, a module or a
+name request refused before anything was written, a write Felix refused, or
+an issuer answer that breaks the protocol.
 ";
 
 /// Parses the command line, taking unset settings from `env`.
@@ -197,6 +271,10 @@ pub(crate) fn parse(
         None | Some("help" | "-h" | "--help") => return Ok(Command::Help),
         Some("--version" | "version") => return Ok(Command::Version),
         Some("why") => "why",
+        Some("ls") => "ls",
+        Some("cat") => "cat",
+        Some("bind") => "bind",
+        Some("unbind") => "unbind",
         Some("at") => "at",
         Some("what-if") => "what-if",
         Some("run") => "run",
@@ -224,6 +302,8 @@ pub(crate) fn parse(
     let mut inputs: Vec<String> = Vec::new();
     let mut run_as = None;
     let mut wait_secs = None;
+    let mut root = false;
+    let mut last = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
@@ -246,7 +326,21 @@ pub(crate) fn parse(
                 return Err("--as given twice".to_owned());
             }
             run_as = Some(value.clone());
-        } else if command == "run" && arg == "--wait-secs" {
+        } else if (command == "bind" || command == "unbind") && arg == "--root" {
+            root = true;
+        } else if command == "cat" && arg == "--last" {
+            let value = args.next().ok_or("--last needs a value")?;
+            if last.is_some() {
+                return Err("--last given twice".to_owned());
+            }
+            last = Some(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=crate::cat::MAX_LAST).contains(n))
+                    .ok_or("--last is 1 to 1000")?,
+            );
+        } else if matches!(command, "run" | "bind" | "unbind") && arg == "--wait-secs" {
             let value = args.next().ok_or("--wait-secs needs a value")?;
             if wait_secs.is_some() {
                 return Err("--wait-secs given twice".to_owned());
@@ -291,7 +385,24 @@ pub(crate) fn parse(
         ("why", [record]) => Shape::Why(record.clone()),
         ("why", []) => return Err("give a record, such as /proc/stats@41".to_owned()),
         ("why", _) => return Err("give one record".to_owned()),
+        ("ls", [path]) => Shape::Ls(path.clone()),
+        ("ls", _) => return Err("give one path, such as / or /svc/orders".to_owned()),
+        ("cat", [path]) => Shape::Cat(path.clone()),
+        ("cat", _) => return Err("give one path, such as /svc/orders".to_owned()),
+        ("bind", [path, target]) => Shape::Bind(path.clone(), Some(target.clone())),
+        ("bind", _) => {
+            return Err(
+                "give fx bind <path> <target>, such as fx bind /svc/orders stream:orders"
+                    .to_owned(),
+            );
+        }
+        ("unbind", [path]) => Shape::Bind(path.clone(), None),
+        ("unbind", _) => return Err("give one path, such as fx unbind /svc/orders".to_owned()),
         ("at", [position, path, verb]) if verb == "inspect" => {
+            Shape::At(position.clone(), path.clone())
+        }
+        // A computed path's state is read, not rebuilt: no export to call.
+        ("at", [position, path]) if crate::computed::parse(path).is_some() => {
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
@@ -333,6 +444,21 @@ pub(crate) fn parse(
     let conn = Box::new(conn);
     Ok(match shape {
         Shape::Why(record) => Command::Why { record, json, conn },
+        Shape::Ls(path) => Command::Ls { path, json, conn },
+        Shape::Cat(path) => Command::Cat {
+            path,
+            last: last.unwrap_or(crate::cat::LAST),
+            json,
+            conn,
+        },
+        Shape::Bind(path, target) => Command::Bind {
+            path,
+            target,
+            root,
+            wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
+            json,
+            conn,
+        },
         Shape::At(position, path) => Command::At {
             position,
             path,
@@ -644,6 +770,10 @@ fn hex32(text: &str) -> Option<[u8; 32]> {
 /// The words a command was given.
 enum Shape {
     Why(String),
+    Ls(String),
+    Cat(String),
+    /// A path and, for a bind, a target.
+    Bind(String, Option<String>),
     At(String, String),
     WhatIf(String, String),
     Run(String, String),
@@ -1113,8 +1243,16 @@ mod tests {
         };
         assert!(from_start && json);
         assert_eq!(max_inputs, 50);
+        // A computed path's state is read, so it takes no export.
+        for given in [&["41", "/vm/web-1"][..], &["41", "/node/node-a/log"]] {
+            let Ok(Command::At { path, .. }) = at(given) else {
+                panic!("{given:?}")
+            };
+            assert_eq!(Some(path.as_str()), given.get(1).copied());
+        }
         for bad in [
             &["41", "/proc/stats"][..],
+            &["41", "/svc/orders"],
             &["41", "/proc/stats", "dump"],
             &["41", "/proc/stats", "inspect", "more"],
             &["41", "/proc/stats", "inspect", "--max-inputs", "0"],
@@ -1306,5 +1444,122 @@ mod tests {
         let mut a = full();
         a.extend(args(&["--in", "/stream/orders"]));
         assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
+    fn ls_takes_one_path_and_the_usual_settings() {
+        let ls = |words: &[&str]| {
+            let mut a = args(&["ls"]);
+            a.extend(args(words));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        let Ok(Command::Ls { path, json, conn }) = ls(&["/svc/", "--json"]) else {
+            panic!("ls parses");
+        };
+        assert_eq!((path.as_str(), json), ("/svc/", true));
+        assert_eq!(conn.tenant, "t1");
+        assert!(ls(&[]).is_err());
+        assert!(ls(&["/a", "/b"]).is_err());
+        assert!(ls(&["/a", "--from-start"]).is_err());
+        assert!(USAGE.contains("fx ls <path>"));
+    }
+
+    fn with(command: &str, words: &[&str]) -> Result<Command, String> {
+        let mut a = args(&[command]);
+        a.extend(args(words));
+        a.extend(full().into_iter().skip(2));
+        parse(&a, &none)
+    }
+
+    #[test]
+    fn bind_takes_a_path_and_a_target_unbind_a_path() {
+        let Ok(Command::Bind {
+            path,
+            target,
+            root,
+            wait,
+            json,
+            conn,
+        }) = with("bind", &["/svc/orders", "stream:orders"])
+        else {
+            panic!("bind parses");
+        };
+        assert_eq!(
+            (path.as_str(), target.as_deref(), root, wait, json),
+            (
+                "/svc/orders",
+                Some("stream:orders"),
+                false,
+                Duration::from_secs(WAIT_SECS),
+                false
+            )
+        );
+        assert_eq!(conn.tenant, "t1");
+        let Ok(Command::Bind {
+            path,
+            target,
+            root,
+            wait,
+            json,
+            ..
+        }) = with(
+            "unbind",
+            &["/svc/orders", "--root", "--wait-secs", "5", "--json"],
+        )
+        else {
+            panic!("unbind parses");
+        };
+        assert_eq!(
+            (path.as_str(), target, root, wait, json),
+            ("/svc/orders", None, true, Duration::from_secs(5), true)
+        );
+        for bad in [
+            &[][..],
+            &["/svc/orders"],
+            &["/svc/orders", "stream:a", "stream:b"],
+            &["/svc/orders", "stream:a", "--wait-secs", "0"],
+            &["/svc/orders", "stream:a", "--last", "5"],
+            &["/svc/orders", "stream:a", "--in", "/stream/x"],
+        ] {
+            assert!(with("bind", bad).is_err(), "{bad:?}");
+        }
+        for bad in [&[][..], &["/a", "/b"], &["/a", "--from-start"]] {
+            assert!(with("unbind", bad).is_err(), "{bad:?}");
+        }
+        // --root is bind's and unbind's alone.
+        assert!(with("ls", &["/svc/", "--root"]).is_err());
+        assert!(with("run", &["a.wasm", "--root"]).is_err());
+        assert!(USAGE.contains("fx bind <path> <target>"));
+        assert!(USAGE.contains("fx unbind <path>"));
+    }
+
+    #[test]
+    fn cat_takes_one_path_and_how_many_records() {
+        let Ok(Command::Cat {
+            path, last, json, ..
+        }) = with("cat", &["/svc/orders"])
+        else {
+            panic!("cat parses");
+        };
+        assert_eq!((path.as_str(), last, json), ("/svc/orders", 10, false));
+        let Ok(Command::Cat { last, json, .. }) =
+            with("cat", &["/proc/stats", "--last", "1000", "--json"])
+        else {
+            panic!("cat parses");
+        };
+        assert_eq!((last, json), (1000, true));
+        for bad in [
+            &[][..],
+            &["/a", "/b"],
+            &["/a", "--last", "0"],
+            &["/a", "--last", "1001"],
+            &["/a", "--last"],
+            &["/a", "--last", "1", "--last", "2"],
+            &["/a", "--root"],
+        ] {
+            assert!(with("cat", bad).is_err(), "{bad:?}");
+        }
+        assert!(USAGE.contains("fx cat <path>"));
     }
 }

@@ -3,6 +3,7 @@ import pathlib
 import struct
 import sys
 import tempfile
+import tomllib
 import unittest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
@@ -45,6 +46,56 @@ class Ran:
 
 def with_(entries, *extra, drop=()):
     return [e for e in entries if e.path not in drop] + list(extra)
+
+
+def chrony(text: bytes = None) -> list:
+    if text is None:
+        text = (ic.IMAGES / "chrony.conf").read_bytes()
+    return [ci.Entry(ci.CHRONY_CONF, "file", 0o444, content=text)]
+
+
+class Chrony(unittest.TestCase):
+    """chronyd's config holds what S15 and PID 1's clock policy need (#59)."""
+
+    def test_the_images_config_passes(self):
+        self.assertEqual(ci.check_chrony(chrony()), [])
+
+    def test_a_missing_config_fails(self):
+        self.assertIn("not a file", ci.check_chrony([])[0])
+
+    def test_chronyd_finds_its_account(self):
+        # It looks `user` up before it does anything else, and stops without it.
+        name = ci.CHRONY_REQUIRED["user"]
+        config = tomllib.loads((ic.IMAGES / "init.toml").read_text())
+        service = next(s for s in config["service"] if s["name"] == "time")
+        self.assertIn(ci.PASSWD, service["landlock"]["read"])
+        users = tomllib.loads((ic.IMAGES / "users.toml").read_text())["user"]
+        self.assertEqual([u["uid"] for u in users if u["name"] == name], [service["uid"]])
+
+    def test_each_required_directive_is_needed_once_with_its_value(self):
+        base = (ic.IMAGES / "chrony.conf").read_text()
+        for name in ci.CHRONY_REQUIRED:
+            dropped = "\n".join(l for l in base.splitlines() if not l.startswith(name + " ") and l != name)
+            self.assertTrue([x for x in ci.check_chrony(chrony(dropped.encode())) if f"`{name}" in x], name)
+            doubled = base + base.splitlines()[[l.split(" ")[0] for l in base.splitlines()].index(name)] + "\n"
+            self.assertTrue(ci.check_chrony(chrony(doubled.encode())), name)
+        loose = base.replace("maxslewrate 500", "maxslewrate 83333")
+        self.assertIn("maxslewrate", ci.check_chrony(chrony(loose.encode()))[0])
+
+    def test_a_plain_ntp_source_fails_and_an_nts_one_passes(self):
+        base = (ic.IMAGES / "chrony.conf").read_text()
+        for line in ("server 10.77.0.1 iburst", "pool pool.ntp.org", "peer 10.77.0.2"):
+            self.assertIn("unauthenticated", ci.check_chrony(chrony((base + line + "\n").encode()))[0], line)
+        self.assertEqual(ci.check_chrony(chrony((base + "server time.cloudflare.com iburst nts\n").encode())), [])
+
+    def test_an_include_fails(self):
+        base = (ic.IMAGES / "chrony.conf").read_text()
+        for line in ("include /etc/chrony/conf.d/*.conf", "confdir /etc/chrony/conf.d", "sourcedir /run/chrony-dhcp"):
+            self.assertIn("elsewhere", ci.check_chrony(chrony((base + line + "\n").encode()))[0], line)
+
+    def test_comments_do_not_count(self):
+        base = (ic.IMAGES / "chrony.conf").read_text()
+        self.assertEqual(ci.check_chrony(chrony((base + "# server 10.77.0.1\n! pool x\n").encode())), [])
 
 
 class Checks(unittest.TestCase):
@@ -352,6 +403,23 @@ class Checks(unittest.TestCase):
         self.assertTrue(ci.check_secrets(e))
         e = with_(clean(), ci.Entry("/etc/tok", "file", 0o444, content=b"token ghp_" + b"a" * 36))
         self.assertTrue(ci.check_secrets(e))
+
+    def test_published_test_key(self):
+        path, key = "/usr/lib/x/libtls.so", b"-----BEGIN RSA PRIVATE KEY-----\nabc"
+        lib = ci.Entry(path, "file", 0o444, content=key + b"\0" + key)
+        listed = [{"path": path, "package": "libtls", "keys": 2, "reason": "self-test keys"}]
+        origins = {path: {"origin": "deb", "package": "libtls", "sha256": lib.sha256()}}
+        self.assertEqual(ci.check_secrets(with_(clean(), lib), listed, origins), [])
+        # Not listed; from elsewhere; changed since; another key beside them.
+        self.assertTrue(ci.check_secrets(with_(clean(), lib), [], origins))
+        self.assertTrue(ci.check_secrets(with_(clean(), lib), listed, {}))
+        self.assertTrue(ci.check_secrets(with_(clean(), lib), listed, {path: {**origins[path], "sha256": "0" * 64}}))
+        self.assertTrue(ci.check_secrets(with_(clean(), lib), [{**listed[0], "keys": 1}], origins))
+        # A token in a listed file, a key in another file, and a stale line.
+        token = ci.Entry(path, "file", 0o444, content=key + key + b" ghp_" + b"a" * 36)
+        self.assertTrue(ci.check_secrets(with_(clean(), token), listed, {path: {**origins[path], "sha256": token.sha256()}}))
+        self.assertTrue(ci.check_secrets(with_(clean(), lib, ci.Entry("/etc/key", "file", 0o444, content=key)), listed, origins))
+        self.assertTrue(ci.check_secrets(clean(), listed, origins))
 
     def test_changed_command_line(self):
         policy = ci.kc.load_policy(ci.kc.KERNEL / "policy.toml", "x86_64")

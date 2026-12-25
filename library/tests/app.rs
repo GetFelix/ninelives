@@ -1,0 +1,444 @@
+//! What each app is, folded from requests, and what an update does to it.
+
+#![deny(unsafe_code)]
+// Helpers outside a #[test] are not covered by clippy.toml's allowances.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::collections::BTreeMap;
+
+use nl_library::app::{Act, Apps, Change, Do, State, Step};
+use nl_library::request::{self, Item};
+use serde_json::{Value, json};
+
+const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The workload `name`, on version `v` of its module.
+fn workload(name: &str, v: u32) -> Value {
+    json!({"workload": {"format": 1, "id": name, "module_bytes": 1, "replication_factor": 3, "spec": {
+        "module": format!("{v:064}"),
+        "input": format!("wl.{name}.in"),
+        "output": format!("wl.{name}.out"),
+        "labels": {"library.version": format!("{v}.0.0")},
+        "reads": 12,
+    }}})
+}
+
+fn vm(name: &str, vcpus: u32) -> Value {
+    json!({"type": "ninelives:vm/create@1", "key": name, "body": {"vcpus": vcpus}})
+}
+
+fn body(version: u32, items: &[Value]) -> Value {
+    json!({
+        "entry": "getfelix/receipts",
+        "version": format!("{version}.0.0"),
+        "manifest": format!("sha256:{HASH}"),
+        "items": items,
+    })
+}
+
+/// A desk, a reader and a VM, on version 1 of each.
+fn first() -> Value {
+    body(
+        1,
+        &[workload("r-desk", 1), workload("r-read", 1), vm("r-db", 1)],
+    )
+}
+
+/// The desk stays, the reader changes, the VM grows, and a mailer is new.
+fn second() -> Value {
+    let mut desk = workload("r-desk", 1);
+    desk["workload"]["spec"]["labels"]["library.version"] = json!("2.0.0");
+    body(
+        2,
+        &[
+            desk,
+            workload("r-read", 2),
+            vm("r-db", 2),
+            workload("r-mail", 1),
+        ],
+    )
+}
+
+fn started() -> Apps {
+    let mut apps = Apps::default();
+    apps.start(10, "ana", "r", &first()).unwrap();
+    apps
+}
+
+fn updating(to: &Value) -> Apps {
+    let mut apps = started();
+    assert_eq!(apps.update(20, "ben", "r", to), Ok(Vec::new()));
+    apps
+}
+
+fn step(does: &str, program: &str) -> Value {
+    json!({"update": 20, "do": does, "program": program})
+}
+
+fn end() -> Value {
+    json!({"update": 20, "do": "end"})
+}
+
+fn reason<T: std::fmt::Debug>(result: Result<T, request::Refused>) -> &'static str {
+    result.unwrap_err().reason
+}
+
+/// Which version of each program runs, by the last digit of its module or its
+/// number of processors.
+fn versions(apps: &Apps) -> Vec<(String, u64)> {
+    let version = |item: &Item| match item {
+        Item::Workload { request, .. } => {
+            let module = request["spec"]["module"].as_str().unwrap();
+            module.trim_start_matches('0').parse().unwrap()
+        }
+        Item::Resource { body, .. } => body["vcpus"].as_u64().unwrap(),
+    };
+    let runs = apps.running("r");
+    runs.iter()
+        .map(|item| (item.name().to_owned(), version(item)))
+        .collect()
+}
+
+fn are(expected: &[(&str, u64)]) -> Vec<(String, u64)> {
+    let own = |(name, version): &(&str, u64)| ((*name).to_owned(), *version);
+    expected.iter().map(own).collect()
+}
+
+#[test]
+fn an_app_starts_whole_and_stops_whole() {
+    let mut apps = Apps::default();
+    let acts = apps.start(10, "ana", "r", &first()).unwrap();
+    assert_eq!(acts.len(), 3);
+    assert!(acts.iter().all(|act| matches!(act, Act::Run(_))));
+    assert_eq!(apps.whose("r-desk"), Some("r"));
+    let kept = apps.get("r").unwrap();
+    assert_eq!((kept.at, kept.by.as_str()), (10, "ana"));
+    assert_eq!(reason(apps.start(11, "ana", "r", &first())), "exists");
+    assert_eq!(reason(apps.stop(11, "ana", "s", &json!({}))), "no_such");
+
+    let acts = apps.stop(12, "ben", "r", &json!({})).unwrap();
+    assert_eq!(acts.len(), 3);
+    assert!(acts.iter().all(|act| matches!(act, Act::Stop(_))));
+    assert_eq!(apps.running("r"), []);
+    assert_eq!(reason(apps.stop(13, "ana", "r", &json!({}))), "not_running");
+    assert_eq!(
+        reason(apps.update(13, "ana", "r", &second())),
+        "not_running"
+    );
+
+    // Again under its name, on its own streams, even as a newer version.
+    apps.start(14, "ana", "r", &second()).unwrap();
+    assert_eq!(apps.running("r").len(), 4);
+    let before = apps.get("r").unwrap().before.clone().unwrap();
+    assert_eq!(before.entry.version.to_string(), "1.0.0");
+}
+
+/// `web-db-x` reads as a program of `web` and of `web-db`.
+#[test]
+fn a_program_is_of_one_app_even_when_it_is_gone() {
+    let of = |app: &str, names: &[&str]| {
+        let items: Vec<Value> = names
+            .iter()
+            .map(|n| workload(&format!("{app}-{n}"), 1))
+            .collect();
+        body(1, &items)
+    };
+    let mut apps = Apps::default();
+    apps.start(1, "ana", "web", &of("web", &["db-x", "y"]))
+        .unwrap();
+    let other = of("web-db", &["x"]);
+    assert_eq!(reason(apps.start(2, "eve", "web-db", &other)), "exists");
+    apps.stop(3, "ana", "web", &json!({})).unwrap();
+    assert_eq!(reason(apps.start(4, "eve", "web-db", &other)), "exists");
+    assert_eq!(apps.whose("web-db-x"), Some("web"));
+
+    // Held from the update on, not from the step that starts it.
+    let mut apps = Apps::default();
+    apps.start(1, "ana", "web", &of("web", &["y"])).unwrap();
+    apps.update(2, "ana", "web", &of("web", &["y", "db-x"]))
+        .unwrap();
+    assert_eq!(reason(apps.start(3, "eve", "web-db", &other)), "exists");
+}
+
+#[test]
+fn an_update_says_what_changes_and_leaves_the_rest() {
+    let apps = started();
+    let next = request::start("r", &second()).unwrap();
+    let changes = apps.changes("r", &next).unwrap();
+    let own = |name: &str, change: Change| (name.to_owned(), change);
+    assert_eq!(
+        changes,
+        [
+            own("r-desk", Change::Same),
+            own("r-read", Change::Changed(vec!["module".to_owned()])),
+            own("r-db", Change::Changed(vec!["vcpus".to_owned()])),
+            own("r-mail", Change::New),
+        ]
+    );
+    let fewer = body(3, &[workload("r-desk", 1)]);
+    let next = request::start("r", &fewer).unwrap();
+    assert_eq!(
+        apps.changes("r", &next).unwrap(),
+        [
+            own("r-desk", Change::Same),
+            own("r-read", Change::Gone),
+            own("r-db", Change::Gone),
+        ]
+    );
+}
+
+/// Each field by itself: what changes, and what an update may not.
+#[test]
+fn each_field_of_a_workload_changes_or_is_refused() {
+    let apps = started();
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut next = first();
+        change(&mut next["items"][0]["workload"]);
+        apps.changes("r", &request::start("r", &next).unwrap())
+            .map(|changes| changes[0].1.clone())
+            .map_err(|refused| refused.reason)
+    };
+    let changed = |field: &str| Ok(Change::Changed(vec![field.to_owned()]));
+    for field in ["settings", "names", "view", "limits", "on"] {
+        let found = with(&|w| w["spec"][field] = json!({"a": "b"}));
+        assert_eq!(found, changed(field));
+    }
+    assert_eq!(
+        with(&|w| w["spec"]["settings"] = json!({})),
+        Ok(Change::Same)
+    );
+    assert_eq!(
+        with(&|w| w["spec"]["labels"]["team"] = json!("a")),
+        changed("labels")
+    );
+    for field in ["input", "output"] {
+        let found = with(&|w| w["spec"][field] = json!("other"));
+        assert_eq!(found, Err("other_streams"));
+    }
+    assert_eq!(
+        with(&|w| w["replication_factor"] = json!(1)),
+        Err("other_streams")
+    );
+    assert_eq!(
+        with(&|w| w["spec"]["inputs"] = json!(["a", "b"])),
+        Err("other_streams")
+    );
+}
+
+#[test]
+fn an_update_that_is_not_this_apps_is_refused() {
+    let mut apps = started();
+    let mut other = second();
+    other["entry"] = json!("getfelix/other");
+    assert_eq!(reason(apps.update(20, "ana", "r", &other)), "another_entry");
+    assert_eq!(
+        reason(apps.update(20, "ana", "s", &body(1, &[workload("s-a", 1)]))),
+        "no_such"
+    );
+    let mut kind = first();
+    kind["items"][0] = vm("r-desk", 1);
+    assert_eq!(reason(apps.update(20, "ana", "r", &kind)), "another_kind");
+    apps.update(20, "ana", "r", &second()).unwrap();
+    assert_eq!(
+        reason(apps.update(21, "ana", "r", &second())),
+        "update_running"
+    );
+}
+
+#[test]
+fn an_update_goes_by_its_steps_in_order() {
+    let mut apps = updating(&second());
+    let State::Updating(update) = &apps.get("r").unwrap().state else {
+        panic!("it is being updated");
+    };
+    let steps: Vec<(Do, String)> = update
+        .steps
+        .iter()
+        .map(|Step { does, program }| (*does, program.clone()))
+        .collect();
+    let expected = [
+        (Do::BackUp, "r-db"),
+        (Do::Change, "r-read"),
+        (Do::Change, "r-db"),
+        (Do::Change, "r-mail"),
+    ];
+    assert_eq!(steps, expected.map(|(does, name)| (does, name.to_owned())));
+
+    for (does, program) in [
+        ("change", "r-read"),
+        ("back-up", "r-read"),
+        ("stop", "r-db"),
+    ] {
+        assert_eq!(reason(apps.step("r", &step(does, program))), "not_next");
+    }
+    let mut old = step("back-up", "r-db");
+    old["update"] = json!(10);
+    assert_eq!(reason(apps.step("r", &old)), "no_such_update");
+
+    let acts = apps.step("r", &step("back-up", "r-db")).unwrap();
+    assert_eq!(acts, [Act::BackUp("r-db".to_owned())]);
+    // The same request twice does it once.
+    assert_eq!(reason(apps.step("r", &step("back-up", "r-db"))), "not_next");
+    apps.step("r", &step("change", "r-read")).unwrap();
+    assert_eq!(
+        versions(&apps),
+        are(&[("r-desk", 1), ("r-read", 2), ("r-db", 1)])
+    );
+    apps.step("r", &step("change", "r-db")).unwrap();
+    apps.step("r", &step("change", "r-mail")).unwrap();
+    apps.step("r", &end()).unwrap();
+    assert_eq!(
+        versions(&apps),
+        are(&[("r-desk", 1), ("r-read", 2), ("r-db", 2), ("r-mail", 1)])
+    );
+    let kept = apps.get("r").unwrap();
+    assert_eq!(kept.state, State::Running);
+    assert_eq!(kept.app.entry.version.to_string(), "2.0.0");
+    assert_eq!(reason(apps.step("r", &end())), "no_such_update");
+}
+
+#[test]
+fn an_update_goes_back_to_what_was() {
+    let mut apps = updating(&second());
+    let was = started();
+    assert_eq!(reason(apps.step("r", &step("back", "r-read"))), "not_next");
+    for (does, program) in [
+        ("back-up", "r-db"),
+        ("change", "r-read"),
+        ("change", "r-db"),
+        ("change", "r-mail"),
+    ] {
+        apps.step("r", &step(does, program)).unwrap();
+    }
+    let act = |apps: &mut Apps, program| apps.step("r", &step("back", program)).unwrap().remove(0);
+    assert!(matches!(act(&mut apps, "r-mail"), Act::Stop(item) if item.name() == "r-mail"));
+    assert!(matches!(act(&mut apps, "r-db"), Act::Restore(item) if item.name() == "r-db"));
+    assert_eq!(reason(apps.step("r", &step("back", "r-db"))), "not_next");
+    assert_eq!(reason(apps.step("r", &step("back", "r-desk"))), "not_next");
+    assert!(matches!(act(&mut apps, "r-read"), Act::Run(item) if item.name() == "r-read"));
+    apps.step("r", &end()).unwrap();
+    assert_eq!(apps.running("r"), was.running("r"));
+    let kept = apps.get("r").unwrap();
+    assert_eq!(kept.state, State::Running);
+    assert_eq!(kept.app.entry.version.to_string(), "1.0.0");
+}
+
+/// It ends with a VM on the new version and the workload back on the old one.
+/// The next update starts from what is there.
+#[test]
+fn an_update_that_stops_halfway_says_what_runs() {
+    let mut apps = updating(&second());
+    for (does, program) in [
+        ("back-up", "r-db"),
+        ("change", "r-read"),
+        ("change", "r-db"),
+        ("back", "r-read"),
+    ] {
+        apps.step("r", &step(does, program)).unwrap();
+    }
+    // Once it goes back it doesn't go on.
+    assert_eq!(
+        reason(apps.step("r", &step("change", "r-mail"))),
+        "not_next"
+    );
+    apps.step("r", &end()).unwrap();
+    assert_eq!(apps.get("r").unwrap().state, State::Halfway);
+    let now = are(&[("r-desk", 1), ("r-read", 1), ("r-db", 2)]);
+    assert_eq!(versions(&apps), now);
+
+    let next = request::start("r", &second()).unwrap();
+    let changes = apps.changes("r", &next).unwrap();
+    assert_eq!(changes[2], ("r-db".to_owned(), Change::Same));
+    assert_eq!(changes[3], ("r-mail".to_owned(), Change::New));
+}
+
+/// What is gone stops last, and starts again when the update goes back.
+#[test]
+fn what_is_gone_stops_last() {
+    let mut apps = updating(&body(2, &[workload("r-desk", 2)]));
+    apps.step("r", &step("change", "r-desk")).unwrap();
+    let acts = apps.step("r", &step("stop", "r-read")).unwrap();
+    assert!(matches!(&acts[..], [Act::Stop(item)] if item.name() == "r-read"));
+    assert_eq!(versions(&apps), are(&[("r-desk", 2), ("r-db", 1)]));
+    let acts = apps.step("r", &step("back", "r-read")).unwrap();
+    assert!(matches!(&acts[..], [Act::Run(item)] if item.name() == "r-read"));
+}
+
+/// Any order of requests, taken or refused: what the acts did to a cluster is
+/// what the app says runs, and a fold of the accepted ones alone is the same.
+#[test]
+fn what_an_app_says_runs_is_what_was_done() {
+    let bodies = [first(), second(), body(3, &[workload("r-read", 3)])];
+    // How often an update ended done, back and halfway.
+    let mut ended = [0; 3];
+    for seed in 1..=300_u64 {
+        let mut random = seed;
+        let mut pick = |n: usize| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(random >> 33).unwrap() % n
+        };
+        let (mut apps, mut folded) = (Apps::default(), Apps::default());
+        let mut cluster: BTreeMap<String, Item> = BTreeMap::new();
+        for at in 0..60_u64 {
+            let programs = ["r-desk", "r-read", "r-db", "r-mail"];
+            let does = ["back-up", "change", "change", "stop", "back"];
+            let update = apps.get("r").map_or(0, |kept| kept.at);
+            // Mostly the next step, or no update would ever get far.
+            let next = apps.get("r").and_then(|kept| match &kept.state {
+                State::Updating(update) => update.steps.get(update.decided).cloned(),
+                _ => None,
+            });
+            let (kind, body) = match (pick(12), next) {
+                (0, _) => ("start", bodies[pick(3)].clone()),
+                (1 | 2, _) => ("update", bodies[pick(3)].clone()),
+                (3, _) if pick(4) == 0 => ("stop", json!({})),
+                (4, _) => ("step", json!({"update": update, "do": "end"})),
+                (5.., Some(next)) => (
+                    "step",
+                    json!({"update": update, "do": next.does.as_str(), "program": next.program}),
+                ),
+                _ => (
+                    "step",
+                    json!({"update": update, "do": does[pick(5)], "program": programs[pick(4)]}),
+                ),
+            };
+            let kind = format!("ninelives:app/{kind}@1");
+            let was = apps.clone();
+            match apps.take(at, "ana", &kind, "r", &body) {
+                Err(_) => assert_eq!(apps, was, "a refused request changes nothing"),
+                Ok(acts) => {
+                    if let State::Updating(update) =
+                        &was.get("r").map_or(State::Stopped, |k| k.state.clone())
+                        && body["do"] == "end"
+                    {
+                        let how = match apps.get("r").unwrap().state {
+                            State::Halfway => 2,
+                            _ if update.back.is_empty() && update.decided > 0 => 0,
+                            _ => 1,
+                        };
+                        ended[how] += 1;
+                    }
+                    assert_eq!(folded.take(at, "ana", &kind, "r", &body).unwrap(), acts);
+                    for act in acts {
+                        match act {
+                            Act::Run(item) | Act::Restore(item) => {
+                                cluster.insert(item.name().to_owned(), item);
+                            }
+                            Act::Stop(item) => {
+                                assert!(cluster.remove(item.name()).is_some(), "it ran");
+                            }
+                            Act::BackUp(name) => assert!(cluster.contains_key(&name)),
+                        }
+                    }
+                }
+            }
+            let mut says = apps.running("r");
+            says.sort_by(|a, b| a.name().cmp(b.name()));
+            assert_eq!(says, cluster.values().cloned().collect::<Vec<Item>>());
+            assert_eq!(apps, folded);
+        }
+    }
+    assert!(ended.iter().all(|n| *n > 50), "{ended:?}");
+}

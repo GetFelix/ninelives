@@ -108,7 +108,8 @@ plugin, a missing label, memory, vCPUs or pool, in that order.
 ## Not yet
 
 - **Volumes by themselves**, and VMs that use an existing one:
-  [volumes-and-networks.md](volumes-and-networks.md), Proposed.
+  [volumes-and-networks.md](volumes-and-networks.md), accepted. In a reconfigure
+  every kept disk is then named by its volume, no longer by its place.
 - **The workload.** The step is a pure Rust crate. Running it needs
   felixd's Rust SDK ([felixd#458](https://github.com/GetFelix/felixd/issues/458)),
   the readers of each input's records, and its snapshot.

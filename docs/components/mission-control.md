@@ -241,6 +241,12 @@ the records.
 **Views.** A table's filters, columns, sort and the tree's grouping are kept
 in the page's address (`?view=` with the filter terms), so a view is a link.
 
+**The page itself.** Keys that work wherever focus is and the saved export go
+through `src/page.rs`. The web build calls the browser's interfaces, because
+the content security policy a host sends with it
+([`csp.txt`](../../tools/mission-control/csp.txt), 0020) lets no string run as
+code. The desktop and mobile builds use a script in the system's web view.
+
 **Builds.** `--features web` (the default), `desktop` or `mobile`, built with
 `dx`. Keys: `[` and `]` step the moment, `L` returns to live, `Ctrl K`
 focuses the search box.
@@ -342,8 +348,14 @@ not cover yet:
 
 ## Test plan
 
-- I1: a test renders each route and finds the chip (to add with a renderer
-  test; today checked by the screenshots in the pull request).
+- I1: `scripts/mission_control_pages.py` opens every route of the web build
+  in Chrome at 1440, 1024 and 390 px and finds the chip. It also fails a page
+  that does not render, logs an error, is wider than the screen or cuts
+  content off, and one that breaks a WCAG 2.2 A or AA rule axe-core can
+  check. CI keeps the screenshots with each run. The pages are served under
+  `csp.txt`, and anything it refuses fails the page; the keys, the timeline
+  and the saved export are used under it too. A fault that has to wait is
+  listed in the script with its issue.
 - I2: the buttons are rendered with `disabled`; a test checks no module
   depends on a networking crate.
 - I3: a unit test on the shared moment; manually, `[` on Cluster then Why.

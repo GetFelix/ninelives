@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 
 use super::PageHead;
 use crate::Route;
-use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part};
+use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, Scroll};
 
 /// Effect time p95 over the last 24 h, one value an hour, seconds.
 pub(crate) const EFFECT_P95: [f64; 24] = [
@@ -88,8 +88,46 @@ fn sections() -> [Section; 6] {
     ]
 }
 
+/// One thing that needs a person: what happened, since when, and the page that
+/// shows it.
+pub(crate) struct Need {
+    what: &'static str,
+    detail: &'static str,
+    since: &'static str,
+    page: Route,
+    page_name: &'static str,
+}
+
+/// What needs a person now, newest first. The top bar counts these.
+pub(crate) fn needs() -> [Need; 3] {
+    [
+        Need {
+            what: "cam-dedupe needs an operator.",
+            detail: "Its module was never stored (module_missing), so no machine can run it.",
+            since: "13:58:40",
+            page: Route::Workloads {},
+            page_name: "Workloads",
+        },
+        Need {
+            what: "worker-2 stopped reporting.",
+            detail: "Its lease on temp-stats ran out and worker-3 took it over 12 s later.",
+            since: "13:52:02",
+            page: Route::Cluster {},
+            page_name: "Cluster",
+        },
+        Need {
+            what: "GPU memory on gpu-1 is at 81%.",
+            detail: "Inference requests still finish; a second vision workload may not fit.",
+            since: "13:40:00",
+            page: Route::Capacity {},
+            page_name: "Capacity",
+        },
+    ]
+}
+
 #[component]
 pub(crate) fn Overview() -> Element {
+    let needs = needs();
     let parts = vec![
         Part {
             label: "Keeping up",
@@ -147,9 +185,9 @@ pub(crate) fn Overview() -> Element {
         div { class: "cols",
             Panel {
                 title: "Needs you",
-                meta: "3 items · newest first".to_string(),
+                meta: format!("{} items · newest first", needs.len()),
                 style: "margin-bottom:0".to_string(),
-                div { class: "scroll",
+                Scroll { label: "Needs you",
                     table { class: "table", style: "min-width:560px",
                         thead {
                             tr {
@@ -159,34 +197,16 @@ pub(crate) fn Overview() -> Element {
                             }
                         }
                         tbody {
-                            tr {
-                                td {
-                                    span { class: "warn", "cam-dedupe needs an operator." }
-                                    " Its module was never stored (module_missing), so no machine can run it."
-                                }
-                                td { class: "mono", "13:58:40" }
-                                td {
-                                    Link { to: Route::Workloads {}, "Workloads" }
-                                }
-                            }
-                            tr {
-                                td {
-                                    span { class: "warn", "worker-2 stopped reporting." }
-                                    " Its lease on temp-stats ran out and worker-3 took it over 12 s later."
-                                }
-                                td { class: "mono", "13:52:02" }
-                                td {
-                                    Link { to: Route::Cluster {}, "Cluster" }
-                                }
-                            }
-                            tr {
-                                td {
-                                    span { class: "warn", "GPU memory on gpu-1 is at 81%." }
-                                    " Inference requests still finish; a second vision workload may not fit."
-                                }
-                                td { class: "mono", "13:40:00" }
-                                td {
-                                    Link { to: Route::Capacity {}, "Capacity" }
+                            for n in needs {
+                                tr { key: "{n.what}",
+                                    td {
+                                        span { class: "warn", {n.what} }
+                                        " {n.detail}"
+                                    }
+                                    td { class: "mono", {n.since} }
+                                    td {
+                                        Link { to: n.page, {n.page_name} }
+                                    }
                                 }
                             }
                         }

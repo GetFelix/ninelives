@@ -150,15 +150,18 @@ impl FakeVolumes {
 }
 
 impl Volumes for FakeVolumes {
-    async fn open(&self, vm: &VmId, v: u64, e: u64, _: &ActionKey) -> Result<Verdict> {
+    async fn open(&self, spec: &VmSpec, v: u64, e: u64, _: &ActionKey) -> Result<Verdict> {
         self.check(e)?;
-        self.open.lock().unwrap().insert(vm.as_str().to_owned(), v);
+        self.open
+            .lock()
+            .unwrap()
+            .insert(spec.id.as_str().to_owned(), v);
         Ok(Verdict::Done)
     }
     async fn opened(&self, vm: &VmId) -> Result<Option<u64>> {
         Ok(self.open.lock().unwrap().get(vm.as_str()).copied())
     }
-    async fn fds(&self, spec: &VmSpec, e: u64) -> Result<(OwnedFd, Vec<OwnedFd>)> {
+    async fn fds(&self, spec: &VmSpec, _: u64, e: u64) -> Result<(OwnedFd, Vec<OwnedFd>)> {
         self.check(e)?;
         Ok((null(), spec.disks.iter().map(|_| null()).collect()))
     }
@@ -199,13 +202,16 @@ fn spec() -> VmSpec {
         vcpus: 2,
         memory_mib: 1024,
         disks: vec![Disk {
+            volume: "web-1-root".into(),
             serial: "root".into(),
             read_only: false,
             boot: true,
         }],
         nics: vec![Nic {
             mac: Mac::new([0x52, 0x54, 0, 0, 0, 1]).unwrap(),
+            vlan: 120,
         }],
+        vars: "web-1-vars".into(),
         cloud_init: Some(CloudInit {
             user: "nl".into(),
             ssh_keys: vec![],
@@ -263,7 +269,9 @@ async fn start_runs_powers_down_and_exits() {
     let id = spec().id;
     assert_eq!(h.see(&id).await.unwrap().qemu, Qemu::Absent);
     assert_eq!(
-        h.open_disks(&id, 3, 5, &key("open-disks")).await.unwrap(),
+        h.open_disks(&spec(), 3, 5, &key("open-disks"))
+            .await
+            .unwrap(),
         Verdict::Done
     );
     assert_eq!(
@@ -345,12 +353,16 @@ async fn kill_ends_the_slot() {
 async fn a_refused_epoch_is_fenced_and_drained() {
     let (h, launcher) = host("fenced");
     let id = spec().id;
-    h.open_disks(&id, 3, 5, &key("open-disks")).await.unwrap();
+    h.open_disks(&spec(), 3, 5, &key("open-disks"))
+        .await
+        .unwrap();
     h.start(&spec(), 3, 5, &key("start")).await.unwrap();
     // A newer holder opened the volumes elsewhere at epoch 7.
     h.volumes.check(7).unwrap();
     assert_eq!(
-        h.open_disks(&id, 4, 5, &key("open-disks")).await.unwrap(),
+        h.open_disks(&spec(), 4, 5, &key("open-disks"))
+            .await
+            .unwrap(),
         Verdict::Failed
     );
     assert_eq!(h.see(&id).await.unwrap().qemu, Qemu::Fenced);
@@ -507,7 +519,9 @@ async fn a_slot_freed_with_no_exit_is_an_end() {
 async fn nothing_is_closed_under_a_qemu_that_is_still_there() {
     let (h, launcher) = host("still-there");
     let id = spec().id;
-    h.open_disks(&id, 3, 5, &key("open-disks")).await.unwrap();
+    h.open_disks(&spec(), 3, 5, &key("open-disks"))
+        .await
+        .unwrap();
     h.start(&spec(), 3, 5, &key("start")).await.unwrap();
     *launcher.0.unkillable.lock().unwrap() = true;
     assert_eq!(

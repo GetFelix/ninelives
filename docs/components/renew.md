@@ -1,7 +1,11 @@
 # Renewal helper (`nl-renew`)
 
 Status: design, in review. Part of S19, one machine with its own credentials
-([#63](https://github.com/GetFelix/ninelives/issues/63)).
+([#63](https://github.com/GetFelix/ninelives/issues/63)). Slices 2 to 4 are
+built in [`join/`](../../join/): the join's three `NINELIVES_*` lines
+(`exchange::issuer_lines`), the library (`renewal.rs`) and the `nl-renew`
+binary (`renewd.rs`). No image lists the names in `join_env` or runs a
+helper yet; that is slice 5.
 
 `nl-renew` keeps one service's certificates alive after the join. The
 issuer's side of every message is fixed in the [issuer design](issuer.md#renewal)
@@ -42,7 +46,7 @@ in one rename ([trust updater](trust-updater.md)):
 | `credentials/<service>/*.pem`, `*.key` | Read; written at a renewal | The certificates and keys it renews |
 | `credentials/<service>/renew/pending.key` | Written before connecting; removed after the new files are in place | The new keys, so a lost answer is retried with the same keys ([issuer design](issuer.md#renewal)) |
 | `credentials/<service>/renew/renewed.pem` | Written when the answer has been checked, before any installed file is touched; removed last | The new certificates, so a crash during the install is finished from the disk |
-| `trust/current/issuer.pem` | Read | The issuer CA root the issuer's server certificate must chain to |
+| `trust/current/issuer.pem` | Read | The issuer CA root, or either of two while it is rotated ([trust updater](trust-updater.md)), that the issuer's server certificate must chain to |
 | The other roots in `trust/current/` | Read | What each new certificate must chain to |
 | `trust-inbox/<service>/` | Written | A newer trust set for `nl-trust` ([trust updater](trust-updater.md)); slice 7 |
 | `join/env` | Not read | The issuer's addresses come as `join_env` (below) |
@@ -122,7 +126,7 @@ schedule nor the check of the issuer's certificate means anything then.
 5. Send Renew, read one answer, close.
 6. On Renewed: check each certificate before anything is written. Its
    public key is the pending key for its kind, its kind, names, node id and
-   incarnation are the current certificate's, it chains to the root for
+   incarnation are the current certificate's, it chains to a root for
    its kind in `trust/current/`, and its validity has started by the
    issuer's time in the answer. Any mismatch is the issuer's fault: record
    it, keep the old files and the pending keys, and retry in an hour.
@@ -144,7 +148,10 @@ schedule nor the check of the issuer's certificate means anything then.
   if the first was signed the issuer answers it as a re-delivery.
 - After it, step 8 runs again from its start, at the next start and before
   anything else. Every write in it gives the same files however often it
-  runs. It checks the certificates again as step 6 does, by its own clock.
+  runs. It checks the certificates again as step 6 does, by its own clock,
+  but installs ones that expired while the machine was off: the ones they
+  replace expired first, and the issuer knows only the new ones as current,
+  so a break-glass renewal has to present those.
 - `renewed.pem` with no `pending.key` means every kind is installed, and it
   is removed. The keys go first because the other order could leave
   `pending.key` beside certificates that already use its keys, and a Renew

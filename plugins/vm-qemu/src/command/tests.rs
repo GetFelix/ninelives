@@ -8,6 +8,7 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
         memory_mib: 4096,
         disks: (0..disks)
             .map(|i| Disk {
+                volume: format!("vm-d{i}"),
                 serial: format!("d{i}"),
                 read_only: i == 1,
                 boot: i == 0,
@@ -16,8 +17,10 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
         nics: (0..nics)
             .map(|i| Nic {
                 mac: Mac::new([0x52, 0x54, 0, 0, 0, (i as u8).wrapping_add(1)]).unwrap(),
+                vlan: 120,
             })
             .collect(),
+        vars: "vm-vars".into(),
         cloud_init: None,
     }
 }

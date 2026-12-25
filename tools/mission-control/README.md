@@ -78,8 +78,20 @@ dx bundle --platform web --release         # target/dx/mission-control/release/w
 dx build --platform desktop --release      # target/dx/mission-control/release/linux/app
 ```
 
+CI opens every page of the web build in Chrome at three widths and keeps the
+screenshots as the run's `mission-control-pages` artifact. To do the same on
+Linux, with Chrome, ChromeDriver and axe-core's `axe.min.js`:
+
+```sh
+python3 ../../scripts/mission_control_pages.py --site target/dx/mission-control/release/web/public \
+  --csp csp.txt --axe axe.min.js --out pages
+```
+
+A new route needs a line in that script's `PAGES`.
+
 The web build is static files; the router needs every unknown path to serve
-`index.html`. Mobile (`--platform android` or `ios`) needs the Android SDK or
+`index.html`. Send the one line in `csp.txt` as the `Content-Security-Policy`
+header of every response. Mobile (`--platform android` or `ios`) needs the Android SDK or
 Xcode and has not been built yet.
 
 ## Layout
@@ -88,6 +100,8 @@ Xcode and has not been built yet.
 - `src/shell.rs`: top bar, resource tree, request strip, keys and search.
 - `src/pages/`: one file per page.
 - `src/ui.rs`: cards, panels, gauges, donut, area chart.
+- `src/page.rs`: what goes around Dioxus to the page itself, keys and saving a
+  file, for the browser and for the desktop's web view.
 - `src/chart.rs`: chart geometry as strings, tested without a renderer.
 - `src/data.rs`: the sample cluster.
 - `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.

@@ -22,7 +22,7 @@ pub(crate) use cluster::Cluster;
 pub(crate) use create::Create;
 pub(crate) use machines::Machines;
 pub(crate) use node::Node;
-pub(crate) use overview::Overview;
+pub(crate) use overview::{Overview, needs};
 pub(crate) use resource::{Resource, Resources};
 pub(crate) use run::Run;
 pub(crate) use stats::Stats;

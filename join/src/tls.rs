@@ -319,6 +319,18 @@ impl<S: Read + Write> Session<S> {
             .map_err(|_| Stop::Retry)
     }
 
+    /// The exporter output a Renew signs (label [`RENEW_EXPORTER_LABEL`],
+    /// empty context).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::exporter`].
+    pub fn renew_exporter(&self) -> Result<[u8; EXPORTER_LEN], Stop> {
+        self.conn
+            .export_keying_material([0u8; EXPORTER_LEN], RENEW_EXPORTER_LABEL, Some(&[]))
+            .map_err(|_| Stop::Retry)
+    }
+
     /// The issuer root the handshake checked against the pin, DER: the
     /// second and last certificate the issuer presented.
     ///

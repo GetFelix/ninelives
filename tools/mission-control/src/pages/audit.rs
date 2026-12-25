@@ -8,7 +8,7 @@ use super::PageHead;
 use crate::access::Act;
 use crate::audit::{self, Filter, Format, Outcome, Source, Taken};
 use crate::teams::{self, Session};
-use crate::ui::Panel;
+use crate::ui::{Panel, Scroll};
 
 #[component]
 pub(crate) fn Audit() -> Element {
@@ -143,18 +143,7 @@ pub(crate) fn Audit() -> Element {
                                 Format::Csv => "text/csv",
                                 Format::JsonLines => "application/x-ndjson",
                             };
-                            move |_| {
-                                // The file's text goes to the page as a message, never
-                                // spliced into the script, so a record cannot run as code.
-                                let e = document::eval(
-                                    r#"const [name, mime, text] = await dioxus.recv();
-                                    const url = URL.createObjectURL(new Blob([text], { type: mime }));
-                                    const a = document.createElement('a');
-                                    a.href = url; a.download = name; a.click();
-                                    setTimeout(() => URL.revokeObjectURL(url), 1000);"#,
-                                );
-                                let _ = e.send((name.clone(), mime, body.clone()));
-                            }
+                            move |_| crate::page::save(&name, mime, &body)
                         },
                         "Download"
                     }
@@ -163,7 +152,7 @@ pub(crate) fn Audit() -> Element {
             }
         }
         section { class: "panel flush",
-            div { class: "scroll",
+            Scroll { label: "Records",
                 table { class: "table dense sticky",
                     thead {
                         tr {
@@ -207,29 +196,31 @@ pub(crate) fn Audit() -> Element {
             }
         }
         Panel { title: "What was read".to_string(), meta: "one range per source".to_string(),
-            table { class: "table dense",
-                thead {
-                    tr {
-                        th { "Source" }
-                        th { "Read" }
-                        th { "Kept by the source from" }
-                        th { "Missing" }
+            Scroll { label: "What was read",
+                table { class: "table dense",
+                    thead {
+                        tr {
+                            th { "Source" }
+                            th { "Read" }
+                            th { "Kept by the source from" }
+                            th { "Missing" }
+                        }
                     }
-                }
-                tbody {
-                    for r in reads.iter() {
-                        tr { key: "{r.source.name()}",
-                            td { "{r.source.name()}" }
-                            td { class: "mono xs", "{r.after.saturating_add(1)} to {r.last}" }
-                            td { class: "mono xs", "{r.oldest}" }
-                            td {
-                                match r.gap() {
-                                    Some((from, to)) => rsx! {
-                                        span { class: "chip danger", "{from} to {to}" }
-                                    },
-                                    None => rsx! {
-                                        span { class: "chip ok", "none" }
-                                    },
+                    tbody {
+                        for r in reads.iter() {
+                            tr { key: "{r.source.name()}",
+                                td { "{r.source.name()}" }
+                                td { class: "mono xs", "{r.after.saturating_add(1)} to {r.last}" }
+                                td { class: "mono xs", "{r.oldest}" }
+                                td {
+                                    match r.gap() {
+                                        Some((from, to)) => rsx! {
+                                            span { class: "chip danger", "{from} to {to}" }
+                                        },
+                                        None => rsx! {
+                                            span { class: "chip ok", "none" }
+                                        },
+                                    }
                                 }
                             }
                         }

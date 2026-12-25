@@ -43,9 +43,11 @@ pub trait Hypervisor: Send + Sync {
     /// Every VM that has anything on this host: a QEMU, fenced or not, or
     /// open volumes. The host loop stops those no longer listed here.
     fn running(&self) -> impl Future<Output = Result<Vec<VmId>>> + Send;
+    /// Opens the VM's volumes, its vars store and each of `spec`'s disks,
+    /// at `epoch` for `version`: the fence goes up before anything starts.
     fn open_disks(
         &self,
-        vm: &VmId,
+        spec: &VmSpec,
         version: u64,
         epoch: u64,
         key: &ActionKey,
@@ -217,15 +219,21 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
     ) -> Result<Verdict> {
         let id = vm(resource)?;
         match step {
-            "open-disks" => self.host.open_disks(&id, version, epoch, key).await,
-            // The spec of the entry `next` saw, at the intent's version.
-            "start" => match desired {
-                Some(desired::Desired::Set { version: v, value }) if *v == version => {
-                    let spec = wire::vm_desired(&id, version, value)?.spec;
+            // Both take the spec of the entry `next` saw, at the intent's
+            // version: open-disks for the volumes it names.
+            "open-disks" | "start" => {
+                let spec = match desired {
+                    Some(desired::Desired::Set { version: v, value }) if *v == version => {
+                        wire::vm_desired(&id, version, value)?.spec
+                    }
+                    _ => bail!("{resource}: {step} with no desired entry at version {version}"),
+                };
+                if step == "start" {
                     self.host.start(&spec, version, epoch, key).await
+                } else {
+                    self.host.open_disks(&spec, version, epoch, key).await
                 }
-                _ => bail!("{resource}: a start with no desired entry at version {version}"),
-            },
+            }
             "power-down" => self.host.power_down(&id, key).await,
             "kill" => self.host.kill(&id, key).await,
             "drain" => self.host.drain(&id, epoch, key).await,

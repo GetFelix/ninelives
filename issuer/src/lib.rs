@@ -17,6 +17,11 @@
 //! retired Fetch. [`serve`] is the port: TLS, checks 1 to 3,
 //! the rate and time limits, and one request per connection.
 //!
+//! [`people`] is `nl-people`, the People CA's service on the same machine
+//! at its own uid: its provisioning, its copy of the operator list, the
+//! one certificate profile it signs, Certify for operators and Person's
+//! checks of an ID token (sign-in.md).
+//!
 //! With the `test-ceremony` feature only, `ceremony` is a throwaway
 //! ceremony for tests; no image build turns it on.
 #![deny(unsafe_code)]
@@ -36,6 +41,7 @@ pub mod join;
 pub mod log;
 pub mod mirror;
 pub mod operators;
+pub mod people;
 pub mod provision;
 pub mod registry;
 pub mod renew;

@@ -62,20 +62,20 @@ pub(crate) fn token_made(token: u32, role: Role, node: &str) -> Entry {
         operator: "ana".into(),
         time: NOW,
         ek: None,
-        address: (role == Role::Core).then(|| core_address(node)),
+        address: (role != Role::Worker).then(|| machine_address(node)),
     })
 }
 
-/// The address the test helpers give `node`'s core tokens, the same for
-/// every token of one node: 10.x.y.z from its name's SHA-256.
-pub(crate) fn core_address(node: &str) -> std::net::IpAddr {
+/// The address the test helpers give `node`'s core and storage tokens, the
+/// same for every token of one node: 10.x.y.z from its name's SHA-256.
+pub(crate) fn machine_address(node: &str) -> std::net::IpAddr {
     use sha2::{Digest, Sha256};
     let h = Sha256::digest(node.as_bytes());
     std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, h[0], h[1], h[2].max(1)))
 }
 
 /// A Formed naming `nodes`, members 1 to N in order, at their
-/// [`core_address`].
+/// [`machine_address`].
 pub(crate) fn formed(nodes: &[&str]) -> Entry {
     Entry::Formed {
         members: (1u64..)
@@ -83,7 +83,7 @@ pub(crate) fn formed(nodes: &[&str]) -> Entry {
             .map(|(member, node)| crate::entry::Founder {
                 node: (*node).to_owned(),
                 member,
-                address: core_address(node),
+                address: machine_address(node),
             })
             .collect(),
         operator: "ana".into(),

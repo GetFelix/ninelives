@@ -283,6 +283,7 @@ fn leaf(kind: Kind, role: Role, spki: [u8; SPKI_LEN]) -> Leaf<'static> {
         spki,
         now: NOW,
         member: None,
+        address: None,
     }
 }
 
@@ -412,10 +413,60 @@ fn a_raft_member_s_certificates_name_it_and_its_address() {
         // The other kinds are as for any core node.
         for kind in [Kind::BrokerTls, Kind::BrokerControlPlaneClient] {
             let mut l = leaf(kind, Role::Core, any_spki());
-            let plain = names(kind, Role::Core, "node-7", &INCARNATION, &w.start, None);
+            let plain = names(
+                kind,
+                Role::Core,
+                "node-7",
+                &INCARNATION,
+                &w.start,
+                None,
+                None,
+            );
             l.member = Some(member);
             let cert = sign(&l, &w.start, &w.cas, &SystemRandom::new()).unwrap();
             assert_eq!(sans(&cert), plain);
+        }
+    }
+}
+
+/// A core or storage machine's fixed address is on its broker's internal
+/// certificate, which peers dial, and a storage machine's also on the
+/// client listener's, which clients dial; never on a core broker's client
+/// listener, a principal's certificate or a worker's storage peer one.
+#[test]
+fn a_broker_s_certificates_name_its_fixed_address() {
+    let w = World::new();
+    let dns = |s: &str| Name::Dns(s.into());
+    for address in ["10.0.0.21", "fd00::21"] {
+        let address: IpAddr = address.parse().unwrap();
+        let sign_as = |kind, role| {
+            let mut l = leaf(kind, role, any_spki());
+            l.address = Some(address);
+            sans(&sign(&l, &w.start, &w.cas, &SystemRandom::new()).unwrap())
+        };
+        assert_eq!(
+            sign_as(Kind::BrokerTls, Role::Storage),
+            [dns("node-7"), dns("broker.lab.example"), Name::Ip(address)]
+        );
+        for role in [Role::Core, Role::Storage] {
+            assert_eq!(
+                sign_as(Kind::BrokerInternal, role),
+                [dns("node-7"), Name::Ip(address)]
+            );
+        }
+        assert_eq!(sign_as(Kind::BrokerTls, Role::Core), [dns("node-7")]);
+        assert_eq!(sign_as(Kind::StoragePeer, Role::Worker), [dns("node-7")]);
+        for kind in [Kind::FelixdClient, Kind::BrokerControlPlaneClient] {
+            let plain = names(
+                kind,
+                Role::Storage,
+                "node-7",
+                &INCARNATION,
+                &w.start,
+                None,
+                None,
+            );
+            assert_eq!(sign_as(kind, Role::Storage), plain);
         }
     }
 }

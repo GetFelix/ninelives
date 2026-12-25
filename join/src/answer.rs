@@ -12,6 +12,12 @@
 //!   that names it, `new` or `existing`, and the cluster id they name. A
 //!   founding member (`new`) gets the bootstrap seed, and no other machine
 //!   does.
+//! - The broker's advertised addresses (formation.md, "A broker's own
+//!   address"): `FELIX_NODE_ADVERTISE_ADDR` only where the role runs a
+//!   broker, at the internal port; `FELIX_CLIENT_ADVERTISE_ADDR` only on a
+//!   storage machine, beside it and at the same address; each an address a
+//!   connection can go to, written the one way the issuer writes it; on a
+//!   Raft member, the address the peer list gives it.
 //! - Each root's SubjectPublicKeyInfo hashes to the fingerprint the config
 //!   pins, and the root is a P-256 CA that signed itself and is valid now.
 //! - Each leaf holds the public key the join made for its kind, has exactly
@@ -24,7 +30,7 @@
 //!   the control-plane API certificate, carries the address the peer list
 //!   gives this member.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
@@ -33,7 +39,7 @@ use sha2::{Digest, Sha256};
 use webpki::{EndEntityCert, KeyUsage, VerifiedPath};
 
 use crate::clock;
-use crate::config::Roots;
+use crate::config::{self, Roots};
 use crate::der::{self, Cert, ECDSA_WITH_SHA256, EKU_CLIENT, EKU_SERVER, San};
 use crate::keys::{KeySet, SPKI_LEN, SPKI_PREFIX};
 use crate::state::{Reason, Role, Stop};
@@ -84,16 +90,28 @@ pub const RAFT_STATE_ENV: &str = "FELIX_RAFT_INITIAL_CLUSTER_STATE";
 /// policy sends it to every machine.
 pub const RAFT_CLUSTER_ID_ENV: &str = "FELIX_RAFT_CLUSTER_ID";
 
+/// The address and internal port a broker's peers reach it on, on every
+/// role that runs a broker (formation.md, "A broker's own address").
+pub const NODE_ADVERTISE_ENV: &str = "FELIX_NODE_ADVERTISE_ADDR";
+/// The address and client port clients reach a storage broker on.
+pub const CLIENT_ADVERTISE_ENV: &str = "FELIX_CLIENT_ADVERTISE_ADDR";
+
 /// The names the issuer sets per machine, which the cluster's `config` env
 /// may not carry.
-pub const ISSUER_OWN_ENV: [&str; 6] = [
+pub const ISSUER_OWN_ENV: [&str; 8] = [
     NODE_ID_ENV,
     BROKERS_ENV,
     BROKER_NODE_ID_ENV,
     RAFT_NODE_ID_ENV,
     RAFT_PEERS_ENV,
     RAFT_STATE_ENV,
+    NODE_ADVERTISE_ENV,
+    CLIENT_ADVERTISE_ENV,
 ];
+
+/// The broker's internal (peer) port, which the image binds
+/// (`FELIX_INTERNAL_BIND`) and [`NODE_ADVERTISE_ENV`] names.
+pub const BROKER_INTERNAL_PORT: u16 = 5001;
 
 /// The control plane's Raft peer port, which every peer list names.
 pub const RAFT_PORT: u16 = 9444;
@@ -130,6 +148,14 @@ pub fn raft_peer(member: u64, address: IpAddr) -> String {
         IpAddr::V4(a) => format!("{member}={a}:{RAFT_PORT}"),
         IpAddr::V6(a) => format!("{member}=[{a}]:{RAFT_PORT}"),
     }
+}
+
+/// `address:port` as Felix reads a socket address, an IPv6 address in
+/// brackets: the one spelling of [`NODE_ADVERTISE_ENV`] and
+/// [`CLIENT_ADVERTISE_ENV`].
+#[must_use]
+pub fn socket_address(address: IpAddr, port: u16) -> String {
+    SocketAddr::new(address, port).to_string()
 }
 
 /// A member number as the issuer writes it: decimal, 1 or more, no
@@ -417,7 +443,50 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<Option<Membe
     if issued.seed.as_deref().is_some_and(|s| !wire::valid_seed(s)) {
         return Err(());
     }
-    check_raft(issued)
+    let member = check_raft(issued)?;
+    let node = check_advertised(issued)?;
+    // A Raft member's broker is at the address its peers know it by.
+    if let (Some(m), Some(at)) = (&member, node)
+        && m.address != at
+    {
+        return Err(());
+    }
+    Ok(member)
+}
+
+/// The broker's advertised addresses (formation.md, "A broker's own
+/// address"): the peer address only where the role runs a broker, at
+/// [`BROKER_INTERNAL_PORT`]; the client address only on a storage machine,
+/// beside the peer address and at the same IP address. Each must be one a
+/// connection can go to, spelled as the issuer writes it. Returns the
+/// peer address's IP address, if the answer gives one.
+fn check_advertised(issued: &Issued) -> Result<Option<IpAddr>, ()> {
+    let get = |name: &str| {
+        issued
+            .env
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_bytes())
+    };
+    let node = match get(NODE_ADVERTISE_ENV) {
+        None => None,
+        Some(value) => {
+            let at = config::parse_address(value).ok_or(())?;
+            if at.port() != BROKER_INTERNAL_PORT
+                || !kinds_for(issued.role).contains(&Kind::BrokerInternal)
+            {
+                return Err(());
+            }
+            Some(at.ip())
+        }
+    };
+    if let Some(value) = get(CLIENT_ADVERTISE_ENV) {
+        let at = config::parse_address(value).ok_or(())?;
+        if issued.role != Role::Storage || node != Some(at.ip()) {
+            return Err(());
+        }
+    }
+    Ok(node)
 }
 
 /// A root that passed: its DER, kept for webpki to anchor on.

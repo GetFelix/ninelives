@@ -446,7 +446,7 @@ fn read_record(fields: &mut Fields, tag: u16, content: &[u8]) -> Result<(), Conf
 /// one a connection can go to: not port 0, not unspecified, multicast or
 /// broadcast. One spelling per address keeps the duplicate check and the logs
 /// honest.
-fn parse_address(content: &[u8]) -> Option<SocketAddr> {
+pub(crate) fn parse_address(content: &[u8]) -> Option<SocketAddr> {
     let text = std::str::from_utf8(content).ok().filter(|t| t.is_ascii())?;
     let address = if text.starts_with('[') {
         let v6: SocketAddrV6 = text.parse().ok()?;

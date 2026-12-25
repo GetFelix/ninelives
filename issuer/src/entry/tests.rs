@@ -195,6 +195,7 @@ fn only_a_core_token_holds_an_ek_pin_and_an_image_s_name_is_visible_ascii() {
     t.ek = Some([1; 32]);
     let mut body = Entry::TokenMade(TokenMade {
         ek: None,
+        address: None,
         ..t.clone()
     })
     .encode()
@@ -595,14 +596,14 @@ fn a_token_made_before_addresses_still_reads() {
     assert_eq!(Entry::decode(&bytes).unwrap(), old);
     // With one, tag 11 is its bytes, last.
     let bytes = Entry::TokenMade(t.clone()).encode().unwrap();
-    let address = testutil::core_address("c7");
+    let address = testutil::machine_address("c7");
     let IpAddr::V4(v4) = address else { panic!() };
     assert_eq!(bytes[bytes.len() - 8..bytes.len() - 4], [0, 11, 0, 4]);
     assert_eq!(bytes[bytes.len() - 4..], v4.octets());
 }
 
 #[test]
-fn only_a_core_token_holds_an_address_of_four_or_sixteen_bytes() {
+fn a_worker_s_token_holds_no_address_and_others_four_or_sixteen_bytes() {
     let Entry::TokenMade(t) = testutil::token_made(8, Role::Worker, "w8") else {
         panic!()
     };
@@ -610,7 +611,7 @@ fn only_a_core_token_holds_an_address_of_four_or_sixteen_bytes() {
     ninelives_join::records::push(&mut body, 11, &[10, 0, 0, 8]).unwrap();
     assert_eq!(Entry::decode(&body), Err(EntryError::Field(11)));
     let worker = Entry::TokenMade(TokenMade {
-        address: Some(testutil::core_address("w8")),
+        address: Some(testutil::machine_address("w8")),
         ..t
     });
     assert_eq!(worker.encode(), Err(EntryError::Field(11)));
@@ -627,6 +628,22 @@ fn only_a_core_token_holds_an_address_of_four_or_sixteen_bytes() {
         let mut b = plain.clone();
         ninelives_join::records::push(&mut b, 11, &vec![1; len]).unwrap();
         assert_eq!(Entry::decode(&b), Err(EntryError::Field(11)), "{len}");
+    }
+    // A storage token reads with its address, and without one, as one made
+    // before storage machines had addresses.
+    let Entry::TokenMade(storage) = testutil::token_made(9, Role::Storage, "s9") else {
+        panic!()
+    };
+    assert!(storage.address.is_some());
+    for t in [
+        storage.clone(),
+        TokenMade {
+            address: None,
+            ..storage
+        },
+    ] {
+        let entry = Entry::TokenMade(t);
+        assert_eq!(Entry::decode(&entry.encode().unwrap()).unwrap(), entry);
     }
 }
 
@@ -698,7 +715,7 @@ fn a_founding_set_is_one_three_or_five_numbered_in_order() {
         members: vec![Founder {
             node: "a".into(),
             member: 2,
-            address: testutil::core_address("a"),
+            address: testutil::machine_address("a"),
         }],
         operator: "ana".into(),
         time: NOW,

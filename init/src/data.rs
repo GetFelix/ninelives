@@ -333,9 +333,15 @@ pub(crate) fn dirs(config: &Config) -> Vec<Dir> {
     // setgid again, so each service can read the credentials the join and
     // its renewal helper write for it; the helper runs at the service's
     // uid, hence the group write bit. Without a join nothing writes there,
-    // and a root-owned directory its group could write would break I19.
+    // and a root-owned directory its group could write would break I19. A
+    // role variant has none of its own: it uses its service's, which the
+    // join writes under the service's name.
     let credentials_mode = if first_boot.is_some() { 0o2770 } else { 0o2750 };
-    for s in &config.services {
+    for s in config
+        .services
+        .iter()
+        .filter(|s| s.role_variant_of.is_none())
+    {
         dirs.push(dir(
             &format!("credentials/{}", s.name),
             (join.0, s.gid),

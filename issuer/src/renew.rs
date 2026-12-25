@@ -470,6 +470,16 @@ impl<D: Disk> Renewals<'_, D> {
             .start()
             .ok_or(Why::Registry(state::Refusal::Start))?;
         let member = self.member(id, node)?;
+        // The address its certificates keep naming, as its join's did.
+        let address = match node.role {
+            Role::Core | Role::Storage => self
+                .registry
+                .state()
+                .founder(id)
+                .map(|f| f.address)
+                .or(node.address),
+            Role::Worker => None,
+        };
         let mut certs = Vec::with_capacity(signing.len());
         for s in signing {
             let leaf = cert::sign(
@@ -482,6 +492,7 @@ impl<D: Disk> Renewals<'_, D> {
                     spki: s.spki,
                     now,
                     member,
+                    address,
                 },
                 start,
                 self.cas,

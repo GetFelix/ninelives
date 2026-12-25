@@ -1,12 +1,12 @@
 # Network service (`nl-network`)
 
-Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not built yet. Answers the open question in
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Answers the open question in
 [init.md](init.md#open-questions), "Which DHCP client, and whether it
 splits", and the DNS row under it, within what
 [#69](https://github.com/GetFelix/ninelives/issues/69) decided for the
 applier ([Bounding the clock and the network helpers](init.md#bounding-the-clock-and-the-network-helpers)).
-The choices that are Gabriel's are at the end, each with a pick. Not
-built.
+The choices that are Gabriel's are at the end, each with a pick. The
+pick is built in [`network/`](../../network/); no image runs it.
 
 ## What it does
 
@@ -33,6 +33,8 @@ only the parser's typed answers.
   (15, 119), NTP servers (42), static routes (33), vendor options (43),
   proxy and boot options are read past and dropped. A search domain from
   the network would make short names resolve somewhere the network chose.
+- **No RELEASE.** A restart or a reboot asks for the same address again,
+  which the cluster's records of peer addresses rely on.
 - **No lease kept across boots** (no INIT-REBOOT). Each boot starts with a
   DISCOVER; a cloud's server gives the same address back. The service
   writes nothing to `$DATA` and runs with or without the data partition.
@@ -104,10 +106,12 @@ again, so a parser bug reaches no further than a typed lease would.
 
 ### Which NICs
 
-A NIC is one rtnetlink reports as `ARPHRD_ETHER`, with a parent device
+A NIC is one rtnetlink reports as `ARPHRD_ETHER` with a MAC, never
+loopback, that the service's `--nic` arguments allow. `--nic any`, on
+every image today, takes a link with a parent device
 (`IFLA_PARENT_DEV_NAME`, which bridges, VLANs, taps and veths lack) and no
-`IFLA_INFO_KIND`, and whose name or MAC the service's `--nic` arguments
-allow: `--nic any` on every image today. Each gets its own lease. Default
+`IFLA_INFO_KIND`; `name:<name>` and `mac:<MAC>` take that link as the
+image names it. Each gets its own lease. Default
 routes carry metric 100 plus the NIC's position in index order, so the
 first NIC's wins and the next takes over if that lease ends.
 
@@ -144,7 +148,7 @@ current ones counts; in REQUESTING, RENEWING and REBINDING only from the
 server chosen. A NAK goes back to INIT after 10 s, never at once. At T1 a
 REQUEST goes to the server's address at the Ethernet address the ack came
 from; at T2 it is broadcast; at the lease's end the address and its routes
-are removed. A new ack that changes nothing changes nothing on the NIC.
+are removed. A NAK while renewing or rebinding removes them at once. A new ack that changes nothing changes nothing on the NIC.
 
 ### `/run/resolv/resolv.conf`
 
@@ -165,12 +169,13 @@ lookup, which TLS must then hold.
 - N3. Every address and route the applier adds comes from a lease that
   passed the bounds above; it never touches loopback or an interface that
   is not a chosen NIC.
-- N4. Every frame the applier sends is a DISCOVER, REQUEST or RELEASE it
-  built itself, from its own MAC, to port 67.
+- N4. Every frame the applier sends is a DISCOVER or REQUEST it built
+  itself, from its own MAC, to port 67.
 - N5. No NIC sends more than one DISCOVER in 4 s, or restarts from a NAK
   sooner than 10 s, whatever the network sends.
 - N6. A lease is never used past its end; at its end the address and every
-  route it added are gone.
+  route it added are gone. The address carries the lease as its kernel
+  lifetime, so this holds even with the applier stopped.
 
 ## Failure modes
 
@@ -215,7 +220,7 @@ T20 and T70 are this service's. What it defends against:
 
 ## Test plan
 
-- Unit and property tests in `network/` (no root): every refusal of the
+- Unit and property tests in `network/` (no root), built: every refusal of the
   frame parser, built and mutated replies (each byte, truncations, random
   bytes) never panic and either parse to a lease that passes the bounds or
   are refused; the lease bounds one rule at a time; the state machine on a
@@ -223,9 +228,12 @@ T20 and T70 are this service's. What it defends against:
   chaddr and server, NAK, renew, rebind, expiry, N6); the parser messages
   round trip and every wrong length is refused; the netlink requests byte
   for byte.
-- As root in a network namespace (CI, as net-bridge's job): a veth pair, a
-  small server on one end, the client on the other: address, routes, MTU
-  and resolv.conf as leased, then removed at expiry.
+- As root in a network namespace (CI's `network` job, as net-bridge's),
+  built: a veth pair, a small server on one end, both services on the
+  other: address, default route, MTU and resolv.conf as leased, `CAP_NET_RAW`
+  gone from the applier, a renewal from the leased address at T1, and the
+  address and route removed when the server answers it with a NAK. The
+  parser refuses another uid and drops a malformed message.
 - qemu: the test image's boot on qemu's user network gets 10.0.2.15/24 and
   a default route through 10.0.2.2, and the inspector sees `CAP_NET_RAW`
   gone from the applier and no capability in the parser.
@@ -236,7 +244,7 @@ Accepted on 2026-12-25 with the pick in each row; the other options are kept for
 
 | Choice | Options | Decided, and why |
 |---|---|---|
-| Which client | dhcpcd with its privilege separation; our own small client in Rust | **Our own.** dhcpcd's separation starts as root to change uid and chroot, which no service may (S24), and its privileged side carries out what the unprivileged side asks rather than a bounded lease; it is tens of thousands of lines of C. The client here is a few thousand lines of Rust with no dependency beyond rustix and libc. |
+| Which client | dhcpcd with its privilege separation; our own small client in Rust | **Our own.** dhcpcd's separation starts as root to change uid and chroot, which no service may (S24), and its privileged side carries out what the unprivileged side asks rather than a bounded lease; it is tens of thousands of lines of C. The client here is about 3,000 lines of Rust with its comments, and 2,400 of tests, with no dependency beyond rustix and libc. |
 | Share guest-dhcp's parser | One wire crate for both; separate | **Separate for now.** guest-dhcp reads requests from a guest; this reads replies from the network, with other refusals. Only the checksum and framing (about 100 lines) are the same; a shared crate once both are merged. |
 | Where the parser runs | Its own service and uid (above); a child of the applier that drops its capabilities and confines itself | **Its own service**, as init.md's table says: its own uid, cgroup and init-compiled profile, with no new init code but the socket directory. A child pool cannot be used: pools are for services with no ambient capability. |
 | Which NICs | Every physical Ethernet NIC; only the first; ones the image or the config partition names | **Every physical Ethernet NIC**, default routes by metric. The `--nic` list lets an image name them later. |

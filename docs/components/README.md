@@ -34,4 +34,4 @@ code. The required sections are in
 | VM image library | [vm-images.md](vm-images.md) ([#328](https://github.com/GetFelix/ninelives/issues/328)) | Design in review, bytes in S3-compatible storage decided; the shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/) |
 | Restart on another machine (`vm-ha`) | [vm-ha.md](vm-ha.md) ([#333](https://github.com/GetFelix/ninelives/issues/333)) | Design draft; the step is built in [`plugins/vm-ha/`](../../plugins/vm-ha/); the workload around it and the peer link it needs ([0029](../decisions/0029-storage-peer-certificates.md)) are not |
 | Workload library | [library.md](library.md) ([0024](../decisions/0024-workload-library.md)) | Design in review; not built |
-| Network service (`nl-network`) | [network.md](network.md) | Accepted; not built |
+| Network service (`nl-network`) | [network.md](network.md) | Accepted; both services are built in [`network/`](../../network/) and tested in a network namespace; no image runs them |

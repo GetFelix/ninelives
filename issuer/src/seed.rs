@@ -32,14 +32,24 @@ pub const FELIXD_GROUP: &str = "felixd";
 pub const BROKER_GROUP: &str = "broker";
 
 /// felixd's node role, which `felixd init` gives its policies: felixd
-/// names it `role:felixd.<namespace>.node`. The namespace NineLives' felixd
-/// runs in is not settled; this is the name the seed uses until it is.
-pub const FELIXD_NODE_ROLE: &str = "role:felixd.ninelives.node";
-/// The role the brokers' group is granted. Felix defines no broker role
-/// and its policies are not settled (a broker needs `node.view` over
-/// `cluster:*`, which no tenant grant reaches); this is the name the seed
-/// uses until they are.
+/// names it `role:felixd.<namespace>.node`, and NineLives leaves
+/// `FELIX_NAMESPACE` at felixd's `default` (felixd-contract.md).
+pub const FELIXD_NODE_ROLE: &str = "role:felixd.default.node";
+/// The role the brokers' group is granted: `node.view` over `cluster:*`,
+/// which a broker's credential needs for the catalog feeds (Felix's
+/// control-plane.md, "Metadata API authorization"). Only the bootstrap can
+/// write a cluster-scope rule ("Day 0"), so the seed does.
 pub const BROKER_ROLE: &str = "role:ninelives.broker";
+/// The operators' cluster role: `tenant.manage`, `node.view` and
+/// `node.manage` over `cluster:*` (Felix's "Day 0"), beside tenant admin.
+pub const OPERATOR_ROLE: &str = "role:ninelives.operator";
+/// The cluster-scope rules the seed writes, by role.
+const CLUSTER_POLICIES: [(&str, &str); 4] = [
+    (BROKER_ROLE, "node.view"),
+    (OPERATOR_ROLE, "tenant.manage"),
+    (OPERATOR_ROLE, "node.view"),
+    (OPERATOR_ROLE, "node.manage"),
+];
 
 /// One assertion key, as the seed's inline JWKS carries it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,10 +142,16 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         ));
     }
     let group = |name: &str| format!("group:{issuer}#{name}");
-    let mut policies = Vec::with_capacity(inputs.founders.len());
+    let mut policies: Vec<String> = CLUSTER_POLICIES
+        .iter()
+        .map(|(role, action)| {
+            format!(r#"{{"subject":"{role}","object":"cluster:*","action":"{action}"}}"#)
+        })
+        .collect();
     let mut groupings = vec![
         (group(FELIXD_GROUP), FELIXD_NODE_ROLE.to_owned()),
         (group(BROKER_GROUP), BROKER_ROLE.to_owned()),
+        (group(OPERATORS_GROUP), OPERATOR_ROLE.to_owned()),
     ];
     for f in inputs.founders {
         let node = plain(&f.node)?;

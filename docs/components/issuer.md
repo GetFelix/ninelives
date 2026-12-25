@@ -232,9 +232,12 @@ Decided, for the issuer's side:
   [formation](formation.md#the-cluster-tenant) gives it, from Start's
   names, the cluster id as `display_name`, the active then the standby
   assertion key as the inline JWKS, and the founding set; the same bytes
-  for every founder. The two role names it grants that are not settled
-  elsewhere are named constants (`role:felixd.ninelives.node`,
-  `role:ninelives.broker`) until they are.
+  for every founder. It grants felixd's node role,
+  `role:felixd.default.node` (felixd's name for its node role in the
+  `default` namespace NineLives uses), and two roles of NineLives' own
+  with cluster-scope rules, which only the bootstrap can write:
+  `role:ninelives.broker` (`node.view`) and `role:ninelives.operator`
+  (`tenant.manage`, `node.view`, `node.manage`).
 
 ### Renewal
 

@@ -458,6 +458,7 @@ fn run(command: Command) -> ExitCode {
             path,
             from,
             to,
+            calls,
             max_inputs,
             json,
             conn,
@@ -513,6 +514,7 @@ fn run(command: Command) -> ExitCode {
                     from,
                     to,
                     max_inputs,
+                    calls,
                 };
                 match whatif::what_if(&felix, &id, candidate, options).await {
                     Ok(compared) => {

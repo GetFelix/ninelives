@@ -101,7 +101,7 @@ fn conn(port: u16, token_file: &Path) -> CpConn {
     CpConn {
         address: format!("localhost:{port}"),
         tenant: "cluster".to_owned(),
-        token_file: token_file.to_owned(),
+        token_file: Some(token_file.to_owned()),
         ca_file: testdata("ca.pem"),
         identity: None,
         timeout: Duration::from_secs(10),
@@ -266,4 +266,47 @@ fn a_grant_reads_the_policies_then_posts_the_rule() {
     assert_eq!(sent["subject"], "group:iss#node-store-3");
     assert_eq!(sent["object"], "node:store-3");
     assert_eq!(sent["action"], "node.manage");
+}
+
+#[test]
+fn an_exchange_carries_the_assertion_and_a_refresh_no_bearer() {
+    use crate::tokens::{Audience, Felix};
+    let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+    let mut minting = conn(port, Path::new("/nowhere"));
+    minting.token_file = None;
+    let mut cp = Https::new(&minting).unwrap();
+    let answer = cp.exchange(b"aa.bb.cc", Audience::ControlPlane).unwrap();
+    assert!(answer.starts_with(b"HTTP/1.1 200 OK"));
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("POST /v1/tenants/cluster/token/exchange HTTP/1.1\r\n"));
+    assert!(request.contains("\r\nAuthorization: Bearer aa.bb.cc\r\n"));
+    assert!(request.ends_with("\r\n\r\n{\"audience\":\"felix-controlplane\"}"));
+
+    let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+    let mut minting = conn(port, Path::new("/nowhere"));
+    minting.token_file = None;
+    let mut cp = Https::new(&minting).unwrap();
+    cp.refresh(b"id.secret", Audience::Broker).unwrap();
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("POST /v1/tenants/cluster/token/refresh HTTP/1.1\r\n"));
+    assert!(!request.contains("Authorization"));
+    assert!(
+        request
+            .ends_with("\r\n\r\n{\"refresh_token\":\"id.secret\",\"audience\":\"felix-broker\"}")
+    );
+    // The calls that need a bearer refuse to go without one.
+    assert!(cp.revoke("abc").unwrap_err().contains("--token-file"));
+}
+
+#[test]
+fn a_control_plane_nobody_answers_on_was_never_sent_to() {
+    use crate::tokens::{Audience, Felix};
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = gone.local_addr().unwrap().port();
+    drop(gone);
+    let mut minting = conn(port, Path::new("/nowhere"));
+    minting.token_file = None;
+    let mut cp = Https::new(&minting).unwrap();
+    let failed = cp.refresh(b"id.secret", Audience::Broker).unwrap_err();
+    assert!(!failed.sent, "{failed:?}");
 }

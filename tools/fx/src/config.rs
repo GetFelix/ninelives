@@ -56,6 +56,8 @@ pub(crate) enum Command {
     },
     /// `fx vm import --dry-run`: a report on a backup, with no cluster.
     Import(Box<crate::import::Ask>),
+    /// `fx cluster token|init`: an operator's Felix tokens, and `felixd init`.
+    Cluster(Box<crate::cluster::Cluster>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
@@ -144,6 +146,13 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--address <ip>] [--lifetime-mins <n>] [--from <prefix>] [--yes]
              [issuer settings]
        fx issuer form <node>... [--yes] [issuer settings]
+       fx issuer remove-operator <name> [--yes] [issuer settings]
+             [control plane settings]
+       fx cluster token --audience controlplane|broker [--json]
+             [--token-dir <dir>] issuer settings control plane settings
+       fx cluster init --felixd <path> --admission <path> --brokers <list>
+             --server-name <name> [--namespace <ns>] [--replication-factor <n>]
+             [--yes] [--token-dir <dir>] issuer settings control plane settings
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
@@ -290,11 +299,23 @@ Issuer settings, for fx issuer and fx node replace --yes, each required:
   --operator-key <path>      FX_OPERATOR_KEY  its PKCS#8 key, private to you
 
 Control plane settings, for fx issuer make-token core|storage, which grants
-the new node's group node.manage over it before making the token, and for
-fx node replace --yes: --control-plane <host:port> (FX_CONTROL_PLANE), whose
-host is the name on its certificate, with --tenant, --token-file and
---ca-file above, and --cert-file and --key-file when it asks for a
-certificate.
+the new node's group node.manage over it before making the token, for fx
+issuer remove-operator --yes, which then revokes the operator's Felix
+principal, and for fx node replace --yes: --control-plane <host:port>
+(FX_CONTROL_PLANE), whose host is the name on its certificate, with
+--tenant, --token-file and --ca-file above, and --cert-file and --key-file
+when it asks for a certificate.
+
+fx cluster token keeps your Felix token for the control plane or the
+brokers good and prints its file, for --token-file: an assertion from the
+issuer for your operator certificate, exchanged at the control plane, then
+refreshed. It takes the control plane settings less --token-file, with
+--cert-file and --key-file required, and keeps the tokens in --token-dir
+(FX_TOKEN_DIR; default $XDG_STATE_HOME/ninelives-fx or
+~/.local/state/ninelives-fx), 0700, each file 0600. fx cluster init gets
+both tokens and runs felixd init with them (FX_FELIXD, FX_ADMISSION,
+FX_BROKERS, FX_SERVER_NAME, FX_NAMESPACE); without --yes it prints what it
+would run and the two files' SHA-256.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
 comparison ran, whatever it found, the workload was accepted and recorded,
@@ -328,6 +349,13 @@ pub(crate) fn parse(
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("cluster") => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::cluster::parse(args.as_slice(), env)
+                .map(|c| Command::Cluster(Box::new(c)));
+        }
         Some("library") => return crate::library::parse(args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
@@ -697,11 +725,12 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
             }
             Ask::Form(nodes)
         }
+        ["remove-operator", name] => Ask::RemoveOperator(operator_name(name)?),
         _ => {
             return Err(
                 "give fx issuer list tokens|nodes|intermediates|images, alerts, keys, revoke-node <id>, \
                  revoke-token <token>, approve <token> <fingerprint>, make-token <role> <node> \
-                 --out <path> or form <node>..."
+                 --out <path>, form <node>... or remove-operator <name>"
                     .to_owned(),
             );
         }
@@ -738,14 +767,17 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     if jwks && !matches!(ask, Ask::Keys { .. }) {
         return Err("--jwks is for fx issuer keys".to_owned());
     }
-    let grants = matches!(&ask, Ask::MakeToken { role, .. } if needs_grant(*role));
+    let grants = matches!(&ask, Ask::MakeToken { role, .. } if needs_grant(*role))
+        || matches!(&ask, Ask::RemoveOperator(_));
     if !grants
         && given
             .iter()
             .any(|(f, _)| crate::controlplane::SETTINGS.iter().any(|(c, _)| c == f))
     {
         return Err(
-            "the control plane settings are for fx issuer make-token core|storage".to_owned(),
+            "the control plane settings are for fx issuer make-token core|storage and \
+             remove-operator"
+                .to_owned(),
         );
     }
     let conn = Box::new(issuer_conn(&given, env)?);
@@ -815,6 +847,24 @@ pub(crate) fn issuer_conn(
         cert_file: need("--operator-cert")?.into(),
         key_file: need("--operator-key")?.into(),
     })
+}
+
+/// An operator's name, as the issuer's list holds one: 1 to 64 bytes of
+/// lowercase letters, digits, `.`, `-`, `_` and `@` (issuer.md,
+/// "Operators").
+pub(crate) fn operator_name(text: &str) -> Result<String, String> {
+    let good = (1..=64).contains(&text.len())
+        && text.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_' | b'@')
+        });
+    if good {
+        Ok(text.to_owned())
+    } else {
+        Err(format!(
+            "{:?} is not an operator name: 1 to 64 of a-z, 0-9, '.', '-', '_' and '@'",
+            crate::render::escape(text.as_bytes())
+        ))
+    }
 }
 
 /// A node id, as the join checks one.
@@ -933,6 +983,50 @@ mod tests {
             "/tmp/op.key",
         ]));
         a
+    }
+
+    #[test]
+    fn remove_operator_takes_a_name_and_the_control_plane() {
+        use crate::issuer::Ask;
+        let none = |_: &str| None;
+        let Command::Issuer {
+            ask,
+            yes,
+            control_plane,
+            ..
+        } = parse(&issuer_args(&["remove-operator", "bo@example.com"]), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ask, Ask::RemoveOperator("bo@example.com".to_owned()));
+        assert!(!yes && control_plane.is_none());
+        let mut words = vec!["remove-operator", "bo", "--yes"];
+        words.extend_from_slice(&[
+            "--control-plane",
+            "cp.cluster.example:8443",
+            "--tenant",
+            "cluster",
+            "--token-file",
+            "/tmp/t",
+            "--ca-file",
+            "/tmp/ca.pem",
+        ]);
+        let Command::Issuer {
+            yes, control_plane, ..
+        } = parse(&issuer_args(&words), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert!(yes);
+        assert_eq!(control_plane.unwrap().tenant, "cluster");
+        for bad in ["Bo", "", "b o", &"a".repeat(65)] {
+            assert!(
+                parse(&issuer_args(&["remove-operator", bad]), &none)
+                    .unwrap_err()
+                    .contains("operator name"),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

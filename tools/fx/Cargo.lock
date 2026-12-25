@@ -1053,6 +1053,7 @@ dependencies = [
  "nl-names",
  "nl-vm-import",
  "ring",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "ruzstd",

@@ -10,8 +10,14 @@ use crate::record::{Ask, Record, Refusal, Start};
 pub enum Input {
     /// A machine's facts, from its service.
     Machine { name: String, facts: Machine },
-    /// A machine got or lost its felixd lease.
-    Lease { machine: String, held: bool },
+    /// A machine got or lost its felixd lease, at the log's time `at`.
+    Lease {
+        machine: String,
+        held: bool,
+        at: i64,
+    },
+    /// Only the log's time, so a machine away long enough is noticed.
+    Tick { at: i64 },
     /// A volume to make, from admission.
     Make {
         volume: String,
@@ -67,7 +73,21 @@ pub enum Output {
         volume: String,
         machines: BTreeSet<String>,
     },
+    /// `gone` stayed away for [`AWAY`]: its copy is made again on `new`,
+    /// whose service makes the file and the holder fills it.
+    Rebuild {
+        volume: String,
+        gone: String,
+        new: String,
+    },
+    /// The copy on `machine` left the record, as the new one was added in
+    /// its place. Its service deletes it if it comes back.
+    Dropped { volume: String, machine: String },
 }
+
+/// How long a machine stays away before its copies are made again
+/// elsewhere: longer than an image upgrade's reboot.
+pub const AWAY: i64 = 15 * 60;
 
 /// The controller's state: every volume's record and every machine's facts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -75,6 +95,8 @@ pub struct Controller {
     pub volumes: BTreeMap<String, Record>,
     pub machines: BTreeMap<String, Machine>,
     pub leases: BTreeSet<String>,
+    /// Machines without their lease, and since when, by the log's time.
+    pub lost: BTreeMap<String, i64>,
 }
 
 impl Controller {
@@ -97,14 +119,17 @@ impl Controller {
                 self.machines.insert(name, facts);
                 Vec::new()
             }
-            Input::Lease { machine, held } => {
+            Input::Lease { machine, held, at } => {
                 if held {
-                    self.leases.insert(machine);
+                    self.leases.insert(machine.clone());
+                    self.lost.remove(&machine);
                 } else {
                     self.leases.remove(&machine);
+                    self.lost.entry(machine).or_insert(at);
                 }
-                Vec::new()
+                self.rebuild(at)
             }
+            Input::Tick { at } => self.rebuild(at),
             Input::Make {
                 volume,
                 length,
@@ -138,6 +163,61 @@ impl Controller {
         }
     }
 
+    /// Makes again, elsewhere, every copy whose machine has been away for
+    /// [`AWAY`], one new machine per copy, while the other copy stays.
+    fn rebuild(&mut self, at: i64) -> Vec<Output> {
+        let away: Vec<String> = self
+            .lost
+            .iter()
+            .filter(|(_, since)| since.saturating_add(AWAY) <= at)
+            .map(|(m, _)| m.clone())
+            .collect();
+        let mut out = Vec::new();
+        let names: Vec<String> = self.volumes.keys().cloned().collect();
+        for volume in names {
+            for gone in &away {
+                let promised = self.promised();
+                let Some(record) = self.volumes.get(&volume) else {
+                    continue;
+                };
+                if !record.placed.contains(gone) || record.replacing.contains_key(gone) {
+                    continue;
+                }
+                let Some(keep) = record
+                    .placed
+                    .iter()
+                    .find(|m| *m != gone && !self.lost.contains_key(*m))
+                else {
+                    continue;
+                };
+                let Some(new) = place::choose_one(
+                    &self.machines,
+                    &promised,
+                    record.length,
+                    &record.labels,
+                    &record.placed,
+                    keep,
+                ) else {
+                    continue;
+                };
+                let mut next = record.clone();
+                next.placed.insert(new.clone());
+                next.replacing.insert(gone.clone(), new.clone());
+                self.volumes.insert(volume.clone(), next.clone());
+                out.push(Output::Rebuild {
+                    volume: volume.clone(),
+                    gone: gone.clone(),
+                    new,
+                });
+                out.push(Output::Record {
+                    volume: volume.clone(),
+                    record: next,
+                });
+            }
+        }
+        out
+    }
+
     fn make(&mut self, volume: String, length: u64, labels: &BTreeSet<String>) -> Vec<Output> {
         if self.volumes.contains_key(&volume) {
             return Vec::new();
@@ -147,6 +227,7 @@ impl Controller {
                 let record = Record {
                     length,
                     placed: machines.iter().cloned().collect(),
+                    labels: labels.clone(),
                     ..Record::default()
                 };
                 self.volumes.insert(volume.clone(), record.clone());
@@ -187,13 +268,42 @@ impl Controller {
             .ok_or(Refusal::Unknown)
             .and_then(|record| record.ask(&from, ask));
         match result {
-            Ok(record) => self.accept(volume, from, record),
+            Ok(mut record) => {
+                let dropped = Self::replaced(&mut record, ask);
+                let mut out = self.accept(volume.clone(), from, record);
+                if let Some(machine) = dropped {
+                    out.push(Output::Dropped { volume, machine });
+                }
+                out
+            }
             Err(refusal) => vec![Output::Answer {
                 volume,
                 from,
                 outcome: Err(refusal),
             }],
         }
+    }
+
+    /// After an accepted `add` of a copy made again in place of one whose
+    /// machine stayed away, the old copy leaves the record. Returns its
+    /// machine.
+    fn replaced(record: &mut Record, ask: &Ask) -> Option<String> {
+        let Ask::Add { copy, .. } = ask else {
+            return None;
+        };
+        let new = record.copies.get(copy)?.clone();
+        let gone = record
+            .replacing
+            .iter()
+            .find(|(_, n)| **n == new)
+            .map(|(g, _)| g.clone())?;
+        record.replacing.remove(&gone);
+        record.placed.remove(&gone);
+        if let Some(old) = record.copy_on(&gone).map(str::to_owned) {
+            record.copies.remove(&old);
+            record.current.remove(&old);
+        }
+        Some(gone)
     }
 
     fn accept(&mut self, volume: String, from: String, record: Record) -> Vec<Output> {

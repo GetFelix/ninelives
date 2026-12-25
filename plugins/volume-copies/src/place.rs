@@ -41,12 +41,13 @@ pub enum Reason {
 }
 
 /// The two machines, or why each one was passed over when fewer than two fit.
-pub fn choose(
-    machines: &BTreeMap<String, Machine>,
+/// The machines that fit, best first, and why the others were passed over.
+fn fitting<'m>(
+    machines: &'m BTreeMap<String, Machine>,
     promised: &BTreeMap<String, u64>,
     length: u64,
     labels: &BTreeSet<String>,
-) -> Result<[String; 2], BTreeMap<String, Reason>> {
+) -> (Vec<(&'m String, &'m Machine)>, BTreeMap<String, Reason>) {
     let mut passed = BTreeMap::new();
     let mut fit: Vec<(u64, &String, &Machine)> = Vec::new();
     for (name, machine) in machines {
@@ -65,29 +66,62 @@ pub fn choose(
     }
     // Most room left first; names break ties, and the map gave them in order.
     fit.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-    let mut fit = fit.into_iter();
-    let Some((_, first, first_machine)) = fit.next() else {
-        return Err(passed);
-    };
-    let differs = |m: &Machine, key: &str| matches!((first_machine.label(key), m.label(key)), (Some(a), Some(b)) if a != b);
-    // Another site is best, then another rack; among equals, the order above.
-    let apart = |m: &Machine| {
+    (fit.into_iter().map(|(_, n, m)| (n, m)).collect(), passed)
+}
+
+/// Of `candidates`, in their order, the first on another site from `other`,
+/// else on another rack, else the first.
+fn apart_from<'m>(
+    other: &Machine,
+    candidates: impl Iterator<Item = (&'m String, &'m Machine)>,
+) -> Option<&'m String> {
+    let differs = |m: &Machine, key: &str| matches!((other.label(key), m.label(key)), (Some(a), Some(b)) if a != b);
+    let score = |m: &Machine| {
         u8::from(differs(m, "site"))
             .saturating_mul(2)
             .saturating_add(u8::from(differs(m, "rack")))
     };
-    let mut second: Option<(u8, &String)> = None;
-    for (_, name, m) in fit {
-        let score = apart(m);
-        if second.is_none_or(|(best, _)| score > best) {
-            second = Some((score, name));
+    let mut best: Option<(u8, &String)> = None;
+    for (name, m) in candidates {
+        let s = score(m);
+        if best.is_none_or(|(b, _)| s > b) {
+            best = Some((s, name));
         }
     }
-    let second = second.map(|(_, name)| name.clone());
-    match second {
-        Some(second) => Ok([first.clone(), second]),
+    best.map(|(_, name)| name)
+}
+
+pub fn choose(
+    machines: &BTreeMap<String, Machine>,
+    promised: &BTreeMap<String, u64>,
+    length: u64,
+    labels: &BTreeSet<String>,
+) -> Result<[String; 2], BTreeMap<String, Reason>> {
+    let (fit, passed) = fitting(machines, promised, length, labels);
+    let mut fit = fit.into_iter();
+    let Some((first, first_machine)) = fit.next() else {
+        return Err(passed);
+    };
+    match apart_from(first_machine, fit) {
+        Some(second) => Ok([first.clone(), second.clone()]),
         None => Err(passed),
     }
+}
+
+/// A machine for a copy made again: one that fits and keeps none of the
+/// volume's copies yet, apart from `keep`, the copy that stays, as the
+/// second copy of a new volume is.
+pub fn choose_one(
+    machines: &BTreeMap<String, Machine>,
+    promised: &BTreeMap<String, u64>,
+    length: u64,
+    labels: &BTreeSet<String>,
+    placed: &BTreeSet<String>,
+    keep: &str,
+) -> Option<String> {
+    let (fit, _) = fitting(machines, promised, length, labels);
+    let keep = machines.get(keep).cloned().unwrap_or_default();
+    apart_from(&keep, fit.into_iter().filter(|(n, _)| !placed.contains(*n))).cloned()
 }
 
 #[cfg(test)]

@@ -40,6 +40,12 @@ pub struct Record {
     pub placed: BTreeSet<String>,
     /// The holder closed it with every copy flushed.
     pub clean: bool,
+    /// The labels it was placed by, for placing a copy again.
+    pub labels: BTreeSet<String>,
+    /// Machines whose copy is being made again elsewhere: the machine that
+    /// stayed away, and the one its copy goes to. The old copy leaves the
+    /// record once the new one is added.
+    pub replacing: BTreeMap<String, String>,
 }
 
 /// What a machine's service asks, on its own stream, so `from` is known

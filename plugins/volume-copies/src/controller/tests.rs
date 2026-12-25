@@ -41,6 +41,7 @@ fn running() -> Controller {
         c.step(Input::Lease {
             machine: name.into(),
             held: true,
+            at: 0,
         });
     }
     let out = c.step(Input::Make {
@@ -203,6 +204,7 @@ fn use_copy_waits_for_the_holders_lease_and_the_operators_word() {
     c.step(Input::Lease {
         machine: "a".into(),
         held: false,
+        at: 10,
     });
     assert_eq!(
         answer(c.step(use_b(false))),
@@ -248,4 +250,132 @@ fn delete_names_every_machine_with_a_file() {
         ),
         Err(Refusal::Unknown)
     );
+}
+
+/// Three machines; v on a and b, opened on a.
+fn three() -> Controller {
+    let mut c = Controller::default();
+    for name in ["a", "b", "c"] {
+        c.step(Input::Machine {
+            name: name.into(),
+            facts: machine(),
+        });
+        c.step(Input::Lease {
+            machine: name.into(),
+            held: true,
+            at: 0,
+        });
+    }
+    // c has the least room, so v goes to a and b.
+    c.machines.get_mut("c").unwrap().room_bytes = 50 * GIB;
+    c.step(Input::Make {
+        volume: "v".into(),
+        length: 10 * GIB,
+        labels: BTreeSet::new(),
+    });
+    asked(&mut c, "a", Ask::Made { copy: "ca".into() }).unwrap();
+    asked(&mut c, "b", Ask::Made { copy: "cb".into() }).unwrap();
+    c.step(Input::Start {
+        volume: "v".into(),
+        start: Start {
+            number: 1,
+            machine: "a".into(),
+        },
+    });
+    asked(&mut c, "a", Ask::Open { start: 1 }).unwrap();
+    c
+}
+
+#[test]
+fn a_machine_away_for_fifteen_minutes_has_its_copy_made_again() {
+    let mut c = three();
+    let g = record(&c).generation;
+    asked(
+        &mut c,
+        "a",
+        Ask::Drop {
+            copy: "cb".into(),
+            epoch: 1,
+            generation: g,
+        },
+    )
+    .unwrap();
+    c.step(Input::Lease {
+        machine: "b".into(),
+        held: false,
+        at: 100,
+    });
+    // Not yet: a reboot is shorter than this.
+    assert!(c.step(Input::Tick { at: 100 + AWAY - 1 }).is_empty());
+    let out = c.step(Input::Tick { at: 100 + AWAY });
+    assert_eq!(
+        out[0],
+        Output::Rebuild {
+            volume: "v".into(),
+            gone: "b".into(),
+            new: "c".into()
+        }
+    );
+    assert_eq!(c.promised().get("c"), Some(&(10 * GIB)));
+    // Once only.
+    assert!(c.step(Input::Tick { at: 100 + 2 * AWAY }).is_empty());
+
+    // c makes its file, the holder fills it and adds it: b's copy leaves.
+    asked(&mut c, "c", Ask::Made { copy: "cc".into() }).unwrap();
+    assert!(!record(&c).current.contains("cc"));
+    let g = record(&c).generation;
+    let out = c.step(Input::Asked {
+        from: "a".into(),
+        volume: "v".into(),
+        ask: Ask::Add {
+            copy: "cc".into(),
+            epoch: 1,
+            generation: g,
+        },
+    });
+    assert!(out.contains(&Output::Dropped {
+        volume: "v".into(),
+        machine: "b".into()
+    }));
+    let r = record(&c);
+    assert_eq!(r.hosts(), BTreeSet::from(["a".to_owned(), "c".to_owned()]));
+    assert_eq!(r.placed, BTreeSet::from(["a".to_owned(), "c".to_owned()]));
+    assert!(r.copy_on("b").is_none());
+    assert!(!c.promised().contains_key("b"));
+
+    // b comes back: its copy is no longer listed, and it can't make one.
+    c.step(Input::Lease {
+        machine: "b".into(),
+        held: true,
+        at: 5000,
+    });
+    assert_eq!(
+        asked(&mut c, "b", Ask::Made { copy: "cb2".into() }),
+        Err(Refusal::NotPlaced)
+    );
+}
+
+#[test]
+fn a_machine_back_in_time_keeps_its_copy_and_two_machines_cannot_rebuild() {
+    let mut c = three();
+    c.step(Input::Lease {
+        machine: "b".into(),
+        held: false,
+        at: 100,
+    });
+    c.step(Input::Lease {
+        machine: "b".into(),
+        held: true,
+        at: 200,
+    });
+    assert!(c.step(Input::Tick { at: 100 + AWAY }).is_empty());
+
+    let mut c = running();
+    c.step(Input::Lease {
+        machine: "b".into(),
+        held: false,
+        at: 100,
+    });
+    assert!(c.step(Input::Tick { at: 100 + AWAY }).is_empty());
+    assert_eq!(record(&c).placed.len(), 2);
 }

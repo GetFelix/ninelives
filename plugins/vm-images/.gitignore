@@ -1,1 +1,3 @@
 /target/
+# The reader's test files, which the root .gitignore leaves out as images.
+!/testdata/*.qcow2

@@ -22,6 +22,8 @@ pub trait Volumes {
     fn accept(&self, volume: &str, ticket: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)>;
     /// Makes `epoch` durable in the copy's state file.
     fn persist(&self, volume: &str, epoch: u64) -> io::Result<()>;
+    /// This start of the service: random, made when the service starts.
+    fn process(&self) -> u64;
 }
 
 /// Why a session ended.
@@ -117,7 +119,12 @@ fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<En
     if let Err(why) = gate.raise(ticket, |e| volumes.persist(&volume, e)) {
         return Err(refused(stream, why));
     }
-    answer(stream, &Answer::Done)?;
+    answer(
+        stream,
+        &Answer::Welcome {
+            process: volumes.process(),
+        },
+    )?;
     loop {
         let Some(frame) = read_frame(stream, Some(copy.length()))? else {
             return Ok(Ended::Closed);

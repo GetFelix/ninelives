@@ -13,6 +13,7 @@ use crate::keeper::{self, Volumes};
 struct Kept {
     gate: Arc<Gate>,
     copy: Arc<CopyFile>,
+    process: std::sync::atomic::AtomicU64,
 }
 
 impl Volumes for Kept {
@@ -21,6 +22,9 @@ impl Volumes for Kept {
     }
     fn persist(&self, _: &str, _: u64) -> io::Result<()> {
         Ok(())
+    }
+    fn process(&self) -> u64 {
+        self.process.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -41,6 +45,7 @@ impl Pair {
         let kept = Arc::new(Kept {
             gate: Arc::new(Gate::new(1)),
             copy: Arc::new(CopyFile::create(&dir.join("peer.raw"), LEN).unwrap()),
+            process: std::sync::atomic::AtomicU64::new(7),
         });
         Pair { dir, kept }
     }
@@ -142,7 +147,13 @@ fn a_peer_that_comes_back_gets_the_noted_regions_then_is_added() {
         epoch: 2,
         session: 2,
     });
-    v.peer_back(peer);
+    v.peer_back(
+        peer,
+        Ticket {
+            epoch: 2,
+            session: 2,
+        },
+    );
     assert_eq!(v.state(), State::CatchingUp);
     // A write to a region the peer has goes to it at once; one to a region
     // still to send is noted and sent with the rest.
@@ -178,7 +189,7 @@ fn after_a_restart_the_copies_are_compared_whole() {
     let mut v: Volume<UnixStream> = Volume::one(gate(), T, ours);
     assert_eq!(v.write(write(4 * REGION, 4)), Outcome::Answered);
     let (peer, _cut) = p.session(T);
-    v.peer_back(peer);
+    v.peer_back(peer, T);
     let mut last = Progress::More;
     for _ in 0..10 {
         last = v.catch_up();
@@ -225,4 +236,41 @@ fn a_takeover_elsewhere_ends_it_here() {
     assert_eq!(v.write(write(0, 2)), Outcome::Over);
     v.dropped();
     assert_eq!(v.state(), State::Over);
+}
+
+#[test]
+fn a_lost_connection_to_the_same_process_is_only_reconnected() {
+    let p = Arc::new(Pair::new("reconnect"));
+    let (v, cut) = p.both();
+    let again = p.clone();
+    let mut v = v.with_reconnect(Box::new(move |ticket| Ok(again.session(ticket).0)));
+    assert_eq!(v.write(write(0, 1)), Outcome::Answered);
+    cut.shutdown(Shutdown::Both).unwrap();
+    // The write in flight goes again on a new session; no drop is asked.
+    assert_eq!(v.write(write(REGION, 2)), Outcome::Answered);
+    assert_eq!(v.state(), State::Both);
+    assert_eq!(v.flush(), Outcome::Answered);
+    assert!(p.equal(&v));
+    // The new session fenced the old one at the keeper.
+    assert_eq!(
+        p.kept.gate.ticket(),
+        Ticket {
+            epoch: 2,
+            session: 2
+        }
+    );
+}
+
+#[test]
+fn a_restarted_keeper_counts_as_failed() {
+    let p = Arc::new(Pair::new("restarted"));
+    let (v, cut) = p.both();
+    let again = p.clone();
+    let mut v = v.with_reconnect(Box::new(move |ticket| Ok(again.session(ticket).0)));
+    cut.shutdown(Shutdown::Both).unwrap();
+    // The keeper's service restarted: what it answered and hadn't flushed
+    // may be gone, so its copy can't simply go on.
+    p.kept.process.store(8, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(v.write(write(0, 1)), Outcome::AskDrop);
+    assert_eq!(v.state(), State::Hold);
 }

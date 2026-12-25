@@ -68,6 +68,13 @@ pub enum Answer {
         session: u64,
     },
     Digests(Vec<[u8; DIGEST]>),
+    /// The answer to a hello: the session is open, and this is the keeper's
+    /// process, random per start of the service. A holder whose connection
+    /// broke opens a new session; the same process means only the
+    /// connection was lost and nothing the keeper answered was lost with it.
+    Welcome {
+        process: u64,
+    },
 }
 
 /// Why bytes are not a frame. Every one ends the session.
@@ -97,6 +104,7 @@ const A_DONE: u8 = 1;
 const A_FAILED: u8 = 2;
 const A_FENCED: u8 = 3;
 const A_DIGESTS: u8 = 4;
+const A_WELCOME: u8 = 5;
 
 fn limit(kind: u8) -> Option<u32> {
     match kind {
@@ -226,6 +234,7 @@ impl Answer {
                 body.extend_from_slice(&session.to_be_bytes());
                 put(&mut out, A_FENCED, &body);
             }
+            Answer::Welcome { process } => put(&mut out, A_WELCOME, &process.to_be_bytes()),
             Answer::Digests(digests) => {
                 let body: Vec<u8> = digests.iter().flatten().copied().collect();
                 put(&mut out, A_DIGESTS, &body);
@@ -239,6 +248,7 @@ impl Answer {
         let (kind, body, used) = split(bytes, |kind| match kind {
             A_DONE | A_FAILED => Some(0),
             A_FENCED => Some(16),
+            A_WELCOME => Some(8),
             A_DIGESTS => Some(DIGESTS_MAX),
             _ => None,
         })?;
@@ -249,6 +259,14 @@ impl Answer {
                 epoch: u64_at(body, 0).ok_or(Bad::Body(kind))?,
                 session: u64_at(body, 8).ok_or(Bad::Body(kind))?,
             },
+            A_WELCOME => {
+                if body.len() != 8 {
+                    return Err(Bad::Body(kind));
+                }
+                Answer::Welcome {
+                    process: u64_at(body, 0).ok_or(Bad::Body(kind))?,
+                }
+            }
             A_DIGESTS => {
                 if body.is_empty() || body.len() % DIGEST != 0 {
                     return Err(Bad::Body(kind));

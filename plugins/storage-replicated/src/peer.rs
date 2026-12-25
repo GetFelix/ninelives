@@ -33,6 +33,7 @@ impl From<io::Error> for PeerError {
 #[derive(Debug)]
 pub struct PeerSession<S> {
     stream: S,
+    process: u64,
 }
 
 impl<S: Read + Write> PeerSession<S> {
@@ -46,9 +47,17 @@ impl<S: Read + Write> PeerSession<S> {
         };
         stream.write_all(&hello.encode())?;
         stream.flush()?;
-        let mut session = PeerSession { stream };
-        session.done()?;
+        let mut session = PeerSession { stream, process: 0 };
+        match session.answer()? {
+            Answer::Welcome { process } => session.process = process,
+            _ => return Err(PeerError::Bad(Bad::Body(0))),
+        }
         Ok(session)
+    }
+
+    /// The keeper's process, from its answer to the hello.
+    pub fn process(&self) -> u64 {
+        self.process
     }
 
     fn answer(&mut self) -> Result<Answer, PeerError> {

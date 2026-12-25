@@ -44,6 +44,10 @@ pub enum Progress {
     Idle,
 }
 
+/// Opens a new session to the same keeper at a ticket, for the retry after
+/// a connection broke.
+pub type Connect<S> = Box<dyn FnMut(Ticket) -> Result<PeerSession<S>, PeerError> + Send>;
+
 pub struct Volume<S> {
     gate: Gate,
     ticket: Ticket,
@@ -53,6 +57,10 @@ pub struct Volume<S> {
     peer: Option<PeerSession<S>>,
     /// While comparing, the regions below this have been compared.
     compared: u64,
+    /// The ticket of the session to the peer, and the keeper's process.
+    peer_ticket: Ticket,
+    process: u64,
+    connect: Option<Connect<S>>,
 }
 
 impl<S: Read + Write> Volume<S> {
@@ -70,6 +78,7 @@ impl<S: Read + Write> Volume<S> {
         if equal {
             regions.equal();
         }
+        let process = peer.process();
         Volume {
             gate,
             ticket,
@@ -78,7 +87,18 @@ impl<S: Read + Write> Volume<S> {
             regions,
             peer: Some(peer),
             compared: 0,
+            peer_ticket: ticket,
+            process,
+            connect: None,
         }
+    }
+
+    /// Lets a broken connection be tried once more before the peer counts
+    /// as failed: if the same keeper process answers, only the connection
+    /// was lost, and what was in flight is sent again on the new session.
+    pub fn with_reconnect(mut self, connect: Connect<S>) -> Self {
+        self.connect = Some(connect);
+        self
     }
 
     /// A volume opened with only its own copy current.
@@ -91,6 +111,9 @@ impl<S: Read + Write> Volume<S> {
             regions: Regions::new(),
             peer: None,
             compared: 0,
+            peer_ticket: ticket,
+            process: 0,
+            connect: None,
         }
     }
 
@@ -113,6 +136,38 @@ impl<S: Read + Write> Volume<S> {
                 self.event(Event::PeerFailed)
             }
         }
+    }
+
+    /// Sends a frame of the guest's to the peer, trying a broken connection
+    /// once more. False when the peer counts as failed, or the volume is
+    /// over.
+    fn to_peer(&mut self, frame: &Frame) -> bool {
+        let Some(peer) = self.peer.as_mut() else {
+            return true;
+        };
+        let e = match peer.send(frame) {
+            Ok(()) => return true,
+            Err(e) => e,
+        };
+        if matches!(e, PeerError::Io(_))
+            && let Some(connect) = self.connect.as_mut()
+            && let Some(session) = self.peer_ticket.session.checked_add(1)
+        {
+            let next = Ticket {
+                epoch: self.peer_ticket.epoch,
+                session,
+            };
+            if let Ok(mut fresh) = connect(next)
+                && fresh.process() == self.process
+                && fresh.send(frame).is_ok()
+            {
+                self.peer_ticket = next;
+                self.peer = Some(fresh);
+                return true;
+            }
+        }
+        self.peer_failed(&e);
+        false
     }
 
     /// Writes to this copy through the gate; a failure here is over.
@@ -183,11 +238,7 @@ impl<S: Read + Write> Volume<S> {
         // Noted in every state: in Both, until the next flush of both, since
         // a power cut may take what the peer answered and didn't flush.
         self.regions.note(offset, length);
-        if to_peer
-            && let Some(peer) = self.peer.as_mut()
-            && let Err(e) = peer.send(&frame)
-        {
-            self.peer_failed(&e);
+        if to_peer && !self.to_peer(&frame) {
             return self.waiting();
         }
         Outcome::Answered
@@ -235,11 +286,8 @@ impl<S: Read + Write> Volume<S> {
         if let Err(o) = self.here(CopyFile::flush) {
             return o;
         }
-        if self.state == State::Both
-            && let Some(peer) = self.peer.as_mut()
-        {
-            if let Err(e) = peer.send(&Frame::Flush) {
-                self.peer_failed(&e);
+        if self.state == State::Both {
+            if !self.to_peer(&Frame::Flush) {
                 return self.waiting();
             }
             // Both flushed: the copies are equal, and the map is trusted.
@@ -260,8 +308,10 @@ impl<S: Read + Write> Volume<S> {
     }
 
     /// The peer answers again, on a new session.
-    pub fn peer_back(&mut self, peer: PeerSession<S>) {
+    pub fn peer_back(&mut self, peer: PeerSession<S>, ticket: Ticket) {
         if self.state == State::One {
+            self.process = peer.process();
+            self.peer_ticket = ticket;
             self.peer = Some(peer);
             self.compared = 0;
             self.event(Event::PeerBack);

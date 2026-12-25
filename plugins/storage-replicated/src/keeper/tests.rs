@@ -68,6 +68,9 @@ impl Volumes for One {
         self.persisted.lock().unwrap().push(epoch);
         Ok(())
     }
+    fn process(&self) -> u64 {
+        7
+    }
 }
 
 fn one(name: &str, holder_epoch: u64) -> One {
@@ -109,7 +112,12 @@ fn a_session_applies_and_answers_in_order() {
     let got = answers(&s.output);
     assert_eq!(
         got[..4],
-        [Answer::Done, Answer::Done, Answer::Done, Answer::Done]
+        [
+            Answer::Welcome { process: 7 },
+            Answer::Done,
+            Answer::Done,
+            Answer::Done
+        ]
     );
     let Answer::Digests(d) = &got[4] else {
         panic!("{got:?}")

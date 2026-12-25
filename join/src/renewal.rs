@@ -18,6 +18,7 @@ use crate::install::path;
 use crate::keys::{Key, KeySet, SPKI_LEN};
 use crate::pem;
 use crate::state::{CREDENTIALS, Data, MODE_CREDENTIAL, TRUST};
+use crate::trustset::MAX_ROOTS;
 use crate::wire::{self, IssuedCert, Kind, Message, RenewEntry};
 
 /// The most a certificate chain or key file may be.
@@ -167,19 +168,33 @@ pub struct Current {
     pub intermediate: Vec<u8>,
 }
 
-/// A 16-byte serial from an INTEGER's content: 16 bytes, or 17 with a
-/// leading zero.
+/// A 16-byte serial from an INTEGER's content. DER drops the leading zero
+/// bytes, which one random serial in 256 has, and puts one back before a set
+/// top bit, so what is left is padded to 16 again.
 fn serial16(content: &[u8]) -> Option<[u8; 16]> {
-    let bytes = match content {
-        [0, rest @ ..] if rest.len() == 16 => rest,
+    let digits = match content {
+        [0, rest @ ..] => rest,
         _ => content,
     };
-    bytes.try_into().ok()
+    let pad = 16usize.checked_sub(digits.len())?;
+    let mut out = [0u8; 16];
+    out.get_mut(pad..)?.copy_from_slice(digits);
+    Some(out)
 }
 
 fn read_pem(data: &impl Data, file: &str, label: &str) -> Result<Vec<Vec<u8>>, Error> {
     let text = data.read(file, FILE_MAX).map_err(|e| io(&e))?;
     pem::decode_all(label, &text).ok_or(Error::Io(std::io::ErrorKind::InvalidData))
+}
+
+/// The roots in one file of a trust set: one, or two while a rotation lasts
+/// (trust-updater.md).
+fn read_roots(data: &impl Data, file: &str) -> Result<Vec<Vec<u8>>, Error> {
+    let roots = read_pem(data, file, pem::CERTIFICATE)?;
+    if roots.len() > MAX_ROOTS {
+        return Err(Error::Io(std::io::ErrorKind::InvalidData));
+    }
+    Ok(roots)
 }
 
 /// Reads every kind the service holds, its chain and its installed key,
@@ -239,8 +254,9 @@ pub fn due(current: &[Current], jitter: Duration) -> u64 {
         .saturating_add(jitter.as_secs())
 }
 
-/// Whether the certificate it connects with has run out at `now`: then no
-/// renewal can succeed (0008: no grace), and the helper stops trying.
+/// Whether the certificate it connects with has run out at `now`: then a
+/// renewal succeeds only in a break-glass window (0008: no grace), and the
+/// helper tries once an hour.
 #[must_use]
 pub fn expired(current: &[Current], service: Service, now: u64) -> bool {
     current
@@ -311,7 +327,7 @@ pub fn entries(
     Ok(out)
 }
 
-/// A kind's CA root: in the generation `trust/current` names once
+/// A kind's CA roots, two while a rotation lasts: in the generation `trust/current` names once
 /// `nl-trust` has installed one, else where the join wrote it.
 fn root_file(data: &impl Data, kind: Kind) -> String {
     let name = match answer::ca_for(kind) {
@@ -328,7 +344,7 @@ fn root_file(data: &impl Data, kind: Kind) -> String {
 /// Checks new certificates before anything is written (renew.md, "One
 /// renewal", step 6): the service's kinds in order; each leaf holds that
 /// kind's pending key, has the kind's usages, chains through its
-/// intermediate to the root installed for its CA, and has started by
+/// intermediate to a root installed for its CA, and has started by
 /// `time`; and, given the current leaves' subjects, names the same.
 ///
 /// # Errors
@@ -358,14 +374,16 @@ pub fn check_new(
         {
             return Err(bad);
         }
-        let mut roots = read_pem(data, &root_file(data, cert.kind), pem::CERTIFICATE)
-            .map_err(|_| Error::Root(cert.kind))?;
-        if roots.len() != 1 {
-            return Err(Error::Root(cert.kind));
+        let roots =
+            read_roots(data, &root_file(data, cert.kind)).map_err(|_| Error::Root(cert.kind))?;
+        let mut chains = false;
+        for root in &roots {
+            let anchor = answer::installed_anchor(root).ok_or(Error::Root(cert.kind))?;
+            chains |= answer::check_leaf(cert, &key.spki(), &anchor, now).is_ok();
         }
-        let root = roots.remove(0);
-        let anchor = answer::installed_anchor(&root).ok_or(Error::Root(cert.kind))?;
-        answer::check_leaf(cert, &key.spki(), &anchor, now).map_err(|()| bad)?;
+        if !chains {
+            return Err(bad);
+        }
     }
     Ok(())
 }
@@ -490,7 +508,8 @@ pub const RETRY_SLOW: Duration = Duration::from_secs(3600);
 /// (renew.md, "The cluster key's signature").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TpmAnswer {
-    /// No socket: the machine has no cluster key, and Renew carries none.
+    /// No socket, which an attested machine's `nl-tpm` may not have made
+    /// yet: send no Renew.
     NoSocket,
     /// The cluster key's `TPMT_SIGNATURE`.
     Signature(Vec<u8>),
@@ -520,6 +539,9 @@ pub enum Attempt {
 /// the issuer, before anything else at a start (renew.md, "A crash"):
 /// with no pending keys every kind is installed and the file is removed;
 /// otherwise the certificates are checked again by `now` and installed.
+/// Ones that have expired since, on a machine that was off, are installed
+/// too: the ones they replace expired before them, and the issuer knows only
+/// the new ones as current, which a break-glass renewal must present.
 /// Answers whether there was one.
 ///
 /// # Errors
@@ -535,7 +557,12 @@ pub fn resume(data: &impl Data, service: Service, now: Duration) -> Result<bool,
         return Ok(true);
     }
     let keys = pending(data, service)?;
-    check_new(data, service, &certs, now, None, &keys)?;
+    let ends = certs
+        .iter()
+        .filter_map(|c| Some(der::parse(&c.leaf).ok()?.not_after))
+        .min();
+    let at = ends.map_or(now, |end| now.min(Duration::from_secs(end)));
+    check_new(data, service, &certs, at, None, &keys)?;
     install(data, service, &certs, &keys)?;
     Ok(true)
 }
@@ -623,24 +650,27 @@ impl<S: std::io::Read + std::io::Write> crate::exchange::Channel for RenewSessio
     }
 }
 
-/// The SHA-256 of the issuer root's public key, the pin the connection
-/// checks: `issuer.pem` in the generation `trust/current` names, or the
+/// The SHA-256 of each issuer root's public key, the pins a connection is
+/// checked against, one or two: `issuer.pem` in the generation `trust/current` names, or the
 /// join's `trust/issuer.pem` before `nl-trust` has installed one.
 ///
 /// # Errors
 ///
 /// [`Error::Io`] or a root that does not read.
-pub fn issuer_pin(data: &impl Data) -> Result<[u8; 32], Error> {
+pub fn issuer_pins(data: &impl Data) -> Result<Vec<[u8; 32]>, Error> {
     use sha2::{Digest, Sha256};
     let bad = Error::Io(std::io::ErrorKind::InvalidData);
     let file = match data.pointed(crate::trustdir::CURRENT) {
         Ok(Some(generation)) => format!("{TRUST}/{generation}/issuer.pem"),
         _ => format!("{TRUST}/issuer.pem"),
     };
-    let roots = read_pem(data, &file, pem::CERTIFICATE)?;
-    let [root] = <[Vec<u8>; 1]>::try_from(roots).map_err(|_| bad)?;
-    let cert = der::parse(&root).map_err(|_| bad)?;
-    Ok(Sha256::digest(cert.spki).into())
+    read_roots(data, &file)?
+        .iter()
+        .map(|root| {
+            let cert = der::parse(root).map_err(|_| bad)?;
+            Ok(Sha256::digest(cert.spki).into())
+        })
+        .collect()
 }
 
 /// The certificate a service connects with, as rustls takes it: the leaf

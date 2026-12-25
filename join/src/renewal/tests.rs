@@ -166,6 +166,60 @@ fn a_chain_or_key_that_is_not_the_leaf_s_does_not_read() {
     );
 }
 
+/// DER drops a serial's leading zero bytes.
+#[test]
+fn a_serial_reads_as_16_bytes_however_many_der_left() {
+    let mut short = [0x11; 16];
+    short[0] = 0;
+    assert_eq!(serial16(&short[1..]), Some(short));
+    short[1] = 0;
+    assert_eq!(serial16(&short[2..]), Some(short));
+    // One zero stays before a set top bit.
+    let mut high = [0x81; 16];
+    high[0] = 0;
+    assert_eq!(serial16(&high), Some(high));
+    assert_eq!(serial16(&[0x11; 16]), Some([0x11; 16]));
+    assert_eq!(serial16(&[0x11; 17]), None);
+}
+
+/// While a CA's root is rotated, its file holds the old and the new one,
+/// and a certificate may chain to either.
+#[test]
+fn two_roots_in_a_file_are_both_trusted() {
+    let (w, disk) = World::new(Service::Felixd);
+    let (current, _) = read_current(&disk, Service::Felixd).unwrap();
+    let new = pending(&disk, Service::Felixd).unwrap();
+    let certs = w.certs(&new, 0x20, "node-7");
+    let other = TestCa::new("next cluster");
+    let third = TestCa::new("third");
+    let check = |roots: &[&TestCa]| {
+        let mut text = Vec::new();
+        for ca in roots {
+            pem::push(&mut text, pem::CERTIFICATE, &ca.root);
+        }
+        for name in ["cluster", "issuer"] {
+            disk.write(&format!("trust/{name}.pem"), &text, 0o644)
+                .unwrap();
+        }
+        check_renewed(&disk, Service::Felixd, &certs, now(), &current, &new)
+    };
+    assert_eq!(check(&[&w.cluster, &other]), Ok(()));
+    assert_eq!(check(&[&other, &w.cluster]), Ok(()));
+    let pins = issuer_pins(&disk).unwrap();
+    assert_eq!(pins.len(), 2);
+    assert_ne!(pins[0], pins[1]);
+    assert_eq!(
+        check(&[&other]),
+        Err(Error::Renewed(Kind::FelixdClient)),
+        "neither"
+    );
+    assert_eq!(
+        check(&[&other, &w.cluster, &third]),
+        Err(Error::Root(Kind::FelixdClient)),
+        "more than a set holds"
+    );
+}
+
 #[test]
 fn a_renewal_is_due_at_half_life_of_the_first_kind_plus_the_jitter() {
     let (_, disk) = World::new(Service::Felixd);
@@ -375,6 +429,21 @@ fn a_stop_while_installing_is_finished_at_the_next_start() {
         assert!(disk.file(&Service::Broker.renewed_path()).is_none());
         assert_eq!(resume(&disk, Service::Broker, now()), Ok(false));
     }
+}
+
+/// A machine off from an install cut short until the new certificates
+/// expired still ends with them, whole: the issuer knows no older ones.
+#[test]
+fn saved_certificates_that_expired_since_are_installed() {
+    let (w, disk) = World::new(Service::Broker);
+    let new = pending(&disk, Service::Broker).unwrap();
+    let certs = w.certs(&new, 0x20, "node-7");
+    save_renewed(&disk, Service::Broker, &certs).unwrap();
+    let later = now() + Duration::from_secs(3 * 24 * 3600);
+    assert_eq!(resume(&disk, Service::Broker, later), Ok(true));
+    let (current, _) = read_current(&disk, Service::Broker).unwrap();
+    assert_eq!(current[0].serial, [0x20; 16]);
+    assert!(expired(&current, Service::Broker, later.as_secs()));
 }
 
 /// The saved certificates are checked again at the next start: one that

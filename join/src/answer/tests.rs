@@ -49,6 +49,7 @@ struct World {
     raft: TestCa,
     keys: KeySet,
     issued: Issued,
+    own_env: usize,
 }
 
 impl World {
@@ -72,6 +73,7 @@ impl World {
                     ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
                 ],
             },
+            own_env: 0,
         };
         w.issued.cluster_root = w.cluster.root_der.clone();
         w.issued.internal_root = w.internal.root_der.clone();
@@ -120,6 +122,7 @@ impl World {
                 roots: &roots,
                 keys: &self.keys,
                 join_env: JOIN_ENV,
+                own_env: self.own_env,
                 now: Duration::from_secs(now),
             },
         )
@@ -405,4 +408,21 @@ fn an_intermediate_restricted_to_other_purposes_is_refused() {
     spec.ekus = Some(vec![EKU_SERVER, EKU_CLIENT]);
     w.issued.certs[0].intermediate = testcert::sign(&spec, &w.cluster.root);
     assert_eq!(w.check(), Ok(()));
+}
+
+/// The init reads at most `ENV_FILE_MAX` bytes of `join/env`, which holds
+/// the join's own lines after the answer's.
+#[test]
+fn the_join_s_own_lines_count_toward_the_env_file() {
+    let mut w = World::new(Role::Worker);
+    let answer: usize = w
+        .issued
+        .env
+        .iter()
+        .map(|(name, value)| name.len() + value.len() + 2)
+        .sum();
+    w.own_env = ENV_FILE_MAX - answer;
+    assert_eq!(w.check(), Ok(()));
+    w.own_env += 1;
+    w.fails(Reason::Values);
 }

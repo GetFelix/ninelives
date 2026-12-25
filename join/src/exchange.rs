@@ -260,24 +260,22 @@ pub fn exchange(
     match channel.receive()? {
         Message::Issued(issued) => {
             let roots = config.roots();
+            let own_lines = issuer_lines(config, local.join_env, did_attest);
             answer::check(
                 &issued,
                 &Expected {
                     roots: &roots,
                     keys: &keys,
                     join_env: local.join_env,
+                    own_env: own_lines.len(),
                     now: (local.now)(),
                 },
             )?;
             // Step 8. The root and the issuer's addresses first: a run that
             // finds `issued` must find them too, since step 9 installs them
             // and neither the issuer nor the config is read again.
-            data.write(
-                ISSUERS,
-                &issuer_lines(config, local.join_env, did_attest),
-                MODE_PENDING,
-            )
-            .map_err(|e| classify(&e))?;
+            data.write(ISSUERS, &own_lines, MODE_PENDING)
+                .map_err(|e| classify(&e))?;
             let root = channel.issuer_root()?;
             data.write(ISSUER_ROOT, &root, MODE_PENDING)
                 .map_err(|e| classify(&e))?;

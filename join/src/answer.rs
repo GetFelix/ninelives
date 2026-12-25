@@ -61,6 +61,8 @@ pub struct Expected<'a> {
     pub keys: &'a KeySet,
     /// Every name the image's services list in `join_env`.
     pub join_env: &'a [&'a str],
+    /// The bytes of the join's own env lines, which share `join/env`.
+    pub own_env: usize,
     /// The local clock, since the epoch.
     pub now: Duration,
 }
@@ -153,7 +155,7 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<(), ()> {
     if kinds_for(issued.role) != expected.keys.kinds() {
         return Err(());
     }
-    let mut size = 0usize;
+    let mut size = expected.own_env;
     let mut node_id = None;
     for (name, value) in &issued.env {
         if !wire::valid_env_name(name)

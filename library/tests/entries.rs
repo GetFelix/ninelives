@@ -120,11 +120,11 @@ fn what_the_module_would_refuse_is_found_first() {
     let threshold = "getfelix/threshold-alert";
     assert_eq!(
         at(threshold, &given(&[])),
-        ["above: one of above, below is needed"]
+        [r#"above: one of "Alert above" (above), "Alert below" (below) is needed"#]
     );
     assert_eq!(
         at(threshold, &given(&[("above", ""), ("below", "")])),
-        ["above: one of above, below is needed"]
+        [r#"above: one of "Alert above" (above), "Alert below" (below) is needed"#]
     );
     assert_eq!(
         at(
@@ -175,12 +175,15 @@ fn what_the_module_would_refuse_is_found_first() {
     );
     assert_eq!(
         at(threshold, &given(&[("above", "9.5"), ("below", "10")])),
-        ["above: is less than 10, which below is set to"]
+        [r#"above: is less than "Alert below" (below), which is 10"#]
     );
     let mask = "getfelix/mask-fields";
     assert_eq!(
         at(mask, &given(&[("salt", "s")])),
-        ["keep: one of keep, remove, hash is needed"]
+        [concat!(
+            r#"keep: one of "Keep only" (keep), "Leave out" (remove), "#,
+            r#""Put a digest in place of" (hash) is needed"#
+        )]
     );
     assert_eq!(
         at(mask, &given(&[("keep", "/a/*/b, c"), ("remove", " , ")])),

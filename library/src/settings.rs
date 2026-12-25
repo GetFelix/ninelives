@@ -42,11 +42,17 @@ pub fn problems(program: &Program, given: &BTreeMap<String, String>) -> Vec<Prob
             }
         }
     }
+    // By its label, as a form shows it, and its id, as a command takes it.
+    let named = |id: &str| match program.settings.iter().find(|s| s.id == id) {
+        Some(setting) => format!("\"{}\" ({id})", setting.label),
+        None => id.to_owned(),
+    };
     for set in &program.one_of {
         if let Some(first) = set.first()
             && set.iter().all(|id| value(id).is_none())
         {
-            problem(first, format!("one of {} is needed", set.join(", ")));
+            let all: Vec<String> = set.iter().map(|id| named(id)).collect();
+            problem(first, format!("one of {} is needed", all.join(", ")));
         }
     }
     for [low, high] in &program.ordered {
@@ -55,7 +61,10 @@ pub fn problems(program: &Program, given: &BTreeMap<String, String>) -> Vec<Prob
         if let (Some((text, least)), Some((_, found))) = (set(low), set(high))
             && found < least
         {
-            problem(high, format!("is less than {text}, which {low} is set to"));
+            problem(
+                high,
+                format!("is less than {}, which is {text}", named(low)),
+            );
         }
     }
     let together: usize = given

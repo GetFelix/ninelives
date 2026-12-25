@@ -331,7 +331,7 @@ fn crossed_limits_are_said_at_the_setting() {
     let wrong = prepare(&starting(&["--set", "above=10", "--set", "below=90"])).unwrap_err();
     assert_eq!(
         wrong,
-        ["--set above: is less than 90, which below is set to"]
+        ["--set above: is less than \"Alert below\" (below), which is 90"]
     );
 }
 

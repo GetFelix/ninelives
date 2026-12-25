@@ -950,7 +950,7 @@ mod tests {
                 record.payload = spec.clone().into_bytes();
             }
         }
-        for (_, value) in log.caches.iter_mut() {
+        for value in log.caches.values_mut() {
             *value = spec.clone().into_bytes();
         }
         let walked = run(why(
@@ -984,7 +984,7 @@ mod tests {
         );
         let parsed: Value = serde_json::from_str(&json(&w)).unwrap();
         assert_eq!(
-            parsed["hops"][0]["felixd"]["says"]["reason"],
+            parsed["hops"][0]["is"]["felixd"]["says"]["reason"],
             "module missing"
         );
     }

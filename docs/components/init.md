@@ -2534,9 +2534,10 @@ on swtpm, with `/dev/tpmrm0` a pty whose commands went to that swtpm, and
 signing for an attested `nl-renew` while a stranger's uid was refused. To
 make the renewal due, that issuer back-dated its certificates by 13.5
 hours, and it trusted the cluster intermediate for clients as well as the
-root, since `nl-renew` presents its leaf without the intermediate and the
-issuer's client roots are the three CA roots alone: as built, a renewal
-fails the handshake at a real issuer. Then each ran again under its
+root, since `nl-renew` then presented its leaf without the intermediate and
+the issuer's client roots are the three CA roots alone. That renewal bug is
+fixed since (#524: the helper presents the leaf and its intermediate), and
+the calls it makes are the same. Then each ran again under its
 compiled program, loaded by a small loader in front of `execve`: the join
 joined, the helper renewed, `nl-tpm` signed, and the only call refused was
 `sched_getaffinity` (below).

@@ -1,9 +1,10 @@
 //! Reads a NineLives cluster's log, as the person asking.
 //!
 //! fx and mission control both read through this crate, so they show the same
-//! thing for the same record. It has no way to write (I1 of
-//! docs/components/fx.md): [`walk::Log`] has no method that does, and a test
-//! reads [`felix`]'s source for calls that would.
+//! thing for the same record. It reads and does not write
+//! (I1 of docs/components/fx.md): [`walk::Log`] has no method that does, and
+//! tests read the source for calls that would. The `write` feature hands out
+//! the client underneath, which can; only `fx run` uses it.
 //!
 //! - [`conn`]: which brokers, as whom, and the checks on the files that say so.
 //! - [`felix`]: the connection to the brokers.

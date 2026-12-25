@@ -13,9 +13,12 @@ same thing for the same record.
 | `formats` | felixd's records, read with felixd's own decoders |
 | `walk` | The walk from a record back to the input it came from |
 
-It cannot write: the interface everything reads through has no method for it,
-and a test fails if `src/felix.rs` calls anything but `read`, `cache_get` and
-`offset_for_time`.
+It reads and does not write. The interface everything reads through has no
+method for it, a test fails if `src/felix.rs` calls anything but `read`,
+`cache_get` and `offset_for_time`, and no other file may name the client. The
+client itself could write what its user may, so the crate keeps it private
+unless the `write` feature is on. `fx` turns that on for `fx run`. Mission
+control must not.
 
 What it returns came from the log and may be hostile. A program escapes it
 before showing it.

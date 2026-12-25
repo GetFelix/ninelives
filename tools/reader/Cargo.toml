@@ -26,6 +26,9 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std"]
 tokio = { version = "1.54.2", default-features = false, features = ["test-util"] }
 
 [features]
+# Hands out the client the reader reads through, which can also write. For
+# `fx run` alone: mission control must not turn it on.
+write = []
 # A log in memory, for the tests of programs that use this crate.
 testing = ["tokio/test-util"]
 

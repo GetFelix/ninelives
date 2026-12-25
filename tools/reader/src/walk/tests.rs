@@ -339,6 +339,37 @@ fn records_felixd_wrote_itself_are_the_answer() {
 }
 
 #[test]
+fn a_record_felixd_wrote_keeps_every_field() {
+    let says = |name: &str| {
+        let mut log = pipeline();
+        log.put("wl.stats.out", 2, fixture(name));
+        let w = walk(&log, "/proc/stats@2");
+        match &w.hops[0].what {
+            What::Marker { says, body, .. } => (says.clone(), body.kept.clone()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let field = |(name, value): (&'static str, &str)| (name, value.to_owned());
+    assert_eq!(says("claim").0, [field(("node", "node-a"))]);
+    let (fields, body) = says("failure");
+    assert_eq!(fields[1], field(("spec version", "17")));
+    assert_eq!(body, b"trap");
+    // One with no text still says what is wrong.
+    let (fields, _) = says("needs-operator");
+    assert_eq!(
+        fields,
+        [field(("reason", "module missing")), field(("spec", "17"))]
+    );
+    let (fields, _) = says("degraded");
+    assert_eq!(fields.len(), 3);
+    assert_eq!(fields[1], field(("spec", "17")));
+    assert!(fields[2].1.starts_with("node"), "{fields:?}");
+    let (fields, _) = says("host-trap");
+    assert_eq!(fields[0], field(("spec", "17")));
+    assert_eq!(fields.len(), 3);
+}
+
+#[test]
 fn a_rejection_is_walked_to_the_input_it_refused() {
     let mut log = pipeline();
     let mut rejection = fixture("rejection");

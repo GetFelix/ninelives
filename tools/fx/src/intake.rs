@@ -57,7 +57,7 @@ pub(crate) struct Submitter {
 }
 
 impl Submitter {
-    /// Writes through `client`, a connection [`ninelives_reader::felix::connect`] made.
+    /// Writes through `client`, a connection [`ninelives_reader::felix::client`] made.
     pub(crate) fn over(client: Arc<Client>, conn: &Conn) -> Submitter {
         Submitter {
             client,
@@ -191,7 +191,9 @@ mod tests {
         // main.rs makes the writer only for fx run.
         let main = code(include_str!("main.rs"));
         assert_eq!(main.matches("Submitter::over").count(), 1);
+        assert_eq!(main.matches("felix::client(").count(), 1);
         let run_arm = &main[main.find("Command::Run{").unwrap()..];
         assert!(run_arm.contains("Submitter::over"));
+        assert!(run_arm.contains("felix::client("));
     }
 }

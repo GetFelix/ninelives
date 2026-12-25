@@ -125,7 +125,8 @@ The connection, the decoding and the `why` walk move to a crate of their own,
 [`tools/reader`](../../tools/reader/). Mission control's desktop app will read
 through it ([0012](0012-mission-control-is-a-dioxus-client.md),
 [#481](https://github.com/GetFelix/ninelives/issues/481)), so the app and the
-command line cannot disagree about a record. The crate has no way to write.
+command line cannot disagree about a record. The crate only reads. The client
+under it can write, and leaves the crate only with a feature `fx run` needs.
 
 What stays: a version or kind the linked release does not know is refused,
 never guessed; the bytes each release wrote are kept and read in the tests;

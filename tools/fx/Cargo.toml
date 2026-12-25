@@ -19,7 +19,7 @@ path = "src/main.rs"
 anyhow = "1.0.100"
 # The issuer's wire and its TLS client, with an operator certificate (issuer.md, "Operators").
 ninelives-join = { path = "../../join" }
-ninelives-reader = { path = "../reader" }
+ninelives-reader = { path = "../reader", features = ["write"] }
 # The types the issuer's TLS client takes, and the hash of keys it prints. All three are already
 # here under felix-client and the join, at these versions.
 ring = { version = "0.17.14", default-features = false }

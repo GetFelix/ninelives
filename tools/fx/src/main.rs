@@ -356,7 +356,7 @@ fn main() -> ExitCode {
                 Err(error) => return fail(&format!("start: {error}")),
             };
             runtime.block_on(async {
-                let client = match felix::connect(&conn).await {
+                let client = match felix::client(&conn).await {
                     Ok(client) => client,
                     Err(error) => return fail(&format!("{error:#}")),
                 };

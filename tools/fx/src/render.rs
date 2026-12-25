@@ -103,11 +103,14 @@ pub(crate) fn text(walk: &Walk) -> String {
             out,
             "reached an effect's answer, which felixd's executor brought in from outside the log"
         ),
-        End::Stopped { at: Some(at), why } => writeln!(out, "stopped at {at}: {why}"),
-        End::Stopped { at: None, why } => writeln!(out, "stopped: {why}"),
+        // A reason can quote the record it is about, line feeds included.
+        End::Stopped { at: Some(at), why } => {
+            writeln!(out, "stopped at {at}: {}", name(&why.to_string()))
+        }
+        End::Stopped { at: None, why } => writeln!(out, "stopped: {}", name(&why.to_string())),
     };
-    // Names and errors are checked or escaped where they are made; this
-    // keeps the promise whatever reached here.
+    // Everything from the log is escaped above; this keeps the promise
+    // whatever reached here.
     out.chars()
         .map(|c| {
             if c == '\n' || (' '..='~').contains(&c) {
@@ -135,14 +138,21 @@ fn hop_text(out: &mut String, hop: &Hop) {
             workload,
             epoch,
             kind,
+            says,
             body,
         } => {
-            let _ = writeln!(
-                out,
-                "{}  {kind} by felixd for workload {workload}, epoch {epoch}: {}",
+            let mut line = format!(
+                "{}  {} by felixd for workload {workload}, epoch {epoch}",
                 hop.at,
-                preview(body, TEXT_BYTES)
+                name(kind)
             );
+            for (field, value) in says {
+                let _ = write!(line, ", {field} {}", name(value));
+            }
+            if body.len > 0 {
+                let _ = write!(line, ": {}", preview(body, TEXT_BYTES));
+            }
+            let _ = writeln!(out, "{line}");
             let _ = writeln!(out, "  {}", appended(&hop.meta));
         }
         What::Response {
@@ -344,9 +354,14 @@ fn hop_json(hop: &Hop) -> Value {
             workload,
             epoch,
             kind,
+            says,
             body,
         } => {
-            json!({ "felixd": { "workload": workload, "epoch": epoch, "kind": kind, "body": bytes_json(body) } })
+            let says: serde_json::Map<String, Value> = says
+                .iter()
+                .map(|(field, value)| ((*field).to_owned(), name(value).into()))
+                .collect();
+            json!({ "felixd": { "workload": workload, "epoch": epoch, "kind": name(kind), "says": says, "body": bytes_json(body) } })
         }
         What::Response {
             workload,
@@ -897,6 +912,59 @@ mod tests {
         );
         let parsed: Value = serde_json::from_str(&json(&w)).unwrap();
         assert!(json(&w).contains(r#""target":"vm/7f3c""#), "{parsed}");
+    }
+
+    #[test]
+    fn i2_a_spec_cannot_add_lines_to_the_answer() {
+        // Refused by felixd's decoder, whose error quotes the input's name.
+        let forged = "x\\nreached a record no workload wrote";
+        let spec = format!(
+            r#"{{"format":1,"id":"stats","spec":{{"module":"{}","inputs":["{forged}","{forged}"],"output":"wl.stats.out","state":"running"}}}}"#,
+            "a".repeat(64)
+        );
+        let mut log = pipeline();
+        for records in log.streams.get_mut("sys.specs").into_iter() {
+            for record in records {
+                record.payload = spec.clone().into_bytes();
+            }
+        }
+        for (_, value) in log.caches.iter_mut() {
+            *value = spec.clone().into_bytes();
+        }
+        let walked = run(why(
+            &log,
+            parse_at("/proc/stats@1").unwrap(),
+            Limits::default(),
+        ));
+        let out = text(&walked);
+        assert!(out.contains("stopped at"), "{out}");
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("reached a record no workload wrote")),
+            "{out}"
+        );
+        assert!(!json(&walked).contains("\\nreached"), "{}", json(&walked));
+    }
+
+    #[test]
+    fn what_felixd_wrote_is_shown_with_its_fields() {
+        let mut log = pipeline();
+        log.put("wl.stats.out", 2, fixture("needs-operator"));
+        let w = run(why(
+            &log,
+            parse_at("/proc/stats@2").unwrap(),
+            Limits::default(),
+        ));
+        let out = text(&w);
+        assert!(
+            out.contains("a needs-operator record by felixd for workload stats, epoch 3, reason module missing, spec 17"),
+            "{out}"
+        );
+        let parsed: Value = serde_json::from_str(&json(&w)).unwrap();
+        assert_eq!(
+            parsed["hops"][0]["felixd"]["says"]["reason"],
+            "module missing"
+        );
     }
 
     #[test]

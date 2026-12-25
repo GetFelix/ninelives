@@ -96,10 +96,30 @@ fn i6_a_record_from_a_newer_felixd_is_called_that() {
 }
 
 #[test]
-fn i6_cut_records_never_panic() {
+fn i6_unknown_versions_and_kinds_are_refused_everywhere() {
+    let changed = |name: &str, at: usize, to: u8| {
+        let mut bytes = fixture(name);
+        bytes[at] = to;
+        bytes
+    };
+    // Kinds added in version 4 are not version 3 kinds.
+    assert!(refused(&output(&changed("rejection", 0, 3)).unwrap_err()).0);
+    assert!(refused(&output(&changed("effect-request", 0, 3)).unwrap_err()).0);
+    for (at, to) in [(0, 2), (1, 200)] {
+        assert!(refused(&response::decode(&changed("response-ok", at, to)).unwrap_err()).0);
+        assert!(refused(&merge::decode(&changed("merge-entry", at, to)).unwrap_err()).0);
+    }
+    assert!(spec_record(br#"{"format":99,"id":"a","spec":{}}"#).is_err());
+    assert!(workloads_value(br#"{"format":99,"value":{}}"#).is_err());
+}
+
+#[test]
+fn i6_cut_and_overlong_records_are_refused() {
     for (_, text) in FIXTURES {
         for (_, full) in records(text) {
             for len in 0..full.len() {
+                // Never panics. A record whose last field is "the rest"
+                // reads as the shorter one it now is.
                 let cut = &full[..len];
                 let _ = output(cut);
                 let _ = merge::decode(cut);
@@ -108,6 +128,71 @@ fn i6_cut_records_never_panic() {
                 let _ = workloads_value(cut);
             }
         }
+    }
+    let entry = fixture("merge-entry");
+    assert!(matches!(
+        merge::decode(&entry[..entry.len() - 1]),
+        Err(DecodeError::Truncated { .. })
+    ));
+    assert!(matches!(
+        output(&fixture("output-named-keyed")[..10]),
+        Err(DecodeError::Truncated { .. })
+    ));
+    for (name, spare) in [("merge-entry", 1), ("response-start", 1)] {
+        let mut long = fixture(name);
+        long.push(0);
+        let error = if name == "merge-entry" {
+            merge::decode(&long).err()
+        } else {
+            response::decode(&long).err()
+        };
+        assert_eq!(error, Some(DecodeError::TrailingBytes(spare)), "{name}");
+    }
+}
+
+#[test]
+fn i6_hostile_fields_are_refused() {
+    // A key length far past the record, a flag that is not one, and a name
+    // with an escape in it.
+    let mut keyed = fixture("output-named-keyed");
+    let flag = 2 + 8 + 8 + 4 + 1 + "alerts".len();
+    assert_eq!(keyed[flag], 1);
+    keyed[flag + 1..flag + 5].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(matches!(output(&keyed), Err(DecodeError::Truncated { .. })));
+    keyed[flag] = 2;
+    assert_eq!(output(&keyed), Err(DecodeError::InvalidKeyFlag(2)));
+    let mut named = fixture("output-named-keyed");
+    named[flag - 1] = 0x1b;
+    assert_eq!(output(&named), Err(DecodeError::InvalidName));
+
+    // An effect request whose kind or credential breaks felixd's rule.
+    let request = fixture("effect-request");
+    let kind_at = 2 + 8 + 8 + 4;
+    let kind_len = usize::from(request[kind_at]);
+    let mut bad = request.clone();
+    bad[kind_at + 1] = 0x1b;
+    assert_eq!(output(&bad), Err(DecodeError::InvalidRequest));
+    let mut bad = request.clone();
+    bad[kind_at + 1 + kind_len + 1] = b'A';
+    assert_eq!(output(&bad), Err(DecodeError::InvalidRequest));
+    let mut bad = request;
+    bad[kind_at + 1 + kind_len] = u8::MAX;
+    assert!(matches!(output(&bad), Err(DecodeError::Truncated { .. })));
+
+    // An error detail that is not UTF-8.
+    let mut detail = fixture("response-error");
+    let last = detail.len() - 1;
+    detail[last] = 0xff;
+    assert!(response::decode(&detail).is_err());
+
+    let module = "a".repeat(64);
+    for rest in [
+        r#""input":"s","inputs":["a","b"]"#,
+        r#""input":"s","effects":[]"#,
+        r#""input":"s","effects":{"kinds":"x"}"#,
+    ] {
+        let spec = format!(r#"{{"format":1,"id":"a","spec":{{"module":"{module}",{rest}}}}}"#);
+        assert!(spec_record(spec.as_bytes()).is_err(), "{spec}");
     }
 }
 
@@ -130,15 +215,35 @@ fn i6_names_in_a_spec_are_checked() {
     }
 }
 
+/// Whether every record of the felixd `components` pins can be read.
+fn reads_pinned(components: &str) -> bool {
+    pinned_felixd(components).is_some_and(|v| FELIXD.contains(&v.as_str()))
+}
+
 #[test]
 fn i9_the_pinned_felixd_is_one_whose_records_are_read() {
-    let pinned = pinned_felixd(include_str!("../../../../images/components.toml"));
+    let components = include_str!("../../../../images/components.toml");
     assert!(
-        pinned.as_deref().is_some_and(|v| FELIXD.contains(&v)),
-        "images/components.toml pins felixd {pinned:?}, not one of {}; check docs/records.md at \
-         the new release and add its fixtures",
+        reads_pinned(components),
+        "images/components.toml pins felixd {:?}, not one of {}; check docs/records.md at the \
+         new release and add its fixtures",
+        pinned_felixd(components),
         releases()
     );
     assert_eq!(FELIXD.last(), Some(&NEWEST));
     assert!(releases().ends_with(" and 0.2.0-preview.3"));
+}
+
+#[test]
+fn i9_a_felixd_not_listed_fails_the_check() {
+    let manifest = |v: &str| format!("[[component]]\nname = \"felixd\"\nversion = \"{v}\"\n");
+    for known in FELIXD {
+        assert!(reads_pinned(&manifest(known)), "{known}");
+    }
+    for unknown in ["0.2.0", "0.3.0-preview.1", "0.0.9", ""] {
+        assert!(!reads_pinned(&manifest(unknown)), "{unknown}");
+    }
+    assert!(!reads_pinned(
+        "[[component]]\nname = \"felix\"\nversion = \"0.1.0\"\n"
+    ));
 }

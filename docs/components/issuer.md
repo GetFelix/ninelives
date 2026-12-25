@@ -186,7 +186,9 @@ Decided, for the issuer's side:
   node is active while it is not revoked and holds a certificate that has
   not run out. The list is a seed list, so when it would pass the 1023 bytes
   an env value may hold, it stops at the last broker that fits. A core join
-  gets it only when it is not empty. `FELIXD_NODE_ID` is the node id, and so
+  before any storage machine gets it empty, never not at all: felixd lists
+  it on every role, and the init refuses a machine's whole join env when a
+  value its role's services list is missing. `FELIXD_NODE_ID` is the node id, and so
   is `FELIX_NODE_ID` on every role that runs a broker (core and storage).
   Every other value comes from `config`, which may not use those names, the
   Raft values below, or the join's own (`NINELIVES_*`,

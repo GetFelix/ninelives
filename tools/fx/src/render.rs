@@ -12,8 +12,10 @@ use serde_json::{Value, json};
 use crate::at::Replayed;
 use crate::run::{Settled, Submitted};
 use crate::whatif::Compared;
+use felixd_core::check::Produced;
 use felixd_core::guest_settings::GuestSettings;
-use felixd_core::whatif::{ChangeKind, Tally, show};
+use felixd_core::whatif::{ChangeKind, Tally, decision_json, show};
+use ninelives_reader::by_call::{self, ByCall, Verdict};
 use ninelives_reader::walk::{
     Bytes, Claim, End, Hop, Meta, Said, SpecFrom, Step, StepResult, Via, Walk, What,
 };
@@ -663,6 +665,10 @@ pub(crate) fn whatif_text(c: &Compared, given: &str) -> String {
             report.withheld.len()
         );
     }
+    if let Some(calls) = &c.calls {
+        by_call_text(&mut out, calls);
+        return out;
+    }
     for input in report.changed.iter().take(LISTED) {
         for change in &input.changes {
             let mut notes = vec![change.kind().as_str()];
@@ -701,6 +707,82 @@ pub(crate) fn whatif_text(c: &Compared, given: &str) -> String {
         let _ = writeln!(out, "and {more} more withheld responses, not listed");
     }
     out
+}
+
+/// The same call by call, in place of the changed inputs: the counts, then
+/// each call that wasn't decided the same, with its answer both ways.
+fn by_call_text(out: &mut String, calls: &ByCall) {
+    let count = |verdict| calls.count(verdict);
+    let another_way = count(Verdict::SameAnotherWay);
+    let _ = write!(
+        out,
+        "{} calls: {} decided the same",
+        calls.calls.len(),
+        count(Verdict::Same).saturating_add(another_way)
+    );
+    if another_way > 0 {
+        let _ = write!(out, " ({another_way} in another order)");
+    }
+    let _ = writeln!(
+        out,
+        ", {} decided differently, {} can't be told, {} failed",
+        count(Verdict::Different),
+        count(Verdict::CantTell),
+        count(Verdict::Failed)
+    );
+    let _ = writeln!(
+        out,
+        "{} inputs belong to no call, {} of them with a changed decision",
+        calls.between, calls.between_changed
+    );
+    if calls.earlier > 0 {
+        let _ = writeln!(
+            out,
+            "{} calls came before it and are left out",
+            calls.earlier
+        );
+    }
+    let mut others = calls
+        .calls
+        .iter()
+        .filter(|call| !matches!(call.verdict, Verdict::Same | Verdict::SameAnotherWay));
+    for call in others.by_ref().take(LISTED) {
+        let verdict = match call.verdict {
+            Verdict::CantTell => "can't be told",
+            Verdict::Failed => "failed",
+            _ => "decided differently",
+        };
+        let key = match &call.key {
+            Some(key) => format!(", key {}", name(key)),
+            None => String::new(),
+        };
+        let inputs: Vec<String> = call.inputs.iter().take(16).map(u64::to_string).collect();
+        let more = if call.inputs.len() > inputs.len() {
+            ", ..."
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "call {} from {}, {}{key}: {verdict} (inputs {}{more})",
+            name(&call.id),
+            name(&call.caller),
+            name(&call.what),
+            inputs.join(", ")
+        );
+        for (side, decisions) in [
+            ("recorded: ", &call.recorded),
+            ("candidate:", &call.candidate),
+        ] {
+            let answer = decisions.iter().find(|d| by_call::is_answer(d));
+            let answer = answer.map_or_else(|| "no answer".to_owned(), show);
+            let _ = writeln!(out, "  {side} {}", name(&answer));
+        }
+    }
+    let more = others.count();
+    if more > 0 {
+        let _ = writeln!(out, "and {more} more calls, not listed");
+    }
 }
 
 /// Every string in `value` escaped as [`escape`] does, so JSON output holds
@@ -755,7 +837,45 @@ pub(crate) fn whatif_json(c: &Compared, given: &str) -> String {
     ] {
         map.insert(key.to_owned(), value);
     }
+    if let Some(calls) = &c.calls {
+        map.insert("calls".to_owned(), by_call_json(calls));
+    }
     escaped(Value::Object(map)).to_string()
+}
+
+fn by_call_json(calls: &ByCall) -> Value {
+    let others = calls.calls.iter().filter(|c| c.verdict != Verdict::Same);
+    let not_listed = others.clone().count().saturating_sub(LISTED);
+    let decisions = |all: &[Produced]| all.iter().map(decision_json).collect::<Vec<_>>();
+    let listed: Vec<Value> = others
+        .take(LISTED)
+        .map(|call| {
+            json!({
+                "id": call.id,
+                "caller": call.caller,
+                "what": call.what,
+                "key": call.key,
+                "verdict": call.verdict.as_str(),
+                "inputs": call.inputs,
+                "sent_again": call.again,
+                "recorded": decisions(&call.recorded),
+                "candidate": decisions(&call.candidate),
+            })
+        })
+        .collect();
+    json!({
+        "count": calls.calls.len(),
+        "same": calls.count(Verdict::Same),
+        "same_another_way": calls.count(Verdict::SameAnotherWay),
+        "different": calls.count(Verdict::Different),
+        "cant_tell": calls.count(Verdict::CantTell),
+        "failed": calls.count(Verdict::Failed),
+        "earlier": calls.earlier,
+        "between": calls.between,
+        "between_changed": calls.between_changed,
+        "listed": listed,
+        "not_listed": not_listed,
+    })
 }
 
 /// What `fx run` asked and how admission settled it, for people. The reason

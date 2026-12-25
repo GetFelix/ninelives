@@ -124,7 +124,7 @@ if (over > 0) {
 // the content, such as a glow, is not content.
 // scrollWidth leaves out what an inner box scrolls to, and counts what CSS
 // draws; the range over the content does the opposite. Cut off is both.
-const over = (e) => {
+const cutBy = (e) => {
   const inside = document.createRange();
   inside.selectNodeContents(e);
   const past = inside.getBoundingClientRect().right - e.getBoundingClientRect().right;
@@ -133,8 +133,8 @@ const over = (e) => {
 const cut = [...document.querySelectorAll('body *')].filter((e) => {
   if (!(e instanceof HTMLElement) || e.closest('.sr') || e.matches('input, textarea, select')) return false;
   const s = getComputedStyle(e);
-  return ['hidden', 'clip'].includes(s.overflowX) && s.textOverflow !== 'ellipsis' && over(e) > 1;
-}).slice(0, 5).map((e) => `${name(e)} by ${Math.round(over(e))} px`);
+  return ['hidden', 'clip'].includes(s.overflowX) && s.textOverflow !== 'ellipsis' && cutBy(e) > 1;
+}).slice(0, 5).map((e) => `${name(e)} by ${Math.round(cutBy(e))} px`);
 const inner = page ? page.scrollHeight - page.clientHeight : 0;
 return {
   heading: (document.querySelector('h1')?.textContent || '').trim(),

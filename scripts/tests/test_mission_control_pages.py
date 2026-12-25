@@ -1,6 +1,8 @@
 """The page checker's own parts that need no browser (#481)."""
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -33,6 +35,16 @@ class Pages(unittest.TestCase):
     def test_each_screenshot_has_its_own_name(self):
         names = [p[2] for p in mp.PAGES]
         self.assertEqual(len(names), len(set(names)))
+
+
+class Scripts(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "no node to read them with")
+    def test_what_runs_in_the_page_is_javascript(self):
+        for name in ("READY", "LOOK", "AXE", "MIDDLE", "PRESS"):
+            with self.subTest(name):
+                read = subprocess.run(["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'))"],
+                                      input=getattr(mp, name), text=True, capture_output=True, timeout=30)
+                self.assertEqual(read.returncode, 0, read.stderr)
 
 
 class Policy(unittest.TestCase):

@@ -100,6 +100,10 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
                 dd { "{e.licence}" }
                 dt { "For" }
                 dd { "{library::audience(e)}" }
+                for p in e.programs.iter() {
+                    dt { "Module" }
+                    dd { class: "mono", {library::module(p).unwrap_or("not published yet")} }
+                }
                 dt { "Needs" }
                 dd { "Record level {e.level} or above in felixd on every machine" }
                 if !e.interfaces.is_empty() {
@@ -147,13 +151,6 @@ fn ProgramPanels(program: Program, only: bool) -> Element {
                 for (name , what) in library::sees(&program) {
                     dt { class: "mono", "{name}" }
                     dd { "{what}" }
-                }
-                dt { "Module" }
-                dd { class: "mono",
-                    match library::module(&program) {
-                        Some(hash) => hash.to_string(),
-                        None => "not published yet".to_string(),
-                    }
                 }
             }
             p { class: "note",

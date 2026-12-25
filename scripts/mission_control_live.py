@@ -214,7 +214,7 @@ def check(a, stack, work, processes):
     shot("2-workloads", "counter", "Workloads")
     # "Why its last output" on the workload's page, then Run in the menu.
     shot("2a-why", (1317, 610), "Why")
-    shot("2b-run", (75, 577), "Run")
+    shot("2b-run", (75, 609), "Run")
 
     state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]
     victim = re.search(r"counter@(node-\d)", state)[1]

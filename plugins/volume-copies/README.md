@@ -1,0 +1,15 @@
+# volume-copies
+
+storage-replicated's controller ([storage-replicated.md](../../docs/components/storage-replicated.md), [0022](../../docs/decisions/0022-vm-disks-on-two-machines.md)): where each volume's two copies live, which of them count, and who holds the volume at which epoch. A pure step, run as a felixd workload in the `system` namespace, so racing requests have one winner in log order and `fx why` can say which copy counted when.
+
+| Module | Does |
+|---|---|
+| `record` | A volume's record (epoch, holder, start, newest start, generation, current copies, every copy and its machine, placed machines, clean) and the rules for a machine's requests: `open` takes only the newest start on its own machine, so a replaced VM never gets its disk back; after a holder that didn't close cleanly only the opener's copy counts; `drop`, `add` and `close` come from the holder at its epoch and the record's generation, and every accepted request moves the generation; `made` adds a machine's new file, which counts at once only before the first open |
+| `place` | The two machines for a new volume: the plugin, the labels asked for, and room for the full length beside what is promised; most room left first, the second copy on another site, else another rack |
+| `controller` | The step: machines' facts and leases, `make`, new starts, requests, the operator's `use-copy` (refused while the holder's machine has its lease, and without the operator's word that it is off), and `delete` |
+
+**Not yet:** the workload around the step (its streams and the `desired` entries for each machine's service), rebuilding a copy on a third machine after 15 minutes away, draining, and the service that moves the data.
+
+```
+cargo test
+```

@@ -1,7 +1,9 @@
 # storage-replicated: a VM's disk on two machines
 
 Decision: [0022](../decisions/0022-vm-disks-on-two-machines.md) (accepted).
-Not built, and not offered to users until it has been measured on real disks
+The controller's step, `volume-copies`, is built in
+[`plugins/volume-copies/`](../../plugins/volume-copies/); the service that
+moves the data is not. Not offered to users until it has been measured on real disks
 and a real network (the last row of the test plan). What was tested, and on what, is in
 [experiments/replicated-disks](../experiments/replicated-disks/README.md).
 

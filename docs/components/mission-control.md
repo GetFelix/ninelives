@@ -342,8 +342,12 @@ not cover yet:
 
 ## Test plan
 
-- I1: a test renders each route and finds the chip (to add with a renderer
-  test; today checked by the screenshots in the pull request).
+- I1: `scripts/mission_control_pages.py` opens every route of the web build
+  in Chrome at 1440, 1024 and 390 px and finds the chip. It also fails a page
+  that does not render, logs an error or is wider than the screen, and one
+  that breaks a WCAG 2.2 A or AA rule axe-core can check. CI keeps the
+  screenshots with each run. What is wrong today is listed in the script
+  ([#485](https://github.com/GetFelix/ninelives/issues/485)).
 - I2: the buttons are rendered with `disabled`; a test checks no module
   depends on a networking crate.
 - I3: a unit test on the shared moment; manually, `[` on Cluster then Why.

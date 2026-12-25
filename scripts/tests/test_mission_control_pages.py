@@ -1,0 +1,102 @@
+"""The page checker's own parts that need no browser (#481)."""
+import pathlib
+import re
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import mission_control_pages as mp  # noqa: E402
+
+ROUTER = SCRIPTS.parent / "tools" / "mission-control" / "src" / "main.rs"
+
+
+def seen(**changes) -> dict:
+    return {"heading": "Overview", "sample": True, **changes}
+
+
+def result(page: str, *rules: str, problems=(), wide="") -> dict:
+    return {"page": page, "address": "/" + page, "width": 390, "heading": page, "problems": list(problems), "wide": wide,
+            "axe": [{"id": r, "impact": "serious", "help": f"{r} help", "nodes": [{"target": ".a", "why": "a | b"}]}
+                    for r in rules]}
+
+
+class Pages(unittest.TestCase):
+    def test_every_route_is_opened_and_none_is_made_up(self):
+        routes = set(re.findall(r'#\[route\("([^"]+)"\)\]', ROUTER.read_text(encoding="utf-8")))
+        self.assertGreater(len(routes), 10)
+        self.assertEqual({p[0] for p in mp.PAGES}, routes)
+
+    def test_each_screenshot_has_its_own_name(self):
+        names = [p[2] for p in mp.PAGES]
+        self.assertEqual(len(names), len(set(names)))
+
+
+class Problems(unittest.TestCase):
+    def test_a_good_page_has_none(self):
+        self.assertEqual(mp.problems(seen(), []), [])
+
+    def test_each_fault_is_named(self):
+        self.assertIn("did not render", mp.problems(seen(heading=""), [])[0])
+        self.assertIn("I1", mp.problems(seen(sample=False), [])[0])
+        self.assertIn("panicked", mp.problems(seen(), ["panicked at src/main.rs"])[0])
+
+
+class Report(unittest.TestCase):
+    def test_a_clean_run_passes(self):
+        self.assertTrue(mp.report([result("a"), result("b")], {}, {})[1])
+
+    def test_a_problem_fails(self):
+        text, ok = mp.report([result("a", problems=["no heading"])], {}, {})
+        self.assertFalse(ok)
+        self.assertIn("| a | 390 | no heading | no |", text)
+
+    def test_a_new_rule_fails_and_a_known_one_does_not(self):
+        broken = [result("a", "color-contrast"), result("b", "color-contrast")]
+        text, ok = mp.report(broken, {}, {})
+        self.assertFalse(ok)
+        self.assertIn("a \\| b", text)
+        self.assertTrue(mp.report(broken, {"color-contrast": "#1"}, {})[1])
+
+    def test_a_page_wider_than_the_screen_fails_unless_it_is_known_at_that_width(self):
+        wide = [result("a", wide="700 px wide: table.x")]
+        self.assertFalse(mp.report(wide, {}, {})[1])
+        self.assertFalse(mp.report(wide, {}, {("a", 1024): "#1"})[1])
+        self.assertTrue(mp.report(wide, {}, {("a", 390): "#1"})[1])
+
+    def test_what_is_fixed_has_to_leave_its_list(self):
+        text, ok = mp.report([result("a")], {"color-contrast": "#1"}, {("a", 390): "#1"})
+        self.assertFalse(ok)
+        self.assertIn("known lists: color-contrast, a@390.", text)
+
+    def test_a_known_problem_does_not_hide_another(self):
+        self.assertFalse(mp.report([result("a", "listitem", problems=["no heading"])], {"listitem": "#1"}, {})[1])
+
+
+class Serve(unittest.TestCase):
+    def test_files_the_app_page_for_a_route_and_404_for_a_missing_asset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "site"
+            (root / "assets").mkdir(parents=True)
+            (root / "index.html").write_text("app")
+            (root / "assets" / "a.wasm").write_bytes(b"\0asm")
+            (pathlib.Path(tmp) / "secret").write_text("no")
+            with mp.serve(root) as base:
+                def get(path):
+                    with urllib.request.urlopen(base + path, timeout=10) as r:
+                        return r.headers["Content-Type"], r.read()
+                self.assertEqual(get("/")[1], b"app")
+                self.assertEqual(get("/machines/worker-1?view=x")[1], b"app")
+                self.assertEqual(get("/assets/a.wasm"), ("application/wasm", b"\0asm"))
+                self.assertEqual(get("/../secret")[1], b"app")
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    get("/assets/gone.js")
+                self.assertEqual(e.exception.code, 404)
+                e.exception.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

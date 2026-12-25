@@ -7,7 +7,6 @@ name: Mission control
 on:
   workflow_call:
   workflow_dispatch:
-  pull_request:
 
 permissions: {}
 
@@ -30,21 +29,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Hashes from the registry
-        run: |
-          mkdir -p "$RUNNER_TEMP/npm" && cd "$RUNNER_TEMP/npm"
-          for p in "axe-core 4.14.1" "@esbuild/linux-x64 0.27.3"; do
-            read -r name version <<< "$p"
-            npm view "$name@$version" dist.integrity dist.tarball
-            npm pack --silent "$name@$version"
-          done
-          sha256sum -- *.tgz; echo none > none; sha256sum none > n; sha256sum -c n
-          for f in *.tgz; do echo "$f sha512-$(openssl dgst -sha512 -binary "$f" | base64 -w0)"; done
       - name: Build tools
+        # The versions dx 0.7.10 would download for itself; wasm-bindgen's is
+        # the one in Cargo.lock, and dx refuses any other.
         env:
           DX_SHA256: 4363e4ed2a3f1eb7f4d38d2d59aed59ce43271c44c16b425e92c89a64761fbe7
           BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
           BINARYEN_SHA256: c8ebe5d00c978601086bcad33b2c80fcfe33d6a8b87b754ba4ea86a9a16cc316
+          ESBUILD_SHA256: 066e20cdb882994160e18524a552b97e03648eb9aa0c7cdf5680a6493be65ab2
+          AXE_SHA256: e6b0ce02b84d892e2e33e403485e7f3d6c29e2be6df65daf44d89ba564139745
         run: |
           bin=$RUNNER_TEMP/bin
           mkdir -p "$bin" && cd "$RUNNER_TEMP"
@@ -52,11 +45,13 @@ jobs:
           get dx.tar.gz "$DX_SHA256" https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-x86_64-unknown-linux-gnu.tar.gz
           get bindgen.tar.gz "$BINDGEN_SHA256" https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
           get binaryen.tar.gz "$BINARYEN_SHA256" https://github.com/WebAssembly/binaryen/releases/download/version_127/binaryen-version_127-x86_64-linux.tar.gz
+          get esbuild.tgz "$ESBUILD_SHA256" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.27.3.tgz
+          get axe.tgz "$AXE_SHA256" https://registry.npmjs.org/axe-core/-/axe-core-4.14.1.tgz
           tar -xzf dx.tar.gz -C "$bin"
           tar -xzf bindgen.tar.gz --strip-components=1 -C "$bin"
           tar -xzf binaryen.tar.gz
-          tar -xzf npm/esbuild-linux-x64-0.27.3.tgz && mv package/bin/esbuild "$bin/"
-          tar -xzf npm/axe-core-4.14.1.tgz package/axe.min.js
+          tar -xzf esbuild.tgz && mv package/bin/esbuild "$bin/"
+          tar -xzf axe.tgz package/axe.min.js
           { echo "$bin"; echo "$RUNNER_TEMP/binaryen-version_127/bin"; } >> "$GITHUB_PATH"
       - name: Toolchain
         run: |

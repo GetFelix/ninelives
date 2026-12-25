@@ -1,7 +1,11 @@
 # storage-replicated: a VM's disk on two machines
 
 Decision: [0022](../decisions/0022-vm-disks-on-two-machines.md) (accepted).
-Not built, and not offered to users until it has been measured on real disks
+The controller's step, `volume-copies`, is built in
+[`plugins/volume-copies/`](../../plugins/volume-copies/). Of the service that
+moves the data, the frames between machines, the write gate, the copy and state
+files, the region map and the keeper's side of a session are built in [`plugins/storage-replicated/`](../../plugins/storage-replicated/);
+the rest is not. Not offered to users until it has been measured on real disks
 and a real network (the last row of the test plan). What was tested, and on what, is in
 [experiments/replicated-disks](../experiments/replicated-disks/README.md).
 
@@ -378,6 +382,15 @@ placing, rebuilding and draining; standby for live migration (#337).
 - **How a slot's QEMU reaches the socket.** The socket belongs to another uid,
   so the path has to be open to the pool's uids, with `SO_PEERCRED` as the
   check. Decided with #345.
+- **Which certificate the peer link uses.** None of the join's six kinds
+  fits: the broker's internal certificate has the right name (the node id)
+  and both EKUs, but handing it to this service would let a break-in here
+  speak as the broker. The proposal is a seventh kind, "storage peer": the
+  internal CA, DNS = node id, server and client, for the
+  `storage-replicated` service, in `credentials/storage-replicated/`
+  (`peer.pem`, `peer.key`), issued only to machines whose image carries the
+  plugin. That is a change to 0008, join.md's table and the issuer's kinds,
+  so the peer link waits for it.
 - **3 s, 15 minutes and the copying cap.** Starting points, set by the
   measurements in the test plan.
 - **Whether to note written regions on disk**, so that a crash of the VM's

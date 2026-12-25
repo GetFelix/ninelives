@@ -1,0 +1,147 @@
+#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+use std::collections::BTreeMap;
+use std::os::unix::net::UnixStream;
+use std::thread;
+
+use super::*;
+use crate::frame::{Frame, REGION};
+use crate::keeper;
+use crate::peer::{PeerError, PeerSession};
+
+fn holder_at(epoch: u64) -> Authorize {
+    Box::new(move |volume, ticket| volume == "v1" && ticket.epoch == epoch)
+}
+
+#[test]
+fn copies_are_made_found_again_and_deleted() {
+    let root = crate::copy::tests::dir("store");
+    let lengths = BTreeMap::from([("v1".to_owned(), 2 * REGION)]);
+    let store = Store::open(&root, &lengths, holder_at(1)).unwrap();
+    let id = store.make("v1", 2 * REGION).unwrap();
+    assert_eq!(id.len(), 32);
+    assert!(store.make("v1", 2 * REGION).is_err());
+    assert!(store.make("../x", 1).is_err());
+    assert_eq!(store.copy_id("v1").unwrap(), Some(id.clone()));
+    let first = store.process();
+    drop(store);
+
+    // A restart finds the copy and its id, with a new process.
+    let store = Store::open(&root, &lengths, holder_at(1)).unwrap();
+    assert_eq!(store.volumes(), vec!["v1".to_owned()]);
+    assert_eq!(store.copy_id("v1").unwrap(), Some(id));
+    assert_ne!(store.process(), first);
+
+    store.delete("v1").unwrap();
+    assert!(store.volumes().is_empty());
+    assert_eq!(std::fs::read_dir(root.join("volumes")).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(root.join("state")).unwrap().count(), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn only_the_records_holder_gets_a_session_and_its_epoch_is_kept() {
+    let root = crate::copy::tests::dir("store-keeper");
+    let lengths = BTreeMap::from([("v1".to_owned(), 2 * REGION)]);
+    let store = Arc::new(Store::open(&root, &lengths, holder_at(3)).unwrap());
+    let id = store.make("v1", 2 * REGION).unwrap();
+    let session = |epoch, copy: &str| {
+        let copy = copy.to_owned();
+        let (holder, mut keeper_end) = UnixStream::pair().unwrap();
+        let store = store.clone();
+        let served = thread::spawn(move || keeper::serve(&mut keeper_end, &*store));
+        (
+            PeerSession::open(holder, "v1", &copy, Ticket { epoch, session: 1 }),
+            served,
+        )
+    };
+    // Not the holder: no answer, the connection just ends.
+    let (refused, served) = session(2, &id);
+    assert!(matches!(refused, Err(PeerError::Io(_))));
+    served.join().unwrap();
+    // The holder, but for a copy this machine doesn't keep (its file was
+    // made again under a new id): no answer either.
+    let (refused, served) = session(3, "0123");
+    assert!(matches!(refused, Err(PeerError::Io(_))));
+    served.join().unwrap();
+    let (mut ok, served) = session(3, &id);
+    let peer = ok.as_mut().unwrap();
+    assert_eq!(peer.process(), store.process());
+    peer.send(&Frame::Write {
+        offset: 0,
+        data: vec![1],
+    })
+    .unwrap();
+    drop(ok);
+    served.join().unwrap();
+    // The epoch is durable, so a restart's gate starts there.
+    assert_eq!(store.states.read("v1").unwrap().unwrap().epoch, 3);
+    drop(store);
+    let again = Store::open(&root, &lengths, holder_at(3)).unwrap();
+    let (gate, _) = again
+        .accept(
+            "v1",
+            &id,
+            Ticket {
+                epoch: 3,
+                session: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(gate.ticket().epoch, 3);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_store_it_cannot_read_does_not_open() {
+    let root = crate::copy::tests::dir("store-bad");
+    let lengths = BTreeMap::from([("v1".to_owned(), REGION)]);
+    std::fs::create_dir_all(root.join("volumes")).unwrap();
+    std::fs::write(root.join("volumes/v1.raw"), vec![0; 10]).unwrap();
+    // No state file.
+    assert!(Store::open(&root, &lengths, holder_at(1)).is_err());
+    // A state file, but the wrong length.
+    std::fs::create_dir_all(root.join("state")).unwrap();
+    States::new(&root.join("state"))
+        .write(
+            "v1",
+            &State {
+                copy: "ab".into(),
+                epoch: 1,
+                failed: false,
+            },
+        )
+        .unwrap();
+    assert!(Store::open(&root, &lengths, holder_at(1)).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_copy_that_failed_stays_refused_after_a_restart() {
+    let root = crate::copy::tests::dir("store-failed");
+    let lengths = BTreeMap::from([("v1".to_owned(), 2 * REGION)]);
+    let store = Store::open(&root, &lengths, holder_at(1)).unwrap();
+    let id = store.make("v1", 2 * REGION).unwrap();
+    assert!(!store.has_failed("v1"));
+    store.failed("v1").unwrap();
+    assert!(store.has_failed("v1"));
+    drop(store);
+
+    let store = Store::open(&root, &lengths, holder_at(1)).unwrap();
+    assert!(store.has_failed("v1"));
+    let (holder, mut keeper_end) = UnixStream::pair().unwrap();
+    let ticket = Ticket {
+        epoch: 1,
+        session: 1,
+    };
+    thread::scope(|s| {
+        s.spawn(|| keeper::serve(&mut keeper_end, &store));
+        let refused = PeerSession::open(holder, "v1", &id, ticket);
+        assert!(matches!(refused, Err(PeerError::Failed)));
+    });
+    // Made again it is another copy, and a good one.
+    store.delete("v1").unwrap();
+    assert_ne!(store.make("v1", 2 * REGION).unwrap(), id);
+    assert!(!store.has_failed("v1"));
+    std::fs::remove_dir_all(root).unwrap();
+}

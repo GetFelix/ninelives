@@ -114,6 +114,7 @@ fn spec(nics: u8) -> VmSpec {
             .collect(),
         vars: "web-1-vars".into(),
         cloud_init: None,
+        app: None,
     }
 }
 

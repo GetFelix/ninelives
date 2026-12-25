@@ -20,8 +20,7 @@ the grant is no use to anyone without the issuer's key, which yields every
 node's grant anyway. Whether to remove it later is an open question below.
 The run stops at the first step it does not run, and step 9 is
 `fx issuer make-token`. A core machine is refused,
-since it must leave Raft before step 2. Step records on `sys.nodeops` are
-not written yet; a second run checks the issuer instead. The pieces it orders are designed
+since it must leave Raft before step 2. A second run checks the issuer. The pieces it orders are designed
 elsewhere: revocation and the wipe in [join.md](join.md#wipe-and-rejoin-s25),
 the issuer's Admin commands in [issuer.md](issuer.md#admin-commands), and
 operations from mission control and `fx` in
@@ -176,10 +175,10 @@ fx node replace <id> --role <core|storage|worker> --reason <text>
   credential at its target) stops the run with exit 2 and says what to do;
   running the command again continues.
 - `--retire` skips step 9.
-- The run's state is a record on `sys.nodeops` per step, keyed by node and
-  step, so a second run, from `fx` or mission control, sees what was
-  claimed done; it checks each claim at the step's owner before it skips
-  the step.
+- The run keeps no record of its own state. A second run, from `fx` or mission
+  control, asks each step's owner what was done before it skips the step: the
+  issuer, the control plane, and admission's decisions for the steps that are
+  requests on `sys.intake` ([0031](../decisions/0031-one-intake.md)).
 
 Grants: the issuer operator certificate for step 2, the control plane's
 `tenant.manage` and `rbac.*` for step 4, `node.power` or `node.reimage` on

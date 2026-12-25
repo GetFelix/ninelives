@@ -1,0 +1,37 @@
+# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+format = 1
+id = "getfelix/check-records"
+version = "1.0.0"
+name = "Check records"
+summary = "Passes on the records of the shape you give, and rejects the rest with the reason."
+licence = "MIT"
+for = ["home", "company"]
+needs-client = 1
+
+[needs]
+level = 12
+
+[[program]]
+name = "validate"
+kind = "stream"
+module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[program.names]
+in = { read = "?", label = "Records" }
+
+[[program.setting]]
+id = "schema"
+type = "json"
+label = "What a record looks like"
+help = "A JSON Schema. A keyword that it cannot check is refused when it starts."
+required = true
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the thing"
+help = "Writes each record under this name."
+default = "no name"
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"

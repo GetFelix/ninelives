@@ -37,8 +37,10 @@ program gives the tree at any past offset.
   service runs.
 - **It is not a file system.** No file contents, no 9P, no mount of a remote
   server. A name's target is a Felix stream, a cache entry or a workload.
-- **No per-process views.** A view belongs to a principal, as Felix
-  authenticates it. A workload sees the names its token's principal sees.
+- **No per-process views here.** A view belongs to a principal, as Felix
+  authenticates it. A program's own view is the list of names in its spec,
+  bound when the spec is written
+  ([0026](../decisions/0026-a-program-sees-its-names.md)).
 - **No union directories.** A path names one target. A directory is the set
   of paths under it. Plan 9's `bind -a` and `-b`, which merge directories,
   are left out until someone needs them.
@@ -355,7 +357,8 @@ as a system workload of the namespace, like admission, until then.
 1. The program (`system/names/`), its decisions and `entry` outputs, with
    replay tests; deployed beside admission in the test image's smoke cluster,
    with `render`. The program and its tests are built;
-   the deployment is not.
+   the deployment is not: felixd lets only its own system workloads read a
+   `sys.` stream ([felixd 465](https://github.com/GetFelix/felixd/issues/465)).
 2. fx resolves any path, read only, from the rendering and the outputs after
    it, and `fx ls <dir>` lists a directory. fx's paths keep working with no
    name service running. Built as `fx ls <path>`
@@ -375,7 +378,8 @@ as a system workload of the namespace, like admission, until then.
    same slice adds `fx cat <path>` ([fx cat](fx.md#fx-cat)), which resolves
    a path as `fx ls` does and shows the target: a stream's last records, a
    workload's last outputs, decoded, or a cache entry's value.
-4. Mission control shows the tree in its resource tree.
+4. Mission control shows the tree in its resource tree, and each path on a
+   page. Built, for the tree as it is now; a past moment is not.
 5. Once NineLives ships a felixd with views (felixd PR 422), the spec sets
    `view = "entry"` and clients read `views` instead.
 

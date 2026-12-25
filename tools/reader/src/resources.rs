@@ -22,6 +22,7 @@
 use std::collections::BTreeMap;
 
 use felixd_core::names;
+use serde_json::Value;
 
 use crate::cluster::Caches;
 use crate::path::valid_id;
@@ -123,6 +124,49 @@ pub struct Listed {
     pub resources: BTreeMap<String, Resource>,
     /// Keys of the kind whose name is no path segment, left out.
     pub unnamed: usize,
+}
+
+/// The power a desired entry asks for: `on` or `off`. `None` for an entry of
+/// a shape this crate does not read.
+pub fn power(desired: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(desired).ok()?;
+    value.get("power")?.as_str().map(str::to_owned)
+}
+
+/// What a resource's observed entry says: the envelope felixd-driver writes,
+/// format 1, `{status, acted_on, epoch, host}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Observed {
+    pub status: Value,
+    /// The version of the desired entry its driver last acted on.
+    pub acted_on: u64,
+    pub host: String,
+}
+
+impl Observed {
+    /// The state its status names, such as `running`.
+    pub fn state(&self) -> Option<&str> {
+        self.status.get("state")?.as_str()
+    }
+}
+
+/// Decodes an observed entry, as felixd-driver's `observed::Observed`.
+pub fn observed(bytes: &[u8]) -> Result<Observed, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if value.get("format").and_then(Value::as_u64) != Some(1) {
+        return Err("not format 1, the observed entries this build reads".to_owned());
+    }
+    let inner = value.get("value").ok_or("no value")?;
+    let host = inner.get("host").and_then(Value::as_str).ok_or("no host")?;
+    let acted_on = inner
+        .get("acted_on")
+        .and_then(Value::as_u64)
+        .ok_or("no acted_on")?;
+    Ok(Observed {
+        status: inner.get("status").cloned().unwrap_or(Value::Null),
+        acted_on,
+        host: host.to_owned(),
+    })
 }
 
 /// Every resource of `kind`: each key of the kind in `desired`, read in

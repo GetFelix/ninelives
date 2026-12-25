@@ -221,6 +221,7 @@ pub(crate) struct World {
     pub(crate) cluster: TestCa,
     pub(crate) internal: TestCa,
     pub(crate) raft: TestCa,
+    pub(crate) storage: TestCa,
     pub(crate) start: Start,
     pub(crate) cas: Cas,
     /// The issuer root, which signs operator lists and break-glass
@@ -236,6 +237,7 @@ impl World {
     pub(crate) fn with(cluster: TestCa) -> Self {
         let internal = TestCa::new("internal");
         let raft = TestCa::new("raft");
+        let storage = TestCa::new("storage");
         let issuer_root = crate::operators::tests::Root::new();
         let start = Start {
             issuer: "issuer.lab.example".into(),
@@ -246,15 +248,22 @@ impl World {
                 cluster: cluster.root_key.fingerprint(),
                 internal: internal.root_key.fingerprint(),
                 raft: raft.root_key.fingerprint(),
+                storage: storage.root_key.fingerprint(),
             },
             time: NOW * 1000,
             log_key: None,
         };
-        let cas = Cas::new(cluster.ca_key(), internal.ca_key(), raft.ca_key());
+        let cas = Cas::new(
+            cluster.ca_key(),
+            internal.ca_key(),
+            raft.ca_key(),
+            storage.ca_key(),
+        );
         Self {
             cluster,
             internal,
             raft,
+            storage,
             start,
             cas,
             issuer_root,
@@ -318,6 +327,7 @@ fn every_role_s_answer_passes_the_join_s_own_checks() {
             cluster_root: w.cluster.root.clone(),
             internal_root: w.internal.root.clone(),
             raft_root: w.raft.root.clone(),
+            storage_root: w.storage.root.clone(),
             certs,
             env: vec![("FELIXD_NODE_ID".into(), "node-7".into())],
         };
@@ -326,6 +336,7 @@ fn every_role_s_answer_passes_the_join_s_own_checks() {
             cluster: w.start.roots.cluster,
             internal: w.start.roots.internal,
             raft: w.start.roots.raft,
+            storage: w.start.roots.storage,
         };
         let expected = Expected {
             roots: &roots,

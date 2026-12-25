@@ -294,7 +294,7 @@ mod tests {
         clock.block_on(async {
             let start = tokio::time::Instant::now();
             let form = || {
-                if start.elapsed() < PAUSE * 3 {
+                if start.elapsed() < PAUSE.saturating_mul(3) {
                     "first"
                 } else {
                     typed
@@ -304,12 +304,12 @@ mod tests {
             let ask = || {
                 let about = form();
                 async move {
-                    tokio::time::sleep(PAUSE * slow).await;
+                    tokio::time::sleep(PAUSE.saturating_mul(slow)).await;
                     Look::Failed(about.to_string())
                 }
             };
             let forever = keep(form, ask, |look| said.borrow_mut().push(look));
-            let _ = tokio::time::timeout(PAUSE * ticks, forever).await;
+            let _ = tokio::time::timeout(PAUSE.saturating_mul(ticks), forever).await;
             said.into_inner()
         })
     }
@@ -327,7 +327,7 @@ mod tests {
     fn a_form_that_stands_still_is_looked_at_again() {
         let first = Look::Failed("first".to_string());
         assert_eq!(kept("first", 0, 10), [Look::Looking, first.clone()]);
-        let again = kept("first", 0, PAUSES * 2);
+        let again = kept("first", 0, PAUSES.saturating_mul(2));
         assert_eq!(again, [Look::Looking, first.clone(), first]);
     }
 

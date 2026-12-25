@@ -15,6 +15,8 @@
 //! returns is checked against felixd's formats and not made safe to print: a
 //! program escapes what it shows.
 
+#![deny(unsafe_code)]
+
 pub mod conn;
 pub mod felix;
 pub mod formats;

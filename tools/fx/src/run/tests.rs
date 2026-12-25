@@ -260,11 +260,7 @@ fn runs_a_module_through_admission_as_the_user() {
         request,
         &Request::new(
             ID,
-            spec_of(
-                ID,
-                &module.hash,
-                vec!["orders".into(), "prices".into()]
-            ),
+            spec_of(ID, &module.hash, vec!["orders".into(), "prices".into()]),
             COUNTER.len() as u64,
             REPLICATION_FACTOR
         )

@@ -1,6 +1,6 @@
 # Volumes and networks
 
-Status: **Proposed** ([0032](../decisions/0032-volumes-and-networks-stand-alone.md), and [0033](../decisions/0033-vm-volumes-on-xfs.md) for snapshots). Not built. The parts under it are: [storage-local.md](storage-local.md) keeps the files, [net-bridge.md](net-bridge.md) and [guest-network.md](guest-network.md) make and guard the devices, [vm-placement.md](vm-placement.md) writes desired state, and the address controller ([#331](https://github.com/GetFelix/ninelives/issues/331)) hands out addresses. This page adds what a person does with them.
+Status: **Accepted**, 2026-12-25 ([0032](../decisions/0032-volumes-and-networks-stand-alone.md), and [0033](../decisions/0033-vm-volumes-on-xfs.md) for snapshots). Not built. The parts under it are: [storage-local.md](storage-local.md) keeps the files, [net-bridge.md](net-bridge.md) and [guest-network.md](guest-network.md) make and guard the devices, [vm-placement.md](vm-placement.md) writes desired state, and the address controller ([#331](https://github.com/GetFelix/ninelives/issues/331)) hands out addresses. This page adds what a person does with them.
 
 ## What it does
 
@@ -84,7 +84,8 @@ a file is named by that. A name can be used again after a delete, an id can't.
 
 A volume does not shrink. A snapshot shares its blocks with the volume, so it takes a
 moment and little room (0033). The volume's whole size is still set aside for it, so
-that a guest never meets a full disk, and Mission Control shows both numbers.
+that a guest never meets a full disk: a snapshot or a copy of a 100 GiB volume needs
+100 GiB free. Mission Control shows both numbers.
 
 ### Where a volume is
 
@@ -331,6 +332,8 @@ applies, and a VM can start again elsewhere with its disk.
 Nothing is mounted and no kernel driver is added. For each open volume one jailed QEMU
 storage daemon speaks NFS, iSCSI or Ceph and gives the VM's QEMU a socket, as
 storage-replicated does (0022). It may reach that one box and nothing else.
+The drivers for all three are in the Debian build of the QEMU we pin (10.0.13), in a
+package that no image carries yet.
 
 A box can't tell an old holder from a new one as a file on our own machine can. So a VM
 is started elsewhere only when its old machine is shown to be off, which vm-ha asks for
@@ -426,9 +429,11 @@ and one log with every request, decision and change on it.
 1. **Try it on a copy.** `fx app copy shop shop-test` makes the whole app again: its VMs, a
    clone of each of its volumes from one moment, and its private network with the same
    addresses but no way out and no card on the LAN. Nothing inside has to be changed,
-   and nothing it does reaches the real one. It takes seconds and little room, and
-   deleting the copy deletes only what was made for it. It needs clones (0033), all
-   disks at one moment, and a second network number for the same range. The controller
+   and nothing it does reaches the real one. It takes seconds. It needs as much room
+   free as all the app's volumes are large, though it takes little of it (0033 has the
+   open question). Deleting the copy deletes only what was made for it.
+   It needs clones (0033), all disks at one moment, and a second network number for the
+   same range. The controller
    allows a range twice only when one of the two is marked a copy's, without a gateway.
    Programs in the app start their copies from a point in their history, which
    [trying-updates.md](trying-updates.md) already does for one program.

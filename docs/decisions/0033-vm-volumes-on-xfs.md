@@ -1,6 +1,6 @@
 # 0033: VM volumes are on an XFS partition of their own, so a snapshot is instant
 
-**Status:** Proposed. It changes two things in [0021](0021-vm-disks-are-files.md): where
+**Status:** Accepted, 2026-12-25. It changes two things in [0021](0021-vm-disks-are-files.md): where
 the files are, and that a snapshot is a copy of a stopped volume. The rest of 0021
 holds: raw files, no device-mapper, no capability, descriptors for QEMU.
 
@@ -29,8 +29,10 @@ user and still without a capability. The data partition stays ext4.**
   power cut at that moment. A VM with several disks is paused for the time it takes to
   clone them all, so that they are of one moment.
 - **The file format stays raw.** Nothing new parses bytes a guest wrote.
-- **Room is still promised in full.** A snapshot is counted at its volume's whole size,
-  as today, so a guest never meets a full disk. The page shows what it really takes.
+- **Room is still promised in full.** A snapshot or a copy is counted at its volume's
+  whole size, as today, so a guest never meets a full disk. A snapshot of a 100 GiB
+  volume needs 100 GiB free and takes next to none, and a copy of a whole app needs as
+  much free as all its volumes are large. The page shows both numbers.
 - **There is a limit to the pause.** `nl-storage-local` counts the pieces a file is in before
   it clones. Above a limit it says so and offers the snapshot with the VM stopped.
 - **Live snapshots are offered once they have been measured** with real guests on real
@@ -80,6 +82,17 @@ Measured in a sandbox ([instant-snapshots](../experiments/instant-snapshots/READ
 every one of 15 clones of a file under constant writes was exactly one moment. Writes waited 0.5 ms
 for a file in one piece and up to 9.6 s for one in 320,000, which only 4 KiB writes at
 random made.
+
+## Open question
+
+**A smaller promise for a copy that won't live long.** An app that is copied for an
+hour to try an update writes little, and asking for its full size rules it out on a
+machine that is more than half promised. It could be promised a part, such as a tenth,
+with an end time, and be paused when it has used that up, before any other volume feels
+it. What has to be found first is how to hold it to that part. XFS counts shared
+blocks in full for each file that has them, so a quota can't, and a check from time to
+time can be outrun by a fast writer. Until there is an answer, a copy needs its full
+size.
 
 ## Reopen when
 

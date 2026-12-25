@@ -100,9 +100,10 @@ def check_variant(variant: str) -> None:
 
 
 def variant_dir(variant: str, images: pathlib.Path = IMAGES) -> pathlib.Path | None:
-    """The directory of a variant's additions, None for production."""
+    """The directory of a variant's additions: images/<variant>/. The
+    production image's are what a machine that joins runs (the join, #5)."""
     check_variant(variant)
-    return None if variant == "production" else images / variant
+    return images / variant
 
 
 # The roles of a service that runs on every machine the join makes.

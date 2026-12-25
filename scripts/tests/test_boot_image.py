@@ -1103,6 +1103,57 @@ class ServicesVerdicts(unittest.TestCase):
         self.assertTrue(any("no final reboot record" in e for e in bi.verdict(log, "services")))
 
 
+# The production image's join refusing the all-zero config partition
+# (images/production/init.toml): it exits 78, fails for good, and the
+# machine is degraded from then on.
+JOIN_REFUSED = "\n".join([
+    rec("up", service="join", state="running"),
+    rec("up", service="join", state="exited", code=78),
+    rec("up", service="join", state="failed"),
+    rec("degraded"),
+    rec("degraded", service="time", state="backoff", delay_ms=1000),
+])
+
+
+class Unprovisioned(unittest.TestCase):
+    def test_the_joins_refusal_degrades_a_ready_boot_without_failing_it(self):
+        log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED])
+        self.assertTrue(bi.unprovisioned(log))
+        self.assertEqual(bi.verdict(log, "ready"), [])
+        self.assertEqual(bi.verdict(log, "splash"), [])
+
+    def test_the_joins_refusal_degrades_a_powerdown_boot_without_failing_it(self):
+        log = POWERDOWN.replace(READY, READY + "\n" + JOIN_REFUSED).replace(
+            PRESSED, rec("stopping", step="power button", action="poweroff"))
+        self.assertEqual(bi.verdict(log, "powerdown"), [])
+
+    def test_a_degraded_machine_with_no_refused_join_still_fails(self):
+        log = "\n".join([HEALTHY, DROP, READY, rec("degraded")])
+        self.assertFalse(bi.unprovisioned(log))
+        self.assertTrue(any("init state" in e for e in bi.verdict(log, "ready")))
+
+    def test_another_exit_of_the_join_still_fails(self):
+        for code in (1, 75):
+            log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED.replace('"code":78', f'"code":{code}')])
+            self.assertTrue(any("init state" in e for e in bi.verdict(log, "ready")), code)
+
+    def test_another_failed_service_still_fails(self):
+        for other in (rec("degraded", service="time", state="failed"),
+                      rec("degraded", service="time", step="launcher lost")):
+            log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, other])
+            self.assertFalse(bi.unprovisioned(log), other)
+            self.assertTrue(any("init state" in e for e in bi.verdict(log, "ready")), other)
+
+    def test_a_degradation_before_the_joins_exit_still_fails(self):
+        log = "\n".join([HEALTHY, DROP, READY, rec("degraded"), JOIN_REFUSED])
+        self.assertFalse(bi.unprovisioned(log))
+
+    def test_only_production_boots_excuse_it(self):
+        log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED])
+        for expect in ("services", "shell", "issuer"):
+            self.assertTrue(any("init state" in e for e in bi.verdict(log, expect)), expect)
+
+
 class PowerdownVerdicts(unittest.TestCase):
     def test_the_power_buttons_ordered_shutdown_passes(self):
         self.assertEqual(bi.verdict(POWERDOWN, "powerdown"), [])

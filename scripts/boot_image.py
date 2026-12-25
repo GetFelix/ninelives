@@ -1358,6 +1358,31 @@ def time_service(log: str) -> tuple[bool, list[str]]:
                   if r["state"] in ("exited", "backoff", "failed") and r.get("machine") != "stopping"][:1]
 
 
+# The production image's join (images/production/init.toml; join.md, #5).
+# These boots write no config partition, so it reads all zeros, which on an
+# image that is not a cloud's is a partition that does not parse: the join
+# exits 78 for good and the machine is `degraded` from then on (init.md,
+# "State reports"). That degradation, and only after that exit, is what an
+# unprovisioned production machine does; the qemu join test boots one with
+# a token (#6).
+JOIN = "join"
+JOIN_REFUSED = 78
+
+
+def unprovisioned(log: str) -> bool:
+    """True when the machine is degraded because the join exited 78, and
+    for nothing else: the join's records show that exit before the first
+    `degraded` machine state, and no other service failed."""
+    recs = init_records(log)
+    degraded = next((i for i, r in enumerate(recs) if r.get("machine") == "degraded"), None)
+    if degraded is None:
+        return False
+    refused = next((i for i, r in enumerate(recs) if r.get("service") == JOIN and r.get("state") == "exited"
+                    and r.get("code") == JOIN_REFUSED), None)
+    failed = {r.get("service") for r in recs if r.get("state") == "failed" or r.get("step") == "launcher lost"}
+    return refused is not None and refused < degraded and failed <= {JOIN}
+
+
 def verdict(log: str, expect: str, arch: str | None = None, other: str | None = None) -> list[str]:
     """Why the boot did not meet the expectation; empty if it did.
 
@@ -1371,6 +1396,8 @@ def verdict(log: str, expect: str, arch: str | None = None, other: str | None = 
     if expect == "splash":
         expect = "ready"
     bad, ready = failures(log), ready_line(log)
+    if expect in ("ready", "powerdown") and unprovisioned(log):
+        bad = [(kind, l) for kind, l in bad if not (kind == "init state" and record_state(l) == "degraded")]
     if expect in ("powerdown", "services", "shell", "issuer"):
         # Stopping records are what the button or the request asks for; one with an error,
         # any other state after up, and every other failure, still fails.

@@ -1,0 +1,32 @@
+# The production image's services, appended to images/init.toml in the
+# production image only (docs/components/image.md, "Variants"): what a
+# machine that joins a cluster runs beyond the services every image has.
+# The issuer image is provisioned, not joined, and the test and development
+# images join nothing, so none of them has these. Only [[service]] tables
+# belong here: the image build refuses anything else.
+
+# The first-boot join (join.md; #5): nl-join, phase 2, once, on the first
+# boot only (PID 1 skips it once $DATA/join/role exists). It reads the
+# config partition on fd 3, which PID 1 opens for it, attests with the TPM
+# that PID 1 gives its group on the first boot (attested-join.md), waits
+# for the time
+# service's synchronized clock, makes one TCP connection to the issuer's
+# port and writes only its own outputs (join.md, "Privileges, sandbox and
+# egress"). --join-env is the union of the services' join_env, which init
+# check holds it to; no service in this config takes one yet (#6).
+[[service]]
+name = "join"
+roles = ["core", "storage", "worker"]
+phase = 2
+kind = "once"
+first_boot = true
+exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives"]
+uid = 920
+gid = 920
+seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
+landlock = { read = ["/usr", "/proc", "/var/lib/ninelives"], execute = ["/usr"], write = ["/var/lib/ninelives/join", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials"], devices = ["/dev/null", "/dev/tpmrm0"] }
+connect = ["tcp/7443"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+

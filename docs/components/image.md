@@ -664,7 +664,13 @@ Variants: one config builds `production`, `development` (adds a serial console
 shell as an unprivileged service, S1) and `test` (adds the init design's
 inspector and fault hooks). Each has its own name in the file name and in
 `os-release` (`VARIANT_ID`), so S22's "production refuses a development
-image" has something to read. Only `production` is published. *Built so
+image" has something to read. Only `production` is published. The
+production image appends `images/production/` to `images/init.toml` the
+same way the others append theirs: the first-boot join (`nl-join`, phase
+2, `first_boot`, its own uid `join`; [join design](join.md), #5), which
+only a machine that joins a cluster runs. Booted as built, with an
+all-zero config partition, the join exits 78 and the machine is
+`degraded`; `boot_image.py` accepts that state only after that exit. *Built so
 far:* `production`, `test` for both architectures (`NL_VARIANT=test`) and
 `development` for both (`NL_VARIANT=development`). The test
 image's init is the same source built with the `test-image` feature, which

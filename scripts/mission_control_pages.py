@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Open every mission control page in a browser and say what is wrong with it.
 
-  mission_control_pages.py --site DIR --axe axe.min.js --out DIR
+  mission_control_pages.py --site DIR --csp csp.txt --axe axe.min.js --out DIR
 
 DIR is the web build (`dx bundle --platform web --release`). It is served on
 127.0.0.1 with every unknown path answered by index.html, as the router needs,
-and each page in PAGES is opened at each width in SIZES with headless Chrome.
+under the content security policy a host has to send (decision 0020). Chrome
+logs what the policy refuses as an error, so that fails the page. Each page in PAGES is opened at each width in SIZES with headless Chrome.
+
+Then the parts that reach outside Dioxus are used as a person would: the keys,
+a press on Cluster's timeline, and an export saved from Audit.
 
 Written to --out: a screenshot of what a person sees first, a second one of
 the whole page when it scrolls, report.json, and report.md, which also goes to
@@ -135,7 +139,16 @@ axe.run(document, { runOnly: { type: 'tag', values: arguments[0] }, resultTypes:
 
 
 class Site(http.server.SimpleHTTPRequestHandler):
-    """The web build's files, and index.html for every address that is not one."""
+    """The web build's files, and index.html for every address that is not one,
+    under the policy `csp`."""
+
+    def __init__(self, *args, csp: str, **kwargs):
+        self.csp = csp
+        super().__init__(*args, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Content-Security-Policy", self.csp)
+        super().end_headers()
 
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm",
                       ".js": "text/javascript", ".woff2": "font/woff2"}
@@ -153,9 +166,9 @@ class Site(http.server.SimpleHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def serve(root: pathlib.Path):
+def serve(root: pathlib.Path, csp: str):
     """The site's address while the block runs."""
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Site, directory=str(root)))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Site, directory=str(root), csp=csp))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -201,6 +214,25 @@ class Browser:
 
     def shot(self, path: pathlib.Path):
         path.write_bytes(base64.b64decode(self.cdp("Page.captureScreenshot", format="png")["data"]))
+
+    def press(self, key: str, code: str, ctrl: bool = False):
+        """Presses and releases a key, as the keyboard does."""
+        text = {} if ctrl else {"text": key}
+        self.cdp("Input.dispatchKeyEvent", type="keyDown", key=key, code=code, modifiers=2 if ctrl else 0, **text)
+        self.cdp("Input.dispatchKeyEvent", type="keyUp", key=key, code=code, modifiers=2 if ctrl else 0)
+
+    def click(self, x: float, y: float):
+        for kind in ("mousePressed", "mouseReleased"):
+            self.cdp("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+
+    def until(self, script: str, *args, seconds: float = 20) -> bool:
+        """Whether `script` returns true within `seconds`."""
+        deadline = time.monotonic() + seconds
+        while not self.run(script, *args):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.1)
+        return True
 
     def errors(self) -> list[str]:
         """What the page logged as an error since the last call."""
@@ -278,6 +310,65 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
             "axe": found.get("violations", [])}
 
 
+# The moment every page shows, from the button in the top bar.
+SHOWS = "return document.querySelector('.pos').textContent.includes(arguments[0]);"
+MIDDLE = """
+const s = document.querySelector('.strip');
+s.scrollIntoView({ block: 'center' });
+const r = s.getBoundingClientRect();
+return [r.left + r.width / 2, r.top + r.height / 2];
+"""
+PRESS = """
+const b = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[0]);
+if (b) b.click();
+return !!b;
+"""
+
+
+def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
+    """Uses the parts of the app that reach outside Dioxus, which a policy or
+    a renderer change breaks without breaking a page."""
+    width, height = SIZES[0]
+    bad = []
+
+    def expect(what: str, held: bool):
+        if not held:
+            bad.append(f"does not work: {what}")
+
+    browser.size(width, height)
+    browser.errors()
+    browser.call("POST", "/url", {"url": base + "/cluster"})
+    expect("Cluster opens", browser.until(READY))
+    browser.press("[", "BracketLeft")
+    expect("[ steps back 30 seconds", browser.until(SHOWS, "14:04:30", seconds=5))
+    browser.press("l", "KeyL")
+    expect("L returns to live", browser.until(SHOWS, "LIVE", seconds=5))
+    # The timeline runs from 13:40:00 to 14:05:00; its middle is 13:52:30.
+    browser.click(*browser.run(MIDDLE))
+    expect("a press on the timeline moves there", browser.until(SHOWS, "13:52:", seconds=5))
+    browser.press("k", "KeyK", ctrl=True)
+    expect("Ctrl K goes to the search box", browser.until("return document.activeElement.id === 'jump';", seconds=5))
+    browser.press("l", "KeyL")
+    time.sleep(0.5)
+    expect("a key typed in the search box is only typed", browser.run(SHOWS, "13:52:")
+           and browser.run("return document.getElementById('jump').value === 'l';"))
+
+    saved = out / "saved"
+    saved.mkdir(parents=True, exist_ok=True)
+    browser.cdp("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(saved.resolve()))
+    browser.call("POST", "/url", {"url": base + "/audit"})
+    expect("Audit opens", browser.until(READY))
+    expect("Export CSV is on Audit", browser.until(PRESS, "Export CSV", seconds=5))
+    expect("Download is offered", browser.until(PRESS, "Download", seconds=5))
+    deadline = time.monotonic() + 10
+    while not list(saved.glob("*.csv")) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    expect("the export is saved as a file", any(f.stat().st_size for f in saved.glob("*.csv")))
+    bad += [f"console: {e[:400]}" for e in browser.errors()]
+    return {"page": "keys, timeline and export", "address": "/cluster", "width": width, "heading": "",
+            "problems": bad, "wide": "", "axe": []}
+
+
 def by_rule(results: list[dict]) -> dict[str, dict]:
     """The axe violations grouped by rule: how many elements, on which pages, and examples."""
     rules: dict[str, dict] = {}
@@ -327,6 +418,7 @@ def report(results: list[dict], known_rules: dict, known_wide: dict) -> tuple[st
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--site", required=True, type=pathlib.Path)
+    ap.add_argument("--csp", required=True, type=pathlib.Path)
     ap.add_argument("--axe", required=True, type=pathlib.Path)
     ap.add_argument("--out", required=True, type=pathlib.Path)
     args = ap.parse_args()
@@ -335,12 +427,16 @@ def main() -> int:
     axe = args.axe.read_text(encoding="utf-8")
     args.out.mkdir(parents=True, exist_ok=True)
     results = []
-    with serve(args.site) as base, chrome() as browser:
+    csp = args.csp.read_text(encoding="utf-8").strip()
+    with serve(args.site, csp) as base, chrome() as browser:
         for size in SIZES:
             for page in PAGES:
                 result = visit(browser, base, axe, page, size, args.out)
                 results.append(result)
                 print(f"{size[0]:>5} {result['address']:<28} {'; '.join(filter(None, [*result['problems'], result['wide']])) or 'ok'}", flush=True)
+        used = use(browser, base, args.out)
+        results.append(used)
+        print(f"{used['width']:>5} {used['page']:<28} {'; '.join(used['problems']) or 'ok'}", flush=True)
     text, ok = report(results, KNOWN_RULES, KNOWN_WIDE)
     (args.out / "report.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     (args.out / "report.md").write_text(text, encoding="utf-8")

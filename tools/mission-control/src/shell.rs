@@ -178,32 +178,16 @@ pub(crate) fn Shell() -> Element {
     use_context_provider(|| TreeOpen(tree_open));
 
     // Keys: [ and ] step the timeline, L goes back to live, Ctrl K jumps to
-    // the search box. Read in the page so they work wherever focus is,
-    // except while typing.
+    // the search box. They work wherever focus is, except while typing.
     use_hook(move || {
-        spawn(async move {
-            let mut keys = document::eval(
-                r#"document.addEventListener('keydown', (e) => {
-                    const typing = e.target && e.target.closest && e.target.closest('input, textarea, select');
-                    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-                        e.preventDefault();
-                        const s = document.getElementById('jump');
-                        if (s) { s.focus(); s.select(); }
-                        return;
-                    }
-                    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-                    if (e.key === '[' || e.key === ']' || e.key === 'l' || e.key === 'L') dioxus.send(e.key);
-                });"#,
-            );
-            while let Ok(key) = keys.recv::<String>().await {
-                let now = *moment.at.peek();
-                let next = match key.as_str() {
-                    "[" => now.saturating_sub(30),
-                    "]" => now.saturating_add(30).min(data::SPAN_S),
-                    _ => data::SPAN_S,
-                };
-                moment.at.set(next);
-            }
+        crate::page::on_key(move |key| {
+            let now = *moment.at.peek();
+            let next = match key {
+                "[" => now.saturating_sub(30),
+                "]" => now.saturating_add(30).min(data::SPAN_S),
+                _ => data::SPAN_S,
+            };
+            moment.at.set(next);
         });
     });
 

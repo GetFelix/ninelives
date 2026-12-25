@@ -10,6 +10,7 @@ mod audit;
 mod chart;
 mod data;
 mod nodeops;
+mod page;
 mod pages;
 mod plan;
 mod plugins;
@@ -120,7 +121,6 @@ fn App() -> Element {
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );
     rsx! {
-        document::Title { "NineLives mission control" }
         document::Stylesheet { href: TOKENS }
         document::Stylesheet { href: APP_CSS }
         document::Style { {font} }

@@ -23,7 +23,7 @@ code. The required sections are in
 | `fx` (M5) | [fx.md](fx.md) ([#12](https://github.com/GetFelix/ninelives/issues/12)) | Design in review ([0011](../decisions/0011-fx-is-a-client.md) proposed); `fx why`, `fx at` and `fx what-if` in [`tools/fx/`](../../tools/fx/); `fx run` in review |
 | Name service | [names.md](names.md) ([#11](https://github.com/GetFelix/ninelives/issues/11)) | Design in review; not built |
 | Mission control | [mission-control.md](mission-control.md) | Design in review ([0012](../decisions/0012-mission-control-is-a-dioxus-client.md) accepted); first build, on sample data, in [`tools/mission-control/`](../../tools/mission-control/) |
-| Web gateway (`nl-web`, `nl-web-certs`) | [web-gateway.md](web-gateway.md) ([#548](https://github.com/GetFelix/ninelives/issues/548)) | Design in review; not built |
+| Web gateway (`nl-web`, `nl-web-certs`) | [web-gateway.md](web-gateway.md) ([#548](https://github.com/GetFelix/ninelives/issues/548)) | Design in review; reading and answering a site's files, and live views as events, are built in [`web/`](../../web/). Nothing listens yet |
 | Attested join for core machines | [attested-join.md](attested-join.md) ([#268](https://github.com/GetFelix/ninelives/issues/268)) | Design in review; not built |
 | VM backups (`ninelives:vm-backup`) | [vm-backup.md](vm-backup.md) ([#336](https://github.com/GetFelix/ninelives/issues/336)) | Design in review; snapshots and retention built |
 | Machine operations (`nl-ops`) | [nl-ops.md](nl-ops.md) ([#325](https://github.com/GetFelix/ninelives/issues/325)) | Design in review; the request, checks, journal and FIFO write are built in [`ops/`](../../ops/); nothing feeds it requests yet |

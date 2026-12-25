@@ -1,0 +1,48 @@
+[package]
+name = "nl-web"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "NineLives' web gateway: the files of an address and its live views (docs/components/web-gateway.md)"
+publish = false
+
+# Nothing here listens yet, so there is no HTTP server and no TLS. The versions
+# are those the other crates have.
+[dependencies]
+# Only to see whether a value is JSON, without building it.
+serde = { version = "1.0.230", default-features = false, features = ["std"] }
+serde_json = "1.0.157"
+# The hash a site is fixed by, and each file's etag. RustCrypto, as in the join.
+sha2 = { version = "0.11.3", default-features = false }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

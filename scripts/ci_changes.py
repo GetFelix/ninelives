@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `names`, `figures`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `names`, `figures`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
@@ -82,6 +82,7 @@ CRATES = {
     "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
     "names": re.compile(r"^system/names/"),
     "figures": re.compile(r"^system/figures/"),
+    "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),
     "vm_ha": re.compile(r"^plugins/vm-ha/"),
     "storage_replicated": re.compile(r"^plugins/storage-replicated/"),

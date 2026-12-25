@@ -169,6 +169,26 @@ token's config, padded to a config partition, to a new file only you can
 read; the file holds the token's secret, so fx prints only the token's id.
 
 ```sh
+fx cluster token --audience controlplane
+fx cluster init --felixd ./felixd --admission ./admission.wasm \
+  --brokers 10.0.0.21:5000 --server-name broker.issuer.example --yes
+fx issuer remove-operator bo --yes
+```
+
+are an operator's own Felix access (the formation design, "Operators' Felix
+access"). `token` asks the issuer for an assertion for your operator
+certificate, exchanges it at the control plane with your client
+certificate, keeps the refresh token, and prints the access token's file for
+`--token-file`; later runs use or refresh it. `init` gets a control plane and
+a broker token and runs `felixd init` with them once, after formation;
+without `--yes` it prints what it would run and both files' SHA-256.
+`remove-operator` removes an operator at the issuer, then revokes them in
+Felix. They take the issuer settings and the control plane settings, with
+`--cert-file` and `--key-file` required and `--token-dir` in place of
+`--token-file`. The client certificate has to be under the cluster CA, and
+nothing issues an operator one yet.
+
+```sh
 fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmbr0=office
 ```
 

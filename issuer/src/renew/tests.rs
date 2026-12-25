@@ -29,7 +29,7 @@ const OTHER: [u8; 32] = [8; 32];
 /// The registry's file in memory; appends fail while `fail` is set.
 #[derive(Clone, Default)]
 pub(crate) struct MemDisk {
-    bytes: Rc<RefCell<Vec<u8>>>,
+    pub(crate) bytes: Rc<RefCell<Vec<u8>>>,
     fail: Rc<Cell<bool>>,
 }
 

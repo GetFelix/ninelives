@@ -101,7 +101,7 @@ pub fn operator(
     if !valid_operator(name) || name.contains('/') {
         return Err(Why::NotListed);
     }
-    let subject = super::operator_subject(name);
+    let subject = crate::assertion::operator_subject(name);
     Ok(Operator {
         name: name.to_owned(),
         principal: principal_id(issuer, &subject),

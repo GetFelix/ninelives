@@ -463,10 +463,10 @@ pub(crate) fn Shell() -> Element {
 
     // A token is for one tenant, so a cluster has none to group by.
     let tree_groupings = [
-        (TreeBy::Name, "Names"),
-        (TreeBy::Machine, "Machines"),
+        (TreeBy::Name, "Name"),
+        (TreeBy::Machine, "Machine"),
         (TreeBy::State, "State"),
-        (TreeBy::Tenant, "Tenants"),
+        (TreeBy::Tenant, "Tenant"),
     ]
     .into_iter()
     .filter(|(by, _)| place.sample() || *by != TreeBy::Tenant);

@@ -252,9 +252,10 @@ def check(a, stack, work, processes):
     shot("1b-names-later")
     shot("1c-name", "/plant/windows", "/plant/windows")
     shot("2-workloads", "counter", "Workloads")
-    # "Why its last output" on the workload's page, then Run in the menu.
+    # "Why its last output" on the workload's page, then "All in Run"
+    # above the three requests at the bottom.
     shot("2a-why", (1317, 610), "Why")
-    shot("2b-run", (75, 577), "Run")
+    shot("2b-run", (1398, 781), "Run")
 
     state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]
     victim = re.search(r"counter@(node-\d)", state)[1]
@@ -321,7 +322,7 @@ def screens(a, env, processes):
         elif go == "down":
             run("xdotool", "mousemove", "830", "600", "click", "--repeat", "8", "5", env=env)
         elif isinstance(go, tuple):
-            # A page in the menu, by where it is.
+            # A link, by where it is.
             run("xdotool", "mousemove", *go, "click", "1", env=env)
         elif go:
             run("xdotool", "key", "ctrl+k", env=env)

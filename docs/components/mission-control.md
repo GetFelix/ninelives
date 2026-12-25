@@ -219,7 +219,7 @@ elsewhere. Each page gives the `fx` command that shows the same. The tree is
 read as the person the token names, their own view over the root view, through
 the same code as `fx ls` (the reader's `names`), and only what changed is read
 again. A machine that stopped reporting has no path, as in `fx ls /node`; the
-tree counts it as lost and the Machines grouping still lists it. Not built
+tree counts it as lost and the Machine grouping still lists it. Not built
 yet: the tree at a past moment, and binding a name. Without the name service
 the page says it is not running and shows the rest.
 

@@ -5,7 +5,9 @@ use std::time::Duration;
 use crate::conn::Conn;
 use crate::once;
 use crate::path::{At, StreamRef, output_stream};
-use crate::walk::{Bytes, CLAIM, Log, Meta, ReadError, Said, Stop, What, read, read_stop, written};
+use crate::walk::{
+    Bytes, CLAIM, Log, Meta, PAGE, ReadError, Said, Stop, What, advancing, read_stop, written,
+};
 
 /// How often a stream may be trimmed past the start of a read before it fails.
 const TRIMS: u32 = 3;
@@ -42,10 +44,13 @@ impl Listed {
 /// The end of a workload's output stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recent {
-    /// Oldest first.
+    /// Oldest first. An offset can hold no record.
     pub records: Vec<Listed>,
-    /// Every record from this offset to `tail` was looked at.
+    /// Every offset from this one to `end` was read.
     pub from: u64,
+    /// Felix serves nothing from here on: it is the tail, or the records
+    /// between the two are not committed yet.
+    pub end: u64,
     /// The offset the next record gets.
     pub tail: u64,
     /// Felix no longer holds the records before `from`.
@@ -58,15 +63,31 @@ pub async fn recent<L: Log>(log: &L, workload: &str, count: u64) -> Result<Recen
     let tail = log.tail(&stream).await?;
     let mut from = tail.saturating_sub(count);
     let mut trims = 0_u32;
-    let found = loop {
-        match read(log, &stream, from, tail).await {
-            Err(ReadError::Trimmed { oldest }) if oldest > from && trims < TRIMS => {
+    let mut found = Vec::new();
+    let mut next = from;
+    while next < tail {
+        let end = tail.min(next.saturating_add(PAGE));
+        // Only the first page waits for the stream to be served.
+        let page = if next == from {
+            advancing(log, &stream, next, end).await
+        } else {
+            log.page(&stream, next, end).await
+        };
+        match page {
+            Ok(page) if page.next > next => {
+                found.extend(page.records);
+                next = page.next;
+            }
+            Ok(_) => break,
+            Err(ReadError::Trimmed { oldest }) if oldest > next && trims < TRIMS => {
+                found.clear();
                 from = oldest.min(tail);
+                next = from;
                 trims = trims.saturating_add(1);
             }
-            found => break found?,
+            Err(e) => return Err(e),
         }
-    };
+    }
     let records = found
         .iter()
         .map(|rec| Listed {
@@ -81,6 +102,7 @@ pub async fn recent<L: Log>(log: &L, workload: &str, count: u64) -> Result<Recen
     Ok(Recent {
         records,
         from,
+        end: next,
         tail,
         trimmed: trims > 0,
     })
@@ -121,6 +143,7 @@ mod tests {
             &r.what,
             Ok(What::Step(s)) if matches!(s.result, StepResult::Output { .. }) && s.claim.is_none()
         )));
+        assert_eq!(all.end, all.tail);
         let last = run(recent(&pipeline(), "stats", 1)).unwrap();
         assert_eq!(offsets(&last), [all.tail - 1]);
     }
@@ -140,6 +163,26 @@ mod tests {
         let all = run(recent(&log, "stats", 100)).unwrap();
         assert_eq!((all.from, all.trimmed), (1, true));
         assert_eq!(offsets(&all).first(), Some(&1));
+    }
+
+    #[test]
+    fn a_stream_with_everything_trimmed_is_not_an_empty_one() {
+        let mut log = pipeline();
+        let tail = run(recent(&log, "stats", 1)).unwrap().tail;
+        log.floors.insert("wl.stats.out".to_string(), tail);
+        let all = run(recent(&log, "stats", 100)).unwrap();
+        assert_eq!((all.records.len(), all.from, all.trimmed), (0, tail, true));
+    }
+
+    #[test]
+    fn a_record_not_committed_yet_hides_none_before_it() {
+        let mut log = pipeline();
+        log.commits.insert("wl.stats.out".to_string(), 1);
+        let started = std::time::Instant::now();
+        let all = run(recent(&log, "stats", 100)).unwrap();
+        assert_eq!((offsets(&all), all.end), (vec![0], 1));
+        assert!(all.tail > all.end);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

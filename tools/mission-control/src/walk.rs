@@ -64,19 +64,29 @@ fn listed(recent: &Recent) -> History {
             time: stamp(r.meta.timestamp_micros / 1000),
             node: line(node),
             epoch,
+            publisher: publisher(&r.meta),
         })
     });
-    let looked = recent.tail.saturating_sub(recent.from);
-    let read = if recent.from == 0 {
-        format!("all {}", thousands(looked))
-    } else if recent.trimmed {
-        format!("the last {}, all Felix still holds", thousands(looked))
-    } else {
-        format!(
-            "the last {} of {}",
-            thousands(looked),
-            thousands(recent.tail)
-        )
+    let read = match (recent.tail, recent.end.checked_sub(1)) {
+        (0, _) => "It has written nothing yet.".to_string(),
+        (tail, _) if recent.from == recent.end && recent.trimmed => format!(
+            "Felix no longer holds the records before @{}, and there are none after.",
+            thousands(tail)
+        ),
+        (_, last) => {
+            let mut read = format!(
+                "Read from @{} to @{}.",
+                thousands(recent.from),
+                thousands(last.unwrap_or_default())
+            );
+            if recent.trimmed {
+                read.push_str(" Felix no longer holds the ones before.");
+            }
+            if recent.end < recent.tail {
+                read.push_str(" What comes after is not committed yet.");
+            }
+            read
+        }
     };
     History {
         rows: newest().take(LISTED).map(said_of).collect(),
@@ -402,14 +412,21 @@ mod tests {
             .map(|r| crate::trail::offset(&r.at))
             .collect();
         assert!(offsets.is_sorted_by(|a, b| a > b) && !offsets.is_empty());
-        assert!(all.read.starts_with("all "), "{}", all.read);
+        assert!(all.read.starts_with("Read from @0 to @"), "{}", all.read);
         let first = all.moves.last().unwrap();
         assert_eq!(first.at, "/proc/stats@0");
         assert!(first.node.starts_with("node-"), "{first:?}");
         assert!(all.rows.last().unwrap().body.starts_with(&first.node));
         let one = listed(&read(1));
         assert_eq!(one.rows.len(), 1);
-        assert!(one.read.starts_with("the last 1 of "), "{}", one.read);
+        let mut log = pipeline();
+        log.floors.insert("wl.stats.out".to_string(), 1);
+        let kept = listed(&run(ninelives_reader::records::recent(&log, "stats", LAST)).unwrap());
+        assert!(kept.read.contains("no longer holds"), "{}", kept.read);
+        log.floors.clear();
+        log.commits.insert("wl.stats.out".to_string(), 1);
+        let some = listed(&run(ninelives_reader::records::recent(&log, "stats", LAST)).unwrap());
+        assert!(some.read.contains("not committed"), "{}", some.read);
     }
 
     #[test]

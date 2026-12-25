@@ -81,7 +81,7 @@ pub struct Page {
 }
 
 /// Records asked for in one read, at most.
-const PAGE: u64 = 256;
+pub(crate) const PAGE: u64 = 256;
 
 /// How long a stream may take to be served, or to commit a record its tail
 /// counts, before a read gives up. As felixd's.
@@ -112,7 +112,7 @@ pub async fn read<L: Log>(
 /// Reads at `from` until the page gets past it, as felixd's `advancing`. A
 /// stream's tail counts records Felix has not committed, and a page stops
 /// short of those, so an empty page below the tail says nothing yet.
-async fn advancing<L: Log>(
+pub(crate) async fn advancing<L: Log>(
     log: &L,
     stream: &StreamRef,
     from: u64,

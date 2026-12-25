@@ -64,7 +64,7 @@ pub(crate) struct History {
     pub(crate) rows: Vec<Row>,
     /// Each claim among the records read, newest first.
     pub(crate) moves: Vec<Move>,
-    /// What was read of the stream.
+    /// What was read of the stream, in a sentence or two.
     pub(crate) read: String,
 }
 
@@ -78,13 +78,16 @@ pub(crate) struct Row {
     pub(crate) body: String,
 }
 
-/// A workload started on a machine, or went there from another.
+/// A claim: a machine took the workload, to start it or from another.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Move {
     pub(crate) at: String,
     pub(crate) time: String,
+    /// As the claim says it.
     pub(crate) node: String,
     pub(crate) epoch: u64,
+    /// As the broker recorded it.
+    pub(crate) publisher: String,
 }
 
 /// The last records of `workload`, on the cluster `on` names or on the sample.
@@ -117,9 +120,10 @@ fn sample_history(workload: &str) -> Result<History, String> {
                 time: h.time.clone(),
                 node: h.publisher.clone(),
                 epoch: 2,
+                publisher: h.publisher.clone(),
             })
             .collect(),
-        read: format!("the sample's {}", hops.len()),
+        read: "These are the ones the sample has.".to_string(),
         rows: hops.into_iter().map(row).collect(),
     })
 }

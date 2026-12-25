@@ -195,8 +195,8 @@ says what the record says of itself and who published it. A
 payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
 
 **A workload's records on a cluster.** Below the picked workload are its last 50
-records, and the machines it started on or moved to, from the claims in its last
-256. Both are read when the workload is picked, on a connection of their own. The
+records, and the claims in its last 256: each time a machine took it, with the
+machine's own name for itself and who the broker says published it. Both are read when the workload is picked, on a connection of their own. The
 page says when the workload has written more since, and reads again when asked.
 
 **Paths.** A page writes a record and a workload the way fx takes them:

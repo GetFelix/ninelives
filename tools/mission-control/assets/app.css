@@ -210,7 +210,7 @@ ul.plain{margin:var(--space-2) 0;padding-left:var(--space-5);display:grid;gap:va
 .panel.flush>.scroll:focus-visible{outline-offset:-2px}
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3);margin-bottom:var(--surface-gap)}
 /* the library: a section for each category, its entries as cards that are links whole */
-.lib{margin-bottom:var(--space-5)}.lib-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);margin-bottom:var(--space-3);font-size:var(--text-sm)}
+.lib{margin:var(--space-5) 0}.lib-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);margin-bottom:var(--space-3);font-size:var(--text-sm)}
 .lib-head h2{margin:0;font:var(--weight-bold) var(--text-md)/1.3 var(--font-sans)}
 .entries{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:var(--space-3)}
 .entry{position:relative;display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-4);background:var(--card-fill);border:1px solid var(--card-line);border-radius:var(--radius-lg);font-size:var(--text-sm)}

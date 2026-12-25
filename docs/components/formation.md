@@ -1,6 +1,7 @@
 # Cluster formation
 
-Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not built yet. Part of
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Slice 2 is built
+(the issuer, the join's checks and `fx issuer form`); `nl-form` and the image are not yet. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).

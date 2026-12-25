@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::net::IpAddr;
 use std::ops::Bound;
 
 use ninelives_join::answer::kinds_for;
@@ -21,8 +22,8 @@ use sha2::{Digest, Sha256};
 
 use crate::break_glass::{Authorization, Window};
 use crate::entry::{
-    AttestedJoin, Entry, Hash, HeldKey, Id, Joined, OperatorChange, Renewed, Source, Start,
-    TokenMade,
+    AttestedJoin, Entry, Founder, Hash, HeldKey, Id, Joined, OperatorChange, Renewed, Source,
+    Start, TokenMade,
 };
 use crate::operators::{self, List};
 use crate::rotation::Rotations;
@@ -55,6 +56,8 @@ pub struct Token {
     pub ek: Option<Hash>,
     /// For a held attested redemption, the cluster key it certified.
     pub held_cluster_key: Option<Vec<u8>>,
+    /// For a core token, the machine's fixed address (formation.md).
+    pub address: Option<IpAddr>,
 }
 
 impl Token {
@@ -98,6 +101,9 @@ pub struct Node {
     pub raft_token: Option<Vec<u8>>,
     /// For an incarnation that joined attested: its EK pin and cluster key.
     pub attested: Option<AttestedJoin>,
+    /// The address its current incarnation's token carried: a core
+    /// machine's, from tokens made since formation.md.
+    pub address: Option<IpAddr>,
 }
 
 impl Node {
@@ -223,6 +229,11 @@ pub enum Refusal {
     /// A token with an EK pin joined without that EK, an attested join's
     /// cluster key that is not the held one's, or an EK a live node holds.
     Attestation,
+    /// A second Formed; a Formed after a core node joined, or naming a node
+    /// without an unrevoked core token at the address it records; or a
+    /// founder's new token at another address (formation.md). Also an
+    /// address on a token that is not a core one.
+    Formation,
 }
 
 impl fmt::Display for Refusal {
@@ -251,6 +262,9 @@ impl fmt::Display for Refusal {
             Self::Attestation => {
                 "join without the token's EK, with another cluster key, or with a live node's EK"
             }
+            Self::Formation => {
+                "formed twice, after a core join, or with a node, token or address not its own"
+            }
         };
         f.write_str(s)
     }
@@ -276,6 +290,12 @@ pub struct State {
     /// Every image ever allowed, so a second removal is told from one of
     /// an image never allowed.
     images_ever: BTreeSet<Hash>,
+    /// The founding set, once Form has written it.
+    formed: Option<Vec<Founder>>,
+    /// Every core node's Raft member number: the founders', then one for
+    /// each core node that joined after Form, in the order they joined.
+    /// A number is given once and never reused.
+    members: BTreeMap<String, u64>,
 }
 
 /// The most images allowed at once (attested-join.md, "Issuer layouts").
@@ -463,6 +483,45 @@ impl State {
             .map(|(id, _)| id.as_str())
     }
 
+    /// The founding set, member 1 first, once Form has written it.
+    #[must_use]
+    pub fn formed(&self) -> Option<&[Founder]> {
+        self.formed.as_deref()
+    }
+
+    /// The founder that is `node`, if it is one.
+    #[must_use]
+    pub fn founder(&self, node: &str) -> Option<&Founder> {
+        self.formed.as_deref()?.iter().find(|f| f.node == node)
+    }
+
+    /// A core node's Raft member number: a founder's from Form, or the one
+    /// it was given when it first joined after Form.
+    #[must_use]
+    pub fn member(&self, node: &str) -> Option<u64> {
+        self.members.get(node).copied()
+    }
+
+    /// Every member number given so far, by node id.
+    #[must_use]
+    pub fn members(&self) -> &BTreeMap<String, u64> {
+        &self.members
+    }
+
+    /// The number the next core node to join after Form is given: one past
+    /// the highest given, so a number is never reused, even when its node
+    /// is revoked. `None` before Form, when no core node is given one.
+    #[must_use]
+    pub fn next_member(&self) -> Option<u64> {
+        self.formed.as_ref()?;
+        Some(
+            self.members
+                .values()
+                .max()
+                .map_or(1, |n| n.saturating_add(1)),
+        )
+    }
+
     /// Who a key belongs to, by its hash.
     #[must_use]
     pub fn key(&self, hash: &Hash) -> Option<Owner> {
@@ -629,8 +688,45 @@ impl State {
                 }
                 t.blocked = true;
             }
+            Entry::Formed { members, .. } => self.form(members)?,
         }
         Ok(())
+    }
+
+    /// Formed (formation.md, "The founding set"): once, before any core
+    /// node has joined, naming only nodes with an unrevoked core token at
+    /// the address recorded for them.
+    fn form(&mut self, members: &[Founder]) -> Result<(), Refusal> {
+        if self.formed.is_some() || self.nodes.values().any(|n| n.role == Role::Core) {
+            return Err(Refusal::Formation);
+        }
+        if !crate::entry::valid_founding_set(members) {
+            return Err(Refusal::Formation);
+        }
+        for m in members {
+            if self.nodes.contains_key(&m.node) || self.founder_address(&m.node) != Some(m.address)
+            {
+                return Err(Refusal::Formation);
+            }
+        }
+        for m in members {
+            self.members.insert(m.node.clone(), m.member);
+        }
+        self.formed = Some(members.to_vec());
+        Ok(())
+    }
+
+    /// The address a founding node would be formed at: the one every
+    /// unrevoked core token for it carries, if they all carry the same.
+    #[must_use]
+    pub fn founder_address(&self, node: &str) -> Option<IpAddr> {
+        let mut addresses = self
+            .tokens
+            .values()
+            .filter(|t| t.node == node && t.role == Role::Core && !t.revoked)
+            .map(|t| t.address);
+        let first = addresses.next()??;
+        addresses.all(|a| a == Some(first)).then_some(first)
     }
 
     fn change_operators(
@@ -689,6 +785,16 @@ impl State {
         if t.ek.is_some() && t.role != Role::Core {
             return Err(Refusal::TokenMismatch);
         }
+        if t.address.is_some() && t.role != Role::Core {
+            return Err(Refusal::Formation);
+        }
+        // A founder keeps the address the founding set fixed for it.
+        if self
+            .founder(&t.node)
+            .is_some_and(|f| t.role != Role::Core || t.address != Some(f.address))
+        {
+            return Err(Refusal::Formation);
+        }
         self.tokens.insert(
             t.token,
             Token {
@@ -704,6 +810,7 @@ impl State {
                 joined: false,
                 ek: t.ek,
                 held_cluster_key: None,
+                address: t.address,
             },
         );
         Ok(())
@@ -810,8 +917,17 @@ impl State {
                 entry.1 = Serial::Retired { kind };
             }
         }
+        let address = self.tokens.get(&j.token).and_then(|t| t.address);
         if let Some(t) = self.tokens.get_mut(&j.token) {
             t.joined = true;
+        }
+        // A core node joined after Form is given the next member number,
+        // once: a later incarnation keeps it.
+        if j.role == Role::Core
+            && !self.members.contains_key(&j.node)
+            && let Some(next) = self.next_member()
+        {
+            self.members.insert(j.node.clone(), next);
         }
         self.incarnations.insert(j.incarnation);
         let mut certs = BTreeMap::new();
@@ -839,6 +955,7 @@ impl State {
                 since: j.time,
                 raft_token: None,
                 attested: j.attested.clone(),
+                address,
             },
         );
         Ok(())

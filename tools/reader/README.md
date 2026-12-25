@@ -11,13 +11,18 @@ same thing for the same record.
 | `settings` | The settings a connection takes, and what is wrong with each |
 | `felix` | The connection, over TLS 1.3 with the cluster CA as the only trust root |
 | `check` | Which setting to look at when a connection does not work |
+| `cluster` | Every workload and node, as `felixd ps` shows them |
+| `follow` | A cluster looked at again and again, for a page that is live |
+| `walk_back` | One walk with a time limit, for a page that shows why |
+| `requests` | The latest requests, and what admission answered |
 | `path` | Paths such as `/proc/stats@41`, and the streams they name |
 | `formats` | felixd's records, read with felixd's own decoders |
 | `walk` | The walk from a record back to the input it came from |
 
 It reads and does not write. The interface everything reads through has no
 method for it, a test fails if `src/felix.rs` calls anything but `read`,
-`cache_get` and `offset_for_time`, and no other file may name the client. The
+`offset_for_time`, `cache_get`, `cache_get_versioned` and
+`watch_cache_retained`, and no other file may name the client. The
 client itself could write what its user may, so the crate keeps it private
 unless the `write` feature is on. `fx` turns that on for `fx run`. Mission
 control must not.

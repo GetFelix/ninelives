@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use super::PageHead;
 use crate::Route;
 use crate::audit::Outcome;
-use crate::data::{Tally, Workload};
+use crate::data::{Stand, Tally, Workload};
 use crate::feed::{Feed, Host, Read};
 use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
 
@@ -37,7 +37,7 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
                 ("Machines", "8 of 9 reporting".to_string()),
                 (
                     "Workloads",
-                    known(|t| format!("{} running, {}", t.running(), t.needing("you"))),
+                    known(|t| format!("{} running, {}", t.running, t.needing("you"))),
                 ),
                 ("Last move", "temp-stats, 13:52:19".to_string()),
             ],
@@ -61,9 +61,10 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
                 (
                     "Most behind",
                     known(|t| {
-                        t.most_behind
-                            .as_ref()
-                            .map_or_else(|| "none".to_string(), |(name, n)| format!("{name}, {n}"))
+                        t.most_behind.as_ref().map_or_else(
+                            || "none".to_string(),
+                            |(name, lag)| format!("{name}, {lag}"),
+                        )
                     }),
                 ),
                 ("Effects in flight", "2".to_string()),
@@ -71,7 +72,7 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
         },
         Section {
             name: "Why",
-            to: Route::Why {},
+            to: Route::why(),
             q: "What caused this record?",
             kv: [
                 ("Start from", "any record".to_string()),
@@ -169,7 +170,7 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
         .value()
         .into_iter()
         .flatten()
-        .filter(|w| w.needs_operator);
+        .filter(|w| w.needs_operator());
     let lost = machines.value().into_iter().flatten().filter(|m| m.lost);
     Needs {
         items: stuck
@@ -188,7 +189,14 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
                 page_name: "Workloads",
             }))
             .collect(),
-        sure: workloads.current() && machines.current(),
+        // One that could not be read may need someone too.
+        sure: workloads.current()
+            && machines.current()
+            && !workloads
+                .value()
+                .into_iter()
+                .flatten()
+                .any(|w| w.stand == Stand::Unknown),
     }
 }
 
@@ -217,18 +225,16 @@ pub(crate) fn Overview() -> Element {
     drop(read);
     let (running, of_all, need) = match &tally {
         Some(t) => (
-            t.running().to_string(),
+            t.running.to_string(),
             format!("of {}", t.all),
             t.needing("an operator"),
         ),
         None => ("–".to_string(), String::new(), "not known".to_string()),
     };
-    let (most, most_by) = match tally.as_ref().map(|t| t.most_behind.clone()) {
-        Some(Some((name, n))) => (n.to_string(), name),
-        Some(None) => ("0".to_string(), "every workload keeps up".to_string()),
-        None => ("–".to_string(), "not known".to_string()),
-    };
-    let most_unit = if tally.is_some() { "records" } else { "" }.to_string();
+    let (most, most_unit, most_by) = tally.as_ref().map_or_else(
+        || ("–".to_string(), "", "not known".to_string()),
+        Tally::most,
+    );
     let requests = feed.requests.read();
     let (waiting, refused) = match requests.value() {
         Some(all) => {
@@ -243,7 +249,7 @@ pub(crate) fn Overview() -> Element {
     drop(requests);
     let none = tally.as_ref().is_some_and(|t| t.all == 0);
     let parts = tally.map(|tally| {
-        vec![
+        let mut parts = vec![
             Part {
                 label: "Keeping up",
                 count: tally.keeping_up(),
@@ -259,7 +265,22 @@ pub(crate) fn Overview() -> Element {
                 count: tally.need_operator,
                 color: "var(--danger)",
             },
-        ]
+        ];
+        // The sample has none of these.
+        for (label, count) in [
+            ("May be behind", tally.unsure),
+            ("Not running", tally.idle),
+            ("Not known", tally.unknown),
+        ] {
+            if count > 0 {
+                parts.push(Part {
+                    label,
+                    count,
+                    color: "var(--muted)",
+                });
+            }
+        }
+        parts
     });
     rsx! {
         PageHead {
@@ -312,7 +333,7 @@ pub(crate) fn Overview() -> Element {
                 Kpi {
                     label: "Most behind",
                     value: most,
-                    small: most_unit,
+                    small: most_unit.to_string(),
                     {most_by}
                 }
                 Kpi {
@@ -326,7 +347,7 @@ pub(crate) fn Overview() -> Element {
         div { class: "cols",
             Panel {
                 title: "Needs you",
-                meta: if whole { format!("{} items · newest first", needs.len()) } else if sure || !needs.is_empty() { format!("{} items", needs.len()) } else { "not known".to_string() },
+                meta: if whole { format!("{} items · newest first", needs.len()) } else if sure || !needs.is_empty() { format!("{} item{}", needs.len(), if needs.len() == 1 { "" } else { "s" }) } else { "not known".to_string() },
                 style: "margin-bottom:0".to_string(),
                 if !sure {
                     p { class: "note", "Workloads or machines are not read or not current, so this list may be wrong." }

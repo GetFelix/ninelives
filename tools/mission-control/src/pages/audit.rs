@@ -90,7 +90,7 @@ pub(crate) fn Audit() -> Element {
                 r#type: "search",
                 placeholder: "Filter: a person, an object, refused…",
                 "aria-label": "Filter the audit",
-                value: "{text}",
+                initial_value: "{text}",
                 oninput: move |e| text.set(e.value()),
             }
             div { class: "seg", role: "group", "aria-label": "Sources",
@@ -180,7 +180,7 @@ pub(crate) fn Audit() -> Element {
                                         class: match e.outcome {
                                             Outcome::Refused => "chip danger",
                                             Outcome::Done => "chip ok",
-                                            Outcome::Waiting => "chip",
+                                            Outcome::Waiting | Outcome::Unknown => "chip",
                                         },
                                         "{e.outcome.name()}"
                                     }

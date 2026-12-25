@@ -1,0 +1,219 @@
+use felixd_core::class::ErrorClass;
+use felixd_core::merge::Entry;
+
+use super::*;
+use crate::testing::{MemLog, claim, module, output, run};
+
+fn spec(id: &str, inputs: &[&str]) -> Vec<u8> {
+    let input = match inputs {
+        [one] => format!(r#""input":"{one}""#),
+        many => format!(r#""inputs":{many:?}"#),
+    };
+    format!(
+        r#"{{"module":"{}",{input},"output":"wl.{id}.out","state":"running"}}"#,
+        module('a')
+    )
+    .into_bytes()
+}
+
+/// `stats` runs on node-a, one input behind; nobody holds `idle`.
+fn cluster() -> MemLog {
+    let mut log = MemLog::default();
+    log.put("sensors.temp", 7, b"21.5".to_vec());
+    log.put("sensors.temp", 8, b"21.6".to_vec());
+    log.cache
+        .insert("stats".into(), spec("stats", &["sensors.temp"]));
+    log.cache
+        .insert("idle".into(), spec("idle", &["sensors.temp"]));
+    log.put("wl.stats.out", 0, claim(1, None, "node-a"));
+    log.put("wl.stats.out", 1, output(1, 7, b"warm"));
+    held(&mut log, "stats", "node-a", 1);
+    let node = br#"{"version":"0.2.0-preview.3","max_workloads":8,"held":1}"#;
+    cached(&mut log, "nodes", "node-a", node.to_vec());
+    log
+}
+
+fn range(at_least: u64, at_most: u64) -> Option<Behind> {
+    Some(Behind { at_least, at_most })
+}
+
+fn cached(log: &mut MemLog, cache: &str, key: &str, value: Vec<u8>) {
+    log.caches.insert((cache.into(), key.into()), value);
+}
+
+fn held(log: &mut MemLog, id: &str, node: &str, epoch: u64) {
+    cached(log, "leases", id, Lease::held(node, epoch).encode());
+}
+
+fn row(log: &MemLog, id: &str) -> Workload {
+    let found = run(look(log, &Memory::default())).unwrap();
+    found.workloads.into_iter().find(|w| w.id == id).unwrap()
+}
+
+fn standing_of(log: &MemLog, id: &str) -> Standing {
+    row(log, id).found.unwrap()
+}
+
+#[test]
+fn a_look_shows_every_workload_and_node() {
+    let log = cluster();
+    let found = run(look(&log, &Memory::default())).unwrap();
+    let ids: Vec<&str> = found.workloads.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["idle", "stats"]);
+    let node = &found.nodes.as_ref().unwrap()["node-a"];
+    assert_eq!(node.info.as_ref().unwrap().max_workloads, 8);
+    assert_eq!((node.leases, node.draining), (1, false));
+
+    let stats = row(&log, "stats");
+    assert_eq!(stats.holder, Ok(Some(Lease::held("node-a", 1))));
+    let at = stats.found.unwrap();
+    assert_eq!(at.state, State::Running);
+    assert_eq!((at.outputs, at.behind), (2, range(0, 1)));
+    assert_eq!(at.last_micros, Some(1_700_000_000_000_001));
+    assert_eq!(at.last_written, Some(1));
+    // A claim after it is not its output.
+    let mut log = log;
+    log.put("wl.stats.out", 2, claim(2, None, "node-b"));
+    let at = standing_of(&log, "stats");
+    assert_eq!((at.outputs, at.last_written), (3, Some(1)));
+
+    // Nothing has run it, so everything on its input is ahead of it.
+    let idle = standing_of(&log, "idle");
+    assert_eq!(idle.state, State::Waiting);
+    assert_eq!((idle.outputs, idle.behind), (0, range(9, 9)));
+}
+
+#[test]
+fn a_node_whose_entry_is_gone_is_not_there() {
+    let mut log = cluster();
+    log.caches.remove(&("nodes".into(), "node-a".into()));
+    let found = run(look(&log, &Memory::default())).unwrap();
+    assert!(found.nodes.unwrap().is_empty());
+    // Its lease can outlive the entry, and is still the workload's holder.
+    assert!(row(&log, "stats").holder.unwrap().is_some());
+}
+
+#[test]
+fn a_drained_node_says_so() {
+    let mut log = cluster();
+    cached(&mut log, "drains", "node-a", b"{}".to_vec());
+    let nodes = run(look(&log, &Memory::default())).unwrap().nodes.unwrap();
+    assert!(nodes["node-a"].draining);
+}
+
+#[test]
+fn a_failure_counts_only_for_the_spec_it_names() {
+    let mut log = cluster();
+    let failed = output::encode_failure(1, 5, ErrorClass::Poison, "bad step");
+    log.put("wl.stats.out", 2, failed);
+    let at = ("workloads".to_owned(), "stats".to_owned());
+    log.versions.insert(at.clone(), 5);
+    assert!(matches!(
+        standing_of(&log, "stats").state,
+        State::Failed(f) if f.detail == "bad step"
+    ));
+    log.versions.insert(at, 6);
+    assert_eq!(standing_of(&log, "stats").state, State::Running);
+}
+
+#[test]
+fn several_inputs_are_counted_from_the_merge_log() {
+    let mut log = cluster();
+    log.put("sensors.humidity", 4, b"40".to_vec());
+    let both = spec("both", &["sensors.temp", "sensors.humidity"]);
+    log.cache.insert("both".into(), both);
+    let mut next = [0, 4];
+    let entry = Entry {
+        input: 0,
+        offset: 7,
+        timestamp_micros: 0,
+    };
+    let merged = merge::encode_entry(1, entry, &mut next);
+    log.put("wl.both.merge", 3, merged);
+    // Taken: temp up to 8 of 9, humidity up to 4 of 5. Nothing ran it yet, so
+    // its four merged entries are all to do.
+    assert_eq!(standing_of(&log, "both").behind, range(6, 6));
+    log.put("wl.both.out", 0, output(1, 2, b"x"));
+    assert_eq!(standing_of(&log, "both").behind, range(2, 3));
+}
+
+#[test]
+fn what_the_bound_hides_is_not_guessed() {
+    let mut log = cluster();
+    for i in 2..40 {
+        log.put("wl.stats.out", i, claim(i, None, "node-a"));
+    }
+    let at = standing_of(&log, "stats");
+    assert_eq!((at.state, at.behind), (State::Running, None));
+}
+
+#[test]
+fn one_unreadable_workload_does_not_hide_the_others() {
+    let mut log = cluster();
+    log.cache.insert("odd".into(), b"{not json".to_vec());
+    held(&mut log, "odd", "node-a", 3);
+    assert!(matches!(row(&log, "odd").found, Err(Unread::Records(_))));
+    assert_eq!(standing_of(&log, "stats").state, State::Running);
+
+    cached(&mut log, "leases", "stats", b"?".to_vec());
+    let stats = row(&log, "stats");
+    assert!(stats.holder.is_err());
+    assert!(matches!(stats.found, Err(Unread::Records(why)) if why.contains("lease")));
+}
+
+#[test]
+fn a_snapshot_is_read_once_until_the_stream_moves() {
+    let mut log = cluster();
+    let snap = |input| {
+        snapshot::encode(
+            SnapshotHeader {
+                input_offset: input,
+                ..Default::default()
+            },
+            1,
+            b"state",
+        )
+    };
+    log.put("wl.stats.snap", 0, snap(7));
+    let memory = Memory::default();
+    let behind = |log: &MemLog| {
+        let found = run(look(log, &memory)).unwrap();
+        let stats = found.workloads.into_iter().find(|w| w.id == "stats");
+        stats.unwrap().found.unwrap().behind
+    };
+    let cost = |log: &MemLog| {
+        let before = log.reads.get();
+        assert!(behind(log).is_some());
+        log.reads.get() - before
+    };
+    let first = cost(&log);
+    assert_eq!(cost(&log), first - 1);
+    // It took input 8 and wrote nothing, which only the snapshot shows.
+    log.put("wl.stats.snap", 1, snap(8));
+    assert_eq!(behind(&log), range(0, 0));
+}
+
+#[test]
+fn a_quiet_workload_may_be_at_the_end_of_its_input() {
+    let mut log = cluster();
+    log.put("sensors.temp", 1_207, b"21.7".to_vec());
+    // It took input 7. Snapshots are 1,000 inputs apart, but one that runs out
+    // of fuel is not written, so their absence proves nothing.
+    assert_eq!(standing_of(&log, "stats").behind, range(0, 1_200));
+}
+
+#[test]
+fn a_workload_whose_stream_is_not_served_does_not_hold_up_the_rest() {
+    let mut log = cluster();
+    // Its tail counts a record that never commits.
+    log.put("wl.idle.out", 0, output(1, 7, b"x"));
+    log.commits.insert("wl.idle.out".into(), 0);
+    let took = run(async {
+        let began = tokio::time::Instant::now();
+        look(&log, &Memory::default()).await.unwrap();
+        began.elapsed()
+    });
+    assert_eq!(took, ROW_WITHIN);
+    assert!(matches!(row(&log, "idle").found, Err(Unread::Read(_))));
+    assert_eq!(standing_of(&log, "stats").state, State::Running);
+}

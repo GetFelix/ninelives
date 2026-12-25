@@ -178,7 +178,12 @@ class Allowlists(unittest.TestCase):
             rules = ic.for_arch(ic.load_for_target(ic.ROOT / "rootfs" / "prune.toml", target(arch)).get("prune", []), arch)
             paths = [p for r in rules for p in [*([r["path"]] if "path" in r else []), *r.get("paths", [])]]
             self.assertTrue(paths)
-            self.assertTrue(all(target(arch)["triplet"] in p for p in paths), arch)
+            self.assertFalse([p for p in paths if "{" in p], arch)
+            raw = [p for r in ic.load_toml(ic.ROOT / "rootfs" / "prune.toml")["prune"]
+                   for p in [*([r["path"]] if "path" in r else []), *r.get("paths", [])]]
+            # Each path that names the multiarch directory names this target's.
+            want = [p.replace("{triplet}", target(arch)["triplet"]) for p in raw]
+            self.assertEqual(sorted(paths), sorted(want), arch)
 
 
 if __name__ == "__main__":

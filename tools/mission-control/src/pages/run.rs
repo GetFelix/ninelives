@@ -3,8 +3,10 @@
 use dioxus::prelude::*;
 
 use super::PageHead;
-use crate::data;
-use crate::ui::Panel;
+use crate::audit::Outcome;
+use crate::feed::{Feed, stamp};
+use crate::ui::{Panel, ReadNotice, Scroll};
+use crate::{Route, data};
 
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Spec {
@@ -112,6 +114,91 @@ const STEPS: [&str; 5] = [
 
 #[component]
 pub(crate) fn Run() -> Element {
+    if use_context::<Feed>().whole {
+        rsx! {
+            Sample {}
+        }
+    } else {
+        rsx! {
+            History {}
+        }
+    }
+}
+
+/// What a cluster was asked to run or stop, and the answers. Asking from here
+/// is not built yet.
+#[component]
+fn History() -> Element {
+    let feed = use_context::<Feed>();
+    let read = feed.requests.read();
+    let notice = read.notice("requests");
+    let known = read.value().is_some();
+    let all = read.value().cloned().unwrap_or_default();
+    drop(read);
+    rsx! {
+        PageHead {
+            title: "Run",
+            lede: "What was asked for on this cluster, and what admission answered. This build only reads: use fx run to start a workload.",
+        }
+        ReadNotice { notice }
+        if known {
+            Panel {
+                title: "Requests",
+                meta: match all.len() {
+                    0 => "none yet".to_string(),
+                    1 => "the only one".to_string(),
+                    n => format!("the last {n} · newest first"),
+                },
+                if all.is_empty() {
+                    p { class: "muted", style: "margin:0", "Nobody has asked this cluster for anything yet." }
+                } else {
+                    Scroll { label: "Requests",
+                        table { class: "table", style: "min-width:760px",
+                            thead {
+                                tr {
+                                    th { style: "width:22%", "Time" }
+                                    th { style: "width:16%", "Who" }
+                                    th { style: "width:10%", "Request" }
+                                    th { style: "width:16%", "Workload" }
+                                    th { style: "width:12%", "Answer" }
+                                    th { "Detail" }
+                                    th { style: "width:7%", "Why" }
+                                }
+                            }
+                            tbody {
+                                for e in all {
+                                    tr { key: "{e.source.name()}{e.seq}",
+                                        td { class: "mono", {stamp(e.at_ms)} }
+                                        td { "{e.who}" }
+                                        td { "{e.what}" }
+                                        td { class: "mono", "{e.object}" }
+                                        td {
+                                            span {
+                                                class: match e.outcome {
+                                                    Outcome::Refused => "chip danger",
+                                                    Outcome::Done => "chip ok",
+                                                    Outcome::Waiting | Outcome::Unknown => "chip",
+                                                },
+                                                "{e.outcome.name()}"
+                                            }
+                                        }
+                                        td { class: "muted", "{e.detail}" }
+                                        td {
+                                            Link { to: Route::Why { from: e.why.unwrap_or_default() }, "Why" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Sample() -> Element {
     let mut which = use_signal(|| 0usize);
     let mut spec = use_signal(|| preset(0));
     let mut planned = use_signal(|| false);

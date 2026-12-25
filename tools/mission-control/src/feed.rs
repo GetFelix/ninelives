@@ -13,6 +13,39 @@ use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
 use crate::teams::{self, NOW_MS};
 
+/// What the console is open on.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Place {
+    /// The fixed sample. Its tenant is the session's, which can change.
+    Sample,
+    Cluster {
+        /// The name in the brokers' certificate.
+        name: String,
+        tenant: String,
+        namespace: String,
+    },
+}
+
+impl Place {
+    pub(crate) fn sample(&self) -> bool {
+        *self == Place::Sample
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Place::Sample => "lab-west",
+            Place::Cluster { name, .. } => name,
+        }
+    }
+
+    pub(crate) fn tenant<'a>(&'a self, session: &'a teams::Session) -> &'a str {
+        match self {
+            Place::Sample => &session.tenant,
+            Place::Cluster { tenant, .. } => tenant,
+        }
+    }
+}
+
 /// What the pages read, one signal each. Whoever feeds it writes the signals,
 /// and every page that read one follows.
 #[derive(Clone, Copy)]
@@ -45,6 +78,16 @@ impl Feed {
 }
 
 impl Feed {
+    /// A cluster nothing has been read from yet.
+    pub(crate) fn unread() -> Feed {
+        Feed {
+            whole: false,
+            machines: Signal::new(Read::Loading),
+            workloads: Signal::new(Read::Loading),
+            requests: Signal::new(Read::Loading),
+        }
+    }
+
     /// Whether every read is current.
     pub(crate) fn current(&self) -> bool {
         self.machines.read().current()
@@ -263,6 +306,21 @@ fn list(names: &[&str]) -> String {
     }
 }
 
+/// `YYYY-MM-DD HH:MM:SS UTC`. The date is by Howard Hinnant's algorithm, whose
+/// terms are named as there.
+#[allow(clippy::arithmetic_side_effects)] // Far below the limit for any u64.
+pub(crate) fn stamp(at: Millis) -> String {
+    let z = at / 86_400_000 + 719_468;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + z / 146_097 * 400 + u64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {}", utc(at))
+}
+
 /// `HH:MM:SS UTC`.
 pub(crate) fn utc(at: Millis) -> String {
     let s = at / 1000;
@@ -294,6 +352,13 @@ mod tests {
         Problem::Refused {
             grant: "cache.read on workloads".to_string(),
         }
+    }
+
+    #[test]
+    fn a_stamp_has_the_date() {
+        assert_eq!(stamp(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(stamp(951_782_400_000), "2000-02-29 00:00:00 UTC");
+        assert_eq!(stamp(1_798_186_197_700), "2026-12-25 08:09:57 UTC");
     }
 
     #[test]

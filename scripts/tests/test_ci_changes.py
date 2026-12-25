@@ -48,7 +48,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
-        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library"})
+        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "mission_control"})
         # The network service is in every image: its own job and the image's.
         self.assertEqual(ran("pull_request", "network/src/client.rs"), {"network", "run"})
         # The responder links net-bridge's taps socket messages, and the VM

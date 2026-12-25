@@ -13,6 +13,7 @@ mod data;
 mod feed;
 #[cfg(all(feature = "desktop", unix))]
 mod follow;
+mod library;
 #[cfg(all(feature = "desktop", unix))]
 mod live;
 mod names;
@@ -34,9 +35,10 @@ mod wizard;
 
 use dioxus::prelude::*;
 
+use library::find::Find;
 use pages::{
-    Access, Audit, Capacity, Cluster, Create, Machines, Names, Node, Overview, Resource, Resources,
-    Run, Stats, Why, Workloads,
+    Access, Audit, Capacity, Cluster, Create, Entry, Library, Machines, Names, Node, Overview,
+    Resource, Resources, Run, Stats, Why, Workloads,
 };
 use shell::Shell;
 use view::View;
@@ -62,6 +64,11 @@ pub(crate) enum Route {
         Capacity {},
         #[route("/workloads")]
         Workloads {},
+        // The search and category, so what was found is a link (I11).
+        #[route("/library?:find")]
+        Library { find: Find },
+        #[route("/library/:publisher/:name")]
+        Entry { publisher: String, name: String },
         // The record to follow, as `fx why` takes it.
         #[route("/why?:from")]
         Why { from: String },

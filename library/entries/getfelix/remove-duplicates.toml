@@ -5,6 +5,7 @@ version = "1.0.0"
 name = "Remove duplicates"
 summary = "Passes a record on once and drops the ones like it for a while."
 licence = "MIT"
+category = "routing"
 for = ["home", "company"]
 needs-client = 1
 

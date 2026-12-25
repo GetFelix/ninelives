@@ -5,6 +5,7 @@ version = "1.0.0"
 name = "Filter and route"
 summary = "Sends each record to an output named for the value of one field, and drops the rest."
 licence = "MIT"
+category = "routing"
 for = ["home", "company"]
 needs-client = 1
 

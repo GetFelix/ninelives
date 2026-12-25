@@ -213,6 +213,17 @@ record of felixd's own, such as a claim, there is no such check, so the page
 says what the record says of itself and who published it. A
 payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
 
+**Library.** What can be started, in sections by what it does, with a search
+over names, summaries and settings and a tab for each category. The search and
+the category are the page's address, as a table's view is. An entry names its
+category in its manifest; one this build has no words for is shown by its id.
+Each entry has a page: who
+publishes it, what it may see, its settings, and what the page of a run will
+show. The entries are read by `nl-library`, the crate that checks them
+([library.md](library.md)), and for now are the ones in `library/entries/`,
+shown as sample data. On a cluster the page says that nothing keeps a list
+there yet. Start is off: it comes with the first writes.
+
 **A workload's spec on a cluster.** The page lists what the spec says a person
 would ask: what it reads, its module and upgrades, its owner, labels, limits and
 what it may ask for from outside the log. It is the newest spec, from the

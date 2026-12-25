@@ -80,6 +80,11 @@ fn each_change_is_refused_where_it_is() {
         ),
         ("licence = \"MIT\"\n", "", "licence: is missing"),
         (
+            "category = \"alerts\"",
+            "category = \"Alerts & more\"",
+            "category: ",
+        ),
+        (
             "for = [\"home\", \"company\"]",
             "for = [\"everyone\"]",
             "for: ",

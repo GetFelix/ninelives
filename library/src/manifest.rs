@@ -280,6 +280,7 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
     let name = r.line("name", 40);
     let summary = r.line("summary", 160);
     let licence = r.line("licence", 60);
+    let category = r.maybe_id("category", 32);
     let audience = audience(&mut r);
     let needs_client = r.whole("needs-client", 1, CLIENT);
     let needs = r.table("needs").unwrap_or_default();
@@ -328,6 +329,7 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
         name: name?,
         summary: summary?,
         licence: licence?,
+        category,
         audience,
         needs_client: needs_client?,
         level: level?,

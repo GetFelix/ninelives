@@ -316,9 +316,9 @@ def check(a, stack, work, processes):
     shot("1c-name", "/plant/windows", "/plant/windows")
     shot("2-workloads", "counter", "Workloads")
     # "Why its last output" on the workload's page, then "All in Run"
-    # above the three requests at the bottom.
+    # above the two requests at the bottom.
     shot("2a-why", (1317, 647), "Why")
-    shot("2b-run", (1398, 781), "Run")
+    shot("2b-run", (1398, 814), "Run")
 
     start_entries(a, stack, env, work, admin, follow, processes)
 

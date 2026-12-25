@@ -1,4 +1,4 @@
-//! `nl-renew`'s Felix token half (felix-tokens.md, proposed): when a
+//! `nl-renew`'s Felix token half (felix-tokens.md): when a
 //! service's token chain is dead, the requests that check the tenant and
 //! exchange an issuer assertion, reading Felix's answer, and writing the two
 //! token files. The connections are the binary's.

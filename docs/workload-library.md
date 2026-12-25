@@ -6,8 +6,9 @@ the list, how one is started, updated and watched, and what is built first.
 The workloads considered are in
 [workload-library-candidates](workload-library-candidates.md).
 
-**Nothing can be started from it yet,** because no entry's module is
-published. Built so far: reading and checking an entry, making the request
+**Four of its eight entries can be started:** threshold alert, rolling
+summary, latest value, and filter and route. felixd releases ship their
+modules from 0.2.0-preview.4 on. Built so far: reading and checking an entry, making the request
 that starts it, the list of what is offered as a fold of the log, mission
 control's pages on the entries kept in `library/entries/`, with a form that
 starts one, and `fx library list`, `show` and `start`.
@@ -200,7 +201,7 @@ The last one starts the app `boiler`. No stream was named with `--in`, so it get
 
 | Kind | State in the code | Missing for a one-action start |
 |---|---|---|
-| Wasm in felixd | Runs, moves between machines, replays. CI runs it on three NineLives VMs (`smoke` job, passing on main) | A felixd release with settings and with an input stream made for a new workload. Both are on felixd's main branch ([felixd #459](https://github.com/GetFelix/felixd/issues/459)) and in no release yet. That release also has to ship the entries' modules, whose hashes then go into the entries |
+| Wasm in felixd | Runs, moves between machines, replays. CI runs it on three NineLives VMs (`smoke` job, passing on main) | Nothing for four entries, on a cluster with felixd 0.2.0-preview.4 or later. The first person to start one there has to have its module: `fx library start --module` uploads it, and Mission control uses it from then on. The other four need their programs in a felixd release |
 | Wasm that needs the outside | The only thing a program can ask for is the time (`felixd:time/now`). A program runs only when a record arrives, so it can't wake itself | A timer and web calls. Services beside felixd: [felixd #382](https://github.com/GetFelix/felixd/issues/382) |
 | VMs | The parts are being merged: QEMU command line, disks, setup disk, driver loop | A service that runs the driver ([#264](https://github.com/GetFelix/ninelives/issues/264)) and its six known faults ([#473](https://github.com/GetFelix/ninelives/issues/473) to [#478](https://github.com/GetFelix/ninelives/issues/478)), images ([#328](https://github.com/GetFelix/ninelives/issues/328)), networks ([#330](https://github.com/GetFelix/ninelives/issues/330), [#331](https://github.com/GetFelix/ninelives/issues/331), [#346](https://github.com/GetFelix/ninelives/issues/346)), console ([#332](https://github.com/GetFelix/ninelives/issues/332)), placement |
 | Containers and native programs | Nothing. [felixd #75](https://github.com/GetFelix/felixd/issues/75), milestone "Later" | All of it |

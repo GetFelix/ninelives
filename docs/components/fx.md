@@ -15,8 +15,8 @@ service's tree, and `fx bind` and `fx unbind`, which change it, are built
 which `fx ls`, `fx cat`, `fx at` and `fx why` take, are built
 too ([Computed paths](#computed-paths)), and so is `fx vm import --dry-run`,
 which reads a Proxmox backup ([vm-import.md](vm-import.md)). So are
-`fx library list`, `show` and `start` ([`fx library`](#fx-library)), though no
-entry's module is published yet, so there is none to start.
+`fx library list`, `show` and `start` ([`fx library`](#fx-library)). Four of
+the eight entries can be started: felixd's releases ship their modules.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)).
 

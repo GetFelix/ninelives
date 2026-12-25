@@ -1,6 +1,6 @@
 # Volumes and networks
 
-Status: **Proposed** ([0032](../decisions/0032-volumes-and-networks-stand-alone.md)). Not built. The parts under it are: [storage-local.md](storage-local.md) keeps the files, [net-bridge.md](net-bridge.md) and [guest-network.md](guest-network.md) make and guard the devices, [vm-placement.md](vm-placement.md) writes desired state, and the address controller ([#331](https://github.com/GetFelix/ninelives/issues/331)) hands out addresses. This page adds what a person does with them.
+Status: **Proposed** ([0032](../decisions/0032-volumes-and-networks-stand-alone.md), and [0033](../decisions/0033-vm-volumes-on-xfs.md) for snapshots). Not built. The parts under it are: [storage-local.md](storage-local.md) keeps the files, [net-bridge.md](net-bridge.md) and [guest-network.md](guest-network.md) make and guard the devices, [vm-placement.md](vm-placement.md) writes desired state, and the address controller ([#331](https://github.com/GetFelix/ninelives/issues/331)) hands out addresses. This page adds what a person does with them.
 
 ## What it does
 
@@ -32,9 +32,12 @@ Tuesday.
 ## What it does not do
 
 - **No shared file system.** A volume is a disk, and one VM at a time writes to
-  it. Two VMs that need the same files put a file server in a third.
+  it. Two VMs that need the same files put a file server in a third, or use the one
+  they have: a VM on the LAN mounts a share from a storage box itself.
 - **No moving a local volume** between machines in the first version. A copy
   comes from a backup.
+- **No storage pools to manage.** Each machine has one place for volumes. Storage on
+  another box comes later, [by name](#storage-on-another-box).
 - **No router, NAT or load balancer in the host.** A host never routes for its
   guests (guest-network.md, G4). [Ways in and out](#ways-in-and-out) says what
   takes that place.
@@ -67,10 +70,11 @@ One intake and one form, as for every request
 
 | Type | Body | Grant on `volume:<name>` | First version |
 |---|---|---|---|
-| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot or a backup); `copies`? (1); `on`? (`machine` or `labels`) | `volume.create` | Yes. `from` comes with backups |
+| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot or a backup); `copies`? (1); `on`? (`machine` or `labels`) | `volume.create`, and for `from` also `volume.snapshot` on that volume | Yes. `from` a backup comes with backups |
 | `ninelives:volume/grow@1` | `size_gib`, larger than now | `volume.grow` | Yes, seen by the VM at its next start |
-| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes, while no VM has it open |
+| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes. While its VM runs, once measured (0033) |
 | `ninelives:volume/rollback@1` | `name` | `volume.rollback` | Yes, while no VM has it open |
+| `ninelives:vm/snapshot@1` (key: the VM) | `name` | `vm.snapshot` | Second. All its volumes at one moment |
 | `ninelives:volume/delete-snapshot@1` | `name` | `volume.snapshot` | Yes |
 | `ninelives:volume/delete@1` | nothing | `volume.delete` | Yes. Refused while attached, `attached` with the VM's name |
 
@@ -78,8 +82,9 @@ A volume's name is 1 to 80 of `a-z`, `0-9` and `-`, so that `<vm>-disk<n>` fits
 for every VM. Inside, a volume keeps an id that is never used again, `v<hex>`, and
 a file is named by that. A name can be used again after a delete, an id can't.
 
-A volume does not shrink. A snapshot is a full copy that takes the volume's whole
-size of the pool (0021), and Mission Control says so beside the button.
+A volume does not shrink. A snapshot shares its blocks with the volume, so it takes a
+moment and little room (0033). The volume's whole size is still set aside for it, so
+that a guest never meets a full disk, and Mission Control shows both numbers.
 
 ### Where a volume is
 
@@ -180,14 +185,23 @@ takes an address by itself sends nothing (guest-network.md, G2).
 
 ### Two kinds
 
-**Private.** VMs on it reach each other, on every machine, and nobody else. Each
-private network is a VLAN between the machines.
+**Private.** VMs on it reach each other, on every machine, and nobody else. Between the
+machines its frames go through an encrypted tunnel or in a VLAN.
 
-- **Nobody has to pick the VLAN.** The controller takes the lowest free one from a
-  range that the cluster's settings reserve, 3000 to 3999 unless changed. Someone
-  whose switches are set up by hand names one, which needs `network.vlan`.
-- **With a plain switch it works too.** Most unmanaged switches pass frames with a
-  VLAN tag on unchanged. Some drop them, and a managed switch does until told
+- **A tunnel, unless someone names a VLAN.** Each machine wraps the frames in VXLAN
+  inside WireGuard and sends them to the other machines. The switch sees ordinary
+  traffic, so there is nothing to set up on it, it works through a router and over
+  a mesh of Wi-Fi access points, and nobody on the wire can read or join the network.
+  [How](#the-tunnel).
+- **A VLAN, when it is named.** For a company whose switches and routers use VLANs, and
+  for speed. Naming one needs `network.vlan`.
+- **The first version has VLANs only.** Until the tunnel is built, the controller picks
+  a VLAN when none is named. Networks made then keep it.
+
+- **Until then nobody has to pick the VLAN either.** The controller takes the lowest
+  free one from a range that the cluster's settings reserve, 3000 to 3999 unless changed.
+- **A VLAN often passes a plain switch.** Many unmanaged switches pass frames with a
+  VLAN tag on unchanged, and none promises it. A managed switch drops them until told
   otherwise. So the machines check: `nl-guest-dhcp` already has a port on each
   network's bridge, sends a small frame there now and then, and listens for the
   other machines'. One more fixed rule lets that frame out, and no guest's port gets
@@ -209,6 +223,29 @@ bridge does in Proxmox. A cluster has at most one.
 - **A LAN card always has a MAC that NineLives made** (`02:4e:…`). The rules below
   rest on it. An imported VM that has to keep its MAC goes on a private network;
   on the LAN it gets a new one, and `fx vm import` says so.
+
+### The tunnel
+
+- **One number names a network inside.** `vlan` in the network's record is `0` for the
+  LAN, 1 to 4094 for a VLAN, and from 4096 up for a tunnel, where it is the VXLAN's
+  number too. The request to `nl-net-bridge` has two bytes for it already, so no message
+  between services changes. The bridge is `nlb<number>` as before, with `nlx<number>` as
+  its way to the other machines in place of `nlu<number>`.
+- **WireGuard between the machines.** Each compute machine makes a key at boot, which never
+  leaves it, and publishes the public half with its facts, under its own certificate. A
+  small service without capabilities reads the others' and hands `nl-net-bridge` the
+  list. A machine that leaves the cluster is off the list at once.
+- **One more port**, UDP 51820, from the cluster's machines. VXLAN is accepted from the
+  WireGuard device and from nowhere else. A probe showed why
+  ([private-tunnel](../experiments/private-tunnel/README.md)): without it, anyone on the
+  machines' network can write into every private network by using a machine's address.
+- **Frames are smaller**, 1390 bytes in place of 1500. vm-qemu tells the guest's network
+  card so (`host_mtu`), and the DHCP answer repeats it.
+- **The compute kernel gets `VXLAN` and `WIREGUARD`.** kernel.md keeps both off, since who
+  holds `CAP_NET_ADMIN` could send traffic elsewhere with them. On a compute machine
+  `nl-net-bridge` holds that already, with bridges and VLANs. Core machines stay without.
+- **What it doesn't keep out:** a compute machine that is broken into reaches every private
+  network, as it does with VLANs. Its speed has to be measured.
 
 ### LAN: how
 
@@ -282,6 +319,23 @@ A database that only one program should reach goes on a private network with it.
 When 0023 is accepted, a card gets `allow`, a list such as `tcp 5432 from office`,
 in the same description and the same request.
 
+### Storage on another box
+
+Later, and named here so that nothing built now has to change. A storage box, a SAN or
+a Ceph cluster is added once, by name: `ninelives:storage/add@1` with its kind, its
+address and the name of its secret, under the grant `storage.add`. A volume then says
+where it is, `storage: "nas"`; without that it is on a machine, as in all of the above.
+Such a volume can be used from every machine that reaches the box, so `apart` never
+applies, and a VM can start again elsewhere with its disk.
+
+Nothing is mounted and no kernel driver is added. For each open volume one jailed QEMU
+storage daemon speaks NFS, iSCSI or Ceph and gives the VM's QEMU a socket, as
+storage-replicated does (0022). It may reach that one box and nothing else.
+
+A box can't tell an old holder from a new one as a file on our own machine can. So a VM
+is started elsewhere only when its old machine is shown to be off, which vm-ha asks for
+anyway.
+
 ## What attaching means
 
 | | A volume | A network |
@@ -337,21 +391,59 @@ until an operator sets one.
 | Volumes by themselves: create, attach, detach, grow, snapshot, delete | First | The point of this page |
 | Private networks and the LAN | First | Without one of them a VM is alone. The LAN is what a home lab needs, the VLAN what a company needs |
 | DHCP and fixed addresses | First | The controller's step and the responder are built |
+| Snapshots and copies in a moment | First, before VMs hold data anyone keeps | 0033: the file system can't be changed later. While a VM runs, once measured |
 | Images | First | Built ([vm-images.md](vm-images.md)); they get a page beside these |
 | SSH keys | First, small | `cloud_init.ssh_keys` exists. The form remembers a person's own keys and fills them in |
 | Who may do what | First | A grant that comes later is a hole until then |
 | Quotas | First, off | Counting later would start from a wrong number |
 | Attach while a VM runs | Second | QEMU can do it, and the driver needs one more step for it. A restart does until then |
-| Volumes from a backup or a snapshot | Second | Needs the backup program that is being built |
+| Volumes from a snapshot | First, with 0033 | The same call as an image's copy |
+| Volumes from a backup | Second | Needs the backup program that is being built |
+| Private networks through the tunnel | Second | Works with any switch, and nobody on the wire can read it |
+| All of a VM's disks at one moment | Second | Needs the pause in the VM driver |
+| Two network ports as one | Second | A company's servers have two. The init can join them in phase 0, from the profile |
+| Backups to a share (NFS) | Second | A storage box is where many people want them. The service speaks NFS itself, so nothing is mounted |
 | Router VM: a way out and forwarded ports | Second | A private network at home is of little use without one |
 | Firewall rules per VM | After 0023 | Its design exists and isn't decided |
 | DNS names for VMs (`db.office.internal`) | Later | Leases have the names. It needs a small server on each network |
+| [Storage on another box](#storage-on-another-box): iSCSI, NFS, Ceph | Third | For companies that have one |
+| Two disks in one machine as one | Third, with bare metal (#326) | Without it a dead disk takes every volume of the machine along. Joined in phase 0, so no service gets a capability |
 | Volumes with two copies | Later | Built in parts, waits for measurements (0022) |
 | Moving a volume or a running VM | Later | Moving is two copies for a while, so it comes with 0022 |
 | Load balancing for web | Later | The web gateway on several machines |
 | Load balancing for other protocols | Not planned | A library entry in a VM can do it |
-| Networks across sites (VXLAN, WireGuard) | Not planned | Needs a kernel we don't build, and a design for keys. A router VM can do it |
+| Machines at two sites in one private network | Later | The tunnel could carry it. Reaching machines behind a home router needs a design |
+| Stacked VLANs, EVPN, BGP and OSPF on the hosts | Not planned | They put a machine into a data centre's routing. A router VM can do it |
+| ZFS or LVM-thin on our machines | Not planned | 0033 says why. ZFS on a storage box works over iSCSI or NFS |
+| Our own Ceph | Not planned | A cluster of its own to run, for a need that two copies serve |
 | Shared volumes, object storage | Not planned here | A library entry can offer both |
+
+## What the log adds
+
+Proxmox has most of the parts above. These four come from what is under ours: names,
+and one log with every request, decision and change on it.
+
+1. **Try it on a copy.** `fx app copy shop shop-test` makes the whole app again: its VMs, a
+   clone of each of its volumes from one moment, and its private network with the same
+   addresses but no way out and no card on the LAN. Nothing inside has to be changed,
+   and nothing it does reaches the real one. It takes seconds and little room, and
+   deleting the copy deletes only what was made for it. It needs clones (0033), all
+   disks at one moment, and a second network number for the same range. The controller
+   allows a range twice only when one of the two is marked a copy's, without a gateway.
+   Programs in the app start their copies from a point in their history, which
+   [trying-updates.md](trying-updates.md) already does for one program.
+2. **Put it back.** `fx undo /vm/db --to 14:00` compares what `/vm/db` and its cards were at
+   14:00 with what they are now, shows the difference as requests, and sends them once a
+   person agrees. It changes descriptions and never what is on a disk. For that it names
+   the last snapshot before 14:00 and offers a volume from it.
+3. **What would stop.** Before a network, a volume or a machine goes, the same records say what
+   depends on it: which VMs and apps, since when, and how old each volume's last backup is.
+   Admission answers a delete with that list. For machines Mission Control's *lose a
+   machine* shows it already, without volumes.
+4. **Why.** `fx why` goes from an address, a disk or a machine's choice to the request behind it.
+   With 0023 it also answers for a connection that was blocked, with the rule and who made it.
+
+The first two come in the second version, the third with the first.
 
 ## In Mission Control
 
@@ -455,9 +547,13 @@ that answers for the router there (the same).
 3. The address controller picks a VLAN when none is named, and takes `kind`.
 4. `/vol` and `/net` in the reader and `fx volume`, `fx network`.
 5. The LAN: `nll0` in the init, `nl-network` on it, the rules, VLAN `0` in net-bridge.
-6. The switch check.
+6. The switch check for VLANs.
 7. Mission Control: the pages, the picker, the Start form.
-8. Second version: attach while running, volumes from backups, the router VM.
+8. Volumes on XFS (0033): the partition, clones in storage-local, snapshots while a VM
+   runs once measured. Before the first machine that keeps data.
+9. Second version: the tunnel, all disks at one moment, attach while running, two ports
+   as one, backups to a share, volumes from backups, the router VM.
+10. Third: storage on another box, two disks as one.
 
 Steps 1 to 4 need nothing that isn't on main or in review. A VM runs from an image
 once [#331](https://github.com/GetFelix/ninelives/issues/331) and the workload

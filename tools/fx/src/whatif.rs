@@ -24,6 +24,7 @@ use felixd_core::whatif::{Decisions, Tracker, WhatIf};
 use felixd_runtime::{Emit, Runtime, Stepped, Workload};
 
 use crate::at::{self, Fed, Feed, Target};
+use ninelives_reader::by_call::{self, ByCall, Given, Keys};
 use ninelives_reader::error::Trimmed;
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::walk::{Log, Rec};
@@ -44,6 +45,8 @@ pub(crate) struct Options {
     pub(crate) to: Option<Target>,
     /// Inputs a what-if may run, at most (I11).
     pub(crate) max_inputs: u64,
+    /// Put the inputs together into calls too.
+    pub(crate) calls: bool,
 }
 
 /// What a what-if found and how it got there.
@@ -63,6 +66,8 @@ pub(crate) struct Compared {
     /// that far and the comparison stopped at the last one instead.
     pub(crate) asked_end: Option<u64>,
     pub(crate) report: WhatIf,
+    /// The same by call, when that was asked for.
+    pub(crate) calls: Option<ByCall>,
 }
 
 /// Runs `candidate` over workload `id`'s recorded inputs as `options` say
@@ -131,6 +136,11 @@ pub(crate) async fn what_if<L: Log>(
     }
     at::check_cap(end.saturating_sub(first), &start, options.max_inputs)?;
     let mut tracker = Tracker::new(&recorded, from, first);
+    // What was missing before `from` counts for the calls after it.
+    let mut watched = options.calls.then(|| Watched {
+        tracker: Tracker::new(&recorded, first, first),
+        inputs: Vec::new(),
+    });
     let steps = run(
         log,
         &mut feed,
@@ -138,11 +148,17 @@ pub(crate) async fn what_if<L: Log>(
         &judged,
         &limits,
         first..end,
-        &mut tracker,
+        (&mut tracker, watched.as_mut()),
     )
     .await
     .map_err(|e| explained(e, &start))?;
     let report = tracker.finish(end);
+    let calls = watched.map(|watched| {
+        let report = watched.tracker.finish(end);
+        // No module says yet that it keeps keys apart (GetFelix/felixd#458).
+        let keys = Keys::Together;
+        by_call::gather(id, &watched.inputs, &recorded, &report, from, keys)
+    });
     if report.inputs == 0 {
         bail!(
             "{}",
@@ -157,6 +173,7 @@ pub(crate) async fn what_if<L: Log>(
         steps,
         asked_end,
         report,
+        calls,
     })
 }
 
@@ -352,6 +369,12 @@ impl<'a> Changes<'a> {
     }
 }
 
+/// What a comparison by call needs beside the report.
+struct Watched<'a> {
+    tracker: Tracker<'a>,
+    inputs: Vec<Given>,
+}
+
 /// Runs the feed's steps at `steps` through `workload`, as felixd's
 /// `run_admitted` does: a skipped input is left unread, each input runs
 /// under the limits and settings its spec set, and a response is stepped only
@@ -364,7 +387,7 @@ async fn run<L: Log>(
     spec: &WorkloadSpec,
     limits: &[(u64, RunsUnder)],
     steps: std::ops::Range<u64>,
-    tracker: &mut Tracker<'_>,
+    (tracker, mut watched): (&mut Tracker<'_>, Option<&mut Watched<'_>>),
 ) -> Result<u64> {
     let mut limits = limits.iter().peekable();
     let mut ran = 0u64;
@@ -390,6 +413,12 @@ async fn run<L: Log>(
             let Some(input) = input else {
                 continue;
             };
+            if let Some(watched) = &mut watched {
+                watched.inputs.push(input.given(at));
+                if let Some(response) = &input.response {
+                    watched.tracker.admit(at, response);
+                }
+            }
             if let Some(response) = &input.response
                 && !tracker.admit(at, response)
             {
@@ -398,7 +427,11 @@ async fn run<L: Log>(
             let stepped = workload
                 .step(input.as_input())
                 .map_err(|e| anyhow!("input {at} fails the module: {e}"))?;
-            tracker.stepped(at, &produced(stepped));
+            let decided = produced(stepped);
+            tracker.stepped(at, &decided);
+            if let Some(watched) = &mut watched {
+                watched.tracker.stepped(at, &decided);
+            }
             ran = ran.saturating_add(1);
         }
         next = page_end;

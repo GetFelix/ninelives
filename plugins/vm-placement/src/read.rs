@@ -71,7 +71,7 @@ pub fn event(bytes: &[u8]) -> Result<Event, String> {
 }
 
 /// What the controller takes from an event: a VM here or not, a volume's
-/// length or its being gone. `None` for anything else, and for a VM status
+/// length and owner or its being gone. `None` for anything else, and for a VM status
 /// that does not say whether anything of it is here.
 pub fn input(e: &Event) -> Option<Input> {
     if let Some(name) = e.resource.strip_prefix("vm-qemu.vm.") {
@@ -88,10 +88,16 @@ pub fn input(e: &Event) -> Option<Input> {
             "absent" | "deleted" => None,
             _ => return None,
         };
+        let owner = e
+            .status
+            .get("owner")
+            .and_then(|o| o.as_str())
+            .map(str::to_owned);
         return Some(Input::Volume {
             host: e.host.clone(),
             id: id.to_owned(),
             length,
+            owner,
         });
     }
     None

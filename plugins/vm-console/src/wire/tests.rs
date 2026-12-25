@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn requests_and_replies_read_back() {
-    for which in [Which::Serial, Which::Screen] {
+    for which in [Which::Serial, Which::Screen, Which::App] {
         let r = Request {
             vm: "web-1".into(),
             which,
@@ -72,7 +72,7 @@ fn what_does_not_read() {
     let mut long = good.clone();
     long.push(0);
     let mut which = good.clone();
-    *which.last_mut().unwrap() = 2;
+    *which.last_mut().unwrap() = 3;
     for bad in [
         &[][..],
         &good[..good.len() - 1],

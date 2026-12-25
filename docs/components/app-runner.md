@@ -360,6 +360,8 @@ have happened.
 Steps 1 and 2 need nothing that isn't on main. Step 6 needs requests with
 answers.
 
+*Built:* step 3, with image disks opened read-only from storage-local's cache.
+
 ## Open questions
 
 - **A quiet moment for backups.** A snapshot of a running VM's disk is what a

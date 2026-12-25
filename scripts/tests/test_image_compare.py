@@ -183,14 +183,16 @@ class Compare(unittest.TestCase):
         dirs = {n: tmp / n for n in ("ja", "jb")}
         for n, d in dirs.items():
             d.mkdir()
-            for name, data in (("nl-join", b"j"), ("nl-tpm", b"t"), ("nl-renew", renew_b if n == "jb" else b"r")):
+            for name, data in (("nl-join", b"j"), ("nl-tpm", b"t"), ("nl-renew", renew_b if n == "jb" else b"r"),
+                               ("nl-network", b"n")):
                 if not (n == "jb" and name == drop):
                     (d / name).write_bytes(data)
         return ["--join-a", str(dirs["ja"]), "--join-b", str(dirs["jb"])]
 
     def test_the_join_s_programs_are_compared_too(self):
         for rb, drop, code_want, text in ((b"r", None, 0, None), (b"R", None, 1, "differs: join/nl-renew"),
-                                          (b"r", "nl-tpm", 1, "join: nl-tpm is missing")):
+                                          (b"r", "nl-tpm", 1, "join: nl-tpm is missing"),
+                                          (b"r", "nl-network", 1, "network: nl-network is missing")):
             tmp = pathlib.Path(tempfile.mkdtemp())
             self.addCleanup(lambda t=tmp: __import__("shutil").rmtree(t, ignore_errors=True))
             code, report = self.run_compare(outputs(), outputs(), extra=self.kernel_and_init(tmp) + self.join(tmp, rb, drop))

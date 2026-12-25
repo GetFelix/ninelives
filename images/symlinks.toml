@@ -10,3 +10,8 @@ reason = "/run is the init's tmpfs; the link is Debian's long-standing path for 
 path = "/var/lock"
 target = "/run/lock"
 reason = "as /var/run: the init's tmpfs holds locks"
+
+[[symlink]]
+path = "/etc/resolv.conf"
+target = "/run/resolv/resolv.conf"
+reason = "the network service writes its lease's DNS servers there, on the init's tmpfs (network.md); the root holds only the link"

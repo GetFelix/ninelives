@@ -1,0 +1,292 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::fs;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use felixd_driver::actions::{ActionKey, Verdict};
+use nl_storage_local::attach::{Service, listen};
+use nl_storage_local::{Action, Key, Step, Store, VolumeId};
+use nl_vm_qemu::{Disk, VmId, VmSpec};
+use rustix::fs::{OFlags, fcntl_getfl, fstat};
+
+use super::StorageLocal;
+use crate::qemu::{Fenced, Volumes};
+
+const MIB: u64 = 1 << 20;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "nl-vm-driver-volumes-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// storage-local's attach service on its own thread, as in the image.
+struct Running {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    volumes: StorageLocal,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
+    }
+}
+
+/// A store with `volumes` (id, owner VM, length), and its attach service
+/// for this test's uid.
+fn running(dir: &TempDir, volumes: &[(&str, &str, u64)], uid: Option<u32>) -> Running {
+    let root = dir.0.join("store");
+    fs::create_dir(&root).unwrap();
+    let mut store = Store::open(&root, 64 * MIB).unwrap();
+    for (n, (volume, owner, length)) in volumes.iter().enumerate() {
+        store
+            .step(&Step {
+                volume: VolumeId::new(volume).unwrap(),
+                epoch: 1,
+                key: Key::new(&[u8::try_from(n).unwrap()]).unwrap(),
+                action: Action::Create {
+                    length: *length,
+                    owner: VolumeId::new(owner).unwrap(),
+                },
+            })
+            .unwrap();
+    }
+    let socket = dir.0.join("attach");
+    let uid = uid.unwrap_or_else(|| fs::metadata(&dir.0).unwrap().uid());
+    let mut service = Service::new(listen(&socket).unwrap(), uid);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let thread = std::thread::spawn(move || {
+        while !stopping.load(Ordering::Relaxed) {
+            service
+                .turn(&mut store, Some(Duration::from_millis(20)))
+                .unwrap();
+        }
+    });
+    Running {
+        stop,
+        thread: Some(thread),
+        volumes: StorageLocal::with_template(socket, template(dir)),
+    }
+}
+
+/// A stand-in for OVMF's empty store: 9000 bytes, none of its head zero.
+fn template(dir: &TempDir) -> PathBuf {
+    let p = dir.0.join("vars-template");
+    if !p.exists() {
+        let bytes: Vec<u8> = (0..9000u32).map(|i| (i % 251) as u8 + 1).collect();
+        fs::write(&p, bytes).unwrap();
+    }
+    p
+}
+
+fn read_vars(vars: &std::os::fd::OwnedFd, n: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; n];
+    let got = rustix::io::pread(vars, &mut buf, 0).unwrap();
+    buf.truncate(got);
+    buf
+}
+
+fn spec() -> VmSpec {
+    VmSpec {
+        id: VmId::new("web-1").unwrap(),
+        vcpus: 1,
+        memory_mib: 256,
+        disks: vec![
+            Disk {
+                volume: "web-1-root".into(),
+                serial: "root".into(),
+                read_only: false,
+                boot: true,
+            },
+            Disk {
+                volume: "web-1-iso".into(),
+                serial: "iso".into(),
+                read_only: true,
+                boot: false,
+            },
+        ],
+        nics: vec![],
+        vars: "web-1-vars".into(),
+        cloud_init: None,
+    }
+}
+
+const WEB: [(&str, &str, u64); 3] = [
+    ("web-1-vars", "web-1", MIB),
+    ("web-1-root", "web-1", 4 * MIB),
+    ("web-1-iso", "web-1", 2 * MIB),
+];
+
+fn key() -> ActionKey {
+    felixd_driver::actions::Intent {
+        resource: "vm/web-1".to_owned(),
+        epoch: 5,
+        desired_version: 3,
+        step: "open-disks".to_owned(),
+    }
+    .key(0)
+}
+
+fn fenced(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<Fenced>().is_some())
+}
+
+/// The tests' filesystem may not take O_DIRECT (tmpfs doesn't): the disks
+/// are then refused, which says nothing about the driver.
+fn direct_works(dir: &TempDir) -> bool {
+    let p = dir.0.join("probe");
+    fs::write(&p, [0u8; 4096]).unwrap();
+    let ok = rustix::fs::open(
+        &p,
+        OFlags::RDONLY | OFlags::DIRECT,
+        rustix::fs::Mode::empty(),
+    )
+    .is_ok();
+    fs::remove_file(&p).unwrap();
+    ok
+}
+
+#[tokio::test]
+async fn open_start_and_close_through_storage_local() {
+    let dir = TempDir::new();
+    if !direct_works(&dir) {
+        return;
+    }
+    let s = running(&dir, &WEB, None);
+    let v = &s.volumes;
+    let vm = spec().id;
+    assert_eq!(v.opened(&vm).await.unwrap(), None);
+    assert_eq!(v.open(&spec(), 3, 5, &key()).await.unwrap(), Verdict::Done);
+    assert_eq!(v.opened(&vm).await.unwrap(), Some(3));
+    assert_eq!(v.open_vms().await.unwrap(), std::slice::from_ref(&vm));
+
+    let (vars, disks) = v.fds(&spec(), 3, 5).await.unwrap();
+    assert_eq!(fstat(&vars).unwrap().st_size, 1 << 20);
+    // The first start fills the vars store from the firmware's template.
+    assert_eq!(read_vars(&vars, 9000), fs::read(template(&dir)).unwrap());
+    let sizes: Vec<i64> = disks.iter().map(|d| fstat(d).unwrap().st_size).collect();
+    assert_eq!(sizes, [4 << 20, 2 << 20]);
+    // L5: the read-only disk can't be written through its descriptor, and
+    // the disks come with O_DIRECT for QEMU's cache.direct=on.
+    let modes: Vec<OFlags> = disks.iter().map(|d| fcntl_getfl(d).unwrap()).collect();
+    assert_eq!(modes[0] & OFlags::RWMODE, OFlags::RDWR);
+    assert_eq!(modes[1] & OFlags::RWMODE, OFlags::RDONLY);
+    assert!(modes.iter().all(|m| m.contains(OFlags::DIRECT)));
+    assert!(!fcntl_getfl(&vars).unwrap().contains(OFlags::DIRECT));
+
+    // While QEMU holds them, no second start and no close (L6).
+    let again = v.fds(&spec(), 3, 5).await.unwrap_err();
+    assert!(
+        again.to_string().contains("still has the volume"),
+        "{again:#}"
+    );
+    let held = v.close(&vm, 5, &key()).await.unwrap_err();
+    assert!(!fenced(&held));
+    drop((vars, disks));
+
+    // A holder from before is fenced; this one closes.
+    assert!(fenced(&v.close(&vm, 4, &key()).await.unwrap_err()));
+    assert_eq!(v.close(&vm, 5, &key()).await.unwrap(), Verdict::Done);
+    assert_eq!(v.opened(&vm).await.unwrap(), None);
+    assert!(v.open_vms().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_vars_store_is_filled_once_and_never_half() {
+    let dir = TempDir::new();
+    let s = running(&dir, &[("web-1-vars", "web-1", MIB)], None);
+    let one = VmSpec {
+        disks: vec![],
+        ..spec()
+    };
+    let fill = |vars: &std::os::fd::OwnedFd| super::fill_vars(vars, &template(&dir)).unwrap();
+    // No disks, which check() refuses but the volumes don't ask about:
+    // only the vars store is opened.
+    let (vars, _) = s.volumes.fds(&one, 1, 2).await.unwrap();
+    let want = fs::read(template(&dir)).unwrap();
+    assert_eq!(read_vars(&vars, 9000), want);
+    // The guest has written its variables: the next start keeps them.
+    rustix::io::pwrite(&vars, b"guest", 5000).unwrap();
+    assert!(!fill(&vars));
+    assert_eq!(&read_vars(&vars, 5005)[5000..], b"guest");
+    // A copy stopped after its tail, before its head: copied again whole.
+    rustix::io::pwrite(&vars, &[0u8; 4096], 0).unwrap();
+    assert!(fill(&vars));
+    assert_eq!(read_vars(&vars, 9000), want);
+}
+
+#[tokio::test]
+async fn a_newer_holder_fences_an_older_one() {
+    let dir = TempDir::new();
+    let s = running(&dir, &WEB, None);
+    let v = &s.volumes;
+    // A close at 7 here is what a VM that moved gets from its new holder.
+    assert_eq!(v.close(&spec().id, 7, &key()).await.unwrap(), Verdict::Done);
+    let e = v.open(&spec(), 3, 5, &key()).await.unwrap_err();
+    assert!(fenced(&e), "{e:#}");
+    let e = v.fds(&spec(), 3, 6).await.unwrap_err();
+    assert!(fenced(&e), "{e:#}");
+}
+
+#[tokio::test]
+async fn another_vms_volume_is_refused() {
+    let dir = TempDir::new();
+    let s = running(
+        &dir,
+        &[
+            ("web-1-vars", "web-1", MIB),
+            ("web-1-root", "db-1", MIB),
+            ("web-1-iso", "web-1", MIB),
+        ],
+        None,
+    );
+    let e = s.volumes.open(&spec(), 3, 5, &key()).await.unwrap_err();
+    assert!(!fenced(&e));
+    assert!(e.to_string().contains("another VM's volume"), "{e:#}");
+}
+
+#[tokio::test]
+async fn the_wrong_uid_gets_nothing() {
+    let dir = TempDir::new();
+    let me = fs::metadata(&dir.0).unwrap().uid();
+    let s = running(&dir, &WEB, Some(me.wrapping_add(1)));
+    let e = s.volumes.opened(&spec().id).await.unwrap_err();
+    assert!(e.to_string().contains("without a reply"), "{e:#}");
+}
+
+#[tokio::test]
+async fn a_missing_socket_is_an_error_not_a_hang() {
+    let dir = TempDir::new();
+    let v = StorageLocal::new(dir.0.join("nothing-here"));
+    assert!(v.open_vms().await.is_err());
+}

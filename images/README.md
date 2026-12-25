@@ -91,6 +91,7 @@ reviewed pull request.
 | [`users.toml`](users.toml) | `/etc/passwd` and `/etc/group`, exactly |
 | [`executables.toml`](executables.toml) | every executable, ELF file and shared library; no shell or interpreter |
 | [`symlinks.toml`](symlinks.toml) | links whose target is outside the image |
+| [`public-keys.toml`](public-keys.toml) | private keys a Debian package publishes, such as a library's self-test keys |
 | [`budget.toml`](budget.toml) | size limits, from the first build plus 20% |
 
 `qemu-ARCH/target.toml` holds the target's console, disk names, UUID seeds,

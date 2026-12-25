@@ -353,6 +353,23 @@ class Checks(unittest.TestCase):
         e = with_(clean(), ci.Entry("/etc/tok", "file", 0o444, content=b"token ghp_" + b"a" * 36))
         self.assertTrue(ci.check_secrets(e))
 
+    def test_published_test_key(self):
+        path, key = "/usr/lib/x/libtls.so", b"-----BEGIN RSA PRIVATE KEY-----\nabc"
+        lib = ci.Entry(path, "file", 0o444, content=key + b"\0" + key)
+        listed = [{"path": path, "package": "libtls", "keys": 2, "reason": "self-test keys"}]
+        origins = {path: {"origin": "deb", "package": "libtls", "sha256": lib.sha256()}}
+        self.assertEqual(ci.check_secrets(with_(clean(), lib), listed, origins), [])
+        # Not listed; from elsewhere; changed since; another key beside them.
+        self.assertTrue(ci.check_secrets(with_(clean(), lib), [], origins))
+        self.assertTrue(ci.check_secrets(with_(clean(), lib), listed, {}))
+        self.assertTrue(ci.check_secrets(with_(clean(), lib), listed, {path: {**origins[path], "sha256": "0" * 64}}))
+        self.assertTrue(ci.check_secrets(with_(clean(), lib), [{**listed[0], "keys": 1}], origins))
+        # A token in a listed file, a key in another file, and a stale line.
+        token = ci.Entry(path, "file", 0o444, content=key + key + b" ghp_" + b"a" * 36)
+        self.assertTrue(ci.check_secrets(with_(clean(), token), listed, {path: {**origins[path], "sha256": token.sha256()}}))
+        self.assertTrue(ci.check_secrets(with_(clean(), lib, ci.Entry("/etc/key", "file", 0o444, content=key)), listed, origins))
+        self.assertTrue(ci.check_secrets(clean(), listed, origins))
+
     def test_changed_command_line(self):
         policy = ci.kc.load_policy(ci.kc.KERNEL / "policy.toml", "x86_64")
         target = ic.load_toml(ic.IMAGES / "qemu-x86_64" / "target.toml")

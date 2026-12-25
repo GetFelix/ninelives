@@ -470,10 +470,11 @@ impl Lag {
     }
 
     fn unit(self) -> &'static str {
-        if self.at_least == self.at_most {
-            "records"
-        } else {
-            "records at most"
+        match (self.at_least == self.at_most, self.at_most) {
+            (true, 1) => "record",
+            (true, _) => "records",
+            (false, 1) => "record at most",
+            (false, _) => "records at most",
         }
     }
 }

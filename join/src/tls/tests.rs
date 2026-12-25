@@ -372,3 +372,91 @@ fn the_config_offers_only_a_fresh_tls_1_3_handshake() {
     );
     assert!(client_config("Not A Name!", [0; 32]).is_err());
 }
+
+/// A cluster root, an intermediate under it and a client leaf under that,
+/// with the leaf's key: what a renewal presents.
+fn client_chain() -> (Vec<u8>, Vec<u8>, Vec<u8>, Signer) {
+    let root = Signer::new("cluster root");
+    let root_der = testcert::sign(&Spec::ca(&root.name, root.spki()), &root);
+    let intermediate = Signer::new("cluster intermediate");
+    let intermediate_der =
+        testcert::sign(&Spec::ca(&intermediate.name, intermediate.spki()), &root);
+    let leaf = Signer::new("felixd");
+    let leaf_der = testcert::sign(
+        &Spec::leaf(&leaf.name, leaf.spki(), &[EKU_CLIENT]),
+        &intermediate,
+    );
+    (root_der, intermediate_der, leaf_der, leaf)
+}
+
+/// Whether the issuer, trusting only `client_root` for client
+/// certificates as nl-issuer does, takes the chain the client presents.
+fn issuer_takes(client_root: &[u8], chain: Vec<Vec<u8>>, key: &Signer) -> bool {
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let issuer = Issuer::new();
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(client_root.to_vec()))
+        .unwrap();
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()
+    .unwrap();
+    let server_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issuer.leaf.pkcs8()));
+    let server = ServerConfig::builder_with_details(provider, Arc::new(FixedTime(NOW)))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(
+            issuer
+                .chain()
+                .into_iter()
+                .map(CertificateDer::from)
+                .collect(),
+            server_key,
+        )
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let served = thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut conn = ServerConnection::new(Arc::new(server)).unwrap();
+        while conn.is_handshaking() {
+            if conn.complete_io(&mut tcp).is_err() {
+                return false;
+            }
+        }
+        // The client's last flight, which carries its certificate, may
+        // still be unread when the handshake looks done from here.
+        let mut tls = rustls::Stream::new(&mut conn, &mut tcp);
+        let mut byte = [0u8; 1];
+        tls.read(&mut byte).is_ok()
+    });
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.pkcs8()));
+    let chain = chain.into_iter().map(CertificateDer::from).collect();
+    let config = client_config_at(
+        NAME,
+        issuer.pin(),
+        Arc::new(FixedTime(NOW)),
+        Some((chain, key)),
+    )
+    .unwrap();
+    if let Ok(mut session) = TcpStream::connect(address)
+        .map_err(|_| Stop::Retry)
+        .and_then(|tcp| handshake(tcp, Arc::new(config), NAME))
+    {
+        let _ = session.send(&Message::Assert);
+    }
+    served.join().unwrap()
+}
+
+#[test]
+fn a_renewal_presents_its_intermediate_since_the_issuer_trusts_only_roots() {
+    let (root, intermediate, leaf, key) = client_chain();
+    assert!(issuer_takes(&root, vec![leaf.clone(), intermediate], &key));
+    assert!(!issuer_takes(&root, vec![leaf], &key));
+}

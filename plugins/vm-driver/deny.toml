@@ -31,6 +31,9 @@ allow-wildcard-paths = true
 skip = [
     # sha2 0.10 under felixd-core, beside quinn's rand at 0.3, as in fx.
     { crate = "cpufeatures@0.2.17", reason = "sha2 0.10 under felixd-core" },
+    # vm-images opens encrypted blocks with ring 0.17, beside the 0.4 that
+    # felix-client's ahash and quinn's rand take, as in fx.
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 under vm-images, beside ahash's and rand's 0.4" },
 ]
 
 [sources]

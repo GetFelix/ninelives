@@ -243,6 +243,14 @@ pub enum Step {
         backup: String,
     },
     Collect,
+    /// A VM image into a descriptor by a signed link (vm-images.md): the
+    /// record and the link come on descriptors of their own, never on the
+    /// command line. Reads no key.
+    ImageFetch {
+        record_fd: i32,
+        link_fd: i32,
+        out_fd: i32,
+    },
 }
 
 /// A command line: the config file, the step and its time limit.
@@ -262,7 +270,8 @@ steps:
   list
   delete --vm VM --backup ID
   collect
-the time limit holds for back-up, restore and collect
+  image-fetch --record-fd FD --link-fd FD --out-fd FD
+the time limit holds for back-up, restore, collect and image-fetch
 descriptors are inherited, 3 or more, each named once";
 
 fn args_err(why: impl Into<String>) -> UsageError {
@@ -297,6 +306,9 @@ impl Command {
         let mut time = None;
         let mut spec_fd = None;
         let mut disks: Vec<(String, i32)> = Vec::new();
+        let mut record_fd = None;
+        let mut link_fd = None;
+        let mut out_fd = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = |name: &str| {
@@ -334,6 +346,18 @@ impl Command {
                 "--spec-fd" => {
                     once(&spec_fd, "--spec-fd")?;
                     spec_fd = Some(value("--spec-fd")?);
+                }
+                "--record-fd" => {
+                    once(&record_fd, "--record-fd")?;
+                    record_fd = Some(value("--record-fd")?);
+                }
+                "--link-fd" => {
+                    once(&link_fd, "--link-fd")?;
+                    link_fd = Some(value("--link-fd")?);
+                }
+                "--out-fd" => {
+                    once(&out_fd, "--out-fd")?;
+                    out_fd = Some(value("--out-fd")?);
                 }
                 "--disk" => {
                     let v = value("--disk")?;
@@ -392,6 +416,11 @@ impl Command {
             unused(vm.is_some(), "--vm")?;
             unused(backup.is_some(), "--backup")?;
         }
+        if step_name != "image-fetch" {
+            unused(record_fd.is_some(), "--record-fd")?;
+            unused(link_fd.is_some(), "--link-fd")?;
+            unused(out_fd.is_some(), "--out-fd")?;
+        }
         let step = match step_name.as_str() {
             "check" => Step::Check,
             "list" => Step::List,
@@ -422,6 +451,22 @@ impl Command {
                     spec_fd,
                 }
             }
+            "image-fetch" => {
+                let fd = |v: Option<String>, name: &str| {
+                    fd_number(&v.ok_or_else(|| args_err(format!("no {name}")))?)
+                };
+                let record_fd = fd(record_fd, "--record-fd")?;
+                let link_fd = fd(link_fd, "--link-fd")?;
+                let out_fd = fd(out_fd, "--out-fd")?;
+                if record_fd == link_fd || record_fd == out_fd || link_fd == out_fd {
+                    return Err(args_err("a descriptor given twice"));
+                }
+                Step::ImageFetch {
+                    record_fd,
+                    link_fd,
+                    out_fd,
+                }
+            }
             other => return Err(args_err(format!("unknown step {other:?}"))),
         };
         Ok(Self {
@@ -438,6 +483,11 @@ impl Command {
                 .chain(disks.iter().map(|(_, fd)| *fd))
                 .collect(),
             Step::Restore { disks, .. } => disks.iter().map(|(_, fd)| *fd).collect(),
+            Step::ImageFetch {
+                record_fd,
+                link_fd,
+                out_fd,
+            } => vec![*record_fd, *link_fd, *out_fd],
             _ => Vec::new(),
         }
     }
@@ -476,6 +526,7 @@ pub struct Taken<F> {
 pub enum StepError {
     Usage(UsageError),
     Repo(RepoError),
+    Image(crate::image::ImageError),
 }
 
 impl fmt::Display for StepError {
@@ -483,6 +534,7 @@ impl fmt::Display for StepError {
         match self {
             Self::Usage(e) => write!(f, "{e}"),
             Self::Repo(e) => write!(f, "{e}"),
+            Self::Image(e) => write!(f, "{e}"),
         }
     }
 }
@@ -528,6 +580,9 @@ pub fn run<S: Store, F: std::os::fd::AsFd>(
         .checked_add(command.timeout)
         .ok_or_else(|| args_err("--timeout"))?;
     let repo = match &command.step {
+        Step::ImageFetch { .. } => {
+            return Err(args_err("image-fetch runs without the repository").into());
+        }
         Step::Check | Step::BackUp { .. } => Repo::open(store, prefix, key)?,
         step => match (Repo::existing(store, prefix, key)?, step) {
             (Some(repo), _) => repo,
@@ -600,6 +655,7 @@ pub fn run<S: Store, F: std::os::fd::AsFd>(
             repo.delete_backup(vm, backup)?;
             vec!["deleted=yes".to_owned()]
         }
+        Step::ImageFetch { .. } => Vec::new(),
         Step::Collect => {
             let r = repo.collect(deadline)?;
             vec![

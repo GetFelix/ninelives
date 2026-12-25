@@ -347,6 +347,10 @@ to the join's on a first boot ([How the join reaches the TPM](#how-the-join-reac
 - **No cluster key.** On a machine that joined without attestation it makes
   no socket and waits to be stopped, since the init restarts a service that
   exits.
+- **Its profile.** [`images/seccomp/tpm.toml`](../../images/seccomp/tpm.toml),
+  recorded from `nl-tpm` signing against swtpm ([init design](init.md#service-profiles)):
+  Unix stream sockets only, the caller's `SO_PEERCRED`, the device's reads
+  and writes and no `ioctl` but `FIONBIO`, no TCP and no file writes.
 
 A compromised `nl-tpm` can sign renewals for this machine's own identity,
 which the machine already holds, and extend PCRs, which makes the next

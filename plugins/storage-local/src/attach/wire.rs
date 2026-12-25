@@ -12,12 +12,15 @@
 //! | `closed` (5) | storage-local | (empty) |
 //! | `list` (6) | driver | a volume id to go on after, or empty for the start |
 //! | `attached` (7) | storage-local | count (`u8`, at most [`MAX_LIST`]), then per volume its VM id, volume id, epoch (`u64`) and version (`u64`); then more (`u8`) |
+//! | `open-image` (8) | driver | VM id, image id (32 bytes), the image's namespace (an id); answered `opened` with the cached image read-only, or `refused` |
 //!
 //! Little-endian; one message per `SOCK_SEQPACKET` datagram of at most
 //! [`MAX_MESSAGE`] bytes. A field outside its range, a short message or a
 //! byte left over is a layout error.
 
 use std::fmt;
+
+use nl_vm_images::ImageId;
 
 use crate::VolumeId;
 
@@ -34,6 +37,7 @@ const REFUSED: u8 = 4;
 const CLOSED: u8 = 5;
 const LIST: u8 = 6;
 const ATTACHED: u8 = 7;
+const OPEN_IMAGE: u8 = 8;
 
 /// What the driver asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +48,13 @@ pub enum Request {
     Close { vm: VolumeId, epoch: u64 },
     /// What is attached on this machine, by volume id, after `after`.
     List { after: Option<VolumeId> },
+    /// A cached image for the VM's QEMU, read-only (vm-images.md): an ISO,
+    /// shared by every VM on the machine that names it.
+    OpenImage {
+        vm: VolumeId,
+        image: ImageId,
+        namespace: VolumeId,
+    },
 }
 
 /// The body of an `open`.
@@ -96,10 +107,15 @@ pub enum Reason {
     Layout,
     /// storage-local's own state could not be read or written.
     Failed,
+    /// The image is not in this machine's cache: the driver asks for a fetch
+    /// and tries again.
+    NoImage,
+    /// The image is cached, but was not fetched for that namespace.
+    ImageNamespace,
 }
 
 impl Reason {
-    const ALL: [Reason; 7] = [
+    const ALL: [Reason; 9] = [
         Reason::NoVolume,
         Reason::Owner,
         Reason::Fenced,
@@ -107,6 +123,8 @@ impl Reason {
         Reason::NotReady,
         Reason::Layout,
         Reason::Failed,
+        Reason::NoImage,
+        Reason::ImageNamespace,
     ];
 
     fn from_code(code: u8) -> Option<Reason> {
@@ -122,6 +140,8 @@ impl Reason {
             Reason::NotReady => 4,
             Reason::Layout => 5,
             Reason::Failed => 6,
+            Reason::NoImage => 7,
+            Reason::ImageNamespace => 8,
         }
     }
 }
@@ -136,6 +156,8 @@ impl fmt::Display for Reason {
             Reason::NotReady => "the volume is not ready",
             Reason::Layout => "the request's layout",
             Reason::Failed => "storage-local could not read or write its state",
+            Reason::NoImage => "the image is not on this machine",
+            Reason::ImageNamespace => "the image was not fetched for that namespace",
         })
     }
 }
@@ -176,6 +198,16 @@ impl Request {
                     put_id(&mut out, after);
                 }
             }
+            Request::OpenImage {
+                vm,
+                image,
+                namespace,
+            } => {
+                out.push(OPEN_IMAGE);
+                put_id(&mut out, vm);
+                out.extend_from_slice(image.bytes());
+                put_id(&mut out, namespace);
+            }
         }
         out
     }
@@ -197,6 +229,11 @@ impl Request {
             },
             LIST => Request::List {
                 after: if r.0.is_empty() { None } else { Some(r.id()?) },
+            },
+            OPEN_IMAGE => Request::OpenImage {
+                vm: r.id()?,
+                image: r.image()?,
+                namespace: r.id()?,
             },
             _ => return Err(LayoutError("unknown request type")),
         };
@@ -314,6 +351,14 @@ impl Reader<'_> {
         let n = usize::from(self.u8()?);
         let s = std::str::from_utf8(self.take(n)?).map_err(|_| LayoutError("id not UTF-8"))?;
         VolumeId::new(s).map_err(|_| LayoutError("not a valid id"))
+    }
+
+    fn image(&mut self) -> Result<ImageId, LayoutError> {
+        let b: [u8; 32] = self
+            .take(32)?
+            .try_into()
+            .map_err(|_| LayoutError("short message"))?;
+        Ok(ImageId::from_digest(b))
     }
 
     fn end(&self) -> Result<(), LayoutError> {

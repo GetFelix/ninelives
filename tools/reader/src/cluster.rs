@@ -92,8 +92,13 @@ impl From<ReadError> for Unread {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Standing {
     pub state: State,
+    /// What it runs, as the `workloads` cache holds it.
+    pub spec: WorkloadSpec,
     /// The output stream's next offset.
     pub outputs: u64,
+    /// Its last output, rejection or request there, if a look finds it. The
+    /// very last record can be a claim or a mark of felixd's.
+    pub last_written: Option<u64>,
     /// When the last record there was written, in microseconds since 1970.
     pub last_micros: Option<u64>,
     /// Input records it has not taken yet, over all its inputs. `None` when
@@ -195,6 +200,11 @@ async fn standing<L: Log + Caches>(
         }
         _ => None,
     };
+    let written = last_of(log, &spec.output, outputs, |r| {
+        written(&r.payload).map(|header| (r.offset, header))
+    })
+    .await?;
+    let (last_written, written) = written.unzip();
     Ok(Standing {
         state: status::state(Found {
             spec: &spec,
@@ -203,8 +213,10 @@ async fn standing<L: Log + Caches>(
             spec_version,
         }),
         outputs,
+        last_written,
         last_micros: last.map(|r| r.timestamp_micros),
-        behind: behind(log, memory, id, &spec, outputs).await?,
+        behind: behind(log, memory, id, &spec, outputs, written).await?,
+        spec,
     })
 }
 
@@ -214,8 +226,8 @@ async fn behind<L: Log>(
     id: &str,
     spec: &WorkloadSpec,
     outputs: u64,
+    written: Option<OutputHeader>,
 ) -> Result<Option<Behind>, Unread> {
-    let written = last_of(log, &spec.output, outputs, written).await?;
     let (snaps, taken) = snapshot(log, memory, id).await?;
     // With none on a stream it starts at the first input, unless the bound
     // hid one.
@@ -264,7 +276,7 @@ async fn snapshot<L: Log>(
     if let Some((_, taken)) = known.filter(|(at, _)| *at == tail) {
         return Ok((tail, taken));
     }
-    let found = last_of(log, &stream, tail, taken).await?;
+    let found = last_of(log, &stream, tail, |r| taken(&r.payload)).await?;
     let mut snapshots = memory.snapshots.borrow_mut();
     snapshots.insert(id.to_owned(), (tail, found));
     Ok((tail, found))
@@ -277,12 +289,12 @@ async fn last_of<L: Log, T>(
     log: &L,
     name: &str,
     tail: u64,
-    pick: impl Fn(&[u8]) -> Option<T>,
+    pick: impl Fn(&Rec) -> Option<T>,
 ) -> Result<Option<T>, ReadError> {
     let last = tail.saturating_sub(1);
     for (from, end) in [(last, tail), (tail.saturating_sub(LOOK_BACK), last)] {
         let records = held(log, name, from, end).await?;
-        if let Some(found) = records.iter().rev().find_map(|r| pick(&r.payload)) {
+        if let Some(found) = records.iter().rev().find_map(&pick) {
             return Ok(Some(found));
         }
     }

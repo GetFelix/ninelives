@@ -362,7 +362,7 @@ pub(crate) fn Cluster() -> Element {
                             "Open in Workloads"
                         }
                         " · "
-                        Link { to: Route::Why {}, "Why" }
+                        Link { to: Route::why(), "Why" }
                         " · "
                         a {
                             href: "#",

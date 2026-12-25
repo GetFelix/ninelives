@@ -296,8 +296,9 @@ def check(a, stack, work, processes):
     processes.append(follow.process)
     follow.wait("the workloads run on three nodes",
                 r"nodes=\[node-1,node-2,node-3\].*counter@node-\d:running.*windows@node-\d:running", 90)
+    # The name service is a system workload, so its spec takes no request.
     follow.wait("every request is accepted",
-                r"^requests names:Accepted:p:dev windows:Accepted:p:dev counter:Accepted:p:dev", 30)
+                r"^requests windows:Accepted:p:dev counter:Accepted:p:dev", 30)
     follow.wait("the name service runs and holds nothing", r"^names \[\]", 60)
     ask(stack, bind("/svc/counts", workload="counter"), bind("/svc/raw", stream="in"),
         bind("/plant/windows", workload="windows"))

@@ -1,0 +1,279 @@
+# Cluster formation
+
+Status: **Proposed.** Not accepted, not built. Part of
+[#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
+the image) and the formation row of the join design's
+[Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).
+The choices that are Gabriel's are at the end, each with a pick.
+
+The join gives a machine certificates and a role
+([join design](join.md)). It deliberately leaves out everything that makes
+those machines one Felix cluster: the control plane's Raft group, the
+cluster tenant, the issuer as that tenant's identity provider, and the
+grants machines act under. This page is that part. Its companion,
+[Felix tokens for machine services](felix-tokens.md), is how a service
+turns its certificate into Felix tokens once the cluster exists.
+
+NineLives is a distributed operating system in the spirit of Plan 9, whose
+programs keep their state on the log. Formation is the moment the log
+comes into being, so it should need as little from the operator as
+possible and nothing the operator can get subtly wrong: no hand-typed
+peer lists, no secret copied between machines.
+
+## What it decides
+
+| Question | Answer here |
+|---|---|
+| Which core machines form the first Raft group | The founding set the operator names at the issuer with **Form**, 1, 3 or 5 core nodes |
+| Their Raft member numbers and addresses | The issuer assigns numbers; the operator gives each core machine's address when making its token |
+| How Raft peers authenticate | Mutual TLS with the Raft certificate, which now carries Felix's member name (felix#2802, in Felix 0.8.0). No peer token, so Fetch goes away |
+| Who creates the cluster tenant and registers the issuer | `nl-form`, a once service on every core machine, through its own control plane's bootstrap listener on loopback |
+| What the tenant starts with | The issuer as identity provider (inline keys, single-use `jti`, 60 s), and grants to the issuer's groups |
+| How operators get Felix admin | Operators ask the issuer for an assertion with group `operators`, which the tenant makes tenant admin |
+| `felixd init` | An operator runs it once after formation, with that admin token |
+
+Out of scope: storage brokers' shard placement (Felix's), adding a core
+member after formation (a later slice, below), the network design, and the
+operator tool's commands beyond naming them.
+
+## The founding set
+
+Felix forms a Raft group only when every configured member answers and is
+empty, and only with `FELIX_RAFT_INITIAL_CLUSTER_STATE=new`
+([Felix's metadata Raft design](https://github.com/GetFelix/felix/blob/v0.8.1/docs/metadata-raft-design.md),
+"First boot"). Every member must be named in every member's
+`FELIX_RAFT_PEERS`, by a numeric member id, at an address of its own. So
+the group is fixed before the first core machine starts its control plane,
+and the issuer, which already decides every name a machine gets, decides
+it.
+
+1. The operator makes the core tokens as today, and gives each the
+   machine's address (`fx issuer token --core --address 10.0.0.11`). The
+   issuer records the address with the node. A core token without one is
+   refused once this design is in.
+2. The operator sends **Form** with the founding node ids in order: 1, 3
+   or 5 of them, each a core node with a token, none joined yet. The issuer
+   gives them member numbers 1 to N in that order and records the set as
+   a `Formed` registry entry. Form is accepted once per cluster: a second
+   Form is refused, and Form after any core node has joined is refused.
+3. A core join is held until Form exists, as approval already holds it
+   ([join design](join.md#the-exchange-with-the-issuer), "Core joins wait
+   for an operator"). Approval and
+   Form are separate so that the set can be chosen after the tokens are
+   made and before anything starts.
+4. A core node joined after Form gets the next unused member number and
+   `existing`. Adding it to the group is a membership change through
+   Felix's operator API (a later slice, with the operator tool). Member
+   numbers are never reused, as node ids are not.
+
+Why numbers from the issuer: Felix's member id is a `u64` and NineLives'
+node id is a DNS label. The issuer is the one place that sees every core
+node, so it keeps the mapping, and the Raft certificate carries it, so no
+machine can claim another's number.
+
+Why addresses from the operator: the join's source address at the issuer
+can be a NAT's, and a core machine's address must be stable, since every
+member and every broker names it. Core machines therefore have fixed
+addresses; storage and worker machines do not need one.
+
+## What a core machine is given
+
+The issuer adds these to a core node's Issued answer, beside the values it
+already makes (`FELIXD_NODE_ID`, `FELIX_BROKERS`). Like those two, the
+issuer refuses them in the cluster's `config` env:
+
+| `join/env` name | Value |
+|---|---|
+| `FELIX_RAFT_NODE_ID` | The member number |
+| `FELIX_RAFT_PEERS` | Every member of the group as `<number>=<address>:9444`, comma-separated, in number order |
+| `FELIX_RAFT_INITIAL_CLUSTER_STATE` | `new` for a founding member, `existing` for any other |
+| `FELIX_NODE_ID` | The node id, which the broker reads (every role with a broker, not only core) |
+
+`FELIX_RAFT_CLUSTER_ID` and `FELIX_AUTH_TENANT` come from the cluster's
+`config` env, as the other shared values do. A founding member that is
+wiped and rejoins keeps `new`: Felix's first-boot rule sees that the group
+exists and the member follows instead of forming, so `new` cannot make a
+second group (Felix's model checks this, `FelixRaftPlacementFormAfterWipes`).
+
+The Raft certificate changes. Today it carries `DNS = node id`
+([join design](join.md#certificates-per-role)). It gains:
+
+- the URI SAN `felix:principal:raft-member:<cluster id>:<member number>`,
+  which Felix 0.8.0 requires under peer mTLS and checks against every
+  vote, append and forming record, so a member cannot speak for another;
+- an IP SAN with the machine's address, because Felix's peer client checks
+  the server name against the address in `FELIX_RAFT_PEERS`.
+
+The control-plane API certificate gains the same IP SAN, so brokers and
+helpers can reach `https://<address>:8443` and check it.
+
+With peer mTLS, `FELIX_RAFT_PEER_TOKEN` is not set. The issuer's Fetch
+command and its RaftToken entry, which carried an operator-sealed peer
+token until felix#2802 ([issuer design](issuer.md#fetch-the-raft-peer-token)),
+are retired: the issuer design said they go when felix#2802 lands, and it
+has.
+
+## The cluster tenant
+
+Felix creates a tenant, its signing keys, its identity providers and its
+first grants in one atomic step, the bootstrap
+(`POST /internal/bootstrap/tenants/{t}/initialize`), exactly once per
+tenant across every control-plane replica; every later call gets 409
+([Felix auth](https://github.com/GetFelix/felix/blob/v0.8.1/docs/auth.md#bootstrap-mode-day-0)).
+
+**The bootstrap listener.** Every core machine's control plane runs with
+`FELIX_BOOTSTRAP_ENABLED=true` on `127.0.0.1:9095`, loopback only, and a
+bootstrap token. The token is 32 random bytes the join makes on a core
+machine and writes to `join/env` as `FELIX_BOOTSTRAP_TOKEN`, a fourth
+value of the join's own beside the `NINELIVES_*` lines
+([renewal design](renew.md#its-files)). It never leaves the machine and is
+different on every member; each member's call reaches the same Raft store,
+so the first wins and the others get 409. The init passes it only to the
+services that list it in `join_env`: the control plane and `nl-form`.
+
+**`nl-form`.** A `once` service on the core role, phase 4, after the
+control plane, at the control plane's uid. It waits until its control
+plane answers on loopback, then sends the seed below with the token:
+
+- 200 or 409: the tenant exists. It writes
+  `credentials/control-plane/formed` and exits 0; on every later boot it
+  sees the file and exits 0 at once.
+- Anything else: it exits 75 and the init starts it again after the usual
+  backoff. Before the founding set has all started, the control plane has
+  no leader and answers 503, which is this case.
+
+**The seed.** Built by the issuer and delivered in a founding member's
+Issued answer as `credentials/control-plane/seed.json`, so it is the same
+on every member and no machine composes it:
+
+| Field | Value |
+|---|---|
+| `display_name` | The cluster name |
+| `idp_issuers` | One entry: `issuer` the cluster's issuer name, `audiences` the control-plane name, `jwks` the active and standby assertion public keys, `single_use_jti: true`, `max_token_lifetime_seconds: 60`, `claim_mappings` `sub` and `groups` |
+| `initial_admin_principals` | `group:<issuer name>#operators` |
+| `groupings` | `group:<issuer name>#felixd` to felixd's node role; `group:<issuer name>#broker` to the broker role; for each founding node, `group:<issuer name>#node-<id>` to that node's `node.manage` role |
+| `policies` | `node.manage` over `node:<id>` for each founding node's role |
+
+felixd's node role gets its policies from `felixd init` (below); a
+grouping may name a role before it has policies. Storage nodes joined
+later get their `node.manage` from the operator's token command, as the
+join design already says.
+
+The bootstrap listener stays on after formation, on loopback, because the
+init cannot change a running service's environment and a restart to drop
+it would buy little: see the threat model.
+
+## Operators' Felix access
+
+Formation, `felixd init`, granting a new storage node, revoking a
+principal and membership changes all need a Felix admin token. Felix
+mints tokens only by exchange from a trusted identity provider, and the
+only one the tenant trusts is the issuer. So the issuer answers Assert on
+an Admin connection too: an operator connected with a listed key
+([issuer design](issuer.md#operators)) gets an assertion with
+`sub` `op/<operator name>` and `groups` `["operators"]`, and exchanges it
+for a `felix-controlplane` token. The tenant makes that group tenant
+admin at formation.
+
+Assertions for operators are counted and alerted on like any other, and a
+removed operator gets none. Removing an operator at the issuer does not
+end a refresh chain Felix already gave them; the operator tool's removal
+also revokes `op/<name>` in Felix, as revocation already does for
+machines.
+
+## `felixd init`
+
+`felixd init` creates felixd's namespaces, caches and system streams and
+its roles' policies ([felixd-contract.md](../felixd-contract.md)). It runs
+once, after the tenant exists, with an admin token. It is an operator's
+step: `fx cluster init` runs it from the operator's own device with their
+token. Until it has run, felixd on every machine starts, fails to find its
+namespace, and is restarted, which the init's backoff handles. It never
+passes `--grant-trim` (threat model T28).
+
+## The order of a first start
+
+```mermaid
+sequenceDiagram
+    participant O as operator
+    participant I as issuer
+    participant C as core 1..N
+    participant S as storage
+    O->>I: core tokens with addresses
+    O->>I: Form [core-a, core-b, core-c]
+    C->>I: join (held for approval)
+    O->>I: approve each fingerprint
+    I-->>C: Issued: certificates, Raft env, seed, bootstrap token
+    Note over C: control plane: wait for every member, form
+    Note over C: nl-form: bootstrap, 200 on one, 409 on the rest
+    Note over C: renew-broker: exchange, broker starts
+    O->>I: Assert (operators)
+    O->>C: fx cluster init (felixd init)
+    S->>I: join (storage token)
+    Note over S: renew-broker, renew-felixd: exchange; broker, felixd start
+```
+
+Every step after Form is automatic except approving core joins and
+`felixd init`, which are the two places an operator's judgment belongs.
+
+## Threat model
+
+New assets and where they sit:
+
+| Asset | Where | Who can use it |
+|---|---|---|
+| Bootstrap token | `join/env` on each core machine, passed to the control plane and `nl-form` | Root, init and the control plane's uid on that machine |
+| Founding set, member numbers, addresses | Issuer registry | Operators, through Form and token commands |
+| Seed | `credentials/control-plane/` on founding members | The control plane's uid |
+| Operator assertions | The issuer, per Admin connection | Listed operators |
+
+| Threat | What stops it |
+|---|---|
+| A rogue machine joins the founding set | Form names node ids, each needs a core token and an approved fingerprint ([join design](join.md#the-exchange-with-the-issuer)); a joined node cannot be added to Form |
+| A member speaks for another in Raft | The member name in its Raft certificate, which only the issuer signs, checked on every message by Felix |
+| A forged peer list or address | The list comes in the Issued answer over the pinned issuer connection; a man in the middle cannot change it, and a wrong address only fails the handshake, since the certificate names the address |
+| Two groups formed (split brain) | Felix's first-boot rule: every member must answer empty; the forming mark is on disk before a vote |
+| A second bootstrap with another identity provider | Felix's bootstrap is once per tenant: 409. A new tenant could be created with the token, so the token never leaves the machine and is readable only by the control plane's uid, init and root. Code running as that uid already holds the store, so the token adds no power there |
+| Bootstrap reached from the network | It listens on 127.0.0.1 only |
+| The issuer is compromised | It already yields every machine identity (0008, 0009). Formation adds the founding set and the seed, which are the same power: it could name its own machines as founders of a new cluster, but not take over a formed one, whose Raft group refuses unknown members |
+| An operator key is stolen | Removing the operator at the issuer stops new assertions; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default |
+| A founding member never comes up | The group does not form and nothing is written; the operator wipes and rejoins it, or issues new tokens and a new cluster. Form cannot be redone, deliberately |
+
+## Slices
+
+1. This design, then its acceptance.
+2. Issuer: core addresses, Form, member numbers, the four new `join/env`
+   values, the Raft and API certificates' new SANs, the seed, retiring
+   Fetch; the join writes `FELIX_BOOTSTRAP_TOKEN` on core machines.
+3. `nl-form`, in `join/` beside `nl-renew`, and its seccomp profile.
+4. The image: control plane, broker and felixd services in
+   `images/production/init.toml` with these settings, `nl-form`.
+5. A qemu test: one founding core machine and a test issuer, formed,
+   bootstrapped, a token exchanged; then three.
+6. Operator assertions at the issuer and `fx cluster init`.
+7. Adding a core member after formation.
+
+## Choices for Gabriel
+
+1. **Who fixes the founding set.** Pick: the operator sends **Form** to the
+   issuer with the founding node ids, after making their tokens. Why: one
+   explicit act, recorded at the issuer, and nothing can join the group
+   uninvited. The other way, the first core machine to join founding a
+   one-member group and every later one added by membership change, needs
+   no Form but makes every cluster start as one member, with no
+   redundancy until an operator acts.
+2. **Core machines' addresses.** Pick: the operator gives each core
+   machine's fixed address with its token, and certificates carry it as an
+   IP address. Why: Felix checks the peer's name against its address, and
+   NineLives has no DNS for machines before Felix runs. The other way is
+   the address the issuer saw at the join, which breaks behind NAT.
+3. **How the tenant is created.** Pick: `nl-form` on every core machine
+   calls its own control plane's bootstrap on loopback, with a token made by
+   the join, and the bootstrap listener stays on loopback afterwards. Why:
+   no secret is copied between machines and no operator step is needed.
+   The other way is an operator calling bootstrap from their device, which
+   needs the bootstrap listener reachable from the network.
+4. **Operators' Felix admin.** Pick: the issuer signs operator assertions
+   with group `operators`, made tenant admin at formation. Why: the issuer
+   is already the only identity provider and already knows the operators;
+   anything else adds a second identity provider to trust.

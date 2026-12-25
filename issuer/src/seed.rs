@@ -41,14 +41,23 @@ pub const FELIXD_NODE_ROLE: &str = "role:felixd.default.node";
 /// write a cluster-scope rule ("Day 0"), so the seed does.
 pub const BROKER_ROLE: &str = "role:ninelives.broker";
 /// The operators' cluster role: `tenant.manage`, `node.view` and
-/// `node.manage` over `cluster:*` (Felix's "Day 0"), beside tenant admin.
+/// `node.manage` over `cluster:*` (Felix's "Day 0"), beside tenant admin;
+/// and `rbac.policy.manage` and `rbac.assignment.manage` over `cluster:*`,
+/// so an operator can write a storage machine's node grant after formation
+/// (`node.manage` over `node:<id>` and its grouping), which Felix 0.8.1
+/// lets only a caller with both rights over a scope holding the node do
+/// (formation.md, "A storage machine joined after formation"). Both reach
+/// every cluster-scope rule, not only node grants; Felix has no narrower
+/// right yet.
 pub const OPERATOR_ROLE: &str = "role:ninelives.operator";
 /// The cluster-scope rules the seed writes, by role.
-const CLUSTER_POLICIES: [(&str, &str); 4] = [
+const CLUSTER_POLICIES: [(&str, &str); 6] = [
     (BROKER_ROLE, "node.view"),
     (OPERATOR_ROLE, "tenant.manage"),
     (OPERATOR_ROLE, "node.view"),
     (OPERATOR_ROLE, "node.manage"),
+    (OPERATOR_ROLE, "rbac.policy.manage"),
+    (OPERATOR_ROLE, "rbac.assignment.manage"),
 ];
 
 /// One assertion key, as the seed's inline JWKS carries it.

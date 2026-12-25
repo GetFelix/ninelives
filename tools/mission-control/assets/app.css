@@ -45,8 +45,11 @@ button,input{font:inherit;color:inherit}
 /* phone-only pieces: the search button, the drawer's head, the scrim, the heading's tenant, the strip's chevron */
 .search-toggle,.scrim,.drawer-head,.drawer-ctx,.crumbs-ctx,.reqs-narrow{display:none}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.tree{grid-area:tree;display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3);background:var(--panel);border-right:1px solid var(--line);overflow-y:auto}
-.seg.tree-by{display:flex;flex-wrap:nowrap;align-self:stretch;margin-bottom:var(--space-2)}.seg.tree-by .btn{flex:1 1 auto;justify-content:center;padding:0 var(--space-1)}
+.tree{grid-area:tree;display:flex;flex-direction:column;padding:var(--space-3);background:var(--panel);border-right:1px solid var(--line);overflow-y:auto}
+.seg.tree-by{display:flex;flex-wrap:nowrap;align-self:stretch;flex:none;margin:var(--space-2) 0}.seg.tree-by .btn{flex:1 1 auto;justify-content:center;padding:0 var(--space-1)}
+/* the tree takes what the pages leave and scrolls in it; in a window too short for four rows the whole sidebar scrolls. The focus ring is drawn inside, where the box does not cut it */
+.tree>.scroll{flex:1 1 0;min-height:calc(4*(var(--row-height) - var(--space-2)));overflow-y:auto}
+.tree>.scroll:focus-visible,.tree>.scroll :focus-visible{outline-offset:-2px}
 .tree-list,.tree-list ul{list-style:none;margin:0;padding:0}
 .t-h{margin:var(--space-3) 0 var(--space-1);padding:0 var(--space-2);color:var(--magenta);font:var(--weight-medium) var(--text-xs)/1.3 var(--font-sans);text-transform:uppercase;letter-spacing:var(--tracking-label)}
 .t-row{display:flex;align-items:center;gap:var(--space-2);min-height:calc(var(--row-height) - var(--space-2));padding:0 var(--space-2);border-radius:var(--radius-md);color:var(--text);font-size:var(--text-sm)}
@@ -63,14 +66,13 @@ button,input{font:inherit;color:inherit}
 .t-dot{flex:none;width:8px;height:8px;border-radius:var(--radius-pill);background:var(--subtle);display:inline-block}
 .t-dot.ok{background:var(--ok)}.t-dot.warn{background:var(--warn)}.t-dot.bad{background:var(--danger)}.t-dot.dim{background:var(--line-strong)}
 .t-note{padding:var(--space-1) var(--space-2) var(--space-2) var(--space-4);font-size:var(--text-xs);color:var(--muted)}
-.nav-h{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-4) 0 var(--space-1);padding:var(--space-3) var(--space-2) 0;border-top:1px solid var(--line);color:var(--magenta);font:var(--weight-medium) var(--text-xs)/1.3 var(--font-sans);text-transform:uppercase;letter-spacing:var(--tracking-label)}
-.nav{display:flex;flex-direction:column}
+.nav{display:flex;flex-direction:column;flex:none;padding:var(--space-2) 0;border-bottom:1px solid var(--line)}.nav:first-of-type{padding-top:0}
 .nav a{position:relative;display:flex;align-items:center;gap:var(--space-3);min-height:32px;padding:0 var(--space-3);border-radius:var(--radius-md);color:var(--text);font:var(--weight-medium) var(--text-sm)/1 var(--font-sans)}
 .nav a svg{width:16px;height:16px;flex:none;color:var(--muted)}
 .nav a:hover{color:var(--text);background:var(--hover);text-decoration:none}
 .nav a.on{color:var(--text);background:var(--accent-soft);font-weight:var(--weight-bold)}
 .nav a.on svg{color:var(--accent-ink)}
-.me{margin-top:auto;padding:var(--space-3) var(--space-2) 0;border-top:1px solid var(--line);font-size:var(--text-xs);color:var(--muted)}
+.me{flex:none;padding:var(--space-2) var(--space-2) 0;border-top:1px solid var(--line);font-size:var(--text-xs);color:var(--muted)}
 .avatar{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:none;border-radius:var(--radius-pill);background:var(--inset-strong);color:var(--text);font:var(--weight-bold) var(--text-xs) var(--font-sans)}
 .search{display:flex;align-items:center;gap:var(--space-2);flex:0 1 420px;margin:0 auto;height:var(--control-md);padding:0 var(--space-3);border-radius:var(--radius-md);background:var(--raised);border:1px solid var(--line);color:var(--muted)}
 .search input{flex:1;border:0;background:none;outline:none;color:var(--text);font-size:var(--text-sm)}
@@ -96,6 +98,8 @@ a.chip,button.chip{cursor:pointer}
 .page{grid-area:page;overflow-y:auto;padding:0 var(--space-6) var(--space-7)}
 .page>*{max-width:var(--content-max);margin-left:auto;margin-right:auto}
 .page-head{display:flex;flex-wrap:wrap;gap:var(--space-3) var(--space-5);align-items:flex-end;justify-content:space-between;padding:var(--space-6) 0 var(--space-5)}
+/* pages that share a sidebar entry: their tabs come before the heading, which can be of any height, so they stay where they are from one page to the next */
+.page-tabs{display:flex;padding-top:var(--space-5)}.page-tabs .tabbar{margin:0}.page-tabs~.page-head{padding-top:var(--space-4)}
 .crumbs{font-size:var(--text-xs);color:var(--muted)}
 /* a link inside text is underlined: its colour alone does not tell it apart */
 .crumbs a,.page p a,.panel>.muted+a{text-decoration:underline;text-underline-offset:2px}
@@ -188,6 +192,8 @@ ul.plain{list-style:disc;margin:var(--space-2) 0;padding-left:var(--space-5);dis
 .table{width:100%;border-collapse:collapse}
 .table th{font:var(--weight-medium) var(--text-xs)/1.3 var(--font-sans);color:var(--muted);text-align:left;padding:var(--space-2);border-bottom:1px solid var(--line);white-space:nowrap;text-transform:uppercase;letter-spacing:var(--tracking-label)}
 .table td{padding:var(--space-2);height:var(--row-height);border-bottom:1px solid var(--line);vertical-align:middle}
+/* each column as wide as what it holds, on one line, and the rest to one */
+.table.fitted :is(th,td):not(.rest){width:1%;white-space:nowrap}.table.fitted .rest{min-width:240px}
 .table .num{text-align:right;font-family:var(--font-mono);font-variant-numeric:tabular-nums}
 .table tbody tr:hover td{background:var(--hover)}
 .table tr.sel td{background:var(--accent-soft)}

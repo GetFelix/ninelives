@@ -187,7 +187,7 @@ pub(crate) fn Cluster() -> Element {
 
     let sel_now = sel.read().clone();
     let sel_line = match sel_now.as_deref() {
-        None => "Press a workload in a machine to see where it ran".to_string(),
+        None => "Press a program in a machine to see where it ran".to_string(),
         Some("temp-stats") => format!(
             "temp-stats · {}",
             if at < LOST_S {
@@ -226,9 +226,6 @@ pub(crate) fn Cluster() -> Element {
         PageHead {
             title: "Cluster",
             lede: "Which machines are up and what each one runs. Move along the timeline to see the cluster at any past moment.",
-            actions: rsx! {
-                Link { class: "btn", to: Route::Capacity {}, "Capacity" }
-            },
         }
 
         div { class: "kpis",
@@ -244,7 +241,7 @@ pub(crate) fn Cluster() -> Element {
                 }
             }
             Kpi {
-                label: "Workloads placed",
+                label: "Programs placed",
                 value: "9",
                 small: "of 10".to_string(),
                 spark: vec![8.0, 8.0, 9.0, 9.0, 9.0, 10.0, 10.0, 10.0, 10.0, 9.0, 9.0, 9.0],
@@ -266,7 +263,7 @@ pub(crate) fn Cluster() -> Element {
 
         Panel {
             title: "Timeline",
-            meta: "13:40:00 to 14:05:00 · one cell per 30 s · shade = workloads held".to_string(),
+            meta: "13:40:00 to 14:05:00 · one cell per 30 s · shade = programs held".to_string(),
             div { style: "position:relative",
                 div { style: "position:relative;height:24px;margin-left:96px",
                     for x in markers(&EVENTS).into_iter().flat_map(|m| { let line = m.line(); m.events.into_iter().filter(move |x| *x != line) }) {
@@ -333,9 +330,9 @@ pub(crate) fn Cluster() -> Element {
                 span { class: "swatch", style: "background:var(--raised)" }
                 "idle   "
                 span { class: "swatch", style: "background:var(--accent-2)" }
-                "1 workload   "
+                "1 program   "
                 span { class: "swatch", style: "background:var(--series-1)" }
-                "2 workloads   "
+                "2 programs   "
                 span { class: "swatch", style: "background:{HATCH}" }
                 "not reporting"
             }
@@ -357,9 +354,9 @@ pub(crate) fn Cluster() -> Element {
                     "{sel_line}. "
                     if let Some(w) = sel_now.clone() {
                         Link {
-                            to: Route::Workloads {},
+                            to: Route::Programs {},
                             onclick: move |_| moment.workload.set(Some(w.clone())),
-                            "Open in Workloads"
+                            "Open in Programs"
                         }
                         " · "
                         Link { to: Route::why(), "Why" }
@@ -396,8 +393,8 @@ pub(crate) fn Cluster() -> Element {
                     }
                 }
                 p { class: "note",
-                    "Every workload, with its holder and lag, is on "
-                    Link { to: Route::Workloads {}, "Workloads" }
+                    "Every program, with its holder and lag, is on "
+                    Link { to: Route::Programs {}, "Programs" }
                     "."
                 }
             }

@@ -645,7 +645,7 @@ impl Tally {
             None => (
                 "0".to_string(),
                 "records",
-                "every workload keeps up".to_string(),
+                "every program keeps up".to_string(),
             ),
         }
     }

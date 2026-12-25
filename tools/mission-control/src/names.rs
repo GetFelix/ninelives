@@ -83,7 +83,7 @@ const TOPS: [(&str, Option<&str>); 9] = [
     ("lib", None),
     ("net", None),
     ("node", Some("machines, from felixd's own records")),
-    ("proc", Some("workloads, by id")),
+    ("proc", Some("programs, by id")),
     ("stream", Some("streams, by the name Felix has for each")),
     ("sys", Some("felixd's own streams")),
     ("vm", Some("virtual machines")),
@@ -185,7 +185,7 @@ pub(crate) fn show(parts: &[String], known: &Known) -> Result<Shown, Nothing> {
                 s
             }),
             ("vm", []) => things(&whole, known.vms, "virtual machines"),
-            ("proc", []) => things(&whole, known.workloads, "workloads").map(|s| Shown {
+            ("proc", []) => things(&whole, known.workloads, "programs").map(|s| Shown {
                 note: Some("fx does not list /proc/ yet. It takes each path here.".to_string()),
                 fx: None,
                 ..s
@@ -200,7 +200,7 @@ pub(crate) fn show(parts: &[String], known: &Known) -> Result<Shown, Nothing> {
                 part(found, file)
             }
             ("proc", [id]) => {
-                let found = one(top, id, known.workloads, "workloads", &[])?;
+                let found = one(top, id, known.workloads, "programs", &[])?;
                 Ok(Shown {
                     lines: vec![line(id, "open its page", Some(To::Workload(id.clone())))],
                     path: whole,
@@ -513,7 +513,7 @@ fn branch(
     if let Some(name) = &at.bound {
         row.word = match name.target {
             Target::Stream(_) => "stream",
-            Target::Workload(_) => "workload",
+            Target::Workload(_) => "program",
             Target::Entry { .. } => "cache entry",
         }
         .to_string();

@@ -122,9 +122,9 @@ fn Sample(from: String) -> Element {
                 Link { class: "btn", to: Route::Cluster {}, "Open Cluster at this step" }
                 Link {
                     class: "btn",
-                    to: Route::Workloads {},
+                    to: Route::Programs {},
                     onclick: move |_| moment.workload.set(Some("temp-alerts".to_string())),
-                    "Open in Workloads"
+                    "Open in Programs"
                 }
             }
         }
@@ -193,7 +193,7 @@ fn OnCluster(from: String) -> Element {
             None => bad.set(true),
         }
     };
-    // Something to start from: what each workload wrote last.
+    // Something to start from: what each program wrote last.
     let latest: Vec<(String, String)> = feed
         .workloads
         .read()
@@ -221,7 +221,7 @@ fn OnCluster(from: String) -> Element {
 
         Panel {
             title: "Start from",
-            meta: "a workload's record is /proc/<workload>@<offset>".to_string(),
+            meta: "a program's record is /proc/<program>@<offset>".to_string(),
             form {
                 style: "display:flex;gap:var(--space-2);flex-wrap:wrap",
                 onsubmit: move |e| {
@@ -237,7 +237,7 @@ fn OnCluster(from: String) -> Element {
                         autocomplete: "off",
                         "aria-label": "Record",
                         "aria-invalid": bad(),
-                        placeholder: "/proc/<workload>@<offset>",
+                        placeholder: "/proc/<program>@<offset>",
                         initial_value: "{text}",
                         oninput: move |e| {
                             text.set(e.value());
@@ -249,7 +249,7 @@ fn OnCluster(from: String) -> Element {
             }
             if bad() {
                 p { class: "note bad", role: "alert",
-                    "Write a record as a path and an offset: /proc/<workload>@41, /stream/<stream>@41 or /sys/intake@41."
+                    "Write a record as a path and an offset: /proc/<program>@41, /stream/<stream>@41 or /sys/intake@41."
                 }
             }
             if !latest.is_empty() {
@@ -275,9 +275,9 @@ fn OnCluster(from: String) -> Element {
                         div { class: "actions", style: "margin-top:var(--space-3)",
                             Link {
                                 class: "btn",
-                                to: Route::Workloads {},
+                                to: Route::Programs {},
                                 onclick: move |_| moment.workload.set(Some(name.clone())),
-                                "Open in Workloads"
+                                "Open in Programs"
                             }
                         }
                     }

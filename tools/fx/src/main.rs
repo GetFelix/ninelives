@@ -21,14 +21,13 @@ mod ls;
 mod render;
 mod replace;
 mod run;
-mod tree;
 mod whatif;
 
 use std::io::Write;
 use std::process::ExitCode;
 
 use config::Command;
-use ninelives_reader::{conn, felix, formats, path, walk};
+use ninelives_reader::{conn, felix, formats, names, path, walk};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -181,7 +180,7 @@ fn main() -> ExitCode {
                 return fail(&error);
             }
             let principal = match std::fs::read_to_string(&conn.token_file) {
-                Ok(token) => tree::principal(&token),
+                Ok(token) => names::principal(&token),
                 Err(error) => {
                     return fail(&format!("{}: {error}", conn.token_file.display()));
                 }
@@ -220,7 +219,7 @@ fn main() -> ExitCode {
                 return fail(&error);
             }
             let principal = match std::fs::read_to_string(&conn.token_file) {
-                Ok(token) => tree::principal(&token),
+                Ok(token) => names::principal(&token),
                 Err(error) => {
                     return fail(&format!("{}: {error}", conn.token_file.display()));
                 }

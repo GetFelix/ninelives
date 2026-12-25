@@ -14,6 +14,9 @@ use crate::wire::{MAX_DNS, MAX_ROUTES, Reason, Reply, Route};
 pub const MIN_LEASE_SECS: u32 = 60;
 /// The longest lease scheduled, in seconds: 7 days.
 pub const MAX_LEASE_SECS: u32 = 7 * 24 * 3600;
+/// The soonest T1 taken from the server, in seconds: a server that asks for
+/// less would have every machine on the link send it a REQUEST a second.
+pub const MIN_T1_SECS: u32 = 30;
 /// The MTUs taken from option 26; any other is dropped.
 pub const MTU_RANGE: std::ops::RangeInclusive<u16> = 576..=9001;
 /// The shortest prefix of a route on the link itself.
@@ -30,7 +33,7 @@ pub struct Lease {
     pub routes: Vec<Route>,
     pub mtu: Option<u16>,
     pub dns: Vec<Ipv4Addr>,
-    /// In seconds, at most [`MAX_LEASE_SECS`], with 0 < t1 < t2 < lease.
+    /// In seconds, at most [`MAX_LEASE_SECS`], with [`MIN_T1_SECS`] <= t1 < t2 < lease.
     pub lease_secs: u32,
     pub t1: u32,
     pub t2: u32,
@@ -91,7 +94,7 @@ pub fn check(r: &Reply) -> Result<Lease, Reason> {
     }
     let lease_secs = given.min(MAX_LEASE_SECS);
     let (t1, t2) = match (r.t1, r.t2) {
-        (Some(t1), Some(t2)) if 0 < t1 && t1 < t2 && t2 < lease_secs => (t1, t2),
+        (Some(t1), Some(t2)) if MIN_T1_SECS <= t1 && t1 < t2 && t2 < lease_secs => (t1, t2),
         _ => (lease_secs / 2, (lease_secs / 8).saturating_mul(7)),
     };
     Ok(Lease {

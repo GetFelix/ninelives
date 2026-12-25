@@ -102,6 +102,46 @@ fn addresses(nl: &mut Netlink, index: u32) -> Vec<(Ipv4Addr, u8)> {
         .collect()
 }
 
+/// The seconds the kernel still gives `index`'s IPv4 address.
+fn lifetime(nl: &mut Netlink, index: u32) -> u32 {
+    let mut req = vec![0u8; 16];
+    req[0..4].copy_from_slice(&24u32.to_ne_bytes());
+    req[4..6].copy_from_slice(&rtnl::RTM_GETADDR.to_ne_bytes());
+    req[6..8].copy_from_slice(&(rtnl::NLM_F_REQUEST | rtnl::NLM_F_DUMP).to_ne_bytes());
+    req.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0]);
+    for (t, b) in nl.dump(req).unwrap() {
+        if t != rtnl::RTM_NEWADDR || u32::from_ne_bytes(b[4..8].try_into().unwrap()) != index {
+            continue;
+        }
+        let mut at = 8;
+        while at + 4 <= b.len() {
+            let len = u16::from_ne_bytes([b[at], b[at + 1]]) as usize;
+            if u16::from_ne_bytes([b[at + 2], b[at + 3]]) == 6 {
+                return u32::from_ne_bytes(b[at + 8..at + 12].try_into().unwrap()); // valid
+            }
+            at += len.next_multiple_of(4).max(4);
+        }
+    }
+    panic!("no address")
+}
+
+/// Takes link `index` down until the applier says its peer lost carrier,
+/// then up again. The kernel may drop a change that is undone at once.
+fn flap(nl: &mut Netlink, index: u32, applier: &mut Applier<Netlink>, log: &Log) {
+    let lost = |log: &Log| log.text().matches("carrier down").count();
+    let before = lost(log);
+    let up = rtnl::link_up(0, index);
+    let mut down = up.clone();
+    down[24..28].copy_from_slice(&0u32.to_ne_bytes()); // flags, IFF_UP off
+    nl.call(down).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while lost(log) == before {
+        assert!(Instant::now() < deadline, "carrier kept: {}", log.text());
+        applier.turn(Duration::from_millis(50)).unwrap();
+    }
+    nl.call(up).unwrap();
+}
+
 /// The main table's IPv4 routes through `index`, as (destination, prefix,
 /// gateway, metric), DHCP's only.
 fn routes(nl: &mut Netlink, index: u32) -> Vec<(Ipv4Addr, u8, Ipv4Addr, u32)> {
@@ -184,8 +224,6 @@ impl Server {
             let lease = vec![
                 (54, server.octets().to_vec()),
                 (51, 600u32.to_be_bytes().to_vec()),
-                (58, 1u32.to_be_bytes().to_vec()),
-                (59, 2u32.to_be_bytes().to_vec()),
                 (1, vec![255, 255, 255, 0]),
                 (3, server.octets().to_vec()),
                 (6, vec![10, 77, 9, 53]),
@@ -229,9 +267,10 @@ impl Server {
 
 /// The whole service in a network namespace: a veth whose far end holds a
 /// server, the parser on its socket in a thread, the applier on the near
-/// end. The lease is applied as the server gave it, renewed at T1 with a
-/// REQUEST to the server from the leased address, and taken away whole
-/// when the server answers that renewal with a NAK.
+/// end. The lease is applied as the server gave it, and renewed when
+/// carrier comes back with a REQUEST to the server from the leased address;
+/// an ack of the same lease starts the address's kernel lifetime over, and
+/// a NAK takes the lease away whole.
 #[test]
 fn a_lease_is_applied_renewed_and_taken_away_on_a_nak() {
     let Some(()) = in_netns(|| {
@@ -302,8 +341,36 @@ fn a_lease_is_applied_renewed_and_taken_away_on_a_nak() {
             log.text()
         );
 
-        // T1 is a second: the renewal comes from the leased address, and
-        // the NAK takes the address and its route away.
+        // The same lease again: the address gets its whole time back, and
+        // nothing is recorded.
+        let lines = log.text().matches("nlc0 lease").count();
+        std::thread::sleep(Duration::from_millis(2_500));
+        let before = lifetime(&mut nl, client.index);
+        assert!((500..=598).contains(&before), "{before}");
+        flap(&mut nl, server_link.index, &mut applier, &log);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while lifetime(&mut nl, client.index) <= before {
+            assert!(Instant::now() < deadline, "not renewed: {}", log.text());
+            applier.turn(Duration::from_millis(50)).unwrap();
+            server.answer(|_| true);
+        }
+        assert_eq!(log.text().matches("nlc0 lease").count(), lines);
+        assert_eq!(routes(&mut nl, client.index).len(), 1);
+
+        // Its own NIC taken down and up again, as a driver's reset does: the
+        // kernel drops the route, the packet socket reads ENETDOWN, and the
+        // service renews and puts the route back.
+        flap(&mut nl, client.index, &mut applier, &log);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while routes(&mut nl, client.index).is_empty() {
+            assert!(Instant::now() < deadline, "no route: {}", log.text());
+            applier.turn(Duration::from_millis(50)).unwrap();
+            server.answer(|_| true);
+        }
+        assert_eq!(addresses(&mut nl, client.index), vec![(leased, 24)]);
+
+        // And once more, answered with a NAK: the address and its route go.
+        flap(&mut nl, server_link.index, &mut applier, &log);
         let mut renewed = false;
         let deadline = Instant::now() + Duration::from_secs(20);
         while !addresses(&mut nl, client.index).is_empty() {
@@ -470,4 +537,249 @@ fn the_parser_answers_each_frame_and_drops_a_bad_message() {
     send(&fd, &[9, 9, 9], SendFlags::NOSIGNAL).unwrap();
     let (n, _) = recv(&fd, &mut buf, RecvFlags::empty()).unwrap();
     assert_eq!(n, 0);
+}
+
+fn lease(address: &str, router: Option<&str>) -> Lease {
+    Lease {
+        address: address.parse().unwrap(),
+        prefix: 24,
+        server: SERVER_IP.parse().unwrap(),
+        routes: router
+            .map(|g| wire::Route {
+                dest: Ipv4Addr::UNSPECIFIED,
+                prefix: 0,
+                gateway: g.parse().unwrap(),
+            })
+            .into_iter()
+            .collect(),
+        mtu: None,
+        dns: vec![],
+        lease_secs: 600,
+        t1: 300,
+        t2: 525,
+    }
+}
+
+/// The calls made: the lease replaced or removed, and the one applied.
+type Calls = Arc<Mutex<Vec<(Option<Lease>, Option<Lease>)>>>;
+
+/// An [`Apply`] that records what it was asked and refuses the calls whose
+/// numbers `refuse` names, from 0, passing the rest to `inner`.
+struct Refusing<A> {
+    inner: A,
+    refuse: Vec<usize>,
+    calls: Calls,
+}
+
+impl<A: Apply> Refusing<A> {
+    fn call(
+        &mut self,
+        old: Option<&Lease>,
+        new: Option<&Lease>,
+        pass: impl FnOnce(&mut A) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut calls = self.calls.lock().unwrap();
+        calls.push((old.cloned(), new.cloned()));
+        if self.refuse.contains(&(calls.len() - 1)) {
+            return Err(io::Error::from_raw_os_error(105)); // ENOBUFS
+        }
+        pass(&mut self.inner)
+    }
+}
+
+impl<A: Apply> Apply for Refusing<A> {
+    fn apply(&mut self, nic: &Nic, old: Option<&Lease>, new: &Lease) -> io::Result<()> {
+        self.call(old, Some(new), |a| a.apply(nic, old, new))
+    }
+    fn remove(&mut self, nic: &Nic, lease: &Lease) -> io::Result<()> {
+        self.call(Some(lease), None, |a| a.remove(nic, lease))
+    }
+}
+
+struct Nothing;
+
+impl Apply for Nothing {
+    fn apply(&mut self, _: &Nic, _: Option<&Lease>, _: &Lease) -> io::Result<()> {
+        Ok(())
+    }
+    fn remove(&mut self, _: &Nic, _: &Lease) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A change refused part way is finished by the next try: everything any
+/// earlier lease may have left goes, and every step of the held one is done
+/// again, its MTU included.
+#[test]
+fn after_a_refusal_every_lease_is_accounted_for() {
+    let nic = Nic {
+        index: 2,
+        name: "eth0".into(),
+        mac: [2; 6],
+        metric: 100,
+    };
+    let (a, b, c) = (
+        lease("10.77.9.20", None),
+        lease("10.77.9.21", None),
+        lease("10.77.9.22", None),
+    );
+    let calls = Calls::default();
+    let mut apply = Refusing {
+        inner: Nothing,
+        refuse: vec![1, 2, 4],
+        calls: Arc::clone(&calls),
+    };
+    let mut on_nic = Vec::new();
+    place(&mut apply, &nic, &mut on_nic, &a, &a, false).unwrap();
+    assert_eq!(on_nic, std::slice::from_ref(&a));
+    // a to b is refused, and so is the first removal of a on the retry.
+    place(&mut apply, &nic, &mut on_nic, &b, &b, false).unwrap_err();
+    assert_eq!(on_nic, [a.clone(), b.clone()]);
+    place(&mut apply, &nic, &mut on_nic, &b, &b, true).unwrap_err();
+    assert_eq!(on_nic, [a.clone(), b.clone()]);
+    // By now the client holds c: a goes, and b's removal is refused.
+    place(&mut apply, &nic, &mut on_nic, &c, &c, true).unwrap_err();
+    assert_eq!(on_nic, std::slice::from_ref(&b));
+    place(&mut apply, &nic, &mut on_nic, &c, &c, true).unwrap();
+    assert_eq!(on_nic, std::slice::from_ref(&c));
+    let gone = |l: &Lease| (Some(l.clone()), None);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            (None, Some(a.clone())),
+            (Some(a.clone()), Some(b.clone())),
+            gone(&a),
+            gone(&a),
+            gone(&b),
+            gone(&b),
+            (None, Some(c)),
+        ]
+    );
+}
+
+#[test]
+fn the_resolver_is_the_default_routes() {
+    let storage = lease("10.1.0.5", None);
+    let first = lease("10.2.0.5", Some("10.2.0.1"));
+    let second = lease("10.3.0.5", Some("10.3.0.1"));
+    assert_eq!(winner(&[&storage, &first, &second]), Some(&first));
+    assert_eq!(winner(&[&storage]), Some(&storage));
+    assert_eq!(winner(&[]), None);
+}
+
+/// A NIC in a new namespace whose far end is `Server`'s, and a parser.
+struct Rig {
+    nl: Netlink,
+    client: Link,
+    server: Server,
+    parser_path: PathBuf,
+}
+
+fn rig() -> Rig {
+    let mut nl = Netlink::new().unwrap();
+    veth(&mut nl, "nlc0", "nls0");
+    let links = nl.links().unwrap();
+    let client = links.iter().find(|l| l.name == "nlc0").unwrap().clone();
+    let s = links.iter().find(|l| l.name == "nls0").unwrap().clone();
+    nl.call(rtnl::link_up(0, s.index)).unwrap();
+    let server = Server {
+        sock: sys::packet_socket(s.index, wire::SERVER_PORT).unwrap(),
+        mac: s.mac.unwrap(),
+        via_stack: None,
+    };
+    let parser_path = temp("parse");
+    let listener = listen_at(&parser_path).unwrap();
+    let caller = rustix::process::geteuid().as_raw();
+    std::thread::spawn(move || serve(&listener, caller, &mut io::sink()));
+    Rig {
+        nl,
+        client,
+        server,
+        parser_path,
+    }
+}
+
+/// A lease netlink refuses is tried again on a timer, with no word from the
+/// server, and then holds.
+#[test]
+fn a_refused_lease_is_applied_on_the_next_try() {
+    let Some(()) = in_netns(|| {
+        let mut r = rig();
+        let log = Log::default();
+        let calls = Calls::default();
+        let mut applier = Applier::start(
+            Refusing {
+                inner: Netlink::new().unwrap(),
+                refuse: vec![0],
+                calls: Arc::clone(&calls),
+            },
+            &Selector::new(["name:nlc0"]).unwrap(),
+            |n| n.inner.links(),
+            |n, index| n.inner.call(rtnl::link_up(0, index)),
+            &r.parser_path,
+            &temp("resolv.conf"),
+            Box::new(log.clone()),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while addresses(&mut r.nl, r.client.index).is_empty() {
+            assert!(Instant::now() < deadline, "no lease: {}", log.text());
+            applier.turn(Duration::from_millis(50)).unwrap();
+            r.server.answer(|_| true);
+        }
+        let text = log.text();
+        assert!(text.contains("nlc0 apply: "), "{text}");
+        assert!(text.contains("again in 4 s"), "{text}");
+        assert!(text.contains("nlc0 lease 10.77.9.20/24"), "{text}");
+        // The lifetime is what the lease had left, not its whole time.
+        assert!(lifetime(&mut r.nl, r.client.index) <= 596);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].0.is_none());
+    }) else {
+        return;
+    };
+}
+
+/// The kernel takes an 802.1Q tag off before a packet socket sees the
+/// frame; the filter drops it by its packet type.
+#[test]
+fn a_tagged_frame_is_never_read() {
+    let Some(()) = in_netns(|| {
+        let mut r = rig();
+        let index = r.client.index;
+        r.nl.call(rtnl::link_up(0, index)).unwrap();
+        let sock = sys::packet_socket(index, wire::CLIENT_PORT).unwrap();
+        let reply = |xid| {
+            server_frame(
+                (r.server.mac, SERVER_IP.parse().unwrap()),
+                (r.client.mac.unwrap(), LEASED.parse().unwrap()),
+                xid,
+                LEASED.parse().unwrap(),
+                r.client.mac.unwrap(),
+                &crate::testutil::lease_options(5),
+            )
+        };
+        let (plain, other) = (reply(7), reply(8));
+        let mut tagged = other[..12].to_vec();
+        tagged.extend_from_slice(&[0x81, 0, 0, 5]);
+        tagged.extend_from_slice(&other[12..]);
+        // A link just brought up loses frames until the kernel starts its
+        // queue, so both are sent until enough of the plain ones are read.
+        let mut buf = vec![0u8; MAX_FRAME];
+        let mut read = 0;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while read < 5 {
+            assert!(Instant::now() < deadline, "read {read}");
+            let _ = send(&r.server.sock, &tagged, SendFlags::empty());
+            let _ = send(&r.server.sock, &plain, SendFlags::empty());
+            std::thread::sleep(Duration::from_millis(10));
+            while let Ok(f) = sys::recv_frame(&sock, &mut buf) {
+                assert_eq!(&buf[..f.copied], &plain[..]);
+                read += 1;
+            }
+        }
+    }) else {
+        return;
+    };
 }

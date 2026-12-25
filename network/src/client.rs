@@ -37,7 +37,9 @@ pub trait Random {
 pub enum Action {
     /// Build this frame and send it on the NIC.
     Send(Outgoing),
-    /// Apply `new`, replacing `old` where there is one.
+    /// Apply `new`, replacing `old` where there is one. Every ack asks for
+    /// it, the same lease again included: the address carries the lease as
+    /// its kernel lifetime, which only applying it again renews.
     Apply { old: Option<Lease>, new: Lease },
     /// Take a lease's address and routes away.
     Remove(Lease),
@@ -359,12 +361,10 @@ impl Client {
 
     fn bind(&mut self, now: u64, new: Lease, server_mac: [u8; 6], out: &mut Vec<Action>) {
         let old = self.held.take().map(|h| h.lease);
-        if old.as_ref() != Some(&new) {
-            out.push(Action::Apply {
-                old,
-                new: new.clone(),
-            });
-        }
+        out.push(Action::Apply {
+            old,
+            new: new.clone(),
+        });
         let mut held = Held {
             lease: new,
             acked_ms: now,

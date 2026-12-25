@@ -43,7 +43,7 @@ interfaces = []                   # such as "ninelives:vm/driver@1"
 
 [[program]]                       # one here; an app has several
 name = "alert"
-kind = "stream"                   # stream, system or app
+kind = "stream"                   # stream, system or container
 module = "sha256:4b07…"           # always a hash, never a tag
 view = "alert"                    # the outputs kept for its page
 
@@ -85,7 +85,7 @@ A plugin ([0015](decisions/0015-plugins.md)) gives a cluster a new ability: a ki
 
 ## Apps run in small VMs first
 
-The app runner is one VM image that we build and sign. It starts, reads the entry's app description from a read-only disk, fetches the pinned container images, runs them, and reports health, figures and log lines back over a serial port. (The kernel has vsock turned off, so this needs no change there.)
+The app runner is one VM image that we build and sign. It starts, reads the entry's app description from a read-only disk, runs the pinned container images, and reports health, figures and log lines back over a serial port. (The kernel has vsock turned off, so this needs no change there.) The images are turned into read-only disks before they reach the cluster, so nothing in it fetches or unpacks a container image. Its design is [app-runner.md](components/app-runner.md).
 
 This puts a VM wall around every third-party program, uses the VM work under way, and leaves the entry format ready for felixd's native tier ([felixd #75](https://github.com/GetFelix/felixd/issues/75)) if that comes. It costs memory and start time per app, which have to be measured.
 

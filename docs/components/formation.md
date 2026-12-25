@@ -4,7 +4,7 @@ Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not 
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).
-The choices that are Gabriel's are at the end, each with a pick.
+The choices are at the end, each with its pick.
 
 The join gives a machine certificates and a role
 ([join design](join.md)). It deliberately leaves out everything that makes

@@ -7,9 +7,15 @@
 use super::*;
 use crate::testutil::{Rng, frame, lease_options};
 
-/// A classic BPF interpreter for the instructions [`PROGRAM`] uses, as
-/// the kernel runs them: a load past the frame drops it.
+/// [`run_as`] for a frame to this NIC's own address (`PACKET_HOST`).
 fn run(p: &[Insn], f: &[u8]) -> u32 {
+    run_as(p, f, 0)
+}
+
+/// A classic BPF interpreter for the instructions [`PROGRAM`] uses, as
+/// the kernel runs them: a load past the frame drops it, and the one from
+/// [`PKTTYPE`] reads the frame's packet type.
+fn run_as(p: &[Insn], f: &[u8], pkttype: u32) -> u32 {
     let (mut a, mut x, mut pc) = (0u32, 0u32, 0usize);
     let byte = |at: usize| f.get(at).map(|b| u32::from(*b));
     let half = |at: usize| Some((byte(at)? << 8) | byte(at + 1)?);
@@ -21,6 +27,7 @@ fn run(p: &[Insn], f: &[u8]) -> u32 {
                 Some(v) => a = v,
                 None => return 0,
             },
+            LD_B_ABS if i.k == PKTTYPE => a = pkttype,
             LD_B_ABS => match byte(i.k as usize) {
                 Some(v) => a = v,
                 None => return 0,
@@ -46,6 +53,17 @@ fn a_reply_to_port_68_is_kept() {
     let f = frame(1, "10.0.2.15", &lease_options(5));
     assert_eq!(run(&program(68), &f), KEEP);
     assert_eq!(run(&program(67), &f), 0);
+}
+
+/// Broadcast and multicast frames are for this NIC; one for another host,
+/// as the kernel marks a frame whose 802.1Q tag it took off, is not.
+#[test]
+fn a_frame_for_another_host_is_dropped() {
+    let f = frame(1, "10.0.2.15", &lease_options(5));
+    for pkttype in [0, 1, 2] {
+        assert_eq!(run_as(&program(68), &f, pkttype), KEEP);
+    }
+    assert_eq!(run_as(&program(68), &f, OTHERHOST), 0);
 }
 
 #[test]

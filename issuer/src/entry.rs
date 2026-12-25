@@ -32,7 +32,7 @@ pub const MAX_SUBJECT: usize = 64;
 /// The longest a token may live, in milliseconds: 60 minutes (0008).
 pub const MAX_TOKEN_LIFETIME: u64 = 60 * 60 * 1000;
 
-/// The four roots' SHA-256 fingerprints, over their SubjectPublicKeyInfo.
+/// The five roots' SHA-256 fingerprints, over their SubjectPublicKeyInfo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Roots {
     /// The issuer root, which signs the operator list and break-glass.
@@ -43,6 +43,8 @@ pub struct Roots {
     pub internal: Hash,
     /// The Raft CA's root.
     pub raft: Hash,
+    /// The storage CA's root (0029).
+    pub storage: Hash,
 }
 
 /// Start: the first entry, written once at provisioning.
@@ -604,12 +606,13 @@ impl Entry {
                 records::push(&mut out, 3, s.issuer.as_bytes())?;
                 records::push(&mut out, 4, s.broker.as_bytes())?;
                 records::push(&mut out, 5, s.control_plane.as_bytes())?;
-                let mut roots = Vec::with_capacity(128);
+                let mut roots = Vec::with_capacity(160);
                 for h in [
                     s.roots.issuer,
                     s.roots.cluster,
                     s.roots.internal,
                     s.roots.raft,
+                    s.roots.storage,
                 ] {
                     roots.extend_from_slice(&h);
                 }
@@ -847,13 +850,14 @@ impl Entry {
                 if u16::from_be_bytes(exact(2, f.one(2)?)?) != VERSION {
                     return Err(EntryError::Field(2));
                 }
-                let roots: [u8; 128] = exact(6, f.one(6)?)?;
+                let roots: [u8; 160] = exact(6, f.one(6)?)?;
                 let (issuer, rest) = roots
                     .split_first_chunk::<32>()
                     .ok_or(EntryError::Field(6))?;
                 let (cluster, rest) = rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
-                let (internal, raft) =
+                let (internal, rest) =
                     rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
+                let (raft, storage) = rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
                 Entry::Start(Start {
                     issuer: dns_name(3, f.one(3)?)?,
                     broker: dns_name(4, f.one(4)?)?,
@@ -862,7 +866,8 @@ impl Entry {
                         issuer: *issuer,
                         cluster: *cluster,
                         internal: *internal,
-                        raft: exact(6, raft)?,
+                        raft: *raft,
+                        storage: exact(6, storage)?,
                     },
                     time: time(7, f.one(7)?)?,
                     log_key: f.opt(8)?.map(|c| exact(8, c)).transpose()?,

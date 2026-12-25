@@ -47,6 +47,7 @@ pub fn place(kind: Kind) -> (&'static str, &'static str) {
         Kind::BrokerControlPlaneClient => ("broker", "cp-client"),
         Kind::ControlPlaneApi => ("control-plane", "api"),
         Kind::ControlPlaneRaft => ("control-plane", "raft"),
+        Kind::StoragePeer => ("storage-replicated", "peer"),
     }
 }
 
@@ -203,6 +204,7 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         ("cluster", &issued.cluster_root),
         ("internal", &issued.internal_root),
         ("raft", &issued.raft_root),
+        ("storage", &issued.storage_root),
     ] {
         let mut text = Vec::new();
         pem::push(&mut text, pem::CERTIFICATE, root);

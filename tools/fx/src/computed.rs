@@ -29,8 +29,9 @@ use felixd_core::schedule::NodeFact;
 use serde_json::{Value, json};
 
 use ninelives_reader::cluster::{self, Caches, Node};
+use ninelives_reader::names::NODE;
 use ninelives_reader::path::{At, StreamRef, parse_path};
-use ninelives_reader::resources::{self, DESIRED_OUTPUT, Kind};
+use ninelives_reader::resources::{self, DESIRED_OUTPUT, Kind, observed};
 use ninelives_reader::walk::{self, Bytes, Log, Meta, ReadError, Rec};
 
 use crate::at::{self as replay, Target, failed};
@@ -47,9 +48,6 @@ pub(crate) const AT_SCAN: u64 = 65_536;
 
 /// Pages read at a time, as the walk reads.
 const PAGE: u64 = 256;
-
-/// The machines' directory.
-pub(crate) const NODE: &str = "node";
 
 /// A computed directory that is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,52 +290,17 @@ pub(crate) struct Listing {
     pub(crate) from: String,
 }
 
-/// What a VM's observed entry says: the envelope felixd-driver writes,
-/// format 1, `{status, acted_on, epoch, host}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Observed {
-    pub(crate) status: Value,
-    pub(crate) acted_on: u64,
-    pub(crate) host: String,
-}
-
-/// Decodes an observed entry, as felixd-driver's `observed::Observed`.
-pub(crate) fn observed(bytes: &[u8]) -> Result<Observed, String> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if value.get("format").and_then(Value::as_u64) != Some(1) {
-        return Err("not format 1, the observed entries this build reads".to_owned());
-    }
-    let inner = value.get("value").ok_or("no value")?;
-    let host = inner.get("host").and_then(Value::as_str).ok_or("no host")?;
-    let acted_on = inner
-        .get("acted_on")
-        .and_then(Value::as_u64)
-        .ok_or("no acted_on")?;
-    Ok(Observed {
-        status: inner.get("status").cloned().unwrap_or(Value::Null),
-        acted_on,
-        host: host.to_owned(),
-    })
-}
-
 /// A VM's line: what is wanted, and what its driver last saw.
 fn vm_says(resource: &resources::Resource) -> String {
-    let wants = serde_json::from_slice::<Value>(&resource.desired)
-        .ok()
-        .and_then(|v| v.get("power").and_then(Value::as_str).map(str::to_owned))
-        .map_or_else(
-            || "a desired entry fx does not read".to_owned(),
-            |p| format!("wants {}", escape(p.as_bytes())),
-        );
+    let wants = resources::power(&resource.desired).map_or_else(
+        || "a desired entry fx does not read".to_owned(),
+        |p| format!("wants {}", escape(p.as_bytes())),
+    );
     let seen = match resource.observed.as_deref().map(observed) {
         None => "not observed yet".to_owned(),
         Some(Err(why)) => format!("observed entry unreadable: {}", escape(why.as_bytes())),
         Some(Ok(o)) => {
-            let state = o
-                .status
-                .get("state")
-                .and_then(Value::as_str)
-                .unwrap_or("no state");
+            let state = o.state().unwrap_or("no state");
             format!(
                 "{} on {} (acted on desired version {})",
                 escape(state.as_bytes()),

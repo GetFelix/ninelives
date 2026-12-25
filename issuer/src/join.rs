@@ -890,6 +890,7 @@ impl<D: Disk> Joins<'_, D> {
             cluster_root: self.cas.cluster.root().to_vec(),
             internal_root: self.cas.internal.root().to_vec(),
             raft_root: self.cas.raft.root().to_vec(),
+            storage_root: self.cas.storage.root().to_vec(),
             certs,
             env,
         })

@@ -90,9 +90,9 @@ pub enum OrderError {
     Certificate,
 }
 
-/// The three CAs' rotations.
+/// The four CAs' rotations.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Rotations([Rotation; 3]);
+pub struct Rotations([Rotation; 4]);
 
 /// The CA a leaf's [`ninelives_join::answer::Ca`] names.
 #[must_use]
@@ -101,6 +101,7 @@ pub fn wire_ca(ca: ninelives_join::answer::Ca) -> Ca {
         ninelives_join::answer::Ca::Cluster => Ca::Cluster,
         ninelives_join::answer::Ca::Internal => Ca::Internal,
         ninelives_join::answer::Ca::Raft => Ca::Raft,
+        ninelives_join::answer::Ca::Storage => Ca::Storage,
     }
 }
 
@@ -113,20 +114,22 @@ impl Rotations {
     /// One CA's rotation.
     #[must_use]
     pub fn get(&self, ca: Ca) -> &Rotation {
-        let [cluster, internal, raft] = &self.0;
+        let [cluster, internal, raft, storage] = &self.0;
         match ca {
             Ca::Cluster => cluster,
             Ca::Internal => internal,
             Ca::Raft => raft,
+            Ca::Storage => storage,
         }
     }
 
     fn get_mut(&mut self, ca: Ca) -> &mut Rotation {
-        let [cluster, internal, raft] = &mut self.0;
+        let [cluster, internal, raft, storage] = &mut self.0;
         match ca {
             Ca::Cluster => cluster,
             Ca::Internal => internal,
             Ca::Raft => raft,
+            Ca::Storage => storage,
         }
     }
 
@@ -266,6 +269,7 @@ fn ca_name(ca: Ca) -> &'static str {
         Ca::Cluster => "cluster",
         Ca::Internal => "internal",
         Ca::Raft => "raft",
+        Ca::Storage => "storage",
     }
 }
 
@@ -341,6 +345,7 @@ fn pin(start: &Start, ca: Ca) -> &Hash {
         Ca::Cluster => &start.roots.cluster,
         Ca::Internal => &start.roots.internal,
         Ca::Raft => &start.roots.raft,
+        Ca::Storage => &start.roots.storage,
     }
 }
 
@@ -386,7 +391,7 @@ pub struct Provisioned {
 }
 
 /// The CAs as the registry's rotations leave them, from the provisioned
-/// intermediates (cluster, internal, Raft) and the keys. A provisioned
+/// intermediates (cluster, internal, Raft, storage) and the keys. A provisioned
 /// intermediate is loaded only while it is active or superseded, since a
 /// retire deleted its key. Keys of retired intermediates that a retire
 /// could not delete are deleted here.
@@ -398,10 +403,10 @@ pub fn load(
     keys: &dyn Keys,
     start: &Start,
     rotations: &Rotations,
-    provisioned: [Provisioned; 3],
+    provisioned: [Provisioned; 4],
 ) -> Result<Cas, LoadError> {
-    let mut built = Vec::with_capacity(3);
-    for (ca, p) in [Ca::Cluster, Ca::Internal, Ca::Raft]
+    let mut built = Vec::with_capacity(4);
+    for (ca, p) in [Ca::Cluster, Ca::Internal, Ca::Raft, Ca::Storage]
         .into_iter()
         .zip(provisioned)
     {
@@ -455,14 +460,15 @@ pub fn load(
             prepared,
         });
     }
-    let [c, i, r]: [Built; 3] = built
+    let [c, i, r, s]: [Built; 4] = built
         .try_into()
         .map_err(|_| LoadError::Certificate(Ca::Cluster))?;
-    let mut cas = Cas::new(c.active, i.active, r.active);
+    let mut cas = Cas::new(c.active, i.active, r.active, s.active);
     for b in [
         (c.ca, c.superseded, c.prepared),
         (i.ca, i.superseded, i.prepared),
         (r.ca, r.superseded, r.prepared),
+        (s.ca, s.superseded, s.prepared),
     ] {
         cas.restore(b.0, b.1, b.2);
     }
@@ -497,7 +503,7 @@ pub enum Plan {
     /// Answer at once, writing nothing.
     Answer(Answer),
     /// Write this entry; once it is written, [`finish`] the step.
-    Write(Entry, Pending),
+    Write(Box<Entry>, Pending),
     /// The keys could not be read or written, or the random source failed:
     /// `retry`.
     Retry,
@@ -517,12 +523,14 @@ pub enum Pending {
 #[must_use]
 pub fn plan(ca: Ca, step: &IntermediateStep, operator: &str, t: &Tools<'_>) -> Plan {
     let refused = Plan::Answer(Answer::bare(Outcome::Refused));
-    let entry = |certificate: Vec<u8>, stage| Entry::Intermediate {
-        ca,
-        certificate,
-        stage,
-        operator: operator.to_owned(),
-        time: t.now,
+    let entry = |certificate: Vec<u8>, stage| {
+        Box::new(Entry::Intermediate {
+            ca,
+            certificate,
+            stage,
+            operator: operator.to_owned(),
+            time: t.now,
+        })
     };
     match step {
         IntermediateStep::Key => {

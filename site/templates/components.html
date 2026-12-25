@@ -94,7 +94,7 @@
     {%- endfor %}
   </div>
   {%- for s in show %}
-  <p data-for="{{ s.id }}">{{ s.note }}</p>
+  <p data-when="{{ s.id }}">{{ s.note }}</p>
   {%- endfor %}
 </fieldset>
 {% endcomponent arch_show %}

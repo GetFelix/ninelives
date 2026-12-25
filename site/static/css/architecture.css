@@ -98,7 +98,7 @@
 .seg input:focus-visible + span { outline: 3px solid var(--amber-text); outline-offset: 2px; }
 @media (max-width: 560px) { .seg span { flex-direction: column; gap: 4px; min-height: 52px; padding: 0 2px; font-size: 14px; } .seg i { font-size: 0; line-height: 0; } }
 .arch-show p { max-width: 68ch; margin: 12px 0 0; color: var(--muted); font-size: 16px; line-height: 1.5; }
-.arch-show p:not([data-for="design"]) { display: none; }
+.arch-show p:not([data-when="design"]) { display: none; }
 
 /* One box */
 .ab {
@@ -371,7 +371,7 @@ a.wire:focus-visible b { outline: 3px solid var(--amber-text); outline-offset: 4
 .lanes li { width: 30px; height: 6px; border-radius: 3px; background: var(--t); opacity: 0.26; }
 .lanes .here { width: 62px; opacity: 1; }
 .arch-cols { display: grid; grid-template-columns: minmax(0, 680px) minmax(240px, 1fr); gap: 40px 64px; align-items: start; }
-.arch-part [data-for="design"] { display: none; }
+.arch-part [data-when="design"] { display: none; }
 .sheet { padding: 26px; border: 1px solid var(--line-hi); border-radius: 20px; background: linear-gradient(180deg, color-mix(in srgb, var(--t) 7%, var(--sheet)), var(--sheet) 220px); box-shadow: var(--shadow); }
 .blk { margin-top: 30px; }
 .blk:first-child { margin-top: 0; }
@@ -460,8 +460,8 @@ a.wire:focus-visible b { outline: 3px solid var(--amber-text); outline-offset: 4
 :root:has(.seg input[value="decided"]:checked) :is(.arch, .sheet) [data-state]:not([data-state="decided"]),
 :root:has(.seg input[value="proposed"]:checked) :is(.arch, .sheet) [data-state]:not([data-state="proposed"]) { opacity: 0.26; }
 .sheet [data-state] { transition: opacity 0.25s ease; }
-:root:has(.seg input:checked:not([value="design"])) .arch-show p[data-for="design"] { display: none; }
-:root:has(.seg input[value="runs"]:checked) .arch-show p[data-for="runs"],
-:root:has(.seg input[value="built"]:checked) .arch-show p[data-for="built"],
-:root:has(.seg input[value="decided"]:checked) .arch-show p[data-for="decided"],
-:root:has(.seg input[value="proposed"]:checked) .arch-show p[data-for="proposed"] { display: block; }
+:root:has(.seg input:checked:not([value="design"])) .arch-show p[data-when="design"] { display: none; }
+:root:has(.seg input[value="runs"]:checked) .arch-show p[data-when="runs"],
+:root:has(.seg input[value="built"]:checked) .arch-show p[data-when="built"],
+:root:has(.seg input[value="decided"]:checked) .arch-show p[data-when="decided"],
+:root:has(.seg input[value="proposed"]:checked) .arch-show p[data-when="proposed"] { display: block; }

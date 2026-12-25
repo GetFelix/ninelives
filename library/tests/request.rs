@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use nl_library::Entry;
-use nl_library::request::{App, Item, Offer, Refused, offer, start, stop, update};
+use nl_library::request::{App, Item, Offer, Refused, offer, start, stop};
 use serde_json::{Value, json};
 
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -112,15 +112,7 @@ fn what_an_app_starts_is_named_after_it() {
 }
 
 #[test]
-fn an_update_keeps_the_entry_and_a_stop_says_nothing_more() {
-    let running = |name: &str| {
-        let mut other = body();
-        other["entry"] = json!(name);
-        start("receipts", &other).unwrap().entry.entry
-    };
-    assert!(update("receipts", &body(), &running("getfelix/receipts")).is_ok());
-    let other = update("receipts", &body(), &running("getfelix/wiki")).unwrap_err();
-    assert_eq!(other.reason, "another_entry");
+fn a_stop_says_nothing_more() {
     assert_eq!(stop("receipts", &json!({})), Ok(()));
     // Someone who asks for the volumes too is told no, not half obeyed.
     let volumes = stop("receipts", &json!({"volumes": "delete"})).unwrap_err();

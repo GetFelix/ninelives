@@ -4,7 +4,7 @@ Status: **Proposed.** Not accepted, not built. Answers
 [#338](https://github.com/GetFelix/ninelives/issues/338) and the "Sign-in" and
 "Access" paragraphs of [mission control](mission-control.md#interfaces), under
 [0016](../decisions/0016-mission-control-for-teams.md) and
-[0020](../decisions/0020-browser-read-path.md). The choices that are Gabriel's
+[0020](../decisions/0020-browser-read-path.md). The choices
 are at the end, each with a pick. Felix references are to the pinned v0.8.1
 ([`components.toml`](../../images/components.toml)).
 
@@ -264,7 +264,7 @@ Meets S10 for people. Adds an S7 row (7444 on the issuer role).
   the same Operators command; whether it should read `nl-issuer`'s instead is
   settled with the issuer design's next revision.
 
-## Choices for Gabriel
+## Choices
 
 1. **Where device-bound person certificates come from.** Pick: `nl-people`
    on the issuer machine, a People root, ID tokens checked there with the

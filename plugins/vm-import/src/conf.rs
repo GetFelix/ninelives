@@ -158,6 +158,8 @@ pub struct Nic {
 pub enum Source {
     /// A Proxmox backup.
     Proxmox,
+    /// A Proxmox configuration, with its disks given one by one.
+    Files,
     /// An OVF, from ESXi, vCenter, Workstation or VirtualBox.
     Ovf,
 }
@@ -273,6 +275,13 @@ impl Conf {
         }
         conf.finish(set, notes);
         Ok(conf)
+    }
+
+    /// Whether it has a drive of this name whose disk can be given: one that
+    /// isn't a CD, or the variable store.
+    pub fn takes_disk(&self, drive: &str) -> bool {
+        let is = |d: &Drive| d.medium == Medium::Disk && d.slot.to_string() == drive;
+        self.drives.iter().any(is) || (drive == "efidisk0" && self.vars.is_some())
     }
 
     /// The name of the device that holds this drive in a backup.

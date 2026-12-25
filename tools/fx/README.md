@@ -194,9 +194,11 @@ fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmb
 ```
 
 says what of a Proxmox backup, or of an `.ova` or `.ovf` from ESXi or
-VirtualBox, would come over to a cluster, what would differ and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
-needs no cluster and no settings, and sends nothing: moving the VM isn't built
-yet.
+VirtualBox, would come over to a cluster, what would differ and what stays behind
+([vm-import.md](../../docs/components/vm-import.md)). Without a backup,
+`--conf 104.conf --disk scsi0=/dev/pve/vm-104-disk-0` reads the configuration and
+the disks where they are, with the VM off. It needs no cluster and no settings, and
+sends nothing: moving the VM isn't built yet.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no

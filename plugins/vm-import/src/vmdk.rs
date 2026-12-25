@@ -7,9 +7,11 @@
 //! Such a one is refused, wherever it points: an import would otherwise send a
 //! file that nobody chose.
 
-use std::fmt;
 use std::io::{self, Read};
 
+use crate::disk::{Error, Format};
+
+pub(crate) const MAGIC: &[u8] = b"KDMV";
 const SECTOR: u64 = 512;
 /// The largest disk read: 64 TiB, as in a `vma`.
 const MAX_SECTORS: u64 = (64 << 40) / SECTOR;
@@ -21,51 +23,6 @@ const MAX_GRAIN: u64 = (2 << 20) / SECTOR;
 const MAX_DESCRIPTOR: u64 = 64 << 10;
 /// The tables come after the blocks.
 const AT_END: u64 = u64::MAX;
-
-/// Why a disk wasn't read.
-#[derive(Debug)]
-pub enum Error {
-    Io(io::Error),
-    NotVmdk,
-    /// Its end is missing.
-    Cut,
-    /// It doesn't add up at this byte.
-    Damaged(u64),
-    /// It has data in other files, or is only the change to another disk.
-    Elsewhere(&'static str),
-    /// It is of a kind that isn't read.
-    Kind(&'static str),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Io(e) => e.fmt(f),
-            Error::NotVmdk => f.write_str("it isn't a vmdk"),
-            Error::Cut => f.write_str("it ends in the middle: it was cut off"),
-            Error::Damaged(at) => write!(f, "it is damaged at byte {at}"),
-            Error::Elsewhere(what) => write!(
-                f,
-                "{what}, and other files aren't opened. Export the VM again, or turn the disk into one file with: qemu-img convert -O vmdk -o subformat=streamOptimized"
-            ),
-            Error::Kind(what) => write!(
-                f,
-                "{what}, which isn't read. This turns it into one that is: qemu-img convert -O vmdk -o subformat=streamOptimized"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Self {
-        match e.kind() {
-            io::ErrorKind::UnexpectedEof => Error::Cut,
-            _ => Error::Io(e),
-        }
-    }
-}
 
 /// Reads a disk. `sink` gets each block that the file holds, with its place on
 /// the disk, in any order and each place once. What it doesn't get is zeros.
@@ -79,14 +36,14 @@ pub fn unpack(
     let mut from = Counted { from, at: 0 };
     let mut raw = [0_u8; 512];
     from.read_exact(&mut raw).map_err(|e| match e.kind() {
-        io::ErrorKind::UnexpectedEof => Error::NotVmdk,
+        io::ErrorKind::UnexpectedEof => Error::Not(Format::Vmdk),
         _ => Error::Io(e),
     })?;
     if raw.starts_with(b"# Disk Descript") {
-        return Err(Error::Elsewhere("its data is in other files"));
+        return Err(Error::Elsewhere(Format::Vmdk, "its data is in other files"));
     }
     if raw.starts_with(b"COWD") {
-        return Err(Error::Kind("it is of an old kind"));
+        return Err(Error::Kind(Format::Vmdk, "it is of an old kind"));
     }
     let header = Header::parse(&raw)?;
     let mut disk = Disk {
@@ -172,8 +129,8 @@ struct Header {
 
 impl Header {
     fn parse(raw: &[u8; 512]) -> Result<Header, Error> {
-        if !raw.starts_with(b"KDMV") {
-            return Err(Error::NotVmdk);
+        if !raw.starts_with(MAGIC) {
+            return Err(Error::Not(Format::Vmdk));
         }
         let damaged = Error::Damaged(0);
         let (Some(version), Some(flags), Some(entries)) =
@@ -183,7 +140,7 @@ impl Header {
         };
         let at = |at| u64_at(raw, at).unwrap_or(u64::MAX);
         if !(1..=3).contains(&version) {
-            return Err(Error::Kind("it is of a newer version"));
+            return Err(Error::Kind(Format::Vmdk, "it is of a newer version"));
         }
         // A copy as text would have changed these.
         if flags & 1 != 0 && raw.get(73..77) != Some(b"\n \r\n") {
@@ -193,7 +150,10 @@ impl Header {
         let marks = flags & (1 << 17) != 0;
         let method = raw.get(77..79);
         if packed != marks || (packed && method != Some(&[1, 0])) {
-            return Err(Error::Kind("its blocks are compressed in another way"));
+            return Err(Error::Kind(
+                Format::Vmdk,
+                "its blocks are compressed in another way",
+            ));
         }
         let header = Header {
             capacity: at(12),
@@ -222,6 +182,7 @@ impl Header {
         if at == 0 || len == 0 {
             // Then it is a part of a disk, whose description is elsewhere.
             return Err(Error::Elsewhere(
+                Format::Vmdk,
                 "it is one part of a disk in several files",
             ));
         }
@@ -246,6 +207,7 @@ impl Header {
                 };
                 if parent {
                     return Err(Error::Elsewhere(
+                        Format::Vmdk,
                         "it holds only what changed since another disk, as a snapshot does",
                     ));
                 }
@@ -258,12 +220,13 @@ impl Header {
                 // The one that stands for the file itself. Its name is the one
                 // it had when it was made.
                 if words.next() != Some("sparse") || extents > 1 {
-                    return Err(Error::Elsewhere("its data is in other files"));
+                    return Err(Error::Elsewhere(Format::Vmdk, "its data is in other files"));
                 }
             }
         }
         match extents {
             0 => Err(Error::Elsewhere(
+                Format::Vmdk,
                 "it is one part of a disk in several files",
             )),
             _ => Ok(()),
@@ -284,7 +247,7 @@ impl Header {
             let (words, _) = raw.as_chunks::<4>();
             words.iter().map(|w| u32::from_le_bytes(*w)).collect()
         };
-        let outside = Error::Kind("its tables aren't at its start");
+        let outside = Error::Kind(Format::Vmdk, "its tables aren't at its start");
         let grains = self.capacity.div_ceil(self.grain);
         let list = table(self.tables, grains.div_ceil(self.entries));
         let mut places = Vec::new();
@@ -293,7 +256,8 @@ impl Header {
             let here = self.entries.min(grains.saturating_sub(number));
             if at != 0 {
                 let table = table(u64::from(at), here);
-                let table = table.ok_or(Error::Kind("its tables aren't at its start"))?;
+                let table =
+                    table.ok_or(Error::Kind(Format::Vmdk, "its tables aren't at its start"))?;
                 for (grain, sector) in (number..).zip(words(table)) {
                     // 0 was never written, and 1 was written with zeros.
                     if sector > 1 {

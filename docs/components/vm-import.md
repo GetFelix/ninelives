@@ -40,13 +40,17 @@ fx vm import vzdump-qemu-104-2026_12_24.vma.zst \
 |---|---|
 | `.vma`, `.vma.zst`, `.vma.gz`, or `-` for one on standard input | `vzdump` on Proxmox |
 | `.ova`, or an `.ovf` with its files beside it. Not on standard input, since the manifest may come last | ESXi, vCenter, Workstation, VirtualBox |
-| `--conf 104.conf` and `--disk scsi0=file.qcow2` | Anything else: a copied configuration and its disks, raw or qcow2 |
+| `--conf 104.conf` and a `--disk scsi0=vm-104-disk-0.qcow2` for each disk | A copied configuration and its disks: raw, `qcow2` or `vmdk`, by the file's name. On the Proxmox machine itself the volume does, `/dev/pve/vm-104-disk-0` |
 
 `.vma.lzo` is refused with the command that turns it into `.vma`: the LZO library is
 under a licence that `fx` can't carry.
 
 `fx` can also run on the Proxmox machine itself, where the backup needn't be copied
 first: `vzdump 104 --mode stop --stdout | fx vm import - …`.
+
+The disks of `--disk` are read as they are at that moment, so the VM has to be off. A
+raw file that begins as a `qcow2` does is refused, not guessed at: a guest can write
+those bytes on its own disk. The variable store is `--disk efidisk0=…`.
 
 A `vma` file holds the blocks of all disks mixed and in any order, so `fx` first
 unpacks it into sparse files beside the backup or in `--work`. It says how much room
@@ -207,7 +211,7 @@ NineLives can't see the other one.
 
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
-| The file is cut off or damaged | The checksums in a `vma`'s headers, or the manifest of an `ova`, don't match: it stops and names the place. A damaged block inside a `vma` has no checksum of its own, only the compression's. An export without a manifest is read too: its compressed blocks have checksums | It is as sure as the backup itself |
+| The file is cut off or damaged | The checksums in a `vma`'s headers, or the manifest of an `ova`, don't match: it stops and names the place. A damaged block inside a `vma` has no checksum of its own, only the compression's. An export without a manifest is read too, and the report says so: its compressed blocks have checksums | It is as sure as the backup itself |
 | The upload stops | The same command goes on where it was ([vm-images.md](vm-images.md)) | |
 | No machine has room | The request is refused with every machine's reason, and the images stay for the next try | |
 | The guest doesn't start | It is on the console, and the old one is still there | Which is why the first import is a trial |
@@ -239,22 +243,21 @@ NineLives can't see the other one.
 | An `ova` with stream-optimized and plain `vmdk`, a wrong manifest, a path that leaves the archive, an extent or backing file outside it, an entity bomb | Unit |
 | N3: the bytes are those that `qemu-img` and `vma extract` give | CI |
 | N4: a configuration full of marked secrets, then a search of the request and the output | Unit |
-| Both readers against bytes from a fuzzer | Fuzz targets |
+| Every reader against bytes from a fuzzer | Fuzz targets, in CI |
 | `firmware: bios`, and each `bus`, start a Debian and an Alma cloud image | `tools/guest-boot.sh` in CI |
 | A Debian, an Alma and a Windows Server from a real Proxmox, and a Debian from ESXi, start and answer on their old address | By hand, on real hardware, before it is offered |
 
 ## Order of work
 
 1. The `vma` reader and the Proxmox configuration, with `--dry-run`. It needs no
-   cluster, and is useful by itself to see what a move would bring. Built, but for
-   `--conf` with `--disk`, the fuzz targets and a test against a file that Proxmox made.
+   cluster, and is useful by itself to see what a move would bring. Built, but for a
+   test against a file that Proxmox made.
 2. `firmware` and `bus` in `vm-qemu`, with the boot tests.
 3. The new fields in the request, in admission and in `vm-placement`, and the grant.
    Needs [#504](https://github.com/GetFelix/ninelives/issues/504).
 4. The upload and the request from `fx`. Reserved addresses need the address
    controller ([#331](https://github.com/GetFelix/ninelives/issues/331)).
-5. OVA, OVF and `vmdk`. Built, but for the fuzz targets and a test against a file that
-   ESXi made.
+5. OVA, OVF and `vmdk`. Built, but for a test against a file that ESXi made.
 6. A page in Mission Control's desktop build, on the same library.
 
 Piece 2 can be built today.

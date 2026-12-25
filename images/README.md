@@ -60,7 +60,8 @@ lock (`debian.lock`, `debian-aarch64.lock`).
 ## Seccomp profiles
 
 [`seccomp/`](seccomp/) holds one profile per program a service runs:
-`felix-controlplane`, `felix-broker`, `felixd` and `join` so far. Each lists
+`felix-controlplane`, `felix-broker`, `felixd`, `join`, `renew` (`nl-renew`)
+and `tpm` (`nl-tpm`) so far. Each lists
 the calls the program may make by name, a few with conditions on their
 arguments, and says where each call comes from. `scripts/image_seccomp.py`
 compiles every profile a variant's services name into

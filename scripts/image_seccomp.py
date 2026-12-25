@@ -264,16 +264,34 @@ def pool_problems(profile: dict, name: str) -> list[str]:
             for call in sorted(allowed & POOL_FORBIDDEN)]
 
 
+AF_UNIX = 1
+
+
+def tcp_sockets(profile: dict) -> bool:
+    """Whether the profile lets its program make a socket of any family but
+    AF_UNIX: it allows `socket` with no condition on argument 0, compared
+    whole, or with a value there other than AF_UNIX."""
+    for rule in profile.get("allow", []):
+        if "socket" not in rule.get("calls", []):
+            continue
+        family = [c for c in rule.get("args", []) if c.get("arg") == 0 and "mask" not in c]
+        if not family or any(v != AF_UNIX for v in family[0]["in"]):
+            return True
+    return False
+
+
 def listen_problems(service: dict, profile: dict, stem: str) -> list[str]:
-    """Why a service may not run under this profile: it allows `listen` and
-    the service lists no TCP port in `listen` or `listen_local`. Landlock's
-    bind right covers `bind` but not a `listen` on a socket that was never
-    bound, which takes a free port of the kernel's choosing (#272), so a
-    service with no listener is kept from making one by its filter. A child
-    pool lists no port at all."""
+    """Why a service may not run under this profile: it allows `listen`,
+    makes sockets of a family other than AF_UNIX, and the service lists no
+    TCP port in `listen` or `listen_local`. Landlock's bind right covers
+    `bind` but not a `listen` on a socket that was never bound, which takes
+    a free port of the kernel's choosing (#272), so a service with no
+    listener is kept from making one by its filter. A profile whose sockets
+    are Unix only, as nl-tpm's, can listen on nothing else. A child pool
+    lists no port at all."""
     allowed = {c for rule in profile.get("allow", []) for c in rule.get("calls", [])}
     tcp = [p for key in ("listen", "listen_local") for p in service.get(key, []) if str(p).startswith("tcp/")]
-    if "listen" in allowed and not tcp:
+    if "listen" in allowed and not tcp and tcp_sockets(profile):
         return [f"service {service.get('name')!r}: profile {stem} allows listen, but the service lists no TCP port "
                 "in listen or listen_local, and an unbound listen takes a port Landlock does not cover"]
     return []

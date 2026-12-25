@@ -2473,7 +2473,7 @@ file and no file capabilities, and the image build fails if one appears
 
 Each program a service runs has its own seccomp profile in
 [`images/seccomp/`](../../images/seccomp/): `felix-controlplane`,
-`felix-broker`, `felixd` and `join` so far
+`felix-broker`, `felixd`, `join`, `renew` and `tpm` so far
 ([#272](https://github.com/GetFelix/ninelives/issues/272)). A profile lists
 the calls the program may make by name, a few with conditions on their
 arguments, and says for each group where the calls come from.
@@ -2523,12 +2523,32 @@ recorded as far as a run gets without an issuer, a TLS handshake the
 server's certificate fails, and the rest is from `join/src/data.rs` and
 `sys.rs`.
 
+`nl-renew` and `nl-tpm` were recorded whole, and the join again, as root
+and the helper's uid on Ubuntu 24.04's glibc 2.39 (x86_64), not in an
+image: the issuer crate's own serving code on loopback, a real `nl-join`
+run against it from a config partition on a loop device, then `nl-renew
+felixd` renewing for real (its install cut short at a rename by strace's
+fault injection and resumed at the next start, not yet due, no issuer, no
+`nl-tpm` socket, bad arguments), and `nl-tpm` loading a cluster key made
+on swtpm, with `/dev/tpmrm0` a pty whose commands went to that swtpm, and
+signing for an attested `nl-renew` while a stranger's uid was refused. To
+make the renewal due, that issuer back-dated its certificates by 13.5
+hours, and it trusted the cluster intermediate for clients as well as the
+root, since `nl-renew` presents its leaf without the intermediate and the
+issuer's client roots are the three CA roots alone: as built, a renewal
+fails the handshake at a real issuer. Then each ran again under its
+compiled program, loaded by a small loader in front of `execve`: the join
+joined, the helper renewed, `nl-tpm` signed, and the only call refused was
+`sched_getaffinity` (below).
+
 | Program | Calls, x86_64 / aarch64 | With conditions |
 |---|---|---|
 | felix-controlplane | 82 / 74 | `socket` IPv4 and IPv6 only; `socketpair` Unix only; `ioctl` `FIONBIO` only; `prctl` `PR_SET_NAME` and `PR_SET_VMA` |
 | felix-broker | 91 / 82 | as the control plane, and `PR_SET_THP_DISABLE` (mimalloc) |
 | felixd | 72 / 67 | as the control plane, and `PR_SET_DUMPABLE` for felixd#379 |
-| join | 62 / 58 | `socket` IPv4 or IPv6 and `SOCK_STREAM` only; `pwrite64` and `fdatasync` on fd 3 only; `ioctl` `FIONBIO` only; `prctl` `PR_GET_AUXV` only |
+| join | 62 / 58 | `socket` IPv4 or IPv6 and `SOCK_STREAM` only; `pwrite64` and `fdatasync` on fd 3 only; `ioctl` `FIONBIO` only; `prctl` `PR_GET_AUXV` only; `clock_adjtime` on `CLOCK_REALTIME` only |
+| renew | 57 / 53 | `socket` Unix, IPv4 or IPv6 and `SOCK_STREAM` only; `setsockopt` the two timeouts and `TCP_NODELAY` only; `getsockopt` `SO_ERROR` only; `ioctl` `FIONBIO` only; `clock_adjtime` on `CLOCK_REALTIME` only |
+| tpm | 53 / 47 | `socket` Unix and `SOCK_STREAM` only; `getsockopt` `SO_PEERCRED` only; `setsockopt` the two timeouts only; `ioctl` `FIONBIO` only; `futex` `FUTEX_WAIT_BITSET_PRIVATE` only (`thread::park`) |
 
 Decided:
 
@@ -2559,6 +2579,17 @@ Decided:
   is loaded. `pwrite64` and `fdatasync` stay on fd 3. Its `ioctl` is
   `FIONBIO` only, which std's `connect_timeout` uses to connect with a
   deadline.
+- **The clock's state is `clock_adjtime`.** The join and the helper read
+  it with libc's `adjtimex`, which glibc makes as `clock_adjtime` on
+  `CLOCK_REALTIME`, so that call is allowed on that clock alone and
+  `adjtimex` not at all. The join's profile first listed `adjtimex`, and
+  under it the join waited for the clock for good.
+- **`sched_getaffinity` is refused.** glibc's `pthread_getattr_np`, which
+  std calls at start for the main thread's stack guard, reads
+  `/proc/self/maps` and then asks the affinity. The join, the helper and
+  `nl-tpm` have no `/proc` in Landlock, so glibc stops at the first, and
+  std goes on without the guard's bounds when either fails, as the runs
+  under the programs showed.
 
 The smoke services' Landlock rulesets are narrowed to match:
 
@@ -2593,12 +2624,13 @@ would let through, and that an unlisted connection fails at once with
 port itself, and Landlock allows it (tried on 6.18). So the image build
 refuses a service profile that allows `listen` for a service with no TCP
 port in `listen` or `listen_local` (`image_seccomp.py`,
-`listen_problems`); felixd's and the join's profiles leave it out, and
-only the Felix control plane and broker, which listen, have it. MPTCP
-sockets go round both rights and SMC carries TCP in a family of its own,
+`listen_problems`); felixd's, the join's and the helper's profiles leave
+it out, and only the Felix control plane and broker, which listen, have it,
+and `nl-tpm`, whose only socket family is Unix, so it can listen on no
+port at all. MPTCP sockets go round both rights and SMC carries TCP in a family of its own,
 so `kernel/policy.toml` requires both off. A child pool lists no port, so its
 children can do neither, whatever the service lists, and its profile may not
-allow `listen`. Landlock has no UDP rights, so
+allow `listen` unless its sockets are Unix only. Landlock has no UDP rights, so
 UDP rests on the packet filter alone. The test image's `probe-escalate`
 lists no port, and a TCP `bind` and `connect` on loopback from it must
 each fail with `EACCES`; it runs under the allow-all program, so its
@@ -2625,9 +2657,10 @@ Allowing the pool's calls costs nothing the agent does not already make.
 The worker's own filter is #379's and stacks on the pool's profile, which
 is 0017's; neither is in this directory yet.
 
-Not tested here: the join beyond the TLS handshake, since no issuer was
-run; Felix on aarch64; and the image's own environment (the real launcher,
-`/proc` with `hidepid`, the image's `/sys` and `/dev`), which only CI's
+Not tested here: Felix, the join, `nl-renew` and `nl-tpm` on aarch64;
+`nl-tpm` on the kernel's resource manager rather than a pty; the helpers of
+the broker and control plane, which make the same calls as felixd's; and
+the image's own environment (the real launcher, `/proc` with `hidepid`, the image's `/sys` and `/dev`), which only CI's
 `boot-test` and `smoke` jobs exercise. The production `init.toml` has no
 Felix, felixd or join service yet; when they are added they name these
 programs.

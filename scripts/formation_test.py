@@ -60,11 +60,12 @@ machines wrote on their data partitions:
   - each machine's join/env gives its broker the address its token named,
     and each founder's broker logged that it registered with the control
     plane at that address;
-  - the renewal helpers of every broker and felixd exchanged an assertion
-    for Felix tokens.
+  - every broker's renewal helper exchanged an assertion for Felix tokens,
+    and felixd's got as far as Felix's "no permissions": its role has none
+    until `felixd init`.
 
-Not checked yet, and listed as `waiting` in the result: felixd registering
-and a client publishing and reading a record through a storage broker.
+Not checked yet, and listed as `waiting` in the result: felixd taking its
+tokens and registering, and a client publishing and reading a record through a storage broker.
 Both need a Felix token for an operator: felixd's namespace and caches come
 from `felixd init` with a tenant admin's token, and a client's grants from
 the same admin. Operators get that token from an assertion the issuer
@@ -124,6 +125,12 @@ BROKER = {"core": "broker", "storage": "broker-storage"}
 # (felix-tokens.md), and the line nl-renew says when one does (join/src/renewd.rs).
 EXCHANGERS = {"core": ("renew-broker", "renew-felixd"), "storage": ("renew-broker", "renew-felixd")}
 EXCHANGED = "exchanged an assertion for new Felix tokens"
+# Felix refuses an exchange that would give a token with no permissions
+# (felix-controlplane-service, auth/exchange.rs, mint_for_assertion), and
+# felixd's node role has none until `felixd init` (formation.md, "The
+# seed"). Felix says so only after it took the assertion, the issuer's keys
+# and the client certificate, so it shows the rest of the exchange works.
+NO_FELIXD_GRANTS = re.compile(r"the control plane answered 403: .*no permissions")
 # What nl-form writes to form/formed (join/src/formation.rs): Felix's 200,
 # and its 409 already_initialized.
 MADE, EXISTS = "made the cluster tenant", "the cluster tenant exists already"
@@ -134,7 +141,7 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # nl-test-ceremony make-token's line (issuer/src/bin/nl-test-ceremony.rs).
 MADE_TOKEN = re.compile(r"^made (core|storage|worker) token ([0-9a-f]{32}) for node (\S+);")
 WAITING = [
-    "felixd registers: needs `felixd init`, run with a tenant admin's token, which operators get from an "
+    "felixd takes its Felix tokens and registers: needs `felixd init`, run with a tenant admin's token, which operators get from an "
     "issuer assertion on an Admin connection (formation.md, slice 6, not built)",
     "a client publishes and reads a record through a storage broker: needs the same admin token for its "
     "stream and grants",
@@ -401,8 +408,17 @@ def registration(m: Machine, output: str) -> str:
 
 
 def exchange_errors(m: Machine, outputs: dict[str, str]) -> list[str]:
-    return [f"{m.name}: {helper} never exchanged an assertion for Felix tokens"
-            for helper in EXCHANGERS[m.role] if EXCHANGED not in outputs.get(helper, "")]
+    """The helpers that got no tokens, each with the last thing it said.
+    felixd's may also have been refused for want of a grant, which it has
+    only after `felixd init`."""
+    errors = []
+    for helper in EXCHANGERS[m.role]:
+        output = outputs.get(helper, "")
+        if EXCHANGED in output or helper == "renew-felixd" and NO_FELIXD_GRANTS.search(output):
+            continue
+        last = (output.splitlines() or ["nothing"])[-1]
+        errors.append(f"{m.name}: {helper} never exchanged an assertion for Felix tokens; it last said: {last}")
+    return errors
 
 
 def redacted_env(text: str) -> str:
@@ -779,7 +795,7 @@ class Run:
                 (dest / "form-formed").write_text(got["formed"])
         return got
 
-    def report(self, why: str | None) -> None:
+    def report(self, bad: bool) -> None:
         def tail(path: pathlib.Path, keep: int) -> None:
             text = path.read_text(errors="replace").splitlines() if path.is_file() else ["(missing)"]
             print(f"--- {path.name}, last {keep} lines", flush=True)
@@ -788,10 +804,10 @@ class Run:
         tail(self.out / "vms.log", 30)
         tail(self.out / "dhcp.log", 10)
         for f in sorted(self.out.glob("serial-*.log")):
-            tail(f, 40 if why else 10)
-        if why:
+            tail(f, 40 if bad else 10)
+        if bad:
             # What each service said, which the console doesn't have: only
-            # these say why the cluster did not form.
+            # these say why a check failed.
             for m in self.ms:
                 for f in sorted((self.out / m.name).glob("*")):
                     if f.name != "join-env":
@@ -848,7 +864,7 @@ class Run:
             if not zeroed(self.disk(issuer_machine())):
                 errors.append("the issuer's config partition is not zeroed after provisioning")
         os.system(f"chmod -R a+rX {self.out}")
-        self.report(why)
+        self.report(bool(errors))
         open_ = {m.name: registration(m, data.get(m.name, {}).get("outputs", {}).get(BROKER[m.role], ""))
                  for m in self.ms if m.role == "storage"}
         result = {"ok": not errors, "seconds": round(time.monotonic() - start),

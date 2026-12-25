@@ -56,6 +56,9 @@ def good_env(m: ft.Machine, ms: list[ft.Machine]) -> str:
     return "".join(f"{k}={v}\n" for k, v in sorted(env.items()))
 
 
+NO_GRANTS = ('the control plane answered 403: {"code":"forbidden","message":"no permissions","request_id":null}')
+
+
 def registered_line(m: ft.Machine) -> str:
     # tracing's default format with its colours, as a pipe still gets them.
     return (f"2026-12-25T10:00:00.000Z \x1b[32m INFO\x1b[0m felix_broker_service::cluster::membership: "
@@ -76,7 +79,7 @@ def good_run(ms: list[ft.Machine]):
         consoles[m.name] = console(*lines)
         outputs = {ft.BROKER[m.role]: "starting\n" + registered_line(m),
                    "renew-broker": f"nl-renew broker: {ft.EXCHANGED}\n",
-                   "renew-felixd": f"nl-renew felixd: {ft.EXCHANGED}\n"}
+                   "renew-felixd": f"nl-renew felixd: {NO_GRANTS}\n"}
         formed = None
         if m.role == "core":
             formed = (ft.EXISTS if made else ft.MADE) + "\n"
@@ -285,16 +288,25 @@ class Checks(unittest.TestCase):
     def test_both_renewal_helpers_exchanged(self):
         m = ft.machines(1, 1)[0]
         self.assertEqual(ft.exchange_errors(m, {"renew-broker": ft.EXCHANGED, "renew-felixd": ft.EXCHANGED}), [])
-        self.assertEqual(ft.exchange_errors(m, {"renew-broker": "refused: retry"}),
-                         ["core-1: renew-broker never exchanged an assertion for Felix tokens",
-                          "core-1: renew-felixd never exchanged an assertion for Felix tokens"])
+        self.assertEqual(ft.exchange_errors(m, {"renew-broker": "started\nrefused: retry\n"}),
+                         ["core-1: renew-broker never exchanged an assertion for Felix tokens; it last said: refused: retry",
+                          "core-1: renew-felixd never exchanged an assertion for Felix tokens; it last said: nothing"])
+
+    def test_only_felixd_may_lack_its_grants(self):
+        m = ft.machines(1, 1)[0]
+        self.assertEqual(ft.exchange_errors(m, {"renew-broker": ft.EXCHANGED, "renew-felixd": NO_GRANTS}), [])
+        self.assertEqual(len(ft.exchange_errors(m, {"renew-broker": NO_GRANTS, "renew-felixd": NO_GRANTS})), 1)
+        for other in ("the control plane answered 401: invalid token",
+                      'the control plane answered 403: {"code":"forbidden","message":"issuer not allowed"}'):
+            with self.subTest(other):
+                self.assertEqual(len(ft.exchange_errors(m, {"renew-broker": ft.EXCHANGED, "renew-felixd": other})), 1)
 
     def test_the_bootstrap_token_never_reaches_the_logs(self):
         text = "FELIXD_NODE_ID=core-1\nFELIX_BOOTSTRAP_TOKEN=" + "ab" * 32 + "\n"
         self.assertEqual(ft.redacted_env(text), "FELIXD_NODE_ID=core-1\nFELIX_BOOTSTRAP_TOKEN=(redacted)\n")
 
     def test_what_waits_on_slice_6_is_named(self):
-        self.assertTrue(any("felixd registers" in w for w in ft.WAITING))
+        self.assertTrue(any("felixd takes its Felix tokens and registers" in w for w in ft.WAITING))
         self.assertTrue(any("publishes and reads" in w for w in ft.WAITING))
 
 

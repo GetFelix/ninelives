@@ -200,6 +200,16 @@ on every member and no machine composes it:
 felixd's node role gets its policies from `felixd init` (below); a
 grouping may name a role before it has policies.
 
+**Open: how soon felixd starts after `felixd init`.** Felix refuses an
+exchange that would give a token with no permissions (403, "no
+permissions"), so until `felixd init` every machine's `renew-felixd` is
+refused, and each try costs an assertion. It waits longer after each, up to
+an hour, so felixd on a machine may start up to an hour after `felixd init`,
+and after about half an hour the issuer's `assertions` alert goes off. One
+way out is a permission of no use to anyone in the seed for felixd's role,
+so that the first exchange works and a refresh picks up what `felixd init`
+adds.
+
 **Open: storage nodes joined after formation.** The join design has the
 operator's token command grant `node.manage` over `node:<id>` to a new
 storage node's group. Felix writes a policy only for a caller with
@@ -364,13 +374,14 @@ New assets and where they sit:
    address](#a-brokers-own-address)); the storage node grant waits on the
    open point above.
 5. A qemu test: one founding core machine and a test issuer, formed,
-   bootstrapped, a token exchanged; then three. *Built,* not yet seen
-   passing: `scripts/formation_test.py`, CI's `formation` job, with one and
+   bootstrapped, a token exchanged; then three. *Built:*
+   `scripts/formation_test.py`, CI's `formation` job, with one and
    three founders and a storage machine. The issuer image is provisioned
    through its config partition, the operator's steps go over its port,
    and the machines join, are approved from their consoles, form, make the
    tenant, exchange assertions, and the founders' brokers register at
-   their tokens' addresses. What Felix does with the storage broker's
+   their tokens' addresses. felixd's exchange gets as far as "no
+   permissions". What Felix does with the storage broker's
    registration is reported, not checked, since it is the open point
    above. felixd's registration and a client's record through a storage
    broker wait for slice 6, which gives operators the admin token

@@ -85,6 +85,8 @@ pub struct MemLog {
     pub slow: HashMap<String, std::time::Duration>,
     /// What listing a cache fails with.
     pub broken: Option<ReadError>,
+    /// The caches the reader has no grant to read.
+    pub refused: Vec<String>,
     pub reads: std::cell::Cell<u64>,
     /// The most offsets each next page of a stream covers: 0 for a page
     /// with no progress. Whole pages once used up.
@@ -98,6 +100,13 @@ pub struct MemLog {
 }
 
 impl MemLog {
+    fn granted(&self, cache: &str) -> Result<(), ReadError> {
+        if self.refused.iter().any(|refused| refused == cache) {
+            return Err(ReadError::Refused(format!("no cache.read on {cache}")));
+        }
+        Ok(())
+    }
+
     pub fn put(&mut self, stream: &str, offset: u64, payload: Vec<u8>) {
         self.streams
             .entry(stream.to_owned())
@@ -164,6 +173,7 @@ impl Log for MemLog {
     }
 
     async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        self.granted(cache)?;
         if cache == "workloads" {
             return Ok(self.cache.get(key).cloned());
         }
@@ -201,6 +211,7 @@ impl Caches for MemLog {
         if let Some(error) = &self.broken {
             return Err(error.clone());
         }
+        self.granted(cache)?;
         if cache == "workloads" {
             return Ok(self.cache.clone().into_iter().collect());
         }

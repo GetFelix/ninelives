@@ -5,21 +5,22 @@
 //! not at all: a request nothing decides, an app without its settings, a
 //! workload that no machine takes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use felixd_core::admission::Decision;
 use felixd_core::labels::Labels;
 use felixd_core::lease::Lease;
-use felixd_core::node::Needs;
-use felixd_core::spec::WorkloadSpec;
-use felixd_core::{module, names, output};
-use ninelives_reader::cluster::{Caches, Node, machines};
+use felixd_core::node::{Needs, NodeInfo};
+use felixd_core::spec::{WorkloadSpec, WorkloadState};
+use felixd_core::{DecodeError, module, names, output};
+use ninelives_reader::cluster::Caches;
 use ninelives_reader::error::said;
 use ninelives_reader::path::{StreamRef, valid_stream};
 use ninelives_reader::walk::{self, Log, ReadError};
 use nl_library::Entry;
-use nl_library::start::Stream;
+use nl_library::start::{SETTINGS_LEVEL, Stream, level};
 
 use crate::ask::{Module, decisions_stream};
 use crate::start::Start;
@@ -27,6 +28,15 @@ use crate::start::Start;
 /// How far back a look goes for admission's latest decision, as felixd's.
 /// Admission writes little else, so the first is nearly always enough.
 const WINDOWS: [u64; 3] = [16, 128, 1024];
+
+/// The highest record level an admission from before [`SETTINGS_LEVEL`] keeps
+/// in a spec that asks for it: that of the owner it writes down. It lowers a
+/// higher one, and then a machine too old for the entry would take it.
+const KEPT_LEVEL: u32 = 7;
+
+/// How long after "no such stream" to ask once more. Felix says it for a
+/// moment of a stream just made, or whose leader moves.
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
 
 /// Something that keeps an entry from starting.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +60,9 @@ pub enum Reason {
         reads: u32,
         needs: u32,
     },
+    /// The person may not read the `modules` cache, which says how long the
+    /// module is, and gave no module.
+    ModulesUnread,
     /// The cluster does not have the entry's module.
     NoModule { hash: String },
     /// What the cluster has under the module's hash cannot be used.
@@ -80,6 +93,7 @@ impl Reason {
             Reason::NoAdmission => "no_admission",
             Reason::AdmissionReads { .. } => "admission_too_old",
             Reason::AdmissionNodeReads { .. } => "admission_node_too_old",
+            Reason::ModulesUnread => "no_grant",
             Reason::NoModule { .. } => "no_module",
             Reason::BadModule { .. } => "bad_module",
             Reason::NoNode => "no_machine",
@@ -115,17 +129,22 @@ impl std::fmt::Display for Reason {
             ),
             Reason::NoAdmission => f.write_str(
                 "admission does not run in this namespace (the workloads cache has no entry for \
-                 it), so nothing would decide the request",
+                 it, or one that is stopped), so nothing would decide the request",
             ),
             Reason::AdmissionReads { reads, needs } => write!(
                 f,
                 "admission's module is too old: it reads felixd's records up to level {reads}, \
-                 and the entry needs level {needs}. It would start the entry without its settings"
+                 and this start needs level {needs}. An older one drops settings, makes no new \
+                 stream and lowers the level an entry asks for"
             ),
             Reason::AdmissionNodeReads { node, reads, needs } => write!(
                 f,
                 "admission runs on machine {node}, whose felixd is too old: it reads records up \
-                 to level {reads}, and the entry needs level {needs}"
+                 to level {reads}, and this start needs level {needs}"
+            ),
+            Reason::ModulesUnread => f.write_str(
+                "you may not look for its module: that takes the grant cache.read on the modules \
+                 cache, which an operator gives",
             ),
             Reason::NoModule { hash } => {
                 write!(f, "the cluster does not have its module, sha256 {hash}")
@@ -146,7 +165,7 @@ impl std::fmt::Display for Reason {
             ),
             Reason::Taken { id } => write!(
                 f,
-                "the cluster already has a workload {id}. Changing one that was started is an \
+                "the cluster already has a workload {id}, running or stopped. Changing one is an \
                  update, which can't be done yet, so give another name"
             ),
             Reason::Used { id } => write!(
@@ -218,23 +237,40 @@ pub async fn ready<L: Log + Caches>(
     if !found.reasons.is_empty() {
         return Ok(found);
     }
-    let needs = start.entry.level;
-    admission(log, needs, &mut found).await?;
-    let stored = log
-        .cache_get(names::MODULES, &program.module)
-        .await
-        .map_err(said)
-        .context("read the entry's module in the modules cache")?;
+    let needs = level(start.entry, start.given);
+    let runs = admission(log, needs, &mut found).await?;
+    let stored = log.cache_get(names::MODULES, &program.module).await;
+    let stored = match stored {
+        // felixd's submitter role may write this cache and not read it.
+        Err(ReadError::Refused(why)) if module.is_some() => {
+            let why = format!("whether the cluster has the module, so it is uploaded: {why}");
+            found.unchecked.push(why);
+            None
+        }
+        Err(ReadError::Refused(_)) => {
+            found.reasons.push(Reason::ModulesUnread);
+            None
+        }
+        stored => stored
+            .map_err(said)
+            .context("read the entry's module in the modules cache")?,
+    };
     match stored.map(|value| length(&program.module, &value)) {
         Some(Ok(bytes)) => found.module_bytes = Some(bytes),
         // The caller has it, and uploads it.
         _ if module.is_some() => {}
         Some(Err(why)) => found.reasons.push(Reason::BadModule { why }),
+        None if found.reasons.contains(&Reason::ModulesUnread) => {}
         None => found.reasons.push(Reason::NoModule {
             hash: program.module.clone(),
         }),
     }
-    nodes(log, needs, &mut found).await;
+    let holder = if runs {
+        holder(log, &mut found).await
+    } else {
+        None
+    };
+    nodes(log, needs, holder, &mut found).await;
     let id = nl_library::start::id(start.app, &program.name);
     // An id that is not one is the form's problem, and no key to look up.
     if names::validate_id(&id).is_ok() {
@@ -248,17 +284,36 @@ pub async fn ready<L: Log + Caches>(
     Ok(found)
 }
 
-/// Whether admission runs, and knows records of level `needs`. One that does
-/// not would accept the entry without its settings, and it would run so.
-async fn admission<L: Log>(log: &L, needs: u32, found: &mut Ready) -> Result<()> {
+/// Whether admission is meant to run, and that it knows records of level
+/// `needs`. One that does not would accept the entry without its settings, and
+/// it would run so.
+async fn admission<L: Log>(log: &L, needs: u32, found: &mut Ready) -> Result<bool> {
     let spec = log
         .cache_get(names::WORKLOADS, names::ADMISSION)
         .await
         .map_err(said)
         .context("read admission's entry in the workloads cache")?;
-    let Some(spec) = spec else {
-        found.reasons.push(Reason::NoAdmission);
-        return Ok(());
+    let spec = spec.map(|spec| WorkloadSpec::decode(&spec));
+    let spec = match spec {
+        None => {
+            found.reasons.push(Reason::NoAdmission);
+            return Ok(false);
+        }
+        Some(Ok(spec)) if spec.state == WorkloadState::Stopped => {
+            found.reasons.push(Reason::NoAdmission);
+            return Ok(false);
+        }
+        Some(Ok(spec)) => spec,
+        Some(Err(why)) => {
+            let why = format!("whether admission is new enough: its entry does not read: {why}");
+            found.unchecked.push(why);
+            return Ok(true);
+        }
+    };
+    let needs = if needs > KEPT_LEVEL {
+        needs.max(SETTINGS_LEVEL)
+    } else {
+        needs
     };
     match admission_reads(log, &spec).await? {
         Some(reads) if reads < needs => {
@@ -271,15 +326,12 @@ async fn admission<L: Log>(log: &L, needs: u32, found: &mut Ready) -> Result<()>
                 .to_owned(),
         ),
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The record level admission's module reads, from its latest decision (felixd
 /// #65). `None` when it has decided nothing since its latest upgrade.
-async fn admission_reads<L: Log>(log: &L, spec: &[u8]) -> Result<Option<u32>> {
-    let Ok(spec) = WorkloadSpec::decode(spec) else {
-        return Ok(None);
-    };
+async fn admission_reads<L: Log>(log: &L, spec: &WorkloadSpec) -> Result<Option<u32>> {
     let decisions = decisions_stream();
     let context = || format!("read admission's latest decision on {}", decisions.name);
     let tail = match log.tail(&decisions).await {
@@ -303,7 +355,7 @@ async fn admission_reads<L: Log>(log: &L, spec: &[u8]) -> Result<Option<u32>> {
         .with_context(context)?;
         let latest = records.iter().rev().find_map(|r| decision(&r.payload));
         if let Some(latest) = latest {
-            return Ok(latest.module_reads(&spec));
+            return Ok(latest.module_reads(spec));
         }
         end = from;
     }
@@ -327,12 +379,42 @@ fn length(hash: &str, value: &[u8]) -> Result<u64, String> {
     }
 }
 
-/// Whether a machine that is up can run records of level `needs`, and the one
-/// admission runs on can record them.
-async fn nodes<L: Log + Caches>(log: &L, needs: u32, found: &mut Ready) {
-    let nodes = match machines(log).await {
-        Ok(nodes) => nodes,
-        // Someone who may start things need not be allowed to read these.
+/// The machine whose lease says it runs admission.
+async fn holder<L: Log>(log: &L, found: &mut Ready) -> Option<String> {
+    match log.cache_get(names::LEASES, names::ADMISSION).await {
+        // A lease that was not renewed is gone from the cache.
+        Ok(lease) => {
+            let lease = lease.and_then(|lease| Lease::decode(&lease).ok());
+            if lease.is_none() {
+                found.unchecked.push(NOBODY.to_owned());
+            }
+            lease.map(|lease| lease.owner)
+        }
+        // Someone who may start things need not be allowed to read this.
+        Err(why) => {
+            let why = said(why);
+            let why = format!("whether a machine runs admission: {why:#}");
+            found.unchecked.push(why);
+            None
+        }
+    }
+}
+
+/// What is said when no machine is found to run admission.
+const NOBODY: &str = "whether anything decides the request: no machine seems to run admission now, \
+                      so the answer may not come";
+
+/// Whether a machine that is up can run records of level `needs`, and
+/// `holder`, which runs admission, is up and can record them.
+async fn nodes<L: Caches>(log: &L, needs: u32, holder: Option<String>, found: &mut Ready) {
+    let nodes = log.entries(names::NODES).await;
+    let both = match nodes {
+        Ok(nodes) => log.entries(names::DRAINS).await.map(|d| (nodes, d)),
+        Err(why) => Err(why),
+    };
+    let (nodes, drains) = match both {
+        Ok(both) => both,
+        // As for the lease.
         Err(why) => {
             let why = said(why);
             found
@@ -341,7 +423,6 @@ async fn nodes<L: Log + Caches>(log: &L, needs: u32, found: &mut Ready) {
             return;
         }
     };
-    let reads = |node: &Node| node.info.as_ref().map_or(0, |info| info.reads);
     let (none, no_labels) = (BTreeSet::new(), Labels::default());
     let asks = Needs {
         id: "",
@@ -350,37 +431,53 @@ async fn nodes<L: Log + Caches>(log: &L, needs: u32, found: &mut Ready) {
         bound: &none,
         on: &no_labels,
     };
-    let takes =
-        |node: &Node| !node.draining && node.info.as_ref().is_ok_and(|info| info.takes(asks));
-    let newest = nodes.values().map(reads).max();
+    // By its id, the level each reads and whether it takes the entry. One in a
+    // format this build does not know is of a newer felixd, as felixd's own
+    // `node::behind` takes it, so it is no reason to refuse.
+    let nodes: BTreeMap<String, (u32, bool)> = nodes
+        .into_iter()
+        .map(|(id, value)| {
+            let (reads, takes) = match NodeInfo::decode(&value) {
+                Ok(info) => (info.reads, info.takes(asks)),
+                Err(DecodeError::UnknownVersion(_)) => (u32::MAX, true),
+                Err(_) => (0, false),
+            };
+            let takes = takes && !drains.contains_key(&id);
+            (id, (reads, takes))
+        })
+        .collect();
+    let newest = nodes.values().map(|(reads, _)| *reads).max();
     match newest {
         None => found.reasons.push(Reason::NoNode),
         Some(reads) if reads < needs => found.reasons.push(Reason::NodesRead { reads, needs }),
-        Some(_) if !nodes.values().any(|n| reads(n) >= needs && takes(n)) => {
+        Some(_)
+            if !nodes
+                .values()
+                .any(|(reads, takes)| *takes && *reads >= needs) =>
+        {
             found.reasons.push(Reason::NoNodeTakes { needs });
         }
         Some(_) => {}
     }
-    let lease = log.cache_get(names::LEASES, names::ADMISSION).await;
-    let Ok(Some(Ok(lease))) = lease.map(|l| l.map(|l| Lease::decode(&l))) else {
-        return;
-    };
-    if let Some(node) = nodes.get(&lease.owner)
-        && reads(node) < needs
-        // Already said, of every machine.
-        && newest.is_some_and(|newest| newest >= needs)
-    {
-        found.reasons.push(Reason::AdmissionNodeReads {
-            node: lease.owner,
-            reads: reads(node),
-            needs,
-        });
+    let Some(holder) = holder else { return };
+    match nodes.get(&holder) {
+        None => found.unchecked.push(NOBODY.to_owned()),
+        // Said already when it is so of every machine.
+        Some((reads, _)) if *reads < needs && newest.is_some_and(|n| n >= needs) => {
+            found.reasons.push(Reason::AdmissionNodeReads {
+                node: holder,
+                reads: *reads,
+                needs,
+            });
+        }
+        Some(_) => {}
     }
 }
 
-/// Whether `id` is new here. A workload that was stopped has no entry in the
-/// `workloads` cache, and felixd would hold a new one to the module, inputs
-/// and settings its records were written with.
+/// Whether `id` is new here. A workload stopped by a request keeps its entry
+/// in the `workloads` cache. One whose entry an operator deleted, which is how
+/// felixd stops one today, keeps its streams, and felixd would hold a new one
+/// to the module, inputs and settings its records were written with.
 async fn free<L: Log>(log: &L, id: &str, found: &mut Ready) -> Result<()> {
     let taken = log
         .cache_get(names::WORKLOADS, id)
@@ -416,7 +513,12 @@ async fn named<L: Log>(log: &L, name: &str, stream: &str, found: &mut Ready) -> 
         found.unchecked.push(why);
         return Ok(());
     }
-    match log.tail(&at).await {
+    let mut tail = log.tail(&at).await;
+    if matches!(tail, Err(ReadError::NoStream)) {
+        tokio::time::sleep(LOOK_AGAIN).await;
+        tail = log.tail(&at).await;
+    }
+    match tail {
         // One no broker serves this moment is there.
         Ok(_) | Err(ReadError::NotReady(_)) => {}
         Err(ReadError::NoStream) => found.reasons.push(Reason::NoStream {

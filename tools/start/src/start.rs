@@ -187,6 +187,14 @@ fn as_sent(id: &str, sent: &Value, accepted: Accepted<'_>) -> Result<()> {
             let ids: Vec<&str> = settings.keys().map(String::as_str).collect();
             format!("without its settings ({})", ids.join(", "))
         }
+        _ if differs == ["reads"] => {
+            let level = |spec: &Value| spec.get("reads").and_then(Value::as_u64).unwrap_or(0);
+            format!(
+                "at record level {}, and it needs {}",
+                level(accepted.json),
+                level(sent)
+            )
+        }
         _ => format!("with another {}", differs.join(", ")),
     };
     let at = accepted.at;

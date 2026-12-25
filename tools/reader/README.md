@@ -29,9 +29,14 @@ method for it, a test fails if `src/felix.rs` calls anything but `read`,
 `watch_cache_retained`, and no other file may name the client. The
 client itself could write what its user may, so the crate keeps it private
 unless the `write` feature is on. [`ninelives-start`](../start/) turns that
-on for the two writes a start makes, and `fx` for `fx bind`'s one. Mission
-control must not turn it on itself: it will start things through
-`ninelives-start`.
+on for the two writes a start makes, and `fx` for `fx bind`'s one.
+
+Cargo builds the crate once for a whole program, with every feature any part
+of it asks for. So a program that depends on `ninelives-start`, as mission
+control will, has the client public here too, and the compiler no longer
+stops it from using it. It must not turn the feature on or use the client
+itself, and a test of its own has to hold that, by reading its source for the
+client's name as fx's does.
 
 What it returns came from the log and may be hostile. A program escapes it
 before showing it.

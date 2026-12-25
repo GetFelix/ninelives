@@ -540,9 +540,9 @@ pub(crate) fn Shell() -> Element {
     };
     // No cluster keeps a library yet.
     let jumps_to = if feed.whole {
-        "Jump to a workload, machine, path or library entry"
+        "Jump to anything by name: a workload, machine, path or library entry"
     } else {
-        "Jump to a workload, machine or path"
+        "Jump to anything by name: a workload, machine or path"
     };
     let waits = if feed.whole {
         None

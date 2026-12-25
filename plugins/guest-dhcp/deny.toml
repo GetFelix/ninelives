@@ -13,6 +13,8 @@ confidence-threshold = 0.93
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+# nl-net-bridge is a path dependency in this repo; neither crate is published.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

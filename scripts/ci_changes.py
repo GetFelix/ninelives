@@ -74,7 +74,8 @@ CRATES = {
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
     "network": re.compile(r"^network/"),
     "library": re.compile(r"^library/"),
-    "web": re.compile(r"^web/"),
+    # The job also gets certificates from a test authority.
+    "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
     "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|storage-local|vm-images|net-bridge|driver-host|vm-console)/"),

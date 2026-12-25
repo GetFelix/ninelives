@@ -52,6 +52,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
         self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "web/src/site.rs"), {"web"})
+        self.assertEqual(ran("pull_request", "scripts/web_certs_test.sh"), {"web"})
         # The network service is in every image: its own job and the image's.
         self.assertEqual(ran("pull_request", "network/src/client.rs"), {"network", "run"})
         # The responder links net-bridge's taps socket messages, and the VM
@@ -79,7 +80,7 @@ class Outputs(unittest.TestCase):
         self.assertIn("run", ran("pull_request", "issuer/src/lib.rs"))
         # The issuer and the fuzz targets build from the join, and every
         # image holds its programs (#5), so the x86_64 image jobs run too.
-        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "issuer", "fx", "security_relay"})
+        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "issuer", "fx", "security_relay", "web"})
         self.assertIn("run", ran("pull_request", "join/src/lib.rs"))
 
     def test_files_a_crates_tests_read_run_it(self):

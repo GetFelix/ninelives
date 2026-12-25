@@ -34,12 +34,10 @@ import threading
 import time
 
 IMAGE = "localhost/felixd:local"
-# On the brokers' image, which the stack needs anyway: one registry less to
-# fail. Its libraries are those felixd's own Dockerfile runs it with.
+# The release binary is built on this Ubuntu and needs its libc.
+BASES = ("public.ecr.aws/docker/library/ubuntu:24.04", "docker.io/library/ubuntu:24.04")
 DOCKERFILE = """FROM {base}
-USER 0:0
-RUN install -d -o 65532 -g 65532 /home/felixd && usermod --home /home/felixd felix
-HEALTHCHECK NONE
+RUN groupadd --gid 65532 felixd && useradd --uid 65532 --gid 65532 --create-home felixd
 COPY felixd /usr/local/bin/felixd
 COPY *.wasm /usr/local/share/felixd/
 USER 65532:65532
@@ -94,6 +92,16 @@ class Follow:
             time.sleep(0.2)
 
 
+def pulled(images):
+    """The first of these that a registry gives, asked more than once."""
+    for wait in (0, 10, 30):
+        time.sleep(wait)
+        for image in images:
+            if subprocess.run(["docker", "pull", "-q", image]).returncode == 0:
+                return image
+    sys.exit(f"no registry gave any of {images}")
+
+
 class Stack:
     def __init__(self, src):
         self.base = ["docker", "compose", "-f", f"{src}/deploy/compose.yaml"]
@@ -146,17 +154,11 @@ def main():
     for module in a.wasm.glob("*.wasm"):
         shutil.copy(module, build)
     stack = Stack(a.felixd_src)
-    base = json.loads(stack("config", "--format", "json"))["services"]["broker-1"]["image"]
-    for left in reversed(range(3)):
-        try:
-            stack("pull", "-q", "broker-1", "felix-controlplane", "producer")
-            break
-        except SystemExit:
-            if not left:
-                raise
-            time.sleep(20)
+    base = pulled(BASES)
     (build / "Dockerfile").write_text(DOCKERFILE.format(base=base))
     run("docker", "build", "-q", "-t", IMAGE, build)
+    # Does it start at all? Said here in a second, and by the nodes only in minutes.
+    run("docker", "run", "--rm", IMAGE, "--version")
 
     processes = []
     try:

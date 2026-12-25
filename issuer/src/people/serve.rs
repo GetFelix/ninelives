@@ -5,10 +5,13 @@
 //! |---|---|---|
 //! | Certify | A listed operator's lone self-signed one | Certified, or `token_refused` |
 //! | Admin: Operators, Remove operator | A listed operator's, as for Certify | AdminAnswer, or `token_refused` |
+//! | Admin: Trust IdP, Keys, Untrust, IdPs | A listed operator's, under a list that has not run out | AdminAnswer, or `token_refused` |
+//! | Person | None needed, and none read | Certified, or NotCertified with the reason |
 //! | Anything else | | `bad_request` |
 //!
-//! Person and the identity provider registry's Admin commands are not
-//! served yet; [`super::idtoken`] holds Person's checks.
+//! Person looks its provider up in the registry under its lock and checks
+//! the token outside it ([`super::idtoken`]), so an Untrust holds from the
+//! next connection, as a removal does.
 //!
 //! The handshake takes no client certificate but a lone self-signed P-256
 //! one, and does not look at the roster: the request does, under its lock,
@@ -21,8 +24,8 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ninelives_join::wire::admin::{Answer, Command, Outcome};
-use ninelives_join::wire::{Message, Refusal};
+use ninelives_join::wire::admin::{Answer, Command, Outcome, Page};
+use ninelives_join::wire::{Message, Person, PersonRefusal, Refusal};
 use ring::rand::SecureRandom;
 use rustls::client::danger::HandshakeSignatureValid;
 use rustls::server::NoServerSessionStorage;
@@ -32,8 +35,10 @@ use rustls::{
 };
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 
-use super::cert::{self, Grant, OPERATOR_LIFETIME};
+use super::cert::{self, Grant, OPERATOR_LIFETIME, PERSON_LIFETIME};
 use super::certify::{self, Counts, Why};
+use super::idps::{Change, Idps};
+use super::idtoken;
 use super::install;
 use super::roster::{Cluster, Roster};
 use crate::cert::{CaKey, SignError, fresh_serial};
@@ -77,6 +82,22 @@ pub enum Done {
     },
     /// Certify was refused.
     Refused(Why),
+    /// A person's certificate went out. The log row holds no name or
+    /// address of theirs (sign-in.md, Registry).
+    Person {
+        /// Their principal id.
+        principal: String,
+        /// The ID token's issuer.
+        issuer: String,
+        /// The serial, hex.
+        serial: String,
+        /// Its `notAfter`, seconds.
+        not_after: u64,
+    },
+    /// A Person certified nothing.
+    NotCertified(PersonRefusal),
+    /// A Person's principal has had its hour's certificates: a wait.
+    PersonLimited,
     /// An Admin command was answered for a listed operator.
     Admin {
         /// The operator who sent it.
@@ -116,6 +137,7 @@ impl Done {
                     | Why::ListExpired
             ) | Done::AdminRefused
                 | Done::BadRequest
+                | Done::NotCertified(_)
         )
     }
 }
@@ -124,6 +146,7 @@ impl Done {
 pub struct Shared {
     cluster: Cluster,
     roster: Mutex<Roster>,
+    idps: Mutex<Idps>,
     ca: CaKey,
     data: Box<dyn ninelives_join::state::Data + Send + Sync>,
     limits: Mutex<Limits>,
@@ -138,6 +161,7 @@ impl Shared {
     pub fn new(
         cluster: Cluster,
         roster: Roster,
+        idps: Idps,
         ca: CaKey,
         data: Box<dyn ninelives_join::state::Data + Send + Sync>,
         clock: Box<dyn Clock>,
@@ -146,6 +170,7 @@ impl Shared {
         Self {
             cluster,
             roster: Mutex::new(roster),
+            idps: Mutex::new(idps),
             ca,
             data,
             limits: Mutex::new(Limits::default()),
@@ -157,6 +182,10 @@ impl Shared {
 
     fn roster(&self) -> Result<MutexGuard<'_, Roster>, Stop> {
         self.roster.lock().map_err(|_| Stop::Lock)
+    }
+
+    fn idps(&self) -> Result<MutexGuard<'_, Idps>, Stop> {
+        self.idps.lock().map_err(|_| Stop::Lock)
     }
 
     fn limits(&self) -> Result<MutexGuard<'_, Limits>, Stop> {
@@ -197,6 +226,9 @@ pub fn handle(shared: &Shared, link: &mut impl Link) -> Result<Done, Stop> {
         }
         (Some(now), Got::Message(Message::Admin(command))) => {
             admin(shared, link, client.as_deref(), &command, now)?
+        }
+        (Some(now), Got::Message(Message::Person(person))) => {
+            self::person(shared, link, &person, now)?
         }
         (Some(_), Got::Message(_) | Got::Unreadable) => {
             refuse(link, Refusal::BadRequest, Done::BadRequest)
@@ -272,6 +304,183 @@ fn certify(
     ))
 }
 
+/// What [`idtoken::check`]'s refusal says on the wire.
+#[must_use]
+pub fn person_refusal(refusal: idtoken::Refusal) -> PersonRefusal {
+    use idtoken::Refusal as R;
+    match refusal {
+        R::Malformed => PersonRefusal::Malformed,
+        R::Issuer => PersonRefusal::Unregistered,
+        R::ClusterIssuer => PersonRefusal::ClusterIssuer,
+        R::Key => PersonRefusal::Key,
+        R::Signature => PersonRefusal::Signature,
+        R::Audience => PersonRefusal::Audience,
+        R::Time => PersonRefusal::Time,
+        R::Nonce => PersonRefusal::Nonce,
+        R::Csr => PersonRefusal::Csr,
+        R::TwoFactor => PersonRefusal::TwoFactor,
+        R::AuthTime => PersonRefusal::AuthTime,
+        R::Subject => PersonRefusal::Subject,
+    }
+}
+
+/// Person: the provider the tenant trusts as the token's `iss`, every
+/// check of [`idtoken::check`], the principal's hourly limit, then a
+/// certificate for the request's key, 12 hours.
+fn person(
+    shared: &Shared,
+    link: &mut impl Link,
+    person: &Person,
+    now_ms: u64,
+) -> Result<Done, Stop> {
+    let not_certified = |link: &mut _, why| {
+        Ok(send(
+            link,
+            &Message::NotCertified(why),
+            Done::NotCertified(why),
+        ))
+    };
+    let cluster_issuer = &shared.cluster.issuer;
+    let Some(iss) = idtoken::claimed_issuer(&person.token) else {
+        return not_certified(link, PersonRefusal::Malformed);
+    };
+    if iss == *cluster_issuer {
+        return not_certified(link, PersonRefusal::ClusterIssuer);
+    }
+    // Under the lock, and only to find the provider: an Untrust on another
+    // connection is before or after this, whole.
+    let provider = shared
+        .idps()?
+        .find(&person.tenant, &iss)
+        .map(|idp| idp.provider.clone());
+    let Some(provider) = provider else {
+        return not_certified(link, PersonRefusal::Unregistered);
+    };
+    let now = now_ms / 1000;
+    let checked = match idtoken::check(
+        &person.token,
+        &person.csr,
+        &person.salt,
+        &provider,
+        cluster_issuer,
+        now,
+    ) {
+        Ok(checked) => checked,
+        Err(refusal) => return not_certified(link, person_refusal(refusal)),
+    };
+    if shared
+        .counts
+        .lock()
+        .map_err(|_| Stop::Lock)?
+        .take(&checked.principal, now_ms)
+        .is_err()
+    {
+        return Ok(refuse(link, Refusal::Retry(RETRY), Done::PersonLimited));
+    }
+    let Ok(serial) = fresh_serial(shared.rng.as_ref()) else {
+        return Ok(refuse(link, Refusal::Retry(RETRY), Done::Disk));
+    };
+    let grant = Grant {
+        principal: checked.principal.clone(),
+        spki: checked.spki,
+        serial,
+        now,
+        lifetime: PERSON_LIFETIME,
+    };
+    let leaf = match cert::sign(&grant, &shared.ca, shared.rng.as_ref()) {
+        Ok(leaf) => leaf,
+        Err(SignError::Check) => return Err(Stop::Check),
+        Err(SignError::Expired) => return Ok(refuse(link, Refusal::Retry(RETRY), Done::Expired)),
+        Err(SignError::Values | SignError::Sign) => {
+            return Ok(refuse(link, Refusal::Retry(RETRY), Done::Disk));
+        }
+    };
+    let not_after = cert::window(now, PERSON_LIFETIME, &shared.ca)
+        .map(|(_, until)| until)
+        .unwrap_or_default();
+    let message = Message::Certified {
+        leaf,
+        intermediate: shared.ca.intermediate().to_vec(),
+        time: Duration::from_millis(now_ms),
+    };
+    Ok(send(
+        link,
+        &message,
+        Done::Person {
+            principal: checked.principal,
+            issuer: iss,
+            serial: crate::cert::hex(&serial),
+            not_after,
+        },
+    ))
+}
+
+/// Trust IdP, Keys, Untrust and IdPs, from the operator `sender`, under
+/// the registry's lock: written before it counts, and before the answer
+/// says done.
+fn idp_admin(
+    shared: &Shared,
+    link: &mut impl Link,
+    command: &Command,
+    sender: String,
+    now_ms: u64,
+) -> Result<Done, Stop> {
+    let change = match command {
+        Command::TrustIdp(t) => Change::Trust((**t).clone()),
+        Command::IdpKeys {
+            tenant,
+            issuer,
+            jwks,
+        } => Change::Keys {
+            tenant: tenant.clone(),
+            issuer: issuer.clone(),
+            jwks: jwks.clone(),
+        },
+        Command::Untrust { tenant, issuer } => Change::Untrust {
+            tenant: tenant.clone(),
+            issuer: issuer.clone(),
+        },
+        _ => {
+            let rows = shared.idps()?.list().iter().map(|i| i.row()).collect();
+            let answer = Answer {
+                page: Some(Page { rows, next: None }),
+                ..Answer::bare(Outcome::Done)
+            };
+            return Ok(send(
+                link,
+                &Message::AdminAnswer(answer),
+                Done::Admin {
+                    operator: sender,
+                    command: command.code(),
+                    outcome: Outcome::Done,
+                },
+            ));
+        }
+    };
+    let mut idps = shared.idps()?;
+    let outcome = match idps.apply(&change, &shared.cluster.issuer, &sender, now_ms) {
+        Ok(Some(next)) => {
+            if install::save_idps(shared.data.as_ref(), &next).is_err() {
+                return Ok(refuse(link, Refusal::Retry(RETRY), Done::Disk));
+            }
+            *idps = next;
+            Outcome::Done
+        }
+        Ok(None) => Outcome::Done,
+        Err(outcome) => outcome,
+    };
+    drop(idps);
+    Ok(send(
+        link,
+        &Message::AdminAnswer(Answer::bare(outcome)),
+        Done::Admin {
+            operator: sender,
+            command: command.code(),
+            outcome,
+        },
+    ))
+}
+
 fn admin(
     shared: &Shared,
     link: &mut impl Link,
@@ -292,6 +501,13 @@ fn admin(
         }
         Err(_) => return Ok(refuse(link, Refusal::TokenRefused, Done::AdminRefused)),
     };
+    if matches!(
+        command,
+        Command::TrustIdp(_) | Command::IdpKeys { .. } | Command::Untrust { .. } | Command::Idps
+    ) {
+        drop(roster);
+        return idp_admin(shared, link, command, sender, now_ms);
+    }
     let (next, outcome) = match command {
         Command::Operators { list } => match roster.replaced(&shared.cluster, list, now_ms) {
             Ok(next) => (Some(next), Outcome::Done),

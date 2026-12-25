@@ -491,6 +491,7 @@ fn a_test_ceremony_provisions_nl_people_and_its_operator_gets_a_certificate() {
     let shared = people_serve::Shared::new(
         loaded.config.cluster(),
         loaded.roster,
+        loaded.idps,
         loaded.ca,
         Box::new(DataDir::open(&root).unwrap()),
         Box::new(Fixed(now * 1000)),

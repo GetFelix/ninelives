@@ -489,6 +489,28 @@ fn a_certified_connection_keeps_checks_1_and_3() {
         Done::Turned(Turned::NotServed)
     ));
     assert_eq!(refused(&link), Refusal::BadRequest);
+    // nl-people's messages and commands: the issuer serves none of them.
+    for m in [
+        Message::Certify,
+        Message::Person(Box::new(ninelives_join::wire::Person {
+            tenant: "cluster".to_owned(),
+            token: "a.b.c".to_owned(),
+            salt: [0; 32],
+            csr: vec![0x30],
+        })),
+        Message::Admin(ninelives_join::wire::admin::Command::Idps),
+        Message::Admin(ninelives_join::wire::admin::Command::Untrust {
+            tenant: "cluster".to_owned(),
+            issuer: "https://idp.example".to_owned(),
+        }),
+    ] {
+        let mut link = Script::new(peer(1), vec![message(&m)]).certified(&leaf);
+        assert!(matches!(
+            lab.handle(&mut link),
+            Done::Turned(Turned::NotServed)
+        ));
+        assert_eq!(refused(&link), Refusal::BadRequest);
+    }
     let mut link = Script::new(peer(1), vec![unreadable()]).certified(&leaf);
     assert!(matches!(
         lab.handle(&mut link),

@@ -134,6 +134,41 @@ fn the_roster_is_saved_whole() {
 }
 
 #[test]
+fn the_identity_provider_registry_is_empty_until_saved_and_refused_if_damaged() {
+    use crate::people::idps::{Change, Idps};
+    use ninelives_join::wire::admin::{TrustIdp, TwoFactorRule};
+    let p = People::new();
+    let machine = Machine::with(p.request.write().unwrap());
+    machine.block();
+    machine.device.put(answer_for(&p, &machine));
+    machine.step().unwrap();
+    assert_eq!(load(&machine.data).unwrap().idps, Idps::default());
+    let idp = crate::people::fixture::TestIdp::new("https://idp.example", "k1");
+    let idps = Idps::default()
+        .apply(
+            &Change::Trust(TrustIdp {
+                tenant: "cluster".to_owned(),
+                issuer: idp.issuer.clone(),
+                client_id: "ninelives".to_owned(),
+                jwks: idp.jwks(),
+                max_lifetime: 3600,
+                two_factor: TwoFactorRule::EnforcedByIdp,
+            }),
+            &p.request.issuer,
+            "ana",
+            crate::people::fixture::NOW_MS,
+        )
+        .unwrap()
+        .unwrap();
+    save_idps(&machine.data, &idps).unwrap();
+    assert_eq!(load(&machine.data).unwrap().idps, idps);
+    let mut damaged = idps.bytes().to_vec();
+    damaged.truncate(damaged.len() - 1);
+    machine.data.write(IDPS, &damaged, 0o600).unwrap();
+    assert!(matches!(load(&machine.data), Err(InstallError::File)));
+}
+
+#[test]
 fn the_issuer_s_partition_is_refused_by_name_and_left_alone() {
     for magic in [
         crate::provision::REQUEST_MAGIC,

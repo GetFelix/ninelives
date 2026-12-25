@@ -8,6 +8,7 @@
 //! | `people/server.pem` | The server leaf, then the issuer root |
 //! | `people/ca.pem` | The People intermediate, then the People root |
 //! | `people/roster` | The operator list and its removals ([`Roster`]) |
+//! | `people/idps` | The identity provider registry ([`Idps`]), once an operator trusts one |
 //! | `people/request` | A provisioning request's body, while its answer is awaited |
 //! | `people/block` | The block, while the answer is awaited |
 //! | `people/config` | The request's body, written last: its presence means provisioned |
@@ -25,6 +26,7 @@ use ninelives_join::state::Data;
 use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
+use super::idps::{self, Idps};
 use super::provision::{ANSWER_MAGIC, Answer, Block, MAX_REQUEST, Made, REQUEST_MAGIC, Request};
 use super::roster::{Roster, RosterError};
 use crate::cert::CaKey;
@@ -38,6 +40,8 @@ pub const KEYS: &str = "people/keys";
 pub const CONFIG: &str = "people/config";
 /// The roster.
 pub const ROSTER: &str = "people/roster";
+/// The identity provider registry.
+pub const IDPS: &str = "people/idps";
 /// The block while the answer is awaited.
 pub const BLOCK: &str = "people/block";
 const REQUEST: &str = "people/request";
@@ -273,6 +277,8 @@ pub struct Loaded {
     pub server_key: Zeroizing<Vec<u8>>,
     /// The roster as last written.
     pub roster: Roster,
+    /// The identity provider registry, empty until an operator trusts one.
+    pub idps: Idps,
 }
 
 impl fmt::Debug for Loaded {
@@ -312,13 +318,31 @@ pub fn load(data: &impl Data) -> Result<Loaded, InstallError> {
     crate::provision::check_root(issuer_root, &config.issuer_root, 0)
         .map_err(|_| InstallError::File)?;
     let roster = Roster::decode(&config.cluster(), &data.read(ROSTER, MAX_FILE)?)?;
+    let idps = if data.exists(IDPS)? {
+        Idps::read(&data.read(IDPS, idps::MAX_FILE)?, &config.issuer)
+            .map_err(|_| InstallError::File)?
+    } else {
+        Idps::default()
+    };
     Ok(Loaded {
+        idps,
         server_key: read_key(data, SERVER_KEY)?,
         config,
         ca,
         server_chain,
         roster,
     })
+}
+
+/// Writes the identity provider registry whole: the old file with one
+/// entry more, in one rename.
+///
+/// # Errors
+///
+/// It could not be written.
+pub fn save_idps(data: &dyn Data, idps: &Idps) -> Result<(), InstallError> {
+    data.write(IDPS, idps.bytes(), FILE_MODE)?;
+    Ok(())
 }
 
 /// Writes the roster whole.

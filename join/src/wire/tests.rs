@@ -63,6 +63,13 @@ fn samples() -> Vec<Message> {
             ciphertext: vec![0x77; 200],
         },
         Message::Certify,
+        Message::Person(Box::new(Person {
+            tenant: "cluster".to_owned(),
+            token: "eyJhbGciOiJFUzI1NiJ9.e30.c2ln".to_owned(),
+            salt: [0x5a; PERSON_SALT_LEN],
+            csr: vec![0x30; 200],
+        })),
+        Message::NotCertified(PersonRefusal::Key),
         Message::Certified {
             leaf: vec![0x30; 300],
             intermediate: vec![0x31; MAX_CERT],
@@ -265,7 +272,7 @@ fn the_type_comes_first_and_must_be_known() {
         err(&records(&[(1, &[1, 1])])),
         MessageError::WrongLength { tag: 1, length: 2 }
     );
-    for ty in [0u8, 20, 255] {
+    for ty in [0u8, 22, 255] {
         assert_eq!(err(&records(&[(1, &[ty])])), MessageError::UnknownType(ty));
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
@@ -1358,4 +1365,95 @@ fn certify_has_no_fields_and_certified_its_three() {
         .encode()
         .is_err()
     );
+}
+
+#[test]
+fn person_matches_the_hand_written_layout_and_its_bounds() {
+    let person = |tenant: &str, token: &[u8], csr: &[u8]| {
+        records(&[
+            (1, &[20]),
+            (2, tenant.as_bytes()),
+            (3, token),
+            (4, &[0x5a; PERSON_SALT_LEN]),
+            (5, csr),
+        ])
+    };
+    assert_eq!(
+        body(&Message::Person(Box::new(Person {
+            tenant: "cluster".to_owned(),
+            token: "a.b.c".to_owned(),
+            salt: [0x5a; PERSON_SALT_LEN],
+            csr: vec![0x30, 0],
+        }))),
+        person("cluster", b"a.b.c", &[0x30, 0])
+    );
+    assert!(matches!(
+        Message::decode(&person("cluster", &vec![b'a'; MAX_ID_TOKEN], &[0x30])).unwrap(),
+        Message::Person(p) if p.token.len() == MAX_ID_TOKEN
+    ));
+    assert_eq!(
+        err(&person("cluster", &vec![b'a'; MAX_ID_TOKEN + 1], &[0x30])),
+        MessageError::WrongLength {
+            tag: 3,
+            length: MAX_ID_TOKEN + 1
+        }
+    );
+    assert!(matches!(
+        err(&person("cluster", b"a b", &[0x30])),
+        MessageError::WrongLength { tag: 3, .. }
+    ));
+    assert_eq!(err(&person("../x", b"a", &[0x30])), MessageError::BadTenant);
+    assert_eq!(err(&person("", b"a", &[0x30])), MessageError::BadTenant);
+    assert!(matches!(
+        err(&person("t", b"a", &vec![0x30; MAX_CSR + 1])),
+        MessageError::WrongLength { tag: 5, .. }
+    ));
+    assert!(matches!(
+        err(&records(&[
+            (1, &[20]),
+            (2, b"t"),
+            (3, b"a"),
+            (4, &[1; 31]),
+            (5, &[0x30])
+        ])),
+        MessageError::WrongLength { tag: 4, length: 31 }
+    ));
+    assert_eq!(
+        err(&records(&[(1, &[20]), (2, b"t"), (3, b"a"), (4, &[1; 32])])),
+        MessageError::Missing(5)
+    );
+    // The token is never printed.
+    let shown = format!(
+        "{:?}",
+        Person {
+            tenant: "t".to_owned(),
+            token: "secret.token.here".to_owned(),
+            salt: [0; PERSON_SALT_LEN],
+            csr: vec![1],
+        }
+    );
+    assert!(!shown.contains("secret"));
+}
+
+#[test]
+fn not_certified_carries_one_known_reason() {
+    for reason in PersonRefusal::ALL {
+        assert_eq!(
+            body(&Message::NotCertified(reason)),
+            records(&[(1, &[21]), (2, &[reason.code()])])
+        );
+        assert_eq!(PersonRefusal::from_code(reason.code()), Some(reason));
+    }
+    assert_eq!(
+        err(&records(&[(1, &[21]), (2, &[0])])),
+        MessageError::BadReason(0)
+    );
+    assert_eq!(
+        err(&records(&[(1, &[21]), (2, &[13])])),
+        MessageError::BadReason(13)
+    );
+    assert!(matches!(
+        err(&records(&[(1, &[21]), (2, &[1, 2])])),
+        MessageError::WrongLength { tag: 2, .. }
+    ));
 }

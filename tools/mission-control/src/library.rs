@@ -39,6 +39,22 @@ pub(crate) fn module(program: &Program) -> Option<&str> {
     built.then_some(program.module.as_str())
 }
 
+/// Why it can't be started, each thing that is missing named.
+pub(crate) fn start_off(entry: &Entry) -> String {
+    let mut missing = Vec::new();
+    if entry.programs.iter().any(|p| module(p).is_none()) {
+        missing.push("its module is not published");
+    }
+    if entry.programs.iter().any(|p| !p.settings.is_empty()) {
+        missing.push("felixd cannot take a program's settings");
+    }
+    missing.push("mission control only reads");
+    let last = missing.pop().unwrap_or_default();
+    let first = missing.join(", ");
+    let and = if first.is_empty() { "" } else { " and " };
+    format!("It can't be started yet: {first}{and}{last}.")
+}
+
 /// All a program sees: each name, and what is behind it.
 pub(crate) fn sees(program: &Program) -> Vec<(String, String)> {
     let one = |name: &Name| {
@@ -118,8 +134,8 @@ pub(crate) fn figures(watch: &Watch) -> Vec<(String, String)> {
     let one = |figure: &Figure| {
         let of = figure.of.as_deref().unwrap_or("value");
         let what = match (figure.show, &figure.is) {
-            (Show::Count, Some(is)) => format!("how many have {of} at {is}"),
-            (Show::Count, None) => "how many there are".to_string(),
+            (Show::Count, Some(is)) => format!("how many have “{is}” as their {of}"),
+            (Show::Count, None) => "how many it keeps a record of".to_string(),
             (Show::Sum, _) => format!("the sum of {of}"),
             (Show::Min, _) => format!("the least {of}"),
             (Show::Max, _) => format!("the most {of}"),
@@ -135,7 +151,7 @@ pub(crate) fn figures(watch: &Watch) -> Vec<(String, String)> {
     watch.figures.iter().map(one).collect()
 }
 
-/// When an alert is raised, and what it says. A dash stands for the thing it
+/// When an alert is raised, and what it says, with `[name]` for the thing it
 /// is about.
 pub(crate) fn alert(alert: &Alert, watch: &Watch) -> (String, String) {
     let id = &alert.when.figure;
@@ -149,7 +165,7 @@ pub(crate) fn alert(alert: &Alert, watch: &Watch) -> (String, String) {
             number(alert.when.limit),
             lasts.unwrap_or_default()
         ),
-        alert.say.replace("{key}", "–"),
+        alert.say.replace("{key}", "[name]"),
     )
 }
 
@@ -201,13 +217,42 @@ mod tests {
 
     #[test]
     fn every_entry_in_the_repository_is_in_the_sample() {
-        let kept = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../library/entries/getfelix"
+        let kept = concat!(env!("CARGO_MANIFEST_DIR"), "/../../library/entries");
+        let list = |at: &std::path::Path| {
+            let found = std::fs::read_dir(at).unwrap();
+            found.map(|e| e.unwrap().path()).collect::<Vec<_>>()
+        };
+        let publishers = list(kept.as_ref()).into_iter().filter(|p| p.is_dir());
+        let mut files: Vec<String> = publishers
+            .flat_map(|p| list(&p))
+            .map(|f| {
+                let publisher = f.parent().and_then(|p| p.file_name()).unwrap();
+                let name = f.file_stem().unwrap();
+                format!("{}/{}", publisher.display(), name.display())
+            })
+            .collect();
+        let mut shown: Vec<String> = sample().iter().map(|e| e.id.to_string()).collect();
+        files.sort();
+        shown.sort();
+        assert_eq!(shown, files);
+    }
+
+    #[test]
+    fn a_start_that_is_off_names_what_is_missing() {
+        assert_eq!(
+            start_off(&entry("threshold-alert")),
+            "It can't be started yet: its module is not published, felixd cannot take a \
+             program's settings and mission control only reads."
         );
-        let files = std::fs::read_dir(kept).unwrap().count();
-        assert_eq!(sample().len(), SAMPLE.len(), "an entry does not read");
-        assert_eq!(files, SAMPLE.len(), "an entry is missing from SAMPLE");
+        let mut plain = entry("threshold-alert");
+        for p in &mut plain.programs {
+            p.module = "ab".to_string();
+            p.settings.clear();
+        }
+        assert_eq!(
+            start_off(&plain),
+            "It can't be started yet: mission control only reads."
+        );
     }
 
     #[test]
@@ -272,13 +317,13 @@ mod tests {
         assert_eq!(
             figures,
             [
-                "how many have state at alert; a bad sign when over 0",
-                "how many there are"
+                "how many have “alert” as their state; a bad sign when over 0",
+                "how many it keeps a record of"
             ]
         );
         let (when, says) = watch.alerts.first().map(|a| alert(a, &watch)).unwrap();
         assert_eq!(when, "“Past the limit now” is over 0");
-        assert_eq!(says, "– is past its limit");
+        assert_eq!(says, "[name] is past its limit");
     }
 
     #[test]

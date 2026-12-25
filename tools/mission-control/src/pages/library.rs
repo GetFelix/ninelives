@@ -24,7 +24,7 @@ pub(crate) fn Library() -> Element {
     rsx! {
         PageHead {
             title: "Library",
-            lede: "Workloads ready to start, each checked before it is offered.",
+            lede: "Workloads you will be able to start without writing code. None can be started yet.",
         }
         div { class: "cols-even",
             for e in entries.iter() {
@@ -41,7 +41,7 @@ pub(crate) fn Library() -> Element {
             }
         }
         p { class: "note",
-            "These are the entries kept with NineLives' source. None is offered to a cluster yet."
+            "These are the entries kept with NineLives' source. No cluster offers them yet."
         }
     }
 }
@@ -86,7 +86,7 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
             },
         }
         p { id: "start-off", class: "callout calm", style: "margin:0 0 var(--surface-gap)",
-            "Start is off: mission control only reads for now."
+            {library::start_off(e)}
         }
         Panel { title: "About",
             dl { class: "kv",
@@ -101,7 +101,7 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
                 dt { "For" }
                 dd { "{library::audience(e)}" }
                 dt { "Needs" }
-                dd { "felixd that reads record level {e.level} on every machine" }
+                dd { "Record level {e.level} or above in felixd on every machine" }
                 if !e.interfaces.is_empty() {
                     dt { "Plugins" }
                     dd { class: "mono", {e.interfaces.join(", ")} }
@@ -162,7 +162,7 @@ fn ProgramPanels(program: Program, only: bool) -> Element {
         }
         if !program.settings.is_empty() {
             Panel { title: "Settings{of}",
-                Scroll { label: "Settings",
+                Scroll { label: "Settings{of}",
                     table { class: "table",
                         thead {
                             tr {

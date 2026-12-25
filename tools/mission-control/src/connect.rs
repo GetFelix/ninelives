@@ -330,7 +330,7 @@ fn Setting(
             }
             span { class: "hint", id: "{var}-hint", {hint} }
             if let Some(why) = &fault {
-                span { class: "fault", id: "{var}-fault", {why} }
+                span { class: "fault", id: "{var}-fault", "{why}" }
             }
         }
     }

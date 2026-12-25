@@ -274,7 +274,7 @@ pub(crate) fn parse(
             return Ok(Command::Help);
         } else if let Some(flag) = Setting::ALL.iter().map(|s| s.flag()).find(|f| f == arg) {
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
-            if given.iter().any(|(f, _)| f == flag) {
+            if given.iter().any(|(f, _)| *f == flag) {
                 return Err(format!("{flag} given twice"));
             }
             given.push((flag, value.clone()));

@@ -1,9 +1,8 @@
 # Bringing VMs over from Proxmox and ESXi (`fx vm import`)
 
 Status: design, in review ([#341](https://github.com/GetFelix/ninelives/issues/341)).
-Nothing in it is built, apart from what it stands on: the image library
-([vm-images.md](vm-images.md)) and `vm-placement`'s step
-([vm-placement.md](vm-placement.md)).
+Built so far: `fx vm import <backup> --dry-run` for a Proxmox backup, on the reader and
+the report in [`plugins/vm-import/`](../../plugins/vm-import/). It sends nothing yet.
 
 ## What it does
 
@@ -59,37 +58,43 @@ that takes, and stops before it starts if there isn't enough.
 the same. For a common VM:
 
 ```
-shop, from Proxmox VM 104 "shop", backed up 2026-12-24 21:04
+shop, from Proxmox VM 104 "shop", backed up 2026-12-24 21:04 UTC
 
-Comes over     4 vCPUs, 8 GiB memory, 2 disks (32 GiB, 200 GiB; 61 GiB of data)
+Comes over     4 vCPUs, 8 GiB memory
+               2 disks: 32 GiB, 200 GiB (61 GiB of data)
                2 network cards with their MAC addresses
                192.0.2.14 on office, as a reserved address
+               BIOS firmware
 Will differ    The processor is the machine's own, was kvm64
-               Network cards may get other names in Linux (ens18 before).
-               A guest that sets its address by that name starts without a
-               network. Its console works. See "Names of network cards".
-Stays behind   3 snapshots
-               The firewall rules of net0
-               The cloud-init drive. What it set is in the VM already
+               Network cards may get other names in Linux (such as ens18
+                 before). A guest that sets its address by that name starts
+                 without a network. Its console works
+Stays behind   The firewall rules of net0
+               The cloud-init settings. What they set is in the VM already
 Not possible   nothing
 ```
 
 "Not possible" stops the import. Each line there has its reason and, if there is one,
-the option that goes on without it.
+the option that goes on without it: `--without scsi3` leaves a disk behind, and the same
+goes for a network card and for `tpmstate0`.
+
+Both read the whole backup first, since only that shows whether it is whole.
 
 ### What becomes of each setting
 
 | In Proxmox | Here |
 |---|---|
 | `cores`, `sockets`, `vcpus` | Their product, or `vcpus` if set. Over 64 isn't possible |
-| `memory` | As it is. `balloon` stays behind |
-| `scsi`, `virtio`, `sata`, `ide` disks | A disk each, in the order of the old names, on the bus described [below](#disks-and-firmware) |
+| `memory` | As it is, from 128 MiB to 1 TiB, and one MiB more if it is odd. `balloon` stays behind |
+| `scsi`, `virtio`, `sata`, `ide` disks | A disk each, in the order of the old names, on the bus described [below](#disks-and-firmware). Up to 8, 6 of them on SATA, of up to 2 TiB each, which is what a VM and an image here can have. A size that isn't whole GiB is rounded up |
 | An empty or an ISO drive | Stays behind |
-| `net…` | The MAC, and the network that `--network` gives for the bridge and VLAN tag. A bridge without one isn't possible |
+| `net…` | The MAC, and the network that `--network` gives for the bridge and VLAN tag. A bridge without one isn't possible. Up to 4. A card here is always `virtio`, and the report says so of any other: Windows needs the driver installed before the move |
 | `ipconfig…`, or `--address net0=192.0.2.14` | A reserved lease. Otherwise the VM gets an address by DHCP under its old MAC |
 | `bios`, `efidisk0` | The same firmware, and for UEFI the variable store with its boot entries |
-| `tpmstate0` | Not possible, or `--without-tpm`. A Windows with BitLocker then asks for its recovery key |
-| `boot` | The first disk in it is the boot disk |
+| `tpmstate0` | Not possible, or `--without tpmstate0`. A Windows with BitLocker then asks for its recovery key |
+| `boot` | The first disk in it is the boot disk. Without one, the first disk there is, as Proxmox does |
+| `efidisk0` with `pre-enrolled-keys` | Secure Boot is off here ([#347](https://github.com/GetFelix/ninelives/issues/347)), and the report says so |
+| `arch` other than `x86_64` | Not possible |
 | `hostpci…`, `usb…` | Stays behind, by name |
 | `cipassword`, `sshkeys`, `args`, `hookscript` | Never read past their name, and never sent |
 | `description`, `tags` | Sent only with `--notes`, since people keep passwords in them |
@@ -227,7 +232,8 @@ NineLives can't see the other one.
 ## Order of work
 
 1. The `vma` reader and the Proxmox configuration, with `--dry-run`. It needs no
-   cluster, and is useful by itself to see what a move would bring.
+   cluster, and is useful by itself to see what a move would bring. Built, but for
+   `--conf` with `--disk`, the fuzz targets and a test against a file that Proxmox made.
 2. `firmware` and `bus` in `vm-qemu`, with the boot tests.
 3. The new fields in the request, in admission and in `vm-placement`, and the grant.
    Needs [#504](https://github.com/GetFelix/ninelives/issues/504).
@@ -236,7 +242,7 @@ NineLives can't see the other one.
 5. OVA, OVF and `vmdk`.
 6. A page in Mission Control's desktop build, on the same library.
 
-Pieces 1, 2 and 5 can be built today.
+Pieces 2 and 5 can be built today.
 
 ## Open questions
 

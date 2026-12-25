@@ -30,6 +30,12 @@ zeroize = { version = "1.9.2", default-features = false }
 # (names.md). ninelives-reader reads its tree. Natively it is plain Rust over
 # serde_json; its Wasm bindings are for wasm32 only.
 nl-names = { path = "../../system/names" }
+# `fx vm import` (docs/components/vm-import.md): the backup's reader and its
+# report. vzdump compresses with zstd or gzip, so both are read, in Rust with
+# no C library.
+nl-vm-import = { path = "../../plugins/vm-import" }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
 # For `fx run`, the one command that writes. The version ninelives-reader uses.
 felix-client = "=0.8.1"
 # The commit of felixd's tag v0.2.0-preview.3. A tag can be moved.

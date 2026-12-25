@@ -54,6 +54,8 @@ pub(crate) enum Command {
         /// needs.
         control_plane: Option<Box<crate::controlplane::CpConn>>,
     },
+    /// `fx vm import --dry-run`: a report on a backup, with no cluster.
+    Import(Box<crate::import::Ask>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
@@ -137,6 +139,9 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
+       fx vm import <backup> --dry-run [--name <name>]
+             [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
+             [--without <disk|card|tpmstate0>]... [--notes] [--json]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -220,6 +225,14 @@ machine's Felix principals there. It stops with exit 2 at the first step fx
 does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
+vm import says what of a Proxmox backup would come over to a cluster, what
+would differ, what stays behind and what isn't possible, with the option that
+goes on without it. <backup> is what vzdump wrote, .vma, .vma.zst or .vma.gz,
+or - for one on standard input. It reads the backup to its end, needs no
+settings, and sends and writes nothing; sending the VM isn't built yet. A
+setting's value that it has no use for, such as a password, is never shown.
+It exits 1 when something isn't possible.
+
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
 fx maps itself; /vm and /node, computed as above; /vol, /net, /app and /lib,
 kept for computed paths not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
@@ -281,6 +294,12 @@ pub(crate) fn parse(
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("vm") => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
+        }
         Some("node") => {
             let rest: Vec<String> = args.cloned().collect();
             if rest.iter().any(|a| a == "-h" || a == "--help") {

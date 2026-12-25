@@ -7,7 +7,7 @@ Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/3
 An address a VM has is a record on the log, so `fx why` can say why the VM
 has it: which request made the VM, which network it asked for, and which
 lease the IPAM controller wrote. The controller is a deterministic
-workload. It reads the networks and the VMs' desired entries, picks each
+workload. It reads the requests about networks and the VMs' desired entries, picks each
 NIC's address from its network's pool, and writes the lease. The guest
 DHCP responder on the VM's machine reads the lease and answers the guest
 with it; a guest with no DHCP client gets it by announcement, and a cloud
@@ -26,7 +26,7 @@ image gets it in its cloud-init seed as well.
 
 ### A network
 
-An operator makes a network as a desired entry, `network/<name>`:
+A network is a desired entry, `network/<name>`:
 
 ```json
 {"vlan": 120, "subnet": "10.20.0.0/24", "gateway": "10.20.0.1",
@@ -39,6 +39,14 @@ neither the gateway nor the responder's address nor the subnet's own or
 its broadcast. Addresses outside the pool are the network's own (routers,
 appliances) or fixed ones a NIC asks for. A network's VLAN is unique among
 networks.
+
+An operator asks for a network to be made, changed or deleted, and the
+controller decides, since it holds the leases the answer depends on. It is
+the one writer of these entries. It refuses a second network on a VLAN, and
+while a NIC holds a lease on a network, it refuses to delete it, to change
+its VLAN, subnet or responder, or to leave a lease outside its pool or on its
+gateway. New DNS servers or a new gateway are written to the leases as well,
+which keep their addresses. The request's public shape is not settled here.
 
 ### A NIC asks for a network
 
@@ -55,8 +63,10 @@ networks.
 
 ### The controller
 
-`ipam` is a felixd workload with two inputs, the stream of network entries
-and the stream of VM entries, and one output, `ipam.leases`. For each NIC
+`ipam` is a felixd workload with two inputs, the requests about networks
+that admission let through and the stream of VM entries, and one output,
+`ipam.leases`. It doesn't read the network entries: it wrote them, and one
+read back late would undo a later request. For each NIC
 of each VM it sees, in the order it reads them:
 
 1. A NIC whose lease is still right (same VM, NIC index, MAC, network and,
@@ -70,7 +80,12 @@ of each VM it sees, in the order it reads them:
 4. A NIC that is gone, or whose VM was deleted, has its lease released: the
    address is quarantined until twice the responder's lease time has passed
    in the log's time, so a pin a guest port may still hold lapses before
-   the address is anyone else's.
+   the address is anyone else's. The quarantine is the VLAN's, so it holds
+   when the network is deleted and another one takes the VLAN.
+
+A refused NIC waits. It is tried again when its network changes or a
+quarantine ends, and its refusal is written again only when the reason
+changes.
 
 Each outcome is a record on `ipam.leases`:
 
@@ -109,7 +124,7 @@ first DHCP request. A NIC with no lease yet gets DHCP in the seed.
 ## Invariants
 
 - **I1.** On one network, an address is leased to one NIC at most, and a
-  released one to nobody until its quarantine has passed.
+  released one to nobody on that VLAN until its quarantine has passed.
 - **I2.** A leased address is inside its network's subnet and is none of
   the gateway's, the responder's, the subnet's and its broadcast; one the
   NIC did not ask for is inside the pool.
@@ -138,6 +153,16 @@ first DHCP request. A NIC with no lease yet gets DHCP in the seed.
 
 ## Open questions
 
+- **To settle before the workload is built:** when a quarantine starts. The
+  step counts it from the time of the record that caused the release. The
+  responder learns of the release only once the controller has written it, so
+  a controller that was down for longer than the quarantine would release an
+  address and lease it again at once, while the old guest's pin still holds.
+  Counting has to start at the release on `ipam.leases`, such as by reading
+  that stream back.
+- What wakes the controller when a quarantine ends and no other record comes.
+  The step tries a waiting NIC again at the next record. felixd's alarm
+  ([felixd#456](https://github.com/GetFelix/felixd/issues/456)) would do.
 - Whether a network's responder address should be per machine, so two
   machines answering one VLAN do not share one: the uplink rules keep each
   machine's responder to its own guests, so one shared address works, and

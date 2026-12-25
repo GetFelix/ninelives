@@ -46,7 +46,7 @@ impl Log {
             ipam: Ipam::new(7_200_000),
             offset: 0,
         };
-        l.network(0, Some(prod()));
+        l.request(0, "prod", Some(prod()));
         l
     }
 
@@ -60,16 +60,6 @@ impl Log {
             },
             input,
         })
-    }
-
-    fn network(&mut self, at: u64, n: Option<Network>) -> Vec<Outcome> {
-        self.at(
-            at,
-            Input::Network {
-                name: "prod".into(),
-                network: n,
-            },
-        )
     }
 
     fn request(&mut self, at: u64, name: &str, n: Option<Network>) -> Vec<Outcome> {
@@ -253,22 +243,16 @@ fn a_nic_waits_for_its_network() {
         responder: ip("10.21.0.3"),
         ..prod()
     };
-    let out = l.at(
-        2,
-        Input::Network {
-            name: "dev".into(),
-            network: Some(dev),
-        },
-    );
-    assert_eq!(summary(&out), ["web-1/0 10.21.0.10"]);
-    // A network that does not check counts as none.
-    let mut bad = prod();
-    bad.pool = (ip("10.20.0.1"), ip("10.20.0.12"));
-    assert_eq!(bad.check(), Err(crate::NetworkError::Pool));
-    l.network(3, Some(bad));
+    // One that doesn't check is not written, and says nothing new to it.
+    let mut bad = dev.clone();
+    bad.pool = (ip("10.21.0.1"), ip("10.21.0.3"));
     assert_eq!(
-        summary(&l.vm(4, "x", Some(vec![ask(0, 7, None)]))),
-        ["x/0 refused NoNetwork"]
+        summary(&l.request(2, "dev", Some(bad))),
+        ["network dev refused Check(Pool)"]
+    );
+    assert_eq!(
+        summary(&l.request(3, "dev", Some(dev))),
+        ["network dev written", "web-1/0 10.21.0.10"]
     );
 }
 
@@ -384,10 +368,13 @@ fn network_requests_write_the_entry_and_keep_vlans_and_shapes() {
     );
     let mut more = lab.clone();
     more.dns = vec![ip("10.20.0.2"), ip("10.20.0.5")];
-    assert_eq!(
-        summary(&l.request(5, "lab", Some(more))),
-        ["network lab written"]
-    );
+    // The NIC's lease says so too, with the same address.
+    let out = l.request(5, "lab", Some(more.clone()));
+    assert_eq!(summary(&out), ["network lab written", "web-1/0 10.20.0.10"]);
+    let Outcome::Leased { dns, cause, .. } = &out[1] else {
+        panic!()
+    };
+    assert_eq!((dns, cause.offset), (&more.dns, 6));
     // Once the VM is gone, it can be deleted; deleting it again is refused.
     l.vm(6, "web-1", None);
     assert_eq!(summary(&l.request(7, "lab", None)), ["network lab deleted"]);
@@ -412,4 +399,55 @@ fn a_narrower_pool_may_not_leave_a_lease_outside_it() {
             .join("")
             .contains("InUse")
     );
+}
+
+#[test]
+fn a_quarantine_holds_on_the_vlan_whatever_the_network_is_called() {
+    let mut l = Log::new();
+    l.vm(1, "a", Some(vec![ask(0, 1, None)]));
+    l.vm(2, "a", None);
+    assert_eq!(
+        summary(&l.request(3, "prod", None)),
+        ["network prod deleted"]
+    );
+    l.request(4, "again", Some(prod()));
+    let again = |l: &mut Log, vm: &str, m: u8, at: u64| {
+        let nic = NicAsk {
+            network: "again".into(),
+            ..ask(0, m, None)
+        };
+        summary(&l.vm(at, vm, Some(vec![nic])))
+    };
+    assert_eq!(again(&mut l, "b", 2, 5), ["b/0 10.20.0.11"]);
+    assert_eq!(again(&mut l, "c", 3, 7_200_002), ["c/0 10.20.0.10"]);
+}
+
+#[test]
+fn a_wait_is_written_once() {
+    let mut l = Log::new();
+    for (vm, m) in [("a", 1), ("b", 2), ("c", 3)] {
+        l.vm(1, vm, Some(vec![ask(0, m, None)]));
+    }
+    for (vm, m) in [("d", 4), ("e", 5)] {
+        assert_eq!(
+            summary(&l.vm(2, vm, Some(vec![ask(0, m, None)]))),
+            [format!("{vm}/0 refused PoolFull")]
+        );
+    }
+    l.vm(3, "a", None);
+    // One address came free: d has it, and e waits as before.
+    assert_eq!(summary(&l.vm(7_200_003, "f", None)), ["d/0 10.20.0.10"]);
+}
+
+#[test]
+fn a_nic_that_is_twice_in_an_entry_has_one_lease() {
+    let mut l = Log::new();
+    l.vm(1, "db", Some(vec![ask(0, 1, Some("10.20.0.40"))]));
+    let twice = vec![ask(0, 2, Some("10.20.0.40")), ask(0, 3, None)];
+    assert_eq!(
+        summary(&l.vm(2, "x", Some(twice))),
+        ["x/0 refused Taken { vm: \"db\", nic: 0 }"]
+    );
+    l.vm(3, "db", None);
+    assert_eq!(summary(&l.vm(7_200_003, "f", None)), ["x/0 10.20.0.40"]);
 }

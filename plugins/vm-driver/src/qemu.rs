@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::io::Write as _;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -261,6 +261,20 @@ async fn qmp_session<T: Send + 'static>(
     .await?
 }
 
+/// A new client of a VM's screen: one end of a socket pair, the other
+/// handed to QEMU's VNC server, which then speaks RFB on it.
+fn screen(qmp: &Path) -> Result<OwnedFd> {
+    let (mine, theirs) = UnixStream::pair()?;
+    let stream = UnixStream::connect(qmp).with_context(|| format!("{}", qmp.display()))?;
+    stream.set_read_timeout(Some(qmp::REPLY_LIMIT))?;
+    stream.set_write_timeout(Some(qmp::REPLY_LIMIT))?;
+    let mut session = Session::handshake(stream).map_err(|e| anyhow!("QMP: {e}"))?;
+    session
+        .add_screen_client(theirs.as_fd())
+        .map_err(|e| anyhow!("QMP: {e}"))?;
+    Ok(OwnedFd::from(mine))
+}
+
 /// Binds a listening socket at `path`, replacing a stale one.
 fn listen(path: &Path) -> Result<OwnedFd> {
     match std::fs::remove_file(path) {
@@ -325,8 +339,10 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
     /// A VM's console for `nl-vm-console` (vm-console.md, "The console
     /// socket"): only for a VM that runs here now, under a claim not
     /// fenced, and not being stopped (C5). The serial console is a new
-    /// connection to the socket QEMU listens on. The screen is not built
-    /// yet and is refused as failed.
+    /// connection to the socket QEMU listens on; the screen is one end of
+    /// a new socket pair, the other given to QEMU's VNC server over QMP
+    /// (`getfd`, `add_client`). Blocking, with QMP's reply limit: call it
+    /// from the console socket's own thread.
     pub fn console(&self, request: &ConsoleRequest) -> std::result::Result<OwnedFd, ConsoleReason> {
         let runs = Self::lock(&self.vms)
             .get(&request.vm)
@@ -338,12 +354,13 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         if !runs || fenced {
             return Err(ConsoleReason::NotRunning);
         }
+        // The id was checked when the request was read: no `/` or `..`.
+        let dir = self.run.join(&request.vm);
         match request.which {
-            // The id was checked when the request was read: no `/` or `..`.
-            Which::Serial => UnixStream::connect(self.run.join(&request.vm).join("console.sock"))
+            Which::Serial => UnixStream::connect(dir.join("console.sock"))
                 .map(OwnedFd::from)
                 .map_err(|_| ConsoleReason::Failed),
-            Which::Screen => Err(ConsoleReason::Failed),
+            Which::Screen => screen(&dir.join("qmp.sock")).map_err(|_| ConsoleReason::Failed),
         }
     }
 

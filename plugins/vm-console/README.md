@@ -13,10 +13,11 @@ machines as its own user, with no capabilities.
 | `proxy` | The sessions as a state machine with no I/O: the open record first, the console asked for only once Felix took it, bytes only from the principal that opened the session, one serial session per VM, ends on close, after 90 s idle, when the VM leaves, when the console closes or a step fails, each with its close record before `closed` |
 
 The VM driver serves the socket with `QemuHost::console`: a running VM's
-serial console is a new connection to the socket QEMU listens on.
+serial console is a new connection to the socket QEMU listens on, and its
+screen one end of a new socket pair whose other end goes to QEMU's VNC
+server over QMP (`getfd`, `add_client`).
 
-**Not yet:** the screen (QEMU's VNC server with no listener, a client added
-through QMP's `add_client`); the service that reads and writes the Felix
+**Not yet:** the service that reads and writes the Felix
 streams around `Proxy`; `fx vm console`; mission control's console tab.
 
 ## Build and test

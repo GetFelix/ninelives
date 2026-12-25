@@ -1,6 +1,6 @@
 # VM console (`nl-vm-console`)
 
-Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). The proxy's sessions, its messages and the driver's console socket, with the serial console, are built in [`plugins/vm-console/`](../../plugins/vm-console/) and the VM driver; the screen, the service on the Felix streams and `fx vm console` are not. The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
+Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). The proxy's sessions, its messages, and the driver's console socket with both consoles are built in [`plugins/vm-console/`](../../plugins/vm-console/), the VM driver and vm-qemu; the service on the Felix streams, `fx vm console` and mission control's viewer are not. The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
 
 ## What it does
 

@@ -31,6 +31,8 @@ struct Qemus {
     unkillable: Mutex<bool>,
     /// Each start's console socket, as QEMU would hold it.
     consoles: Mutex<Vec<OwnedFd>>,
+    /// Every QMP command, by name, in order.
+    commands: Mutex<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -58,6 +60,11 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                 let Ok(line) = line else { break };
                 let v: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let id = v["id"].clone();
+                qemus
+                    .commands
+                    .lock()
+                    .unwrap()
+                    .push(v["execute"].as_str().unwrap().to_owned());
                 let reply = match v["execute"].as_str().unwrap() {
                     "query-status" => {
                         serde_json::json!({"return": {"status": "running", "running": true}, "id": id})
@@ -604,7 +611,17 @@ async fn the_console_is_only_a_running_vms() {
     let mut buf = [0u8; 7];
     console.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"login: ");
-    assert_eq!(h.console(&ask(Which::Screen)).unwrap_err(), Reason::Failed);
+    // The screen: a socket pair, the other end given to QEMU over QMP.
+    h.console(&ask(Which::Screen)).unwrap();
+    let commands = launcher.0.commands.lock().unwrap().clone();
+    assert!(
+        commands.ends_with(&[
+            "qmp_capabilities".into(),
+            "getfd".into(),
+            "add_client".into()
+        ]),
+        "{commands:?}"
+    );
     assert_eq!(
         h.console(&Request {
             vm: "web-2".into(),

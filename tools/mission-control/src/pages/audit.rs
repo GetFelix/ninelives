@@ -180,7 +180,7 @@ pub(crate) fn Audit() -> Element {
                                         class: match e.outcome {
                                             Outcome::Refused => "chip danger",
                                             Outcome::Done => "chip ok",
-                                            Outcome::Waiting => "chip",
+                                            Outcome::Waiting | Outcome::Unknown => "chip",
                                         },
                                         "{e.outcome.name()}"
                                     }

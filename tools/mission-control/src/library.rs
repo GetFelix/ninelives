@@ -11,11 +11,15 @@ use nl_library::{Entry, manifest};
 use crate::data::thousands;
 
 /// The entries kept in the repository. No cluster serves any yet.
-const SAMPLE: [&str; 4] = [
+const SAMPLE: [&str; 8] = [
     include_str!("../../../library/entries/getfelix/threshold-alert.toml"),
     include_str!("../../../library/entries/getfelix/rolling-summary.toml"),
     include_str!("../../../library/entries/getfelix/latest-value.toml"),
     include_str!("../../../library/entries/getfelix/filter-and-route.toml"),
+    include_str!("../../../library/entries/getfelix/check-records.toml"),
+    include_str!("../../../library/entries/getfelix/mask-fields.toml"),
+    include_str!("../../../library/entries/getfelix/only-changes.toml"),
+    include_str!("../../../library/entries/getfelix/remove-duplicates.toml"),
 ];
 
 pub(crate) fn sample() -> Vec<Entry> {
@@ -80,6 +84,8 @@ pub(crate) fn takes(setting: &Setting) -> String {
             format!("A time, such as 90s or 5m{}", least.unwrap_or_default())
         }
         Kind::Field => "A field of the record, such as /value".to_string(),
+        Kind::Fields => "Fields of the record, such as /name,/people/*/email".to_string(),
+        Kind::Json => "A JSON object".to_string(),
         Kind::Pairs => "Pairs, such as error=errors,warn=warnings".to_string(),
     }
 }
@@ -274,6 +280,13 @@ mod tests {
                 "every",
                 "A time, such as 90s or 5m, 1s or longer",
                 "1m",
+            ),
+            ("check-records", "schema", "A JSON object", "It has to be given"),
+            (
+                "mask-fields",
+                "remove",
+                "Fields of the record, such as /name,/people/*/email",
+                "none",
             ),
             (
                 "latest-value",

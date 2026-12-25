@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::copy::CopyFile;
 use crate::gate::{Gate, Ticket};
-use crate::keeper::Volumes;
+use crate::keeper::{Caller, Volumes};
 use crate::state::{State, States};
 
-/// Who may hold a volume at an epoch: the record's word, read from the log
-/// by the service. The keeper takes a session only from the holder.
-pub type Authorize = Box<dyn Fn(&str, Ticket) -> bool + Send + Sync>;
+/// Whether the caller is the volume's holder at the ticket's epoch: the
+/// record's word, read from the log by the service, against the caller's
+/// certificate. The keeper takes a session only from the holder.
+pub type Authorize = Box<dyn Fn(&str, Ticket, &dyn Caller) -> bool + Send + Sync>;
 
 #[derive(Debug, Clone)]
 struct Kept {
@@ -202,8 +203,9 @@ impl Volumes for Store {
         volume: &str,
         copy: &str,
         ticket: Ticket,
+        caller: &dyn Caller,
     ) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
-        if !(self.authorize)(volume, ticket) {
+        if !(self.authorize)(volume, ticket, caller) {
             return None;
         }
         // The holder names the copy it means; a file made again under a new

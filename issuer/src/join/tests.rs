@@ -178,6 +178,7 @@ impl Lab {
             cluster: self.w.start.roots.cluster,
             internal: self.w.start.roots.internal,
             raft: self.w.start.roots.raft,
+            storage: self.w.start.roots.storage,
         };
         let expected = Expected {
             roots: &roots,
@@ -565,11 +566,20 @@ fn proofs_that_do_not_hold_are_refused_and_write_nothing() {
     let seen = &storage.keys()[0];
     assert_eq!(seen.kind(), Kind::FelixdClient);
     let ch = lab.challenge(2, NOW);
-    let reused = [ProofEntry {
-        kind: Kind::FelixdClient,
-        spki: seen.spki(),
-        signature: storage.sign(seen, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
-    }];
+    let peer = &k.keys()[1];
+    assert_eq!(peer.kind(), Kind::StoragePeer);
+    let reused = [
+        ProofEntry {
+            kind: Kind::FelixdClient,
+            spki: seen.spki(),
+            signature: storage.sign(seen, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
+        },
+        ProofEntry {
+            kind: Kind::StoragePeer,
+            spki: peer.spki(),
+            signature: k.sign(peer, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
+        },
+    ];
     assert_eq!(refusal(lab.submit(&ch, &reused, NOW)).1, Why::KeySeen);
 
     assert_eq!(lab.reg.last(), last);

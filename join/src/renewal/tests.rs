@@ -35,6 +35,7 @@ struct World {
     cluster: TestCa,
     internal: TestCa,
     raft: TestCa,
+    storage: TestCa,
     keys: KeySet,
 }
 
@@ -44,6 +45,7 @@ impl World {
             cluster: TestCa::new("cluster"),
             internal: TestCa::new("internal"),
             raft: TestCa::new("raft"),
+            storage: TestCa::new("storage"),
             keys: KeySet::generate(service.kinds()).unwrap(),
         };
         let disk = Disk::default();
@@ -75,6 +77,7 @@ impl World {
             Ca::Cluster => &self.cluster,
             Ca::Internal => &self.internal,
             Ca::Raft => &self.raft,
+            Ca::Storage => &self.storage,
         }
     }
 

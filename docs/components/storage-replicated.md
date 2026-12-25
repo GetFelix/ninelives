@@ -377,14 +377,21 @@ Then, in order: the service with two fixed copies and catching up; the
 controller with open, drop and add; `vm-ha` choosing from `hosts` (#333);
 placing, rebuilding and draining; standby for live migration (#337).
 
+## Decided
+
+- **Which certificate the peer link uses.** A kind and a root of its own,
+  since none of the join's six fits
+  ([0029](../decisions/0029-storage-peer-certificates.md)). The join and the
+  issuer make it for workers, and the plugin's `link` module carries a
+  session over it: TLS 1.3, the storage root alone on both sides, the
+  keeper's name checked by the holder, and the caller's checked against the
+  record's holder at the hello's epoch.
+
 ## Open questions
 
 - **How a slot's QEMU reaches the socket.** The socket belongs to another uid,
   so the path has to be open to the pool's uids, with `SO_PEERCRED` as the
   check. Decided with #345.
-- **Which certificate the peer link uses.** Proposed in
-  [0029](../decisions/0029-storage-peer-certificates.md): a kind and a root of
-  its own, since none of the join's six fits. The peer link waits for it.
 - **3 s, 15 minutes and the copying cap.** Starting points, set by the
   measurements in the test plan.
 - **Whether to note written regions on disk**, so that a crash of the VM's

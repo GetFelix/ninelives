@@ -1,6 +1,6 @@
 # 0028: Small VMs run existing software before felixd's native tier does
 
-**Status:** Proposed. It carries [0024](0024-workload-library.md)'s choice for
+**Status:** Accepted, 2026-12-25. It carries [0024](0024-workload-library.md)'s choice for
 library apps over to all existing software, and brings the design in step with
 it.
 
@@ -52,9 +52,9 @@ questions are records (0027).**
 
 ## Consequences
 
-- The design's lesson from Plan 9 and its line on what a workload can be are
-  brought in step when this is accepted. felixd's design gets a line under its
-  native tier.
+- The [design](../design.md)'s lesson from Plan 9, its line on what a
+  workload can be and its order of what felixd needs next say so too. felixd's
+  design gets a line under its native tier.
 - The app runner ([#508](https://github.com/GetFelix/ninelives/issues/508)) is
   what makes this true for container images. Its memory and start time per app
   have to be measured on real hardware, and published.

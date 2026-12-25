@@ -13,11 +13,18 @@ pub enum Service {
     Broker,
     /// The control plane, on core machines.
     ControlPlane,
+    /// The link between a VM disk's two copies, on worker machines (0029).
+    StorageReplicated,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Service; 3] = [Service::Felixd, Service::Broker, Service::ControlPlane];
+    pub const ALL: [Service; 4] = [
+        Service::Felixd,
+        Service::Broker,
+        Service::ControlPlane,
+        Service::StorageReplicated,
+    ];
 
     /// The kinds this service holds, in wire order.
     #[must_use]
@@ -30,6 +37,7 @@ impl Service {
                 Kind::BrokerControlPlaneClient,
             ],
             Service::ControlPlane => &[Kind::ControlPlaneApi, Kind::ControlPlaneRaft],
+            Service::StorageReplicated => &[Kind::StoragePeer],
         }
     }
 
@@ -42,6 +50,7 @@ impl Service {
                 Service::Broker
             }
             Kind::ControlPlaneApi | Kind::ControlPlaneRaft => Service::ControlPlane,
+            Kind::StoragePeer => Service::StorageReplicated,
         }
     }
 
@@ -53,6 +62,7 @@ impl Service {
             Service::Felixd => "felixd",
             Service::Broker => "broker",
             Service::ControlPlane => "control-plane",
+            Service::StorageReplicated => "storage-replicated",
         }
     }
 }

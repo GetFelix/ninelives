@@ -1,6 +1,6 @@
 # 0027: A question between programs is a record before anything acts on it
 
-**Status:** Proposed. It applies [0013](0013-actuation-contract.md) and
+**Status:** Accepted, 2026-12-25. It applies [0013](0013-actuation-contract.md) and
 felixd's effect rules to calls between programs, into VMs and from the web.
 Nothing new in it is built.
 

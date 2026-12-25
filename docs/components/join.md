@@ -160,6 +160,7 @@ There is no "ignore unknown": a new field is a new version.
 | 6 | cluster root | 32 | 1 | as above, cluster CA |
 | 7 | internal root | 32 | 1 | as above, internal CA |
 | 8 | Raft root | 32 | 1 | as above, Raft CA |
+| 9 | storage root | 32 | 1 | as above, storage CA ([0029](../decisions/0029-storage-peer-certificates.md)) |
 
 Two rules go past the table, so that one value has one spelling. An issuer
 address is written the one way the join writes it back: no leading zeros,
@@ -323,6 +324,14 @@ from its registry, never taken from the request.
 | Broker control-plane client | cluster | URI `felix:principal:<broker principal>` | client | broker | `cp-client.pem`, `cp-client.key` |
 | Control-plane API | cluster | DNS: the control plane's name, the node id's name | server | control plane (core) | `api.pem`, `api.key` |
 | Control-plane Raft | Raft | DNS = member id (the node id) | server, client | control plane | `raft.pem`, `raft.key` |
+| Storage peer | storage | DNS = node id | server, client | storage-replicated (worker) | `peer.pem`, `peer.key` |
+
+A worker holds a storage peer certificate because the VMs, and so their
+disks' copies, run on workers, and every worker image carries the
+storage-replicated plugin; core and storage machines hold none
+([0029](../decisions/0029-storage-peer-certificates.md)). The image gives
+the plugin's service the `credentials/storage-replicated/` directory the
+join writes into.
 
 Every certificate also carries the node id and the incarnation, in the
 field the issuer's design fixes (0008). Each `.pem` holds the leaf and its
@@ -340,12 +349,14 @@ document, which is what Felix reads. The roots in `trust/` are one
 
 **Trust.** As 0008 step 5 says, the roots go into one trust directory that
 every service can read and none can write: `$DATA/trust/issuer.pem`,
-`cluster.pem`, `internal.pem` and `raft.pem`, one root per file, mode 0644,
+`cluster.pem`, `internal.pem`, `raft.pem` and `storage.pem`, one root per
+file, mode 0644,
 in a directory owned by `nl-join`, a uid that never runs again. Felix takes
 one file per CA setting, so the image config points each setting at its
 file, and each service's Landlock ruleset reads only the roots it verifies
 peers with: felixd the cluster root, the broker the cluster and internal
-roots, the control plane the cluster and Raft roots, the renewal helpers the
+roots, the control plane the cluster and Raft roots, storage-replicated the
+storage root, the renewal helpers the
 issuer root.
 
 Nothing on the machine can change these files after the join, renewal
@@ -579,15 +590,17 @@ epoch in 8 bytes.
 |---|---|---|---|---|
 | Hello | 1 | version, 2 bytes (`1`) | issuer time, 8 | |
 | Join | 2 | version, 2 bytes (`1`) | token id, 16 | token secret, 32 |
-| Challenge | 3 | nonce, 32 | issuer time, 8 | kinds, 1 to 6 bytes, one per kind, strictly increasing |
-| Proof | 4 | 1 to 6 entries of 156 bytes, kinds strictly increasing: kind, 1; public key as a P-256 SubjectPublicKeyInfo, 91; signature `r ‖ s`, 64 | | |
+| Challenge | 3 | nonce, 32 | issuer time, 8 | kinds, 1 to 7 bytes, one per kind, strictly increasing |
+| Proof | 4 | 1 to 7 entries of 156 bytes, kinds strictly increasing: kind, 1; public key as a P-256 SubjectPublicKeyInfo, 91; signature `r ‖ s`, 64 | | |
 | Issued | 5 | node id, 1 to 63 bytes | role, 1: `1` core, `2` storage, `3` worker | incarnation id, 16 |
 | AwaitingApproval | 6 | fingerprint, 32 | | |
 | Refused | 7 | code, 1: `1` retry, `2` token_refused, `3` bad_request | delay in seconds, 4 bytes, `1..=3600`, for `retry` only | |
 
-Issued has six more fields. Tag 5 is the issuer's time, 8 bytes. Tags 6,
-7 and 8 are the cluster, internal and Raft roots, each one DER certificate
-of 1 to 4096 bytes. Tag 9, repeated once per certificate, at least once,
+Issued has seven more fields. Tag 5 is the issuer's time, 8 bytes. Tags 6,
+7 and 8 are the cluster, internal and Raft roots, and tag 11, after the env
+lines, is the storage root
+([0029](../decisions/0029-storage-peer-certificates.md)), each one DER
+certificate of 1 to 4096 bytes. Tag 9, repeated once per certificate, at least once,
 kinds strictly increasing, is the kind, 1 byte; the leaf's length, 2 bytes;
 the leaf; then the intermediate, each one DER certificate of 1 to 4096
 bytes. Tag 10, repeated 0 to 32 times, names strictly increasing, is one
@@ -601,7 +614,8 @@ failure that section asks for.
 
 Kinds on the wire, in the order of [Certificates per role](#certificates-per-role):
 `1` felixd client, `2` broker client listener, `3` broker internal, `4`
-broker control-plane client, `5` control-plane API, `6` control-plane Raft.
+broker control-plane client, `5` control-plane API, `6` control-plane Raft,
+`7` storage peer.
 Every message has one encoding, so a frame that reads as a message encodes
 back to the same bytes.
 
@@ -861,7 +875,7 @@ All under `$DATA`, through directories the init made
 | `join/pending/issued` | 0600 | The issuer's Issued answer, verbatim | Right after the checks pass |
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |
 | `credentials/<service>/*.key`, `*.pem` | 0640, group service (setgid directory) | As in the table above | After `issued` is saved |
-| `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
+| `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem`, `storage.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
 | `join/env` | 0640, group init | `NAME=value` lines from the answer, then those in `join/pending/issuers`. An answer that sets either of the join's own names is refused | After the credentials |
 | `join/role` | 0640, group init | The role name | Last |
 | `join/fingerprint` | 0640, group init | A core join's key fingerprint as the console shows it, one line, which the init puts on the console | While a core join waits for an operator; removed after `role` |
@@ -1124,9 +1138,9 @@ credentials a machine could resolve), is ordered in
 | [image design](image.md) | The config partition is written once more on the machine: zeroed by the join after a successful join | Updated in this change |
 | [image design](image.md) | The packet filter allows the join's uid TCP to the issuer port and, on cloud images, the metadata address, and nothing else | For the packet filter's ruleset (S18, [#62](https://github.com/GetFelix/ninelives/issues/62)) |
 | `nl-issuer` design | Every issuer check and message above; re-delivery; assertions for renewal helpers; inline assertion keys exported for formation | Written: [issuer.md](issuer.md), in review |
-| `nl-renew` design | Assertion request, token exchange, felixd refresh until felixd#276; a new exchange when a refresh fails as revoked | Not written |
+| `nl-renew` design | Assertion request, token exchange, felixd refresh until felixd#276; a new exchange when a refresh fails as revoked | Accepted: [felix-tokens.md](felix-tokens.md); not built |
 | Operator tooling design | Who issues operator client certificates (`felix:principal:<operator>`) for the Felix revocation and grant steps and for `felixctl` under the API's client CA | Not written |
-| Formation design | Register the issuer with inline keys on the cluster tenant; grant `group:<iss>#felixd`; deliver the Raft peer token to a new core member | Not written |
+| Formation design | Register the issuer with inline keys on the cluster tenant; grant `group:<iss>#felixd`; deliver the Raft peer token to a new core member | Accepted: [formation.md](formation.md), which replaces the peer token with Raft mTLS; not built |
 | [0008](../decisions/0008-ca-keys-and-machine-certificates.md) | Two refinements, [below](#refinements-of-0008) | Stated here; 0008 is not edited |
 | Felix | Reload the broker's control-plane client certificate ([felix#2837](https://github.com/GetFelix/felix/issues/2837)); refuse assertions issued before a revocation cutoff ([felix#2839](https://github.com/GetFelix/felix/issues/2839)); replicate the single-use `jti` record ([felix#2844](https://github.com/GetFelix/felix/issues/2844)). Inline keys ([felix#2836](https://github.com/GetFelix/felix/issues/2836)) and the internal role ([felix#2840](https://github.com/GetFelix/felix/issues/2840)) are on Felix main after v0.7.2; M1 needs a release that contains them | Filed, v0.8.0 |
 
